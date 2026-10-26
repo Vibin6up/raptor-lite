@@ -14,3 +14,6 @@ xtask/src/main.rs
 # untracked non-ignored files, so these bytecode artifacts must be gitignored
 # or the gate can never pass on a Python card. Additive; affects no other card.
 .gitignore
+# P0-05-R's failing-test suite (written by the reviewer, test-only); committed
+# by the P0-05-F fix card alongside the rl_env.py fixes.
+tools/regtest/test_rl_env_review.py

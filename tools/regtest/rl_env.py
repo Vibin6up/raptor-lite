@@ -69,6 +69,11 @@ SPORK22_FEE = 25600
 # Round Voting (the asset gate, Updates().IsAssetsActive) is active by here —
 # feature_assets.py mines to 830 and checks rip1_softforks["Round Voting"].
 ASSET_CHAIN_HEIGHT = 830
+# llmq_test (LLMQ_5_60) dkgInterval (quorums_parameters.h). This fork's DKG
+# sessions are height-aligned (nHeight % dkgInterval), each session window is
+# dkgInterval blocks, and the quorum commitment is mined inside the window
+# (dkgMiningWindowStart/End = stages 10..18).
+LLMQ_TEST_DKG_INTERVAL = 30
 
 SHUTDOWN = [False]
 
@@ -219,17 +224,46 @@ def require_env_json():
     return envj
 
 
+def mock_bump(envj, secs):
+    """Advance the env's mocked clock by secs on every node.
+
+    Raw-RPC port of the framework's bump_mocktime(): setmocktime takes
+    SECONDS (util/time.cpp stores the value as-is), and this fork's
+    getblockchaininfo has no "time" key, so the new clock is the tip's block
+    time plus secs. Quorum IS signing and ChainLock relay run on the mocked
+    clock (see the framework's wait_for_instantlock / wait_for_chainlocked_block),
+    so every wait for a lock must move the clock each poll — and DKG sessions
+    only run while the clock tracks the tip (see ensure_assets_ready).
+    Like the framework's `self.mocktime += secs`, the bump is monotonic: a
+    prior verb may have left the clock ahead of the tip (e.g. `mocktime 3600`
+    without a following mine), and a backward jump would strand relays that
+    started ahead of the new clock. The last clock is tracked in the env json.
+    """
+    tip = faucet_rpc(envj, "getbestblockhash", timeout=30)
+    base = faucet_rpc(envj, "getblock", tip, timeout=30)["time"]
+    stored = load_env_json()
+    last = int((stored or {}).get("mocktime") or 0)
+    target = int(max(base, last) + secs)
+    for n in envj["nodes"]:
+        rpc(n["rpc_port"], n["rpc_user"], n["rpc_password"], "setmocktime", target)
+    fresh = dict(stored or envj or {})
+    fresh["mocktime"] = target
+    atomic_write_json(ENV_JSON, fresh)
+    return target
+
+
 def mine_until_confirmed(envj, txid, tries=12, pause=2.0):
     """Confirm a special tx by waiting for its InstantSend lock, then mining.
 
     A special (asset) tx only enters a block once the active quorum has
     IS-locked it (BlockAssembler::TestPackageTransactions -> IsTxSafeForMining
     rejects anything not locked and younger than WAIT_FOR_ISLOCK_TIMEOUT=600s).
-    Sleep to let the lock arrive, mine one block, repeat until the tx leaves
-    the mempool. Returns True when confirmed.
+    The lock arrives on the mocked clock, so advance it before each block and
+    mine until the tx leaves the mempool. Returns True when confirmed.
     """
     addr = faucet_rpc(envj, "getnewaddress")
     for _ in range(tries):
+        mock_bump(envj, 3)
         time.sleep(pause)
         faucet_rpc(envj, "generatetoaddress", 1, addr)
         if txid not in faucet_rpc(envj, "getrawmempool"):
@@ -389,6 +423,10 @@ def write_env_json(env, p2p_ports, rpc_ports, is_txid, is_tx, cl_hash, cl_height
         )
     sporks = env.nodes[0].spork("show")
     qlist = env.nodes[0].quorum("list")
+    # Core: IsSporkActive iff value < GetAdjustedTime() (spork.cpp) — 0 means
+    # always on, large future values (e.g. 4070908800) mean off. Under
+    # mocktime the adjusted time IS the mocked clock, so compare against it.
+    adj_time = int(env.mocktime) if env.mocktime else int(time.time())
     # `quorum list` -> { "<type name>": [quorumHash, ...] }, newest first.
     current = qlist.get("llmq_test") or []
     data = {
@@ -410,7 +448,7 @@ def write_env_json(env, p2p_ports, rpc_ports, is_txid, is_tx, cl_hash, cl_height
             "rpc_password": nodes[0]["rpc_password"],
             "balance": float(env.nodes[0].getbalance()),
         },
-        "sporks_enabled": sorted(k for k, v in sporks.items() if v != 0),
+        "sporks_enabled": sorted(k for k, v in sporks.items() if v < adj_time),
         "quorum": {"type": 100, "name": "llmq_test", "hash": current[0] if current else None},
         "mocktime": int(env.mocktime),
         "chain_time": (env.nodes[0].getblock(cl_hash) or {}).get("time"),
@@ -727,7 +765,10 @@ def cmd_fund(args):
                 break
         except Exception:
             pass
-        time.sleep(2)
+        # IS relay runs on the mocked clock: advance it each poll, as the
+        # framework's wait_for_instantlock does (bump 3s per 0.5s poll).
+        mock_bump(envj, 3)
+        time.sleep(0.5)
     log("IS lock: %s (%.0fs)" % ("yes" if locked else "not within 60s", time.monotonic() - t0))
     print("fund ok txid=%s instantlock=%s" % (txid, bool(locked)), flush=True)
     return 0
@@ -743,11 +784,17 @@ def cmd_mocktime(args):
     else:
         # Advance from the tip's block time (the chain's "now" under mocktime),
         # NOT from wall-clock: jumping to real time would expire the quorums and
-        # break IS locking of new txs.
-        base = faucet_rpc(envj, "getblockchaininfo").get("time", int(time.time()))
-        target = int(base + secs * 1000)
+        # break IS locking of new txs. This fork's getblockchaininfo has no
+        # "time" key, so read it from the tip block itself; and setmocktime
+        # takes SECONDS (util/time.cpp stores the value as-is — no *1000).
+        tip = faucet_rpc(envj, "getbestblockhash")
+        base = faucet_rpc(envj, "getblock", tip)["time"]
+        target = int(base + secs)
     for n in envj["nodes"]:
         rpc(n["rpc_port"], n["rpc_user"], n["rpc_password"], "setmocktime", target)
+    fresh = dict(envj or {})
+    fresh["mocktime"] = target
+    atomic_write_json(ENV_JSON, fresh)
     log("mocktime set to %s on %d node(s)" % (target, len(envj["nodes"])))
     print("mocktime=%d" % target, flush=True)
     return 0
@@ -767,9 +814,20 @@ def ensure_assets_ready(envj):
     if status != "active":
         log("assets: Round Voting %r at height %d — mining to %d" % (status, h, ASSET_CHAIN_HEIGHT))
         addr = faucet_rpc(envj, "getnewaddress")
+        # Bare generatetoaddress batches pin the mock clock while block time
+        # advances, so no DKG session completes: the height-150 quorum would be
+        # stale by 830 (signingActiveQuorumCount * dkgInterval = 60 blocks), so
+        # special txs never IS-lock (IsTxSafeForMining). Sessions run on the
+        # mocked clock, so mine one full session window per batch and advance
+        # the mock clock ahead of it (the framework's mine_quorum bumps per
+        # phase) — a quorum then commits inside every window and fresh signing
+        # quorums exist by the asset gate.
         while h < ASSET_CHAIN_HEIGHT:
-            batch = faucet_rpc(envj, "generatetoaddress", min(100, ASSET_CHAIN_HEIGHT - h), addr)
-            h += len(batch)
+            batch = min(LLMQ_TEST_DKG_INTERVAL, ASSET_CHAIN_HEIGHT - h)
+            mock_bump(envj, 3)
+            faucet_rpc(envj, "generatetoaddress", batch, addr)
+            h += batch
+            time.sleep(0.5)  # let the DKG phase handler process the window
         status = ((faucet_rpc(envj, "getblockchaininfo", timeout=60).get("rip1_softforks") or {}).get("Round Voting") or {}).get("status")
         log("assets: chain at %d, Round Voting %r" % (h, status))
         if status != "active":
@@ -877,6 +935,13 @@ def cmd_e2e():
         log("tip not chainlocked yet — mining 1 block")
         faucet_rpc(envj, "generatetoaddress", 1, faucet_rpc(envj, "getnewaddress"))
         tip = faucet_rpc(envj, "getbestblockhash", timeout=30)
+    # A fresh block's ChainLock arrives on the mocked clock (the framework's
+    # wait_for_chainlocked_block bumps 1s per poll), so poll with bumps instead
+    # of a single immediate re-check.
+    t0 = time.monotonic()
+    while not blk.get("chainlock") and time.monotonic() - t0 < 60:
+        mock_bump(envj, 1)
+        time.sleep(0.5)
         blk = faucet_rpc(envj, "getblock", tip, timeout=30)
     if not blk.get("chainlock"):
         die("e2e: tip %s is not chainlocked" % tip)
@@ -893,7 +958,10 @@ def cmd_e2e():
                 break
         except Exception:
             pass
-        time.sleep(2)
+        # IS relay runs on the mocked clock: advance it each poll, as the
+        # framework's wait_for_instantlock does (bump 3s per 0.5s poll).
+        mock_bump(envj, 3)
+        time.sleep(0.5)
     if not locked:
         die("e2e: tx %s did not IS-lock within 120s (env may need `mine N` for a fresh quorum)" % txid)
     log("e2e: fresh tx %s IS-locked in %.1fs" % (txid, time.monotonic() - t0))
