@@ -3701,6 +3701,10 @@ version = "0.0.0"
 [[package]]
 name = "rl-ghostrider"
 version = "0.0.0"
+dependencies = [
+ "cc",
+ "serde_json",
+]
 
 [[package]]
 name = "rl-gui"

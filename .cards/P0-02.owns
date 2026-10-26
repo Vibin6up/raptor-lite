@@ -1,0 +1,4 @@
+crates/rl-ghostrider/**
+tools/vectors/ghostrider/**
+docs/adr/ADR-0002.md
+Cargo.lock
