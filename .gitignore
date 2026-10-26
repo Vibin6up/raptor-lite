@@ -1,0 +1,20 @@
+# build output
+/target/
+**/target/
+
+# per-card git worktrees (qwen-swarm)
+.worktrees/
+
+# local test environments and secrets — never commit
+regtest-env.json
+*.env
+.env*
+*.pem
+*.key
+
+# editors / OS
+*.swp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

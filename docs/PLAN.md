@@ -1,0 +1,1321 @@
+# Raptor Lite — Architecture & Build Plan
+
+**A fast, light, self-verifying desktop wallet for Raptoreum (RTM).** Rust core, Slint UI, built by two
+local Qwen3.8-27B workers (one per RTX 3090) orchestrated by Hermes kanban.
+
+| | |
+|---|---|
+| Plan version | 1.0 — 2026-10-25 |
+| Upstream analysed | `Raptor3um/raptoreum` branch `develop` @ `458a069` (committed 2026-10-25), protocol 70220 |
+| Live mainnet probe | 2026-10-25: tip **1,458,817**; ChainLocks + InstantSend sporks active; ElectrumX x1/x2 at tip |
+| Repo | `/home/superinodez/src/raptor-lite` (WSL2 Ubuntu 24.04, ext4), branch `main` |
+| Local origin | `/home/superinodez/git/raptor-lite.git` (bare) — workers push here; you push phases to GitHub |
+| License | MIT; Slint used under its royalty-free license (attribution in About) |
+
+**How to read this.** §0–§2 say why and what. §3 is the protocol reference workers implement against
+(it gets split into `docs/spec/`). §4–§8 are the architecture. §9 is testing and the gates.
+§10 is the operating manual for the two-GPU swarm. §11 is the phase-by-phase card plan.
+Appendix A is the `AGENTS.md` every worker loads; Appendix B is the card template.
+
+---
+
+## 0. Decisions (settled in the design Q&A)
+
+| Topic | Decision | What it implies |
+|---|---|---|
+| Client type | Light client (SPV). Never downloads or validates full blocks. | Seconds-to-minutes sync instead of days; trust anchored in checkpoints + PoW sampling + ChainLocks. |
+| Trust model | **P2P first.** Talks to smartnodes/peers directly, verifies headers, the smartnode list and ChainLocks. ElectrumX is an **optional accelerator** whose answers are always proven against our own headers. | Wallet keeps working if x1/x2.raptoreum.com disappear. Full-history restore over P2P takes minutes; with Electrum, seconds. |
+| Platforms | Desktop v1 (Linux, Windows; macOS via CI after the first GitHub push). Core API kept mobile-ready. | No desktop-only assumptions below `rl-gui`. Android/iOS later through Slint's mobile backends. |
+| UI | **Slint 1.18** (native, all-Rust). | Less model training data than web stacks → cookbook + component kit + headless UI tests are mandatory (§7.5). |
+| v1 RTM features | Send/receive, InstantSend, ChainLocks, **Futures**, **Assets: hold & send**. | Deferred: asset create/mint, smartnode tools, hardware wallets. |
+| Migration | BIP39 seed restore on Core's path `m/44'/200'/…`, single WIF import, **`dumpwallet` file import**. | No Berkeley-DB `wallet.dat` parser. |
+| Privacy | Hardened bloom filters + optional **SOCKS5/Tor proxy**. | Embedded Tor (arti) is post-v1. |
+| Outbound services | Fiat price, update check and IPFS asset previews **on by default**, each with a toggle; all routed through SOCKS5 when set. | Onboarding states plainly what is contacted. |
+| Testing | Regtest (local `raptoreumd` with quorums) + read-only mainnet + **funded mainnet test wallet** (gated, capped). | Workers can reach a key holding real RTM → keep the balance small (§8.4). |
+| Phase gate | **Green automated gates only** → you push to GitHub. | Gates replace human review, so they are strict and machine-enforced (§9). |
+| Repo home | WSL ext4 `~/src/raptor-lite`. | Fast cargo/git for workers; Windows binaries are cross-built or built in CI. |
+| Name | **Raptor Lite** | Crates `rl-*`, binaries `raptor-lite` (GUI) and `raptor-lite-cli`, data dir `RaptorLite`. |
+
+---
+
+## 1. Why a new wallet: analysis of Raptoreum Core
+
+### 1.1 What Core is
+
+- A **Dash 0.17-era fork** (protocol 70220, min peer 70219), ~243k lines of C++ excluding vendored libs.
+  Qt5 Widgets GUI ~50k lines (`src/qt`), wallet ~22k lines (`src/wallet`).
+- Consensus extras on top of Dash: **GhostRider** PoW (`src/hash_selection.cpp`, `src/cryptonote/`,
+  `src/crypto/sph_*`), **Futures** (tx type 7, `src/future/`), **Assets** (types 8–10, `src/assets/`),
+  smartnodes (Dash masternodes renamed, 1.8M RTM collateral), 5% founder payment, round voting for upgrades.
+- Dash machinery kept: deterministic smartnode list (DIP3/DIP4), LLMQs, **ChainLocks**, deterministic
+  **InstantSend locks** (`isdlock`), sporks, governance, CoinJoin.
+- Development is active again: `develop` gained about 20 commits since Aug 2026 (assets, LLMQ off-by-one,
+  test framework revival, GCC 15 build), and today's commit (#496) fixed a typo that **had silently
+  disabled `assumevalid` on mainnet**.
+
+### 1.2 Why it feels clunky (root causes, not cosmetics)
+
+| Symptom users feel | Root cause in the code/docs |
+|---|---|
+| First sync takes **days**; the official guide's answer is "download a bootstrap tarball" (`learn-raptoreum/docs/handbook/wallets/core/bootstraps.md`). | It is a full node: 1.46M blocks, every header's GhostRider PoW (deliberately CPU/memory-heavy), the full UTXO set, the smartnode list, LLMQ DKG state and the asset DB, all rebuilt locally. Until #496 every historical signature was re-verified too. |
+| "Assertion failed: oldDmn != nullptr" → **reindex** (top item in the official troubleshooting page). | Heavy local derived state (evo DB) that can desync from the block DB. |
+| GBs of disk (`m_assumed_blockchain_size = 7`), high RAM, long shutdowns. | Full-node storage model. |
+| UI freezes, dated look, asset dialogs still getting basic fixes (#440, #455, #458 in Aug–Sep 2026). | Bitcoin-era Qt Widgets with features bolted on; `cs_main` lock contention between validation and GUI. |
+| Fragile peer bootstrap. | `chainparamsseeds.h` fixed-seed arrays are **empty**; one DNS seed (`lbdn.raptoreum.com`, returned **one** address in the probe) + one hardcoded IP. |
+
+None of this is a bug in the sense of "wrong" — a full node *must* do this work. The wallet user just
+shouldn't have to.
+
+### 1.3 Keep vs drop
+
+**Keep (bit-exact):** P2P protocol, tx/header serialization, signature hashing, HD derivation path,
+address formats, Futures/asset transaction formats and wallet-relevant consensus rules.
+
+**Drop:** block validation, UTXO set, mining, smartnode hosting, governance, CoinJoin mixing,
+RPC server, Berkeley-DB wallets, Qt.
+
+| | Raptoreum Core | Raptor Lite target |
+|---|---|---|
+| Disk | 7 GB+ chain + indexes | < 60 MB steady state |
+| New wallet usable | hours–days (or bootstrap download) | < 15 s |
+| Restore from seed | full sync first | < 60 s with a birthday; < 10 min full history over P2P; < 30 s with Electrum |
+| RAM | 1–2 GB | < 150 MB |
+| Binary | ~40 MB+ Qt bundle | < 25 MB |
+
+### 1.4 Ecosystem we can lean on
+
+- **Every smartnode must serve BIP37 bloom filters** (`init.cpp`: "Smartnode must have bloom filters
+  enabled"). The probed DNS-seed node advertised `NODE_NETWORK | NODE_BLOOM | NODE_NETWORK_LIMITED`.
+  → BIP37 SPV works network-wide, and the smartnode list is a large, collateral-backed peer pool.
+- **ChainLocks active since 2024-05-13, InstantSend since 2024-11-08** (live spork values).
+- **BIP157/158 is not served.** `src/index/blockfilterindex.cpp` exists in-tree but isn't wired to P2P —
+  a cheap upstream PR later (§12).
+- **Official ElectrumX** (fork `Raptor3um/electrumx-RTM`, ElectrumX 1.16, protocol 1.4) live at
+  `x1/x2.raptoreum.com` ports 50001 TCP / 50002 TLS / 50004 WSS. Last code change 2024-09 ("temp fix for
+  raptoreum assets transactions") → use as accelerator/oracle only.
+- **`contrib/ghostrider-py`** (added 2026-09) compiles Core's *own* GhostRider sources into a Python
+  module — our golden-vector oracle, and the model for our Rust binding.
+- **Functional test framework works again** (`[1/9]…[9/9]` commits): `RaptoreumTestFramework` can start
+  smartnodes, mine quorums, and wait for ChainLocks/IS locks on regtest (test-only LLMQ types, #473).
+- **`dashpay/rust-dashcore`** (CC0) and **`dashpay/base-sdk` `dash-pkc`** (MIT; legacy "chia" BLS scheme over
+  `blst`) are references we borrow from. We do **not** fork rust-dashcore: its SPV is built on BIP157, and
+  Dash's tx type numbers 8/9 (AssetLock/Unlock) collide with Raptoreum's NewAsset/UpdateAsset.
+
+---
+
+## 2. Product definition
+
+### 2.1 Goals, in priority order
+
+1. **Never lose or misreport funds.** Correctness beats speed beats features.
+2. **Verify, don't trust.** Every fact shown to the user is proven against our header chain or marked unverified.
+3. **Instant feel.** The UI never blocks; cached state renders in < 1 s; sync is visible but never in the way.
+4. **Simple and beautiful.** Three primary actions (Send, Receive, Activity); RTM concepts explained in place.
+5. **Small.** Small binary, small disk, few dependencies.
+
+### 2.2 Non-goals for v1
+
+Full validation, mining, hosting a smartnode, governance votes, CoinJoin, asset creation/minting,
+smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH receive, PSBT.
+
+### 2.3 Budgets (enforced by `cargo xtask bench --check` from Phase 2's gate on)
+
+| Metric | Budget | Measured how |
+|---|---|---|
+| Cold start → UI interactive (warm DB) | < 1.0 s | GUI startup trace |
+| New wallet → first receive address | < 2 s | CLI timing |
+| New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite |
+| Restore, birthday < 1 year | < 60 s | mainnet-ro suite (watch set, §9.4) |
+| Restore, full history, P2P only | < 10 min | mainnet-ro (nightly profile) |
+| Restore, full history, Electrum on | < 30 s | mainnet-ro |
+| RAM steady state | < 150 MB RSS | bench harness |
+| Disk steady state | < 60 MB (≈ 120 MB transient during full-history restore) | bench harness |
+| GUI binary (stripped) | < 25 MB | `xtask dist` |
+| UI thread stalls | none > 16 ms | Slint frame timing in UI tests |
+| Idle CPU when synced | < 1 % | bench harness |
+
+---
+
+## 3. Raptoreum protocol reference
+
+This section is what workers implement. In Phase 0 it is split into `docs/spec/NN-*.md`, one file per
+subsection, so a card only loads what it needs. **When this spec and Core (`develop@458a069`)
+disagree, Core wins**; the worker records the difference in `docs/spec/ERRATA.md`.
+
+### 3.1 Networks
+
+| | mainnet | testnet (v4, 2024) | regtest |
+|---|---|---|---|
+| Magic (`pchMessageStart`) | `72 74 6d 2e` ("rtm.") | `74 72 74 6d` ("trtm") | `fc c1 b7 dc` |
+| P2P port | 10226 | 10230 | 19899 |
+| Genesis hash | `b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0` | `bbab22066081d3b466abd734de914e8092abf4e959bcd0fff978297c41591b23` | `485491468e03c8ac23dd38f70fc1cda9f98cbd0bf58945e2da6c94c2a2d8b044` |
+| Genesis merkle root | `87a48bc22468acdd72ee540aab7c086a5bbcddc12b51c6ac925717a74c269453` (all three) | | |
+| P2PKH version | 60 (`R…`) | 123 (`r…`) | 140 (`y…`) |
+| P2SH version | 16 (`7…`) | 19 | 19 |
+| WIF version | 128 | 239 | 239 |
+| xpub / xprv | `0488B21E` / `0488ADE4` (Bitcoin `xpub`/`xprv`) | `043587CF` / `04358394` (`tpub`/`tprv`) | same as testnet |
+| BIP44 coin type (Core default) | **200** | 10227 | 1 |
+| ChainLock LLMQ | type 2 `LLMQ_400_60` → params `llmq_20_60` | type 2 | type 100 `LLMQ_5_60` (test quorum) |
+| InstantSend LLMQ | type 1 `LLMQ_50_60` → params `llmq_3_60` | type 1 | type 100 |
+| Spork address | `RWGvGpd3yJdnfh9ziyHNDEoHMJBvnZ23zK` | (read from chainparams) | test framework key |
+| DNS seeds | `lbdn.raptoreum.com` (+ IP `51.89.21.112`) | `lbtn.raptoreum.com`, `47.151.9.131` | none |
+
+> Testnet: there is an `ft/rip-testnet` branch upstream. **Do not depend on testnet.** Use regtest and mainnet.
+
+Block time 120 s. Coinbase maturity 100 blocks. Smallest unit: 1 RTM = 100,000,000 sat.
+
+### 3.2 Headers and proof of work
+
+- 80-byte header: `nVersion i32 | hashPrevBlock 32 | hashMerkleRoot 32 | nTime u32 | nBits u32 | nNonce u32` (LE).
+- **Block hash = SHA256d(header)** — cheap. This is the block ID and what `hashPrevBlock` links to.
+- **PoW hash = GhostRider(header)**, seeded by `hashPrevBlock` (`CBlockHeader::ComputeHash` →
+  `HashGR(BEGIN(nVersion), END(nNonce), hashPrevBlock)`). The algorithm order (15 core hashes in 3 groups
+  of 5, plus 6 CryptoNight variants with scratchpads up to 2 MB) is chosen from nibbles of the previous
+  block hash, so **an implementation can be right for some headers and wrong for others** — vectors
+  must cover thousands of headers, not a handful.
+- Valid PoW: `uint256_le(gr_hash) <= target(nBits)` and `target <= powLimit`, compact-encoding rules as
+  in Bitcoin (`CheckProofOfWork`).
+- Raptor Lite's GhostRider is a **binding over Core's own sources** (exactly like `contrib/ghostrider-py`
+  compiles `src/hash_selection.cpp` + primitives), never a reimplementation.
+
+### 3.3 Difficulty (`src/pow.cpp`)
+
+`GetNextWorkRequired(pindexLast)`:
+1. If `pindexLast.height < nMinimumDifficultyBlocks` → `powLimit`.
+2. Else if `pindexLast.height + 1 < nPowDGWHeight` (mainnet 60) → Bitcoin-style retarget
+   (`GetNextWorkRequiredBTC`, with min-difficulty rule only when `fPowAllowMinDifficultyBlocks`).
+3. Else **Dark Gravity Wave v3** with `DGWBlocksAvg = 60`, target spacing 120 s.
+
+The client starts sync `60` headers before a checkpoint so DGW always has its window. Full-history
+restores apply rules 1–2 for the first 60 blocks.
+
+### 3.4 Transactions and signature hashing
+
+- Serialization: `int32 n32bitVersion = nVersion | (nType << 16)`, then `vin`, `vout`, `nLockTime`, then
+  **if `nVersion == 3 && nType != 0`: `vExtraPayload` as var-bytes**. No SegWit. txid = SHA256d(serialization).
+- **Sighash is legacy Bitcoin (no FORKID) but includes `vExtraPayload` for v3 special txs**
+  (`src/script/interpreter.cpp:1371–1386`). Flags ALL/NONE/SINGLE/ANYONECANPAY. Policy requires low-S,
+  strict DER, minimal data, CLEANSTACK, NULLFAIL; DIP0020 opcodes enabled.
+- Message-signing magic (spork signatures, sign/verify message): **`"DarkCoin Signed Message:\n"`**.
+
+| nType | Name | Wallet relevance (v1) |
+|---|---|---|
+| 0 | Normal | send/receive |
+| 1–4 | ProRegTx / ProUpServTx / ProUpRegTx / ProUpRevTx | decode only (display); bloom matches ProTx fields |
+| 5 | Coinbase (`CbTx` v2: `nVersion u16, nHeight i32, merkleRootMNList, merkleRootQuorums`) | SML/quorum proofs |
+| 6 | Quorum commitment | decode only |
+| 7 | **Future** (`CFutureTx`) | build + receive + display (§3.5) |
+| 8 | **NewAsset** (`CNewAssetTx`) | read metadata (name, decimals, unique flag) |
+| 9 | UpdateAsset | read metadata changes |
+| 10 | MintAsset | recognise |
+
+### 3.5 Futures (type 7)
+
+`CFutureTx` serialization order: `nVersion u16 (=1), maturity i32, lockTime i32, lockOutputIndex u16,
+fee u16, updatableByDestination bool, exChainType u16, externalPayoutScript (script), externalTxid uint256,
+externalConfirmations u16, inputsHash uint256`.
+
+- `inputsHash` = SHA256d over every `vin[i].prevout` serialized in order (`CalcTxInputsHash`).
+- The output at `lockOutputIndex` is locked. It becomes spendable when **either** trigger fires
+  (`validateFutureCoin`, `src/consensus/tx_verify.cpp`):
+  - `maturity >= 0 && spendHeight - confirmedHeight >= maturity`, or
+  - `lockTime >= 0 && adjustedNow - confirmedBlockTime >= lockTime` (seconds).
+  `-1` disables a trigger.
+- `fee` must equal **spork 22's futures fee** (whole RTM) when spork 22 is active; the transaction's input
+  − output difference must cover `fee * COIN` **plus** the normal miner fee
+  (`checkSpecialTxFee`: `nFeeTotal -= specialTxFee`). Confirm exact accounting with a regtest vector in P4.
+- Live value 2026-10-25: spork 22 = 25700 = `0x6464` → **futures fee 100 RTM, asset fee 100 RTM**.
+
+### 3.6 Assets (types 8–10 + transfer outputs)
+
+- **Asset ID = txid (hex) of the creating NewAsset transaction.**
+- A transfer output is a normal 25-byte P2PKH script followed by
+  `OP_ASSET_ID (0xbc) <push: 'r' 't' 'm' || CAssetTransfer> OP_DROP`.
+  `CAssetTransfer` = `assetId (string) | isUnique (bool) | [uniqueId u64 if isUnique] | nAmount i64`.
+- Detection must replicate `CScript::IsAssetScript` exactly: `size > 31`, byte[25] == `0xbc`, and the
+  `rtm` marker at index 27 (short push) **or** 28 (`size >= 105`, PUSHDATA1).
+- Consensus rules a sender must satisfy (`checkOutput`, `checkAssetsOutputs`):
+  - asset outputs carry **0 RTM** (`nValue == 0`);
+  - per asset ID, sum(inputs) == sum(outputs);
+  - unique-ID ranges `[uniqueId, uniqueId + nAmount/COIN)` in inputs must reappear exactly in outputs;
+  - `nAmount % 10^(8 - decimalPoint) == 0`, `decimalPoint <= 8` (`validateAmount`) → **sending needs the
+    asset's metadata**, not just the transfer data.
+- Bloom: `bloom.cpp` has no special-case for types 8–10 (it logs "Unknown special transaction type") but
+  output-script and outpoint matching still applies, so transfers *to us* are found. The creating
+  transaction of a foreign asset is **not** found by our filter → metadata resolver (§6.8).
+
+### 3.7 Sporks
+
+- `getsporks` → peers send `spork` messages: `nSporkID i32, nValue i64, nTimeSigned i64, vchSig`.
+- Mainnet/regtest signature: compact-signature over the Bitcoin-style message hash of
+  `to_string(id) + to_string(value) + to_string(time)` with magic `"DarkCoin Signed Message:\n"`;
+  recover the pubkey, `hash160` must equal the spork address. (Testnet uses `VerifyHash` over
+  `SHA256d(id, value, time)`.)
+- A spork is active when `nValue < adjustedNow` (strict, `CSporkManager::IsSporkActive`). Value-carrying
+  sporks like 22 pass the same test (25700 is a tiny "timestamp") and carry their data in the value.
+- IDs: 10001 INSTANTSEND_ENABLED, 10002 IS_BLOCK_FILTERING, 10016 QUORUM_DKG, 10018 CHAINLOCKS_ENABLED,
+  10021 SPECIAL_TX_FEE (spork 22), 10023 QUORUM_ALL_CONNECTED, 10025 QUORUM_POSE.
+- Spork 22 decode: futures fee = `value & 0xff`; asset fee = `(value >> 8) & 0xff` (whole RTM).
+
+### 3.8 Smartnode list (DIP4)
+
+- `getmnlistd(baseBlockHash, blockHash)` → `mnlistdiff`: `baseBlockHash, blockHash, cbTxMerkleTree (partial
+  merkle tree), cbTx, deletedMNs[], mnList[] (SML entries), deletedQuorums[(llmqType u8, quorumHash)],
+  newQuorums[CFinalCommitment]`. `baseBlockHash = 0` gives the full list.
+- Verify in this order:
+  1. `cbTxMerkleTree` proves `cbTx` is in block `blockHash` (merkle root == our header's `hashMerkleRoot`).
+  2. Apply diff to the stored list; SML merkle root (entries sorted by `proRegTxHash`, leaf = SHA256d of
+     the serialized SML entry) == `cbTx.merkleRootMNList`.
+  3. Active quorum set root (leaves = SHA256d of each serialized active `CFinalCommitment`, sorted) ==
+     `cbTx.merkleRootQuorums` (Core: `CalcCbTxMerkleRootQuorums`).
+- **Ordering gotcha:** every "sorted" / "lowest" on a 256-bit value in Core uses `base_blob::Compare` =
+  **`memcmp` over the raw stored bytes** (byte 0 first), *not* numeric order of the reversed hex string.
+  This applies to the SML sort, the quorum-root sort and quorum selection scores (§3.9).
+- Quorum public keys (48-byte BLS G1, legacy serialization) come from `newQuorums[].quorumPublicKey`.
+
+### 3.9 LLMQ signing, ChainLocks and InstantSend
+
+LLMQ types (`src/llmq/quorums_parameters.h`):
+
+| Type ID | Name | Mainnet params | size / threshold | DKG interval | Active signing quorums |
+|---|---|---|---|---|---|
+| 1 | `LLMQ_50_60` (InstantSend) | `llmq_3_60` | **3 / 2** | 30 blocks | 2 |
+| 2 | `LLMQ_400_60` (ChainLocks) | `llmq_20_60` | **20 / 12** (min size 15) | 360 blocks | 4 |
+| 3 | `LLMQ_400_85` | `llmq_20_85` | not used by the wallet | | |
+| 4 | `LLMQ_100_67` (platform) | `llmq_100_67_mainnet` | not used by the wallet | | |
+| 100 | `LLMQ_5_60` (regtest CL + IS) | `llmq_test` | 3 / 2 | 30 | 2 |
+| 101 | `LLMQ_TEST_V17` | | 3 / 2 | | |
+
+> Mainnet quorums are far smaller than Dash's (12-of-20 for ChainLocks, **2-of-3 for InstantSend**).
+> The UI therefore calls an IS lock "Instant" and reserves "Final" for ChainLocked (§6.3).
+
+Signing primitives (`quorums_signing.cpp`, `quorums_utils.cpp`):
+
+- `signHash = SHA256d(llmqType u8 || quorumHash || requestId || msgHash)`.
+- **Quorum selection** for a request at `signHeight` with `signOffset = 8`: take the
+  `signingActiveQuorumCount` most recent quorums mined at or before height `signHeight − 8`; score each as
+  `SHA256d(llmqType || quorumHash || requestId)`; the **lowest** score (raw-byte `memcmp` order, §3.8)
+  signs.
+- **ChainLock** (`clsig`: `nHeight i32, blockHash, sig[96]`): `requestId = SHA256d(ser_string("clsig") || nHeight)`,
+  `msgHash = blockHash`, `signHeight = nHeight`.
+- **InstantSend deterministic lock** (`isdlock`, needs protocol ≥ 70220): `nVersion u8 (=1), inputs[COutPoint],
+  txid, cycleHash, sig[96]`. `requestId = SHA256d(ser_string("islock") || inputs)`, `msgHash = txid`.
+  `cycleHash` = block hash at `quorumHeight = H − (H mod dkgInterval)`. If
+  `height(cycleHash) + dkgInterval < tipHeight`, then `signHeight = height(cycleHash) + dkgInterval − 1`;
+  otherwise use the current tip (`-1`).
+- **BLS**: Dash **legacy scheme only** (`fLegacyDefault = true`): 48-byte G1 public keys, 96-byte G2
+  signatures, legacy (chia) serialization and hash-to-curve. Rust backend: `dash-pkc` (`scheme_chia.rs`,
+  `chia_h2c.rs` over `blst`) — proven against captured mainnet ChainLocks in Phase 0.
+
+### 3.10 P2P messages Raptor Lite uses
+
+Framing: `magic[4] | command[12, NUL-padded] | length u32 | checksum = SHA256d(payload)[0..4] | payload`.
+
+| Purpose | Messages |
+|---|---|
+| Session | `version` (send protocol 70220, services 0, `relay = false` until filter loaded), `verack`, `ping`/`pong`, `addr`, `getaddr`, `reject` |
+| Headers | `getheaders` (≤ 2000 per reply), `headers`, `sendheaders` |
+| Discovery | `filterload`, `filteradd`, `filterclear`, `getdata(MSG_FILTERED_BLOCK=3)`, `merkleblock`, `tx`, `inv`, `notfound`, `mempool` |
+| Smartnodes/quorums | `getmnlistd`, `mnlistdiff` |
+| Finality | `clsig` (inv type 29), `isdlock` (31), legacy `islock` (30, decode only) |
+| Sporks | `getsporks`, `spork` (inv type 6) |
+| Ignore politely | `sendcmpct`, `senddsq`, `ssc`, governance, CoinJoin, `qsendrecsigs`, DKG messages |
+
+### 3.11 Bloom filters (BIP37)
+
+Standard BIP37: MurmurHash3 with seed `nHashNum * 0xFBA4C795 + nTweak`, max 36,000 bytes, max 50 hash
+functions, flags `BLOOM_UPDATE_NONE / ALL / P2PUBKEY_ONLY`. Raptor Lite uses `BLOOM_UPDATE_NONE` and inserts
+its own outpoints (§5.8). Raptoreum's low throughput (≈5.4M txs over 1.35M blocks) makes **high
+false-positive rates cheap**: a 2 % fp rate costs well under one extra tx per block.
+
+### 3.12 Fees and policy
+
+Min relay fee 1,000 sat/kB; dust relay fee 3,000 sat/kB; incremental relay 1,000 sat/kB; max standard
+tx 100,000 bytes; Core wallet min fee 1,000 sat/kB. Futures and asset-creation special fees come from
+spork 22 (§3.7).
+
+### 3.13 HD wallets and dumps
+
+- BIP39 (English list) → seed (PBKDF2-HMAC-SHA512, 2048 rounds, salt `"mnemonic" + passphrase`) → BIP32
+  master → **`m/44'/<coin>'/<account>'/<change>/<index>`** with coin 200 on mainnet (`hdchain.cpp`).
+- `dumpwallet` file (`src/wallet/rpcdump.cpp`) contains: header with best block height/time,
+  `# mnemonic: …`, `# mnemonic passphrase: …`, `# HD seed: <hex>`, `# extended private masterkey: …`,
+  per-account `# external chain counter: N` / `# internal chain counter: N`, then lines
+  `<WIF> <ISO8601 time> label=…|reserve=1|change=1 # addr=…` and `<script hex> <time> script=1 # addr=…`.
+  Key timestamps give the restore birthday; chain counters give the exact scan range.
+- Payment URI scheme: `raptoreum:` (`src/qt/guiutil.cpp`), BIP21-style query (`amount`, `label`, `message`).
+
+### 3.14 Peers and seeds
+
+Peer sources, in order of preference: cached good peers → smartnode list service addresses (every
+smartnode serves bloom) → curated seed list shipped in the binary (`xtask gen-seeds`) → DNS seed →
+`getaddr` gossip. Never fewer than 2 distinct /16 networks among outbound peers.
+
+### 3.15 Checkpoints in Core
+
+`{5145, 64c9cc82…1d9b}, {35000, b4fb191f…414f}, {61900, c146fc62…f25c}, {394273, 0dc274a2…dc04},
+{1352257, 4cd8ad75…6c97}`; `nMinimumChainWork` at 1352257 = `0x…1995158ec834f2`. Raptor Lite embeds its own
+denser table (every 10,000 blocks, §5.4) and checks it contains all of Core's.
+
+---
+
+## 4. Architecture
+
+### 4.1 Shape
+
+```
+                 ┌──────────────────────── rl-gui (Slint) ─────┐   ┌──── rl-cli ────┐
+                 │  views (.slint)  ←→  view-models (Rust)      │   │ clap, --json   │
+                 └──────────────────────────┬──────────────────┘   └───────┬────────┘
+                                            │  rl-core API (commands, events, queries)
+   ┌────────────────────────────────────────┴───────────────────────────────┴──────┐
+   │ rl-core: runtime owner, config, event bus, SyncCoordinator, WalletService     │
+   └───┬─────────────┬──────────────┬──────────────┬──────────────┬────────────────┘
+       │             │              │              │              │
+   rl-spv        rl-wallet      rl-electrum    rl-services     rl-store
+   headers, DGW  keys, ledger,  optional       price, update,  wallet.sqlite,
+   PoW policy,   coin select,   accelerator,   IPFS (SOCKS5)   secret vault
+   SML, CL, IS,  tx builder,    verified vs                    (Argon2id +
+   sporks, bloom futures,assets our headers                    XChaCha20-Poly1305)
+       │
+   rl-p2p  (tokio, framing, peers, SOCKS5)        rl-ghostrider (FFI → Core C/C++)
+       │                                          rl-bls (legacy BLS verify)
+   rl-primitives (encoding, hashes, header, tx, script, address, network params) ← everyone
+```
+
+### 4.2 Crates and owners
+
+| Crate | Responsibility | Lane / builder |
+|---|---|---|
+| `rl-primitives` | Consensus encoding (varint, `Encodable`/`Decodable`), `Hash256` (reversed display), sha256d/hash160, header, block, merkle + `PartialMerkleTree`, tx + special payloads, script, asset transfer, address/WIF, network params, `raptoreum:` URI. **No I/O.** | shared: `encoding`, `hash`, `network` frozen in P0; `block`, `merkle`, `special` → A; `tx`, `script`, `address`, `sighash` → B |
+| `rl-ghostrider` | `build.rs` compiles Core's GhostRider sources (mirroring `contrib/ghostrider-py/setup.py`) + C shim; `pub fn pow_hash(header: &[u8; 80]) -> Hash256`. The only crate with `unsafe` (FFI). | A |
+| `rl-bls` | `verify_legacy(pk48, msg32, sig96) -> bool` over `dash-pkc`; FFI fallback to Core's `src/dashbls` only if Phase 0 says so. | A |
+| `rl-p2p` | Message codec, peer connection state machine, `PeerManager` (slots, diversity, scoring, bans, address book), SOCKS5. | A |
+| `rl-spv` | Header store (`headers.dat`) + `chain.sqlite`, checkpoints, `HeaderChain`, DGW, PoW policy, SML + quorums, ChainLock/IS verification, sporks, bloom scanner, mempool watcher. | A |
+| `rl-electrum` | Electrum protocol 1.4 client (TCP/TLS), scripthash history, tx + merkle proofs, header checkpoint proofs; every result verified before use. | A |
+| `rl-store` | `wallet.sqlite` schema + migrations, secret vault, backups. | B |
+| `rl-wallet` | Keychain (BIP39/32/44), gap limit, watch-only, imports, ledger/state machine, balances, coin selection, tx builder/signer, futures, assets. | B |
+| `rl-services` | Fiat price, update check, IPFS preview fetcher; one HTTP client honouring SOCKS5 and toggles. | B |
+| `rl-core` | The API boundary for CLI/GUI/future mobile FFI. Owns the tokio runtime, wires spv ↔ wallet, emits events. | B (contract frozen in P0) |
+| `rl-cli` | `raptor-lite-cli` — every feature scriptable, `--json` output; the workers' main test surface. | B |
+| `rl-gui` | `raptor-lite` — Slint views + Rust view-models. | B (kit, home/receive/settings) + A (shell, onboarding, send, assets) in P5 |
+| `xtask` | Gates, vectors, regtest control, checkpoint/seed generation, bench, dist, upstream watch. | B |
+
+### 4.3 Layering (enforced by `cargo xtask deps-check`)
+
+```
+rl-primitives ← rl-ghostrider, rl-bls ← rl-p2p ← rl-spv ← rl-electrum
+rl-primitives ← rl-store ← rl-wallet
+rl-spv, rl-wallet, rl-electrum, rl-services, rl-store ← rl-core ← rl-cli, rl-gui
+```
+
+- `rl-wallet` never depends on `rl-p2p`/`rl-spv`; it consumes `RelevantTx`/`ChainEvent` values defined in
+  `rl-primitives::events` (frozen in P0). This keeps both lanes buildable in parallel.
+- `rl-gui` and `rl-cli` depend **only** on `rl-core` (+ `slint`/`clap`).
+- Chain state (`chain/`) is a disposable cache; wallet state (`wallets/*.sqlite`) is precious. Deleting
+  `chain/` must always be safe.
+
+### 4.4 Dependencies (pinned in `deps-allowlist.toml`; anything else needs a card that says so)
+
+Versions verified on crates.io 2026-10-25: `tokio 1.54`, `tokio-socks 0.5.3`, `bitcoin 0.32` (**only**
+`bip32`, `secp256k1`, `hashes`, `base58` modules — clippy `disallowed-types` bans its tx/block/address/
+network types), `bip39 3.0`, `dash-pkc =0.2.0-beta` (feature `bls`, `portable`; pinned exactly, vendored
+copy if it disappears), `rusqlite 0.41` (`bundled`), `argon2 0.6`, `chacha20poly1305 0.11`, `zeroize 1.9`,
+`thiserror 2`, `tracing 0.1`, `serde 1`, `reqwest 0.13` (rustls + socks), `slint =1.18.1`, `slint-build`,
+`i-slint-backend-testing =1.18.1` (dev), `qrcode 0.14`, `directories 6`, `cc 1.10`, `proptest 1.12`,
+`insta 1.49`, `cargo-fuzz 0.13` (tool). To be pinned in P0 at the then-current release: `rayon`, `ruint`
+(U256 for targets/chainwork), `rand`, `clap`, `assert_cmd`, `tokio-rustls`, `serde_json`, `tracing-subscriber`.
+
+### 4.5 Threads and runtime
+
+- `rl-core` owns one multi-threaded tokio runtime (network, timers, DB writes through a single writer task).
+- GhostRider verification runs on a dedicated `rayon` pool sized `max(1, cores − 2)`, low priority,
+  cancellable; it never blocks networking.
+- The Slint event loop owns the main thread. View-models receive events via
+  `slint::invoke_from_event_loop`, throttled to ≤ 10 updates/s per stream. Commands go
+  UI → `rl-core` via `tokio::spawn` handles; nothing heavy runs on the UI thread.
+
+### 4.6 Storage layout
+
+Data dir from `directories` (`RaptorLite`): Linux `~/.local/share/raptorlite/`, Windows
+`%APPDATA%\RaptorLite\`, macOS `~/Library/Application Support/RaptorLite/`.
+
+```
+<data>/<network>/
+  config.toml
+  chain/headers.dat        80-byte records, index = height − store_base_height (mmap'd)
+  chain/chain.sqlite       meta, checkpoints, chainlocks, SML snapshots, quorums, sporks, peers
+  wallets/<name>.sqlite    accounts, addresses, txs, coins, labels, asset_meta, futures, settings, vault
+  logs/raptor-lite.log     rotated; never contains secrets
+```
+
+Header pruning: after a scan completes, keep headers from (latest checkpoint − 60) to tip plus headers of
+blocks containing wallet txs (with their merkle proofs); older ranges can be re-fetched.
+
+### 4.7 `rl-core` API contract (frozen in P0-06; changes need a contract-change card reviewed by both lanes)
+
+```rust
+pub struct Core { /* runtime, services */ }
+
+impl Core {
+    pub fn start(cfg: CoreConfig) -> Result<Core, CoreError>;
+    pub async fn shutdown(self);
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event>;
+    pub fn snapshot(&self) -> Snapshot;                       // cheap, cached: balances, sync, tip, peers
+
+    // wallet lifecycle
+    pub async fn create_wallet(&self, req: CreateWallet) -> Result<WalletInfo, CoreError>;   // returns words once
+    pub async fn restore_wallet(&self, req: RestoreWallet) -> Result<WalletInfo, CoreError>; // words|xpub|dumpwallet|wif
+    pub async fn unlock(&self, password: SecretString) -> Result<(), CoreError>;
+    pub async fn lock(&self);
+
+    // queries
+    pub async fn history(&self, q: HistoryQuery) -> Vec<TxSummary>;
+    pub async fn tx_detail(&self, txid: Txid) -> Option<TxDetail>;
+    pub async fn assets(&self) -> Vec<AssetBalance>;
+    pub async fn futures(&self) -> Vec<FutureLock>;
+    pub async fn receive_address(&self, label: Option<String>) -> Address;
+
+    // spending: build → review → confirm
+    pub async fn draft_send(&self, req: SendRequest) -> Result<Draft, CoreError>;            // RTM, optional future
+    pub async fn draft_asset_send(&self, req: AssetSendRequest) -> Result<Draft, CoreError>;
+    pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError>;
+
+    // settings
+    pub async fn set_settings(&self, s: Settings) -> Result<(), CoreError>;
+}
+
+pub enum Event {
+    Sync(SyncProgress),                  // phase, height, target, peers, eta
+    Tip { height: u32, hash: BlockHash, chainlocked: bool },
+    TxChanged(TxSummary),
+    BalanceChanged(Balances),
+    PeersChanged(PeerSummary),
+    Warning(CoreWarning),                // e.g. "only 1 peer", "Electrum disagreed with P2P"
+}
+```
+
+`Draft` carries inputs, outputs, `miner_fee`, `special_fee` (futures), size, and warnings; nothing is
+broadcast without `confirm`. The same API is what a future `uniffi` mobile binding wraps.
+
+---
+
+## 5. Sync and verification
+
+### 5.1 Chain of trust
+
+```
+embedded checkpoint (in signed binary)
+  └─► headers linked by SHA256d, nBits = DGW(prev 60), PoW sampled (§5.5)
+        └─► coinbase CbTx proven in header (partial merkle tree)
+              └─► merkleRootMNList / merkleRootQuorums  ─► quorum public keys
+                    └─► ChainLock on tip verified (12-of-20 BLS threshold sig)  ⇒ FINAL
+                    └─► isdlock on tx verified (2-of-3)                          ⇒ INSTANT
+        └─► merkleblock proofs for our txs (PMT vs header merkle root)            ⇒ CONFIRMED
+```
+
+### 5.2 Startup sequence
+
+1. Load config; open `chain.sqlite`, `headers.dat`, wallet DB. Render cached balances immediately.
+2. Connect up to 8 outbound peers (§5.3). In parallel, if Electrum is enabled, connect one server.
+3. Header sync to the best tip (§5.4); PoW policy runs behind it (§5.5).
+4. `getmnlistd` from the last verified SML block to `tip − 8`; verify (§3.8); update quorum history.
+5. `getsporks`; verify; cache.
+6. Request/await the ChainLock for the tip; verify; pin.
+7. Load bloom filters on scan peers; scan merkleblocks from the wallet's `scanned_height` (or birthday).
+8. `mempool`, then steady state: `sendheaders` announcements → fetch filtered block; `inv` for
+   `clsig`/`isdlock`/`tx` → fetch + verify.
+
+### 5.3 Peers
+
+- 8 outbound slots: ≥ 2 distinct /16s; prefer smartnode addresses once the SML is known; ≤ 2 peers per /16.
+- Scoring: handshake latency, header-sync throughput, merkleblock throughput, bad data → ban 24 h
+  (invalid PoW in tip window, invalid PMT, bad signatures, malformed messages).
+- Stall detection: a peer that hasn't advanced a requested range in 10 s loses the range to another peer.
+- SOCKS5: all P2P, Electrum and services traffic goes through the proxy when set; DNS is resolved through
+  the proxy (no local DNS leaks).
+
+### 5.4 Header sync
+
+- Embedded checkpoint table every 10,000 blocks (height, hash, nBits, time, chainwork), plus the 60
+  headers before the newest checkpoint. Generated by `cargo xtask gen-checkpoints`, which fetches headers
+  from two independent sources (P2P peers and ElectrumX), verifies linkage, DGW and full GhostRider PoW
+  once at build time, and asserts Core's checkpoints (§3.15) are included.
+- **New wallet:** start at the newest checkpoint (typically < 50k headers ≈ 4 MB to tip).
+- **Restore with birthday B:** start at the checkpoint ≤ B − 1 day.
+- **Full history:** segmented parallel download — each 10k-block segment between consecutive embedded
+  checkpoints goes to a different peer (`getheaders` locator = segment start; must end exactly at the next
+  checkpoint hash). Segments verify independently, so 8 peers fetch ~117 MB of headers concurrently.
+- Fork choice: most chainwork, but **never reorg below a ChainLocked block**.
+
+### 5.5 PoW verification policy
+
+GhostRider is expensive by design. Policy (constants finalized in ADR-0002 from the Phase 0 benchmark):
+
+| Range | Rule |
+|---|---|
+| Headers before the newest embedded checkpoint | Linkage + DGW only (PoW was fully verified at build time). |
+| Last `TIP_WINDOW = 720` headers (≈ 1 day) and every new header | **Always** full GhostRider verification before the header counts toward "synced". |
+| Other post-checkpoint headers | Random sample `1/SAMPLE` (start at 1/32) verified in the background; any failure → ban peer, drop branch, resync from another peer. |
+| "Paranoid" setting (off by default) | Verify everything, in the background. |
+
+### 5.6 Smartnode list and quorums
+
+- Persist SML snapshots every 1,000 blocks plus the latest; quorums keyed by mined height.
+- To verify a signature at `signHeight`, the client needs the active quorum set at `signHeight − 8`. If
+  the stored history doesn't cover it, request `getmnlistd(nearest stored, block(signHeight − 8))`.
+- DIP4 trust: quorum keys are trusted because `merkleRootQuorums` is committed in a coinbase inside our
+  verified header chain (miners/full nodes validate commitments). Verifying commitment aggregate
+  signatures directly is a post-v1 "paranoid" option.
+
+### 5.7 ChainLocks
+
+Accept a `clsig` when: header at `nHeight` is known and equals `blockHash` (or fetch headers first),
+quorum selected per §3.9 verifies the signature, and `nHeight` ≥ the last ChainLock. Effects: mark the
+block and ancestors final, prune competing branches, emit `Tip { chainlocked: true }`. A tip that hasn't
+received a ChainLock within 15 minutes produces a `Warning`, not an error.
+
+### 5.8 Wallet discovery: hardened bloom scanning
+
+- Elements: hash160 of every derived pubkey in the gap window (both chains), plus our unspent outpoints
+  (we insert them ourselves; `BLOOM_UPDATE_NONE`), plus watched asset IDs during metadata lookups.
+- **Privacy hardening:** fp rate 2 % by default (cheap on this chain, §3.11); filters are split across ≥ 2
+  scan peers with the element set partitioned and padded with decoy elements; `nTweak` re-randomised and
+  filters reloaded on every reconnect and every 500 blocks scanned; never send the same full element set to
+  two peers.
+- Pipeline: `getdata` 500 `MSG_FILTERED_BLOCK`s per batch, up to 4 batches in flight per peer, 4 scan peers.
+  Each `merkleblock` must verify (PMT → header merkle root) before its txs are accepted. Txs listed in
+  the PMT but not delivered are re-requested from another peer.
+- Gap limit 50 (default), "deep scan" 1000. When a used address extends the window, the filter is
+  extended (`filteradd` on a fresh peer) and the affected range re-scanned.
+- Missing-tx defence: after a full scan, a second peer re-scans the last 2,000 blocks with a different
+  filter partition; disagreement → warning + re-scan on a third peer.
+
+### 5.9 Mempool and InstantSend
+
+- After `filterload`, send `mempool`. Unconfirmed txs from a single peer are "Unverified" until a second
+  peer relays them, an IS lock verifies, or a block includes them.
+- `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
+- Own broadcasts go to 2 peers; success = `inv` echo from a third peer or an IS lock. Rebroadcast on new
+  connections until mined; drop after 48 h if never seen (user is told).
+
+### 5.10 Reorgs
+
+On a reorg (never past a ChainLock): roll the ledger back to the fork point, mark affected txs
+"Unconfirmed", re-scan the new branch, and emit `TxChanged` for each. Coinbase/futures maturity is
+recomputed from the new heights.
+
+### 5.11 Electrum accelerator (optional, off by default; offered prominently on Restore)
+
+- Uses `blockchain.scripthash.get_history`/`listunspent`/`subscribe`, `blockchain.transaction.get`,
+  `blockchain.transaction.get_merkle`.
+- **Every Electrum fact is proven:** a tx counts only after its merkle branch verifies against a header
+  we hold. For old heights we don't hold, use `blockchain.block.header(height, cp_height)` and verify the
+  branch against the **header-merkle root embedded with each checkpoint** (computed by `gen-checkpoints`).
+  That lets a full-history restore finish in seconds without downloading 117 MB of headers.
+- Oracle mode: tests (and a hidden diagnostics view) compare Electrum's view of a watch-only wallet with the
+  P2P scan; disagreement is a bug or an attack and is reported.
+
+### 5.12 What an attacker can and can't do
+
+| Attacker | Can | Cannot / mitigation |
+|---|---|---|
+| One malicious peer | Withhold txs; send junk; delay | Fake a confirmed tx (PMT + header proof); fake finality (BLS). Multi-peer scans and re-scans catch withholding. |
+| Eclipse (all peers hostile) | Feed a private chain with real-looking headers | Can't pass the tip-window PoW at real difficulty or forge a 12-of-20 ChainLock; missing ChainLocks raise a warning; Electrum header cross-check (when enabled) detects divergence. |
+| Electrum operator | Withhold history, lie about mempool | Can't fake confirmed txs (proofs); P2P remains source of truth. |
+| Network observer | See you use Raptoreum; correlate addresses via bloom filters | SOCKS5/Tor, high fp rate, partitioned filters. Residual risk is documented. |
+| Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; merchant-grade finality = ChainLock (12 of 20). |
+
+---
+
+## 6. Wallet design
+
+### 6.1 Keys and derivation
+
+- Create: 24 words by default (12 optional), optional BIP39 passphrase ("25th word") behind an Advanced
+  toggle. Account 0, path `m/44'/200'/0'/{0,1}/i` on mainnet.
+- Restore presets: **Raptoreum Core** (`m/44'/200'/a'`), custom path. Third-party wallets' paths are
+  researched in P4 and added as presets only when verified with a real seed vector.
+- Watch-only: import an account xpub (Core `xpub` versions on mainnet) or a list of addresses.
+- Imported keys (WIF/dumpwallet) live in an "Imported" pseudo-account; sweeping into the HD account is
+  offered, never automatic.
+
+### 6.2 Secrets at rest
+
+- Vault blob in `wallet.sqlite`: Argon2id (m = 64 MiB, t = 3, p = 1; ADR records the final values and
+  measured unlock time < 1 s) → 32-byte key → XChaCha20-Poly1305 over the serialized secrets (mnemonic,
+  passphrase, imported WIFs). Fresh 24-byte nonce per write.
+- Account xpubs, addresses and history are stored unencrypted so the wallet can sync and display while
+  locked (Settings → "Require password to open" encrypts the whole metadata set too; post-v1 if SQLCipher
+  is needed).
+- Secrets in memory: `Zeroizing<…>`/`SecretString`; no `Debug`/`Display` on secret types; auto-lock after
+  10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF.
+
+### 6.3 Transaction and coin states
+
+```
+Unverified ─(2nd peer / own broadcast)→ Pending ─(isdlock ok)→ Instant ─(in block)→ Confirmed(n) ─(ChainLock)→ Final
+     │                                     │                       │                     │
+     └──────────────(conflict seen / dropped 48 h)──────────→ Conflicted / Dropped       └─(reorg)→ Pending
+```
+
+Coin flags, independent of tx state: `Immature` (coinbase < 100 conf), `FutureLocked { until_height,
+until_time }` (spendable when either passes), `Asset { id, amount, unique_range }` (0 RTM; never used as
+an RTM input), `Frozen` (user coin control).
+
+### 6.4 Balances shown
+
+- **Available** = Confirmed + Final + Instant (incoming) + own unconfirmed change.
+- **Pending** = Unverified + Pending incoming.
+- **Locked** = FutureLocked + Immature, each with the next unlock time.
+- Assets are listed separately per asset ID (name, decimals, NFT IDs).
+
+### 6.5 Coin selection and fees
+
+- Branch-and-bound (exact match, no change) with a largest-first fallback; never selects `Asset`,
+  `FutureLocked`, `Immature`, `Frozen` or `Unverified` coins.
+- Fee presets: Economy 1,000 / Normal 2,000 / Priority 5,000 sat/kB (Raptoreum has no fee market at
+  current volume; presets are revisited if mempool pressure appears). Custom fee allowed ≥ min relay.
+- Change to a fresh internal-chain address; no change below dust (3,000 sat/kB rule) — add it to the fee instead.
+
+### 6.6 Building and signing
+
+P2PKH inputs only (v1). Legacy sighash including `vExtraPayload` for type-7 txs (§3.4). RFC 6979
+deterministic low-S signatures. Every built tx is re-parsed and its signatures re-verified locally before
+it can be confirmed.
+
+### 6.7 Futures
+
+- Send form: recipient, amount, unlock rule — "on date/time", "after N blocks", or both ("whichever comes
+  first"); shows the **special fee from spork 22** (100 RTM today) above the miner fee with a warning.
+- Build: `nVersion 3, nType 7`, payload per §3.5 with `lockOutputIndex` = recipient output index,
+  `fee` = spork 22 value, `inputsHash` over the final input set.
+- Receive: a type-7 tx paying us at `lockOutputIndex` creates a `FutureLocked` coin. Countdown =
+  `min(time_trigger, height_trigger)` estimated with 120 s blocks; switches to spendable at the first trigger.
+
+### 6.8 Assets: hold and send
+
+- Detect transfer outputs (§3.6) to our addresses; track per-asset balances and unique-ID ranges.
+- **Metadata resolver** (needed for display and for valid amounts): local cache → Electrum
+  `transaction.get(assetId)` + merkle proof against our headers (verified) → explorer API (marked
+  "unverified") → raw ID only. Sending an asset is **disabled until its decimals are known from a verified
+  source**.
+- Send: select asset coins for the amount (and exact unique ranges for NFTs), add an asset change output to
+  self, fund the miner fee with separate RTM inputs, outputs with 0 RTM. Validate amount against decimals
+  locally before building.
+
+### 6.9 Import and restore
+
+- Words → choose birthday ("I created it around …" month picker, or "unknown → full history") → choose
+  "Private (P2P)" or "Fast (Electrum, verified)".
+- `dumpwallet` file: parse mnemonic/HD seed/xprv, chain counters (exact scan range), WIF lines with times
+  (birthday = earliest key time − 1 day), labels → address book.
+- Single WIF: imported key; scan from a user-given date or full history.
+
+### 6.10 Outbound services (on by default, each toggleable, all through SOCKS5 when set)
+
+| Service | Default source (verified in card P4-B4) | Notes |
+|---|---|---|
+| Fiat price | CoinGecko simple-price API | Currency selectable; 5 min cache; failure shows "—". |
+| Update check | GitHub Releases API of the Raptor Lite repo | Daily; shows release notes link; never auto-installs. |
+| IPFS previews | Configurable gateway | Only for asset `referenceHash` values that parse as CIDs; raster images only (PNG/JPEG/WebP/GIF), ≤ 2 MB, ≤ 2048 px; never SVG/HTML. |
+
+First-run onboarding has one plain screen listing these with toggles.
+
+---
+
+## 7. UI (Slint)
+
+### 7.1 Principles
+
+One primary action per screen; amounts large and legible; every RTM-specific concept (Instant, Final,
+Future, Asset) gets a one-line explanation on first sight; no modal dead-ends; keyboard-first on
+desktop; dark and light themes; animations 150–200 ms, never blocking input.
+
+### 7.2 Screens
+
+| Screen | Contents |
+|---|---|
+| Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday, Private vs Fast, path preset) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
+| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · Final #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
+| Activity | Filterable list; status badges Unverified/Pending/Instant/Confirmed n/Final; futures countdowns; asset rows |
+| Tx detail | Amounts, fee breakdown, confirmations, IS/CL proof status, inputs/outputs, label, explorer link (opt-in) |
+| Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander, review sheet with full fee breakdown, password confirm |
+| Receive | QR, address, copy, new address, label, amount request → URI |
+| Futures | Incoming/outgoing locks with unlock rules and countdowns |
+| Assets | Balances, NFT IDs, IPFS preview, Send asset |
+| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words), backup/export, About (includes `AboutSlint`) |
+
+### 7.3 Design system
+
+`ui/theme.slint` holds tokens: colors (semantic: `bg`, `surface`, `text`, `muted`, `accent`,
+`success`, `warning`, `danger`, `final`, `instant`), spacing on a 4 px grid, radii, typography scale, motion
+durations. Accent colour taken from Raptoreum brand assets (confirm usage rights; fall back to a neutral
+accent). Embedded fonts must be OFL/Apache-licensed.
+
+Component kit (`ui/components/`): `Button`, `IconButton`, `Card`, `AmountText`, `AmountInput`,
+`AddressInput`, `Badge`, `SyncPill`, `ListRow`, `Sheet`, `Toast`, `QrView`, `Skeleton`, `Countdown`, `Toggle`,
+`Field`.
+
+### 7.4 Code structure
+
+```
+crates/rl-gui/
+  build.rs                 slint-build compiles ui/app.slint
+  ui/app.slint             window + router
+  ui/theme.slint
+  ui/components/*.slint
+  ui/screens/*.slint       thin: layout + bindings only
+  src/main.rs              starts Core on its runtime, Slint on main thread
+  src/vm/*.rs              one view-model per screen: owns Slint globals/models, calls Core, formats data
+  tests/ui_*.rs            headless UI tests (i-slint-backend-testing)
+```
+
+Rule: **no business logic in `.slint` files**. Formatting (amounts, dates, statuses) happens in Rust
+view-models and is unit-tested.
+
+### 7.5 Making Slint safe for local models
+
+1. **P5-B0 writes `docs/slint-cookbook.md`** first: ~25 patterns verified against `slint =1.18.1`
+   (properties, two-way bindings, callbacks, globals, `VecModel`, `ListView`, `PopupWindow`, `TextInput`
+   validation, animations, theming, images from Rust, `invoke_from_event_loop`). Each pattern has a compiling
+   example and a UI test. Cards must reuse cookbook patterns; new patterns get added to the cookbook in the
+   same card.
+2. Headless UI tests with `i-slint-backend-testing`: find elements by `accessible-label`, click, type,
+   assert text/visibility. Every screen ships with tests for its happy path and one error path.
+3. Version pinned exactly; `slint` upgrades are their own card.
+4. Reviewers run the UI tests and also render each screen with the software renderer to PNG for
+   `PHASE_REPORT.md` (visual evidence for you, not a pass/fail gate).
+
+### 7.6 Licensing obligations
+
+MIT for our code. Slint under its Royalty-free Desktop/Mobile/Web license: include the `AboutSlint` widget
+(or the attribution it requires) in About and a "Made with Slint" note in the README. P6-B2 re-reads the
+current license text and confirms compliance. `cargo-about` generates `THIRD_PARTY_LICENSES.html`
+(GhostRider sources: MIT; CryptoNight code: BSD-3 — notices kept).
+
+---
+
+## 8. Security
+
+### 8.1 Threat model (summary)
+
+Assets to protect: seed/keys, correctness of balances, user privacy. Adversaries: malicious peers, eclipse
+attackers, Electrum operator, network observers, malware on the host (out of scope beyond encryption at
+rest and auto-lock), supply-chain compromise, **and our own build process** (LLM-written code).
+
+### 8.2 Non-negotiable rules
+
+- No secret ever in logs, errors, events, panics, or CLI output (except the explicit `show-words` command
+  with confirmation).
+- All network input is untrusted: length-checked decoding with hard caps (message ≤ 32 MB, header batch ≤
+  2000, PMT depth bounded), no panics on malformed data (fuzzed).
+- Signatures re-verified after signing; built txs re-parsed before confirm.
+- No `unsafe` outside `rl-ghostrider` (and `rl-bls` only if the FFI fallback is chosen).
+
+### 8.3 Supply chain
+
+`cargo-deny` (advisories, licenses, bans, sources = crates.io only), `deps-allowlist.toml`, `Cargo.lock`
+committed, vendored C sources pinned to the upstream commit with a hash manifest. Releases: SHA256SUMS +
+minisign signature, built from a tagged commit.
+
+### 8.4 Funded mainnet test wallet (your decision: allowed, so here are the guard rails)
+
+- **You** create it at the Phase 3 gate with the Phase 2 CLI (`raptor-lite-cli create --network mainnet
+  --wallet rl-test`), on your own terminal, and fund it. Suggested balance: enough for fees plus one Futures
+  test (100 RTM special fee at today's spork 22) — e.g. ~250 RTM.
+- Its password lives in `~/.config/raptor-lite-tests/mainnet.env` (`chmod 600`, outside the repo):
+  `RL_TEST_WALLET=rl-test`, `RL_TEST_PASSWORD=…`.
+- Spend tests run **only** inside `cargo xtask gate phase` (sets `RL_ALLOW_MAINNET_SPEND=1`); build and
+  review cards are forbidden from running them (AGENTS.md rule + the test refuses without the variable).
+- Harness caps: ≤ 5 RTM moved per run (Futures test exempt, run once per P4 gate), every send returns to the
+  same wallet (only fees are lost), and the run aborts if the balance is below a floor.
+- `gitleaks`-style pre-commit scan + a test that fails if any BIP39 word sequence ≥ 12 words or any WIF
+  appears in the repo.
+- Accepted residual risk: a worker could read the env file. Keep the balance small.
+
+---
+
+## 9. Testing and gates
+
+### 9.1 Pyramid
+
+1. Unit + property tests per crate (`proptest` for encoders, DGW, coin selection, state machine).
+2. Golden vectors (§9.2) — the backbone; most consensus code is "decode/compute X, compare to Core".
+3. Fuzz targets (`cargo-fuzz`): p2p frame, every message decoder, tx decoder, PMT, mnlistdiff,
+   dumpwallet parser, URI parser.
+4. Regtest end-to-end via `raptor-lite-cli --json` against a real `raptoreumd` with smartnodes (§9.3).
+5. Mainnet read-only suite and the gated spend suite (§9.4).
+6. Headless UI tests (P5+).
+7. Benchmarks against §2.3 budgets.
+
+### 9.2 Golden vectors (`test-vectors/`, locked by `test-vectors/LOCK.sha256`)
+
+Each JSON file records `source` (exact command/RPC/tool and commit), `captured_at`, and the data.
+Changing a vector requires a **vector card** that states provenance; review cards check the LOCK diff.
+
+| Set | Source | Used by |
+|---|---|---|
+| `headers/` mainnet ranges (genesis+2100, around each Core checkpoint, recent 2100) | ElectrumX `blockchain.block.headers` cross-checked with P2P `getheaders` | P1-A1, P2-A2/A3 |
+| `ghostrider/` ≥ 2,000 headers sampled across history (+ all regtest early headers) | `contrib/ghostrider-py` built from `458a069` | P0-02, P2-A4 |
+| `dgw/` (height → expected nBits) for 2,100 consecutive + heights 0–200 | mainnet headers | P2-A3 |
+| `tx/` raw txs of types 0, 1–6 (sampled), 7, 8, 9, 10, asset transfers | regtest node RPC + mainnet samples | P1-B1, P1-A2 |
+| `sighash/` signed regtest txs (incl. type 7) with keys | regtest node wallet | P1-B3 |
+| `keys/` mnemonic → addresses (both chains, 0..49) on mainnet path | `raptoreumd -connect=0` mainnet-mode wallet with `-mnemonic` | P2-B2 |
+| `dumpwallet/` real dump files (regtest + offline mainnet-mode) | node RPC | P2-B3 |
+| `sporks/` captured live spork messages | `tools/vectors/capture_p2p.py` | P3-A3 |
+| `mnlistdiff/` full + incremental diffs with expected roots | P2P capture (mainnet) + regtest | P1-A2, P3-A1 |
+| `clsig/` mainnet ChainLocks + the quorum keys at sign height | P2P capture | P0-04, P3-A2 |
+| `isdlock/` regtest locks (+ mainnet opportunistic) | regtest harness | P3-A5 |
+| `bloom/` BIP37 vectors + Raptoreum-captured filterload | BIP37 + capture | P3-A4 |
+| `assets/` transfer scripts (short + PUSHDATA1 forms), NewAsset payloads | regtest `createasset`/`sendasset` | P1-B2, P4-B2/B3 |
+| `futures/` future txs + spendability timeline | regtest | P4-B1 |
+
+### 9.3 Regtest harness (`tools/regtest/`)
+
+- `build-raptoreumd.sh`: builds `develop@458a069` in WSL per `doc/build-unix.md`
+  (`sudo apt-get install curl build-essential libtool autotools-dev automake pkg-config python3 bsdmainutils
+  bison` + the `depends` system), `--without-gui`, installs to `~/.cache/raptor-lite/raptoreumd/458a069/`.
+  Idempotent; prints the binary path.
+- `rl_env.py`: subclasses Core's `RaptoreumTestFramework` (vendored from the same commit, MIT): starts a
+  controller + 4 smartnodes, activates DIP3, mines an `LLMQ_5_60` quorum, enables sporks (IS, CL, 22),
+  funds a faucet, writes `regtest-env.json` (P2P/RPC ports, faucet RPC creds), and stays up until killed.
+- `cargo xtask regtest up|down|status|mine N|fund ADDR AMT|mocktime +SECS|create-asset|send-asset`.
+- E2E tests read `regtest-env.json` and drive `raptor-lite-cli --network regtest --connect 127.0.0.1:<port>`.
+
+### 9.4 Mainnet suites
+
+- `mainnet-ro` (from P2): handshake ≥ 3 peers; header sync newest-checkpoint → tip within budget; SML roots
+  verify; ≥ 1 live ChainLock verifies within 10 min; the **watch set** — 3 public mainnet addresses with
+  10–200 txs each, picked in P0-07 and stored in `test-vectors/mainnet/watch.json`, plus the test wallet's
+  xpub from P3 on — has balance and history equal to the live Electrum oracle; bloom privacy stats recorded.
+- `mainnet-spend` (from P3, gated): self-send 0.1 RTM → see it Instant → Confirmed → Final; P4 adds one
+  Future to self (unlock after 2 blocks) and, if the test wallet holds an asset, an asset self-transfer.
+
+### 9.5 Gates
+
+| Gate | Run by | Command | Contents |
+|---|---|---|---|
+| **G0 card** | builder before each commit, reviewer always | `cargo xtask gate card --crate <c> --card <ID>` | `fmt --check`; `clippy -D warnings`; crate tests; `deps-check`; `unsafe-check`; no new `#[ignore]`/`todo!()`/`unimplemented!()` vs `main`; vectors LOCK unchanged; changed files ⊆ card's owned globs (`.cards/<ID>.owns`) |
+| **G1 integrate** | integrate card | `cargo xtask gate workspace` | G0 for all crates + `cargo doc -D warnings` + `cargo deny check` + regtest E2E suite + vector suite |
+| **G2 phase** | phase-gate card | `cargo xtask gate phase --phase N` | G1 + `mainnet-ro` (P2+) + `mainnet-spend` (P3+) + `bench --check` (P2+) + fuzz smoke 60 s/target + upstream watch + writes `reports/PHASE_N_REPORT.md` and tags `phase-N` |
+
+Because you push on green gates alone, G2 must **fail closed**: a skipped suite is a failure unless the
+phase profile explicitly excludes it.
+
+### 9.6 Machine-enforced rules (so the model can't "pass" by cheating)
+
+`#![forbid(unsafe_code)]` in every crate but `rl-ghostrider`; clippy `disallowed-types`/`disallowed-methods`
+(bitcoin tx/block/address types, `std::process::exit` in libs, `unwrap`/`expect` in lib code via
+`clippy::unwrap_used = deny`); `deps-allowlist.toml`; owned-files check; vectors LOCK; ignore/todo diff
+check; `cargo deny`; secret scan.
+
+---
+
+## 10. Swarm operating manual (2 workers, 2 GPUs)
+
+### 10.1 Roles
+
+| Who | Runs on | Does |
+|---|---|---|
+| You | — | Approve the plan, create/fund the mainnet test wallet (P3), push phases to GitHub, unblock "needs-human" cards. |
+| Hermes orchestrator (`default`) | GPU0 :8000 | At each phase start: expand §11 rows into full card bodies (`docs/cards/PN.md`, committed to `main`), show you the graph, create the cards, subscribe Discord #kanban, create fix cards, report results. Loads skill `qwen-swarm`. |
+| `worker-gpu0` | GPU0 :8000 | **Lane A builder** (chain); reviewer for lane B cards. |
+| `worker-gpu1` | GPU1 :8001 | **Lane B builder** (wallet & app); reviewer for lane A cards; **integrate + phase gate** cards. |
+| Subagents (`delegate_task`) | GPU1 :8001 | Short evaluation tasks inside a card (§10.5). |
+
+### 10.2 Lanes keep the GPUs busy and the files disjoint
+
+- Lane A owns `crates/{rl-ghostrider,rl-bls,rl-p2p,rl-spv,rl-electrum}`,
+  `crates/rl-primitives/src/{block,merkle,special}`, `tools/vectors/`.
+- Lane B owns `crates/{rl-store,rl-wallet,rl-services,rl-core,rl-cli,rl-gui}`,
+  `crates/rl-primitives/src/{tx,script,address,sighash}`, `tools/regtest/`, `xtask/`. Lane A's tools
+  (checkpoint/seed generators, GhostRider bench) live as bins/examples inside lane-A crates; P0-01 pre-wires
+  the `xtask` dispatchers so lane A never edits `xtask/`.
+- Frozen shared files (`rl-primitives/src/{encoding,hash,network,events}.rs`, `rl-core/src/api.rs`) change
+  only through a **contract-change card**: built by either lane, reviewed by the other, merged before
+  dependent cards start.
+- In each wave, one lane-A build and one lane-B build run together; when they finish, their reviews run
+  crossed (A's review on GPU1, B's on GPU0). `kanban.max_spawn = 2` keeps it to two at a time.
+
+```
+wave:   1            2              3            ...      last
+GPU0:  A-build  →  B-review   →  A-build   →  …      (B-review)
+GPU1:  B-build  →  A-review   →  B-build   →  …      integrate → phase gate
+```
+
+### 10.3 Card lifecycle
+
+1. **Build** (`swarm/<slug>` worktree): read the card + the listed spec files → write tests first
+   (vectors), then code → `cargo xtask gate card` green → commit(s) → `kanban_complete` with a summary and
+   the gate output tail.
+2. **Review** (other GPU, same worktree): run G0; read `git -C <wt> diff main...`; spawn one adversarial
+   subagent (§10.5); any finding must come with a failing test or exact repro command. Clean →
+   `kanban_complete {"approved": true, "tests_passed": N}`. Otherwise commit the failing tests,
+   `kanban_block` reason `changes-requested`, create fix card → original builder, then a fresh review.
+   **Max 2 fix rounds**, then block for you.
+3. **Integrate** (GPU1, repo root): merge each approved `swarm/*` branch with `--no-ff` in dependency order,
+   resolve conflicts, run G1, `git push origin main` (the local bare repo), remove merged worktrees.
+4. **Phase gate** (GPU1): run G2, write `reports/PHASE_N_REPORT.md` (Appendix C), tag `phase-N`, push tag to
+   `origin`. Discord gets the completion notice → you push to GitHub (§10.6).
+
+### 10.4 Card sizing for a 27B model with 64 iterations
+
+- One card = one module or one vertical slice: ≤ ~500 changed lines including tests, ≤ 6 owned files.
+- Reading budget ≤ ~30k tokens: the card names the exact spec files and at most 3 source files to read.
+- If a card can't reach green within its run, the worker commits WIP, writes what's left in the card
+  comment, and blocks with `needs-split`; the orchestrator splits it.
+- Every card body is self-contained (the worker has no memory of this plan beyond what the card and
+  `AGENTS.md` say).
+
+### 10.5 Subagents: when and how
+
+Subagent calls go to the single-lane :8001 server shared with `worker-gpu1`, so keep them short and few:
+at most 2 per card, one at a time.
+
+| Use | Prompt shape |
+|---|---|
+| Spec cross-check (reviews) | "Here is `docs/spec/09-llmq.md` §ChainLocks and this diff. List every place the code differs from the spec, with file:line. No style comments." |
+| Adversarial tests (reviews) | "Write up to 5 tests that should fail against this implementation of X. Return only test code." → reviewer runs them. |
+| Vector re-derivation (builds) | "Using `raptoreumd` RPC at <port>, recompute expected values for these 3 inputs." |
+| Error triage (builds) | "Here is the failing test output and the function. Give the most likely cause in ≤ 5 lines." |
+
+### 10.6 Git flow
+
+```
+/home/superinodez/git/raptor-lite.git      bare "origin" (local) — integrate cards push main + tags here
+/home/superinodez/src/raptor-lite          main checkout (only integrate/gate cards touch it)
+/home/superinodez/src/raptor-lite/.worktrees/<slug>   per-card worktrees, branch swarm/<slug>
+GitHub                                       remote "github", pushed by you only
+```
+
+- Commit message: `[P2-A3] spv: DGW v3 retarget` + body + trailer `Card: P2-A3`.
+- After each green phase gate, you run (your SSH key's password is entered by you):
+  ```bash
+  git -C ~/src/raptor-lite push github main --follow-tags
+  ```
+- One-time: `git -C ~/src/raptor-lite remote add github git@github.com:<you>/raptor-lite.git`.
+
+### 10.7 Orchestrator prompt per phase
+
+> Use the qwen-swarm skill. Repo: /home/superinodez/src/raptor-lite. Build Phase N of Raptor Lite exactly
+> as `docs/PLAN.md` §11 Phase N describes. First write every card body (template: `docs/PLAN.md`
+> Appendix B) into `docs/cards/PN.md`, commit it to main, and show me the card graph. Then create the
+> cards (build → cross-review → integrate → phase gate), subscribe #kanban to each, and report.
+
+### 10.8 One-time prerequisites (you, before Phase 0)
+
+```bash
+sudo apt-get install -y build-essential pkg-config libssl-dev clang cmake mold python3-dev python3-venv mingw-w64 libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev curl libtool autotools-dev automake bsdmainutils bison
+```
+```bash
+cargo install sccache cargo-deny cargo-about cargo-fuzz --locked
+```
+```bash
+rustup toolchain install nightly --profile minimal
+```
+```bash
+mkdir -p ~/src/raptor-lite ~/git && git init --bare ~/git/raptor-lite.git
+```
+
+Then copy this file to `~/src/raptor-lite/docs/PLAN.md`, make the first commit, and start Phase 0. Set
+`RUSTC_WRAPPER=sccache` in the worker profiles' environment so worktrees share compiled dependencies.
+
+---
+
+## 11. Phases and cards
+
+Notation: **A** = lane A, builder `worker-gpu0`, reviewer `worker-gpu1`. **B** = lane B, builder
+`worker-gpu1`, reviewer `worker-gpu0`. Every build card gets a review card `<ID>-R`. `-I` = integrate,
+`-G` = phase gate (both on `worker-gpu1`). Parents list only true dependencies; `Px-G` means "previous
+phase gate".
+
+### Phase 0 — Foundations and spikes (de-risk the three unknowns: GhostRider binding, legacy BLS + quorum selection, regtest quorums)
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P0-01 | B | — | Workspace bootstrap: 12 crate stubs + `xtask`; `rust-toolchain.toml` (1.95.0, MSRV 1.93), edition 2024, workspace lints, `clippy.toml` disallowed types (+ `allow-unwrap-in-tests = true`), `deny.toml`, `deps-allowlist.toml`; `AGENTS.md` (Appendix A verbatim); split §3 into `docs/spec/`; `.cards/` owns-files mechanism; `xtask gate card` / `gate workspace`, `deps-check`, `unsafe-check`, `owned-check`, `vectors lock` / `vectors check`; **pre-wire every other `xtask` subcommand in this plan as a dispatcher** to a crate-owned bin/example or `tools/` script (so lane A never edits `xtask/`); `.gitignore` (`/target`, `.worktrees/`); MIT `LICENSE`; `origin` remote. | `cargo xtask gate workspace` green on stubs |
+| P0-02 | A | P0-01 | `rl-ghostrider`: vendor Core's GhostRider sources exactly as `contrib/ghostrider-py/setup.py` lists them (hash manifest), C shim, `pow_hash()`; build `ghostrider-py`; `tools/vectors/ghostrider/` generator (2,000+ mainnet headers via ElectrumX); benchmark example `crates/rl-ghostrider/examples/gr_bench.rs`. Writes ADR-0002 (PoW policy constants from measured hashes/s per thread). | all GR vectors pass; builds for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` |
+| P0-03 | B | P0-01 | `tools/regtest/build-raptoreumd.sh` (develop@458a069, idempotent, cached). | `raptoreumd --version` prints 2.0.4.x from the cache path |
+| P0-04 | A | P0-01 | BLS + ChainLock spike: `tools/vectors/capture_p2p.py` (handshake, `getmnlistd` 0→tip−8, wait for `clsig`, save raw); `rl-bls` over `dash-pkc`; Rust test verifies the captured mainnet ChainLock with §3.9 selection. Writes ADR-0003 (BLS backend). | captured clsig verifies; 1-bit tamper fails; selection picks the quorum that verifies |
+| P0-05 | B | P0-03 | `tools/regtest/rl_env.py` + `xtask regtest …` (§9.3). | `xtask regtest up` reaches a ChainLocked block and an IS-locked tx within 10 min, twice in a row |
+| P0-06 | B | P0-01 | Contract freeze: implement `rl-primitives::{encoding,hash,network,events}`; signatures + docs for all §3 types (`unimplemented!()` bodies allowed only here, tracked by a P1 checklist); `rl-core/src/api.rs` per §4.7. Writes ADR-0001 (layering). | compiles; `missing_docs` clean; reviewer (A) signs off the contract |
+| P0-07 | A | P0-05, P0-06 | Vector corpus v1 (all §9.2 sets; live captures of sporks/mnlistdiff/clsig use P0-04's `capture_p2p.py`) + LOCK; pick the mainnet watch set (`test-vectors/mainnet/watch.json`). | `xtask vectors check` green; each folder has a README with provenance |
+| P0-I, P0-G | B | all reviews | Integrate; gate profile P0 = G1 + ADRs present. | `phase-0` tag |
+
+### Phase 1 — Primitives
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P1-A1 | A | P0-G | Header (hash, compact target ↔ U256, chainwork), block decode, merkle root, `PartialMerkleTree`. Fuzz `header`, `pmt`. | `headers/`, merkleblock vectors |
+| P1-A2 | A | P0-G | Special payloads: CbTx v2, `CFinalCommitment`, SML entry + hash, `mnlistdiff`, ProTx payloads (decode). | `mnlistdiff/` round-trip bytes identical |
+| P1-A3 | A | P0-G | `rl-p2p::codec`: framing + all §3.10 messages + unknown passthrough. Fuzz `p2p_frame`. | captured-message round-trips |
+| P1-B1 | B | P0-G | Tx/TxIn/TxOut/OutPoint, v3 type framing, txid, `CFutureTx`, asset payloads, inputs hash. | `tx/` all types round-trip + txid |
+| P1-B2 | B | P0-G | Script, P2PKH/P2SH, asset transfer suffix (exact `IsAssetScript`), `CAssetTransfer`, addresses/WIF per network, `raptoreum:` URI. | `assets/`, address, URI vectors |
+| P1-B3 | B | P1-B1, P1-B2 | Legacy sighash (incl. `vExtraPayload`), RFC 6979 low-S ECDSA sign/verify. | `sighash/` re-signs byte-identical |
+| P1-I, P1-G | B | reviews | | `phase-1` |
+
+### Phase 2 — Chain sync ‖ keys and store
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P2-A1 | A | P1-G | Peer connection + `PeerManager` (§5.3), SOCKS5, address book, DNS/curated/cached seeds. | regtest handshake; mainnet-ro ≥ 3 handshakes in 30 s |
+| P2-A2 | A | P1-G | `headers.dat` + `chain.sqlite`, checkpoint format/loader, `HeaderChain` (linkage, chainwork, ChainLock-pinned fork choice). | proptest random forks |
+| P2-A3 | A | P2-A2 | DGW v3 + pre-DGW rule; `next_work_required`. | `dgw/` exact |
+| P2-A4 | A | P2-A2 | PoW policy engine (§5.5) on rayon, cancellation, audit mode. | invalid PoW in tip window always rejected |
+| P2-A5 | A | P2-A1, P2-A3, P2-A4 | Header sync driver (segmented parallel), progress events; checkpoint generator bin `crates/rl-spv/src/bin/gen_checkpoints.rs` behind `xtask gen-checkpoints` (two sources + header-merkle roots + Core list check). | mainnet-ro sync within budget; regtest follows tip |
+| P2-B1 | B | P1-G | `rl-store`: schema, migrations, vault (§6.2), DB backup. | wrong password fails; migration test |
+| P2-B2 | B | P1-G | Keychain: BIP39 12–24 + passphrase, BIP32/44 per network, gap mgmt, watch-only (xpub or address list), imported keys. | `keys/` exact |
+| P2-B3 | B | P2-B2 | Importers: `dumpwallet` (all line types), WIF, birthday. Fuzz `dumpwallet`. | `dumpwallet/` vectors |
+| P2-B4 | B | P2-B1, P2-B2 | `rl-core` runtime v0 + `rl-cli` v0 (`create`, `restore`, `import`, `address`, `xpub`, `--json`). | `assert_cmd` tests |
+| P2-I, P2-G | B | reviews | Gate adds `mainnet-ro` (headers part) + bench (startup, header sync). | `phase-2` |
+
+### Phase 3 — Verification and discovery ‖ transaction engine → working CLI wallet
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P3-A1 | A | P2-G | SML sync (§3.8, §5.6), quorum history, persistence. | mainnet roots match; regtest diff chain |
+| P3-A2 | A | P3-A1 | ChainLock verifier + `clsig` handling + pinning. | `clsig/` vectors; live regtest CL |
+| P3-A3 | A | P2-G | Sporks: fetch, signature verify, store, spork 22 decode. | `sporks/`; tampered rejected |
+| P3-A4 | A | P2-G | Hardened bloom scanner (§5.8). | regtest: all txs to 60 addresses over 300 blocks found; mainnet-ro watch-only = Electrum oracle |
+| P3-A5 | A | P3-A1, P3-A4 | Mempool + `isdlock` verification (§5.9). | regtest IS lock verified; tamper rejected |
+| P3-B1 | B | P2-G | Ledger + state machine (§6.3), balances (§6.4), reorg rollback. | proptest event sequences keep invariants |
+| P3-B2 | B | P3-B1 | Coin selection + fees + change/dust (§6.5). | proptest never selects excluded coins |
+| P3-B3 | B | P3-B2 | Builder + signer + draft/confirm + broadcast/rebroadcast (§6.6, §5.9). | regtest node accepts; local re-verify |
+| P3-B4 | B | P3-A2, P3-A5, P3-B3 | `rl-core` spv↔wallet wiring + CLI v1 (`sync`, `balance`, `history`, `receive`, `send`, `status`, `peers`). | regtest E2E: receive → Instant → Confirmed → Final; send; reorg via `invalidateblock` |
+| P3-I, P3-G | B | reviews | Gate adds full `mainnet-ro` + `mainnet-spend` (self-send). **You create/fund the test wallet before this gate.** | `phase-3` |
+
+### Phase 4 — Raptoreum features and accelerators
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P4-A1 | A | P3-G | `rl-electrum` + verified adapter + checkpoint-proof fast restore (§5.11). | mainnet-ro fast restore = P2P scan |
+| P4-A2 | A | P3-G | Peer/privacy hardening (smartnode peers, seed generator bin in `rl-p2p` behind `xtask gen-seeds`, partitioned filters, stats). | 8 peers across ≥ 4 /16s; stats in report |
+| P4-A3 | A | P4-A1 | Asset metadata resolver (§6.8). | regtest + mainnet samples resolve; unverified path flagged |
+| P4-B1 | B | P3-G | Futures send/receive/countdown (§6.7) + CLI `future send` / `future list`. | regtest: premature spend rejected by node, mature accepted (blocks and mocktime paths) |
+| P4-B2 | B | P3-G | Assets hold (§6.8) + CLI `assets`. | regtest asset received, balance + NFT ranges correct |
+| P4-B3 | B | P4-B2, P4-A3 | Asset send + CLI `asset send`. | regtest accepted; bad decimals refused locally |
+| P4-B4 | B | P3-G | `rl-services` (§6.10), toggles, SOCKS5. | mocked HTTP tests; zero network in unit tests |
+| P4-I, P4-G | B | reviews | Gate adds mainnet Future self-test (once) + asset self-transfer if held. | `phase-4` |
+
+### Phase 5 — Slint GUI
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P5-B0 | B | P4-G | `docs/slint-cookbook.md`, `theme.slint`, component kit, UI test harness (§7.5). | every cookbook snippet compiles + has a UI test |
+| P5-A1 | A | P4-G | App shell: threading, router, event→VM throttling, toasts, lock screen. | UI tests: navigation, lock/unlock |
+| P5-A2 | A | P5-A1, P5-B0 | Onboarding: create/verify/password, restore, import, services screen. | UI flows on regtest core |
+| P5-B1 | B | P5-A1, P5-B0 | Home, Activity, Tx detail. | UI tests |
+| P5-A3 | A | P5-A2 | Send (RTM + Future), review sheet. | UI tests incl. fee breakdown + Future warning |
+| P5-B2 | B | P5-B1 | Receive (QR, URI), labels, address book. | UI tests |
+| P5-A4 | A | P5-A3 | Assets screen, NFT detail, IPFS preview, asset send. | UI tests |
+| P5-B3 | B | P5-B2 | Settings, backup, About (`AboutSlint`). | UI tests |
+| P5-I, P5-G | B | reviews | Gate adds UI suite + screenshots in report + GUI startup/RAM budgets. | `phase-5` |
+
+### Phase 6 — Hardening and release candidate
+
+| ID | Lane | Parents | Scope | Done when |
+|---|---|---|---|---|
+| P6-A1 | A | P5-G | Fuzz campaign (10 min/target) + proptest expansion; findings → fix cards. | no open crashers |
+| P6-A2 | A | P5-G | Performance pass vs §2.3, header pruning, startup profiling. | `bench --check` green |
+| P6-B1 | B | P5-G | Packaging: Linux AppImage + `.deb`; Windows `x86_64-pc-windows-gnu` zip + NSIS installer (built in WSL). macOS left to CI after GitHub push. | artifacts run on your Windows host and in WSLg |
+| P6-B2 | B | P5-G | Release engineering: SHA256SUMS + minisign, CHANGELOG, user guide, SECURITY.md, threat model, THIRD_PARTY_LICENSES, Slint license check. | docs complete |
+| P6-I, P6-G | B | reviews | Full G2 + tag `v1.0.0-rc1`. | RC tag |
+
+Totals: 50 build cards, 50 reviews, 14 integrate/gate cards (plus fix cards).
+
+---
+
+## 12. After v1
+
+1. **v1.1** Asset create/mint (root/sub, unique, IPFS reference, owner signatures, 100 RTM fee UX).
+2. **v1.2** Smartnode tools: collateral lock, reward tracking, ProTx status; later ProRegTx wizard.
+3. **v1.3** Hardware wallet (Raptoreum maintains `trezor-firmware-rtm`; check its state first).
+4. **Upstream PR to Raptoreum Core: serve BIP157/158** (the filter index already exists in-tree). Then add a
+   compact-filter backend: better privacy, simpler scanning.
+5. **v2** Android (Slint Android backend + `rl-core` unchanged), then iOS.
+6. Embedded Tor (arti), multisig/P2SH receive, PSBT, sign/verify message, paranoid mode (verify LLMQ
+   commitment signatures, full PoW audit).
+
+---
+
+## 13. Risks
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| GhostRider C/C++ doesn't build cleanly for Windows-gnu / ARM | Medium | P0-02 builds both targets first; portable fallbacks in `slow-hash.c`; macOS arm64 handled in CI later. |
+| `dash-pkc` legacy BLS is beta / API churn | Medium | Exact pin + vendored copy; vectors from real mainnet ChainLocks; FFI fallback to Core's `dashbls`. |
+| Quorum-selection subtleties (offset, scan order) | Medium | Verified against live mainnet ChainLocks in P0-04 before any sync code exists. |
+| Thin peer bootstrap (1 DNS address, empty fixed seeds) | High | Curated seed list, cached peers, smartnode peers, Electrum as discovery fallback. |
+| Bloom privacy is weak by nature | Certain | High fp rate, partitioned filters, SOCKS5; BIP157 upstream PR. |
+| Upstream consensus changes (active `develop`) | Medium | `xtask upstream-watch` at every phase gate (Appendix D); vectors re-captured on change. |
+| ElectrumX stale on assets | Medium | Accelerator/oracle only; all data proven. |
+| Spork-driven fees change | Low | Read live spork 22; show the fee in review. |
+| Mainnet test funds exposed to workers | Accepted | Small balance, caps, gate-only spend tests (§8.4). |
+| Model quality drift (Slint, crypto edge cases) | High | Vectors first, machine-enforced rules (§9.6), small cards, evidence-based cross-review, cookbook. |
+| Testnet removal | Medium | Not used. |
+
+---
+
+## 14. Defaults I picked (change them before Phase 0 if you disagree)
+
+- Mnemonic length 24 by default; gap limit 50; Electrum fast restore off by default but offered on the
+  Restore screen; fiat currency USD; auto-lock 10 min; fp rate 2 %; `TIP_WINDOW` 720, sample 1/32 (to be
+  finalized by ADR-0002).
+- `rust-toolchain` pinned to 1.95.0 (what WSL has); MSRV 1.93 (what Windows has).
+- Windows dev builds cross-compiled from WSL (`x86_64-pc-windows-gnu`); release builds later in GitHub
+  Actions.
+- GitHub owner for the update check: fill in at P4 (`<you>/raptor-lite`).
+
+---
+
+## Appendix A — `AGENTS.md` (P0-01 copies this verbatim into the repo root)
+
+```markdown
+# AGENTS.md — rules for every Raptor Lite worker
+
+You are building Raptor Lite, a Rust light (SPV) wallet for the Raptoreum network.
+Your card body tells you what to build, which files you own, and which spec files to read.
+Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
+
+## Hard rules
+1. Edit only files matching your card's "Owns" globs (also in .cards/<ID>.owns). Need more? Comment and
+   kanban_block with reason "needs-scope".
+2. Never edit test-vectors/ unless your card is a vector card. Never delete, weaken, or #[ignore] a test
+   to get green. Never add todo!()/unimplemented!() outside P0-06.
+3. No new dependencies unless the card lists them; add them to deps-allowlist.toml in the same commit.
+4. unsafe is forbidden except in crates/rl-ghostrider/src/ffi.rs.
+5. Library code: no unwrap/expect/panic on data from network or disk; return typed errors (thiserror).
+6. Do not use bitcoin::{Transaction, Block, Address, Network, ScriptBuf, …}. Raptoreum has its own types in
+   rl-primitives. Allowed from the bitcoin crate: bip32, secp256k1, hashes, base58.
+7. Hashes print reversed (like Core RPC) but serialize as stored. When unsure about byte order, find a vector.
+8. Secrets (words, seeds, keys, passwords) never go to logs, errors, Debug output, or test snapshots.
+9. Never run mainnet spend tests (they need RL_ALLOW_MAINNET_SPEND, which only the phase gate sets).
+10. Work only in your worktree. Never commit to main, never push, never touch another worktree.
+11. If the spec and Raptoreum Core (develop@458a069) disagree, Core wins: implement Core's behaviour and add
+    an entry to docs/spec/ERRATA.md in your commit.
+
+## Loop
+1. Read the card, then the spec files it names (docs/spec/*), then at most the source files it names.
+2. Write or wire the vector tests first. Run them; watch them fail.
+3. Implement until `cargo xtask gate card --crate <crate> --card <ID>` is green.
+4. Commit: "[<ID>] <crate>: <what>" + body + trailer "Card: <ID>".
+5. kanban_complete with a 3-line summary and the last 20 lines of the gate output.
+
+## Commands
+- cargo xtask gate card --crate <crate> --card <ID>
+- cargo test -p <crate> <filter>
+- cargo xtask regtest up|status|mine N|fund ADDR AMT|down     (regtest node for E2E)
+- cargo xtask vectors check
+
+## Subagents (shared GPU — max 2 per card, one at a time, short prompts)
+Good: spec cross-check of a diff; "write 5 tests that should fail"; recompute 3 expected values; triage one
+failing test. Bad: "implement the module"; open-ended exploration.
+
+## When stuck
+After 3 failed attempts at the same error: write down what you tried in the card comment, commit WIP on
+your branch, and kanban_block with reason "needs-split" or "needs-human".
+```
+
+---
+
+## Appendix B — Card body template (example filled in)
+
+```markdown
+# P2-A3 — rl-spv: Dark Gravity Wave v3 difficulty
+
+Lane A · builder worker-gpu0 · reviewer worker-gpu1 · parents: P2-A2
+Repo root: /home/superinodez/src/raptor-lite
+Worktree: /home/superinodez/src/raptor-lite/.worktrees/p2-a3-dgw
+Setup: git -C /home/superinodez/src/raptor-lite worktree add -b swarm/p2-a3-dgw .worktrees/p2-a3-dgw main
+
+## Goal
+Implement `next_work_required` exactly as Raptoreum Core's GetNextWorkRequired (src/pow.cpp @ 458a069):
+min-difficulty prefix, Bitcoin-style retarget below nPowDGWHeight, DGW v3 (60-block window) after.
+
+## Owns (only these)
+crates/rl-spv/src/pow/difficulty.rs
+crates/rl-spv/src/pow/mod.rs            (add `pub mod difficulty;` only)
+crates/rl-spv/tests/dgw_vectors.rs
+
+## Read
+docs/spec/03-difficulty.md
+crates/rl-primitives/src/block.rs        (CompactTarget, U256 helpers — do not modify)
+crates/rl-spv/src/chain/header_meta.rs   (HeaderMeta — do not modify)
+
+## Contract (must match exactly)
+pub fn next_work_required(last: &[HeaderMeta], params: &PowParams) -> CompactTarget
+// `last` = up to the 61 most recent headers, oldest first; tip is last.
+
+## Tests that must pass
+- test-vectors/dgw/mainnet_2100.json: every expected nBits matches
+- test-vectors/dgw/mainnet_0_200.json: early-chain rules
+- proptest: result never exceeds powLimit; deterministic
+
+## Definition of done
+`cargo xtask gate card --crate rl-spv --card P2-A3` green; one commit; kanban_complete with gate tail.
+
+## Out of scope
+Header storage, PoW hashing, networking.
+
+## Subagent suggestion
+Spec cross-check: give docs/spec/03-difficulty.md + your diff; ask for discrepancies only.
+```
+
+---
+
+## Appendix C — `reports/PHASE_N_REPORT.md` template
+
+```markdown
+# Phase N report — <date>
+Commit: <sha> · Tag: phase-N · Gate profile: P<N>
+
+## Result: GREEN | RED
+| Suite | Result | Duration | Notes |
+|---|---|---|---|
+| fmt / clippy / doc | | | |
+| unit + property tests | passed/total | | |
+| vectors (LOCK verified) | | | |
+| regtest E2E | | | |
+| mainnet-ro | | | tip height, peers, ChainLock height |
+| mainnet-spend | | | txids, fees spent, balance after |
+| bench vs budgets | | | table |
+| fuzz smoke | | | targets × 60 s |
+| upstream watch | | | changed files since 458a069 |
+
+## Merged cards
+<ID — title — builder — review rounds>
+
+## Open issues / blocked cards
+## Screenshots (P5+)
+## What to try yourself (optional)
+```
+
+---
+
+## Appendix D — Upstream watchlist (`cargo xtask upstream-watch`)
+
+Diff `Raptor3um/raptoreum` `develop` against the pinned commit for: `src/chainparams.cpp`,
+`src/primitives/`, `src/pow.cpp`, `src/hash_selection.*`, `src/hash.h`, `src/cryptonote/`, `src/crypto/sph_*`,
+`src/evo/`, `src/llmq/`, `src/assets/`, `src/future/`, `src/consensus/tx_verify.cpp`,
+`src/consensus/tx_check.cpp`, `src/script/interpreter.cpp`, `src/script/script.*`, `src/bloom.cpp`,
+`src/protocol.*`, `src/version.h`, `src/spork.*`, `src/net_processing.cpp`, `src/wallet/rpcdump.cpp`,
+`src/hdchain.cpp`. Any change → the phase report flags it and the orchestrator asks you before the next
+phase.
+
+---
+
+## Appendix E — Sources
+
+- Raptoreum Core: https://github.com/Raptor3um/raptoreum (`develop` @ `458a069`; files cited inline)
+- Raptoreum docs (wallets, bootstraps, troubleshooting, futures): https://github.com/Raptor3um/learn-raptoreum
+- Official ElectrumX fork: https://github.com/Raptor3um/electrumx-RTM ; server list:
+  https://github.com/KomodoPlatform/coins/blob/master/electrums/RTM
+- Dash Rust libraries: https://github.com/dashpay/rust-dashcore (CC0) ·
+  https://github.com/dashpay/base-sdk (`pkgs/pkc`, MIT; `dash-pkc` on crates.io)
+- Dash DIPs: DIP-0004 (simplified MN list), DIP-0006/7 (LLMQ), DIP-0008 (ChainLocks), DIP-0010 (IS)
+- BIP37 (bloom filters), BIP32/39/44, Electrum protocol 1.4: https://electrum-protocol.readthedocs.io/
+- Slint 1.18: https://slint.dev (license: Royalty-free Desktop, Mobile, and Web Applications License)
+- Live probes (2026-10-25): P2P handshake + `getsporks` against the DNS-seed node; Electrum
+  `server.version` + `blockchain.headers.subscribe` against x1/x2.raptoreum.com
+- Local setup: `D:\Qwen3.8-27B\README.md` (two-GPU Hermes swarm), skill `qwen-swarm`
