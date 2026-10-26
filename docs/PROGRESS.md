@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~11:35 EDT (P0-04 code **DONE** `2f29b027`, capture re-routed via local node — ready prio 82; P0-07A **RUNNING** gpu0 run 44 (~11:18); P0-01-R verdict changes-requested F1–F6 → P0-01-F `t_b87eab14` + P0-01-R2 `t_f7e1783b` created; **NETWORK RULE: mainnet reachable ONLY on port 10226**)
+Last updated: 2026-10-26 ~11:55 EDT (P0-01-F **DONE** `619d562f` — F1–F6 fixed, 6 red tests green, G1 green; P0-01-R2 ready on gpu0 (round 2 of max 2); P0-04 code **DONE** `2f29b027`, capture re-routed via local node — ready prio 82; P0-07A **RUNNING** gpu0 run 44 (~11:18); **NETWORK RULE: mainnet reachable ONLY on port 10226**)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -26,15 +26,18 @@ Last updated: 2026-10-26 ~11:35 EDT (P0-04 code **DONE** `2f29b027`, capture re-
 - **P0-07 split:** **P0-07A `t_ba4f801b` RUNNING (run 44, ~11:18)** — mainnet P2P sets
   (headers/dgw/clsig/mnlistdiff), worktree `.worktrees/t_ba4f801b`. Then B `t_18b1ea1a`
   (69) → C `t_7e51c6ce` (68), parent-gated, same lane.
-- **P0-01-R verdict (09:59, cmt 29): CHANGES REQUESTED — 6 gate-enforcement findings**
-  (see findings section). Reviewer committed 6 RED regression tests (`dc89d149` in
-  `xtask/tests/gate_enforcement.rs`). Fix round: **P0-01-F `t_b87eab14`** (gpu1, 60) →
-  **P0-01-R2 `t_f7e1783b`** (gpu0, 54, gated). Round 2 of max 2 — a second findings round
-  escalates to the human.
-- **Lane balance (11:35):** gpu0 = P0-07A (running) → **P0-04 (82)** → P0-07B (69) → C
-  (68) → P0-05-R2 (57) → P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-01-F (60)
-  → P0-04-R (52) → P0-07-R (49). Do NOT move the -R2 re-reviews off gpu0 (fix cards ran
-  on gpu1; cross-review independence).
+- **P0-01 review cycle (fix round LANDED):** P0-01-R verdict (09:59, cmt 29): CHANGES
+  REQUESTED — 6 gate-enforcement findings (see findings section); reviewer shipped 6 RED
+  regression tests (`dc89d149`). **P0-01-F `t_b87eab14` DONE ~11:50 — `619d562f`** (single
+  commit on `swarm/p0-01-bootstrap` above `dc89d149`: plain bitcoin pin, target-scoped
+  deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
+  enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
+  gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
+- **Lane balance (11:55):** gpu0 = P0-07A (running) → **P0-04 (82)** → P0-07B (69) → C
+  (68) → P0-05-R2 (57) → P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
+  → P0-07-R (49) — **sits idle until P0-04 lands; that's the chain's shape** (every
+  remaining ready card is a gpu0 review that must stay opposite its fix lane). Do NOT
+  move the -R2 re-reviews off gpu0 (cross-review independence).
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart.
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
@@ -89,8 +92,10 @@ Last updated: 2026-10-26 ~11:35 EDT (P0-04 code **DONE** `2f29b027`, capture re-
   main (gate card red at clean HEAD right now). Fix: diff vs `git merge-base main HEAD`.
 - Reviewer committed 6 RED regression tests `dc89d149` (`xtask/tests/gate_enforcement.rs`,
   19 tests total, 6 red).
-- **Fix round in flight:** P0-01-F `t_b87eab14` (gpu1, 60) → P0-01-R2 `t_f7e1783b`
-  (gpu0, 54). Manual close owed: P0-01-R2 clean → close `t_9720a9b7`.
+- **FIX LANDED:** P0-01-F `t_b87eab14` **DONE ~11:50 @ `619d562f`** — single commit on
+  `swarm/p0-01-bootstrap` above `dc89d149`; all six fixed; 6 red tests green; G1 green.
+  P0-01-R2 `t_f7e1783b` (gpu0, 54) is the independent re-review — round 2 of max 2.
+  Manual close owed: P0-01-R2 clean → close `t_9720a9b7`.
 
 ### P0-02-R (`t_24260ecd`) → CLEAN 07:15, approved `8c8b0d7b`
 All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
@@ -109,16 +114,16 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   `peermap.log`.
 - watch.json routes: explorer has NO address-tx-list endpoint; Blockchair doesn't
   support RTM. Use GitHub-API `contents` to find but-electrumx `raptoreum.cfg`, or
-  block-window scan (MN payment interval in `src/chainparams.cpp`, reference
+  block-window scan (MN payment interval in `chainparams.cpp`, reference
   `~/.cache/raptor-lite/raptoreum-src` @ develop@458a069).
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-26 ~11:35 EDT, 25 cards)
+## Board snapshot (2026-10-26 ~11:55 EDT, 25 cards)
 
-### Done (8)
+### Done (9)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
-  F1–F6 being fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
+  F1–F6 fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
 - **P0-03** `t_2ac24def` — build-raptoreumd.sh; Core@458a069 cached.
 - **P0-05** `t_88ccf901` — `8fa620b1`; acceptance 27.0s×2 (claim voided by review →
@@ -129,23 +134,26 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **P0-06-F** `t_2fb1109e` — **DONE 09:17**, `ec57107d`; F1–F3 fixed, 9/9
   spec01_network_values PASS, ERRATA + spec-01 updated, constants added.
 - **P0-02-R** `t_24260ecd` — review CLEAN.
+- **P0-01-F** `t_b87eab14` — **DONE ~11:50**, `619d562f`; F1–F6 fixed in one commit
+  (plain bitcoin pin; target-scoped deps walked; unsafe-check roots extended; include!
+  smuggling closed; gitignored files enforced; merge-base diff); 6 red tests green;
+  G1 green. Committed on the shared worktree `.worktrees/p0-01-bootstrap`.
 
 ### Running (1)
 - **P0-07A** `t_ba4f801b` (gpu0, run 44, since ~11:18, prio 70) — mainnet P2P sets
   (headers/dgw/clsig/mnlistdiff); worktree `.worktrees/t_ba4f801b`.
 
-### Ready (5)
+### Ready (6)
 - **P0-04** `t_5b5c30cc` (gpu0, **82**) — code DONE `2f29b027`; local-node capture plan
   (cmt 31/32). First in line when P0-07A finishes.
-- **P0-01-F** `t_b87eab14` (gpu1, 60) — fix F1–F6; worktree
-  `.worktrees/p0-01-bootstrap` (HEAD `dc89d149` = red regression tests).
 - **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`.
 - **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
+- **P0-01-R2** `t_f7e1783b` (gpu0, 54) — re-review of `619d562f` (round 2 of max 2).
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
 
-### Todo — parent-gated (7)
+### Todo — parent-gated (6)
 - **P0-07B** `t_18b1ea1a` (69) ← P0-07A. **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
-- **P0-01-R2** `t_f7e1783b` (54) ← P0-01-F. **P0-04-R** `t_da946aaa` (52) ← P0-04.
+- **P0-04-R** `t_da946aaa` (52) ← P0-04.
 - **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
 - **P0-I** `t_cb59d804` (20) ← all first-round -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
 
@@ -168,7 +176,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   ```
   Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1). Exception:
   -R2 re-reviews stay on the lane OPPOSITE their fix card (cross-review) — never
-  rebalance them toward the fixer.
+  rebalance them toward the fixer. NOTE 11:55: gpu1 idles after P0-01-F by design —
+  the remaining ready cards are all gpu0 reviews that must stay opposite their fix
+  lanes; the idle ends when P0-04 lands (P0-04-R, 52).
 
 ## Config change 2026-10-26 ~01:16 — iteration cap 64 → 128
 Both worker profiles + main delegation at 128 (backups `config.yaml.bak.iter128`);
@@ -186,7 +196,7 @@ budget.
   nodes may listen on whatever scratch port; outbound-to-mainnet is 10226-only.
 - A worker whose run dies mid-card leaves orphaned processes. Orchestrator:
   `ps aux | grep raptoreumd` before re-queueing. (Happened on P0-05 run 30.) As of
-  11:35: **zero** raptoreumd processes running. When P0-04 runs next, ONE intentional
+  11:55: **zero** raptoreumd processes running. When P0-04 runs next, ONE intentional
   local node appears (P2P 18775 / RPC 18776, datadir `~/.cache/raptor-lite/p0-04-node`)
   — do NOT kill it; it may outlive the run by design (P0-07A reuse).
 - CLI kanban commands need `HERMES_KANBAN_BOARD=raptor-lite` (no `--board` flag);
@@ -197,11 +207,13 @@ budget.
   re-review on gpu0) for independent verification.
 
 ## Resume steps (fresh /new session)
-1. **Sanity:** `ps -eo pid,etime,args | grep managed_worker` (expect 1–2: P0-07A gpu0
-   now; P0-01-F gpu1 next); `ps aux | grep raptoreumd` (0 now; 1 intentional local node
-   once P0-04 runs); `hermes kanban list` with `HERMES_KANBAN_BOARD=raptor-lite`.
+1. **Sanity:** `ps -eo pid,etime,args | grep managed_worker` (expect 1 now: P0-07A
+   gpu0; gpu1 idle by design until P0-04 lands); `ps aux | grep raptoreumd` (0 now; 1
+   intentional local node once P0-04 runs); `hermes kanban list` with
+   `HERMES_KANBAN_BOARD=raptor-lite`.
 2. **Let the wave cascade.** Expected order: gpu0 = P0-07A → **P0-04 (82)** → P0-07B →
-   C → P0-05-R2 → P0-06-R2 → P0-01-R2 → P0-03-R; gpu1 = P0-01-F → P0-04-R → P0-07-R.
+   C → P0-05-R2 → P0-06-R2 → P0-01-R2 → P0-03-R; gpu1 = P0-04-R → P0-07-R (idle until
+   P0-04 lands).
 3. **Manual closes:** P0-05-R2 clean → close `t_486db781`; P0-06-R2 clean → close
    `t_4ee6e4f5`; P0-01-R2 clean → close `t_9720a9b7`; P0-07C done → close umbrella
    `t_67df8a9b`. Before P0-I promotes: `kanban_link` P0-I (child `t_cb59d804`) to
