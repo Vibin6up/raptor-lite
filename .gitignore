@@ -2,6 +2,10 @@
 /target/
 **/target/
 
+# python bytecode (regtest tooling emits __pycache__; gate's owned_check must not see it)
+__pycache__/
+*.pyc
+
 # per-card git worktrees (qwen-swarm)
 .worktrees/
 

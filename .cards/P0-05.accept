@@ -1,0 +1,5 @@
+# Acceptance (PLAN §11 P0-05): two consecutive `xtask regtest up` runs each
+# reaching a ChainLocked block AND an IS-locked tx within 10 minutes, then
+# `down`. Each `up` enforces the 10-minute budget via its own watchdog
+# (rl_env.py READY_TIMEOUT_S=600) and prints the measured duration.
+cargo xtask regtest up && cargo xtask regtest down && cargo xtask regtest up && cargo xtask regtest down

@@ -27,6 +27,7 @@ mod dispatch;
 mod gate;
 mod glob;
 mod paths;
+mod regtest;
 mod sha256;
 mod toml;
 
