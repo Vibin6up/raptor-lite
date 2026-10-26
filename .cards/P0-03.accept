@@ -1,0 +1,6 @@
+# P0-03 acceptance (tools-mode gate): build (or cache hit), then the binary at
+# the printed path must report the 2.0.4.x family. The printed last line is the
+# ABSOLUTE BINARY PATH per the card contract (PLAN §9.3 "prints the binary
+# path"), so it is used directly; Core @ 458a069 prints "Raptoreum Core Daemon
+# version v2.0.04.01-unk" (Core wording wins over the card's sketch regex).
+BIN=$(bash tools/regtest/build-raptoreumd.sh 2>/dev/null | tail -n1) && "$BIN" --version | grep -Eq '^Raptoreum Core Daemon version v2\.0\.0?4'

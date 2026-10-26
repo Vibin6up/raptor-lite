@@ -1,0 +1,5 @@
+# P0-03 — build-raptoreumd.sh (build raptoreumd from source, cached)
+
+tools/regtest/build-raptoreumd.sh
+.cards/P0-03.accept
+.cards/P0-03.owns
