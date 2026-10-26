@@ -14,9 +14,12 @@
 [allow]
 tokio = { version = "1.54" }
 tokio-socks = { version = "0.5.3" }
-# bitcoin: ONLY the bip32 / secp256k1 / hashes / base58 modules — clippy
-# disallowed-types bans its tx/block/address/network types (PLAN §4.4).
-bitcoin = { version = "0.32", features = ["bip32", "secp256k1", "hashes", "base58"] }
+# bitcoin: plain pin. bip32/secp256k1/hashes/base58 are MODULES of bitcoin
+# 0.32, not features — the old feature list broke resolution of any
+# `bitcoin = { workspace = true }` consumer (P0-01-R F1). Module-level
+# restriction is enforced by clippy disallowed-types, which bans the
+# tx/block/address/network types (PLAN §4.4).
+bitcoin = { version = "0.32" }
 bip39 = { version = "3.0" }
 # Legacy Dash BLS (ChainLocks / InstantSend); pinned exactly, beta API.
 dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }

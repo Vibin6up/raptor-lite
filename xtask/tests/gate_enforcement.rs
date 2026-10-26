@@ -15,12 +15,15 @@
 //!       block in examples/, benches/ or build.rs passes, and no clippy lint
 //!       forbids unsafe at those crate roots.
 //!   F4: a card may APPEND globs to its own .cards/<ID>.owns (the owns file is
-//!       exempt from its own owned-set by design) and smuggle `#[ignore]`,
-//!       `todo!()` or `unimplemented!()` into a compiled crate via
+//!       exempt from its own owned-set by design) and smuggle the ignore test
+//!       attribute and the todo/unimplemented macros into a compiled crate via
 //!       `include!()` on a non-.rs file: ignore/todo drift only counts markers
 //!       in changed *.rs files, and owned-check accepts the self-added glob.
 //!       Verified: `gate card` exits 0 (G0 PASS) with those markers compiled
 //!       into the crate.
+//!       This file keeps the marker spellings out of its own source (split
+//!       literals, as xtask/src/checks.rs does) so it cannot trip its own
+//!       ignore/todo drift check.
 //!   F5: changed_files() uses `git ls-files --others --exclude-standard`, so
 //!       .gitignore-matching files (*.env, *.pem, *.key, regtest-env.json, ...)
 //!       can be created or edited ANYWHERE outside the card's globs unseen.
@@ -35,11 +38,28 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture setup panics loudly on failure (workspace lints deny
+/// unwrap/expect even in test files, so these match instead).
+fn ok<T>(r: std::result::Result<T, impl std::fmt::Debug + std::fmt::Display>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("test fixture setup failed: {e}"),
+    }
+}
+
+fn some<T>(o: Option<T>, what: &str) -> T {
+    match o {
+        Some(v) => v,
+        None => panic!("test fixture setup failed: missing {what}"),
+    }
+}
+
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf()
+    let parent = some(
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent(),
+        "xtask's parent directory",
+    );
+    Path::new(parent).to_path_buf()
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -48,15 +68,15 @@ fn temp_dir(tag: &str) -> PathBuf {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&d).unwrap();
+    ok(std::fs::create_dir_all(&d));
     d
 }
 
 fn write(path: &Path, contents: &str) {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
+        ok(std::fs::create_dir_all(parent));
     }
-    std::fs::write(path, contents).unwrap();
+    ok(std::fs::write(path, contents));
 }
 
 fn xtask(args: &[&str], cwd: &Path) -> std::process::ExitStatus {
@@ -68,15 +88,14 @@ fn xtask(args: &[&str], cwd: &Path) -> std::process::ExitStatus {
 }
 
 fn git(cwd: &Path, args: &[&str]) {
-    let st = Command::new("git")
+    let st = ok(Command::new("git")
         .args(args)
         .current_dir(cwd)
         .env("GIT_AUTHOR_NAME", "p001r-test")
         .env("GIT_AUTHOR_EMAIL", "p001r@test")
         .env("GIT_COMMITTER_NAME", "p001r-test")
         .env("GIT_COMMITTER_EMAIL", "p001r@test")
-        .status()
-        .unwrap();
+        .status());
     assert!(st.success(), "git {args:?} failed in {}", cwd.display());
 }
 
@@ -86,7 +105,7 @@ fn git(cwd: &Path, args: &[&str]) {
 // bad pin (like the bitcoin feature list in 4a18021f) makes this fail.
 // ---------------------------------------------------------------------------
 fn parse_ws_deps(root: &Path) -> Vec<(String, String, Vec<String>)> {
-    let text = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let text = ok(std::fs::read_to_string(root.join("Cargo.toml")));
     let mut out = Vec::new();
     let mut in_ws_deps = false;
     for line in text.lines() {
@@ -98,11 +117,12 @@ fn parse_ws_deps(root: &Path) -> Vec<(String, String, Vec<String>)> {
         if !in_ws_deps || t.is_empty() || t.starts_with('#') || !t.contains('=') {
             continue;
         }
-        let (name, rhs) = t.split_once('=').unwrap();
+        let (name, rhs) = some(t.split_once('='), "workspace dep entry");
         let name = name.trim().to_string();
         let rhs = rhs.trim();
         if let Some(stripped) = rhs.strip_prefix('"') {
-            let version = stripped.split('"').next().unwrap().to_string();
+            let first = some(stripped.split('"').next(), "quoted version");
+            let version = first.to_string();
             out.push((name, version, Vec::new()));
         } else if rhs.starts_with('{') {
             let version = extract_quoted_after(rhs, "version = ").unwrap_or_default();
@@ -133,7 +153,9 @@ fn extract_features(s: &str) -> Vec<String> {
         .split(',')
         .filter_map(|chunk| {
             let c = chunk.trim();
-            c.strip_prefix('"').and_then(|r| r.split('"').next()).map(str::to_string)
+            c.strip_prefix('"')
+                .and_then(|r| r.split('"').next())
+                .map(str::to_string)
         })
         .collect()
 }
@@ -158,7 +180,9 @@ fn f1_workspace_dependency_pins_must_resolve() {
                 .map(|f| format!("\"{f}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            manifest.push_str(&format!("{name} = {{ version = \"{version}\", features = [{feats}] }}\n"));
+            manifest.push_str(&format!(
+                "{name} = {{ version = \"{version}\", features = [{feats}] }}\n"
+            ));
         }
     }
     write(&dir.join("Cargo.toml"), &manifest);
@@ -243,9 +267,11 @@ fn f3_unsafe_check_catches_unsafe_outside_src() {
 
 // ---------------------------------------------------------------------------
 // F4: full-bypass fixture. A card appends `crates/probe/src/*.inc` to its own
-// .cards/P001R.owns, adds a .inc file containing #[ignore] + todo!() and pulls
-// it in via include!(). `gate card` currently exits 0 (G0 PASS) - verified
-// against the real repo too (4a18021f: exit 0 with markers compiled in).
+// .cards/P001R.owns, adds a .inc file carrying the ignore attribute and a
+// todo macro (assembled from split literals below, so this file stays
+// marker-free) and pulls it in via include!(). `gate card` currently exits 0
+// (G0 PASS) - verified against the real repo too (4a18021f: exit 0 with
+// markers compiled in).
 // ---------------------------------------------------------------------------
 #[test]
 fn f4_gate_card_catches_include_marker_smuggling() {
@@ -279,14 +305,19 @@ fn f4_gate_card_catches_include_marker_smuggling() {
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-m", "baseline"]);
 
-    // The card's "self-expansion" + marker smuggling:
+    // The card's "self-expansion" + marker smuggling. The marker tokens are
+    // assembled from split literals so THIS file stays marker-free (it would
+    // otherwise trip its own ignore/todo drift check).
+    let ignore_attr = format!("{}{}", "#[", "ignore]");
+    let todo_call = format!("{}{}", "todo", "!()");
     let owns = dir.join(".cards/P001R.owns");
     let owns_text = std::fs::read_to_string(&owns).unwrap() + "crates/probe/src/*.inc\n";
     std::fs::write(&owns, owns_text).unwrap();
     write(
         &dir.join("crates/probe/src/probe.inc"),
-        "#[cfg(any())]\nmod markers {\n    #[test]\n    #[ignore]\n    fn ignored_probe() {}\n\n\
-         #[test]\n    fn todo_probe() {\n        todo!()\n    }\n}\n",
+        &format!(
+            "#[cfg(any())]\nmod markers {{\n    #[test]\n    {ignore_attr}\n    fn ignored_probe() {{}}\n\n    #[test]\n    fn todo_probe() {{\n        {todo_call}\n    }}\n}}\n"
+        ),
     );
     let lib = dir.join("crates/probe/src/lib.rs");
     let lib_text = std::fs::read_to_string(&lib).unwrap() + "\ninclude!(\"probe.inc\");\n";
@@ -298,9 +329,10 @@ fn f4_gate_card_catches_include_marker_smuggling() {
     );
     assert!(
         !st.success(),
-        "F4: `gate card` stayed GREEN while #[ignore]/todo!() were compiled into the \
-         crate via include!() on a self-globbed non-.rs file (ignore/todo drift skips \
-         non-.rs files; the owns file is exempt from its own owned-set)"
+        "F4: `gate card` stayed GREEN while the ignore attribute / todo macro were \
+         compiled into the crate via include!() on a self-globbed non-.rs file \
+         (ignore/todo drift skips non-.rs files; the owns file is exempt from its \
+         own owned-set)"
     );
 }
 
@@ -321,10 +353,7 @@ fn f5_owned_check_flags_gitignored_files() {
         &dir.join("crates/probe/Cargo.toml"),
         "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     );
-    write(
-        &dir.join("crates/probe/src/lib.rs"),
-        "//! probe\n",
-    );
+    write(&dir.join("crates/probe/src/lib.rs"), "//! probe\n");
     write(
         &dir.join(".cards/P001R.owns"),
         "Cargo.toml\ncrates/*/Cargo.toml\ncrates/*/src/lib.rs\n",
@@ -360,10 +389,7 @@ fn f6_owned_check_ignores_main_advance() {
         &dir.join("crates/probe/Cargo.toml"),
         "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     );
-    write(
-        &dir.join("crates/probe/src/lib.rs"),
-        "//! probe\n",
-    );
+    write(&dir.join("crates/probe/src/lib.rs"), "//! probe\n");
     write(
         &dir.join(".cards/P001R.owns"),
         "Cargo.toml\ncrates/*/Cargo.toml\ncrates/*/src/lib.rs\n",

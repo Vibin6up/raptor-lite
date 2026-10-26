@@ -24,22 +24,51 @@ pub fn owns_patterns_pub(card: &str) -> Result<Vec<String>, String> {
     owns_patterns(&root, card)
 }
 
-/// Everything that differs from `main`: tracked modifications/deletions plus
-/// new untracked files (what the card has actually produced).
+/// The commit the current branch diverged from `main`. Every "vs main"
+/// baseline uses this instead of the main tip (P0-01-R F6): a branch that is
+/// behind main must not be made to own main-only files (clean HEAD used to
+/// fail `owned-check` on `docs/PROGRESS.md`). Falls back to `main` when there
+/// is no usable merge base (keeps the old behavior for such repos).
+pub fn merge_base(root: &Path) -> String {
+    paths::git(root, &["merge-base", "main", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "main".to_string())
+}
+
+/// Everything that differs from the merge base with `main`: tracked
+/// modifications/deletions plus new untracked files (what the card has
+/// actually produced) — INCLUDING files that match .gitignore, so secrets
+/// (`*.env`, `*.pem`, `*.key`, `regtest-env.json`) cannot be created anywhere
+/// outside the card's globs unseen (P0-01-R F5). Build output under any
+/// `target/` directory is excluded.
 pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut set = BTreeSet::new();
-    let out = paths::git(root, &["diff", "--name-only", "main"])?;
+    let base = merge_base(root);
+    let out = paths::git(root, &["diff", "--name-only", &base])?;
     for line in out.lines() {
         let l = line.trim();
         if !l.is_empty() {
             set.insert(l.replace('\\', "/"));
         }
     }
-    let out = paths::git(root, &["ls-files", "--others", "--exclude-standard"])?;
-    for line in out.lines() {
-        let l = line.trim();
-        if !l.is_empty() && !l.starts_with(".git/") {
-            set.insert(l.replace('\\', "/"));
+    // `--exclude-standard` alone hides gitignored files; `--ignored` alone
+    // hides non-ignored ones — enumerate both.
+    let listings: [&[&str]; 2] = [
+        &["ls-files", "--others", "--exclude-standard"],
+        &["ls-files", "--others", "--ignored", "--exclude-standard"],
+    ];
+    for args in listings {
+        let out = paths::git(root, args)?;
+        for line in out.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with(".git/") {
+                continue;
+            }
+            let l = l.replace('\\', "/");
+            if l.split('/').any(|seg| seg == "target") {
+                continue; // build output
+            }
+            set.insert(l);
         }
     }
     Ok(set)
@@ -126,11 +155,14 @@ pub fn owned_check(card: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // ignore / todo drift
 
-/// No NEW ignored tests / todo markers / unimplemented markers vs `main`
-/// (PLAN §9.5 G0). P0-06 is the one card allowed unimplemented() bodies,
-/// tracked by the P1 checklist; everyone else may not add occurrences.
-/// Tokens are assembled from split literals so this file never contains the
-/// raw markers (it would trip its own check).
+/// No NEW ignored tests / todo markers / unimplemented markers vs the merge
+/// base with `main` (PLAN §9.5 G0). Counted in EVERY changed text file — not
+/// just `*.rs` — so a card cannot smuggle markers into a compiled crate via
+/// `include!()` of a non-.rs file it self-globs (P0-01-R F4). P0-06 is the
+/// one card allowed unimplemented() bodies, tracked by the P1 checklist;
+/// everyone else may not add occurrences. Tokens are assembled from split
+/// literals so this file never contains the raw markers (it would trip its
+/// own check).
 pub fn ignore_diff(root: &Path) -> Result<(), String> {
     let tokens = [
         format!("{}{}", "#[", "ignore]"),
@@ -138,20 +170,21 @@ pub fn ignore_diff(root: &Path) -> Result<(), String> {
         format!("{}{}", "unimplemented", "!("),
     ];
     let changed = changed_files(root)?;
+    let base = merge_base(root);
     let mut bad = Vec::new();
     for f in &changed {
-        if !f.ends_with(".rs") {
-            continue;
-        }
+        // Non-UTF-8 (binary) files are skipped: their bytes cannot be
+        // tokenized via include!(), so no marker can compile out of them.
         let Ok(cur) = std::fs::read_to_string(root.join(f)) else {
-            continue; // deleted on disk
+            continue; // deleted on disk or binary
         };
-        let base = paths::git(root, &["show", &format!("main:{f}")]).unwrap_or_default();
+        let base_ref = format!("{base}:{f}");
+        let b = paths::git(root, &["show", &base_ref]).unwrap_or_default();
         for tok in &tokens {
             let c = cur.matches(tok.as_str()).count();
-            let b = base.matches(tok.as_str()).count();
-            if c > b {
-                bad.push(format!("{f}: `{tok}` added ({b} → {c})"));
+            let bc = b.matches(tok.as_str()).count();
+            if c > bc {
+                bad.push(format!("{f}: `{tok}` added ({bc} → {c})"));
             }
         }
     }
@@ -343,16 +376,35 @@ pub fn deps_check() -> Result<(), String> {
         check_pin(name, &ver, &feats, pin)?;
     }
 
-    // 2. Every member's direct dependencies.
+    // 2. Every member's direct dependencies — root sections AND the
+    //    target-scoped `[target.'cfg(...)'.<section>]` tables, which used to
+    //    hide unpinned/unlisted deps past both deps-check and cargo-deny
+    //    (P0-01-R F2).
     let layers = layering();
+    let sections = ["dependencies", "dev-dependencies", "build-dependencies"];
     for m in &members {
         let name = crate_name(m);
         let doc = toml::parse(&read(&root.join(m).join("Cargo.toml"))?)
             .map_err(|e| format!("{m}: {e}"))?;
-        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-            let Some(deps) = doc.get(section).and_then(|v| v.as_tab()) else {
-                continue;
-            };
+        let mut dep_tables: Vec<&BTreeMap<String, toml::Val>> = Vec::new();
+        for section in sections {
+            if let Some(deps) = doc.get(section).and_then(|v| v.as_tab()) {
+                dep_tables.push(deps);
+            }
+        }
+        if let Some(target) = doc.get("target").and_then(|v| v.as_tab()) {
+            for cfg_tab in target.values() {
+                let Some(cfg_tab) = cfg_tab.as_tab() else {
+                    continue;
+                };
+                for section in sections {
+                    if let Some(deps) = cfg_tab.get(section).and_then(|v| v.as_tab()) {
+                        dep_tables.push(deps);
+                    }
+                }
+            }
+        }
+        for deps in dep_tables {
             for (dep, v) in deps {
                 if dep == &name {
                     return Err(format!("{m}: depends on itself"));
@@ -402,9 +454,13 @@ fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), Strin
 }
 
 /// FFI lives only in `crates/rl-ghostrider/src/ffi.rs`: no `unsafe` token may
-/// appear anywhere else under crates/ (comments included — just don't write
-/// the word), and every crate's lib.rs (and main.rs when present) must carry
-/// `#![forbid(unsafe_code)]` except rl-ghostrider (PLAN §9.6).
+/// appear anywhere else in a crate's compiled code — `src/`, `examples/`,
+/// `benches/`, `tests/` and `build.rs` (comments included — just don't write
+/// the word). The example/bench/test/build roots matter: they are separate
+/// compilation targets that do NOT inherit lib.rs's `#![forbid(unsafe_code)]`,
+/// and no clippy lint forbids unsafe there (P0-01-R F3). Every crate's lib.rs
+/// (and main.rs when present) must still carry `#![forbid(unsafe_code)]`
+/// except rl-ghostrider (PLAN §9.6).
 pub fn unsafe_check() -> Result<(), String> {
     let root = paths::repo_root()?;
     let crates_dir = root.join("crates");
@@ -420,12 +476,25 @@ pub fn unsafe_check() -> Result<(), String> {
         return Err("crates/ has no entries".into());
     }
     for d in &dirs {
-        let src = crates_dir.join(d).join("src");
+        let crate_dir = crates_dir.join(d);
+        let src = crate_dir.join("src");
         if !src.is_dir() {
             return Err(format!("crates/{d}: missing src/"));
         }
         let mut rs = Vec::new();
         collect_rs(&src, &mut rs)?;
+        // Separate compilation targets that don't inherit lib.rs's
+        // #![forbid(unsafe_code)] (P0-01-R F3).
+        for sub in ["examples", "benches", "tests"] {
+            let dir = crate_dir.join(sub);
+            if dir.is_dir() {
+                collect_rs(&dir, &mut rs)?;
+            }
+        }
+        let build_rs = crate_dir.join("build.rs");
+        if build_rs.is_file() {
+            rs.push(build_rs);
+        }
         rs.sort();
         for f in &rs {
             let rel = f
@@ -576,7 +645,11 @@ pub fn vectors_check() -> Result<(), String> {
 /// (vector cards). An owned-but-changed LOCK must still self-check.
 pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
     let current = std::fs::read(root.join(VECTORS_LOCK)).unwrap_or_default();
-    let baseline = paths::git(root, &["show", "main:test-vectors/LOCK.sha256"]).unwrap_or_default();
+    // Merge base, not the main tip (P0-01-R F6): a branch behind main must not
+    // be accused of changing the LOCK via main-only commits.
+    let base = merge_base(root);
+    let baseline = paths::git(root, &["show", &format!("{base}:test-vectors/LOCK.sha256")])
+        .unwrap_or_default();
     if current == baseline.as_bytes() {
         return Ok(());
     }

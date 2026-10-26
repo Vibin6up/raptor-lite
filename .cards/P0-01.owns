@@ -18,6 +18,7 @@ crates/rl-gui/build.rs
 crates/rl-gui/ui/app.slint
 xtask/Cargo.toml
 xtask/src/*.rs
+xtask/tests/*.rs
 docs/spec/*.md
 docs/adr/README.md
 .cards/README.md
