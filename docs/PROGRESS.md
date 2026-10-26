@@ -39,7 +39,10 @@ Last updated: 2026-10-26 ~13:45 EDT (**P0-04 UNBLOCKED**: operator supplied 7 he
   0.9999995** (datadir was partly warm from run 47's window). RPC note baked into cmt 35:
   **POST-only JSON-RPC** (GET→404), `getpeercount` not implemented (-32601),
   `getblockchaininfo` uses `blocks` not `height`. Worker now goes straight to clsig
-  capture (cmt 31 steps); node stays running for P0-07A reuse.
+  capture (cmt 31 steps); node stays running for P0-07A reuse. **Standing peer
+  sources (operator, 16:45, cmt 36 on t_ba4f801b):** `explorer.raptoreum.com/api/getsmartnodes`
+  (1,023 nodes, `ip` already `host:10226`, filter `status==ENABLED`) +
+  `explorer.rtm-1.zelcore.io/#tab-masternodes` fallback.
 - **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
   this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
   any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
