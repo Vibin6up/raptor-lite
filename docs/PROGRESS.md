@@ -1,31 +1,42 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~09:22 EDT (P0-06-F **DONE** `ec57107d` — F1–F3 fixed, 9/9 spec-01 tests pass; P0-06-R2 promoted to ready; both lanes busy: gpu0=P0-04 (run 40), gpu1=P0-01-R (run 42))
+Last updated: 2026-10-26 ~11:35 EDT (P0-04 code **DONE** `2f29b027`, capture re-routed via local node — ready prio 82; P0-07A **RUNNING** gpu0 run 44 (~11:18); P0-01-R verdict changes-requested F1–F6 → P0-01-F `t_b87eab14` + P0-01-R2 `t_f7e1783b` created; **NETWORK RULE: mainnet reachable ONLY on port 10226**)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
-  P0-06 (`c5a71c01` + fix `ec57107d`) all land. Remaining build work: **P0-04**
-  (running gpu0, run 40) and the **P0-07 split** (A/B/C, queued gpu0 behind P0-04).
-- **P0-07 finished its run ON CONTRACT, it did not fail:** worker committed the green
-  portion (`6c675ffa`: `tools/vectors/p2p_capture.py` self-tested + `ghostrider/` copied
-  from P0-02 + `LOCK.sha256`, `vectors check` PASS) then `kanban_block needs-split` per
-  the card's DoD, leaving a full runbook (peer list, RTM ban mechanics, scratch paths)
-  in the card comment. Orchestrator split per contract → **P0-07A** `t_ba4f801b` (70,
-  ready) → **P0-07B** `t_18b1ea1a` (69, gated) → **P0-07C** `t_7e51c6ce` (68, gated);
-  all gpu0, same worktree (sequential — shared `test-vectors/**` globs).
-- **The P0-07 mainnet-probe node is DEAD (killed 09:10):** stuck at 0 blocks/0 peers
-  after RTM's 120-min IP-ban wave (malformed-version misbehavior in early runs), RPC
-  unresponsive. It was never going to sync; direct P2P capture (p2p_capture.py →
-  validated peer list) does not need it. P0-04's handoff line "may reuse probe
-  read-only" is now moot — its capture tool does direct P2P.
-- **Lane balance (09:22):** gpu0 = P0-04 (running) then P0-07A → B → C → P0-05-R2(57)
-  → P0-06-R2(56) → P0-03-R(53). gpu1 = P0-01-R (running, reassigned 09:08) →
-  P0-04-R(52, when P0-04 done) → P0-07-R(49, when umbrella closed). gpu1 may sit
-  briefly after P0-01-R if P0-04 outlasts it — that's the corpus chain's shape, not
-  starvation; do NOT move the -R2 re-reviews off gpu0 (fix cards ran on gpu1;
-  cross-review independence).
-- **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read
-  per spawn — no gateway restart.
+  P0-06 (`c5a71c01` + fix `ec57107d`) all land. **P0-04 code is complete and committed**
+  (`2f29b027`: rl-bls `verify_legacy` via dash-pkc, §3.9 selection, 5 acceptance tests on
+  real data, hardened `capture_p2p.py`, ADR-0003, Cargo.lock pinned) — only the live
+  mainnet ChainLock capture remains.
+- **Why P0-04 was blocked (11:18, run 43, needs_input):** every visible mainnet peer from
+  this host (500-peer sweep + 2 DNS seeds) completes the version handshake then responds
+  to NOTHING — no pong, no CLSIG inv. Perpetual-IBT VPS cohort; `bestChainLock` memory-only
+  → null. The dead P0-07 probe node was never going to serve it either.
+  **Decision 11:30 (cmt 31): Option A approved — run a LOCAL raptoreumd full-sync node**
+  (fresh datadir `~/.cache/raptor-lite/p0-04-node`, P2P **18775** / RPC **18776** — do not
+  touch 10226/18765 or 19998), let IBT finish (poll w/ long sleeps), then
+  `capture_p2p.py` vs 127.0.0.1:18775 → conv_clsigs → cargo test vectors → gate card →
+  amend into the single `Card: P0-04` commit. Escape hatch: node still 0 blocks after
+  ~15 min → seed-discovery once, else STOP + human; **leave the node running** (P0-07A
+  may reuse it as capture target). Unblocked → ready, prio **82**: gpu0 picks it up the
+  moment P0-07A finishes.
+- **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
+  this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
+  any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
+- **P0-07 split:** **P0-07A `t_ba4f801b` RUNNING (run 44, ~11:18)** — mainnet P2P sets
+  (headers/dgw/clsig/mnlistdiff), worktree `.worktrees/t_ba4f801b`. Then B `t_18b1ea1a`
+  (69) → C `t_7e51c6ce` (68), parent-gated, same lane.
+- **P0-01-R verdict (09:59, cmt 29): CHANGES REQUESTED — 6 gate-enforcement findings**
+  (see findings section). Reviewer committed 6 RED regression tests (`dc89d149` in
+  `xtask/tests/gate_enforcement.rs`). Fix round: **P0-01-F `t_b87eab14`** (gpu1, 60) →
+  **P0-01-R2 `t_f7e1783b`** (gpu0, 54, gated). Round 2 of max 2 — a second findings round
+  escalates to the human.
+- **Lane balance (11:35):** gpu0 = P0-07A (running) → **P0-04 (82)** → P0-07B (69) → C
+  (68) → P0-05-R2 (57) → P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-01-F (60)
+  → P0-04-R (52) → P0-07-R (49). Do NOT move the -R2 re-reviews off gpu0 (fix cards ran
+  on gpu1; cross-review independence).
+- **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
+  spawn — no gateway restart.
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
   green from P0-01; cards use `cargo xtask gate card --card <id>`.
 
@@ -58,13 +69,37 @@ Last updated: 2026-10-26 ~09:22 EDT (P0-06-F **DONE** `ec57107d` — F1–F3 fix
   values (reviewer's 9 staged tests now pass), ERRATA + spec-01 update, constants
   added. Awaiting P0-06-R2 re-review (`t_f6ef02eb`, ready, gpu0).
 
+### P0-01-R (`t_9720a9b7`) → changes-requested, 6 verified findings (comment id 29, 09:59)
+- **F4 (CRITICAL)**: `ignore_diff` counts #[ignore]/todo!() markers only in changed *.rs
+  files — a card can smuggle markers via `include!()` of a non-.rs file it owns (repro:
+  `.cards/P0-01.owns` self-expansion + probe.inc). Fix: count in ALL changed text files
+  (at least files pulled in via include!) and/or reject owns-growth beyond declared globs.
+- **F1 (HIGH)**: workspace bitcoin pin declares features that don't exist in bitcoin
+  0.32.102 (bip32/secp256k1/hashes/base58) → first consumer breaks resolution. Fix: plain
+  version pin.
+- **F2 (HIGH)**: deps-check parses only root dependencies/dev/build tables —
+  `[target.'cfg(...)'.dependencies]` slips past deps-check AND cargo-deny. Fix: walk
+  target-scoped tables with same allowlist+pin enforcement.
+- **F3 (HIGH)**: unsafe-check scans only `crates/*/src/**` — unsafe in
+  examples/benches/tests/build.rs invisible. Fix: extend scan roots.
+- **F5 (MEDIUM)**: owned-check uses `git ls-files --others --exclude-standard` —
+  gitignored files (*.env, *.pem, *.key, regtest-env.json) creatable anywhere unseen.
+  Fix: enumerate ignored untracked too (except `target/`), require glob match.
+- **F6 (MEDIUM)**: owned-check diffs HEAD vs main TIP → false positives on branches behind
+  main (gate card red at clean HEAD right now). Fix: diff vs `git merge-base main HEAD`.
+- Reviewer committed 6 RED regression tests `dc89d149` (`xtask/tests/gate_enforcement.rs`,
+  19 tests total, 6 red).
+- **Fix round in flight:** P0-01-F `t_b87eab14` (gpu1, 60) → P0-01-R2 `t_f7e1783b`
+  (gpu0, 54). Manual close owed: P0-01-R2 clean → close `t_9720a9b7`.
+
 ### P0-02-R (`t_24260ecd`) → CLEAN 07:15, approved `8c8b0d7b`
 All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 
 ## P0-07 runbook (from the 09:02 checkpoint comment — embedded in split cards, kept here)
 - **Peers (port 10226, handshake-verified):** `192.210.140.11`, `151.244.85.183`,
   `139.99.201.216`, `143.20.33.28` (Core 2.0.3.1), `193.181.35.196` (2.0.3.0).
-  Tip was ~1459221 at 09:00 — re-probe first.
+  Tip was ~1459221 at 09:00 — re-probe first. **Operator 11:35: mainnet is reachable
+  on port 10226 ONLY.**
 - **BAN MECHANICS (cost hours):** malformed `version` → `Misbehaving(+100)` → 120-min
   IP ban. Max 1 fresh conn/peer/few-minutes; REUSE one persistent conn per peer; never
   tight-loop reconnects. p2p_capture.py sends correct 26-byte CAddress version;
@@ -79,10 +114,11 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-26 ~09:22 EDT, 23 cards)
+## Board snapshot (2026-10-26 ~11:35 EDT, 25 cards)
 
 ### Done (8)
-- **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green.
+- **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
+  F1–F6 being fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
 - **P0-03** `t_2ac24def` — build-raptoreumd.sh; Core@458a069 cached.
 - **P0-05** `t_88ccf901` — `8fa620b1`; acceptance 27.0s×2 (claim voided by review →
@@ -94,31 +130,33 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   spec01_network_values PASS, ERRATA + spec-01 updated, constants added.
 - **P0-02-R** `t_24260ecd` — review CLEAN.
 
-### Running (2)
-- **P0-04** `t_5b5c30cc` (gpu0, run 40, since ~09:02) — BLS + ChainLock spike; staged
-  artifacts + handoff comment 26 (verify-first, timeboxed network waits).
-- **P0-01-R** `t_9720a9b7` (gpu1, run 42, since ~09:18) — review: workspace bootstrap
-  (reassigned 09:08).
+### Running (1)
+- **P0-07A** `t_ba4f801b` (gpu0, run 44, since ~11:18, prio 70) — mainnet P2P sets
+  (headers/dgw/clsig/mnlistdiff); worktree `.worktrees/t_ba4f801b`.
 
 ### Ready (5)
-- **P0-07A** `t_ba4f801b` (gpu0, 70) — mainnet P2P sets; next after P0-04.
+- **P0-04** `t_5b5c30cc` (gpu0, **82**) — code DONE `2f29b027`; local-node capture plan
+  (cmt 31/32). First in line when P0-07A finishes.
+- **P0-01-F** `t_b87eab14` (gpu1, 60) — fix F1–F6; worktree
+  `.worktrees/p0-01-bootstrap` (HEAD `dc89d149` = red regression tests).
 - **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`.
 - **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
 
-### Todo — parent-gated (6)
+### Todo — parent-gated (7)
 - **P0-07B** `t_18b1ea1a` (69) ← P0-07A. **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
-- **P0-04-R** `t_da946aaa` (52) ← P0-04.
+- **P0-01-R2** `t_f7e1783b` (54) ← P0-01-F. **P0-04-R** `t_da946aaa` (52) ← P0-04.
 - **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
-- **P0-I** `t_cb59d804` (20) ← all -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
+- **P0-I** `t_cb59d804` (20) ← all first-round -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
 
-### Blocked (3) — all expected, none stalled
+### Blocked (4) — all expected, none stalled
 - **P0-07 umbrella** `t_67df8a9b` — `needs-split`; splits A/B/C in flight.
-- **P0-05-R** `t_486db781` / **P0-06-R** `t_4ee6e4f5` — first-round verdicts recorded;
-  stay blocked while fix cycles run. **Manual close when the matching -R2 passes**
-  (P0-05-R2 → close t_486db781; P0-06-R2 → close t_4ee6e4f5) — P0-I is parent-gated
-  on both, so they MUST be closed before integration. Also add P0-I parent edges to
-  the -R2 cards before P0-I promotes (kanban_link).
+- **P0-05-R** `t_486db781` / **P0-06-R** `t_4ee6e4f5` / **P0-01-R** `t_9720a9b7` —
+  first-round verdicts recorded (changes-requested); stay blocked while fix cycles run.
+  **Manual close when the matching -R2 passes** (P0-05-R2 → t_486db781; P0-06-R2 →
+  t_4ee6e4f5; P0-01-R2 → t_9720a9b7) — P0-I is parent-gated on them, so they MUST be
+  closed before integration. Also `kanban_link` the -R2 cards as P0-I parents before
+  P0-I promotes.
 
 ## Lane state & dispatcher warnings
 - "dispatcher stuck: ready queue non-empty / 0 workers spawned" = **lane starvation,
@@ -144,9 +182,13 @@ budget.
   NEVER push to GitHub.**
 - xtask helpers self-contained (no external crypto/parsing crates); validate against
   independent oracles (hashlib, openssl CLI).
+- **Mainnet network rule: peers reachable ONLY on port 10226** (operator 11:35). Local
+  nodes may listen on whatever scratch port; outbound-to-mainnet is 10226-only.
 - A worker whose run dies mid-card leaves orphaned processes. Orchestrator:
-  `ps aux | grep raptoreumd` before re-queueing.  (Happened on P0-05 run 30.) As of
-  09:22: **zero** raptoreumd processes running.
+  `ps aux | grep raptoreumd` before re-queueing. (Happened on P0-05 run 30.) As of
+  11:35: **zero** raptoreumd processes running. When P0-04 runs next, ONE intentional
+  local node appears (P2P 18775 / RPC 18776, datadir `~/.cache/raptor-lite/p0-04-node`)
+  — do NOT kill it; it may outlive the run by design (P0-07A reuse).
 - CLI kanban commands need `HERMES_KANBAN_BOARD=raptor-lite` (no `--board` flag);
   `reassign <task> <profile>` moves a ready card between lanes.
 - Review verdicts: Clean → `kanban_complete` {approved:true}. Problems → failing tests
@@ -155,17 +197,19 @@ budget.
   re-review on gpu0) for independent verification.
 
 ## Resume steps (fresh /new session)
-1. **Sanity:** `ps -eo pid,etime,args | grep managed_worker` (expect 2: P0-04 gpu0,
-   P0-01-R gpu1); `hermes kanban list` with `HERMES_KANBAN_BOARD=raptor-lite`.
-2. **Let the wave cascade.** Expected order: gpu0 = P0-04 → P0-07A → B → C → P0-05-R2
-   → P0-06-R2 → P0-03-R; gpu1 = P0-01-R → P0-04-R → P0-07-R.
+1. **Sanity:** `ps -eo pid,etime,args | grep managed_worker` (expect 1–2: P0-07A gpu0
+   now; P0-01-F gpu1 next); `ps aux | grep raptoreumd` (0 now; 1 intentional local node
+   once P0-04 runs); `hermes kanban list` with `HERMES_KANBAN_BOARD=raptor-lite`.
+2. **Let the wave cascade.** Expected order: gpu0 = P0-07A → **P0-04 (82)** → P0-07B →
+   C → P0-05-R2 → P0-06-R2 → P0-01-R2 → P0-03-R; gpu1 = P0-01-F → P0-04-R → P0-07-R.
 3. **Manual closes:** P0-05-R2 clean → close `t_486db781`; P0-06-R2 clean → close
-   `t_4ee6e4f5`; P0-07C done → close umbrella `t_67df8a9b`. Before P0-I promotes:
-   `kanban_link` P0-I (child `t_cb59d804`) to `t_f30dffc4` + `t_f6ef02eb`.
-4. **If a lane idles again:** lane rebalance above.
-5. **If P0-04 gives up a 3rd time:** its long pole is live mainnet clsig capture —
-   check `tools/vectors/clsig/` partials, extend the handoff, consider splitting
-   capture from implementation.
+   `t_4ee6e4f5`; P0-01-R2 clean → close `t_9720a9b7`; P0-07C done → close umbrella
+   `t_67df8a9b`. Before P0-I promotes: `kanban_link` P0-I (child `t_cb59d804`) to
+   `t_f30dffc4` + `t_f6ef02eb` + `t_f7e1783b`.
+4. **If a lane idles again:** lane rebalance above (respect the cross-review exception).
+5. **If P0-04 gives up again:** plan is the local node (cmt 31) — check whether
+   `~/.cache/raptor-lite/p0-04-node` syncs (port 10226-only rule), extend the handoff,
+   consider splitting capture from implementation.
 6. Update this file as cards complete and **keep it pushed to the local bare origin**.
 
 ## Where to look
