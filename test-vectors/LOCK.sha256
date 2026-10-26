@@ -1,3 +1,7 @@
 # test-vectors/LOCK.sha256 — sha256 of every file under test-vectors/
 # (except this file). Regenerate only from a vector card: `cargo xtask vectors lock`
 # (PLAN §9.2 — changing a vector requires a vector card that states provenance).
+4e0e13e8dff878322c5f8d75e24159fba1d45d6f1a66b738aca275a30d10c4a8  test-vectors/ghostrider/README.md
+fc3b0943cf0cec2dc8f06cc0ebdd2a2661404fdfdffae1dc8c6099b7d2f2477a  test-vectors/ghostrider/generate.py
+18cdfbaae382848f2d9c18a36f355b2eee785fc3a0efd470dd2b75a1354d84db  test-vectors/ghostrider/mainnet_gr.json
+2e4ad4b5945c091583dc58a971ca98186dca90089d979a4281e65db578f5b710  test-vectors/ghostrider/mainnet_gr.jsonl

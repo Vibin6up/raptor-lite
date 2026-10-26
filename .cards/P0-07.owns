@@ -1,0 +1,3 @@
+# P0-07 — vector corpus v1 (generator scripts + generated data)
+tools/vectors/**
+test-vectors/**
