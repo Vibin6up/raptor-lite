@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~11:55 EDT (P0-01-F **DONE** `619d562f` — F1–F6 fixed, 6 red tests green, G1 green; P0-01-R2 ready on gpu0 (round 2 of max 2); P0-04 code **DONE** `2f29b027`, capture re-routed via local node — ready prio 82; P0-07A **RUNNING** gpu0 run 44 (~11:18); **NETWORK RULE: mainnet reachable ONLY on port 10226**)
+Last updated: 2026-10-26 ~13:10 EDT (P0-07A run 44 **TIMED OUT** 128/128 — selftest failure FIXED by coordinator: 3 fixture bugs, `selftest` now GREEN, retry ready prio 70 (cmt 34); P0-04 run 46 also hit 128/128 — local node sat at height 0 (both DNS seeds DEAD = 0 addrs; node launched without `-addnode`) → killed 13:10, cmt 33 = relaunch with 5 × `-addnode :10226`, else escalate for an operator peer; **NETWORK RULE: mainnet reachable ONLY on port 10226**)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -20,11 +20,29 @@ Last updated: 2026-10-26 ~11:55 EDT (P0-01-F **DONE** `619d562f` — F1–F6 fix
   ~15 min → seed-discovery once, else STOP + human; **leave the node running** (P0-07A
   may reuse it as capture target). Unblocked → ready, prio **82**: gpu0 picks it up the
   moment P0-07A finishes.
+  **RUN 46 RESULT (13:10): FAILED — node sat at height 0 for 30+ min.** Both mainnet
+  DNS seeds (`lbdn.raptoreum.com`, `51.89.21.112` — the only two in `chainparams.cpp`)
+  returned "0 addresses found"; the worker launched WITHOUT `-addnode` and the fresh
+  datadir had no `peers.dat` → zero connection attempts, `nTriedPeerCount 0`. Run 46
+  also died at 128/128. Coordinator killed the node (datadir kept — powcache warm,
+  379k elements). **cmt 33 = relaunch plan:** same binary/datadir + 5 × `-addnode=<ip>:10226`
+  (the runbook peer list); poll `getblockcount` 90–120 s; `blocks>0` → continue to
+  capture; after 15 min still 0 blocks AND 0/silent peers → STOP + `kanban_block`
+  needs_input: **swarm cannot bootstrap mainnet by itself — operator must supply a
+  healthy peer or alternate route** (500-peer sweep + dead seeds = starved cohort).
 - **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
   this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
   any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
-- **P0-07 split:** **P0-07A `t_ba4f801b` RUNNING (run 44, ~11:18)** — mainnet P2P sets
-  (headers/dgw/clsig/mnlistdiff), worktree `.worktrees/t_ba4f801b`. Then B `t_18b1ea1a`
+- **P0-07 split:** **P0-07A `t_ba4f801b` run 44 TIMED OUT 128/128 (~13:00)** — worker
+  wrote `tools/vectors/mainnet_vectors.py` (resumable state) and mis-diagnosed its
+  selftest failure (wrong "varint count prefix" hypothesis). Coordinator verified parser
+  against Core @458a069 (96-byte `CBLSSignature`; votes loop sentinel-terminated, NO
+  count prefix) and fixed the **fixture**: (1) DYNBITSET `bytes([3])`=1 byte →
+  `bytes(3)` ×2, (2) commitment nVersion 1→2 (SER emits quorumUpdateVotes only when
+  nVersion>1; mainnet CURRENT_VERSION=2), (3) coinbase nType 1→5 (`TRANSACTION_COINBASE`,
+  parse_tx cbtx gate). `selftest` now GREEN (exit 0). **Retry READY prio 70 (cmt 34)** —
+  tool lives in shared `.worktrees/p0-07-vectors` (NOT `t_ba4f801b`); retry goes
+  straight to capture. Then B `t_18b1ea1a`
   (69) → C `t_7e51c6ce` (68), parent-gated, same lane.
 - **P0-01 review cycle (fix round LANDED):** P0-01-R verdict (09:59, cmt 29): CHANGES
   REQUESTED — 6 gate-enforcement findings (see findings section); reviewer shipped 6 RED
@@ -33,11 +51,15 @@ Last updated: 2026-10-26 ~11:55 EDT (P0-01-F **DONE** `619d562f` — F1–F6 fix
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (11:55):** gpu0 = P0-07A (running) → **P0-04 (82)** → P0-07B (69) → C
-  (68) → P0-05-R2 (57) → P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
+- **Lane balance (13:10):** gpu0 = **P0-04 (82, run 47 — addnode relaunch per cmt 33)**
+  → **P0-07A RETRY (70, selftest green)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
+  P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
   → P0-07-R (49) — **sits idle until P0-04 lands; that's the chain's shape** (every
   remaining ready card is a gpu0 review that must stay opposite its fix lane). Do NOT
-  move the -R2 re-reviews off gpu0 (cross-review independence).
+  move the -R2 re-reviews off gpu0 (cross-review independence). If cmt 33's relaunch
+  also shows 0 blocks in 15 min, P0-04 blocks needs_input (human: operator peer) and
+  the queue past it (P0-07A→B→C) still proceeds on gpu0 — the vector-capture sets don't
+  depend on the local node.
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart.
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
