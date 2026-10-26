@@ -1009,17 +1009,27 @@ GitHub                                       remote "github", pushed by you only
 sudo apt-get install -y build-essential pkg-config libssl-dev clang cmake mold python3-dev python3-venv mingw-w64 libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev curl libtool autotools-dev automake bsdmainutils bison
 ```
 ```bash
-cargo install sccache cargo-deny cargo-about cargo-fuzz --locked
+cargo install sccache --locked --no-default-features
 ```
 ```bash
-rustup toolchain install nightly --profile minimal
+cargo install cargo-deny cargo-fuzz --locked
 ```
 ```bash
-mkdir -p ~/src/raptor-lite ~/git && git init --bare ~/git/raptor-lite.git
+cargo install cargo-about --locked --features cli
+```
+```bash
+rustup toolchain install nightly --profile minimal && rustup target add x86_64-pc-windows-gnu
+```
+```bash
+mkdir -p ~/src/raptor-lite ~/git && git init --bare -b main ~/git/raptor-lite.git
 ```
 
-Then copy this file to `~/src/raptor-lite/docs/PLAN.md`, make the first commit, and start Phase 0. Set
-`RUSTC_WRAPPER=sccache` in the worker profiles' environment so worktrees share compiled dependencies.
+Then copy this file to `~/src/raptor-lite/docs/PLAN.md`, make the first commit, and start Phase 0. P0-01
+commits `.cargo/config.toml` with `[build] rustc-wrapper = "sccache"` so worktrees share compiled
+dependencies.
+
+> Status 2026-10-25: repo, local origin, first commit, cargo tools, nightly and the Windows target are done.
+> Only the `apt-get` line (needs your sudo password) remains.
 
 ---
 
@@ -1034,7 +1044,7 @@ phase gate".
 
 | ID | Lane | Parents | Scope | Done when |
 |---|---|---|---|---|
-| P0-01 | B | — | Workspace bootstrap: 12 crate stubs + `xtask`; `rust-toolchain.toml` (1.95.0, MSRV 1.93), edition 2024, workspace lints, `clippy.toml` disallowed types (+ `allow-unwrap-in-tests = true`), `deny.toml`, `deps-allowlist.toml`; `AGENTS.md` (Appendix A verbatim); split §3 into `docs/spec/`; `.cards/` owns-files mechanism; `xtask gate card` / `gate workspace`, `deps-check`, `unsafe-check`, `owned-check`, `vectors lock` / `vectors check`; **pre-wire every other `xtask` subcommand in this plan as a dispatcher** to a crate-owned bin/example or `tools/` script (so lane A never edits `xtask/`); `.gitignore` (`/target`, `.worktrees/`); MIT `LICENSE`; `origin` remote. | `cargo xtask gate workspace` green on stubs |
+| P0-01 | B | — | Workspace bootstrap: 12 crate stubs + `xtask`; `rust-toolchain.toml` (1.95.0, MSRV 1.93), edition 2024, workspace lints, `clippy.toml` disallowed types (+ `allow-unwrap-in-tests = true`), `deny.toml`, `deps-allowlist.toml`, `.cargo/config.toml` (`rustc-wrapper = "sccache"`); `AGENTS.md` (Appendix A verbatim); split §3 into `docs/spec/`; `.cards/` owns-files mechanism; `xtask gate card` / `gate workspace`, `deps-check`, `unsafe-check`, `owned-check`, `vectors lock` / `vectors check`; **pre-wire every other `xtask` subcommand in this plan as a dispatcher** to a crate-owned bin/example or `tools/` script (so lane A never edits `xtask/`); `.gitignore` (`/target`, `.worktrees/`); MIT `LICENSE`; `origin` remote. | `cargo xtask gate workspace` green on stubs |
 | P0-02 | A | P0-01 | `rl-ghostrider`: vendor Core's GhostRider sources exactly as `contrib/ghostrider-py/setup.py` lists them (hash manifest), C shim, `pow_hash()`; build `ghostrider-py`; `tools/vectors/ghostrider/` generator (2,000+ mainnet headers via ElectrumX); benchmark example `crates/rl-ghostrider/examples/gr_bench.rs`. Writes ADR-0002 (PoW policy constants from measured hashes/s per thread). | all GR vectors pass; builds for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` |
 | P0-03 | B | P0-01 | `tools/regtest/build-raptoreumd.sh` (develop@458a069, idempotent, cached). | `raptoreumd --version` prints 2.0.4.x from the cache path |
 | P0-04 | A | P0-01 | BLS + ChainLock spike: `tools/vectors/capture_p2p.py` (handshake, `getmnlistd` 0→tip−8, wait for `clsig`, save raw); `rl-bls` over `dash-pkc`; Rust test verifies the captured mainnet ChainLock with §3.9 selection. Writes ADR-0003 (BLS backend). | captured clsig verifies; 1-bit tamper fails; selection picks the quorum that verifies |
