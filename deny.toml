@@ -1,0 +1,87 @@
+# cargo-deny config (P0-01; PLAN §8.3 supply chain).
+# Run by `cargo xtask gate workspace` (G1).
+
+[graph]
+# Phase 0 runs on the x86_64 GPU workstation only.
+targets = [{ triple = "x86_64-unknown-linux-gnu" }]
+
+[licenses]
+# The repo is MIT; allow the common permissive companions.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unlicense",
+]
+# Permissive companions: Unicode-3.0 = ICU4X stack; BSD-* = arrayref & friends;
+# Unlicense = ksni (public-domain dedication).
+
+# The Slint stack (1.18.x) declares
+# "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0".
+# The LicenseRef terms are non-SPDX, so they cannot sit in `allow`; declare
+# per-crate exceptions for the royalty-free tier. P6-B2 finalizes
+# THIRD_PARTY_LICENSES and the Slint attribution.
+[[licenses.exceptions]]
+crate = "slint"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "slint-build"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "slint-macros"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+
+[[licenses.exceptions]]
+crate = "i-slint-backend-selector"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+
+[[licenses.exceptions]]
+crate = "i-slint-backend-winit"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "i-slint-common"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "i-slint-compiler"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "i-slint-core"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "i-slint-core-macros"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[[licenses.exceptions]]
+crate = "i-slint-renderer-femtovg"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+
+[[licenses.exceptions]]
+crate = "i-slint-renderer-software"
+allow = ["GPL-3.0-only", "LicenseRef-Slint-Royalty-free-2.0", "LicenseRef-Slint-Software-3.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[advisories]
+# Vulnerabilities stay deny-by-default. `unmaintained` is warn only: ttf-parser,
+# zbus_names, zvariant* are transitive deps of winit/accesskit with no alternative
+# in Phase 0; upstream-watch (P2) tracks replacements.
+unmaintained = "workspace"
+yanked = "warn"
+
+[sources]
+unknown-registry = "deny"

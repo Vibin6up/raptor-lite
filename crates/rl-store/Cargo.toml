@@ -1,0 +1,10 @@
+[package]
+name = "rl-store"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "wallet.sqlite schema + migrations, secret vault, backups (PLAN §4.2)."
+
+
+[lints]
+workspace = true

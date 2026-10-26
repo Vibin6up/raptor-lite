@@ -1,0 +1,48 @@
+# Raptor Lite dependency allowlist (P0-01; PLAN §4.4).
+#
+# Every direct external dependency of every workspace crate (including xtask)
+# must appear in [allow]. `cargo xtask deps-check` enforces:
+#   1. the dep's version string equals the pinned string here exactly,
+#   2. requested features are a subset of the features listed here (when any
+#      are listed),
+#   3. [workspace.dependencies] in Cargo.toml never drifts from this file.
+#
+# Adding, removing, or changing any entry requires a card that edits this file.
+# Versions for the trailing group were pinned at the then-current release,
+# verified on crates.io 2026-10-25.
+
+[allow]
+tokio = { version = "1.54" }
+tokio-socks = { version = "0.5.3" }
+# bitcoin: ONLY the bip32 / secp256k1 / hashes / base58 modules — clippy
+# disallowed-types bans its tx/block/address/network types (PLAN §4.4).
+bitcoin = { version = "0.32", features = ["bip32", "secp256k1", "hashes", "base58"] }
+bip39 = { version = "3.0" }
+# Legacy Dash BLS (ChainLocks / InstantSend); pinned exactly, beta API.
+dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+argon2 = { version = "0.6" }
+chacha20poly1305 = { version = "0.11" }
+zeroize = { version = "1.9" }
+thiserror = { version = "2" }
+tracing = { version = "0.1" }
+serde = { version = "1" }
+reqwest = { version = "0.13", features = ["rustls", "socks"] }
+slint = { version = "=1.18.1" }
+slint-build = { version = "=1.18.1" }
+i-slint-backend-testing = { version = "=1.18.1" }
+qrcode = { version = "0.14" }
+directories = { version = "6" }
+cc = { version = "1.10" }
+proptest = { version = "1.12" }
+insta = { version = "1.49" }
+
+# Pinned in P0-01 at the then-current release (verified 2026-10-25):
+rayon = { version = "1.12.0" }
+ruint = { version = "1.21.1" }
+rand = { version = "0.10.3" }
+clap = { version = "4.6.7" }
+assert_cmd = { version = "2.2.2" }
+tokio-rustls = { version = "0.26.6" }
+serde_json = { version = "1.0.154" }
+tracing-subscriber = { version = "0.3.23" }

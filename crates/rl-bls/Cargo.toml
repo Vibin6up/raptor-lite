@@ -1,0 +1,10 @@
+[package]
+name = "rl-bls"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Legacy Dash BLS verification (ChainLocks / InstantSend) over dash-pkc (PLAN §4.2)."
+
+
+[lints]
+workspace = true

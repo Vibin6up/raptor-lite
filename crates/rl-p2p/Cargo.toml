@@ -1,0 +1,10 @@
+[package]
+name = "rl-p2p"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "P2P message codec, peer connection state machine, PeerManager, SOCKS5 (PLAN §4.2)."
+
+
+[lints]
+workspace = true

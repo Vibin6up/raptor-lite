@@ -1,0 +1,10 @@
+[package]
+name = "rl-primitives"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Consensus primitives: encoding, hashes, header, tx, script, address, network params (PLAN §4.2). No I/O."
+
+
+[lints]
+workspace = true
