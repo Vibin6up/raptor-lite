@@ -1,0 +1,455 @@
+{
+ "llmq_type_chainlock": 2,
+ "captured_diff_target_height": 1122354,
+ "note": "newQuorums of getmnlistd(0 -> target, height 1122354). llmq type 2 = llmq400_60 = consensus.llmqTypeChainLocks (chainparams.cpp mainnet), signingActiveQuorumCount=4. quorum_hash = hash of the DKG-interval base block; base_block_height = height of that block (activation height for GetMinedCommitmentsUntilBlock).",
+ "quorums": [
+  {
+   "type": 1,
+   "quorum_hash": "01ac413ce18f6052b21779f3acdd687e45815114e8037e4583e85b6be8014b58",
+   "base_block_height": 1080930,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "002531bca23e995e71314b4a920d2e7766fcb8199739b258fa42e7841a513c92c51ba50db7bc826c7a023c51ba4f8e59"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "06af36b6d2e9ed0ac72b442be2b4a6b8a573eb56deb3c25388eb5e4e3ad3bfa6",
+   "base_block_height": 1068510,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "08a6697c47a9dac85bdf9e54257a4751ba3de01ca4c7a20266792575e9b986bd58d1a802d28a6f6a8d977df9840092ae"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "0910f9fd2ae09d08f2efe799daef1e4e0a277327e99fd6ba8cbcc49cef1add86",
+   "base_block_height": 1068540,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "8a3ea3f2ef00fa659bdeeb51afcd4f50e7c6c1752f9fb0ce5bf0d72a34900800ccf6108d3a86f70e880c85c38919045f"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "0b8db89a95916b278ebdbdee379c0720b70de54038c1f21ddfa8cd9503655227",
+   "base_block_height": 1068210,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "0dcfc1fe1c4b3fe54ddacb142ce09bd90f2cf249e0a687afa92e79c3ed7d81440638d50595e0f6dbd89b2efc9d01476b"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "13d77db6cf1760e3ffe9276602931856f7b3229f3c6d548aae1f0284d6d7e7f2",
+   "base_block_height": 1068360,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "83ed2cd2404c5394431bca6844fdcb83ddaf3b98a7f461a328b56aad72ffc525cfef2a01e06ab502985cf502f9eb12e1"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "15cced2d00b856bf4ed853e10e48f0d2408759ccbe66c4e51cf55caad6947bbe",
+   "base_block_height": 1068180,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "9503b9015040aeed834b04cd914dee012495401b0f2ffaef08e97f4381913a9dde23a739a3042599096630b5c797fbfb"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "169bf7f207fa181acf00fe3de3a3435e0ef8b43364ea5409f64a3eb803748e7d",
+   "base_block_height": 1068270,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "87d569af34c5e8a98c0f1d34c7a83bd0d90c48018ec152dc8914f9423d72e3fe3d40e1bc6fa52f2f2f6c8048f891a62f"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "1eac941c20b2fdc85bc3cbbcc789f3cc12f72818fdc102b481d87537a74a1deb",
+   "base_block_height": 1068150,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "85cc703f4cbed2dd8a8719fa1fe281ac2267dce11121b0d1278c682304603c94d485b271bc151be7531e0156877929d9"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "2a58725c81d3b270eecd6bd87ac270008f29d0bb33775fcc5d0eaba92c7a5a26",
+   "base_block_height": 1085280,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "8de139ca6024a3d2166d00585bdd65d66c2f8e3b52928102bfe86f2e118e92179fd86af6749b15770435e5d1d4f127c8"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "54f4c408dfa786a40602639436fd74ed03489cabf787a9df4c8a16af4e054a98",
+   "base_block_height": 1068480,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "82b9818331360686a4a58a9cd9959e0beca07553bbce29411e64344d8091de03c8f7219a0dfb2ad0e2efa48cb1b471b9"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "56762d1fde2955f7ca056a73c1360aeb0077682ef9debc9732a8779f5fe60d35",
+   "base_block_height": 1068300,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "919971cae4a87fac7cbae5b5199e6b94a7abd1d84021f07b6b49ef86984a120ebef78359bb0c625d12f226d276d27092"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "734564b78834aed6650bb2a8a4f3dba7a6297127615bae104d3de484be368fdb",
+   "base_block_height": 1068570,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "9426f9400794873351735a770a532f83ac0e9f80b96e0bf59cc1d7874b48b526a8cf7ace2a56fbfccf96a0cd0dc2c326"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "83bd39b46a934ede6850cf3e8167a940ebaee272194bf593c0dacc010413e2d3",
+   "base_block_height": 1116360,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "01391fb0dd6080418f8cf1612bf28852d3da2c226bd1b666396a8c018c6d9f590dc932cd93f8b504afb8efbe55f9a117"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "92bd12639d0f86dc9bf99609e7f2aa325178aeddd630d6c0b99c880a035125de",
+   "base_block_height": 1068390,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "96476ba959ef939ff2a37187d65a59c0f8fba3bd6887a3ead0667d4d4e52c3e2329d2d53d0bfddd3c1deb488e2a0ce9e"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "95dda2240eb959121d57c1b5b3fc4b6245755aa2524b39a8e4b984f02b9171c7",
+   "base_block_height": 1068420,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "951fb26a4976837b879fa4ba7d674872c22d6885764980ae6fc823fb103d3e9a0fd3adf8f748b2fbd9663b40f2cb7ffa"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "a678fe12dfbacdc036a6a9be94fe3de2f80d168b90ac6f856cb665ac24259c30",
+   "base_block_height": 1092780,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "87d3fdbd72e79571e1030f45c2a5d424dcee797f9735a6339947fa26684cbd0e457c74457ec527c31c35e6a2bc67f093"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "b1e9b679440820b222e7173bc080b885548457bee7af3c76c6d562688d817fd0",
+   "base_block_height": 1098510,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "0325459ee1eeb2b7e182db2a2ff48d3e74d87cc475d73c4c060029691ae7f78389ac7785a0889386bf7368fd99ce7296"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "c62c954778229c97cb02ddc4206e465d95f4fb0f6aaf9ffb87fff98f5e9b4e6f",
+   "base_block_height": 1073430,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "090dfad697c0722247853ee885c81be5786b3fae51a9ce58361afd3be32e75ab6a5c0725f8a828d360369efdc727b626"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "c8a74cc5b1fdde2005929a6141bca5949a8bafb0db26614ad85da68a2ed3944d",
+   "base_block_height": 1068120,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "88188c475d18d6142e254ac96c52d88a8e224302621cca23f4b72b9eb357d4e0bc874153d611f4f4b5e2683a7cc1d690"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "d8ab64195a3a43e0d73d21db64f508afc09e6ab09e604ce545b417a7d48c960a",
+   "base_block_height": 1068600,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "83f76203089d51f0477b80e3c29a7b1efc5e3b1c23ab660245605347c7176df293146561100a02662016bf42af0b45ca"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "ddef769e8d3cbc081798f9cb4931ebce4b0ba0f615ac466036f28cef82354736",
+   "base_block_height": 1117080,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "0d0d98ced330658f2101ea47d67c1744201abc19a0481ca840a5b5e8cb71f3264e4fe2105e136a28b274136ce93a6161"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "e00d8831e88032d800b117f015a1c04a4df1c5b15a1e2679c0ba30d75de55897",
+   "base_block_height": 1068240,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "85ef4c7fdc7c52e3aff80052634a064b7ded63cb09ca7a2a0bf8dc412e2a2e5fead3761ab6b613bc7ee57db5719573eb"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "ec592fe7c3a9e02fa0abf45b16bf81f3762f7a998905ab0129cd83264c713a4a",
+   "base_block_height": 1068450,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "1844b32effed1a773d2e4f7a1067b7124e9284306a0ada23cf8e75b4c4c176c69c11722f1a2d5d3e2b356feb0578bfd2"
+  },
+  {
+   "type": 1,
+   "quorum_hash": "f9120253066bec02af5d3160dac923cee188c5cf2f4694a3a35112d435249dde",
+   "base_block_height": 1068330,
+   "signers_bits": 50,
+   "valid_bits": 50,
+   "public_key": "11333aeb61cc9bd3fe96fc7b0f83ee0942910119cbb390bb13be6edf8d44d74b4faa73c46b60a4c925fe0aab5bd24db7"
+  },
+  {
+   "type": 2,
+   "quorum_hash": "54f4c408dfa786a40602639436fd74ed03489cabf787a9df4c8a16af4e054a98",
+   "base_block_height": 1068480,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "06b7f893473d1c2424de0a38c789eeb91e79d4b06e65be511b9c5d5e73b73de25607c8eaa76c91df7abd29d53e37c0bc"
+  },
+  {
+   "type": 2,
+   "quorum_hash": "c8a74cc5b1fdde2005929a6141bca5949a8bafb0db26614ad85da68a2ed3944d",
+   "base_block_height": 1068120,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "051daf06dbe4be21527bd03114acd028f98c87c28cdc3bea9f9ecd13b09790abdf0d3ed353103efa1e358a3dc9497fc6"
+  },
+  {
+   "type": 2,
+   "quorum_hash": "cfe0126410247f60a71c175aa02dd7eb90dd0c18ad9288ff736b877cda001d8e",
+   "base_block_height": 1065600,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "18d590810bd4ae3a90273148680f62a04d8061f1cac3b4589fbae3806a1c63b766e340cf5e3a0efc8f1542999bc581ea"
+  },
+  {
+   "type": 2,
+   "quorum_hash": "ec5a563d4ce36cf431233048b4ac7014b2fa000dc7017d5cfcf850f379daaa1a",
+   "base_block_height": 1064160,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "0cebbf4aef04f14077e0bcfd796b625251f5fbbe047c9acbd96da4cdd9ac735533d477987ccce571e11f6d787fab9bd2"
+  },
+  {
+   "type": 3,
+   "quorum_hash": "58b874c8b569dffa44f26d31fa69fbf4a72bd5e9f5a9da3edbec92f316c4814f",
+   "base_block_height": 1038960,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "877adc9f2dc81db6e6a008717b0ab926980c03be4248bacbe1cae81445b43815d083ed7b58bc3cbfa1d107234ba9a3df"
+  },
+  {
+   "type": 3,
+   "quorum_hash": "618707dcd30c70b7a7441f3f4c1a9a17fcc40e58e492beb4c27174d8f717bcd3",
+   "base_block_height": 1051200,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "0f70c9c327ab06a918e33c489ecc9fc471beca9ea5c1eb888550ff40ed8b895182e15175839846659cf46e53ad6a1c06"
+  },
+  {
+   "type": 3,
+   "quorum_hash": "66856362a20f8a57c222cc5001c29bf97e3542b7466ad5984e36fc314e47488e",
+   "base_block_height": 1044720,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "8aa1b5dc819ad1842810ca2f8b596151b1ba57f5d366d56319b5a52744ec7c344e029f843e9d7266d7cefa7993eb745b"
+  },
+  {
+   "type": 3,
+   "quorum_hash": "ec5a563d4ce36cf431233048b4ac7014b2fa000dc7017d5cfcf850f379daaa1a",
+   "base_block_height": 1064160,
+   "signers_bits": 400,
+   "valid_bits": 400,
+   "public_key": "8927af1781451894a61ca170a84370a0ca11d45f063f629a0911a8cfe7559849357b5f003d1842d371926ccdfcd06505"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "0073aa909c6fb65fb021d3395b04f81e0de3f0c4904dd83bd9acdc170fa1e3d0",
+   "base_block_height": 1068090,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "954ffc3bf614c4a2f949d5a3f950d7911b06eb9c0d605ef0d23ecd62688ec4593393177cc719d19ed54df7ee47a5bf01"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "06af36b6d2e9ed0ac72b442be2b4a6b8a573eb56deb3c25388eb5e4e3ad3bfa6",
+   "base_block_height": 1068510,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "07f05f9da4ccefb26b15902b7e9b1923ff0c66a8d8dccd75cc165a24deebc46525dedc1324015b4d7578571eba835736"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "0910f9fd2ae09d08f2efe799daef1e4e0a277327e99fd6ba8cbcc49cef1add86",
+   "base_block_height": 1068540,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "94c45ac1579f54181926e5e5bf83fe8912d715ad33df5516f8aedcd0c34e535b8b3580cd1ed1406a09f872e957c4ef24"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "0b8db89a95916b278ebdbdee379c0720b70de54038c1f21ddfa8cd9503655227",
+   "base_block_height": 1068210,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "811bbe1e83850000637c46e676ae4180f60a39ee85c94d33c27bb5c72d723f519732594f35a60809f3d3bb3aae0ae650"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "13d77db6cf1760e3ffe9276602931856f7b3229f3c6d548aae1f0284d6d7e7f2",
+   "base_block_height": 1068360,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "071afda2a180e418719a5056d2cae0b91829028e89cd53a31284a5c67540a0ac6e1d2e85525d1d5a9b768184dbb6ea0c"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "15cced2d00b856bf4ed853e10e48f0d2408759ccbe66c4e51cf55caad6947bbe",
+   "base_block_height": 1068180,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "909f3a7fad1e244684cd0a09b48ef7fb36008300b0dc303cdcf494dc9d27271f8b6a55cec4241a613b97ac903fc73c04"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "169bf7f207fa181acf00fe3de3a3435e0ef8b43364ea5409f64a3eb803748e7d",
+   "base_block_height": 1068270,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "9132276cf2b9f4894633c60af7438e274f0d0f57336fee31004d5aaa2399ccd19262edff3fcc41f4885d5eba7e875629"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "1d4456975a8a96e9a36e77de082a5f3ed4b71daf57e23d2cdebaf5baa511ccc0",
+   "base_block_height": 1067940,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "911cf1df0fa8099d2343ddeebe4f8a209760149a80de0dfc0fc4470c307b4fa70d94e2c91ab58b0cb28d8c3c04eaf402"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "1eac941c20b2fdc85bc3cbbcc789f3cc12f72818fdc102b481d87537a74a1deb",
+   "base_block_height": 1068150,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "90070fc2539898ca8818286b49aeb39409c4d1f069d088aa675b1ecd194985718b4775f02310c37a674d86917b74f042"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "54f4c408dfa786a40602639436fd74ed03489cabf787a9df4c8a16af4e054a98",
+   "base_block_height": 1068480,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "9167e38fa2a1a8ae83960a77b0fd24ee79d7cfce870d0f7dbd7a367be3fcb415697b9f06e9bececf3bdea9c6705531ca"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "56762d1fde2955f7ca056a73c1360aeb0077682ef9debc9732a8779f5fe60d35",
+   "base_block_height": 1068300,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "88c135d35f4cd7d4c0d7586abe28f9651c98562ea1d78966904ffc8b02fb414ba398d943d7ef9e0a1b44ed59828d6f9d"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "734564b78834aed6650bb2a8a4f3dba7a6297127615bae104d3de484be368fdb",
+   "base_block_height": 1068570,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "0e21105b49dde83a37ea6f6ce68609d21d9f914d1b635edc4b01b5b6e007f30a5ec5a89b8541c6919cbcb8d0a84aa98f"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "7c0bc75004297374e187b356aea918888c60f453fd18ae4228f6c10d1c03e862",
+   "base_block_height": 1067910,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "8b63a61f9e98b1fff6c8a350019dc16343e0a637726d0aa1270bc2e7d1ddfbcd2bdc3038497474b3b2ed5e7bd1b1edf0"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "8aae10892f2a49de42e509085747b6ac518070b2f25f6826ccbf53daa63f9686",
+   "base_block_height": 1068030,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "059a0f3a09a3d1fbf88511594e07c6c5d0bac15a975c09fc60a2526db5e20241b9952dc2c6d5ed4a54e5c5bc35df9144"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "92bd12639d0f86dc9bf99609e7f2aa325178aeddd630d6c0b99c880a035125de",
+   "base_block_height": 1068390,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "1091cfdf6ccf266afc05a828b862cd1cc5264fdf32aa6ab299ff658af7254945179fe00d1a66e14f16ec62387f1e57ef"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "92e595bd62f0a5d7acfc2c6e0f7465b7e391a69aafc99dc598291f8264edaae2",
+   "base_block_height": 1068000,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "81ad90209b08fcef84e8ebee1a8f7bbe162fd6dbd83d70796d40470bc2959756bc7a1b6c4850290da4e184792a81ead1"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "95dda2240eb959121d57c1b5b3fc4b6245755aa2524b39a8e4b984f02b9171c7",
+   "base_block_height": 1068420,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "83a305a954e14b40c4935bc84d9ef458922d97ca446e4f2dc5137edc8d28727a54a7d529d37b1850bd157e2cddd54ebe"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "c8a74cc5b1fdde2005929a6141bca5949a8bafb0db26614ad85da68a2ed3944d",
+   "base_block_height": 1068120,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "15d708379c7764cb5cc12209023bf4db57b3c499e81b67beb802663df547b1993ae44796a018f46ab04826766052fc1c"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "d8ab64195a3a43e0d73d21db64f508afc09e6ab09e604ce545b417a7d48c960a",
+   "base_block_height": 1068600,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "8ea5937ea641e221236229cf3f123f2c9d862b031c7e856785460e898ece55150082ae6cee59b69f5cdc686a8fd35fd8"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "dbff78f5f8d138b6c084616953fc6ea6de56b2984c24432cdf19de42682ef916",
+   "base_block_height": 1068060,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "821679ca57676946774a6473d7724fc7b6839aa2780f80fddc52becda009bdd73edf9fc683f173865b5ad8009b7c05a7"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "e00d8831e88032d800b117f015a1c04a4df1c5b15a1e2679c0ba30d75de55897",
+   "base_block_height": 1068240,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "84d38d2959cef4af4fbcc7fde535b5402c1ef3558edc910c82bdae40bea83ba1b702a8f4e00db93aac12f8f1aa758b7e"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "ec592fe7c3a9e02fa0abf45b16bf81f3762f7a998905ab0129cd83264c713a4a",
+   "base_block_height": 1068450,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "97e4abd7bbbd965826993990a057d13b70e314316bf063b885d281216baf2f12e571bd5239f9a952e7d100d595b7689a"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "f9120253066bec02af5d3160dac923cee188c5cf2f4694a3a35112d435249dde",
+   "base_block_height": 1068330,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "8acd7eb93ec241b0648a6077eec8caf231c51b7827119267ff18e3f3f4ab0d66e2e48f1521445ab7b95daabee21cb3b4"
+  },
+  {
+   "type": 4,
+   "quorum_hash": "f9317539dd9e8c486d1cbfa911ac4dbca3b59994bb29a3d802c4f6d580597104",
+   "base_block_height": 1067970,
+   "signers_bits": 100,
+   "valid_bits": 100,
+   "public_key": "0b3eff40915ef6ee28cac596dc331880b77b3e12e0455edbe13b6d78bfa720c7e4b2766cddfb559326087ade9bcff884"
+  }
+ ]
+}

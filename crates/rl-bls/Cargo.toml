@@ -8,3 +8,6 @@ description = "Legacy Dash BLS verification (ChainLocks / InstantSend) over dash
 
 [lints]
 workspace = true
+
+[dependencies]
+dash-pkc = { workspace = true }

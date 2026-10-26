@@ -1,0 +1,10 @@
+# P0-04 — BLS + ChainLock spike (dash-pkc verify + §3.9 quorum selection)
+
+crates/rl-bls/**
+tools/vectors/capture_p2p.py
+tools/vectors/clsig/**
+docs/adr/ADR-0003.md
+.cards/P0-04.owns
+# dash-pkc =0.2.0-beta is named in the card (contract: "over dash-pkc"); the lock
+# pin for that declared dependency travels with it.
+Cargo.lock
