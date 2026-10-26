@@ -1,0 +1,28 @@
+# P0-06 — Contract freeze (rl-primitives core + rl-core api + ADR-0001)
+
+crates/rl-primitives/src/encoding.rs
+crates/rl-primitives/src/hash.rs
+crates/rl-primitives/src/network.rs
+crates/rl-primitives/src/events.rs
+crates/rl-primitives/src/lib.rs
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/merkle.rs
+crates/rl-primitives/src/special.rs
+crates/rl-primitives/src/tx.rs
+crates/rl-primitives/src/script.rs
+crates/rl-primitives/src/address.rs
+crates/rl-primitives/src/sighash.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/Cargo.toml
+docs/adr/ADR-0001.md
+docs/spec/P1-CHECKLIST.md
+# --- disclosed scope additions (see card t_b2bdff12 comment 2026-10-26) ---
+# Card contract requires the G0 unimplemented-exception (P0-01 left it
+# unwired: checks.rs doc comment claims it, code doesn't implement it):
+xtask/src/checks.rs
+xtask/src/gate.rs
+# rl-core gains its first deps (tokio/zeroize, both already allowlisted):
+Cargo.lock
+# the owns file itself (P0-01 precedent):
+.cards/P0-06.owns

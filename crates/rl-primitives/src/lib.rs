@@ -1,2 +1,42 @@
 #![forbid(unsafe_code)]
-//! Consensus primitives: encoding, hashes, header, tx, script, address, network params (PLAN §4.2). No I/O.
+#![deny(missing_docs)]
+//! Consensus primitives for the Raptoreum network (PLAN §4.2). No I/O.
+//!
+//! This crate is the shared contract both build lanes sit on (PLAN §4.3):
+//! `rl-primitives` sits under everyone. Frozen in P0-06:
+//!
+//! - [`encoding`] — varint + `Encodable`/`Decodable` (implemented);
+//! - [`hash`] — `Hash256` (reversed display), sha256d, hash160 (implemented);
+//! - [`network`] — mainnet/regtest chain params per spec 01-networks (implemented);
+//! - [`events`] — the values `rl-wallet` consumes from the SPV lane (implemented).
+//!
+//! The remaining modules ([`block`], [`merkle`], [`special`], [`tx`], [`script`],
+//! [`address`], [`sighash`]) freeze the §3 type shapes (fields and signatures);
+//! their behaviour bodies are `unimplemented!()` and tracked in
+//! `docs/spec/P1-CHECKLIST.md` with the owning P1 card. After P0-06 these files
+//! change only through a contract-change card (PLAN §4.7).
+//!
+//! Byte-order convention (AGENTS.md rule 7): 256-bit hashes are **stored in Core
+//! wire order** (internal little-endian) and **printed reversed** (the hex string
+//! Core RPC and the genesis-hash tables use). See [`hash::Hash256`].
+//!
+//! `bitcoin`-crate types are banned here (AGENTS.md rule 6); from `bitcoin` only
+//! `bip32`, `secp256k1`, `hashes`, `base58` may be used, and this crate currently
+//! depends on none of them — hashing is implemented in-tree (see [`hash`]).
+
+pub mod address;
+pub mod block;
+pub mod encoding;
+pub mod events;
+pub mod hash;
+pub mod merkle;
+pub mod network;
+pub mod script;
+pub mod sighash;
+pub mod special;
+pub mod tx;
+
+/// Re-exported error types shared by the encoding layer and every parse API.
+pub use encoding::{Decodable, DecodeError, Encodable, EncodeError, Encoder};
+/// Re-exported core hash types (see the byte-order convention above).
+pub use hash::{Hash160, Hash256};

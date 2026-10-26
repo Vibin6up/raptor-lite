@@ -5,6 +5,13 @@ version.workspace = true
 license.workspace = true
 description = "The API boundary for CLI/GUI: owns the tokio runtime, wires spv and wallet, emits events (PLAN §4.2)."
 
+[dependencies]
+# PLAN §4.7: subscribe() returns a tokio broadcast receiver; the runtime is
+# tokio-owned (§4.5). Allowlist entry pinned in P0-01 (tokio 1.54).
+tokio = { workspace = true, features = ["sync"] }
+# PLAN §4.7: passwords cross the API as SecretString (Debug never leaks).
+zeroize = { workspace = true }
+rl-primitives = { path = "../rl-primitives" }
 
 [lints]
 workspace = true

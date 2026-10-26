@@ -76,7 +76,9 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             step("tests", || cargo(&root, &["test", "-p", &c]))?;
             step("deps-check", checks::deps_check)?;
             step("unsafe-check", checks::unsafe_check)?;
-            step("ignore/todo drift", || checks::ignore_diff(&root))?;
+            step("ignore/todo drift", || {
+                checks::ignore_diff(&root, Some(card.as_str()))
+            })?;
             step("vectors LOCK", || checks::lock_unchanged(&root, &card))?;
             step("owned files", || checks::owned_check(&card))?;
             println!("G0 PASS ({c} @ {card})");
