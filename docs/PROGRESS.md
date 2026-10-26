@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~13:45 EDT (**P0-04 UNBLOCKED**: operator supplied 7 healthy peers @ :10226 (all TCP-verified open) + explorer reference; coordinator relaunched node with 12× `-addnode` at 13:36 → **node fully synced, at chain tip** `getblockcount` 1,459,446, verificationprogress 0.9999995; **RPC gotcha: JSON-RPC is POST-only** (GET→404 masked this in runs 46/47) — cmt 35 hands run 47 the capture steps. P0-07A retry ready prio 70 (selftest green, cmt 34). NETWORK RULE: mainnet reachable ONLY on port 10226)
+Last updated: 2026-10-26 ~18:50 EDT (**P0-04 UNBLOCKED AGAIN**: dispatcher gave up after two consecutive 128/128 runs (16:59); coordinator re-unblocked 18:45 with **cmt 37 resume-directive** — run 47 had left real artifacts (`clsig.bin` + `mnlistdiff.raw` captured in the worktree) so the next run resumes, not restarts. Node still at tip **1,459,507** (pid 546472, healthy). **P0-07A run 48 RUNNING on gpu0 since 17:32** (pid 563165) — self-diagnosed its peer RSTs as rate-limit from its own rapid multi-process dials (version byte-correct, IP not banned); cooling down, then ONE paced full run led by 139.99.201.216. gpu1 idle by design. NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -43,6 +43,13 @@ Last updated: 2026-10-26 ~13:45 EDT (**P0-04 UNBLOCKED**: operator supplied 7 he
   sources (operator, 16:45, cmt 36 on t_ba4f801b):** `explorer.raptoreum.com/api/getsmartnodes`
   (1,023 nodes, `ip` already `host:10226`, filter `status==ENABLED`) +
   `explorer.rtm-1.zelcore.io/#tab-masternodes` fallback.
+  **16:59:** runs 46/47 both died at 128/128 → card BLOCKED (dispatcher gave up, cap 2).
+  Run 47's final work was REAL: `tools/vectors/clsig/{clsig.bin,mnlistdiff.raw}` captured
+  (~17:2x) + modified `capture_p2p.py` + scratch `window_diff.*`. **18:45: UNBLOCKED** +
+  cmt 37 (resume: inventory artifacts → POST-RPC node check (tip 1,459,507) → convert →
+  `cargo test -p rl-bls` → `gate card --card P0-04` → one commit → complete). Queued
+  behind P0-07A run 48 (prio 82). If it dies a 3rd time: raise worker iteration cap or
+  coordinator takes over the mechanical tail directly.
 - **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
   this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
   any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
@@ -64,8 +71,9 @@ Last updated: 2026-10-26 ~13:45 EDT (**P0-04 UNBLOCKED**: operator supplied 7 he
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (13:45):** gpu0 = **P0-04 (82, run 47 — node at tip, going to clsig
-  capture per cmt 35)** → **P0-07A RETRY (70, selftest green)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
+- **Lane balance (18:50):** gpu0 = **P0-07A run 48 (RUNNING since 17:32, pid 563165 —
+  peer pacing, then one full run)** → **P0-04 RETRY (82, unblocked 18:45 — cmt 37 resume
+  from run-47 artifacts)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
   P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
   → P0-07-R (49) — **sits idle until P0-04 lands; that's the chain's shape** (every
   remaining ready card is a gpu0 review that must stay opposite its fix lane). Do NOT
