@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~13:10 EDT (P0-07A run 44 **TIMED OUT** 128/128 — selftest failure FIXED by coordinator: 3 fixture bugs, `selftest` now GREEN, retry ready prio 70 (cmt 34); P0-04 run 46 also hit 128/128 — local node sat at height 0 (both DNS seeds DEAD = 0 addrs; node launched without `-addnode`) → killed 13:10, cmt 33 = relaunch with 5 × `-addnode :10226`, else escalate for an operator peer; **NETWORK RULE: mainnet reachable ONLY on port 10226**)
+Last updated: 2026-10-26 ~13:45 EDT (**P0-04 UNBLOCKED**: operator supplied 7 healthy peers @ :10226 (all TCP-verified open) + explorer reference; coordinator relaunched node with 12× `-addnode` at 13:36 → **node fully synced, at chain tip** `getblockcount` 1,459,446, verificationprogress 0.9999995; **RPC gotcha: JSON-RPC is POST-only** (GET→404 masked this in runs 46/47) — cmt 35 hands run 47 the capture steps. P0-07A retry ready prio 70 (selftest green, cmt 34). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -30,6 +30,16 @@ Last updated: 2026-10-26 ~13:10 EDT (P0-07A run 44 **TIMED OUT** 128/128 — sel
   capture; after 15 min still 0 blocks AND 0/silent peers → STOP + `kanban_block`
   needs_input: **swarm cannot bootstrap mainnet by itself — operator must supply a
   healthy peer or alternate route** (500-peer sweep + dead seeds = starved cohort).
+  **RESOLVED 13:36–13:41 (cmt 35):** run 47's 5-peer node relaunched 13:21 also stalled
+  (starved cohort) → coordinator killed it; **operator supplied 7 fresh peers** (151.244.85.19 /
+  185.72.199.76 / 62.171.166.173 / 212.227.51.205 / 209.54.107.141 / 193.181.35.199 /
+  178.255.148.209 @ :10226; standing reference: explorer.rtm-1.zelcore.io masternodes tab) —
+  all 12 TCP-verified open; node relaunched with 12× `-addnode` (pid 546472) → live
+  handshakes within seconds, **chain fully synced: tip 1,459,446, verificationprogress
+  0.9999995** (datadir was partly warm from run 47's window). RPC note baked into cmt 35:
+  **POST-only JSON-RPC** (GET→404), `getpeercount` not implemented (-32601),
+  `getblockchaininfo` uses `blocks` not `height`. Worker now goes straight to clsig
+  capture (cmt 31 steps); node stays running for P0-07A reuse.
 - **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
   this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
   any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
@@ -51,8 +61,8 @@ Last updated: 2026-10-26 ~13:10 EDT (P0-07A run 44 **TIMED OUT** 128/128 — sel
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (13:10):** gpu0 = **P0-04 (82, run 47 — addnode relaunch per cmt 33)**
-  → **P0-07A RETRY (70, selftest green)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
+- **Lane balance (13:45):** gpu0 = **P0-04 (82, run 47 — node at tip, going to clsig
+  capture per cmt 35)** → **P0-07A RETRY (70, selftest green)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
   P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
   → P0-07-R (49) — **sits idle until P0-04 lands; that's the chain's shape** (every
   remaining ready card is a gpu0 review that must stay opposite its fix lane). Do NOT
