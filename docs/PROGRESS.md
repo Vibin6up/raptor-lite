@@ -223,6 +223,16 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   the remaining ready cards are all gpu0 reviews that must stay opposite their fix
   lanes; the idle ends when P0-04 lands (P0-04-R, 52).
 
+## Coordinator check-in (standing, added 2026-10-26 ~19:05)
+- Hourly cron `raptor-lite hourly worker check` (job `c39f504a2cfb`) fires **on the
+  hour**: reads this file first, checks what each worker is actually doing, gives
+  direction via `kanban_comment` only when needed, posts a tight status to Discord
+  #general (who's doing what + direction given or "no interruption needed").
+- **15-min dedup:** EVERY check (cron or manual/live) writes `date -Iseconds` to
+  `~/.hermes/cache/scratch/raptor-lite-check-epoch`; the cron skips a tick if the file
+  is <15 min old, so checks never stack back-to-back. Manual live checks MUST write
+  the file too, or the next tick will duplicate work.
+
 ## Config change 2026-10-26 ~01:16 — iteration cap 64 → 128
 Both worker profiles + main delegation at 128 (backups `config.yaml.bak.iter128`);
 main `agent.max_turns` stays 256. Budget re-read per spawn; in-flight runs keep old
