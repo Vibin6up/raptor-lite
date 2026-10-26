@@ -1,12 +1,11 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~09:15 EDT (P0-05-F **DONE** `cceb9c42`; P0-07 ran to its contract end at 09:02 — green portion committed `6c675ffa`, blocked `needs-split` — split executed into P0-07A/B/C; both lanes busy: gpu0=P0-04, gpu1=P0-06-F)
+Last updated: 2026-10-26 ~09:22 EDT (P0-06-F **DONE** `ec57107d` — F1–F3 fixed, 9/9 spec-01 tests pass; P0-06-R2 promoted to ready; both lanes busy: gpu0=P0-04 (run 40), gpu1=P0-01-R (run 42))
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
-  P0-06 (`c5a71c01`, fix in flight) all land. Remaining build work: **P0-04**
-  (running gpu0, run 40), **P0-06-F** (running gpu1, run 41), and the **P0-07 split**
-  (A/B/C, queued gpu0 behind P0-04).
+  P0-06 (`c5a71c01` + fix `ec57107d`) all land. Remaining build work: **P0-04**
+  (running gpu0, run 40) and the **P0-07 split** (A/B/C, queued gpu0 behind P0-04).
 - **P0-07 finished its run ON CONTRACT, it did not fail:** worker committed the green
   portion (`6c675ffa`: `tools/vectors/p2p_capture.py` self-tested + `ghostrider/` copied
   from P0-02 + `LOCK.sha256`, `vectors check` PASS) then `kanban_block needs-split` per
@@ -19,10 +18,12 @@ Last updated: 2026-10-26 ~09:15 EDT (P0-05-F **DONE** `cceb9c42`; P0-07 ran to i
   unresponsive. It was never going to sync; direct P2P capture (p2p_capture.py →
   validated peer list) does not need it. P0-04's handoff line "may reuse probe
   read-only" is now moot — its capture tool does direct P2P.
-- **Lane balance (09:08):** P0-01-R reassigned gpu0→gpu1. gpu0: P0-04 → P0-07A → B → C
-  → P0-05-R2(57) → P0-03-R(53). gpu1: P0-06-F → P0-06-R2(56, promotes when F done) →
-  P0-01-R(55) → P0-04-R(52, when P0-04 done) → P0-07-R(49, when umbrella closed).
-  Both lanes continuously busy.
+- **Lane balance (09:22):** gpu0 = P0-04 (running) then P0-07A → B → C → P0-05-R2(57)
+  → P0-06-R2(56) → P0-03-R(53). gpu1 = P0-01-R (running, reassigned 09:08) →
+  P0-04-R(52, when P0-04 done) → P0-07-R(49, when umbrella closed). gpu1 may sit
+  briefly after P0-01-R if P0-04 outlasts it — that's the corpus chain's shape, not
+  starvation; do NOT move the -R2 re-reviews off gpu0 (fix cards ran on gpu1;
+  cross-review independence).
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read
   per spawn — no gateway restart.
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
@@ -53,8 +54,9 @@ Last updated: 2026-10-26 ~09:15 EDT (P0-05-F **DONE** `cceb9c42`; P0-07 ran to i
   in same commit.
 - **F3**: spec-01 constants missing from frozen module (magic bytes, genesis hashes,
   BIP44 coin types 200/1, xpub/xprv prefixes, LLMQ types, spork address, DNS seeds).
-- Builds from `c5a71c01` (reviewer's rebase), no re-rebase. Fix running now (P0-06-F,
-  gpu1); re-review P0-06-R2 (`t_f6ef02eb`) promotes when F lands.
+- **RESOLVED by P0-06-F (`ec57107d`)** — all nine params corrected to spec-01/Core@458a069
+  values (reviewer's 9 staged tests now pass), ERRATA + spec-01 update, constants
+  added. Awaiting P0-06-R2 re-review (`t_f6ef02eb`, ready, gpu0).
 
 ### P0-02-R (`t_24260ecd`) → CLEAN 07:15, approved `8c8b0d7b`
 All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
@@ -77,9 +79,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-26 ~09:15 EDT, 23 cards)
+## Board snapshot (2026-10-26 ~09:22 EDT, 23 cards)
 
-### Done (7)
+### Done (8)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green.
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
 - **P0-03** `t_2ac24def` — build-raptoreumd.sh; Core@458a069 cached.
@@ -87,23 +89,26 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   fixed, see below).
 - **P0-05-F** `t_bbaf5add` — **DONE 09:03**, `cceb9c42`; F1–F4 fixed + reviewer suite
   committed; branch rebased (base `5c0c2f98`).
-- **P0-06** `t_b2bdff12` — `beece54c`→`c5a71c01` — pending P0-06-F + P0-06-R2.
+- **P0-06** `t_b2bdff12` — `beece54c`→`c5a71c01` — pending P0-06-R2 sign-off.
+- **P0-06-F** `t_2fb1109e` — **DONE 09:17**, `ec57107d`; F1–F3 fixed, 9/9
+  spec01_network_values PASS, ERRATA + spec-01 updated, constants added.
 - **P0-02-R** `t_24260ecd` — review CLEAN.
 
 ### Running (2)
 - **P0-04** `t_5b5c30cc` (gpu0, run 40, since ~09:02) — BLS + ChainLock spike; staged
   artifacts + handoff comment 26 (verify-first, timeboxed network waits).
-- **P0-06-F** `t_2fb1109e` (gpu1, run 41, since ~09:01) — network.rs param fixes.
+- **P0-01-R** `t_9720a9b7` (gpu1, run 42, since ~09:18) — review: workspace bootstrap
+  (reassigned 09:08).
 
-### Ready (4)
+### Ready (5)
 - **P0-07A** `t_ba4f801b` (gpu0, 70) — mainnet P2P sets; next after P0-04.
-- **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`; parent done.
-- **P0-01-R** `t_9720a9b7` (gpu1, 55) — reassigned 09:08 (lane rebalance).
+- **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`.
+- **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
 
-### Todo — parent-gated (7)
+### Todo — parent-gated (6)
 - **P0-07B** `t_18b1ea1a` (69) ← P0-07A. **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
-- **P0-06-R2** `t_f6ef02eb` (56) ← P0-06-F. **P0-04-R** `t_da946aaa` (52) ← P0-04.
+- **P0-04-R** `t_da946aaa` (52) ← P0-04.
 - **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
 - **P0-I** `t_cb59d804` (20) ← all -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
 
@@ -123,7 +128,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   export HERMES_KANBAN_BOARD=raptor-lite   # CLI has no --board flag
   hermes kanban reassign <task_id> worker-gpu1 --reason "lane rebalance"
   ```
-  Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1).
+  Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1). Exception:
+  -R2 re-reviews stay on the lane OPPOSITE their fix card (cross-review) — never
+  rebalance them toward the fixer.
 
 ## Config change 2026-10-26 ~01:16 — iteration cap 64 → 128
 Both worker profiles + main delegation at 128 (backups `config.yaml.bak.iter128`);
@@ -138,8 +145,8 @@ budget.
 - xtask helpers self-contained (no external crypto/parsing crates); validate against
   independent oracles (hashlib, openssl CLI).
 - A worker whose run dies mid-card leaves orphaned processes. Orchestrator:
-  `ps aux | grep raptoreumd` before re-queueing. (Happened on P0-05 run 30.) As of
-  09:15: **zero** raptoreumd processes running.
+  `ps aux | grep raptoreumd` before re-queueing.  (Happened on P0-05 run 30.) As of
+  09:22: **zero** raptoreumd processes running.
 - CLI kanban commands need `HERMES_KANBAN_BOARD=raptor-lite` (no `--board` flag);
   `reassign <task> <profile>` moves a ready card between lanes.
 - Review verdicts: Clean → `kanban_complete` {approved:true}. Problems → failing tests
@@ -149,9 +156,9 @@ budget.
 
 ## Resume steps (fresh /new session)
 1. **Sanity:** `ps -eo pid,etime,args | grep managed_worker` (expect 2: P0-04 gpu0,
-   P0-06-F gpu1); `hermes kanban list` with `HERMES_KANBAN_BOARD=raptor-lite`.
+   P0-01-R gpu1); `hermes kanban list` with `HERMES_KANBAN_BOARD=raptor-lite`.
 2. **Let the wave cascade.** Expected order: gpu0 = P0-04 → P0-07A → B → C → P0-05-R2
-   → P0-03-R; gpu1 = P0-06-F → P0-06-R2 → P0-01-R → P0-04-R → P0-07-R.
+   → P0-06-R2 → P0-03-R; gpu1 = P0-01-R → P0-04-R → P0-07-R.
 3. **Manual closes:** P0-05-R2 clean → close `t_486db781`; P0-06-R2 clean → close
    `t_4ee6e4f5`; P0-07C done → close umbrella `t_67df8a9b`. Before P0-I promotes:
    `kanban_link` P0-I (child `t_cb59d804`) to `t_f30dffc4` + `t_f6ef02eb`.
