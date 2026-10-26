@@ -22,4 +22,4 @@
 
 > Testnet: there is an `ft/rip-testnet` branch upstream. **Do not depend on testnet.** Use regtest and mainnet.
 
-Block time 120 s. Coinbase maturity 100 blocks. Smallest unit: 1 RTM = 100,000,000 sat.
+Block time 120 s (mainnet and regtest — Core `consensus.nPowTargetSpacing`; testnet is 60 s). Coinbase maturity 100 blocks. Smallest unit: 1 RTM = 100,000,000 sat.

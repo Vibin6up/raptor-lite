@@ -26,3 +26,9 @@ xtask/src/gate.rs
 Cargo.lock
 # the owns file itself (P0-01 precedent):
 .cards/P0-06.owns
+# --- disclosed scope additions for P0-06-F (fix of review t_4ee6e4f5) ---
+# Reviewer-staged failing tests, now part of this card (F1):
+crates/rl-primitives/tests/spec01_network_values.rs
+# F2: rule-11 documentation duty (errata entry + spec 01 footer clarification):
+docs/spec/ERRATA.md
+docs/spec/01-networks.md
