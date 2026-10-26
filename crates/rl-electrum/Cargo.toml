@@ -1,0 +1,10 @@
+[package]
+name = "rl-electrum"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Electrum 1.4 accelerator client; every result verified before use (PLAN §4.2)."
+
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "rl-gui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "raptor-lite GUI: Slint views + Rust view-models (PLAN §4.2, §7)."
+
+[dependencies]
+slint = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+
+[lints]
+workspace = true

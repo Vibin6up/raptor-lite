@@ -1,0 +1,126 @@
+#![forbid(unsafe_code)]
+//! Raptor Lite gate & tooling dispatcher (P0-01; PLAN §9.5, §4.2, §10.2).
+//!
+//! Pure std on purpose: the tool that polices the dependency allowlist and the
+//! machine-enforced rules should not itself depend on anything those rules
+//! police.
+//!
+//! Subcommands:
+//!   gate card --crate `<c>` --card `<ID>`   G0 for one crate + the card's owned files
+//!   gate card --card `<ID>`               tools-only G0 (fmt/shellcheck/py-syntax + accept command)
+//!   gate workspace                      G1: G0 for all crates + doc + deny + suites
+//!   gate phase --phase N                G2: G1 + per-phase suites (fail closed)
+//!   deps-check                          dependency allowlist + layering (PLAN §4.4, §4.3)
+//!   unsafe-check                        FFI confinement + forbid(unsafe_code) (PLAN §9.6)
+//!   owned-check --card `<ID>`             changed files ⊆ .cards/`<ID>`.owns
+//!   vectors lock | check                test-vectors/LOCK.sha256 (PLAN §9.2)
+//!   regtest `<verb>`                      P0-05 wiring (skeleton until then)
+//!   gen-checkpoints                     dispatch → rl-spv bin gen_checkpoints (P2-A5)
+//!   gen-seeds                           dispatch → rl-p2p bin gen_seeds (P4-A2)
+//!   bench [--check]                     §2.3 budgets (P2)
+//!   dist                                packaging (P6-B1)
+//!   upstream-watch                      Appendix D watchlist (P2)
+//!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
+
+mod checks;
+mod dispatch;
+mod gate;
+mod glob;
+mod paths;
+mod sha256;
+mod toml;
+
+fn main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    run(&args)
+}
+
+/// Required flag: `--name value`.
+pub fn flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == name {
+            return args
+                .get(i + 1)
+                .map(String::as_str)
+                .ok_or_else(|| format!("missing value for {name}"));
+        }
+        i += 1;
+    }
+    Err(format!("missing required flag {name}"))
+}
+
+/// Optional flag: `--name value`.
+pub fn opt_flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == name {
+            return args.get(i + 1).map(String::as_str);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || args[0].as_str() == "help" {
+        print_help();
+        return Ok(());
+    }
+    let rest = &args[1..];
+    match args[0].as_str() {
+        "gate" => gate::run(rest),
+        "deps-check" => {
+            checks::deps_check()?;
+            println!("deps-check: PASS");
+            Ok(())
+        }
+        "unsafe-check" => {
+            checks::unsafe_check()?;
+            println!("unsafe-check: PASS");
+            Ok(())
+        }
+        "owned-check" => {
+            let card = flag(rest, "--card")?;
+            checks::owned_check(card)?;
+            println!("owned-check {card}: PASS");
+            Ok(())
+        }
+        "vectors" => match rest.first().map(String::as_str) {
+            Some("lock") => {
+                checks::vectors_lock()?;
+                println!("vectors: LOCK.sha256 written");
+                Ok(())
+            }
+            Some("check") => {
+                checks::vectors_check()?;
+                println!("vectors: PASS");
+                Ok(())
+            }
+            _ => Err("usage: cargo xtask vectors lock|check".into()),
+        },
+        "regtest" => dispatch::regtest(rest),
+        "gen-checkpoints" => dispatch::run_bin("rl-spv", "gen_checkpoints", rest),
+        "gen-seeds" => dispatch::run_bin("rl-p2p", "gen_seeds", rest),
+        "bench" => dispatch::bench(rest),
+        "dist" => dispatch::dist(),
+        "upstream-watch" => dispatch::upstream_watch(),
+        "suite" => dispatch::suite(rest),
+        other => Err(format!(
+            "unknown subcommand `{other}` — run `cargo xtask help`"
+        )),
+    }
+}
+
+fn print_help() {
+    let about = std::include_str!("main.rs");
+    // The doc comment above documents every subcommand; print the raw lines.
+    for line in about.lines() {
+        let t = line.trim();
+        if t.starts_with("//!") && !t[3..].trim().is_empty() {
+            println!("{}", t.trim_start_matches("//!").trim());
+        } else if t.starts_with("//!") {
+            println!();
+        }
+    }
+}

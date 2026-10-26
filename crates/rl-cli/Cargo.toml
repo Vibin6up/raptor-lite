@@ -1,0 +1,10 @@
+[package]
+name = "rl-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "raptor-lite-cli: every feature scriptable, --json output (PLAN §4.2)."
+
+
+[lints]
+workspace = true

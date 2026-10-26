@@ -1,0 +1,10 @@
+[package]
+name = "rl-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "The API boundary for CLI/GUI: owns the tokio runtime, wires spv and wallet, emits events (PLAN §4.2)."
+
+
+[lints]
+workspace = true

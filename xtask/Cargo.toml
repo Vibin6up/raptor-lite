@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Raptor Lite gate & tooling dispatcher (gates, vectors, regtest control, generators)"
+
+# Intentionally no dependencies: the gate that polices the allowlist and the
+# machine-enforced rules (PLAN §9.6) stays on pure std.
+
+[lints]
+workspace = true

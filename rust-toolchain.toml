@@ -1,0 +1,6 @@
+# Raptor Lite toolchain pin (P0-01, PLAN §14).
+# Channel 1.95.0 = what WSL builds with. MSRV 1.93 = what Windows builds with
+# (declared in Cargo.toml `rust-version`); code must compile on both.
+[toolchain]
+channel = "1.95.0"
+components = ["rustc", "cargo", "rustfmt", "clippy"]

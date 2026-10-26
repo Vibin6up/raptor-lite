@@ -1,0 +1,10 @@
+# Raptor Lite cargo config (P0-01).
+#
+# sccache as rustc wrapper so every git worktree (one per card) shares
+# compiled dependencies instead of rebuilding them from scratch.
+[build]
+rustc-wrapper = "sccache"
+
+# `cargo xtask …` == `cargo run --package xtask -- …`
+[alias]
+xtask = "run --package xtask --"

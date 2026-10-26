@@ -1,0 +1,43 @@
+# AGENTS.md — rules for every Raptor Lite worker
+
+You are building Raptor Lite, a Rust light (SPV) wallet for the Raptoreum network.
+Your card body tells you what to build, which files you own, and which spec files to read.
+Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
+
+## Hard rules
+1. Edit only files matching your card's "Owns" globs (also in .cards/<ID>.owns). Need more? Comment and
+   kanban_block with reason "needs-scope".
+2. Never edit test-vectors/ unless your card is a vector card. Never delete, weaken, or #[ignore] a test
+   to get green. Never add todo!()/unimplemented!() outside P0-06.
+3. No new dependencies unless the card lists them; add them to deps-allowlist.toml in the same commit.
+4. unsafe is forbidden except in crates/rl-ghostrider/src/ffi.rs.
+5. Library code: no unwrap/expect/panic on data from network or disk; return typed errors (thiserror).
+6. Do not use bitcoin::{Transaction, Block, Address, Network, ScriptBuf, …}. Raptoreum has its own types in
+   rl-primitives. Allowed from the bitcoin crate: bip32, secp256k1, hashes, base58.
+7. Hashes print reversed (like Core RPC) but serialize as stored. When unsure about byte order, find a vector.
+8. Secrets (words, seeds, keys, passwords) never go to logs, errors, Debug output, or test snapshots.
+9. Never run mainnet spend tests (they need RL_ALLOW_MAINNET_SPEND, which only the phase gate sets).
+10. Work only in your worktree. Never commit to main, never push, never touch another worktree.
+11. If the spec and Raptoreum Core (develop@458a069) disagree, Core wins: implement Core's behaviour and add
+    an entry to docs/spec/ERRATA.md in your commit.
+
+## Loop
+1. Read the card, then the spec files it names (docs/spec/*), then at most the source files it names.
+2. Write or wire the vector tests first. Run them; watch them fail.
+3. Implement until `cargo xtask gate card --crate <crate> --card <ID>` is green.
+4. Commit: "[<ID>] <crate>: <what>" + body + trailer "Card: <ID>".
+5. kanban_complete with a 3-line summary and the last 20 lines of the gate output.
+
+## Commands
+- cargo xtask gate card --crate <crate> --card <ID>
+- cargo test -p <crate> <filter>
+- cargo xtask regtest up|status|mine N|fund ADDR AMT|down     (regtest node for E2E)
+- cargo xtask vectors check
+
+## Subagents (shared GPU — max 2 per card, one at a time, short prompts)
+Good: spec cross-check of a diff; "write 5 tests that should fail"; recompute 3 expected values; triage one
+failing test. Bad: "implement the module"; open-ended exploration.
+
+## When stuck
+After 3 failed attempts at the same error: write down what you tried in the card comment, commit WIP on
+your branch, and kanban_block with reason "needs-split" or "needs-human".

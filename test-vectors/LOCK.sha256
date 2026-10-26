@@ -1,0 +1,3 @@
+# test-vectors/LOCK.sha256 — sha256 of every file under test-vectors/
+# (except this file). Regenerate only from a vector card: `cargo xtask vectors lock`
+# (PLAN §9.2 — changing a vector requires a vector card that states provenance).

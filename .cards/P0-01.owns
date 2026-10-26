@@ -1,0 +1,27 @@
+# P0-01 — Workspace bootstrap (12 crate stubs + xtask)
+
+Cargo.toml
+Cargo.lock
+rust-toolchain.toml
+clippy.toml
+deny.toml
+deps-allowlist.toml
+.cargo/config.toml
+AGENTS.md
+LICENSE
+.gitignore
+crates/*/Cargo.toml
+crates/*/src/lib.rs
+crates/*/src/main.rs
+crates/*/src/bin/*.rs
+crates/rl-gui/build.rs
+crates/rl-gui/ui/app.slint
+xtask/Cargo.toml
+xtask/src/*.rs
+docs/spec/*.md
+docs/adr/README.md
+.cards/README.md
+.cards/P0-01.owns
+test-vectors/LOCK.sha256
+tools/vectors/README.md
+tools/regtest/README.md

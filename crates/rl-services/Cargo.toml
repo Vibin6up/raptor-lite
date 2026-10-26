@@ -1,0 +1,10 @@
+[package]
+name = "rl-services"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Fiat price, update check, IPFS preview fetcher; one SOCKS5-aware HTTP client (PLAN §4.2)."
+
+
+[lints]
+workspace = true
