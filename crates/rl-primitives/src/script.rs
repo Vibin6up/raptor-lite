@@ -57,7 +57,7 @@ impl Script {
         unimplemented!()
     }
 
-    /// `CScript::IsAssetScript` exactly (spec 06): size > 31, byte[25] ==
+    /// `CScript::IsAssetScript` exactly (spec 06): size > 31, byte\[25\] ==
     /// `0xbc` (OP_ASSET_ID), `rtm` marker at index 27 (short push) or 28
     /// (`size >= 105`, PUSHDATA1). Frozen shape; P1-B2 implements.
     pub fn is_asset_script(&self) -> bool {

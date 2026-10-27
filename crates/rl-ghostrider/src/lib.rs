@@ -5,8 +5,8 @@
 //! `contrib/ghostrider-py/setup.py` does (same file list, include dirs and
 //! `-O2`; see `build.rs`), plus a C shim exposing `HashGR` over a C ABI
 //! (`vendor/rl_gr_shim.cpp`). It is the only crate in the workspace with an
-//! FFI boundary: all of it lives in [`ffi`], and the workspace FFI
-//! confinement check (`cargo xtask gate card`) keeps it there.
+//! FFI boundary: all of it lives in the private `ffi` module, and the
+//! workspace FFI confinement check (`cargo xtask gate card`) keeps it there.
 //!
 //! # Correctness
 //! GhostRider selects its algorithm sequence from nibbles of the *previous
@@ -22,7 +22,7 @@
 //!
 //! # Safety
 //! This crate is the workspace's single FFI boundary. All raw (non-safe)
-//! blocks are confined to [`ffi`] — the only file in `crates/` allowed to
+//! blocks are confined to `src/ffi.rs` — the only file in `crates/` allowed to
 //! contain them (PLAN §9.6). The gate's token scan enforces this by grepping
 //! every other source file for the offending token, so this crate
 //! deliberately does NOT carry a crate-level `#![forbid]` on raw blocks: a
