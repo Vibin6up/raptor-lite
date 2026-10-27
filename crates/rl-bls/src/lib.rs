@@ -378,6 +378,57 @@ mod tests {
         assert!(select_signing_quorum(CHAINLOCK_LLMQ_TYPE, 100, &[0; 32], &[], 4).is_none());
     }
 
+    // Staged by P0-04-R (review): the selection_hash brute-forced so that in the
+    // scenario below the late-mined quorum C scores below both A and B.
+    const SELECTION_HASH: [u8; 32] = [
+        0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1,
+        0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0xe1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x02,
+    ];
+
+    /// §3.9 / Core `GetMinedCommitmentsUntilBlock` (quorums_blockprocessor.cpp:440):
+    /// the signing pool is the commitments **mined** at or before
+    /// `sign_height - SIGN_HEIGHT_OFFSET` (`nMinedHeight <= pindex->nHeight`), NOT the
+    /// commitments whose DKG-interval base block is at or before it. On Raptoreum
+    /// mainnet commitments are mined long after their base block (at capture time
+    /// the live node still lists base 1,068,480 as active llmq_400_60 at tip
+    /// 1,459,650), so the two criteria diverge there.
+    ///
+    /// Scenario (llmq_20_60, dkgInterval 360); quorumHash = SHA256d(b"quorum-hash-X"):
+    ///   A: base 0,    mined 350
+    ///   B: base 360,  mined 720
+    ///   C: base 720,  mined 1100   (late commitment)
+    /// sign_height 800 => start 792:
+    ///   Core pool (mined <= 792, newest first): [B, A]     -> winner A (score ba540b09..)
+    ///   base-height pool (current impl):        [C, B, A]  -> winner C (score 4c43efbd..)
+    ///
+    /// If the fix adds a mined-height field to `Quorum`, keep this scenario (mined
+    /// heights 350/720/1100) and the expected winner A.
+    #[test]
+    fn selection_pool_uses_mined_height_not_base_height() {
+        let h_a = hash::sha256d(b"quorum-hash-A");
+        let h_b = hash::sha256d(b"quorum-hash-B");
+        let h_c = hash::sha256d(b"quorum-hash-C");
+        let mk = |activation: u32, h: [u8; 32]| Quorum {
+            llmq_type: CHAINLOCK_LLMQ_TYPE,
+            quorum_hash: h,
+            activation_height: activation,
+            public_key: [0; 48],
+        };
+        let qs = [mk(0, h_a), mk(360, h_b), mk(720, h_c)];
+        let sel = must(
+            select_signing_quorum(CHAINLOCK_LLMQ_TYPE, 800, &SELECTION_HASH, &qs, 4),
+            "selection at height 800",
+        );
+        // Core excludes C (mined 1100 > 792) and picks A, the lower score of {A, B}.
+        assert_eq!(
+            sel.quorum_hash,
+            h_a,
+            "Core winner is A; base-height filter wrongly admits late-mined C \
+             (score 4c43efbd.. < ba540b09..)"
+        );
+    }
+
     /// End-to-end synthetic ChainLock: the selected quorum's key signs the BuildSignHash
     /// digest and `verify_chainlock` accepts it; a different block hash must fail.
     #[test]
