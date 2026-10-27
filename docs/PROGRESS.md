@@ -507,8 +507,10 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   `running` runs 90/91 with current heartbeats; A2/B2/A3 stayed `ready`, no live worker).
 - Two causes: (1) liveness check fires during the silent 5–7 min context-compression
   windows on local Qwen (threshold ~98k tokens; A1 compressed 2×, B1 3× by 10:50);
-  (2) dispatcher's stale failure counter re-reports the 10:03 skill-loop crash rows
-  (runs 78–87) as fresh events, including "gave up (retries exhausted)" wording —
+  (2) dispatcher's stale failure counter re-reports pre-existing crash rows
+  (runs 78–87 = 10:03 skill loop; runs 88–89 = B3-R's 10:04 ungated dispatch,
+  owner-refused — since remediated via parent link + worktree relocation) as
+  fresh events, including "gave up (retries exhausted)" wording —
   but no task ever actually transitioned to `gave_up`/`blocked` in the DB.
 - No re-dispatch, no unblock performed (would have collided with live workers).
   Cards t_f1ea61a9 (cmt 68) and t_9e323012 (cmt 69) carry the pattern note for
