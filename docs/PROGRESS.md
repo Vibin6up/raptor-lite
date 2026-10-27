@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~00:05 EDT (**P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
+Last updated: 2026-10-27 ~01:05 EDT (**P0-04-F DONE 00:16 @ `260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -78,17 +78,23 @@ Last updated: 2026-10-27 ~00:05 EDT (**P0-04 DONE 23:28** — run 51 completed c
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (00:05):** gpu0 = **P0-07B run 52 (RUNNING since 23:29 — regtest vector
-  sets tx/isdlock/assets/mnlistdiff; regtest env up/down cycles, heartbeats ~1/min)**
+- **Lane balance (01:05):** gpu0 = **P0-07B run 55 (RUNNING since 00:52 — auto-retry
+  after run 52 hit the iteration budget (256/256) mid-env-cycle; heartbeats fresh ~1/min)**
   → P0-07C (68) → **P0-04-R2 (58)** → P0-05-R2 (57) →
-  P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = **P0-04-F (66 — picked up at once;
-  fixes F1 mined-height pool filter + F2 ADR path in `.worktrees/p0-04-bls-cl`)** →
-  P0-07-R (49). Do NOT move the -R2 re-reviews off gpu0 (cross-review independence).
-  Keep node pid 579805 alive through P0-07C (tip 1,459,663 @ 00:00); if it dies,
-  relaunch per cmt 33 (12× -addnode, warm datadir → tip in minutes) before the capture
-  card runs. P0-04-F must NOT kill the node (its F1 fix may query mined heights off it).
+  P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = **IDLE BY DESIGN** (P0-04-F DONE
+  00:16 @ `260aad7f`; next gpu1 card P0-07-R (49) is parent-gated on the umbrella, which
+  closes when P0-07C lands). Do NOT move the -R2 re-reviews off gpu0 (cross-review
+  independence). Keep node pid 579805 alive through P0-07C (tip 1,459,691 @ 01:05); if it
+  dies, relaunch per cmt 33 (12× -addnode, warm datadir → tip in minutes) before the
+  capture card runs. **If run 55 also exhausts its budget: coordinator takes over the
+  mechanical tail directly** (no 3rd re-queue) — tail = capture remaining sets → READMEs
+  → vectors lock/check → gate card --card P0-07 → ONE commit → complete. Orphan env
+  `run-1793075369` (5 nodes, pids 753843–753896) is the fallback — kill it after run 55
+  ends (per RETRY-NOTES-p0-07b.md in `.worktrees/p0-07-vectors`).
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
-  spawn — no gateway restart.
+  spawn — no gateway restart. (Observed 01:05: run 52's exhaustion message read
+  "256/256" despite the 128 cap — report budget numbers verbatim, don't trust the
+  mapping.)
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
   green from P0-01; cards use `cargo xtask gate card --card <id>`.
 
@@ -168,9 +174,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-26 ~11:55 EDT, 25 cards)
+## Board snapshot (2026-10-27 01:05 EDT, 27 cards)
 
-### Done (9)
+### Done (12)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
   F1–F6 fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
@@ -192,26 +198,40 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   clsig = historical CL h1,122,354; pushed to local bare origin.
 - **P0-04** `t_5b5c30cc` — **DONE 23:28** (run 51, clean finish — no 4th 128/128):
   `0e8a061b` on `swarm/p0-04-bls-cl` — real mainnet CL h1,122,354 (LLMQ_400_60 size 400,
-  pool 4), dash-pkc pinned, G0 PASS 21 tests. Review: changes-requested (F1/F2) →
-  fix cycle P0-04-F `t_1054faf8` / P0-04-R2 `t_8f5c0e51` in flight.
+  pool 4), dash-pkc pinned, G0 PASS 21 tests. Review: changes-requested (F1/F2).
+- **P0-04-F** `t_1054faf8` — **DONE 00:16**, `260aad7f` on `swarm/p0-04-bls-cl`:
+  F1 Quorum gains `mined_height`; `select_signing_quorum` filters `mined_height <=
+  sign_height−8`, orders newest-mined-first (Core `GetMinedCommitmentsUntilBlock`);
+  reviewer's staged test green, 22/22 pass; F2 ADR-0003 → `quorums.json` + real field
+  names. Mined heights from the live node (bases 1,064,160/1,065,600/1,068,120/1,068,480
+  → mined 1,064,182/1,065,622/1,068,142/1,068,501) recorded in clsig README. Worktree
+  PROGRESS.md synced to main (uncommitted) to keep the gate owned-files check clean
+  (cmt 44). P0-04-R2 `t_8f5c0e51` (gpu0, 58) is next; manual close of `t_da946aaa` owed
+  when it passes.
 
 ### Running (1)
-- **P0-07B** `t_18b1ea1a` (gpu0, run 52 since 23:29, prio 69) — regtest vector sets
-  (tx 0–6 / isdlock / assets / mnlistdiff) via P0-05's regtest env; regtest env cycles
-  active (4 nodes under /tmp/rtm-feature_llmq_ghost_deadlock, mocktime ON).
+- **P0-07B** `t_18b1ea1a` (gpu0, **run 55 since 00:52**, prio 69) — regtest vector sets
+  (tx 0–6 / isdlock / assets / mnlistdiff). Run 52 (23:29→00:52) hit the 256-iteration
+  budget mid-env-cycle (no vector files committed); run 55 auto-retried: own env
+  `/tmp/r001` (6 nodes, mocktime ON; DKG active @01:09), run-52 orphan env
+  `run-1793075369` (5 nodes, pids 753843–753896) held as fallback — kill after run ends.
+  Retry note `RETRY-NOTES-p0-07b.md` in the shared worktree (`.worktrees/p0-07-vectors`,
+  `swarm/p0-07-vectors` @ `58c586f5` — NOT the launcher CWD `t_18b1ea1a`); run-52
+  partials kept (`regtest_vectors.py`, `p2p_capture.py` +215/−70);
+  `tx/type0_normal.json` captured 01:05, stray-path bug already fixed by run 55.
 
 ### Ready (5)
-- **P0-04-F** `t_1054faf8` (gpu1, 66) — fix for P0-04-R findings F1 (blocking:
-  mined-height pool filter, `Quorum.mined_height`) + F2 (ADR-0003 path); parent P0-04.
-  Worktree `.worktrees/p0-04-bls-cl` (HEAD `3391c2c2` = reviewer's staged failing test).
+- **P0-04-R2** `t_8f5c0e51` (gpu0, 58) — re-review of P0-04-F `260aad7f` (mined-height
+  pool filter + ADR-0003 path); worktree `.worktrees/p0-04-bls-cl` HEAD now `260aad7f`
+  (staged test `3391c2c2` green). If main advances again past the merge-base, the gate
+  owned-files flag returns — same one-line PROGRESS.md sync applies (cmt 44).
 - **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`.
 - **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
 - **P0-01-R2** `t_f7e1783b` (gpu0, 54) — re-review of `619d562f` (round 2 of max 2).
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
 
-### Todo — parent-gated (5)
+### Todo — parent-gated (4)
 - **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
-- **P0-04-R2** `t_8f5c0e51` (58) ← P0-04-F `t_1054faf8`; also a parent of P0-I (00:05).
 - **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
 - **P0-I** `t_cb59d804` (20) ← all first-round -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
 
