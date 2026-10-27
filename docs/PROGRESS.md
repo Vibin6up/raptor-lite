@@ -1,6 +1,21 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~06:17 EDT (**Both re-reviews came back CHANGES REQUESTED — fix cycles routed; P0-06 fix already landed.**
+Last updated: 2026-10-27 ~08:10 EDT (**P0-I DONE — all 7 Phase 0 branches merged into `main` in dependency order
+(P0-01 → 02 → 03 → 04 → 06 → 05 → 07); `cargo xtask gate workspace` = **G1 PASS** end-to-end; `origin/main`
+(LOCAL bare `/home/superinodez/git/raptor-lite.git`) advanced; all 7 lane worktrees removed.** Conflicts, all
+resolved toward declared ownership: xtask/src/checks.rs — union of both lanes' reviewed behavior (P0-01 F4:
+merge-base baseline + every changed text file; P0-06: card-scoped `unimplemented!()` exception, `ignore_diff(root,
+card)`); Cargo.lock — zeroize/zeroize_derive superset (HEAD side); PROGRESS.md — main kept (strictly newer
+rolling snapshot; P0-07's substantive doc obligations — §3.9 note — landed via PLAN.md + spec 09). **Three
+integration-only fixes (none a lane regression):** (1) `b248d001` rustdoc -D warnings (not run by any lane's
+G0): two intra-doc links to private `ffi` module in rl-ghostrider → plain code spans, unescaped `byte[25]` in
+rl-primitives → `byte\[25\]`; (2) `299b6b42` cargo-deny (G1-only step): allow CC0-1.0 + BSL-1.0 (dash-pkc chain
+pulls CC0 ×7 via dash-types/dash-num/base58ck/bitcoin_hashes, BSL via xxhash-rust; BSL already the repo's de-facto
+supply license — rl-ghostrider vendors Boost 1.84) and pin `rl-primitives = { path, version = "0.0.0" }` in
+rl-core (bare path dep reads as a wildcard under `bans.wildcards = deny`). G1 detail: fmt/clippy -D/tests
+(incl. xtask gate_enforcement 6/6)/doc -D/deny/deps/unsafe all ok; vector suite ok; regtest E2E: env UP 26.0s,
+CL block a429d91b…@170, fresh tx IS-locked in 0.5s, down clean 0 strays; p0-04-node pid 579805 intentionally
+left running (lane reuse). **Next: P0-G — phase gate (G2) + tagging.** — previous 06:17: **Both re-reviews came back CHANGES REQUESTED — fix cycles routed; P0-06 fix already landed.**
 **P0-05-R2 CLEAN 05:38** (run 58: 4/4, G0 PASS, regtest up/down clean) → coordinator closed P0-05-R `t_486db781` 05:41.
 **P0-06-R2 (run 62, gpu0) 05:52: F1–F3 confirmed fixed; NEW blocking F4** — `Chain::name()` returned
 "raptoreum" for mainnet; Core's canonical `-chain` is "main" (chainparamsbase.cpp:15; "raptoreum" exists
