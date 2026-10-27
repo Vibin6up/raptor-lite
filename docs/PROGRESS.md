@@ -1,6 +1,17 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~08:10 EDT (**P0-I DONE — all 7 Phase 0 branches merged into `main` in dependency order
+Last updated: 2026-10-27 ~09:05 EDT (**PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
+gate phase --phase 0` exit 0 (fmt/clippy/doc ok, tests 103/103 incl. gate_enforcement 6/6, vectors
+54/54 vs LOCK, cargo-deny ok, deps-check ok, unsafe-check ok, regtest E2E ok — env UP 28.0s, CL
+a6844b29…@170, fresh tx IS-locked 0.5s — ADR-0001/0002/0003 present; NO suite skipped, fail-closed
+held). `reports/PHASE_0_REPORT.md` committed `cdd965b1`; tag `phase-0` = `cdd965b1` on local bare
+origin (main `30102ceb`→`cdd965b1`, tag pushed; **GitHub push left to Michael**:
+`git -C ~/src/raptor-lite push github main --follow-tags`). Coordinator closed the residual: 5
+leftover lane worktrees removed (wt/* branches were 0 unique commits vs main; 2 `__pycache__`
+cleaned by explicit-path rm) — repo now has no worktrees; `wt/*` scratch branch refs left in place
+(force-delete approval-gated in cron; cosmetic). Node pid 579805 healthy, tip **1,459,925** — keep
+running (may serve Phase 1 captures). **PAUSED for Michael's review — dispatch nothing new; hourly
+cron reports PAUSE-only unless state changes.** — previous 08:10: **P0-I DONE — all 7 Phase 0 branches merged into `main` in dependency order
 (P0-01 → 02 → 03 → 04 → 06 → 05 → 07); `cargo xtask gate workspace` = **G1 PASS** end-to-end; `origin/main`
 (LOCAL bare `/home/superinodez/git/raptor-lite.git`) advanced; all 7 lane worktrees removed.** Conflicts, all
 resolved toward declared ownership: xtask/src/checks.rs — union of both lanes' reviewed behavior (P0-01 F4:
@@ -52,6 +63,11 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
 `260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
+- **PHASE 0 COMPLETE + PAUSED (09:05):** P0-I merged all 7 swarm/* branches into `main` (`30102ceb`,
+  G1 PASS); P0-G ran G2 GREEN, report @ `cdd965b1`, tag `phase-0` on local bare. Board fully wound
+  down — no ready/running cards; only parked `t_eb79b420` (P1-GATE-HARDEN, human-approved deferral,
+  unblock only post-review). Michael's remaining step: review + `git -C ~/src/raptor-lite push
+  github main --follow-tags`. Hourly cron: report PAUSE-only, dispatch nothing new.
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
   P0-06 (`c5a71c01` + fix `ec57107d`) all land. **P0-04 code is complete and committed**
   (`2f29b027`), **landed 23:28 @ `0e8a061b`** (real mainnet CL h1,122,354 captured via
@@ -132,7 +148,10 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` RUNNING on gpu0 (run 64 since
   06:02, heartbeats fresh)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (06:17):** gpu0 = **P0-01-R2 run 64 (RUNNING since 06:02 — heartbeats
+- **Lane balance (09:05):** BOTH PROFILES IDLE — wind-down complete (P0-07-R2 CLEAN 07:38 → P0-07-R
+  closed; P0-03-R done; P0-01-R2 clean → P0-01-R closed; P0-06-R3 clean → P0-06-R + P0-06-R2 closed;
+  P0-I + P0-G done). Nothing to dispatch — paused for Michael's review. Node pid 579805 tip
+  **1,459,925** healthy. — previous 06:17: gpu0 = **P0-01-R2 run 64 (RUNNING since 06:02 — heartbeats
   fresh)** → P0-07-F (55, README/provenance fix for P0-07-R F1–F3) → P0-06-R3 (54, FINAL
   re-review of P0-06-F2 `515b6270`) → P0-03-R (53). gpu1 = idle after P0-06-F2 landed in
   99 s (warm-worktree one-value fix) — next: P0-07-R2 (54), parent-gated on P0-07-F; the
