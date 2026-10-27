@@ -1,13 +1,16 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~04:00 EDT (**P0-07C run 56 progressing** — full-chain mainnet fetch in
-flight against the local node: ~1,117,000/1,459,760 blocks @ 04:00 (~0.8 MB/s, ETA ~9 min); worker
-running Core functional tests in parallel (`feature_llmq_simplepose.py` @ /tmp/p2-ft,
-`feature_llmq_signing.py` @ /tmp/p1-ft) to ground the watch-set MN-payment route; heartbeats ~1/min
-fresh. **P0-07B DONE 02:39 @ `2fd528eb`** (regtest sets locked, env ended with down, zero strays);
-push of 2fd528eb to the local bare + two `__pycache__` cleanups remain PARKED until P0-07C exits
-(same branch/worktree in flight). Node pid 579805 tip **1,459,777** and advancing. gpu1 IDLE BY
-DESIGN. — previous 02:01: **P0-07B run 55 progressing well** — capture run 7 in flight after
+Last updated: 2026-10-27 ~05:10 EDT (**P0-07C DONE 04:35 @ `0c63d208`** — mainnet watch.json: 3 real
+addresses × 199–200 coinbase-payment txs each, full P2P fetch from the local node, RPC-verified; 54
+files locked, gate green. **P0-04-R2 CLEAN-approved 04:59** (run 57, 22/22, G0 PASS; F1 mined-height
+pool filter + F2 ADR-0003 verified vs the live node) → coordinator closed P0-04-R `t_da946aaa`.
+**Umbrella `t_67df8a9b` closed 05:10** (A/B/C all landed) → P0-07-R auto-promoted on gpu1. Parked
+items CLEARED: two `__pycache__` dirs removed from the p0-07-vectors worktree (4 regenerable .pyc,
+explicit-path rm — recursive rm is approval-gated in cron) and `2fd528eb`+`0c63d208` pushed to the
+local bare (58c586f5..0c63d208). P0-05-R2 run 58 in flight on gpu0 (G0 gate + clean-room regtest
+repros F1–F4, heartbeats fresh). Node pid 579805 tip **1,459,808** and advancing. — previous
+04:00: P0-07C run 56 in flight (full-chain fetch ~76%, ETA ~9 min, heartbeats fresh); P0-07B done
+02:39; node tip 1,459,777; gpu1 idle by design. — previous 02:01: **P0-07B run 55 progressing well** — capture run 7 in flight after
 root-causing the empty isdlock/mnlistdiff: `p2p_capture.py` used the MAINNET magic `rtm` (node logs:
 INVALID MESSAGESTART); regtest magic is `fc c1 b7 dc` (CRegTestParams) and CNetMsgVersion parse fixed to
 26-byte CAddress with no client-version field (verified vs a live 154-byte version msg, proto 70220). One
@@ -77,9 +80,10 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   CL h1,122,354 only, Plan v1.1 doc notes in. **P0-07B `t_18b1ea1a` DONE 02:39 @ `2fd528eb`**
   (run 55: regtest sets — tx types 0–6, 11 isdlock captures, 3 assets, mnlistdiff
   full+incremental with recomputed SML roots; vectors lock 52 files + check PASS).
-  **P0-07C `t_7e51c6ce` (68) RUN 56 IN FLIGHT since 02:39** (mainnet watch set via
+  **P0-07C `t_7e51c6ce` (68) DONE 04:35 @ `0c63d208`** (mainnet watch set via
   full-chain fetch from the local node + Core functional tests grounding the MN-payment
-  scan). Push of `2fd528eb` to local bare parked until C exits (shared branch/worktree).
+  scan; 54 files locked). Push of `2fd528eb`+`0c63d208` to local bare EXECUTED 05:10
+  (58c586f5..0c63d208) + two `__pycache__` cleanups done in the same sweep.
   History: run 44 TIMED OUT 128/128 (~13:00) — wrote `tools/vectors/mainnet_vectors.py` (resumable state) and mis-diagnosed its
   selftest failure (wrong "varint count prefix" hypothesis). Coordinator verified parser
   against Core @458a069 (96-byte `CBLSSignature`; votes loop sentinel-terminated, NO
@@ -97,19 +101,16 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (04:00):** gpu0 = **P0-07C run 56 (RUNNING since 02:39 — mainnet watch
-  set; full-chain fetch ~76% @ 04:00 with ~9 min ETA; heartbeats fresh ~1/min)**
-  → **P0-04-R2 (58)** → P0-05-R2 (57) →
-  P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = **IDLE BY DESIGN** (P0-04-F DONE
-  00:16 @ `260aad7f`; next gpu1 card P0-07-R (49) is parent-gated on the umbrella, which
-  closes when P0-07C lands). Do NOT move the -R2 re-reviews off gpu0 (cross-review
-  independence). Keep node pid 579805 alive through P0-07C (tip 1,459,777 @ 04:00); if it
-  dies, relaunch per cmt 33 (12× -addnode, warm datadir → tip in minutes) before the
-  capture card runs. **Run 55 ended clean 02:39 — if run 56 exhausts its budget: coordinator
-  takes over the mechanical tail directly** (no re-queue) — tail = finish watch.json
-  (addresses × txs from the fetched chain) → README provenance → vectors lock/check →
-  gate card --card P0-07 → ONE commit → complete, then push 2fd528eb+ to local bare and
-  kill any stray functional-test envs under /tmp/p1-ft /tmp/p2-ft.
+- **Lane balance (05:10):** gpu0 = **P0-05-R2 run 58 (RUNNING since 04:59 — G0 gate +
+  clean-room regtest repros of F1–F4; heartbeats fresh ~1/min)** → P0-06-R2 (56) →
+  P0-01-R2 (54) → P0-03-R (53). gpu1 = **P0-07-R (49) just promoted** (umbrella closed
+  05:10 after P0-07C landed) — reviews the whole corpus in `.worktrees/p0-07-vectors`
+  (HEAD `0c63d208`; its step-1 gate re-confirms the vectors check now that the `__pycache__`
+  cruft is gone). Do NOT move the -R2 re-reviews off gpu0 (cross-review
+  independence). Node pid 579805 tip **1,459,808 @ 05:10**, healthy — capture cards are all
+  done, but keep it alive (P0-07-R may spot-check vector data via RPC; relaunch per cmt 33
+  (12× -addnode, warm datadir → tip in minutes) if it dies). Parked tail (push + cruft
+  cleanup) executed 05:10 — see header.
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart. (Observed 01:05: run 52's exhaustion message read
   "256/256" despite the 128 cap — report budget numbers verbatim, don't trust the
@@ -193,9 +194,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-27 04:00 EDT, 27 cards)
+## Board snapshot (2026-10-27 05:10 EDT, 27 cards)
 
-### Done (13)
+### Done (16)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
   F1–F6 fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
@@ -231,41 +232,47 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   sets (tx types 0–6, 7/8/9/10 deferred to P1; 11 isdlock captures via inv→getdata; 3 asset
   vectors; mnlistdiff full+incremental with recomputed SML/quorum roots). Vectors lock 52
   files + check PASS; gate tail G0 PASS. Env ended with `down` (zero strays); node 579805
-  untouched. Push to local bare PARKED until P0-07C exits (shared branch/worktree), with
-  two `__pycache__` cleanups owed in the same push.
+  untouched. Push to local bare executed 05:10 (with `0c63d208`; the two `__pycache__`
+  cleanups rode along, done via explicit-path rm).
+- **P0-07C** `t_7e51c6ce` — **DONE 04:35**, `0c63d208` on `swarm/p0-07-vectors` (ff-merged):
+  `test-vectors/mainnet/watch.json` = 3 real mainnet addresses × 199–200 coinbase-payment txs
+  each (full P2P fetch from the local node, RPC-verified); 54 files locked; gate green.
+  Pushed to local bare 05:10.
+- **P0-04-R2** `t_8f5c0e51` — **DONE 04:59 (CLEAN, approved)** — run 57: F1 mined-height pool
+  filter + F2 ADR-0003 verified (22/22, G0 PASS; adversarial subagent 6/6 vs Core; 2 of 4
+  mined heights spot-checked byte-exact on the live node). Fix commit `260aad7f` stands
+  approved. Coordinator closed P0-04-R `t_da946aaa` at 05:10.
+- **P0-07 umbrella** `t_67df8a9b` — **CLOSED 05:10 by coordinator** (completed via split
+  A/B/C) → P0-07-R auto-promoted on gpu1.
 
 ### Running (1)
-- **P0-07C** `t_7e51c6ce` (gpu0, **run 56 since 02:39**, prio 68) — mainnet watch.json
-  (3 addresses × 10–200 txs each). Route 2 in flight: `mainnet_watch.py fetch` full-chain
-  pull from the local node (~1,117,000/1,459,760 @ 04:00, ETA ~9 min) + parallel Core
-  functional tests (`feature_llmq_simplepose.py` /tmp/p2-ft, `feature_llmq_signing.py`
-  /tmp/p1-ft) grounding the MN-payment-interval scan. Heartbeats fresh ~1/min.
+- **P0-05-R2** `t_f30dffc4` (gpu0, **run 58 since 04:59**, prio 57) — re-review of
+  `cceb9c42` (rl_env.py F1–F4). G0 gate in flight at 05:05 (incl. regtest up/down
+  acceptance) + clean-room repros to come; heartbeats fresh ~1/min. Finish condition:
+  `regtest down`, 0 stray nodes.
 
-### Ready (5)
-- **P0-04-R2** `t_8f5c0e51` (gpu0, 58) — re-review of P0-04-F `260aad7f` (mined-height
-  pool filter + ADR-0003 path); worktree `.worktrees/p0-04-bls-cl` HEAD now `260aad7f`
-  (staged test `3391c2c2` green). If main advances again past the merge-base, the gate
-  owned-files flag returns — same one-line PROGRESS.md sync applies (cmt 44).
-- **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`.
+### Ready (4)
+- **P0-07-R** `t_cfb7737e` (gpu1, 49) — just promoted (umbrella closed 05:10): review of
+  the whole vector corpus in `.worktrees/p0-07-vectors` (HEAD `0c63d208`, 54 locked
+  files). Its step-1 gate re-confirms `vectors check` now that the `__pycache__` cruft is
+  gone.
 - **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
 - **P0-01-R2** `t_f7e1783b` (gpu0, 54) — re-review of `619d562f` (round 2 of max 2).
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
+  (P0-04-R2 `t_8f5c0e51` cleared to DONE 04:59; P0-05-R2 `t_f30dffc4` is now RUNNING.)
 
-### Todo — parent-gated (3)
-- **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
-- **P0-I** `t_cb59d804` (20) ← all first-round -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
+### Todo — parent-gated (2)
+- **P0-I** `t_cb59d804` (20) ← all first-round -R reviews + the -R2 re-reviews (11 parents).
+  **P0-G** `t_58d994e7` (10) ← P0-I.
 
-### Blocked (5) — all expected, none stalled
-- **P0-07 umbrella** `t_67df8a9b` — `needs-split`; splits A/B/C in flight.
-- **P0-04-R** `t_da946aaa` — **CHANGES REQUESTED 23:57** (cmt 42): F1 blocking
-  (mined-height pool filter) + F2 (ADR path); fix cycle P0-04-F → P0-04-R2 in flight.
-  **Manual close when P0-04-R2 passes** (P0-I is parent-gated on this card).
+### Blocked (3) — all expected, none stalled
 - **P0-05-R** `t_486db781` / **P0-06-R** `t_4ee6e4f5` / **P0-01-R** `t_9720a9b7` —
   first-round verdicts recorded (changes-requested); stay blocked while fix cycles run.
   **Manual close when the matching -R2 passes** (P0-05-R2 → t_486db781; P0-06-R2 →
   t_4ee6e4f5; P0-01-R2 → t_9720a9b7) — P0-I is parent-gated on them, so they MUST be
   closed before integration. P0-I `-R2` parent links (`t_f30dffc4`, `t_f6ef02eb`,
   `t_f7e1783b`, `t_8f5c0e51`) — **DONE 20:05 + 00:05 EDT**; P0-I now has 11 parents.
+  (Umbrella `t_67df8a9b` and P0-04-R `t_da946aaa` both CLEARED to DONE at 05:10.)
 
 ## Lane state & dispatcher warnings
 - "dispatcher stuck: ready queue non-empty / 0 workers spawned" = **lane starvation,
@@ -331,9 +338,9 @@ budget.
    C → P0-05-R2 → P0-06-R2 → P0-01-R2 → P0-03-R; gpu1 = P0-04-R → P0-07-R (idle until
    P0-04 lands).
 3. **Manual closes:** P0-05-R2 clean → close `t_486db781`; P0-06-R2 clean → close
-   `t_4ee6e4f5`; P0-01-R2 clean → close `t_9720a9b7`; P0-04-R2 clean → close
-   `t_da946aaa`; P0-07C done → close umbrella `t_67df8a9b`. P0-I `-R2` parent links —
-   **DONE** (4 links incl. `t_8f5c0e51` @ 00:05; P0-I has 11 parents).
+   `t_4ee6e4f5`; P0-01-R2 clean → close `t_9720a9b7`. **DONE 05:10:** P0-04-R2 clean →
+   `t_da946aaa` closed; P0-07C done → umbrella `t_67df8a9b` closed (A/B/C landed).
+   P0-I `-R2` parent links — **DONE** (P0-I has 11 parents).
 4. **If a lane idles again:** lane rebalance above (respect the cross-review exception).
 5. **If P0-04 gives up again:** plan is the local node (cmt 31) — check whether
    `~/.cache/raptor-lite/p0-04-node` syncs (port 10226-only rule), extend the handoff,
