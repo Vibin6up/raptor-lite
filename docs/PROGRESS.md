@@ -630,3 +630,15 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   precondition, not a review bypass.
 - Lane state: gpu0 = A1 running (run 93) → A2/A3/B1-R/B2-R queued; gpu1 = B3
   running (run 96).
+
+## 19:43 — P1-A1 run 93 hit the 256-iteration cap; work was DONE, re-dispatched
+- GENUINE `gave_up` (not a stale-counter replay): run 93 ran 17:08→19:43 and
+  ended "Iteration budget exhausted (256/256)". Worktree p1-a1 had ZERO
+  uncommitted... correction: uncommitted WIP with all 8 of A1's bodies
+  implemented (4 block + 4 merkle; checklist rows all cleared, 59→51) — the
+  budget died in the tail (gate/commit), not the implementation.
+- Resume comment posted on the card (verify → `cargo xtask gate card
+  --crate rl-primitives --card P1-A1` → commit; do not re-implement);
+  unblocked → A1 `ready` at priority 100, next on the gpu0 lane after A2
+  (run 97, started 19:43) finishes.
+- gpu1 meanwhile: B3 run 96 running on the merged base.
