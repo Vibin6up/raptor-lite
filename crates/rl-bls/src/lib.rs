@@ -14,8 +14,9 @@
 //!
 //! 1. `startBlockHeight = signHeight - signOffset`; reject if `< 0` or `> tip`.
 //! 2. Candidates = the `signingActiveQuorumCount` most-recently mined commitments of the
-//!    llmq type with activation height ≤ `startBlockHeight`
-//!    (`CQuorumBlockProcessor::GetMinedCommitmentsUntilBlock`, most recent first).
+//!    llmq type with **mined height** ≤ `startBlockHeight` (the height of the block that
+//!    mined the commitment, NOT the DKG-interval base block —
+//!    `CQuorumBlockProcessor::GetMinedCommitmentsUntilBlock`, newest-mined first).
 //! 3. Score each candidate: `SHA256d(u8 llmqType ‖ quorumHash ‖ selectionHash)`;
 //!    the lowest score wins (raw byte compare, i.e. memcmp byte-0-first).
 //!
@@ -54,10 +55,13 @@ pub fn verify_legacy(pk48: &[u8; 48], msg32: &[u8; 32], sig96: &[u8; 96]) -> boo
     }
 }
 
-/// A mined LLMQ commitment as needed for §3.9 signing (aggregated quorum public key +
-/// the DKG-interval base block). `activation_height` is the height of the block whose
-/// hash is `quorum_hash` — the first block of the DKG interval — which is the height
-/// Core's `GetMinedCommitmentsUntilBlock` compares against (quorums_blockprocessor.cpp).
+/// A mined LLMQ commitment as needed for §3.9 signing: the aggregated quorum public
+/// key, the DKG-interval base block, and the block that mined the commitment.
+/// `activation_height` is the height of the block whose hash is `quorum_hash` — the
+/// first block of the DKG interval. `mined_height` is the height of the block that
+/// actually mined the commitment — the height Core's `GetMinedCommitmentsUntilBlock`
+/// compares against (`nMinedHeight`, quorums_blockprocessor.cpp:462-468) and the
+/// criterion the §3.9 pool filter uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quorum {
     /// Consensus llmq type (2 = llmq400_60, `consensus.llmqTypeChainLocks` on mainnet).
@@ -67,6 +71,12 @@ pub struct Quorum {
     pub quorum_hash: [u8; 32],
     /// Height of the DKG-interval base block (`activation_height` in Core).
     pub activation_height: u32,
+    /// Height of the block that mined this commitment (`nMinedHeight` in Core). The
+    /// §3.9 pool keeps commitments with `mined_height <= sign_height -
+    /// SIGN_HEIGHT_OFFSET`, newest-mined first — NOT `activation_height`: on
+    /// Raptoreum mainnet the commitment appears on-chain in a later block than its
+    /// DKG-interval base, so the two criteria select different pools.
+    pub mined_height: u32,
     /// Aggregated quorum BLS public key (48-byte compressed G1 point).
     pub public_key: [u8; 48],
 }
@@ -105,8 +115,8 @@ pub fn build_sign_hash(
 /// Returns the candidate whose score
 /// `SHA256d(u8 llmqType ‖ quorumHash ‖ selectionHash)` is lowest (raw byte compare;
 /// ties keep candidate-list order, matching `std::sort` of `(score, index)` pairs),
-/// among the `pool_size` most-recently mined candidates with
-/// `activation_height <= sign_height - SIGN_HEIGHT_OFFSET`.
+/// among the `pool_size` newest-mined candidates with
+/// `mined_height <= sign_height - SIGN_HEIGHT_OFFSET`.
 ///
 /// Returns `None` when `sign_height < SIGN_HEIGHT_OFFSET` (Core's
 /// `startBlockHeight < 0` rejection) or when no candidate applies.
@@ -122,14 +132,18 @@ pub fn select_signing_quorum<'a>(
     }
     let start = sign_height - SIGN_HEIGHT_OFFSET;
 
-    // GetMinedCommitmentsUntilBlock: mined commitments of the type with height <= start,
-    // most recent first.
+    // GetMinedCommitmentsUntilBlock: commitments of the type MINED at or before
+    // `start`, newest-mined first (Core scans its `q_mcih` evoDb index by inverted
+    // mined height and stops at the first commitment mined after `start`).
     let mut fresh: Vec<&Quorum> = candidates
         .iter()
-        .filter(|q| q.llmq_type == llmq_type && q.activation_height <= start)
+        .filter(|q| q.llmq_type == llmq_type && q.mined_height <= start)
         .collect();
-    // newest first; stable sort keeps original relative order for equal heights.
-    fresh.sort_by_key(|q| std::cmp::Reverse(q.activation_height));
+    // Newest-mined first; stable sort keeps input order for commitments mined at the
+    // same height (inexpressible in Core for one llmq type: the `q_mcih` key
+    // (DB_MINED_COMMITMENT_BY_INVERSED_HEIGHT, llmqType, inverted mined height) holds
+    // one entry per mined height).
+    fresh.sort_by_key(|q| std::cmp::Reverse(q.mined_height));
     let pool: Vec<&Quorum> = fresh.iter().take(pool_size).copied().collect();
     if pool.is_empty() {
         return None;
@@ -285,6 +299,8 @@ mod tests {
         assert_eq!(h, hash::sha256d(&pre));
     }
 
+    /// Synthetic commitment mined in its own base block (`mined_height == height`);
+    /// these synthetic selection tests are indifferent to the two heights being equal.
     fn quorum(height: u32, tag: u8) -> Quorum {
         let mut h = [0u8; 32];
         h[..4].copy_from_slice(&height.to_le_bytes());
@@ -293,6 +309,7 @@ mod tests {
             llmq_type: CHAINLOCK_LLMQ_TYPE,
             quorum_hash: h,
             activation_height: height,
+            mined_height: height,
             public_key: [tag.wrapping_mul(7).wrapping_add(1); 48],
         }
     }
@@ -372,6 +389,7 @@ mod tests {
             llmq_type: 1,
             quorum_hash: [9u8; 32],
             activation_height: 90,
+            mined_height: 90,
             public_key: [9; 48],
         };
         assert!(select_signing_quorum(CHAINLOCK_LLMQ_TYPE, 100, &[0; 32], &[is_q], 4).is_none());
@@ -409,21 +427,21 @@ mod tests {
         let h_a = hash::sha256d(b"quorum-hash-A");
         let h_b = hash::sha256d(b"quorum-hash-B");
         let h_c = hash::sha256d(b"quorum-hash-C");
-        let mk = |activation: u32, h: [u8; 32]| Quorum {
+        let mk = |activation: u32, mined: u32, h: [u8; 32]| Quorum {
             llmq_type: CHAINLOCK_LLMQ_TYPE,
             quorum_hash: h,
             activation_height: activation,
+            mined_height: mined,
             public_key: [0; 48],
         };
-        let qs = [mk(0, h_a), mk(360, h_b), mk(720, h_c)];
+        let qs = [mk(0, 350, h_a), mk(360, 720, h_b), mk(720, 1100, h_c)];
         let sel = must(
             select_signing_quorum(CHAINLOCK_LLMQ_TYPE, 800, &SELECTION_HASH, &qs, 4),
             "selection at height 800",
         );
         // Core excludes C (mined 1100 > 792) and picks A, the lower score of {A, B}.
         assert_eq!(
-            sel.quorum_hash,
-            h_a,
+            sel.quorum_hash, h_a,
             "Core winner is A; base-height filter wrongly admits late-mined C \
              (score 4c43efbd.. < ba540b09..)"
         );
@@ -496,7 +514,22 @@ mod vectors {
         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
     }
 
-    /// Load the captured CChainLockSig (132B) + packed quorum set.
+    /// Mined heights of the four captured ChainLock commitments (P0-04-F, F1): resolved
+    /// from the local non-pruned node (tip 1,459,668 on 2026-10-27) via
+    /// `quorum info 2 <quorumHash>` -> `minedBlock` -> `getblock(...).height`.
+    /// Full derivation (mined-block hashes, confirmations, cross-checks):
+    /// `tools/vectors/clsig/README.md`, section "Mined heights".
+    const MINED_HEIGHTS: &[(u32, u32)] = &[
+        // (activation_height, mined_height)
+        (1_064_160, 1_064_182),
+        (1_065_600, 1_065_622),
+        (1_068_120, 1_068_142),
+        (1_068_480, 1_068_501),
+    ];
+
+    /// Load the captured CChainLockSig (132B) + packed quorum set. Mined heights are
+    /// attached from [`MINED_HEIGHTS`] (provenance above): `quorums.bin`'s frozen
+    /// 84-byte-per-entry layout does not carry them.
     fn load() -> (u32, [u8; 32], [u8; 96], Vec<Quorum>) {
         let clsig = read_vector(CLSIG);
         assert_eq!(clsig.len(), 132, "CChainLockSig wire size");
@@ -516,10 +549,18 @@ mod vectors {
             let mut public_key = [0u8; 48];
             public_key.copy_from_slice(&raw[off + 36..off + 84]);
             off += 84;
+            let mined_height = must(
+                MINED_HEIGHTS
+                    .iter()
+                    .find(|(a, _)| *a == activation_height)
+                    .map(|(_, m)| *m),
+                "mined height for captured quorum",
+            );
             quorums.push(Quorum {
                 llmq_type: CHAINLOCK_LLMQ_TYPE,
                 quorum_hash,
                 activation_height,
+                mined_height,
                 public_key,
             });
         }
@@ -604,7 +645,7 @@ mod vectors {
         let start = height - SIGN_HEIGHT_OFFSET;
         let pool: Vec<Quorum> = quorums
             .iter()
-            .filter(|q| q.activation_height <= start)
+            .filter(|q| q.mined_height <= start)
             .cloned()
             .collect();
         assert!(

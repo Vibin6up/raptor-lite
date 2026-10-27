@@ -26,10 +26,40 @@ node (binary built from Raptor3um/raptoreum develop@458a069, datadir
   the commitments a node retains (pruned to the active window), i.e. the pool
   `GetMinedCommitmentsUntilBlock` would scan at 1,122,354 − 8 = 1,122,346.
 
+## Mined heights (resolved 2026-10-27, P0-04-F)
+
+`quorums.bin` carries only the DKG-interval base heights. The block that actually
+MINED each of the four captured commitments was resolved from the same local
+non-pruned node (tip **1,459,668** per `getblockchaininfo` at resolution time) via
+`quorum info 2 <quorumHash>` → `minedBlock` → `getblock <minedBlock>.height`
+(cookie-auth POST per the P0-04 capture notes:
+`CRED=$(cat ~/.cache/raptor-lite/p0-04-node/.cookie); curl -s -u "$CRED" -X POST …
+http://127.0.0.1:18776/`):
+
+| activation_height | mined_height | mined block (internal byte order) | confirmations |
+|-------------------|--------------|-----------------------------------|---------------|
+| 1,064,160 | **1,064,182** | `7f8f21f17f8a2d68167c1b56f17e4496059e3489a81af4717ec4149e1cf74c55` | 395,487 |
+| 1,065,600 | **1,065,622** | `4c08378d9e3be66c7a4d2ef41166cf61b9a3eff2a52c6b41cbec112373497165` | 394,047 |
+| 1,068,120 | **1,068,142** | `ee69a44a737d2619d8afae8ce5d56a09e277a8e79ddf75a2eeb78d7688a3ab7a` | 391,527 |
+| 1,068,480 | **1,068,501** | `6f866f72b664c0284d4cb6ada03963af9e35a89c300ca97d3d34be8646ed9c1f` | 391,168 |
+
+Context: `quorum list 6` shows exactly six type-2 commitments on the chain so far
+(two older: base 1,063,440 → mined 1,063,462; base 1,063,080 → mined 1,063,102).
+All four mined heights are ≤ 1,122,346 (the sign-height−8 start), so the mined-based
+pool at the captured sign height is identical to the base-based one — and the
+`quorum list` active window (node's own `ScanQuorums` at tip) matches the capture
+exactly, newest-mined-first. These mined heights feed the `mined_height` field of
+`rl-bls` `Quorum` (hardcoded in `crates/rl-bls/src/lib.rs::vectors::MINED_HEIGHTS`
+with this table as provenance; `quorums.bin`'s frozen layout is unchanged).
+
 ## Semantics used by the tests
 
 - `activation_height` = height of the DKG-interval base block (the block whose
-  hash is `quorum_hash`); Core compares it against `sign_height − 8`.
+  hash is `quorum_hash`).
+- `mined_height` = height of the block that MINED the commitment (see
+  "Mined heights" above). Core's §3.9 pool filter compares THIS (not
+  `activation_height`) against `sign_height − 8` (`GetMinedCommitmentsUntilBlock`,
+  `nMinedHeight`); when the two disagree, Core wins.
 - `quorumHash` = `CFinalCommitment::quorumHash` = the DKG-interval base-block
   hash (NOT the block that mined the commitment; the mined block is tracked
   separately by Core).
