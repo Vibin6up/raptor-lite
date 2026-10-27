@@ -1,0 +1,15 @@
+# P1-B2 — Script + address/WIF/URI (+ ADR-0004)
+
+crates/rl-primitives/src/script.rs
+crates/rl-primitives/src/address.rs
+docs/adr/ADR-0004.md
+test-vectors/addresses/**
+docs/spec/P1-CHECKLIST.md
+Cargo.lock
+# --- disclosed scope addition (see card t_1fd79994 comment) ---
+# Card directs creating test-vectors/addresses/; the vector LOCK must be
+# re-generated from the vector card (PLAN §9.2; xtask lock_unchanged allows
+# exactly this for cards owning test-vectors/**):
+test-vectors/LOCK.sha256
+# the owns file itself (P0-01 precedent):
+.cards/P1-B2.owns
