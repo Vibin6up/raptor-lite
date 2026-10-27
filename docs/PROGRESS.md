@@ -207,8 +207,8 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   first-round verdicts recorded (changes-requested); stay blocked while fix cycles run.
   **Manual close when the matching -R2 passes** (P0-05-R2 → t_486db781; P0-06-R2 →
   t_4ee6e4f5; P0-01-R2 → t_9720a9b7) — P0-I is parent-gated on them, so they MUST be
-  closed before integration. Also `kanban_link` the -R2 cards as P0-I parents before
-  P0-I promotes.
+  closed before integration. P0-I `-R2` parent links (`t_f30dffc4`, `t_f6ef02eb`,
+  `t_f7e1783b`) — **DONE 20:05 EDT (hourly check)**; P0-I now has 10 parents.
 
 ## Lane state & dispatcher warnings
 - "dispatcher stuck: ready queue non-empty / 0 workers spawned" = **lane starvation,
@@ -275,8 +275,8 @@ budget.
    P0-04 lands).
 3. **Manual closes:** P0-05-R2 clean → close `t_486db781`; P0-06-R2 clean → close
    `t_4ee6e4f5`; P0-01-R2 clean → close `t_9720a9b7`; P0-07C done → close umbrella
-   `t_67df8a9b`. Before P0-I promotes: `kanban_link` P0-I (child `t_cb59d804`) to
-   `t_f30dffc4` + `t_f6ef02eb` + `t_f7e1783b`.
+   `t_67df8a9b`. Before P0-I promotes: `kanban_link` P0-I (child   `t_cb59d804`) to
+   `t_f30dffc4` + `t_f6ef02eb` + `t_f7e1783b` — **DONE 20:05** (no further linking needed).
 4. **If a lane idles again:** lane rebalance above (respect the cross-review exception).
 5. **If P0-04 gives up again:** plan is the local node (cmt 31) — check whether
    `~/.cache/raptor-lite/p0-04-node` syncs (port 10226-only rule), extend the handoff,
