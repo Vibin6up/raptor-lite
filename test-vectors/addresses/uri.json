@@ -1,0 +1,51 @@
+{
+ "source": "Constructed per spec 13 (raptoreum: scheme, BIP-21-style query: amount/label/message) using node-recorded addresses from mainnet.json / regtest.json; rendering order amount,label,message with RFC3986 percent-encoding of values.",
+ "captured_at": 1793119866,
+ "pairs": [
+  {
+   "uri": "raptoreum:RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+   "expect": {
+    "address": "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+    "amount": null,
+    "label": null,
+    "message": null
+   }
+  },
+  {
+   "uri": "raptoreum:RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh?amount=1.5",
+   "expect": {
+    "address": "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+    "amount": "1.5",
+    "label": null,
+    "message": null
+   }
+  },
+  {
+   "uri": "raptoreum:7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx?label=Store%20credit",
+   "expect": {
+    "address": "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx",
+    "amount": null,
+    "label": "Store credit",
+    "message": null
+   }
+  },
+  {
+   "uri": "raptoreum:yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us?amount=0.00000001&label=Coffee%20%2B%20break&message=Thanks%21%20See%20you%20at%20noon%20%2814%3A00%20UTC%29",
+   "expect": {
+    "address": "yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us",
+    "amount": "0.00000001",
+    "label": "Coffee + break",
+    "message": "Thanks! See you at noon (14:00 UTC)"
+   }
+  },
+  {
+   "uri": "raptoreum:RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh?message=%E2%98%95",
+   "expect": {
+    "address": "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+    "amount": null,
+    "label": null,
+    "message": "☕"
+   }
+  }
+ ]
+}

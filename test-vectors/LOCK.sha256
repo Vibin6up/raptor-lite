@@ -2,6 +2,10 @@
 # (except this file). Regenerate only from a vector card: `cargo xtask vectors lock`
 # (PLAN §9.2 — changing a vector requires a vector card that states provenance).
 cd42c4938c81d63d2049bed5e7391c3a9ac29deae3acab80df661008beef17fc  test-vectors/.state.json
+21fcffafd289c817c15ca2f8312dac8e684b2bac1c20e4c329f4a0ea7d5c1ce3  test-vectors/addresses/README.md
+db601ba2d1fccbe3c8ba580d6359095be3f22cb8d702a8fb4452af59277642ad  test-vectors/addresses/mainnet.json
+6bb4860bb80280cce92530e96247cf4530b79a610ef37b4faee0e4cbde3f1070  test-vectors/addresses/regtest.json
+68eebf551f789769fcf0c6ffef490b06ace97f11bb83009437fb5d92387bfb48  test-vectors/addresses/uri.json
 2f32cf4bc08718c0a112ab636a4575940d7be2f120415eb74b57a0d1f8860e7d  test-vectors/assets/README.md
 129f0da339b20ddd21670dd83f22f9565d9b75d43f0a40deffb1c98b19a189d7  test-vectors/assets/asset_transfer.json
 6ee3658cfe534f3b2e453da6bcec64dfce5c922cf2a8755c883592ded591d9f4  test-vectors/assets/mintasset.json

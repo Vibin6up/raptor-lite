@@ -1,0 +1,80 @@
+{
+ "source": [
+  "/home/superinodez/.cache/raptor-lite/raptoreumd/458a069/raptoreumd -datadir=~/.cache/raptor-lite/p1-b2-main -connect=0 -rpcport=18781 -rpcallowip=127.0.0.1 -rpcbind=127.0.0.1 -wallet=p1b2",
+  "/home/superinodez/.cache/raptor-lite/raptoreumd/458a069/raptoreumd -regtest -datadir=~/.cache/raptor-lite/p1-b2-regtest -connect=0 -rpcport=18782 -rpcallowip=127.0.0.1 -rpcbind=127.0.0.1 -wallet=p1b2",
+  "RPC (POST-only, cookie auth): getnewaddress [\"\"], dumpprivkey <addr>, getaddressinfo <addr>, validateaddress <addr>",
+  "In regtest mode the node keeps its runtime files under <datadir>/regtest/ (cookie, debug.log, chain data)."
+ ],
+ "captured_at": 1793119866,
+ "captured_at_iso": "2026-10-27T16:51:06+00:00",
+ "node": {
+  "binary": "/home/superinodez/.cache/raptor-lite/raptoreumd/458a069/raptoreumd",
+  "version": "v2.0.04.01-unk",
+  "core_commit": "458a069327298fa10e4d5058369f935624e9ff6f"
+ },
+ "chain": "regtest",
+ "notes": [
+  "Mainnet node ran with -connect=0 (no peers; key derivation only \u2014 no sync needed for address generation).",
+  "This fork's getnewaddress accepts a label only (no address_type): src/wallet/rpcwallet.cpp:142-156 at develop@458a069.",
+  "P2SH strings are locally base58Check-encoded and node-validated; every recorded scriptPubKey comes from the node."
+ ],
+ "entries": [
+  {
+   "kind": "p2pkh",
+   "address": "yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us",
+   "wif": "cRJdY1qT4ELWcWB7Z1Tn4fsPpw8rXwBvjZ7aPGCrDpyufgXBWmP4",
+   "pubkey": "032c1307e5ca97db30bdbe60aa381174c2da8f4e0398266153cf00aa30af38935b",
+   "compressed": true,
+   "scriptPubKey": "76a914a0cbd3986cc0636c08056f719519c4c0012da30f88ac",
+   "getaddressinfo": {
+    "address": "yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us",
+    "scriptPubKey": "76a914a0cbd3986cc0636c08056f719519c4c0012da30f88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([a0cbd398]032c1307e5ca97db30bdbe60aa381174c2da8f4e0398266153cf00aa30af38935b)#mtx89ckk",
+    "iswatchonly": false,
+    "ischange": false,
+    "isscript": false,
+    "pubkey": "032c1307e5ca97db30bdbe60aa381174c2da8f4e0398266153cf00aa30af38935b",
+    "iscompressed": true,
+    "label": "",
+    "timestamp": 1793119259,
+    "labels": [
+     {
+      "name": "",
+      "purpose": "receive"
+     }
+    ]
+   },
+   "validateaddress": {
+    "isvalid": true,
+    "address": "yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us",
+    "scriptPubKey": "76a914a0cbd3986cc0636c08056f719519c4c0012da30f88ac",
+    "isscript": false
+   },
+   "rpc": {
+    "getnewaddress": "[\"\"]",
+    "dumpprivkey": "[\"yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us\"]",
+    "getaddressinfo": "[\"yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us\"]"
+   }
+  },
+  {
+   "kind": "p2sh",
+   "address": "8u5fzscWJRfu2ziMA9XwWNWE3RS6wjAMM4",
+   "scriptPubKey": "a914a0cbd3986cc0636c08056f719519c4c0012da30f87",
+   "validateaddress": {
+    "isvalid": true,
+    "address": "8u5fzscWJRfu2ziMA9XwWNWE3RS6wjAMM4",
+    "scriptPubKey": "a914a0cbd3986cc0636c08056f719519c4c0012da30f87",
+    "isscript": true
+   },
+   "note": "P2SH address = base58Check(<chain P2SH prefix> || 20-byte hash taken from a freshly generated P2PKH scriptPubKey); the node's validateaddress output below is the ground-truth record."
+  },
+  {
+   "kind": "bech32_attempt",
+   "ok": false,
+   "error": "getnewaddress: HTTP 500: {\"result\":null,\"error\":{\"code\":-1,\"message\":\"getnewaddress ( \\\"label\\\" )\\n\\nReturns a new Raptoreum address for receiving payments.\\nIf 'label' is specified, it is added to the address book \\nso payments received with the address will be associated with 'label'.\\n\\nArguments:\\n1. \\\"label\\\"    (string, optional, default=\\\"\\\") The label name for the address to be linked to. It can also be set to the",
+   "note": "This fork's getnewaddress accepts a label only (no address_type); chainparams defines no bech32 HRP at develop@458a069. See docs/adr/ADR-0004.md \u2014 no bech32 vectors are recorded (card rule: 'bech32 only if Core's HRP is non-empty')."
+  }
+ ]
+}
