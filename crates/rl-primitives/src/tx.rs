@@ -28,14 +28,18 @@ pub struct OutPoint {
 
 impl Encodable for OutPoint {
     /// Wire layout: 32-byte txid, 4-byte little-endian vout.
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        e.raw(self.txid.as_bytes());
+        e.u32(self.vout);
+        Ok(())
     }
 }
 
 impl Decodable for OutPoint {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let txid = Txid::from_stored(d.fixed::<32>()?);
+        let vout = d.u32()?;
+        Ok(OutPoint { txid, vout })
     }
 }
 
@@ -52,14 +56,27 @@ pub struct TxIn {
 
 impl Encodable for TxIn {
     /// Wire layout: outpoint, var-bytes scriptSig, 4-byte sequence.
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        self.prev_out.encode(e)?;
+        write_compact_size(e, self.script_sig.len() as u64);
+        e.raw(&self.script_sig);
+        e.u32(self.sequence);
+        Ok(())
     }
 }
 
 impl Decodable for TxIn {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let prev_out = OutPoint::decode(d)?;
+        let n = read_compact_size(d)?;
+        // Bounded by the remaining slice; no unchecked allocation.
+        let script_sig = d.bytes(n as usize)?.to_vec();
+        let sequence = d.u32()?;
+        Ok(TxIn {
+            prev_out,
+            script_sig,
+            sequence,
+        })
     }
 }
 
@@ -74,14 +91,20 @@ pub struct TxOut {
 
 impl Encodable for TxOut {
     /// Wire layout: 8-byte little-endian value, var-bytes scriptPubKey.
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        e.u64(self.value);
+        write_compact_size(e, self.script.len() as u64);
+        e.raw(&self.script);
+        Ok(())
     }
 }
 
 impl Decodable for TxOut {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let value = d.u64()?;
+        let n = read_compact_size(d)?;
+        let script = d.bytes(n as usize)?.to_vec();
+        Ok(TxOut { value, script })
     }
 }
 
@@ -179,21 +202,131 @@ impl RawTx {
 
     /// `SHA256d(serialization)` — the txid (display-reversed).
     pub fn txid(&self) -> Txid {
-        unimplemented!()
+        let mut e = Encoder::new();
+        if self.encode(&mut e).is_err() {
+            // Unreachable: `encode` only writes fixed-width fields and
+            // bounded var-bytes, so it cannot fail for a constructed RawTx.
+            return Txid::ZERO;
+        }
+        Hash256::of(&e.finish())
+    }
+}
+
+/// Cap on inputs/outputs accepted by [`RawTx::decode`] — a hostile length
+/// prefix must not size an allocation. The largest corpus vector has 26
+/// inputs; a 4 MB block cannot carry more than ~100k minimal 36-byte inputs,
+/// so this never fires on a valid transaction.
+const MAX_IO_COUNT: u64 = 200_000;
+
+/// Read Core's compact size (`ReadCompactSize`, `src/serialize.h`): a
+/// 1-byte length covers 0..=252, then `0xFD` + u16, `0xFE` + u32, `0xFF` +
+/// u64.
+///
+/// Deliberately NOT [`crate::encoding::read_varint`], which rejects
+/// 1-byte lengths 0x80..=0xFC that Core accepts — e.g. the 160-byte (0xA0)
+/// payload length in `test-vectors/tx/type8_newasset.json`. The frozen
+/// helper is left untouched (P0-06 freeze); see the P1-B1 kanban note.
+fn read_compact_size(d: &mut Decoder) -> Result<u64, DecodeError> {
+    let first = d.u8()?;
+    if first < 0xFD {
+        Ok(first as u64)
+    } else if first == 0xFD {
+        Ok(d.u16()? as u64)
+    } else if first == 0xFE {
+        Ok(d.u32()? as u64)
+    } else {
+        d.u64()
+    }
+}
+
+/// Write Core's compact size (`WriteCompactSize`, `src/serialize.h`): 1 byte
+/// for 0..=252 (mirrors [`read_compact_size`]).
+fn write_compact_size(e: &mut Encoder, n: u64) {
+    if n < 253 {
+        e.u8(n as u8)
+    } else if n <= u16::MAX as u64 {
+        e.u8(0xFD);
+        e.u16(n as u16)
+    } else if n <= u32::MAX as u64 {
+        e.u8(0xFE);
+        e.u32(n as u32)
+    } else {
+        e.u8(0xFF);
+        e.u64(n)
     }
 }
 
 impl Encodable for RawTx {
     /// Full spec 04 layout: n32bitVersion, vin, vout, nLockTime, vExtraPayload
     /// (only when `version == 3 && tx_type != 0`).
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        e.u32(self.n32bit_version());
+        write_compact_size(e, self.inputs.len() as u64);
+        for input in &self.inputs {
+            input.encode(e)?;
+        }
+        write_compact_size(e, self.outputs.len() as u64);
+        for output in &self.outputs {
+            output.encode(e)?;
+        }
+        e.u32(self.nlocktime);
+        if self.version == 3 && self.tx_type != 0 {
+            write_compact_size(e, self.extra_payload.len() as u64);
+            e.raw(&self.extra_payload);
+        }
+        Ok(())
     }
 }
 
 impl Decodable for RawTx {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    /// Generic layout per spec 04: `n32bitVersion`, vin, vout, `nLockTime`,
+    /// then `vExtraPayload` (var-bytes) when `version == 3 && tx_type != 0`.
+    /// Per-type payload structs (`FutureTx`, `AssetMeta`, …) decode out of
+    /// `extra_payload`; types 9/10 have no dedicated struct in spec 04 and
+    /// stay as passthrough bytes.
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let n32 = d.u32()?;
+        let version = n32 & 0xFFFF;
+        let tx_type = ((n32 >> 16) & 0xFFFF) as u8;
+        let nin = read_compact_size(d)?;
+        if nin > MAX_IO_COUNT {
+            return Err(DecodeError::Invalid(format!(
+                "unreasonably many inputs ({nin}); max is {MAX_IO_COUNT}"
+            )));
+        }
+        let inputs = (0..nin)
+            .map(|_| TxIn::decode(d))
+            .collect::<Result<Vec<_>, _>>()?;
+        let nout = read_compact_size(d)?;
+        if nout > MAX_IO_COUNT {
+            return Err(DecodeError::Invalid(format!(
+                "unreasonably many outputs ({nout}); max is {MAX_IO_COUNT}"
+            )));
+        }
+        let outputs = (0..nout)
+            .map(|_| TxOut::decode(d))
+            .collect::<Result<Vec<_>, _>>()?;
+        let nlocktime = d.u32()?;
+        let extra_payload = if version == 3 && tx_type != 0 {
+            let n = read_compact_size(d)?;
+            if n as usize > d.remaining() {
+                return Err(DecodeError::Invalid(format!(
+                    "extra payload length {n} exceeds remaining {} bytes",
+                    d.remaining()
+                )));
+            }
+            d.bytes(n as usize)?.to_vec()
+        } else {
+            Vec::new()
+        };
+        Ok(RawTx {
+            version,
+            tx_type,
+            inputs,
+            outputs,
+            nlocktime,
+            extra_payload,
+        })
     }
 }
 
@@ -252,21 +385,71 @@ pub struct FutureTx {
 
 impl Encodable for FutureTx {
     /// Spec 04 §3.5 field order (see the struct docs).
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        e.u16(self.version);
+        e.i32(self.maturity);
+        e.i32(self.lock_time);
+        e.u16(self.lock_output_index);
+        e.u16(self.fee);
+        e.u8(u8::from(self.updatable_by_destination));
+        e.u16(self.ex_chain_type);
+        write_compact_size(e, self.external_payout_script.len() as u64);
+        e.raw(&self.external_payout_script);
+        e.raw(self.external_txid.as_bytes());
+        e.u16(self.external_confirmations);
+        e.raw(self.inputs_hash.as_bytes());
+        Ok(())
     }
 }
 
 impl Decodable for FutureTx {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let version = d.u16()?;
+        let maturity = d.i32()?;
+        let lock_time = d.i32()?;
+        let lock_output_index = d.u16()?;
+        let fee = d.u16()?;
+        let updatable_by_destination = d.u8()? != 0;
+        let ex_chain_type = d.u16()?;
+        let n = read_compact_size(d)?;
+        let external_payout_script = d.bytes(n as usize)?.to_vec();
+        let external_txid = Txid::from_stored(d.fixed::<32>()?);
+        let external_confirmations = d.u16()?;
+        let inputs_hash = Hash256::from_stored(d.fixed::<32>()?);
+        Ok(FutureTx {
+            version,
+            maturity,
+            lock_time,
+            lock_output_index,
+            fee,
+            updatable_by_destination,
+            ex_chain_type,
+            external_payout_script,
+            external_txid,
+            external_confirmations,
+            inputs_hash,
+        })
     }
 }
 
 /// `CalcTxInputsHash` — SHA256d over every serialized prevout in order
-/// (spec 04 §3.5).
-pub fn inputs_hash(_vins: &[TxIn]) -> Hash256 {
-    unimplemented!()
+/// (spec 04 §3.5): each prevout contributes its 32-byte txid (wire order)
+/// followed by the 4-byte little-endian vout.
+///
+/// Returns the digest in **wire (storage) byte order**, i.e. the exact
+/// `uint256` a node writes into a special-tx payload's `inputsHash` field
+/// (see `type7_future.json`). `Hash256::of` stores the digest
+/// byte-reversed (its `to_string` is the display-reversed hex), so the
+/// digest bytes are reversed back to wire order before constructing.
+pub fn inputs_hash(vins: &[TxIn]) -> Hash256 {
+    let mut buf = Vec::with_capacity(vins.len() * 36);
+    for vin in vins {
+        buf.extend_from_slice(vin.prev_out.txid.as_bytes());
+        buf.extend_from_slice(&vin.prev_out.vout.to_le_bytes());
+    }
+    let mut b = *Hash256::of(&buf).as_bytes();
+    b.reverse();
+    Hash256::from_stored(b)
 }
 
 /// Asset transfer data (`CAssetTransfer`, spec 06): what follows the `rtm`
@@ -286,14 +469,33 @@ pub struct AssetTransfer {
 impl Encodable for AssetTransfer {
     /// Wire layout: var-string assetId, bool isUnique, [u64 uniqueId],
     /// i64 amount.
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        write_compact_size(e, self.asset_id.len() as u64);
+        e.raw(self.asset_id.as_bytes());
+        e.u8(u8::from(self.is_unique));
+        if let Some(id) = self.unique_id {
+            e.u64(id);
+        }
+        e.i64(self.amount);
+        Ok(())
     }
 }
 
 impl Decodable for AssetTransfer {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let n = read_compact_size(d)?;
+        let asset_id = std::str::from_utf8(d.bytes(n as usize)?)
+            .map_err(|_| DecodeError::Invalid("asset id is not valid UTF-8".to_string()))?
+            .to_string();
+        let is_unique = d.u8()? != 0;
+        let unique_id = if is_unique { Some(d.u64()?) } else { None };
+        let amount = d.i64()?;
+        Ok(AssetTransfer {
+            asset_id,
+            is_unique,
+            unique_id,
+            amount,
+        })
     }
 }
 
@@ -309,8 +511,26 @@ pub struct AssetMeta {
 }
 
 impl Decodable for AssetMeta {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    /// Head of the CNewAssetTx payload (type 8): u16 version, var-string
+    /// name, updatable flag, unique flag, u16 maxMintCount, u8 decimalPoint.
+    /// The later fields (referenceHash, fees, addresses, signature) are not
+    /// part of the frozen [`AssetMeta`] shape and are left in
+    /// [`RawTx::extra_payload`].
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let _version = d.u16()?;
+        let n = read_compact_size(d)?;
+        let name = std::str::from_utf8(d.bytes(n as usize)?)
+            .map_err(|_| DecodeError::Invalid("asset name is not valid UTF-8".to_string()))?
+            .to_string();
+        let _updatable = d.u8()?;
+        let unique = d.u8()? != 0;
+        let _max_mint_count = d.u16()?;
+        let decimals = d.u8()?;
+        Ok(AssetMeta {
+            name,
+            decimals,
+            unique,
+        })
     }
 }
 
@@ -385,5 +605,191 @@ mod tests {
         assert_eq!(tx.outputs[0].value, 0);
         assert_eq!(tx.extra_payload, vec![0xAA, 0xBB]);
         assert_eq!(tx, tx.clone());
+    }
+}
+
+#[cfg(test)]
+mod vector_corpus {
+    //! Oracle per card P1-B1: every `test-vectors/tx/*.json` file must decode
+    //! to a [`RawTx`] that re-encodes byte-identical, whose `txid()` matches
+    //! the recorded value, and whose `inputs_hash()` matches the recorded
+    //! value where present.
+    use super::*;
+
+    fn hex_decode(s: &str) -> Vec<u8> {
+        assert_eq!(s.len() % 2, 0, "odd-length hex: {s}");
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// Extract a string field (`"key": "value"`) from a vector file without a
+    /// JSON dependency (rl-primitives is zero-dep by design). Vector files
+    /// are machine-written; values contain no escapes.
+    fn json_hex_field(text: &str, key: &str) -> Option<String> {
+        let pat = format!("\"{key}\"");
+        let rest = &text[text.find(&pat)? + pat.len()..];
+        let colon = rest.find(':')?;
+        let v = rest[colon + 1..].trim_start();
+        let v = v.strip_prefix('"')?;
+        let end = v.find('"')?;
+        Some(v[..end].to_string())
+    }
+
+    /// Raptoreum Core displays hashes in the conventional display-reversed
+    /// (RPC) hex — the same string `raptoreumd` reports for a txid. The
+    /// corpus `txid`/`inputs_hash` fields store exactly that string, and it
+    /// is the hex of `Hash256::as_bytes()` (the stored bytes are in display
+    /// order for a hash built via `Hash256::of`; note `Display` emits the
+    /// byte-reversed, storage-order hex instead).
+    fn display_hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn corpus_roundtrip_and_txid() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/tx");
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.retain(|p| p.extension().is_some_and(|e| e == "json"));
+        paths.sort();
+        for path in &paths {
+            let fname = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text =
+                std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {fname}: {e}"));
+            let raw_hex =
+                json_hex_field(&text, "raw_hex").unwrap_or_else(|| panic!("{fname}: no raw_hex"));
+            let raw = hex_decode(&raw_hex);
+
+            let mut d = Decoder::new(&raw);
+            let tx = RawTx::decode(&mut d).unwrap_or_else(|e| panic!("{fname}: decode: {e}"));
+            assert!(
+                d.is_finished(),
+                "{fname}: {} trailing bytes after decode",
+                d.remaining()
+            );
+
+            let mut e = Encoder::new();
+            tx.encode(&mut e)
+                .unwrap_or_else(|e| panic!("{fname}: re-encode: {e}"));
+            assert_eq!(e.finish(), raw, "{fname}: re-encoded bytes differ");
+
+            if let Some(recorded) = json_hex_field(&text, "txid") {
+                // The corpus stores the display-reversed SHA256d digest — the
+                // same string `raptoreumd` reports via RPC (verified live
+                // 2026-10-27 against develop@458a069). For a hash built via
+                // `Hash256::of` that is the hex of `as_bytes()`.
+                assert_eq!(
+                    display_hex(tx.txid().as_bytes()),
+                    recorded,
+                    "{fname}: txid mismatch"
+                );
+            }
+            if let Some(recorded) = json_hex_field(&text, "inputs_hash") {
+                assert_eq!(
+                    inputs_hash(&tx.inputs).to_string(),
+                    recorded,
+                    "{fname}: inputs_hash mismatch"
+                );
+            }
+            println!("{fname}: ok (type {})", tx.tx_type);
+        }
+        // Existing 7 (P0-07: type0 + protx types 1-6) + 5 new (P1-B1:
+        // type 7/8/9/10 + asset transfer).
+        assert!(
+            paths.len() >= 12,
+            "expected >= 12 vector files, found {}",
+            paths.len()
+        );
+    }
+
+    #[test]
+    fn future_payload_roundtrip_from_vector() {
+        // Decode the type-7 payload struct out of the captured vector.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-vectors/tx/type7_future.json");
+        let text =
+            std::fs::read_to_string(&dir).unwrap_or_else(|e| panic!("read type7 vector: {e}"));
+        let raw = hex_decode(&json_hex_field(&text, "raw_hex").unwrap());
+        let mut d = Decoder::new(&raw);
+        let tx = RawTx::decode(&mut d).unwrap();
+        assert_eq!((tx.version, tx.tx_type), (3, 7));
+        let mut pd = Decoder::new(&tx.extra_payload);
+        let fut = FutureTx::decode(&mut pd).unwrap();
+        assert!(pd.is_finished(), "future payload has trailing bytes");
+        let mut pe = Encoder::new();
+        fut.encode(&mut pe).unwrap();
+        assert_eq!(
+            pe.finish(),
+            tx.extra_payload,
+            "future payload re-encode differs"
+        );
+        // Replay protection: the payload's inputs_hash covers the vin list.
+        assert_eq!(fut.inputs_hash, inputs_hash(&tx.inputs));
+        // Same-chain future (regtest capture): no external payout, zero ext txid.
+        assert!(fut.external_payout_script.is_empty());
+        assert_eq!(fut.external_txid, Txid::ZERO);
+        assert_eq!(fut.ex_chain_type, 0);
+    }
+
+    #[test]
+    fn newasset_metadata_from_vector() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-vectors/tx/type8_newasset.json");
+        let text =
+            std::fs::read_to_string(&dir).unwrap_or_else(|e| panic!("read type8 vector: {e}"));
+        let raw = hex_decode(&json_hex_field(&text, "raw_hex").unwrap());
+        let mut d = Decoder::new(&raw);
+        let tx = RawTx::decode(&mut d).unwrap();
+        assert_eq!((tx.version, tx.tx_type), (3, 8));
+        let meta = AssetMeta::decode(&mut Decoder::new(&tx.extra_payload)).unwrap();
+        assert_eq!(meta.name, "RLVECP1B1");
+        assert_eq!(meta.decimals, 2);
+        assert!(!meta.unique);
+    }
+
+    #[test]
+    fn asset_transfer_script_payload_from_vector() {
+        // The transferred output's script is P2AHS: OP_DUP OP_HASH160 <20>
+        // OP_EQUAL <PUSHDATA1: "rtm@" CAssetTransfer bytes> OP_VERIFY.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-vectors/tx/asset_transfer.json");
+        let text = std::fs::read_to_string(&dir)
+            .unwrap_or_else(|e| panic!("read asset_transfer vector: {e}"));
+        let raw = hex_decode(&json_hex_field(&text, "raw_hex").unwrap());
+        let mut d = Decoder::new(&raw);
+        let tx = RawTx::decode(&mut d).unwrap();
+        assert_eq!((tx.version, tx.tx_type), (2, 0));
+        let marker: &[u8] = b"rtm";
+        let out = tx.outputs.iter().find(|o| {
+            let m = o.script.windows(marker.len()).position(|w| w == marker);
+            m.is_some()
+        });
+        let out = out.unwrap();
+        let m = out
+            .script
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap();
+        let payload = &out.script[m + marker.len()..];
+        let at = AssetTransfer::decode(&mut Decoder::new(payload)).unwrap();
+        assert_eq!(at.asset_id.len(), 64);
+        assert!(!at.is_unique);
+        // 1.5 RTM in base units (1e8 per RTM).
+        assert_eq!(at.amount, 150_000_000);
+        // Re-encode the CAssetTransfer tail identically: len(1) + assetId(64)
+        // + isUnique(1) + amount(8) = 74 bytes; the script carries one extra
+        // trailing OP_VERIFY (0x75) after the transfer data.
+        let mut e = Encoder::new();
+        at.encode(&mut e).unwrap();
+        let reenc = e.finish();
+        assert_eq!(
+            reenc,
+            &payload[..reenc.len()],
+            "asset transfer re-encode differs"
+        );
     }
 }
