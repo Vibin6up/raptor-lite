@@ -500,3 +500,18 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
 - Worker scratch logs: `~/.hermes/profiles/worker-gpu{0,1}/cache/scratch/*.log`
 - Gateway / dispatcher log: `~/.hermes/logs/gateway.log`
 - Config backups: `.../config.yaml.bak.iter128`
+
+## 10:34–10:51 — 10 phantom kanban "crash/gave up" pings (coordinator)
+- Pings on A1×2, B1×2, A2×2, B2×2, A3×2 — ALL false alarms, each verified against
+  `ps` (worker pids 1215443/1215448 alive throughout) + board DB (A1/B1 stayed
+  `running` runs 90/91 with current heartbeats; A2/B2/A3 stayed `ready`, no live worker).
+- Two causes: (1) liveness check fires during the silent 5–7 min context-compression
+  windows on local Qwen (threshold ~98k tokens; A1 compressed 2×, B1 3× by 10:50);
+  (2) dispatcher's stale failure counter re-reports the 10:03 skill-loop crash rows
+  (runs 78–87) as fresh events, including "gave up (retries exhausted)" wording —
+  but no task ever actually transitioned to `gave_up`/`blocked` in the DB.
+- No re-dispatch, no unblock performed (would have collided with live workers).
+  Cards t_f1ea61a9 (cmt 68) and t_9e323012 (cmt 69) carry the pattern note for
+  the hourly monitor. Escalation trigger that WOULD matter: a process actually
+  disappearing (ps gone + heartbeats stop) or a task row transitioning to
+  `gave_up`/`blocked` in kanban.db.
