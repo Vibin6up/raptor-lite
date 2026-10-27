@@ -1,6 +1,7 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~09:05 EDT (**PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
+Last updated: 2026-10-27 ~10:20 EDT (**PHASE 1 WAVE 1 RUNNING — coordinator resolved a swarm-wide
+startup crash loop** — detail in TL;DR first bullet. Previous 09:05: **PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
 gate phase --phase 0` exit 0 (fmt/clippy/doc ok, tests 103/103 incl. gate_enforcement 6/6, vectors
 54/54 vs LOCK, cargo-deny ok, deps-check ok, unsafe-check ok, regtest E2E ok — env UP 28.0s, CL
 a6844b29…@170, fresh tx IS-locked 0.5s — ADR-0001/0002/0003 present; NO suite skipped, fail-closed
@@ -63,6 +64,22 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
 `260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
+- **P1 WAVE 1 RUNNING — crash loop fixed (10:20):** Vibin GO'd Phase 1 via Discord 09:42 (out
+  hours; GO also satisfied the parked `t_eb79b420` unblock condition). Kickoff live session created
+  6 build cards (P1-A1/A2/A3 on gpu0, B1/B2/B3 on gpu1) + 5 review cards + P1-GATE-HARDEN unblock
+  (docs commit `118854b5`, `docs/cards/P1.md`). ALL SIX first dispatches (runs 78–89) died at
+  STARTUP: every card pins skill `qwen-swarm`, which existed only in the default profile — both
+  worker profiles lacked it → `ValueError: kanban_skills_unavailable`
+  (`gateway/session_kanban.py:355`) → dispatcher recorded `gave_up` on each after 2 crashes.
+  **Coordinator fix 10:15:** copied `qwen-swarm` v1.6.0 into worker-gpu0 + worker-gpu1
+  `skills/devops/` (resolution verified under both profile homes); unblocked all 6 crashed cards
+  + `t_eb79b420`; linked **P1-B3-R `t_8dabb159` → P1-B3 `t_2a14dce2`** (it had NO parent link and
+  was dispatching while its build was still todo — creation flaw). NOW: **P1-A1 running on gpu0
+  (run 90), P1-B1 running on gpu1 (run 91)**; ready queue A2(92)/B2(88)/A3(84)/GATE-HARDEN(15,
+  last on gpu0); P1-B3 gated on B1+B2; all 5 reviews parent-gated on their builds. A2-R
+  (`t_e0ceec1e`) sits on the build's own lane (gpu0) — first-round review, allowed by swarm
+  convention (cross-review is a preference, not a requirement); left as created. Node pid 579805
+  tip **1,459,959**, healthy. Hourly cron resumes full P1 monitoring (PAUSE lifted by GO).
 - **PHASE 0 COMPLETE + PAUSED (09:05):** P0-I merged all 7 swarm/* branches into `main` (`30102ceb`,
   G1 PASS); P0-G ran G2 GREEN, report @ `cdd965b1`, tag `phase-0` on local bare. Board fully wound
   down — no ready/running cards; only parked `t_eb79b420` (P1-GATE-HARDEN, human-approved deferral,
