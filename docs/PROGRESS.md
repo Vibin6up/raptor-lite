@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~19:58 EDT (**P0-07A run 48 exhausted 128/128** — 7 sub-runs, ~50 peers dialed, **0 full handshakes**: version byte verified byte-correct, IP not globally banned (map_peers connected cleanly 23:04Z) but nodes persist per-node refuses → **public egress saturated**; stop redialing public peers. Card blocked → coordinator resolved it without operator input). Local node had quietly **clean-shutdown at 18:53 EDT** (launcher-session cleanup; the worker's "DEAD" note read the wrong datadir log) — **relaunched 19:52: pid 579805** (tracked daemon session, persists across resets), 12× `-addnode`, **tip 1,459,541 / 16 peers / IBD=false**; RPC is now **cookie-auth** (`CRED=$(cat ~/.cache/raptor-lite/p0-04-node/.cookie); curl -s -u "$CRED" -X POST ... http://127.0.0.1:18776`; 401 = re-read cookie). **P0-07A UNBLOCKED 19:58 (cmt 40)**: capture all 5 sets vs **127.0.0.1:18775**, resume committed tool `0819321a`. **P0-04 run 49 RUNNING on gpu0 since ~19:50** (cmt 39: node status + cookie quirk). gpu1 idle by design. NETWORK RULE: mainnet reachable ONLY on port 10226)
+Last updated: 2026-10-26 ~22:01 EDT (**P0-07A DONE 21:19** — coordinator mechanical tail on operator instruction: wire-fix patch applied, live capture vs 127.0.0.1:18775, **25 files locked** (LOCK.sha256, vectors check PASS), DGW 200/200 + 2100/2100 match, SML coinbase root **re-derived byte-exact** (sort = uint256::Compare = LE memcmp = reversed display hex), clsig = the single historical ChainLock h1,122,354; commit **`58c586f5`** pushed to local bare origin. **P0-07B `t_18b1ea1a` (69) auto-promoted READY.** **P0-04 run 49 died 128/128 (3rd time, 21:33)** after real work: parsed mnlistdiff.raw (56 CFinalCommitment entries, section bounds exact) and wrote `quorums.bin` 340B (4-entry pool); checkpoint: rebuild quorums.bin with the TRUE 4-pool (last 4 mined commitments ≤ signHeight−8) and re-test — or re-capture a fresh window if the clsig block isn't on the node's chain. **Run 51 RUNNING since 21:33** (pid 600331, heartbeats fresh, on-task per cmt 37 discipline). Node pid 579805 healthy — tip 1,459,599 and advancing, cookie-auth RPC (401 = re-read cookie). **Escalation armed: if run 51 dies 128/128 (4th), coordinator takes over the mechanical tail directly — no 5th re-queue.** gpu1 idle by design until P0-04 lands. NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -48,12 +48,19 @@ Last updated: 2026-10-26 ~19:58 EDT (**P0-07A run 48 exhausted 128/128** — 7 s
   (~17:2x) + modified `capture_p2p.py` + scratch `window_diff.*`. **18:45: UNBLOCKED** +
   cmt 37 (resume: inventory artifacts → POST-RPC node check (tip 1,459,507) → convert →
   `cargo test -p rl-bls` → `gate card --card P0-04` → one commit → complete). Queued
-  behind P0-07A run 48 (prio 82). If it dies a 3rd time: raise worker iteration cap or
-  coordinator takes over the mechanical tail directly.
+  behind P0-07A run 48 (prio 82). **Run 49 (since ~19:50) died at 128/128 on its 3rd try
+  (21:33) after real progress** (mnlistdiff parsed: 56 commitments; quorums.bin 340B
+  written 21:30). **Run 51 in flight since 21:33.** If it dies a 4th time at 128/128:
+  coordinator takes over the mechanical tail directly (no 5th re-queue; raising the
+  worker cap is the alternative).
 - **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
   this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
   any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
-- **P0-07 split:** **P0-07A `t_ba4f801b` run 44 TIMED OUT 128/128 (~13:00)** — worker
+- **P0-07 split:** **P0-07A `t_ba4f801b` DONE 21:19 @ `58c586f5`** (coordinator mechanical
+  tail on operator instruction after run 48's egress-saturation block): 5 sets captured
+  vs 127.0.0.1:18775, 25 files locked, SML coinbase root byte-exact, clsig = historical
+  CL h1,122,354 only, Plan v1.1 doc notes in. **P0-07B `t_18b1ea1a` READY (auto-promoted);
+  then C `t_7e51c6ce` (68), same lane.** History: run 44 TIMED OUT 128/128 (~13:00) —
   wrote `tools/vectors/mainnet_vectors.py` (resumable state) and mis-diagnosed its
   selftest failure (wrong "varint count prefix" hypothesis). Coordinator verified parser
   against Core @458a069 (96-byte `CBLSSignature`; votes loop sentinel-terminated, NO
@@ -71,17 +78,17 @@ Last updated: 2026-10-26 ~19:58 EDT (**P0-07A run 48 exhausted 128/128** — 7 s
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (19:58):** gpu0 = **P0-04 run 49 (RUNNING since ~19:50 — cmt 37 resume
-  from run-47 artifacts; node relaunch + cookie-auth in cmt 39)** → **P0-07A (70,
-  READY — unblocked 19:58, cmt 40 directive: all 5 sets vs 127.0.0.1:18775, tool
-  `0819321a`, NO public dialing)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
+- **Lane balance (22:01):** gpu0 = **P0-04 run 51 (RUNNING since 21:33 — resuming run 49's
+  checkpoint: true 4-pool quorums.bin rebuild → re-test → gate → commit; node tip
+  1,459,599 advancing)** → **P0-07B (69, READY — auto-promoted 21:19 when P0-07A landed)**
+  → P0-07C (68) → P0-05-R2 (57) →
   P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
   → P0-07-R (49) — **sits idle until P0-04 lands; that's the chain's shape** (every
   remaining ready card is a gpu0 review that must stay opposite its fix lane). Do NOT
-  move the -R2 re-reviews off gpu0 (cross-review independence). NOTE 19:58: the
-  vector-capture sets now use the local node as capture target too (cmt 40) — keep
-  node pid 579805 alive through P0-07C; if it dies, relaunch per cmt 33 (12× -addnode,
-  warm datadir → tip in minutes) before the capture card runs.
+  move the -R2 re-reviews off gpu0 (cross-review independence). The vector-capture sets
+  use the local node as capture target (cmt 40) — keep node pid 579805 alive through
+  P0-07C; if it dies, relaunch per cmt 33 (12× -addnode, warm datadir → tip in minutes)
+  before the capture card runs.
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart.
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
@@ -182,21 +189,27 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   (plain bitcoin pin; target-scoped deps walked; unsafe-check roots extended; include!
   smuggling closed; gitignored files enforced; merge-base diff); 6 red tests green;
   G1 green. Committed on the shared worktree `.worktrees/p0-01-bootstrap`.
+- **P0-07A** `t_ba4f801b` — **DONE 21:19**, `58c586f5` (coordinator mechanical tail):
+  5 mainnet sets captured vs local node, 25 files locked, SML coinbase root byte-exact,
+  clsig = historical CL h1,122,354; pushed to local bare origin.
 
 ### Running (1)
-- **P0-07A** `t_ba4f801b` (gpu0, run 44, since ~11:18, prio 70) — mainnet P2P sets
-  (headers/dgw/clsig/mnlistdiff); worktree `.worktrees/t_ba4f801b`.
+- **P0-04** `t_5b5c30cc` (gpu0, run 51 since 21:33, prio 82) — code DONE `2f29b027`;
+  run 49 died 128/128 (3rd) at 21:33 leaving mnlistdiff parsed (56 commitments) +
+  quorums.bin 340B; run 51 resumes: true 4-pool rebuild → re-test → gate → commit.
+  Node pid 579805 at tip 1,459,599. Escalation armed for a 4th 128/128 (coordinator
+  takes over the tail).
 
-### Ready (6)
-- **P0-04** `t_5b5c30cc` (gpu0, **82**) — code DONE `2f29b027`; local-node capture plan
-  (cmt 31/32). First in line when P0-07A finishes.
+### Ready (7)
+- **P0-07B** `t_18b1ea1a` (gpu0, 69) — regtest vector sets; auto-promoted 21:19.
+  First pickup after P0-04 lands.
 - **P0-05-R2** `t_f30dffc4` (gpu0, 57) — re-review of `cceb9c42`.
 - **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
 - **P0-01-R2** `t_f7e1783b` (gpu0, 54) — re-review of `619d562f` (round 2 of max 2).
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
 
-### Todo — parent-gated (6)
-- **P0-07B** `t_18b1ea1a` (69) ← P0-07A. **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
+### Todo — parent-gated (5)
+- **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
 - **P0-04-R** `t_da946aaa` (52) ← P0-04.
 - **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
 - **P0-I** `t_cb59d804` (20) ← all first-round -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
