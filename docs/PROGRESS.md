@@ -1,7 +1,9 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~10:20 EDT (**PHASE 1 WAVE 1 RUNNING — coordinator resolved a swarm-wide
-startup crash loop** — detail in TL;DR first bullet. Previous 09:05: **PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
+Last updated: 2026-10-27 17:20 EDT (**WSL VM REBOOT ~17:02 killed the p0-04 node + both worker runs;
+gateway back 17:07, dispatcher auto-retried A1→run 93 / B2→run 94, node relaunched pid 12849 @ tip
+1,460,172 IBD=false — full detail in the 17:20 section at the bottom. Previous ~10:20: PHASE 1 WAVE 1
+RUNNING — coordinator resolved a swarm-wide startup crash loop** — detail in TL;DR first bullet. Previous 09:05: **PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
 gate phase --phase 0` exit 0 (fmt/clippy/doc ok, tests 103/103 incl. gate_enforcement 6/6, vectors
 54/54 vs LOCK, cargo-deny ok, deps-check ok, unsafe-check ok, regtest E2E ok — env UP 28.0s, CL
 a6844b29…@170, fresh tx IS-locked 0.5s — ADR-0001/0002/0003 present; NO suite skipped, fail-closed
@@ -439,8 +441,9 @@ budget.
   11:55: **zero** raptoreumd processes running. When P0-04 runs next, ONE intentional
   local node appears (P2P 18775 / RPC 18776, datadir `~/.cache/raptor-lite/p0-04-node`)
   — do NOT kill it; it may outlive the run by design (P0-07A reuse). Current instance:
-  **pid 579805** (coordinator-relaunched 19:52 after an 18:53 clean shutdown; tracked
-  daemon session with persist_on_release — survives session resets). Its RPC is
+  **pid 12849** (coordinator-relaunched 10-27 17:20 after the ~17:02 WSL VM reboot
+  killed 579805; tracked daemon session with persist_on_release — survives session
+  resets). Its RPC is
   **cookie-auth**: `CRED=$(cat ~/.cache/raptor-lite/p0-04-node/.cookie); curl -s -u
   "$CRED" -X POST -H 'Content-Type: application/json' --data '<json>' http://127.0.0.1:18776`
   (401 = re-read the cookie; GET→404 remains normal).
@@ -454,7 +457,7 @@ budget.
 ## Resume steps (fresh /new session)
 **PHASE 0 COMPLETE + PAUSED for Michael's review (2026-10-27 09:05 EDT). Do NOT dispatch
 anything new; the hourly cron reports PAUSE-only unless the board state changes.**
-1. **Sanity:** `ps aux | grep raptoreumd` (expect exactly 1: p0-04-node pid 579805 —
+1. **Sanity:** `ps aux | grep raptoreumd` (expect exactly 1: p0-04-node pid 12849 —
    NEVER kill; if dead, relaunch per the node section below, port 10226-only rule);
    `HERMES_KANBAN_BOARD=raptor-lite hermes kanban list` (expect NO ready/running cards —
    board fully wound down); `git log -1 main` (expect `56247768` or newer) and
@@ -472,7 +475,7 @@ anything new; the hourly cron reports PAUSE-only unless the board state changes.
    push to GitHub).
 4. **P1 kickoff (only after Michael says GO):** unblock `t_eb79b420` first (P1-prep,
    worker-gpu0, fresh worktree off `main`; G0/G1 stay green), then decompose P1 from
-   `docs/PLAN.md` (plan v1.1). Keep p0-04-node (pid 579805) alive — it may serve Phase
+   `docs/PLAN.md` (plan v1.1). Keep p0-04-node (pid 12849) alive — it may serve Phase
    1 captures.
 5. Update this file as things change and **keep it pushed to the local bare origin**.
 
@@ -559,3 +562,20 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   BOTH reviews CLEAN; B3 body already handles "merge B1/B2 at start if unmerged". main =
   `bccd3b62` (docs-only), local bare origin in sync.
 - **Direction given: none. No intervention.**
+
+## 17:20 — hourly check (cron): WSL VM reboot, full recovery
+- **~17:02: WSL VM rebooted** (uptime showed 10 min at 17:12) — killed the p0-04 node (pid 579805,
+  last tip 1,460,046 @ 13:19, IBD=false), A1 run 90 (gpu0), B2 run 92 (gpu1), and B2's isolated pair
+  (p1-b2-main :18781 / p1-b2-regtest :18782).
+- 17:07:57 gateway restarted ("Recovered 2 background process(es)"); dispatcher recorded runs 90/92
+  crashed ("Gateway disconnected; turn outcome is unknown" — transient, NOT the iteration cap) and
+  auto-retried within seconds: **A1 = run 93 (worker pid 1214/1215), B2 = run 94** — both alive,
+  heartbeats fresh; sessions resume mid-card (worktrees + WIP intact, nothing lost).
+- 17:20 node relaunched per cmt 33 (same binary/datadir, 12× -addnode, persist_on_release):
+  **pid 12849** (daemon session proc_c42d5161147e). Warm datadir → tip **1,460,172** in ~2 min,
+  IBD=false.
+- Comments posted: t_f1ea61a9 cmt 71, t_1fd79994 cmt 72 (reboot heads-up; B2 told to relaunch its
+  isolated nodes when it needs them again).
+- Board otherwise unchanged: gpu0 queue A2(92)/A3(84)/B1-R(72)/GATE-HARDEN(15); P1-B3 gated on B2;
+  main = `bccd3b62`; no review-pair closes due.
+- **Direction given: heads-up comments only — no correction needed (both workers resumed cleanly).**
