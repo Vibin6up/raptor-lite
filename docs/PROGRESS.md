@@ -1,6 +1,14 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~01:05 EDT (**P0-04-F DONE 00:16 @ `260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
+Last updated: 2026-10-27 ~02:01 EDT (**P0-07B run 55 progressing well** — capture run 7 in flight after
+root-causing the empty isdlock/mnlistdiff: `p2p_capture.py` used the MAINNET magic `rtm` (node logs:
+INVALID MESSAGESTART); regtest magic is `fc c1 b7 dc` (CRegTestParams) and CNetMsgVersion parse fixed to
+26-byte CAddress with no client-version field (verified vs a live 154-byte version msg, proto 70220). One
+mnlistdiff p2p read-timeout in the run-7 log @01:59 — worker re-ran the full capture; heartbeats ~1/min,
+fresh at 02:01. Run-52 orphan env `run-1793075369` already cleaned BY THE WORKER (dir + pids gone —
+orchestrator cleanup not needed). New env `run-1793079441` (5 nodes, mocktime ON) up since ~01:38. Node
+pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01:05: P0-04-F DONE 00:16 @
+`260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -78,8 +86,8 @@ Last updated: 2026-10-27 ~01:05 EDT (**P0-04-F DONE 00:16 @ `260aad7f`** — F1 
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (01:05):** gpu0 = **P0-07B run 55 (RUNNING since 00:52 — auto-retry
-  after run 52 hit the iteration budget (256/256) mid-env-cycle; heartbeats fresh ~1/min)**
+- **Lane balance (02:01):** gpu0 = **P0-07B run 55 (RUNNING since 00:52 — capture run 7 in flight
+  after fixing the mainnet-vs-regtest magic bug; heartbeats fresh ~1/min)**
   → P0-07C (68) → **P0-04-R2 (58)** → P0-05-R2 (57) →
   P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = **IDLE BY DESIGN** (P0-04-F DONE
   00:16 @ `260aad7f`; next gpu1 card P0-07-R (49) is parent-gated on the umbrella, which
@@ -174,7 +182,7 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-27 01:05 EDT, 27 cards)
+## Board snapshot (2026-10-27 02:01 EDT, 27 cards)
 
 ### Done (12)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
@@ -212,9 +220,11 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 ### Running (1)
 - **P0-07B** `t_18b1ea1a` (gpu0, **run 55 since 00:52**, prio 69) — regtest vector sets
   (tx 0–6 / isdlock / assets / mnlistdiff). Run 52 (23:29→00:52) hit the 256-iteration
-  budget mid-env-cycle (no vector files committed); run 55 auto-retried: own env
-  `/tmp/r001` (6 nodes, mocktime ON; DKG active @01:09), run-52 orphan env
-  `run-1793075369` (5 nodes, pids 753843–753896) held as fallback — kill after run ends.
+  budget mid-env-cycle (no vector files committed); run 55 auto-retried and is progressing:
+  env `run-1793079441` (5 nodes, mocktime ON, up since ~01:38); capture run 7 in flight @02:01
+  after root-causing empty isdlock/mnlistdiff (p2p_capture.py mainnet magic `rtm` → regtest
+  `fc c1 b7 dc` + CNetMsgVersion parse fix). Run-52 orphan env `run-1793075369` already cleaned
+  by the worker @~01:4x (no orchestrator cleanup owed).
   Retry note `RETRY-NOTES-p0-07b.md` in the shared worktree (`.worktrees/p0-07-vectors`,
   `swarm/p0-07-vectors` @ `58c586f5` — NOT the launcher CWD `t_18b1ea1a`); run-52
   partials kept (`regtest_vectors.py`, `p2p_capture.py` +215/−70);
