@@ -455,6 +455,29 @@ anything new; the hourly cron reports PAUSE-only unless the board state changes.
    1 captures.
 5. Update this file as things change and **keep it pushed to the local bare origin**.
 
+## P1 kickoff — GO received 2026-10-27 (Michael, Discord)
+Michael is away and will not review P0 for a while; explicit instruction: start P1 now,
+keep P0 parked for his return. Sequence per item 4 above, executed:
+1. `t_eb79b420` P1-GATE-HARDEN **unblocked** (GO = unblock condition satisfied; runs last
+   on worker-gpu0, priority 15, xtask-only — no overlap with P1 branches).
+2. **`docs/cards/P1.md` committed** — full P1 card set (this is the card doc of record;
+   board cards carry the same bodies). Scope: 42 `unimplemented!()` bodies in
+   `rl-primitives` (P1-CHECKLIST rows: A1 9, A2 6, B1 15, B2 11, B3 1 — the checklist's
+   59-row total also registers 17 P2/P3 bodies, out of scope) + new `rl-p2p` codec
+   (P1-A3, no stubs). Cards: P1-A1/A2/A3 (lane A, worker-gpu0), P1-B1/B2/B3 (lane B,
+   worker-gpu1), 6 cross-lane reviews, P1-I (integrate, dir), P1-G (phase gate → tag
+   `phase-1`). P0-G (t_58d994e7) is the parent of all wave-1 cards.
+3. **Runtime foundation merge** (qwen-swarm pitfall): P1-B3 dispatches after B1+B2 but
+   would branch from a `main` missing their unmerged `swarm/p1-*` code. Watchers
+   (`scripts/foundation_merge_watch.sh`, 3h ceiling) ff `main` → `swarm/p1-b1` on B1's
+   first commit, then `main` → `swarm/p1-b2` before B3 dispatches; LOCAL origin push only.
+4. Only parallel file overlap: `tx.rs` split A2 (2 CoinbaseV2 bodies) ∥ B1 (15 bodies) —
+   disjoint bodies, union-merge in P1-I if hunks clash.
+5. Open items carried into P1: bech32 HRP ungrounded → **ADR-0004 owed by P1-B2** before
+   implementing display/parse; P0 GitHub push remains Michael's step
+   (`git -C ~/src/raptor-lite push github main --follow-tags`) — independent of P1.
+6. Hourly cron now reports P1 progress (was PAUSE-only).
+
 ## Where to look
 - Board card IDs: `~/.hermes/cache/scratch/p0_ids.txt`
 - Worker scratch logs: `~/.hermes/profiles/worker-gpu{0,1}/cache/scratch/*.log`
