@@ -517,3 +517,18 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   the hourly monitor. Escalation trigger that WOULD matter: a process actually
   disappearing (ps gone + heartbeats stop) or a task row transitioning to
   `gave_up`/`blocked` in kanban.db.
+
+## 12:24 — P1-B1 done (first P1 completion)
+- Run 91 (gpu1, started 10:15) completed: commit `04ea2e9f` on `wt/t_9e323012`
+  (base 118854b5), 10 files, +1416/−64. All 15 frozen tx.rs stubs implemented
+  (RawTx::txid + OutPoint/TxIn/TxOut/RawTx encode/decode + types 5–10 payloads).
+  5 new regtest vectors captured live (type7_future, type8_newasset,
+  type9_updateasset, type10_mintasset, asset_transfer) and roundtrip-tested
+  against the 12-file corpus (byte-identical re-encode, node-verified
+  txid/inputs_hash). Checklist rows dropped; G0 green on committed tree.
+- Board: B1-R (`t_f948411d`, gpu0) auto-promoted to `ready`; B3 still gated
+  (B2 running).
+- Lanes: gpu0 = A1 running (WIP uncommitted) → queued A2 (92), A3 (84), then
+  B1-R (72); gpu1 = B2 running → B3 when B2 done.
+- No merge to main yet: coordinator merges B1+B2 once BOTH reviews CLEAN
+  (plan). B3 body already says "merge B1/B2 branches at start if unmerged".
