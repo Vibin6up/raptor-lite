@@ -1,6 +1,13 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~02:01 EDT (**P0-07B run 55 progressing well** — capture run 7 in flight after
+Last updated: 2026-10-27 ~04:00 EDT (**P0-07C run 56 progressing** — full-chain mainnet fetch in
+flight against the local node: ~1,117,000/1,459,760 blocks @ 04:00 (~0.8 MB/s, ETA ~9 min); worker
+running Core functional tests in parallel (`feature_llmq_simplepose.py` @ /tmp/p2-ft,
+`feature_llmq_signing.py` @ /tmp/p1-ft) to ground the watch-set MN-payment route; heartbeats ~1/min
+fresh. **P0-07B DONE 02:39 @ `2fd528eb`** (regtest sets locked, env ended with down, zero strays);
+push of 2fd528eb to the local bare + two `__pycache__` cleanups remain PARKED until P0-07C exits
+(same branch/worktree in flight). Node pid 579805 tip **1,459,777** and advancing. gpu1 IDLE BY
+DESIGN. — previous 02:01: **P0-07B run 55 progressing well** — capture run 7 in flight after
 root-causing the empty isdlock/mnlistdiff: `p2p_capture.py` used the MAINNET magic `rtm` (node logs:
 INVALID MESSAGESTART); regtest magic is `fc c1 b7 dc` (CRegTestParams) and CNetMsgVersion parse fixed to
 26-byte CAddress with no client-version field (verified vs a live 154-byte version msg, proto 70220). One
@@ -67,9 +74,13 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
 - **P0-07 split:** **P0-07A `t_ba4f801b` DONE 21:19 @ `58c586f5`** (coordinator mechanical
   tail on operator instruction after run 48's egress-saturation block): 5 sets captured
   vs 127.0.0.1:18775, 25 files locked, SML coinbase root byte-exact, clsig = historical
-  CL h1,122,354 only, Plan v1.1 doc notes in. **P0-07B `t_18b1ea1a` READY (auto-promoted);
-  then C `t_7e51c6ce` (68), same lane.** History: run 44 TIMED OUT 128/128 (~13:00) —
-  wrote `tools/vectors/mainnet_vectors.py` (resumable state) and mis-diagnosed its
+  CL h1,122,354 only, Plan v1.1 doc notes in. **P0-07B `t_18b1ea1a` DONE 02:39 @ `2fd528eb`**
+  (run 55: regtest sets — tx types 0–6, 11 isdlock captures, 3 assets, mnlistdiff
+  full+incremental with recomputed SML roots; vectors lock 52 files + check PASS).
+  **P0-07C `t_7e51c6ce` (68) RUN 56 IN FLIGHT since 02:39** (mainnet watch set via
+  full-chain fetch from the local node + Core functional tests grounding the MN-payment
+  scan). Push of `2fd528eb` to local bare parked until C exits (shared branch/worktree).
+  History: run 44 TIMED OUT 128/128 (~13:00) — wrote `tools/vectors/mainnet_vectors.py` (resumable state) and mis-diagnosed its
   selftest failure (wrong "varint count prefix" hypothesis). Coordinator verified parser
   against Core @458a069 (96-byte `CBLSSignature`; votes loop sentinel-terminated, NO
   count prefix) and fixed the **fixture**: (1) DYNBITSET `bytes([3])`=1 byte →
@@ -86,19 +97,19 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (02:01):** gpu0 = **P0-07B run 55 (RUNNING since 00:52 — capture run 7 in flight
-  after fixing the mainnet-vs-regtest magic bug; heartbeats fresh ~1/min)**
-  → P0-07C (68) → **P0-04-R2 (58)** → P0-05-R2 (57) →
+- **Lane balance (04:00):** gpu0 = **P0-07C run 56 (RUNNING since 02:39 — mainnet watch
+  set; full-chain fetch ~76% @ 04:00 with ~9 min ETA; heartbeats fresh ~1/min)**
+  → **P0-04-R2 (58)** → P0-05-R2 (57) →
   P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = **IDLE BY DESIGN** (P0-04-F DONE
   00:16 @ `260aad7f`; next gpu1 card P0-07-R (49) is parent-gated on the umbrella, which
   closes when P0-07C lands). Do NOT move the -R2 re-reviews off gpu0 (cross-review
-  independence). Keep node pid 579805 alive through P0-07C (tip 1,459,691 @ 01:05); if it
+  independence). Keep node pid 579805 alive through P0-07C (tip 1,459,777 @ 04:00); if it
   dies, relaunch per cmt 33 (12× -addnode, warm datadir → tip in minutes) before the
-  capture card runs. **If run 55 also exhausts its budget: coordinator takes over the
-  mechanical tail directly** (no 3rd re-queue) — tail = capture remaining sets → READMEs
-  → vectors lock/check → gate card --card P0-07 → ONE commit → complete. Orphan env
-  `run-1793075369` (5 nodes, pids 753843–753896) is the fallback — kill it after run 55
-  ends (per RETRY-NOTES-p0-07b.md in `.worktrees/p0-07-vectors`).
+  capture card runs. **Run 55 ended clean 02:39 — if run 56 exhausts its budget: coordinator
+  takes over the mechanical tail directly** (no re-queue) — tail = finish watch.json
+  (addresses × txs from the fetched chain) → README provenance → vectors lock/check →
+  gate card --card P0-07 → ONE commit → complete, then push 2fd528eb+ to local bare and
+  kill any stray functional-test envs under /tmp/p1-ft /tmp/p2-ft.
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart. (Observed 01:05: run 52's exhaustion message read
   "256/256" despite the 128 cap — report budget numbers verbatim, don't trust the
@@ -182,9 +193,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
   split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
 
-## Board snapshot (2026-10-27 02:01 EDT, 27 cards)
+## Board snapshot (2026-10-27 04:00 EDT, 27 cards)
 
-### Done (12)
+### Done (13)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
   F1–F6 fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
@@ -216,19 +227,19 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   PROGRESS.md synced to main (uncommitted) to keep the gate owned-files check clean
   (cmt 44). P0-04-R2 `t_8f5c0e51` (gpu0, 58) is next; manual close of `t_da946aaa` owed
   when it passes.
+- **P0-07B** `t_18b1ea1a` — **DONE 02:39**, `2fd528eb` on `swarm/p0-07-vectors`: regtest
+  sets (tx types 0–6, 7/8/9/10 deferred to P1; 11 isdlock captures via inv→getdata; 3 asset
+  vectors; mnlistdiff full+incremental with recomputed SML/quorum roots). Vectors lock 52
+  files + check PASS; gate tail G0 PASS. Env ended with `down` (zero strays); node 579805
+  untouched. Push to local bare PARKED until P0-07C exits (shared branch/worktree), with
+  two `__pycache__` cleanups owed in the same push.
 
 ### Running (1)
-- **P0-07B** `t_18b1ea1a` (gpu0, **run 55 since 00:52**, prio 69) — regtest vector sets
-  (tx 0–6 / isdlock / assets / mnlistdiff). Run 52 (23:29→00:52) hit the 256-iteration
-  budget mid-env-cycle (no vector files committed); run 55 auto-retried and is progressing:
-  env `run-1793079441` (5 nodes, mocktime ON, up since ~01:38); capture run 7 in flight @02:01
-  after root-causing empty isdlock/mnlistdiff (p2p_capture.py mainnet magic `rtm` → regtest
-  `fc c1 b7 dc` + CNetMsgVersion parse fix). Run-52 orphan env `run-1793075369` already cleaned
-  by the worker @~01:4x (no orchestrator cleanup owed).
-  Retry note `RETRY-NOTES-p0-07b.md` in the shared worktree (`.worktrees/p0-07-vectors`,
-  `swarm/p0-07-vectors` @ `58c586f5` — NOT the launcher CWD `t_18b1ea1a`); run-52
-  partials kept (`regtest_vectors.py`, `p2p_capture.py` +215/−70);
-  `tx/type0_normal.json` captured 01:05, stray-path bug already fixed by run 55.
+- **P0-07C** `t_7e51c6ce` (gpu0, **run 56 since 02:39**, prio 68) — mainnet watch.json
+  (3 addresses × 10–200 txs each). Route 2 in flight: `mainnet_watch.py fetch` full-chain
+  pull from the local node (~1,117,000/1,459,760 @ 04:00, ETA ~9 min) + parallel Core
+  functional tests (`feature_llmq_simplepose.py` /tmp/p2-ft, `feature_llmq_signing.py`
+  /tmp/p1-ft) grounding the MN-payment-interval scan. Heartbeats fresh ~1/min.
 
 ### Ready (5)
 - **P0-04-R2** `t_8f5c0e51` (gpu0, 58) — re-review of P0-04-F `260aad7f` (mined-height
@@ -240,8 +251,7 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
 - **P0-01-R2** `t_f7e1783b` (gpu0, 54) — re-review of `619d562f` (round 2 of max 2).
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
 
-### Todo — parent-gated (4)
-- **P0-07C** `t_7e51c6ce` (68) ← P0-07B.
+### Todo — parent-gated (3)
 - **P0-07-R** `t_cfb7737e` (49) ← umbrella `t_67df8a9b`.
 - **P0-I** `t_cb59d804` (20) ← all first-round -R reviews. **P0-G** `t_58d994e7` (10) ← P0-I.
 
