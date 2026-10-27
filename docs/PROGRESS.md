@@ -436,8 +436,8 @@ anything new; the hourly cron reports PAUSE-only unless the board state changes.
 1. **Sanity:** `ps aux | grep raptoreumd` (expect exactly 1: p0-04-node pid 579805 —
    NEVER kill; if dead, relaunch per the node section below, port 10226-only rule);
    `HERMES_KANBAN_BOARD=raptor-lite hermes kanban list` (expect NO ready/running cards —
-   board fully wound down); `git log -1 main` (expect `c19d191d`) and `git tag -l`
-   (expect `phase-0` = `cdd965b1`, also on the local bare origin).
+   board fully wound down); `git log -1 main` (expect `56247768` or newer) and
+   `git tag -l` (expect `phase-0` = `cdd965b1`, also on the local bare origin).
 2. **State:** all 7 `swarm/*` branches merged into `main` (P0-I, G1 PASS end-to-end);
    P0-G G2 GREEN — full report at `reports/PHASE_0_REPORT.md`. Open items carried
    forward: parked `t_eb79b420` P1-GATE-HARDEN (R3 `src/target/` marker smuggling, R2a
