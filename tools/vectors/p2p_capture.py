@@ -120,6 +120,44 @@ def parse_header(h):
     }
 
 
+def block_hash(h):
+    """Block hash = SHA256d of the 80-byte header, display order (NOT the first 32 header bytes)."""
+    return rev(dhash(h))
+
+
+def getheaders_payload(locator_hash):
+    """getheaders = CBlockLocator (int32 nVersion + vector<uint256>) + hashStop (primitives/block.h:130)."""
+    return struct.pack("<i", PROTO_VERSION) + varint(1) + rev(locator_hash) + b"\x00" * 32
+
+
+def parse_headers_msg(pl):
+    """headers = CompactSize count, then per entry the 80-byte header + CompactSize tx count (always 0)."""
+    n, off = read_varint(pl, 0)
+    out = []
+    for _ in range(n):
+        out.append(pl[off:off + 80])
+        off += 80
+        _tx_count, off = read_varint(pl, off)
+    if off != len(pl):
+        raise ValueError("headers message: %d trailing bytes" % (len(pl) - off))
+    return out
+
+
+MSG_CLSIG = 29  # protocol.h GetDataMsg
+
+
+def clsig_invs(pl):
+    """The 36-byte inv entries (uint32 type + uint256 hash) of type MSG_CLSIG in an inv payload."""
+    n, off = read_varint(pl, 0)
+    out = []
+    for _ in range(n):
+        entry = pl[off:off + 36]
+        off += 36
+        if struct.unpack_from("<I", entry, 0)[0] == MSG_CLSIG:
+            out.append(entry)
+    return out
+
+
 # ------------------------------------------------------------------- client
 class Peer:
     def __init__(self, ip, port, timeout=15.0):
@@ -144,7 +182,7 @@ class Peer:
         return out
 
     def send_message(self, cmd, payload):
-        data = MAGIC + cmd.encode()[:11].ljust(11, b"\x00") + struct.pack("<I", len(payload))
+        data = MAGIC + cmd.encode()[:12].ljust(12, b"\x00") + struct.pack("<I", len(payload))
         data += dhash(payload)[:4] + payload
         self.s.sendall(data)
 
@@ -160,7 +198,7 @@ class Peer:
             raise ValueError("checksum mismatch for %s" % cmd)
         return cmd, payload
 
-    def build_version(self, services=1, start_height=-3):
+    def build_version(self, services=0, start_height=0):
         now = int(time.time())
         payload = struct.pack("<iQq", PROTO_VERSION, services, now)
         payload += caddress("0.0.0.0", 0) + caddress("0.0.0.0", 0)
@@ -241,18 +279,20 @@ def cmd_headers(a):
     last_hash = anchor
     while len(out) < a.count:
         want = min(a.count - len(out), MAX_HEADERS_PER_GETHEADERS)
-        pl = p.request("getheaders", b"\x01" + rev(last_hash) + b"\x00" * 32,
+        pl = p.request("getheaders", getheaders_payload(last_hash),
                        "headers", timeout=a.timeout)
-        n = len(pl) // 80
+        hdrs = parse_headers_msg(pl)[:want]  # a node returns up to 2000; keep only what was asked
+        n = len(hdrs)
         if n == 0:
             print("warning: getheaders returned 0 headers; chain end or "
                   "anchor not on peer's chain", file=sys.stderr)
             break
-        for i in range(n):
-            hdr = pl[i * 80:(i + 1) * 80]
+        for i, hdr in enumerate(hdrs):
             parsed = parse_header(hdr)
+            if parsed["prev_hash"] != last_hash:
+                raise ValueError("header %d does not link to %s" % (height + 1 + i, last_hash))
             parsed["height"] = height + 1 + i
-            parsed["hash"] = rev(hdr[:32])
+            parsed["hash"] = block_hash(hdr)
             out.append(parsed)
             last_hash = parsed["hash"]
         height += n

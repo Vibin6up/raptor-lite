@@ -1,0 +1,62 @@
+{
+ "source": "tools/vectors/mainnet_vectors.py @0819321ab4874642a0e61ab60039cc69d39cee41 \u2014 getsporks request + broadcast capture; wire format Raptoreum Core develop@458a069",
+ "captured_at": 1793060397,
+ "peer": "127.0.0.1:18775",
+ "sporks": [
+  {
+   "spork_id": 10001,
+   "value": 1731085882,
+   "time_signed": 1731085931,
+   "signature_len": 65,
+   "signature": "20a0b6385178834f71daef4ac9d066959413b971b3f481e5538cfa60dd4b5fe9d433c9c6bda9b76f8027e6ade1d4caaacc011f326be7dab5bbc7f214519abf2a63",
+   "consumed": 86,
+   "captured_at": 1793060382
+  },
+  {
+   "spork_id": 10014,
+   "value": 1614663102,
+   "time_signed": 1614663135,
+   "signature_len": 65,
+   "signature": "206abaa681feccc2f6bf29cf0269a6726fe5bf5c3b34fcaf37e225f2d513018a541fa9f52c95fa849382a58b0c0679ee9dd6b758da473836b80c1f09bbdc0ab014",
+   "consumed": 86,
+   "captured_at": 1793060382
+  },
+  {
+   "spork_id": 10016,
+   "value": 1669826638,
+   "time_signed": 1669826649,
+   "signature_len": 65,
+   "signature": "20902b493c526810c6595074051aea1d51cd00c58e36267b56f6a12dbb9682b85e1c165202cb45f231dd54dda8217af290c9c326d5a08d6362f13feb1d1531710c",
+   "consumed": 86,
+   "captured_at": 1793060382
+  },
+  {
+   "spork_id": 10018,
+   "value": 1715612303,
+   "time_signed": 1715612317,
+   "signature_len": 65,
+   "signature": "20c7b21e7c8cc996aa5854e9cea3be1e910adace257ea5e969e21e8954fba11b9e643299dc7cb165316c7c431fbdde4e5b8bc22c8316efdc69d4869dc5b0da80f5",
+   "consumed": 86,
+   "captured_at": 1793060382
+  },
+  {
+   "spork_id": 10021,
+   "value": 25700,
+   "time_signed": 1726442107,
+   "signature_len": 65,
+   "signature": "1f6b14fcdf34a0b79710e04ecf254aa48d53c8143fce4ccfe26acde7ee9ffb42532aedd6882f7badfc457c95c7d5a210c592b5c841ab064723be4ba8b014b1e4d7",
+   "consumed": 86,
+   "captured_at": 1793060382
+  },
+  {
+   "spork_id": 10023,
+   "value": 1665887472,
+   "time_signed": 1665887490,
+   "signature_len": 65,
+   "signature": "1fb9dd005d08eaf52a4bb481f7cba795260ad208bbae131a132898bea9d4246c303aae78aff06e39e983decca76a6a4a27134e39764716ee3fc66f6de72f71857c",
+   "consumed": 86,
+   "captured_at": 1793060382
+  }
+ ],
+ "count": 6
+}

@@ -290,18 +290,20 @@ def fetch_headers(p, anchor_hash, anchor_height, count, timeout=60.0):
     last = anchor_hash
     while len(out) < count:
         want = min(count - len(out), cp.MAX_HEADERS_PER_GETHEADERS)
-        pl = p.request("getheaders", b"\x01" + cp.rev(last) + b"\x00" * 32,
+        pl = p.request("getheaders", cp.getheaders_payload(last),
                        "headers", timeout=timeout)
-        n = len(pl) // 80
+        hdrs = cp.parse_headers_msg(pl)[:want]  # a node returns up to 2000; keep only what was asked
+        n = len(hdrs)
         if n == 0:
             print("  getheaders returned 0 headers (anchor not on peer chain?)",
                   file=sys.stderr)
             break
-        for i in range(n):
-            h = pl[i * 80:(i + 1) * 80]
+        for i, h in enumerate(hdrs):
             parsed = cp.parse_header(h)
+            if parsed["prev_hash"] != last:
+                raise ValueError("header %d does not link to %s" % (anchor_height + 1 + i, last))
             parsed["height"] = anchor_height + 1 + i
-            parsed["hash"] = cp.rev(h[:32])
+            parsed["hash"] = cp.block_hash(h)
             out.append(parsed)
             last = parsed["hash"]
         anchor_height += n
@@ -355,6 +357,8 @@ def capture_llmq_msgs(p, duration, want_clsigs=1):
     end = time.time() + duration
     old = p.s.gettimeout()
     p.s.settimeout(5.0)
+    if getattr(p, "peer_version", {}).get("services", 0) & 4:  # NODE_BLOOM
+        p.send_message("mempool", b"")
     while time.time() < end:
         try:
             cmd, pl = p.read_message()
@@ -365,6 +369,11 @@ def capture_llmq_msgs(p, duration, want_clsigs=1):
             break
         if cmd == "ping":
             p.send_message("pong", pl)
+            continue
+        if cmd == "inv":
+            want = cp.clsig_invs(pl)
+            if want:
+                p.send_message("getdata", cp.varint(len(want)) + b"".join(want))
             continue
         if cmd not in ("clsig", "islock"):
             continue
@@ -772,9 +781,14 @@ def cmd_derive(a):
         if not f.endswith(".json") or f == "verification.json":
             continue
         d = json.load(open(os.path.join(tv, "mnlistdiff", f)))
-        # SML merkle root: entries sorted by proRegTxHash (memcmp asc),
-        # leaves = sha256d(entry serialization) (src/evo/simplifiedmns.cpp)
-        entries = sorted(d["mn_list"], key=lambda e: bytes.fromhex(e["pro_reg_tx_hash"]))
+        cb = d.get("cb_tx", {}).get("cbtx", {})  # CCBTx nests the merkle roots
+        incremental = d.get("base_block_hash", "0" * 64) != "0" * 64
+        # SML merkle root: entries sorted by proRegTxHash uint256::Compare asc —
+        # that is memcmp on the little-endian hash storage (bytes REVERSED relative
+        # to display hex); leaves = sha256d(entry serialization)
+        # (src/evo/simplifiedmns.cpp, src/cbtx.cpp BuildNewListFromBlock = self semantics)
+        entries = sorted(d["mn_list"],
+                         key=lambda e: bytes.fromhex(e["pro_reg_tx_hash"])[::-1])
         leaves = [sha256d(bytes.fromhex(e["raw_hex"])) for e in entries]
         level = leaves
         while len(level) > 1:
@@ -782,11 +796,11 @@ def cmd_derive(a):
                 level.append(level[-1])
             level = [sha256d(level[i] + level[i + 1]) for i in range(0, len(level), 2)]
         calc = level[0] if level else b"\x00" * 32
-        expected = bytes.fromhex(cp.rev(d["cb_tx"]["merkle_root_mn_list"]))
+        expected = cp.rev(cb["merkle_root_mn_list"])  # rev(hexstr) -> bytes, wire order
         v = {"file": f,
              "mn_entries": len(entries),
              "sml_merkle_root_calc": cp.rev(calc),
-             "sml_merkle_root_expected": d["cb_tx"]["merkle_root_mn_list"],
+             "sml_merkle_root_expected": cb["merkle_root_mn_list"],
              "sml_merkle_root_match": calc == expected}
         # quorum root: leaves = sha256d(CFinalCommitment serialization) per type,
         # std::map type-asc order (cbtx.cpp CalcCbTxMerkleRootQuorums)
@@ -808,13 +822,26 @@ def cmd_derive(a):
                     level.append(level[-1])
                 level = [sha256d(level[i] + level[i + 1]) for i in range(0, len(level), 2)]
             calc = level[0] if level else b"\x00" * 32
-            if "merkle_root_quorums" in d["cb_tx"]:
-                exp = bytes.fromhex(cp.rev(d["cb_tx"]["merkle_root_quorums"]))
+            if "merkle_root_quorums" in cb:
+                exp = cp.rev(cb["merkle_root_quorums"])  # rev(hexstr) -> bytes, wire order
                 v["quorum_merkle_root_calc_%s" % order] = cp.rev(calc)
                 v["quorum_merkle_root_match_%s" % order] = calc == exp
                 if calc == exp:
                     qroot_ok = order
         v["quorum_merkle_root_order"] = qroot_ok
+        if incremental:
+            # mn_list holds only ADDED entries and new_quorums only commitments
+            # mined after base, so neither coinbase root can be recomputed from
+            # an incremental diff; verify against the full (base=0) capture.
+            v["sml_merkle_root_match"] = None
+            v["note"] = ("incremental diff (base=%s): root checks not "
+                         "applicable — use full_base0 capture"
+                         % d["base_block_hash"][:16])
+        elif qroot_ok is None:
+            v["note"] = ("quorum root is informational: the coinbase commits to "
+                         "commitments ACTIVE at the tip (expired ones excluded), "
+                         "which a base-0 diff cannot reconstruct offline; SML "
+                         "root is the binding check")
         verif.append(v)
     atomic_write(os.path.join(tv, "mnlistdiff", "verification.json"),
                  {"source": "tools/vectors/mainnet_vectors.py derive (offline verification)",
@@ -895,7 +922,7 @@ def write_readmes(tv, workroot, dgw_mis):
 Mainnet block headers captured live over P2P (%s).
 
 - `genesis_2100.json` — heights 0..2100 (2101 headers) from the genesis anchor.
-- `checkpoint_%07d.json` — window ±%d around each of the five Core checkpoints
+- `checkpoint_%%07d.json` — window ±%d around each of the five Core checkpoints
   (docs/spec/15-checkpoints.md): %s.
 - `recent_window.json` — superset fetch (grid anchor -> captured tip, extra 60
   header prefix so every DGW window in the recent set is derivable).
@@ -954,11 +981,13 @@ against the %s wire format:
 - `incremental_base<H>_tip.json` — base = grid anchor ~30 days (43200
   blocks) before the tip, target = tip: deletedMNs / delta list.
 - `verification.json` — offline re-computation of the coinbase Merkle roots:
-  SML root (entries sorted by proRegTxHash, leaves = SHA256d of the 151-byte
-  entry serialization, standard Merkle tree) must equal
-  `cb_tx.merkle_root_mn_list`; quorum root (leaves = SHA256d of each
-  CFinalCommitment serialization, grouped by LLMQ type) vs
-  `cb_tx.merkle_root_quorums`.
+  SML root (entries sorted by proRegTxHash via uint256::Compare — memcmp on
+  little-endian hash storage, i.e. reversed display bytes; leaves = SHA256d
+  of the 151-byte entry serialization; the coinbase commits to the list AFTER
+  the block's own votes, per src/evo/cbtx.cpp BuildNewListFromBlock) must
+  equal `cb_tx.merkle_root_mn_list`; quorum root (leaves = SHA256d of each
+  CFinalCommitment serialization, grouped by LLMQ type ascending, most
+  recent first within a type) vs `cb_tx.merkle_root_quorums`.
 
 CService is 18 bytes (legacy 16-byte CNetAddr + u16 port); entries are 151
 bytes; CFinalCommitment carries a u16 nVersion and sentinel-terminated

@@ -1,0 +1,20 @@
+{
+ "source": "tools/vectors/mainnet_vectors.py @0819321ab4874642a0e61ab60039cc69d39cee41 \u2014 passive relay listen 300s (no mempool: node requires NODE_BLOOM); wire format Raptoreum Core develop@458a069",
+ "captured_at": 1793061017,
+ "peer": "127.0.0.1:18775",
+ "chainlocks": [
+  {
+   "msg": "clsig",
+   "captured_at": 1793060719,
+   "payload_hex": "322011008f2696da823fa1c7da913a4da347d31988f072541dddca070e26d7d45065f034145d8d9cfca21da37184f499ede19558ea940bb1df4fa9d588cae1027f33365e9d476985c105503407f0453d638a28ba08d2a9b19e633c4a84444837d370be8aca9af1415ab339b74fe06c7ea3ff05c4da6bce7ab28c650d9b0c9cbbd19b82ee",
+   "height": 1122354,
+   "block_hash": "34f06550d4d7260e07cadd1d5472f08819d347a34d3a91dac7a13f82da96268f",
+   "signature": "145d8d9cfca21da37184f499ede19558ea940bb1df4fa9d588cae1027f33365e9d476985c105503407f0453d638a28ba08d2a9b19e633c4a84444837d370be8aca9af1415ab339b74fe06c7ea3ff05c4da6bce7ab28c650d9b0c9cbbd19b82ee",
+   "quorum_selection": {
+    "note": "no mnlistdiff with target == CL block hash; candidates unavailable (needs target=34f06550d4d7260e07cadd1d5472f08819d347a34d3a91dac7a13f82da96268f)"
+   }
+  }
+ ],
+ "count": 1,
+ "note": "quorum selection context added by `derive`"
+}

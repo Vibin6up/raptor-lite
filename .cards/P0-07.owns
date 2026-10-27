@@ -1,3 +1,9 @@
 # P0-07 — vector corpus v1 (generator scripts + generated data)
 tools/vectors/**
 test-vectors/**
+
+# Plan v1.1 doc obligations (operator directive 2026-10-26): §3.9 mainnet-status
+# note mirrored + PROGRESS v1.1 note — landed with the P0-07A corpus.
+docs/PLAN.md
+docs/PROGRESS.md
+docs/spec/09-llmq-finality.md

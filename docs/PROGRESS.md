@@ -1,8 +1,22 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~05:20 EDT (P0-05 DONE; lanes rebalanced — P0-05-R/P0-06-R now on gpu1)
+Last updated: 2026-10-26 ~20:05 EDT (Plan v1.1 on main `bfeaacb6`; P0-07A mainnet corpus
+captured + locked; p0-04-node up for P0-04 reuse)
 
 ## TL;DR — resume in 60s
+- **Plan v1.1 is on main (`bfeaacb6`).** Verified 2026-10-26: mainnet produces NO
+  ChainLocks (newest h1,122,354, ~July 2025) and NO InstantSend locks, though
+  sporks 2/19 are on. Final = 6 confirmations (all headers through the 6th
+  PoW-verified, tip agreed by >=3 peers on >=2 /16s); live CL still finalizes at
+  once; ALL post-checkpoint headers GhostRider-verified (no sampling); CL/IS
+  "live" only within `CL_LIVE_WINDOW`=24 of tip, else never wait/warn.
+  Constants: FINALITY_DEPTH 6, CL_LIVE_WINDOW 24, MIN_TIP_PEERS 3.
+- **P0-07A mainnet corpus DONE** (worktree `p0-07-vectors`): 25 vector files
+  locked (`cargo xtask vectors lock`/`check` PASS); DGW 200/200 + 2100/2100;
+  SML coinbase root re-derived byte-exact (sort = uint256::Compare = LE memcmp);
+  clsig/ holds exactly the one historical ChainLock (h1,122,354); isdlock
+  vectors are regtest-only. Wire-fix patch `p0-07a-wire-fix.patch` applied
+  (5 client bugs in tools/vectors). P0-07B/C queue next.
 - **4 of 7 build cards done:** P0-01, P0-03, P0-06, P0-05. Remaining builds: P0-02
   (in flight, gpu0), P0-04, P0-07. Then 7 reviews → P0-I integrate → P0-G gate.
 - **gpu0 = P0-02 (GhostRider)** — crossbuild done; generating
