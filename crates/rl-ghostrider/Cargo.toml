@@ -5,6 +5,14 @@ version.workspace = true
 license.workspace = true
 description = "GhostRider PoW hash over Core's own sources via FFI (src/ffi.rs). The only crate with FFI bindings (PLAN §4.2)."
 
+# Compiles the vendored Core C/C++ GhostRider sources (build.rs mirrors
+# contrib/ghostrider-py/setup.py). cc is allowlisted in deps-allowlist.toml.
+[build-dependencies]
+cc = { workspace = true }
+
+# Vector tests parse tools/vectors/ghostrider/*.json.
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
