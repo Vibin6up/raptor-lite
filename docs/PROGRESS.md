@@ -431,23 +431,29 @@ budget.
   re-review on gpu0) for independent verification.
 
 ## Resume steps (fresh /new session)
-1. **Sanity:** `ps -eo pid,etime,args | grep managed_worker` (expect 1 now: P0-07A
-   gpu0; gpu1 idle by design until P0-04 lands); `ps aux | grep raptoreumd` (0 now; 1
-   intentional local node once P0-04 runs); `hermes kanban list` with
-   `HERMES_KANBAN_BOARD=raptor-lite`.
-2. **Let the wave cascade.** Current order (06:17): gpu0 = **P0-01-R2 (RUNNING)** →
-   P0-07-F → P0-06-R3 (FINAL) → P0-03-R; gpu1 = P0-07-R2 (gated on P0-07-F), idle until
-   then — cross-review shape, not starvation.
-3. **Manual closes:** P0-01-R2 clean → close `t_9720a9b7`; P0-06-R3 clean → close
-   `t_4ee6e4f5` AND `t_f6ef02eb` (both are P0-I parents); P0-07-R2 clean → close
-   `t_cfb7737e`. **DONE:** P0-05-R2 clean → `t_486db781` closed 05:41; P0-04-R2 clean →
-   `t_da946aaa` closed 05:10; P0-07C done → umbrella `t_67df8a9b` closed 05:10.
-   P0-I parent links — **DONE** (P0-I has 11 parents).
-4. **If a lane idles again:** lane rebalance above (respect the cross-review exception).
-5. **If P0-04 gives up again:** plan is the local node (cmt 31) — check whether
-   `~/.cache/raptor-lite/p0-04-node` syncs (port 10226-only rule), extend the handoff,
-   consider splitting capture from implementation.
-6. Update this file as cards complete and **keep it pushed to the local bare origin**.
+**PHASE 0 COMPLETE + PAUSED for Michael's review (2026-10-27 09:05 EDT). Do NOT dispatch
+anything new; the hourly cron reports PAUSE-only unless the board state changes.**
+1. **Sanity:** `ps aux | grep raptoreumd` (expect exactly 1: p0-04-node pid 579805 —
+   NEVER kill; if dead, relaunch per the node section below, port 10226-only rule);
+   `HERMES_KANBAN_BOARD=raptor-lite hermes kanban list` (expect NO ready/running cards —
+   board fully wound down); `git log -1 main` (expect `c19d191d`) and `git tag -l`
+   (expect `phase-0` = `cdd965b1`, also on the local bare origin).
+2. **State:** all 7 `swarm/*` branches merged into `main` (P0-I, G1 PASS end-to-end);
+   P0-G G2 GREEN — full report at `reports/PHASE_0_REPORT.md`. Open items carried
+   forward: parked `t_eb79b420` P1-GATE-HARDEN (R3 `src/target/` marker smuggling, R2a
+   TOML `[[...]]` tables, R2b unsafe custom paths — unblock ONLY after Michael's
+   review); bech32 HRP "rtm"/"bcrt" ungrounded → ADR before P1-B2; stale
+   `tools/vectors/ghostrider` path in historical planning docs only (regression test
+   guards it).
+3. **Michael's step before P1:** review `reports/PHASE_0_REPORT.md` + merge history,
+   then push himself: `git -C ~/src/raptor-lite push github main --follow-tags`
+   (origin is the LOCAL bare `/home/superinodez/git/raptor-lite.git` — workers NEVER
+   push to GitHub).
+4. **P1 kickoff (only after Michael says GO):** unblock `t_eb79b420` first (P1-prep,
+   worker-gpu0, fresh worktree off `main`; G0/G1 stay green), then decompose P1 from
+   `docs/PLAN.md` (plan v1.1). Keep p0-04-node (pid 579805) alive — it may serve Phase
+   1 captures.
+5. Update this file as things change and **keep it pushed to the local bare origin**.
 
 ## Where to look
 - Board card IDs: `~/.hermes/cache/scratch/p0_ids.txt`
