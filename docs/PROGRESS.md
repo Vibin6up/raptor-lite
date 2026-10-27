@@ -74,12 +74,16 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   **Coordinator fix 10:15:** copied `qwen-swarm` v1.6.0 into worker-gpu0 + worker-gpu1
   `skills/devops/` (resolution verified under both profile homes); unblocked all 6 crashed cards
   + `t_eb79b420`; linked **P1-B3-R `t_8dabb159` → P1-B3 `t_2a14dce2`** (it had NO parent link and
-  was dispatching while its build was still todo — creation flaw). NOW: **P1-A1 running on gpu0
-  (run 90), P1-B1 running on gpu1 (run 91)**; ready queue A2(92)/B2(88)/A3(84)/GATE-HARDEN(15,
-  last on gpu0); P1-B3 gated on B1+B2; all 5 reviews parent-gated on their builds. A2-R
+  was dispatching while its build was still todo — creation flaw). **UPDATED 13:00 (hourly
+  check): P1-A1 still running on gpu0 (run 90, ~2h45m — fuzz harness landed (Cargo.toml +
+  header/pmt targets), block.rs/merkle.rs impl in flight, heartbeats fresh); P1-B1 DONE 12:24 @
+  `04ea2e9f` → P1-B2 now running on gpu1 (run 92 since 12:24 — ADR-0004 + test-vectors/addresses/
+  complete, own isolated test nodes on 18781/18782, deliberately NOT merging B1 — merge would fail
+  G0 owned-check baseline); ready queue on gpu0 A2(92)/A3(84)/B1-R(72)/GATE-HARDEN(15); P1-B3
+  gated on B2 (B1 done). Node pid 579805 tip **1,460,038**, healthy. A2-R
   (`t_e0ceec1e`) sits on the build's own lane (gpu0) — first-round review, allowed by swarm
-  convention (cross-review is a preference, not a requirement); left as created. Node pid 579805
-  tip **1,459,959**, healthy. Hourly cron resumes full P1 monitoring (PAUSE lifted by GO).
+  convention (cross-review is a preference, not a requirement); left as created. Hourly cron
+  resumes full P1 monitoring (PAUSE lifted by GO).
 - **PHASE 0 COMPLETE + PAUSED (09:05):** P0-I merged all 7 swarm/* branches into `main` (`30102ceb`,
   G1 PASS); P0-G ran G2 GREEN, report @ `cdd965b1`, tag `phase-0` on local bare. Board fully wound
   down — no ready/running cards; only parked `t_eb79b420` (P1-GATE-HARDEN, human-approved deferral,
@@ -532,3 +536,26 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   B1-R (72); gpu1 = B2 running → B3 when B2 done.
 - No merge to main yet: coordinator merges B1+B2 once BOTH reviews CLEAN
   (plan). B3 body already says "merge B1/B2 branches at start if unmerged".
+
+## 13:00 — hourly check (cron)
+- **gpu0 = P1-A1 run 90 (pid 1215443, ~2h45m since 10:16):** heartbeats ~60s cadence, fresh at
+  13:00. Fuzz harness landed (crates/rl-primitives/fuzz: Cargo.toml + fuzz_targets/{header,pmt}.rs);
+  block.rs still being written within the last 30 min; merkle.rs + ERRATA + P1-CHECKLIST rows
+  modified. WIP uncommitted (expected — one-commit card). Not stuck (heartbeats + active file
+  writes). Next on this lane after A1: A2 (92) → A3 (84) → B1-R (72) → GATE-HARDEN (15).
+- **gpu1 = P1-B2 run 92 (pid 1259614, since 12:24 — picked up the moment B1 finished):** heartbeats
+  fresh at 13:00. ADR-0004.md + test-vectors/addresses/{mainnet,regtest,uri}.json + README written;
+  worker's own isolated raptoreumd pair (p1-b2-main :18781 / p1-b2-regtest :18782, -connect=0,
+  wallet p1b2) up ~19 min for vector generation — separate from the shared p0-04 node (18775/18776),
+  no port clash. Card comment 12:34: `asset_transfer()` implemented against B1's frozen wire layout
+  WITHOUT merging swarm/p1-b1 (merge would fail G0 owned-check — B1's files would count as B2's
+  changes outside its owns-glob). Sound; no direction needed. Next on this lane after B2: B3
+  (gated — B1 done, B2 in flight).
+- **Node pid 579805:** tip **1,460,038** (up from 1,459,959 @ 10:34 / 1,460,019 @ 12:00) — advancing,
+  healthy. No relaunch.
+- **Board:** no ready-card starvation (both lanes busy; gpu0 queue is the designed shape). No
+  review-pair closes due (B1-R `t_f948411d` still queued on gpu0 behind A2/A3 by priority).
+  Foundation-merge watchers no longer needed — plan now: coordinator merges B1+B2 to main once
+  BOTH reviews CLEAN; B3 body already handles "merge B1/B2 at start if unmerged". main =
+  `bccd3b62` (docs-only), local bare origin in sync.
+- **Direction given: none. No intervention.**
