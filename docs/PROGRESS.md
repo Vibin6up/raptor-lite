@@ -1,6 +1,22 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 ~05:10 EDT (**P0-07C DONE 04:35 @ `0c63d208`** — mainnet watch.json: 3 real
+Last updated: 2026-10-27 ~06:17 EDT (**Both re-reviews came back CHANGES REQUESTED — fix cycles routed; P0-06 fix already landed.**
+**P0-05-R2 CLEAN 05:38** (run 58: 4/4, G0 PASS, regtest up/down clean) → coordinator closed P0-05-R `t_486db781` 05:41.
+**P0-06-R2 (run 62, gpu0) 05:52: F1–F3 confirmed fixed; NEW blocking F4** — `Chain::name()` returned
+"raptoreum" for mainnet; Core's canonical `-chain` is "main" (chainparamsbase.cpp:15; "raptoreum" exists
+only as an RPC module category + BIP39 word) — rule 11 → fix round 2 of 2 (FINAL); reviewer staged failing
+test `mainnet_chain_name_per_core` (9/10 red) uncommitted in `.worktrees/p0-06-contract`. **P0-07-R (run 61,
+gpu1) 05:31: DATA corpus verified CLEAN** (dgw 200/200 + SML root independently re-derived; watch 200/200/199;
+deferred sets honest) **but F1–F3 README/provenance findings** (stale regtest filenames in mnlistdiff README;
+never-existed generator path in ghostrider README + mainnet_gr.json meta.generator; clsig README claiming a
+nonexistent islocks.json + annotations the single CL entry lacks) → reviewer committed failing
+`tools/vectors/test_readme_consistency.py` @ `ef4e524e`. **Coordinator created 4 cards 06:12:** P0-06-F2
+`t_6f495ab0` (gpu1, final fix round) — **DONE 06:14 @ `515b6270`** (coordinator-verified: "main"/"regtest",
+lib test, ERRATA entry, staged test committed, worktree clean, self-reported G0 10/10) → P0-06-R3
+`t_54ce9386` (gpu0, FINAL re-review — anything open → HUMAN escalation, no round 3); P0-07-F `t_52830a49`
+(gpu0, README-only + meta.generator + vectors-lock re-run; oracle = test_readme_consistency exit 0) →
+P0-07-R2 `t_5a3d008b` (gpu1, parent-gated on P0-07-F). **P0-01-R2 run 64 RUNNING on gpu0 since 06:02**
+(heartbeats fresh). Node pid 579805 tip **1,459,846** and advancing. — previous 05:10: **P0-07C DONE 04:35 @ `0c63d208`** — mainnet watch.json: 3 real
 addresses × 199–200 coinbase-payment txs each, full P2P fetch from the local node, RPC-verified; 54
 files locked, gate green. **P0-04-R2 CLEAN-approved 04:59** (run 57, 22/22, G0 PASS; F1 mined-height
 pool filter + F2 ADR-0003 verified vs the live node) → coordinator closed P0-04-R `t_da946aaa`.
@@ -99,18 +115,18 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   regression tests (`dc89d149`). **P0-01-F `t_b87eab14` DONE ~11:50 — `619d562f`** (single
   commit on `swarm/p0-01-bootstrap` above `dc89d149`: plain bitcoin pin, target-scoped
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
-  enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
-  gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (05:10):** gpu0 = **P0-05-R2 run 58 (RUNNING since 04:59 — G0 gate +
-  clean-room regtest repros of F1–F4; heartbeats fresh ~1/min)** → P0-06-R2 (56) →
-  P0-01-R2 (54) → P0-03-R (53). gpu1 = **P0-07-R (49) just promoted** (umbrella closed
-  05:10 after P0-07C landed) — reviews the whole corpus in `.worktrees/p0-07-vectors`
-  (HEAD `0c63d208`; its step-1 gate re-confirms the vectors check now that the `__pycache__`
-  cruft is gone). Do NOT move the -R2 re-reviews off gpu0 (cross-review
-  independence). Node pid 579805 tip **1,459,808 @ 05:10**, healthy — capture cards are all
-  done, but keep it alive (P0-07-R may spot-check vector data via RPC; relaunch per cmt 33
-  (12× -addnode, warm datadir → tip in minutes) if it dies). Parked tail (push + cruft
-  cleanup) executed 05:10 — see header.
+  enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` RUNNING on gpu0 (run 64 since
+  06:02, heartbeats fresh)** — round 2 of max 2; any further findings escalate to the human.
+- **Lane balance (06:17):** gpu0 = **P0-01-R2 run 64 (RUNNING since 06:02 — heartbeats
+  fresh)** → P0-07-F (55, README/provenance fix for P0-07-R F1–F3) → P0-06-R3 (54, FINAL
+  re-review of P0-06-F2 `515b6270`) → P0-03-R (53). gpu1 = idle after P0-06-F2 landed in
+  99 s (warm-worktree one-value fix) — next: P0-07-R2 (54), parent-gated on P0-07-F; the
+  idle until then is cross-review shape, not starvation (fixes stay on the builder lane:
+  P0-06 build = gpu1, P0-07 build = gpu0). **Round caps:** P0-06 is on fix round 2 of 2 —
+  P0-06-R3 finding anything open → HUMAN escalation (Michael), no round 3; P0-07 is on fix
+  round 1 of 2. Do NOT move the -R2/-R3 re-reviews off their lanes (cross-review
+  independence). Node pid 579805 tip **1,459,846 @ 06:17**, healthy — keep it alive
+  (relaunch per cmt 33 if it dies).
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart. (Observed 01:05: run 52's exhaustion message read
   "256/256" despite the 128 cap — report budget numbers verbatim, don't trust the
@@ -145,7 +161,44 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   BIP44 coin types 200/1, xpub/xprv prefixes, LLMQ types, spork address, DNS seeds).
 - **RESOLVED by P0-06-F (`ec57107d`)** — all nine params corrected to spec-01/Core@458a069
   values (reviewer's 9 staged tests now pass), ERRATA + spec-01 update, constants
-  added. Awaiting P0-06-R2 re-review (`t_f6ef02eb`, ready, gpu0).
+  added. P0-06-R2 re-review came back changes-requested — see below.
+
+### P0-06-R2 (`t_f6ef02eb`) → changes-requested 05:52 (run 62) — F1–F3 CONFIRMED FIXED; new blocking F4
+- **F4 (BLOCKING, new)**: `Chain::name()` returned "raptoreum" for mainnet (network.rs:37);
+  Core's canonical `-chain` value is "main" (`CBaseChainParams::MAIN`, chainparamsbase.cpp:15;
+  `CreateBaseChainParams` accepts only main/test/devnet/regtest, else throws "Unknown chain").
+  The network.rs:34 doc comment ("Canonical name as used in Core config (`-chain`)") was false
+  under "raptoreum". Rule 11: Core wins. Reviewer staged failing test `mainnet_chain_name_per_core`
+  (`crates/rl-primitives/tests/spec01_network_values.rs`, 9/10 red) UNCOMMITTED in
+  `.worktrees/p0-06-contract`. Non-blocking N1–N3 recorded (bech32 HRP "rtm"/"bcrt" ungrounded —
+  ADR before P1-B2; `rpc_version()->2` ungrounded; Ports doc rationale wrong — Core carries
+  10225/10231/19798/19898 — but do NOT change the P2P-only freeze).
+- **FIX LANDED by P0-06-F2 (`t_6f495ab0`, gpu1) 06:14 @ `515b6270`** (fix round 2 of 2,
+  coordinator-verified): "main"/"regtest", lib test updated, variant doc corrected, ERRATA
+  entry, reviewer's staged test committed (inside `.cards/P0-06.owns`), worktree clean,
+  self-reported G0 10/10. Re-review: **P0-06-R3 `t_54ce9386` (gpu0) — FINAL round**; anything
+  open → escalate to Michael. Manual close owed: P0-06-R3 clean → close `t_4ee6e4f5` (P0-06-R)
+  AND `t_f6ef02eb` (P0-06-R2 — both are P0-I parents).
+
+### P0-07-R (`t_cfb7737e`) → changes-requested 05:31 (run 61) — data CLEAN; F1–F3 README/provenance
+- **Data verified clean**: G0 green; 3 dgw + 3 ghostrider sets + SML coinbase root independently
+  re-derived vs the live node; watch 200/200/199 (599 txs); deferred sets honestly marked.
+- **F1**: mnlistdiff/README.md "Regtest sets (P0-07B)" cites filenames that don't exist
+  (`mnlistdiff_full_base0_tip_regtest.json` etc.); real files are `regtest_full_base0_tip.json`,
+  `regtest_incremental_59c1789ab790864e_881f3940d9262036.json`, `regtest_verification.json`.
+- **F2**: ghostrider/README.md (H1 + Provenance + Regenerating) points at
+  `tools/vectors/ghostrider/generate.py` — never existed; generate.py has always lived at
+  `test-vectors/ghostrider/generate.py` (since 6c675ffa). Same stale path baked into
+  `test-vectors/ghostrider/mainnet_gr.json` meta.generator.
+- **F3**: clsig/README.md lists `islocks.json` (doesn't exist — 0 IS locks observed, per
+  test-vectors/.state.json) and claims per-entry quorum-annotation fields the single historical
+  CL entry (h1,122,354) does not have.
+- Reviewer committed failing regression test `tools/vectors/test_readme_consistency.py`
+  (`ef4e524e`, placed outside test-vectors/ so the LOCK stays invariant; 5 unresolved refs,
+  exits 1). **Fix: P0-07-F `t_52830a49` (gpu0, fix round 1 of 2)** — README text +
+  meta.generator + `cargo xtask vectors lock` re-run; NO corpus data values change. Fresh
+  review: P0-07-R2 `t_5a3d008b` (gpu1, parent-gated). Manual close owed: P0-07-R2 clean →
+  close `t_cfb7737e` (P0-I parent).
 
 ### P0-01-R (`t_9720a9b7`) → changes-requested, 6 verified findings (comment id 29, 09:59)
 - **F4 (CRITICAL)**: `ignore_diff` counts #[ignore]/todo!() markers only in changed *.rs
@@ -191,12 +244,12 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   support RTM. Use GitHub-API `contents` to find but-electrumx `raptoreum.cfg`, or
   block-window scan (MN payment interval in `chainparams.cpp`, reference
   `~/.cache/raptor-lite/raptoreum-src` @ develop@458a069).
-- **Umbrella close:** when P0-07C lands, mark `t_67df8a9b` done (summary: completed via
-  split A/B/C) → P0-07-R auto-promotes on gpu1 to review the whole corpus.
+- **Umbrella close: DONE 05:10** — `t_67df8a9b` marked done (summary: completed via split
+  A/B/C) → P0-07-R auto-promoted on gpu1 (it ran, verdict: changes-requested F1–F3).
 
-## Board snapshot (2026-10-27 05:10 EDT, 27 cards)
+## Board snapshot (2026-10-27 06:17 EDT, 31 cards)
 
-### Done (16)
+### Done (20)
 - **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
   F1–F6 fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
 - **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
@@ -205,7 +258,7 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   fixed, see below).
 - **P0-05-F** `t_bbaf5add` — **DONE 09:03**, `cceb9c42`; F1–F4 fixed + reviewer suite
   committed; branch rebased (base `5c0c2f98`).
-- **P0-06** `t_b2bdff12` — `beece54c`→`c5a71c01` — pending P0-06-R2 sign-off.
+- **P0-06** `t_b2bdff12` — `beece54c`→`c5a71c01` — pending P0-06-R3 sign-off (FINAL round).
 - **P0-06-F** `t_2fb1109e` — **DONE 09:17**, `ec57107d`; F1–F3 fixed, 9/9
   spec01_network_values PASS, ERRATA + spec-01 updated, constants added.
 - **P0-02-R** `t_24260ecd` — review CLEAN.
@@ -244,35 +297,49 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   approved. Coordinator closed P0-04-R `t_da946aaa` at 05:10.
 - **P0-07 umbrella** `t_67df8a9b` — **CLOSED 05:10 by coordinator** (completed via split
   A/B/C) → P0-07-R auto-promoted on gpu1.
+- **P0-04-R** `t_da946aaa` — **CLOSED 05:10 by coordinator** (trigger: P0-04-R2 CLEAN).
+- **P0-05-R2** `t_f30dffc4` — **DONE 05:38 (CLEAN, approved)** — run 58: F1–F4 verified
+  fixed, 4/4 pass, G0 PASS, regtest up/down clean (0 strays).
+- **P0-05-R** `t_486db781` — **CLOSED 05:41 by coordinator** (trigger: P0-05-R2 CLEAN).
+- **P0-06-F2** `t_6f495ab0` — **DONE 06:14**, `515b6270` on `swarm/p0-06-contract`; F4
+  fixed (mainnet `-chain` name "main" per Core chainparamsbase.cpp:15; regtest "regtest"),
+  lib test updated, ERRATA entry added, reviewer's staged test `mainnet_chain_name_per_core`
+  committed; self-reported G0 10/10 (commit + worktree coordinator-verified at 06:17).
 
 ### Running (1)
-- **P0-05-R2** `t_f30dffc4` (gpu0, **run 58 since 04:59**, prio 57) — re-review of
-  `cceb9c42` (rl_env.py F1–F4). G0 gate in flight at 05:05 (incl. regtest up/down
-  acceptance) + clean-room repros to come; heartbeats fresh ~1/min. Finish condition:
-  `regtest down`, 0 stray nodes.
+- **P0-01-R2** `t_f7e1783b` (gpu0, **run 64 since 06:02**, prio 54) — re-review of
+  `619d562f` (round 2 of max 2; any further findings escalate to the human). Heartbeats
+  fresh at 06:17.
 
-### Ready (4)
-- **P0-07-R** `t_cfb7737e` (gpu1, 49) — just promoted (umbrella closed 05:10): review of
-  the whole vector corpus in `.worktrees/p0-07-vectors` (HEAD `0c63d208`, 54 locked
-  files). Its step-1 gate re-confirms `vectors check` now that the `__pycache__` cruft is
-  gone.
-- **P0-06-R2** `t_f6ef02eb` (gpu0, 56) — re-review of `ec57107d`.
-- **P0-01-R2** `t_f7e1783b` (gpu0, 54) — re-review of `619d562f` (round 2 of max 2).
+### Ready (3)
+- **P0-07-F** `t_52830a49` (gpu0, 55) — fix round 1 of 2 for P0-07-R F1–F3: README text
+  (mnlistdiff + ghostrider + clsig) + `mainnet_gr.json` meta.generator + `cargo xtask
+  vectors lock` re-run; oracle = `tools/vectors/test_readme_consistency.py`
+  (`ef4e524e`) must exit 0; NO corpus data values change.
+- **P0-06-R3** `t_54ce9386` (gpu0, 54) — FINAL re-review of P0-06-F2 `515b6270` (fix round
+  2 of 2): confirm 10/10 incl. `mainnet_chain_name_per_core` + ERRATA entry; anything
+  open → HUMAN escalation (no round 3).
 - **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
-  (P0-04-R2 `t_8f5c0e51` cleared to DONE 04:59; P0-05-R2 `t_f30dffc4` is now RUNNING.)
+  (P0-05-R2 cleared to DONE 05:38; P0-06-R2 and P0-07-R now BLOCKED — changes-requested.)
 
-### Todo — parent-gated (2)
-- **P0-I** `t_cb59d804` (20) ← all first-round -R reviews + the -R2 re-reviews (11 parents).
+### Todo — parent-gated (3)
+- **P0-07-R2** `t_5a3d008b` (gpu1, 54) ← P0-07-F (gated) — fresh review of the P0-07-F fix;
+  acceptance = G0 green + `test_readme_consistency.py` exit 0 + README-only diff.
+- **P0-I** `t_cb59d804` (20) ← all first-round -R reviews + the re-reviews (11 parents) —
+  still needs: P0-03-R done; P0-01-R closed (P0-01-R2 clean); P0-06-R + P0-06-R2 closed
+  (P0-06-R3 clean); P0-07-R closed (P0-07-R2 clean); P0-01-R2 done.
   **P0-G** `t_58d994e7` (10) ← P0-I.
 
-### Blocked (3) — all expected, none stalled
-- **P0-05-R** `t_486db781` / **P0-06-R** `t_4ee6e4f5` / **P0-01-R** `t_9720a9b7` —
-  first-round verdicts recorded (changes-requested); stay blocked while fix cycles run.
-  **Manual close when the matching -R2 passes** (P0-05-R2 → t_486db781; P0-06-R2 →
-  t_4ee6e4f5; P0-01-R2 → t_9720a9b7) — P0-I is parent-gated on them, so they MUST be
-  closed before integration. P0-I `-R2` parent links (`t_f30dffc4`, `t_f6ef02eb`,
-  `t_f7e1783b`, `t_8f5c0e51`) — **DONE 20:05 + 00:05 EDT**; P0-I now has 11 parents.
-  (Umbrella `t_67df8a9b` and P0-04-R `t_da946aaa` both CLEARED to DONE at 05:10.)
+### Blocked (4) — all expected (changes-requested verdicts mid-fix-cycle), none stalled
+- **P0-06-R** `t_4ee6e4f5` — first-round verdict; manual close when P0-06-R3 clean
+  (FINAL round — anything open → escalate to Michael).
+- **P0-01-R** `t_9720a9b7` — first-round verdict; manual close when P0-01-R2 clean.
+- **P0-06-R2** `t_f6ef02eb` — changes-requested 05:52 (F4, fix round 2 of 2); manual close
+  when P0-06-R3 clean. **IS A P0-I PARENT** — must close before integration.
+- **P0-07-R** `t_cfb7737e` — changes-requested 05:31 (F1–F3, fix round 1 of 2); manual
+  close when P0-07-R2 clean. **IS A P0-I PARENT** — must close before integration.
+  (Umbrella `t_67df8a9b`, P0-04-R `t_da946aaa`, and P0-05-R `t_486db781` all CLEARED to
+  DONE 05:10/05:41.)
 
 ## Lane state & dispatcher warnings
 - "dispatcher stuck: ready queue non-empty / 0 workers spawned" = **lane starvation,
@@ -334,13 +401,14 @@ budget.
    gpu0; gpu1 idle by design until P0-04 lands); `ps aux | grep raptoreumd` (0 now; 1
    intentional local node once P0-04 runs); `hermes kanban list` with
    `HERMES_KANBAN_BOARD=raptor-lite`.
-2. **Let the wave cascade.** Expected order: gpu0 = P0-07A → **P0-04 (82)** → P0-07B →
-   C → P0-05-R2 → P0-06-R2 → P0-01-R2 → P0-03-R; gpu1 = P0-04-R → P0-07-R (idle until
-   P0-04 lands).
-3. **Manual closes:** P0-05-R2 clean → close `t_486db781`; P0-06-R2 clean → close
-   `t_4ee6e4f5`; P0-01-R2 clean → close `t_9720a9b7`. **DONE 05:10:** P0-04-R2 clean →
-   `t_da946aaa` closed; P0-07C done → umbrella `t_67df8a9b` closed (A/B/C landed).
-   P0-I `-R2` parent links — **DONE** (P0-I has 11 parents).
+2. **Let the wave cascade.** Current order (06:17): gpu0 = **P0-01-R2 (RUNNING)** →
+   P0-07-F → P0-06-R3 (FINAL) → P0-03-R; gpu1 = P0-07-R2 (gated on P0-07-F), idle until
+   then — cross-review shape, not starvation.
+3. **Manual closes:** P0-01-R2 clean → close `t_9720a9b7`; P0-06-R3 clean → close
+   `t_4ee6e4f5` AND `t_f6ef02eb` (both are P0-I parents); P0-07-R2 clean → close
+   `t_cfb7737e`. **DONE:** P0-05-R2 clean → `t_486db781` closed 05:41; P0-04-R2 clean →
+   `t_da946aaa` closed 05:10; P0-07C done → umbrella `t_67df8a9b` closed 05:10.
+   P0-I parent links — **DONE** (P0-I has 11 parents).
 4. **If a lane idles again:** lane rebalance above (respect the cross-review exception).
 5. **If P0-04 gives up again:** plan is the local node (cmt 31) — check whether
    `~/.cache/raptor-lite/p0-04-node` syncs (port 10226-only rule), extend the handoff,
