@@ -1,0 +1,32 @@
+{
+ "source": "tools/vectors/mainnet_vectors.py derive (offline verification)",
+ "captured_at": 1793063596,
+ "results": [
+  {
+   "file": "full_base0_tip.json",
+   "mn_entries": 1023,
+   "sml_merkle_root_calc": "e6452a9d1c5faf59cc08484cae176ff78db6458ac28e1803d4b3cc525a85c7fa",
+   "sml_merkle_root_expected": "e6452a9d1c5faf59cc08484cae176ff78db6458ac28e1803d4b3cc525a85c7fa",
+   "sml_merkle_root_match": true,
+   "quorum_merkle_root_calc_as-received": "ea14ff64c752357d5352dbf423dd1aacea918cc4930f2327a225a3d44f3f13c7",
+   "quorum_merkle_root_match_as-received": false,
+   "quorum_merkle_root_calc_height-desc": "0187d99b3086cc018218ec6f2b843ece52005fc25bfdfe33536cd6625c6c3349",
+   "quorum_merkle_root_match_height-desc": false,
+   "quorum_merkle_root_order": null,
+   "note": "quorum root is informational: the coinbase commits to commitments ACTIVE at the tip (expired ones excluded), which a base-0 diff cannot reconstruct offline; SML root is the binding check"
+  },
+  {
+   "file": "incremental_base1416168_tip.json",
+   "mn_entries": 106,
+   "sml_merkle_root_calc": "890a340b217308e56a83fa2bc66fde979837328d2f02293df489d2e8d2987c90",
+   "sml_merkle_root_expected": "e6452a9d1c5faf59cc08484cae176ff78db6458ac28e1803d4b3cc525a85c7fa",
+   "sml_merkle_root_match": null,
+   "quorum_merkle_root_calc_as-received": "0000000000000000000000000000000000000000000000000000000000000000",
+   "quorum_merkle_root_match_as-received": false,
+   "quorum_merkle_root_calc_height-desc": "0000000000000000000000000000000000000000000000000000000000000000",
+   "quorum_merkle_root_match_height-desc": false,
+   "quorum_merkle_root_order": null,
+   "note": "incremental diff (base=043d639f5e74971d): root checks not applicable \u2014 use full_base0 capture"
+  }
+ ]
+}

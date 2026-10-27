@@ -1,0 +1,1227 @@
+{
+ "source": "derived CPU-side by tools/vectors/mainnet_vectors.py from test-vectors/headers/*.json (DGW v3 per src/pow.cpp @458a069, mainnet params per chainparams.cpp)",
+ "captured_at": 1793063596,
+ "params": {
+  "pow_limit": "0x00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "pow_limit_compact": "0x2000ffff",
+  "n_pow_dgw_height": 60,
+  "dgw_blocks_avg": 60,
+  "n_pow_target_spacing": 120,
+  "difficulty_adjustment_interval": 720,
+  "f_pow_allow_min_difficulty_blocks": false
+ },
+ "note": "heights 0-200; h<60 carry, h=60 powLimit, h>=61 DGW",
+ "entries": [
+  {
+   "height": 0,
+   "expected_nbits": "0x20001fff",
+   "regime": "genesis"
+  },
+  {
+   "height": 1,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 2,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 3,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 4,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 5,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 6,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 7,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 8,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 9,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 10,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 11,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 12,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 13,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 14,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 15,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 16,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 17,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 18,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 19,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 20,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 21,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 22,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 23,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 24,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 25,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 26,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 27,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 28,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 29,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 30,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 31,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 32,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 33,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 34,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 35,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 36,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 37,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 38,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 39,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 40,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 41,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 42,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 43,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 44,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 45,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 46,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 47,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 48,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 49,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 50,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 51,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 52,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 53,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 54,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 55,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 56,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 57,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 58,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 59,
+   "expected_nbits": "0x20001fff",
+   "regime": "btc-carry",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 60,
+   "expected_nbits": "0x2000ffff",
+   "regime": "dgw-powlimit",
+   "prev_nbits": "0x20001fff"
+  },
+  {
+   "height": 61,
+   "expected_nbits": "0x1f0d1d0b",
+   "regime": "dgw",
+   "prev_nbits": "0x2000ffff"
+  },
+  {
+   "height": 62,
+   "expected_nbits": "0x1f0baedb",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0d1d0b"
+  },
+  {
+   "height": 63,
+   "expected_nbits": "0x1f0b9070",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0baedb"
+  },
+  {
+   "height": 64,
+   "expected_nbits": "0x1f0b73b1",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0b9070"
+  },
+  {
+   "height": 65,
+   "expected_nbits": "0x1f0b56cb",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0b73b1"
+  },
+  {
+   "height": 66,
+   "expected_nbits": "0x1f0b39bd",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0b56cb"
+  },
+  {
+   "height": 67,
+   "expected_nbits": "0x1f0b1c86",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0b39bd"
+  },
+  {
+   "height": 68,
+   "expected_nbits": "0x1f0aff26",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0b1c86"
+  },
+  {
+   "height": 69,
+   "expected_nbits": "0x1f0ae19d",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0aff26"
+  },
+  {
+   "height": 70,
+   "expected_nbits": "0x1f0ac3ea",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0ae19d"
+  },
+  {
+   "height": 71,
+   "expected_nbits": "0x1f0aa60d",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0ac3ea"
+  },
+  {
+   "height": 72,
+   "expected_nbits": "0x1f0a8806",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0aa60d"
+  },
+  {
+   "height": 73,
+   "expected_nbits": "0x1f0a69d5",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0a8806"
+  },
+  {
+   "height": 74,
+   "expected_nbits": "0x1f0a4b7a",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0a69d5"
+  },
+  {
+   "height": 75,
+   "expected_nbits": "0x1f0a2cf4",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0a4b7a"
+  },
+  {
+   "height": 76,
+   "expected_nbits": "0x1f0a0e43",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0a2cf4"
+  },
+  {
+   "height": 77,
+   "expected_nbits": "0x1f09ef66",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0a0e43"
+  },
+  {
+   "height": 78,
+   "expected_nbits": "0x1f09d05f",
+   "regime": "dgw",
+   "prev_nbits": "0x1f09ef66"
+  },
+  {
+   "height": 79,
+   "expected_nbits": "0x1f09b12c",
+   "regime": "dgw",
+   "prev_nbits": "0x1f09d05f"
+  },
+  {
+   "height": 80,
+   "expected_nbits": "0x1f0991cc",
+   "regime": "dgw",
+   "prev_nbits": "0x1f09b12c"
+  },
+  {
+   "height": 81,
+   "expected_nbits": "0x1f097241",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0991cc"
+  },
+  {
+   "height": 82,
+   "expected_nbits": "0x1f095289",
+   "regime": "dgw",
+   "prev_nbits": "0x1f097241"
+  },
+  {
+   "height": 83,
+   "expected_nbits": "0x1f0932a5",
+   "regime": "dgw",
+   "prev_nbits": "0x1f095289"
+  },
+  {
+   "height": 84,
+   "expected_nbits": "0x1f091294",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0932a5"
+  },
+  {
+   "height": 85,
+   "expected_nbits": "0x1f08f256",
+   "regime": "dgw",
+   "prev_nbits": "0x1f091294"
+  },
+  {
+   "height": 86,
+   "expected_nbits": "0x1f08d1ea",
+   "regime": "dgw",
+   "prev_nbits": "0x1f08f256"
+  },
+  {
+   "height": 87,
+   "expected_nbits": "0x1f08b151",
+   "regime": "dgw",
+   "prev_nbits": "0x1f08d1ea"
+  },
+  {
+   "height": 88,
+   "expected_nbits": "0x1f08908a",
+   "regime": "dgw",
+   "prev_nbits": "0x1f08b151"
+  },
+  {
+   "height": 89,
+   "expected_nbits": "0x1f086f95",
+   "regime": "dgw",
+   "prev_nbits": "0x1f08908a"
+  },
+  {
+   "height": 90,
+   "expected_nbits": "0x1f084e71",
+   "regime": "dgw",
+   "prev_nbits": "0x1f086f95"
+  },
+  {
+   "height": 91,
+   "expected_nbits": "0x1f082d1f",
+   "regime": "dgw",
+   "prev_nbits": "0x1f084e71"
+  },
+  {
+   "height": 92,
+   "expected_nbits": "0x1f080b9e",
+   "regime": "dgw",
+   "prev_nbits": "0x1f082d1f"
+  },
+  {
+   "height": 93,
+   "expected_nbits": "0x1f07e9ee",
+   "regime": "dgw",
+   "prev_nbits": "0x1f080b9e"
+  },
+  {
+   "height": 94,
+   "expected_nbits": "0x1f07c80f",
+   "regime": "dgw",
+   "prev_nbits": "0x1f07e9ee"
+  },
+  {
+   "height": 95,
+   "expected_nbits": "0x1f07a600",
+   "regime": "dgw",
+   "prev_nbits": "0x1f07c80f"
+  },
+  {
+   "height": 96,
+   "expected_nbits": "0x1f0783c0",
+   "regime": "dgw",
+   "prev_nbits": "0x1f07a600"
+  },
+  {
+   "height": 97,
+   "expected_nbits": "0x1f076151",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0783c0"
+  },
+  {
+   "height": 98,
+   "expected_nbits": "0x1f073eb2",
+   "regime": "dgw",
+   "prev_nbits": "0x1f076151"
+  },
+  {
+   "height": 99,
+   "expected_nbits": "0x1f071be1",
+   "regime": "dgw",
+   "prev_nbits": "0x1f073eb2"
+  },
+  {
+   "height": 100,
+   "expected_nbits": "0x1f06f8e0",
+   "regime": "dgw",
+   "prev_nbits": "0x1f071be1"
+  },
+  {
+   "height": 101,
+   "expected_nbits": "0x1f06d5ad",
+   "regime": "dgw",
+   "prev_nbits": "0x1f06f8e0"
+  },
+  {
+   "height": 102,
+   "expected_nbits": "0x1f06b249",
+   "regime": "dgw",
+   "prev_nbits": "0x1f06d5ad"
+  },
+  {
+   "height": 103,
+   "expected_nbits": "0x1f068eb4",
+   "regime": "dgw",
+   "prev_nbits": "0x1f06b249"
+  },
+  {
+   "height": 104,
+   "expected_nbits": "0x1f066aec",
+   "regime": "dgw",
+   "prev_nbits": "0x1f068eb4"
+  },
+  {
+   "height": 105,
+   "expected_nbits": "0x1f0646f1",
+   "regime": "dgw",
+   "prev_nbits": "0x1f066aec"
+  },
+  {
+   "height": 106,
+   "expected_nbits": "0x1f0622c5",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0646f1"
+  },
+  {
+   "height": 107,
+   "expected_nbits": "0x1f05fe65",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0622c5"
+  },
+  {
+   "height": 108,
+   "expected_nbits": "0x1f05d9d2",
+   "regime": "dgw",
+   "prev_nbits": "0x1f05fe65"
+  },
+  {
+   "height": 109,
+   "expected_nbits": "0x1f05b50c",
+   "regime": "dgw",
+   "prev_nbits": "0x1f05d9d2"
+  },
+  {
+   "height": 110,
+   "expected_nbits": "0x1f059012",
+   "regime": "dgw",
+   "prev_nbits": "0x1f05b50c"
+  },
+  {
+   "height": 111,
+   "expected_nbits": "0x1f056ae4",
+   "regime": "dgw",
+   "prev_nbits": "0x1f059012"
+  },
+  {
+   "height": 112,
+   "expected_nbits": "0x1f054581",
+   "regime": "dgw",
+   "prev_nbits": "0x1f056ae4"
+  },
+  {
+   "height": 113,
+   "expected_nbits": "0x1f051feb",
+   "regime": "dgw",
+   "prev_nbits": "0x1f054581"
+  },
+  {
+   "height": 114,
+   "expected_nbits": "0x1f04fa1f",
+   "regime": "dgw",
+   "prev_nbits": "0x1f051feb"
+  },
+  {
+   "height": 115,
+   "expected_nbits": "0x1f04d41e",
+   "regime": "dgw",
+   "prev_nbits": "0x1f04fa1f"
+  },
+  {
+   "height": 116,
+   "expected_nbits": "0x1f04ade7",
+   "regime": "dgw",
+   "prev_nbits": "0x1f04d41e"
+  },
+  {
+   "height": 117,
+   "expected_nbits": "0x1f04877b",
+   "regime": "dgw",
+   "prev_nbits": "0x1f04ade7"
+  },
+  {
+   "height": 118,
+   "expected_nbits": "0x1f0460d9",
+   "regime": "dgw",
+   "prev_nbits": "0x1f04877b"
+  },
+  {
+   "height": 119,
+   "expected_nbits": "0x1f043a01",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0460d9"
+  },
+  {
+   "height": 120,
+   "expected_nbits": "0x1f0412f1",
+   "regime": "dgw",
+   "prev_nbits": "0x1f043a01"
+  },
+  {
+   "height": 121,
+   "expected_nbits": "0x1f02b250",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0412f1"
+  },
+  {
+   "height": 122,
+   "expected_nbits": "0x1f02a1d1",
+   "regime": "dgw",
+   "prev_nbits": "0x1f02b250"
+  },
+  {
+   "height": 123,
+   "expected_nbits": "0x1f029510",
+   "regime": "dgw",
+   "prev_nbits": "0x1f02a1d1"
+  },
+  {
+   "height": 124,
+   "expected_nbits": "0x1f02886e",
+   "regime": "dgw",
+   "prev_nbits": "0x1f029510"
+  },
+  {
+   "height": 125,
+   "expected_nbits": "0x1f027be2",
+   "regime": "dgw",
+   "prev_nbits": "0x1f02886e"
+  },
+  {
+   "height": 126,
+   "expected_nbits": "0x1f026f6d",
+   "regime": "dgw",
+   "prev_nbits": "0x1f027be2"
+  },
+  {
+   "height": 127,
+   "expected_nbits": "0x1f026310",
+   "regime": "dgw",
+   "prev_nbits": "0x1f026f6d"
+  },
+  {
+   "height": 128,
+   "expected_nbits": "0x1f0256ca",
+   "regime": "dgw",
+   "prev_nbits": "0x1f026310"
+  },
+  {
+   "height": 129,
+   "expected_nbits": "0x1f024a9c",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0256ca"
+  },
+  {
+   "height": 130,
+   "expected_nbits": "0x1f023e87",
+   "regime": "dgw",
+   "prev_nbits": "0x1f024a9c"
+  },
+  {
+   "height": 131,
+   "expected_nbits": "0x1f02328b",
+   "regime": "dgw",
+   "prev_nbits": "0x1f023e87"
+  },
+  {
+   "height": 132,
+   "expected_nbits": "0x1f0226a7",
+   "regime": "dgw",
+   "prev_nbits": "0x1f02328b"
+  },
+  {
+   "height": 133,
+   "expected_nbits": "0x1f021ade",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0226a7"
+  },
+  {
+   "height": 134,
+   "expected_nbits": "0x1f020f2e",
+   "regime": "dgw",
+   "prev_nbits": "0x1f021ade"
+  },
+  {
+   "height": 135,
+   "expected_nbits": "0x1f020398",
+   "regime": "dgw",
+   "prev_nbits": "0x1f020f2e"
+  },
+  {
+   "height": 136,
+   "expected_nbits": "0x1f01f81d",
+   "regime": "dgw",
+   "prev_nbits": "0x1f020398"
+  },
+  {
+   "height": 137,
+   "expected_nbits": "0x1f01ecbd",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01f81d"
+  },
+  {
+   "height": 138,
+   "expected_nbits": "0x1f01e178",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01ecbd"
+  },
+  {
+   "height": 139,
+   "expected_nbits": "0x1f01d650",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01e178"
+  },
+  {
+   "height": 140,
+   "expected_nbits": "0x1f01cb43",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01d650"
+  },
+  {
+   "height": 141,
+   "expected_nbits": "0x1f01c053",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01cb43"
+  },
+  {
+   "height": 142,
+   "expected_nbits": "0x1f01b580",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01c053"
+  },
+  {
+   "height": 143,
+   "expected_nbits": "0x1f01aaca",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01b580"
+  },
+  {
+   "height": 144,
+   "expected_nbits": "0x1f01a032",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01aaca"
+  },
+  {
+   "height": 145,
+   "expected_nbits": "0x1f0195b9",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01a032"
+  },
+  {
+   "height": 146,
+   "expected_nbits": "0x1f018b5e",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0195b9"
+  },
+  {
+   "height": 147,
+   "expected_nbits": "0x1f018122",
+   "regime": "dgw",
+   "prev_nbits": "0x1f018b5e"
+  },
+  {
+   "height": 148,
+   "expected_nbits": "0x1f017705",
+   "regime": "dgw",
+   "prev_nbits": "0x1f018122"
+  },
+  {
+   "height": 149,
+   "expected_nbits": "0x1f016d08",
+   "regime": "dgw",
+   "prev_nbits": "0x1f017705"
+  },
+  {
+   "height": 150,
+   "expected_nbits": "0x1f01632c",
+   "regime": "dgw",
+   "prev_nbits": "0x1f016d08"
+  },
+  {
+   "height": 151,
+   "expected_nbits": "0x1f015970",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01632c"
+  },
+  {
+   "height": 152,
+   "expected_nbits": "0x1f014fd6",
+   "regime": "dgw",
+   "prev_nbits": "0x1f015970"
+  },
+  {
+   "height": 153,
+   "expected_nbits": "0x1f01465d",
+   "regime": "dgw",
+   "prev_nbits": "0x1f014fd6"
+  },
+  {
+   "height": 154,
+   "expected_nbits": "0x1f013d06",
+   "regime": "dgw",
+   "prev_nbits": "0x1f01465d"
+  },
+  {
+   "height": 155,
+   "expected_nbits": "0x1f0133d2",
+   "regime": "dgw",
+   "prev_nbits": "0x1f013d06"
+  },
+  {
+   "height": 156,
+   "expected_nbits": "0x1f012ac1",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0133d2"
+  },
+  {
+   "height": 157,
+   "expected_nbits": "0x1f0121d3",
+   "regime": "dgw",
+   "prev_nbits": "0x1f012ac1"
+  },
+  {
+   "height": 158,
+   "expected_nbits": "0x1f011909",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0121d3"
+  },
+  {
+   "height": 159,
+   "expected_nbits": "0x1f011063",
+   "regime": "dgw",
+   "prev_nbits": "0x1f011909"
+  },
+  {
+   "height": 160,
+   "expected_nbits": "0x1f0107e2",
+   "regime": "dgw",
+   "prev_nbits": "0x1f011063"
+  },
+  {
+   "height": 161,
+   "expected_nbits": "0x1f00ff86",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0107e2"
+  },
+  {
+   "height": 162,
+   "expected_nbits": "0x1f00f751",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00ff86"
+  },
+  {
+   "height": 163,
+   "expected_nbits": "0x1f00ef41",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00f751"
+  },
+  {
+   "height": 164,
+   "expected_nbits": "0x1f00e758",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00ef41"
+  },
+  {
+   "height": 165,
+   "expected_nbits": "0x1f00df96",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00e758"
+  },
+  {
+   "height": 166,
+   "expected_nbits": "0x1f00d7fc",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00df96"
+  },
+  {
+   "height": 167,
+   "expected_nbits": "0x1f00d08a",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00d7fc"
+  },
+  {
+   "height": 168,
+   "expected_nbits": "0x1f00c941",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00d08a"
+  },
+  {
+   "height": 169,
+   "expected_nbits": "0x1f00c221",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00c941"
+  },
+  {
+   "height": 170,
+   "expected_nbits": "0x1f00bb2b",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00c221"
+  },
+  {
+   "height": 171,
+   "expected_nbits": "0x1f00b45f",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00bb2b"
+  },
+  {
+   "height": 172,
+   "expected_nbits": "0x1f00adbe",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00b45f"
+  },
+  {
+   "height": 173,
+   "expected_nbits": "0x1f00a748",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00adbe"
+  },
+  {
+   "height": 174,
+   "expected_nbits": "0x1f00a0fd",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00a748"
+  },
+  {
+   "height": 175,
+   "expected_nbits": "0x1f009adf",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00a0fd"
+  },
+  {
+   "height": 176,
+   "expected_nbits": "0x1f0094ee",
+   "regime": "dgw",
+   "prev_nbits": "0x1f009adf"
+  },
+  {
+   "height": 177,
+   "expected_nbits": "0x1f008f2b",
+   "regime": "dgw",
+   "prev_nbits": "0x1f0094ee"
+  },
+  {
+   "height": 178,
+   "expected_nbits": "0x1f008995",
+   "regime": "dgw",
+   "prev_nbits": "0x1f008f2b"
+  },
+  {
+   "height": 179,
+   "expected_nbits": "0x1f00842d",
+   "regime": "dgw",
+   "prev_nbits": "0x1f008995"
+  },
+  {
+   "height": 180,
+   "expected_nbits": "0x1e7ef5a2",
+   "regime": "dgw",
+   "prev_nbits": "0x1f00842d"
+  },
+  {
+   "height": 181,
+   "expected_nbits": "0x1e79ecf6",
+   "regime": "dgw",
+   "prev_nbits": "0x1e7ef5a2"
+  },
+  {
+   "height": 182,
+   "expected_nbits": "0x1e76cacd",
+   "regime": "dgw",
+   "prev_nbits": "0x1e79ecf6"
+  },
+  {
+   "height": 183,
+   "expected_nbits": "0x1e73bdfd",
+   "regime": "dgw",
+   "prev_nbits": "0x1e76cacd"
+  },
+  {
+   "height": 184,
+   "expected_nbits": "0x1e70bede",
+   "regime": "dgw",
+   "prev_nbits": "0x1e73bdfd"
+  },
+  {
+   "height": 185,
+   "expected_nbits": "0x1e6dcd4e",
+   "regime": "dgw",
+   "prev_nbits": "0x1e70bede"
+  },
+  {
+   "height": 186,
+   "expected_nbits": "0x1e6ae940",
+   "regime": "dgw",
+   "prev_nbits": "0x1e6dcd4e"
+  },
+  {
+   "height": 187,
+   "expected_nbits": "0x1e6812a6",
+   "regime": "dgw",
+   "prev_nbits": "0x1e6ae940"
+  },
+  {
+   "height": 188,
+   "expected_nbits": "0x1e654972",
+   "regime": "dgw",
+   "prev_nbits": "0x1e6812a6"
+  },
+  {
+   "height": 189,
+   "expected_nbits": "0x1e628d97",
+   "regime": "dgw",
+   "prev_nbits": "0x1e654972"
+  },
+  {
+   "height": 190,
+   "expected_nbits": "0x1e5fdf05",
+   "regime": "dgw",
+   "prev_nbits": "0x1e628d97"
+  },
+  {
+   "height": 191,
+   "expected_nbits": "0x1e5d3dac",
+   "regime": "dgw",
+   "prev_nbits": "0x1e5fdf05"
+  },
+  {
+   "height": 192,
+   "expected_nbits": "0x1e5aa97c",
+   "regime": "dgw",
+   "prev_nbits": "0x1e5d3dac"
+  },
+  {
+   "height": 193,
+   "expected_nbits": "0x1e582264",
+   "regime": "dgw",
+   "prev_nbits": "0x1e5aa97c"
+  },
+  {
+   "height": 194,
+   "expected_nbits": "0x1e55a853",
+   "regime": "dgw",
+   "prev_nbits": "0x1e582264"
+  },
+  {
+   "height": 195,
+   "expected_nbits": "0x1e533b36",
+   "regime": "dgw",
+   "prev_nbits": "0x1e55a853"
+  },
+  {
+   "height": 196,
+   "expected_nbits": "0x1e50dafb",
+   "regime": "dgw",
+   "prev_nbits": "0x1e533b36"
+  },
+  {
+   "height": 197,
+   "expected_nbits": "0x1e4e878f",
+   "regime": "dgw",
+   "prev_nbits": "0x1e50dafb"
+  },
+  {
+   "height": 198,
+   "expected_nbits": "0x1e4c40dd",
+   "regime": "dgw",
+   "prev_nbits": "0x1e4e878f"
+  },
+  {
+   "height": 199,
+   "expected_nbits": "0x1e4a06d3",
+   "regime": "dgw",
+   "prev_nbits": "0x1e4c40dd"
+  },
+  {
+   "height": 200,
+   "expected_nbits": "0x1e47d957",
+   "regime": "dgw",
+   "prev_nbits": "0x1e4a06d3"
+  }
+ ],
+ "verification": {
+  "checked": 200,
+  "match": 200,
+  "skipped_unverifiable": 0,
+  "mismatches": []
+ }
+}

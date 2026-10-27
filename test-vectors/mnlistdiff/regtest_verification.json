@@ -1,0 +1,23 @@
+{
+ "full": {
+  "file": "regtest_full_base0_tip.json",
+  "mn_entries": 7,
+  "sml_merkle_root_calc": "558272bdbf07c29164308d609cbac03c5adbb3a9bf854b2c0e9fec97e18f3013",
+  "sml_merkle_root_expected": "558272bdbf07c29164308d609cbac03c5adbb3a9bf854b2c0e9fec97e18f3013",
+  "sml_merkle_root_match": true,
+  "quorum_merkle_root_as-received": "54ce7f34166bb256767d99c5bf91a2a2b44956c3349b6f9e95e33c20eb6a070e",
+  "quorum_merkle_root_match_as-received": false,
+  "quorum_merkle_root_height-desc": "a53018c7424a3b539c933b823f4629ef031ea6afbd5cacd8ce70d52b55bc7976",
+  "quorum_merkle_root_match_height-desc": true
+ },
+ "incremental": {
+  "file": "regtest_incremental_59c1789ab790864e_881f3940d9262036.json",
+  "base_block_hash": "59c1789ab790864eb14a5330d785e24444cc5c66acbef264c062ab2f84e20194",
+  "mn_entries_after_merge": 8,
+  "sml_merkle_root_calc": "4d8784ac83632d1d99dfd224776872912bd32a287b0bc1c9aea3956c33e71466",
+  "sml_merkle_root_expected": "4d8784ac83632d1d99dfd224776872912bd32a287b0bc1c9aea3956c33e71466",
+  "sml_merkle_root_match": true
+ },
+ "source": "SML/quorum merkle roots recomputed per src/evo/simplifiedmns.cpp + cbtx.cpp (algorithm verified byte-exact against P0-07A mainnet vectors in tools/vectors/mainnet_vectors.py); regtest env commit=458a069327298fa10e4d5058369f935624e9ff6f",
+ "captured_at": 1793082657
+}

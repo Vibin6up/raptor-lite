@@ -18,6 +18,15 @@ LLMQ types (`src/llmq/quorums_parameters.h`):
 > Mainnet quorums are far smaller than Dash's (12-of-20 for ChainLocks, **2-of-3 for InstantSend**).
 > The UI therefore calls an IS lock "Instant" and reserves "Final" for ChainLocked (§6.3).
 
+- **Mainnet status (verified 2026-10-26):** mainnet produces no current finality
+  messages — the newest ChainLock is at height 1,122,354 (~July 2025) and ElectrumX
+  reports `instantlock`/`chainlock` false on every recent tx, although sporks 2/19
+  are on; the base-0 capture holds only four type-2 (ChainLock) quorum commitments
+  chain-wide. CL/IS live-mode detection (§5.5/§5.13): "live" only when the newest
+  is within `CL_LIVE_WINDOW` (24) blocks of the tip — otherwise never wait or warn.
+  Phase 0 vectors therefore carry exactly that one historical ChainLock; `isdlock`
+  vectors are regtest-only.
+
 Signing primitives (`quorums_signing.cpp`, `quorums_utils.cpp`):
 
 - `signHash = SHA256d(llmqType u8 || quorumHash || requestId || msgHash)`.
