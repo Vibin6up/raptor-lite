@@ -579,3 +579,32 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
 - Board otherwise unchanged: gpu0 queue A2(92)/A3(84)/B1-R(72)/GATE-HARDEN(15); P1-B3 gated on B2;
   main = `bccd3b62`; no review-pair closes due.
 - **Direction given: heads-up comments only — no correction needed (both workers resumed cleanly).**
+
+## ~17:30 — Post-reboot damage verification (coordinator)
+- Complements the 17:20 cron entry. `cargo check -p rl-primitives` GREEN in BOTH
+  p1-a1 and p1-b2 worktrees — the killed sessions' uncommitted WIP is intact
+  (no torn files), B1's commit untouched.
+- The old A1 session (run 90) had hit 13 context compressions by death — a
+  compression death spiral; that is why it never committed in ~7h. Run 93 is a
+  fresh session over the same verified WIP (net improvement over resume).
+- B2's isolated raptoreumd pair (p1-b2-main :18781 / p1-b2-regtest :18782) died
+  in the reboot too; run 94 regenerated new vectors post-reboot (LOCK gained
+  4 files after 17:16), so it relaunched its pair as the cmt-72 heads-up said.
+- LLM server (127.0.0.1:8000, Windows-side) survived the reboot — compression
+  keeps working.
+
+## 18:14 — P1-B2 done (2nd P1 completion) + P1-B3 starts
+- Run 94 (gpu1, fresh post-restart session, 17:08→18:14) completed: commit
+  `d528e415` on `wt/t_1fd79994` (base 118854b5), 9 files, +1569/−19, tree
+  clean — the pre-kill WIP was continued and committed, not lost.
+- Address codec (base58Check/WIF/BIP-173 bech32/percent/PaymentUri) + asset
+  script ops (IsAssetScript index/short-push branch, AssetTransfer parse/build
+  w/ trailing OP_DROP), mirroring Core develop@458a069. 73 tests green
+  (63 lib + 10 spec01); 4 new address vectors (mainnet/regtest/uri + README),
+  LOCK regenerated 58 files; ADR-0004 committed (bech32 present-but-dormant —
+  RTM has no segwit). Full G0 gate PASS (deps/unsafe/LOCK/owned-files).
+- Board: B3 (`t_2a14dce2`) auto-promoted and now RUNNING on gpu1 — worktree
+  base = main (B1/B2 not yet merged); card body instructs merging both
+  branches at start. B2-R (`t_e780511c`) → ready on gpu0, queued behind
+  A2 (92), A3 (84), B1-R (72).
+- No merge to main yet — still waiting on B1-R + B2-R CLEAN.
