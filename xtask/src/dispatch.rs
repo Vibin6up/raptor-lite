@@ -6,21 +6,10 @@ use std::process::Command;
 
 use crate::paths;
 
-/// Regtest node control — real wiring lands in P0-05 (tools/regtest/rl_env.py).
+/// Regtest node control — P0-05: dispatches to tools/regtest/rl_env.py
+/// (live controller + 4 smartnodes with a quorum; PLAN §9.3).
 pub fn regtest(rest: &[String]) -> Result<(), String> {
-    let verb = rest.first().map(String::as_str).ok_or(
-        "regtest: missing verb (up|down|status|mine|fund|mocktime|create-asset|send-asset|e2e)"
-            .to_string(),
-    )?;
-    match verb {
-        "up" | "down" | "status" | "mine" | "fund" | "mocktime" | "create-asset" | "send-asset"
-        | "e2e" => Err(format!(
-            "regtest {verb}: not wired until P0-05 (tools/regtest/rl_env.py; PLAN §9.3)"
-        )),
-        other => Err(format!(
-            "regtest: unknown verb `{other}` (up|down|status|mine|fund|mocktime|create-asset|send-asset|e2e)"
-        )),
-    }
+    crate::regtest::run(rest)
 }
 
 /// Dispatch to a bin owned by another crate (gen-checkpoints → rl-spv,

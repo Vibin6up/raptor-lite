@@ -1,0 +1,1014 @@
+#!/usr/bin/env python3
+"""rl_env.py — P0-05: live Raptoreum regtest environment (PLAN §9.3).
+
+Stands up a deterministic regtest network for every later E2E suite:
+  - 1 controller (faucet) + 4 smartnodes (Raptoreum's renamed masternodes)
+  - DIP3 active, one LLMQ_5_60 quorum mined (regtest CL+IS quorum type, 100)
+  - sporks enabled: SPORK_2/3 (InstantSend), SPORK_17 (quorum DKG),
+    SPORK_19 (ChainLocks), SPORK_22 (special tx fee)
+  - reaches a ChainLocked block AND an InstantSend-locked tx, then writes
+    tools/regtest/regtest-env.json (P2P/RPC ports, faucet RPC creds) and
+    stays running until `down` kills it.
+
+Verbs (dispatched by `cargo xtask regtest <verb>` — xtask/src/regtest.rs):
+  up                  start env; block until CL block + IS-locked tx (watchdog
+                      READY_TIMEOUT_S); the runner then stays detached
+  down                stop runner + all raptoreumd nodes; remove env json
+  status              liveness + tip chainlock + quorums + sporks (exit 3 if down)
+  mine N              mine N blocks on the faucet
+  fund ADDR AMT       faucet sends AMT RTM to ADDR (reports IS lock if it gets one)
+  mocktime SECS       advance chain time by SECS from the tip on all nodes (0 = real time)
+  create-asset NAME   create a root asset owned by the faucet (opts below)
+  mint-asset ASSETID  mint the asset's `amount` to its target — the
+                      prerequisite for send-asset (create only writes metadata)
+  send-asset ID AMT ADDR [change [asset_change]]
+  e2e                 G1 smoke: env up, tip chainlocked, fresh tx IS-locked
+  _serve              INTERNAL: the detached runner (framework + idle loop)
+
+The runner imports Raptoreum Core's own MIT-licensed test framework
+(RaptoreumTestFramework, <src>/test/functional/test_framework) from the pinned
+source checkout that tools/regtest/build-raptoreumd.sh (P0-03) fetches into
+$RAPTOR_LITE_CACHE/raptoreum-src (default ~/.cache/raptor-lite/raptoreum-src).
+It never modifies that checkout.
+
+The framework's mininode.py imports `asyncore`, removed in Python 3.12, so
+this script re-execs itself under the first interpreter that still provides
+it (RAPTOR_LITE_PYTHON overrides the choice).
+"""
+
+import base64
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+PINNED_COMMIT = "458a069327298fa10e4d5058369f935624e9ff6f"  # develop @ 458a069 (protocol 70220)
+COMMIT_SHORT = PINNED_COMMIT[:7]
+CACHE_DIR = os.environ.get("RAPTOR_LITE_CACHE") or os.path.expanduser("~/.cache/raptor-lite")
+SRC_DIR = os.path.join(CACHE_DIR, "raptoreum-src")
+FRAMEWORK_DIR = os.path.join(SRC_DIR, "test", "functional")
+BIN_DIR = os.path.join(CACHE_DIR, "raptoreumd", COMMIT_SHORT)
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ENV_JSON = os.environ.get("RAPTOR_LITE_ENV_JSON") or os.path.join(
+    REPO_ROOT, "tools", "regtest", "regtest-env.json"
+)
+RUN_ROOT = os.path.join(CACHE_DIR, "regtest-run")
+LOG_FILE = os.path.join(RUN_ROOT, "rl_env.log")
+
+NUM_NODES = 5   # 1 controller + 4 smartnodes
+MN_COUNT = 4
+READY_TIMEOUT_S = 600  # acceptance: CL block + IS lock within 10 minutes
+# SPORK_22_SPECIAL_TX_FEE carries the asset special-tx fee: 0 = maintenance,
+# nonzero = active (feature_assets.py uses 25600).
+SPORK22_FEE = 25600
+# Round Voting (the asset gate, Updates().IsAssetsActive) is active by here —
+# feature_assets.py mines to 830 and checks rip1_softforks["Round Voting"].
+ASSET_CHAIN_HEIGHT = 830
+# llmq_test (LLMQ_5_60) dkgInterval (quorums_parameters.h). This fork's DKG
+# sessions are height-aligned (nHeight % dkgInterval), each session window is
+# dkgInterval blocks, and the quorum commitment is mined inside the window
+# (dkgMiningWindowStart/End = stages 10..18).
+LLMQ_TEST_DKG_INTERVAL = 30
+
+SHUTDOWN = [False]
+
+
+# ------------------------------------------------------------------ helpers
+
+def log(msg):
+    print("[%s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
+
+
+def die(msg, code=1):
+    log("ERROR: " + msg)
+    sys.exit(code)
+
+
+def pid_alive(pid):
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+    except OSError:
+        return False
+
+
+def load_env_json():
+    if not os.path.isfile(ENV_JSON):
+        return None
+    try:
+        with open(ENV_JSON) as f:
+            return json.load(f)
+    except (ValueError, OSError):
+        return None
+
+
+def atomic_write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2, default=str)
+        f.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def port_free(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def tail_text(path, n=40):
+    try:
+        with open(path, "r", errors="replace") as f:
+            return "".join(f.readlines()[-n:])
+    except OSError:
+        return ""
+
+
+def read_new_lines(path, state):
+    """Return log lines appended since state['offset'] (dict, mutated in place)."""
+    if not os.path.isfile(path):
+        return ""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return ""
+    if size < state["offset"]:
+        state["offset"] = 0  # truncated/rotated
+    if size == state["offset"]:
+        return ""
+    with open(path, "r", errors="replace") as f:
+        f.seek(state["offset"])
+        chunk = f.read()
+        state["offset"] = f.tell()
+    return chunk
+
+
+def rpc(port, user, pw, method, *params, timeout=60):
+    body = json.dumps(
+        {"jsonrpc": "1.0", "id": 1, "method": method, "params": list(params)}
+    ).encode()
+    auth = base64.b64encode(("%s:%s" % (user, pw)).encode()).decode()
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d/" % port,
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": "Basic " + auth},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = json.loads(r.read().decode())
+    if out.get("error"):
+        raise RuntimeError("RPC %s failed: %s" % (method, out["error"]))
+    return out.get("result")
+
+
+def faucet_rpc(envj, method, *params, **kw):
+    f = envj["faucet"]
+    return rpc(f["rpc_port"], f["rpc_user"], f["rpc_password"], method, *params, **kw)
+
+
+def kill_pid_tree(pid, sig=signal.SIGTERM, timeout=15):
+    if not pid_alive(pid):
+        return
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        return
+    t0 = time.monotonic()
+    while pid_alive(pid) and time.monotonic() - t0 < timeout:
+        time.sleep(0.2)
+    if pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def kill_stray_nodes():
+    """Kill raptoreumd processes whose cmdline references this env's RUN_ROOT."""
+    killed = 0
+    victims = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % entry, "rb") as f:
+                cmd = f.read().replace(b"\x00", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if "raptoreumd" in cmd and RUN_ROOT in cmd:
+            victims.append(int(entry))
+    for pid in victims:
+        kill_pid_tree(pid, signal.SIGKILL, timeout=5)
+        killed += 1
+    return killed
+
+
+def require_env_json():
+    envj = load_env_json()
+    if envj is None:
+        die("no %s — run `xtask regtest up` first" % ENV_JSON)
+    return envj
+
+
+def mock_bump(envj, secs):
+    """Advance the env's mocked clock by secs on every node.
+
+    Raw-RPC port of the framework's bump_mocktime(): setmocktime takes
+    SECONDS (util/time.cpp stores the value as-is), and this fork's
+    getblockchaininfo has no "time" key, so the new clock is the tip's block
+    time plus secs. Quorum IS signing and ChainLock relay run on the mocked
+    clock (see the framework's wait_for_instantlock / wait_for_chainlocked_block),
+    so every wait for a lock must move the clock each poll — and DKG sessions
+    only run while the clock tracks the tip (see ensure_assets_ready).
+    Like the framework's `self.mocktime += secs`, the bump is monotonic: a
+    prior verb may have left the clock ahead of the tip (e.g. `mocktime 3600`
+    without a following mine), and a backward jump would strand relays that
+    started ahead of the new clock. The last clock is tracked in the env json.
+    """
+    tip = faucet_rpc(envj, "getbestblockhash", timeout=30)
+    base = faucet_rpc(envj, "getblock", tip, timeout=30)["time"]
+    stored = load_env_json()
+    last = int((stored or {}).get("mocktime") or 0)
+    target = int(max(base, last) + secs)
+    for n in envj["nodes"]:
+        rpc(n["rpc_port"], n["rpc_user"], n["rpc_password"], "setmocktime", target)
+    fresh = dict(stored or envj or {})
+    fresh["mocktime"] = target
+    atomic_write_json(ENV_JSON, fresh)
+    return target
+
+
+def mine_until_confirmed(envj, txid, tries=12, pause=2.0):
+    """Confirm a special tx by waiting for its InstantSend lock, then mining.
+
+    A special (asset) tx only enters a block once the active quorum has
+    IS-locked it (BlockAssembler::TestPackageTransactions -> IsTxSafeForMining
+    rejects anything not locked and younger than WAIT_FOR_ISLOCK_TIMEOUT=600s).
+    The lock arrives on the mocked clock, so advance it before each block and
+    mine until the tx leaves the mempool. Returns True when confirmed.
+    """
+    addr = faucet_rpc(envj, "getnewaddress")
+    for _ in range(tries):
+        mock_bump(envj, 3)
+        time.sleep(pause)
+        faucet_rpc(envj, "generatetoaddress", 1, addr)
+        if txid not in faucet_rpc(envj, "getrawmempool"):
+            return True
+    return txid not in faucet_rpc(envj, "getrawmempool")
+
+
+# ------------------------------------------------------------------ python 3.12+ shim
+
+def find_framework_python():
+    """Framework needs `asyncore` (removed in 3.12); pick an interpreter that has it."""
+    if os.environ.get("RAPTOR_LITE_PYTHON"):
+        return os.environ["RAPTOR_LITE_PYTHON"]
+
+    def has_asyncore(cand):
+        try:
+            st = subprocess.run(
+                [cand, "-c", "import asyncore, sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"],
+                capture_output=True, timeout=15,
+            )
+            return st.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    for cand in ["python3.11", "python3.10", "python3.9", "python3"]:
+        path = shutil.which(cand)
+        if path and has_asyncore(path):
+            return path
+    return None
+
+
+# ------------------------------------------------------------ prerequisite checks
+
+def run_build_script(reason):
+    """P0-03's script fetches the source checkout AND builds the cached binary."""
+    script = os.path.join(REPO_ROOT, "tools", "regtest", "build-raptoreumd.sh")
+    if not os.path.isfile(script):
+        die(
+            "%s, but %s is missing (P0-03 deliverable) — cannot obtain raptoreumd/source"
+            % (reason, script)
+        )
+    log("%s — running %s (can take a while)" % (reason, os.path.basename(script)))
+    st = subprocess.run(["bash", script], cwd=REPO_ROOT, capture_output=True, text=True)
+    if st.returncode != 0:
+        die("build-raptoreumd.sh failed:\n" + (st.stderr or st.stdout or "")[-4000:])
+    lines = [l for l in st.stdout.splitlines() if l.strip()]
+    return lines[-1].strip() if lines else ""
+
+
+def find_raptoreumd():
+    bin_path = os.path.join(BIN_DIR, "raptoreumd")
+    if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
+        return bin_path
+    src_bin = os.path.join(SRC_DIR, "src", "raptoreumd")
+    if os.path.isfile(src_bin) and os.access(src_bin, os.X_OK):
+        log("using in-tree build at %s (no cache hit)" % src_bin)
+        return src_bin
+    printed = run_build_script("raptoreumd not cached at %s" % bin_path)
+    if printed and os.path.isfile(printed) and os.access(printed, os.X_OK):
+        return printed
+    die("build-raptoreumd.sh ran but produced no usable binary (printed: %r)" % printed)
+
+
+def check_source_checkout():
+    if not os.path.isdir(FRAMEWORK_DIR):
+        run_build_script("test framework source missing at %s" % FRAMEWORK_DIR)
+    if not os.path.isdir(FRAMEWORK_DIR):
+        die("test framework still missing at %s after build script" % FRAMEWORK_DIR)
+    st = subprocess.run(
+        ["git", "-C", SRC_DIR, "rev-parse", "HEAD"], capture_output=True, text=True
+    )
+    head = st.stdout.strip()
+    if st.returncode != 0 or head != PINNED_COMMIT:
+        die(
+            "source checkout %s is not the pinned commit %s (got %s) — re-run "
+            "tools/regtest/build-raptoreumd.sh" % (SRC_DIR, PINNED_COMMIT, head or "?")
+        )
+
+
+def pyext_dir():
+    v = sys.version_info
+    return os.path.join(CACHE_DIR, "pyext-%d.%d" % (v.major, v.minor))
+
+
+def ensure_raptoreum_hash():
+    """Build (once) the GhostRider C extension the framework's messages.py needs.
+
+    contrib/ghostrider-py compiles Core's own hash sources, so the module can't
+    drift from consensus. Output goes to $CACHE/pyext-<ver> (per interpreter),
+    never into the Core checkout; the temp objects go to RUN_ROOT.
+    """
+    out = pyext_dir()
+    if any(f.startswith("raptoreum_hash") and f.endswith(".so") for f in os.listdir(out)):
+        return out
+    contrib = os.path.join(SRC_DIR, "contrib", "ghostrider-py")
+    if not os.path.isfile(os.path.join(contrib, "setup.py")):
+        die("contrib/ghostrider-py missing in %s (incomplete source checkout)" % SRC_DIR)
+    os.makedirs(out, exist_ok=True)
+    os.makedirs(RUN_ROOT, exist_ok=True)
+    log("building raptoreum_hash extension into %s (~30s)" % out)
+    st = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(contrib, "setup.py"),
+            "build_ext",
+            "--build-lib", out,
+            "--build-temp", os.path.join(RUN_ROOT, "pyext-build"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if st.returncode != 0:
+        die("raptoreum_hash build failed:\n" + (st.stderr or "")[-4000:])
+    if not any(f.startswith("raptoreum_hash") and f.endswith(".so") for f in os.listdir(out)):
+        die("raptoreum_hash build produced no .so in %s" % out)
+    return out
+
+
+# ------------------------------------------------------------- the live env (_serve)
+
+def pick_portseed():
+    sys.path.insert(0, FRAMEWORK_DIR)
+    from test_framework.util import PortSeed, p2p_port, rpc_port
+
+    seed0 = os.getpid() % 1000000
+    for attempt in range(400):
+        seed = (seed0 + attempt) % 1000000
+        PortSeed.n = seed
+        ports = [p2p_port(i) for i in range(NUM_NODES)] + [
+            rpc_port(i) for i in range(NUM_NODES)
+        ]
+        if all(port_free(p) for p in ports):
+            return seed
+    die("could not find a free port range for %d nodes" % NUM_NODES)
+
+
+def write_env_json(env, p2p_ports, rpc_ports, is_txid, is_tx, cl_hash, cl_height, t_start):
+    nodes = []
+    for i, node in enumerate(env.nodes):
+        dd = os.path.join(env.options.tmpdir, "node%d" % i)
+        user, pw = None, None
+        cookie = os.path.join(dd, "regtest", ".cookie")
+        if os.path.isfile(cookie):
+            with open(cookie) as f:
+                user, pw = f.read().strip().split(":")
+        nodes.append(
+            {
+                "idx": i,
+                "role": "controller" if i == 0 else "smartnode",
+                "pid": node.process.pid if node.process else None,
+                "p2p_port": p2p_ports[i],
+                "rpc_port": rpc_ports[i],
+                "datadir": dd,
+                "rpc_user": user,
+                "rpc_password": pw,
+            }
+        )
+    sporks = env.nodes[0].spork("show")
+    qlist = env.nodes[0].quorum("list")
+    # Core: IsSporkActive iff value < GetAdjustedTime() (spork.cpp) — 0 means
+    # always on, large future values (e.g. 4070908800) mean off. Under
+    # mocktime the adjusted time IS the mocked clock, so compare against it.
+    adj_time = int(env.mocktime) if env.mocktime else int(time.time())
+    # `quorum list` -> { "<type name>": [quorumHash, ...] }, newest first.
+    current = qlist.get("llmq_test") or []
+    data = {
+        "version": 1,
+        "ready": True,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "pinned_commit": PINNED_COMMIT,
+        "binary": os.environ.get("BITCOIND"),
+        "runner_pid": os.getpid(),
+        "tmpdir": env.options.tmpdir,
+        "log_file": LOG_FILE,
+        "duration_seconds": round(time.monotonic() - t_start, 1),
+        "nodes": nodes,
+        "faucet": {
+            "idx": 0,
+            "host": "127.0.0.1",
+            "rpc_port": rpc_ports[0],
+            "rpc_user": nodes[0]["rpc_user"],
+            "rpc_password": nodes[0]["rpc_password"],
+            "balance": float(env.nodes[0].getbalance()),
+        },
+        "sporks_enabled": sorted(k for k, v in sporks.items() if v < adj_time),
+        "quorum": {"type": 100, "name": "llmq_test", "hash": current[0] if current else None},
+        "mocktime": int(env.mocktime),
+        "chain_time": (env.nodes[0].getblock(cl_hash) or {}).get("time"),
+        "chainlock": {"block_hash": cl_hash, "height": cl_height},
+        "islock": {"txid": is_txid, "instantlock": is_tx.get("instantlock")},
+    }
+    atomic_write_json(ENV_JSON, data)
+    return data
+
+
+def run_env_test(env, p2p_ports, rpc_ports):
+    t_start = time.monotonic()
+    env.log.info(
+        "=== rl_env: controller + %d smartnodes; DIP3; LLMQ_5_60 quorum; IS+CL+spork22 ==="
+        % MN_COUNT
+    )
+
+    # main() already ran setup_network(): controller + smartnodes up, DIP3
+    # active (unconditional in regtest), sporks SPORK_2/SPORK_3 (InstantSend)
+    # + SPORK_19 (ChainLocks) enabled, mnsync forced. Do NOT call it again.
+
+    # Full mesh so txs/blocks propagate between every pair — otherwise only
+    # node0-initiated connections exist (see feature_llmq_chainlocks.py).
+    from test_framework.util import connect_nodes
+
+    for i in range(len(env.nodes)):
+        for j in range(i + 1, len(env.nodes)):
+            connect_nodes(env.nodes[i], j)
+
+    # DKG + special-tx-fee sporks (IS/CL were enabled by setup_network).
+    # SPORK_22 is a FEE spork: 0 means asset txs are in maintenance; a nonzero
+    # fee enables them (feature_assets.py uses 25600).
+    env.nodes[0].spork("SPORK_17_QUORUM_DKG_ENABLED", 0)
+    env.nodes[0].spork("SPORK_22_SPECIAL_TX_FEE", SPORK22_FEE)
+    env.wait_for_sporks_same(timeout=60)
+
+    env.log.info("Mining one LLMQ_5_60 quorum")
+    env.mine_quorum()
+
+    env.bump_mocktime(1)
+    env.nodes[0].generate(1)
+    tip = env.nodes[0].getbestblockhash()
+    env.log.info("Waiting for ChainLock on %s" % tip)
+    env.wait_for_chainlocked_block_all_nodes(tip, timeout=120)
+    cl_height = env.nodes[0].getblockcount()
+    env.log.info("ChainLock reached: height=%d hash=%s" % (cl_height, tip))
+
+    # InstantSend lock on a real tx (faucet self-send keeps the relay path
+    # inside the quorum; the wallet E2E suites drive their own txs)
+    addr = env.nodes[0].getnewaddress()
+    txid = env.nodes[0].sendtoaddress(addr, 1)
+    env.log.info("Waiting for InstantSend lock on %s" % txid)
+    env.wait_for_instantlock(txid, node=env.nodes[0], expected=True, timeout=120)
+    tx = env.nodes[0].getrawtransaction(txid, True)
+    env.log.info("IS lock reached: txid=%s instantlock=%s" % (txid, tx.get("instantlock")))
+
+    # KEEP mocktime ON for the env's whole life (do NOT disable_mocktime()).
+    # Quorums expire with block time: jumping to wall-clock here would leave
+    # every quorum years stale, so none could InstantSend-lock new txs -- and
+    # a special (asset) tx only enters a block once IS-locked (BlockAssembler
+    # ::TestPackageTransactions -> IsTxSafeForMining rejects anything not
+    # locked and younger than WAIT_FOR_ISLOCK_TIMEOUT=600s). With mocktime on,
+    # block time creeps +1s/block (nTimePrev+1), the quorums stay valid, and
+    # mine_until_confirmed() waits for the IS lock before mining each tx.
+    env.sync_all()
+
+    write_env_json(env, p2p_ports, rpc_ports, txid, tx, tip, cl_height, t_start)
+    duration = time.monotonic() - t_start
+    env.log.info("RL_ENV READY duration=%.1fs env_json=%s" % (duration, ENV_JSON))
+    print("RL_ENV READY duration=%.1fs" % duration, flush=True)
+
+    # Stay running until killed (SIGTERM/SIGINT set SHUTDOWN via handler).
+    hb = 0
+    while not SHUTDOWN[0]:
+        time.sleep(1)
+        hb += 1
+        if hb % 30 == 0:
+            env.log.info("RL_ENV alive: tip=%s" % env.nodes[0].getblockcount())
+
+
+def cmd_serve():
+    # A stale ready-marker from a previous run would fool the `up` parent.
+    if os.path.isfile(ENV_JSON):
+        os.remove(ENV_JSON)
+
+    bin_path = find_raptoreumd()
+    check_source_checkout()
+    ext_dir = ensure_raptoreum_hash()
+    os.makedirs(RUN_ROOT, exist_ok=True)
+    seed = pick_portseed()
+    tmpdir = os.path.join(RUN_ROOT, "run-%d" % int(time.time()))
+    if os.path.exists(tmpdir):
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    # Framework resolves binaries from config.ini's BUILDDIR; the env vars win.
+    os.environ["BITCOIND"] = bin_path
+    cli = os.path.join(SRC_DIR, "src", "raptoreum-cli")
+    if os.path.isfile(cli):
+        os.environ["BITCOINCLI"] = cli
+
+    sys.path.insert(0, FRAMEWORK_DIR)
+    sys.path.insert(0, ext_dir)  # raptoreum_hash extension
+    from test_framework.test_framework import RaptoreumTestFramework
+    from test_framework.util import p2p_port, rpc_port, PortSeed
+
+    PortSeed.n = seed
+    p2p_ports = [p2p_port(i) for i in range(NUM_NODES)]
+    rpc_ports = [rpc_port(i) for i in range(NUM_NODES)]
+
+    class RLEnv(RaptoreumTestFramework):
+        def set_test_params(self):
+            self.set_raptoreum_test_params(NUM_NODES, MN_COUNT, fast_dip3_enforcement=True)
+
+        def run_test(self):
+            run_env_test(self, p2p_ports, rpc_ports)
+
+    def handle_signal(signum, _frame):
+        log("runner got signal %d — shutting down" % signum)
+        SHUTDOWN[0] = True
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    env = RLEnv()
+    sys.argv = [
+        "rl_env.py",
+        "--tmpdir", tmpdir,
+        "--nocleanup",
+        "--portseed", str(seed),
+        "--loglevel", "INFO",
+    ]
+    log("framework starting (tmpdir=%s, portseed=%d, binary=%s)" % (tmpdir, seed, bin_path))
+    env.main()  # runs setup/run_test/idle, stops nodes, sys.exit(0/1)
+
+
+# ------------------------------------------------------------------ up / down
+
+def cmd_down(verbose=True):
+    envj = load_env_json()
+    if envj is None:
+        killed = kill_stray_nodes()
+        if verbose:
+            log("no %s; killed %d stray node(s)" % (ENV_JSON, killed))
+        return 0
+
+    runner = envj.get("runner_pid", 0)
+    if pid_alive(runner):
+        if verbose:
+            log("stopping runner pid %d" % runner)
+        kill_pid_tree(runner, signal.SIGTERM, timeout=30)
+    for n in envj.get("nodes", []):
+        if pid_alive(n.get("pid") or 0):
+            kill_pid_tree(n["pid"], signal.SIGTERM, timeout=10)
+    killed = kill_stray_nodes()
+
+    tmpdir = envj.get("tmpdir")
+    if tmpdir and os.path.isdir(tmpdir):
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    if os.path.isfile(ENV_JSON):
+        os.remove(ENV_JSON)
+    if verbose:
+        cl = envj.get("chainlock") or {}
+        log(
+            "regtest env DOWN (last CL block %s @ %s; %d stray node(s) killed)"
+            % (cl.get("block_hash"), cl.get("height"), killed)
+        )
+    return 0
+
+
+def cmd_up():
+    t0 = time.monotonic()
+    if load_env_json() is not None or kill_stray_nodes_probe():
+        log("existing env found — tearing down before a fresh start")
+        cmd_down(verbose=False)
+
+    os.makedirs(RUN_ROOT, exist_ok=True)
+    logf = open(LOG_FILE, "ab")
+    child = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_serve"],
+        stdout=logf,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    log("runner started (pid %d); waiting for CL block + IS lock (watchdog %ds)"
+        % (child.pid, READY_TIMEOUT_S))
+
+    state = {"offset": 0}
+    deadline = t0 + READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        envj = load_env_json()
+        if envj is not None and envj.get("ready"):
+            duration = time.monotonic() - t0
+            if duration > READY_TIMEOUT_S:
+                die("env ready but took %.0fs (> %ds limit)" % (duration, READY_TIMEOUT_S))
+            cl = envj["chainlock"]
+            isl = envj["islock"]
+            q = envj["quorum"]
+            log(
+                "regtest env UP in %.1fs — CL block %s @ %s, quorum %s, IS-locked tx %s (instantlock=%s)"
+                % (
+                    duration,
+                    cl.get("block_hash"),
+                    cl.get("height"),
+                    (q.get("hash") or "?")[:16],
+                    isl.get("txid"),
+                    isl.get("instantlock"),
+                )
+            )
+            log("ports: " + ", ".join(
+                "node%d p2p=%d rpc=%d" % (n["idx"], n["p2p_port"], n["rpc_port"])
+                for n in envj["nodes"]
+            ))
+            log("env json: %s (runner pid %d — `xtask regtest down` stops it)" % (ENV_JSON, envj.get("runner_pid")))
+            print(
+                "regtest UP duration=%.1fs chainlock=%s@%s islock=%s"
+                % (duration, cl.get("block_hash"), cl.get("height"), isl.get("txid")),
+                flush=True,
+            )
+            return 0
+        if child.poll() is not None:
+            log("runner exited early (code %s) — log tail:\n%s" % (child.returncode, tail_text(LOG_FILE)))
+            return 1
+        chunk = read_new_lines(LOG_FILE, state)
+        if chunk:
+            sys.stdout.write(chunk)
+            sys.stdout.flush()
+        time.sleep(1)
+
+    log("watchdog: env not ready after %ds — killing runner" % READY_TIMEOUT_S)
+    kill_pid_tree(child.pid, signal.SIGKILL, timeout=5)
+    kill_stray_nodes()
+    if os.path.isfile(ENV_JSON):
+        os.remove(ENV_JSON)
+    log("log tail:\n" + tail_text(LOG_FILE))
+    return 1
+
+
+def kill_stray_nodes_probe():
+    """True if any raptoreumd from this RUN_ROOT is still around."""
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % entry, "rb") as f:
+                cmd = f.read().replace(b"\x00", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if "raptoreumd" in cmd and RUN_ROOT in cmd:
+            return True
+    return False
+
+
+# ----------------------------------------------------------------- operational verbs
+
+def cmd_status():
+    envj = load_env_json()
+    if envj is None:
+        print(json.dumps({"up": False}))
+        return 3
+    f = envj["faucet"]
+    up = bool(pid_alive(envj.get("runner_pid", 0)))
+    info = {"up": up, "runner_pid": envj.get("runner_pid")}
+    if up:
+        try:
+            height = faucet_rpc(envj, "getblockcount", timeout=10)
+            tip = faucet_rpc(envj, "getbestblockhash", timeout=10)
+            blk = faucet_rpc(envj, "getblock", tip, timeout=10)
+            qlist = faucet_rpc(envj, "quorum", "list", timeout=10)
+            info.update(
+                {
+                    "height": height,
+                    "tip": tip,
+                    "tip_chainlock": bool(blk.get("chainlock")),
+                    "quorums_llmq_test": qlist.get("llmq_test"),
+                    "faucet_balance": f.get("balance"),
+                    "sporks_enabled": envj.get("sporks_enabled"),
+                }
+            )
+        except Exception as e:  # node answering slowly / RPC hiccup
+            info["error"] = str(e)
+            up = False
+    print(json.dumps(info, indent=2))
+    return 0 if up else 3
+
+
+def cmd_mine(args):
+    if len(args) != 1:
+        die("usage: mine N")
+    n = int(args[0])
+    if n < 1:
+        die("N must be >= 1")
+    envj = require_env_json()
+    addr = faucet_rpc(envj, "getnewaddress")
+    hashes = faucet_rpc(envj, "generatetoaddress", n, addr)
+    log("mined %d block(s); tip=%s" % (n, hashes[-1]))
+    print("mined %d blocks; tip=%s" % (n, hashes[-1]), flush=True)
+    return 0
+
+
+def cmd_fund(args):
+    if len(args) != 2:
+        die("usage: fund ADDR AMT")
+    addr, amt = args[0], float(args[1])
+    envj = require_env_json()
+    txid = faucet_rpc(envj, "sendtoaddress", addr, amt)
+    log("faucet sent %s RTM to %s (txid=%s)" % (amt, addr, txid))
+    t0 = time.monotonic()
+    locked = None
+    while time.monotonic() - t0 < 60:
+        try:
+            locked = bool(faucet_rpc(envj, "getrawtransaction", txid, True, timeout=10).get("instantlock"))
+            if locked:
+                break
+        except Exception:
+            pass
+        # IS relay runs on the mocked clock: advance it each poll, as the
+        # framework's wait_for_instantlock does (bump 3s per 0.5s poll).
+        mock_bump(envj, 3)
+        time.sleep(0.5)
+    log("IS lock: %s (%.0fs)" % ("yes" if locked else "not within 60s", time.monotonic() - t0))
+    print("fund ok txid=%s instantlock=%s" % (txid, bool(locked)), flush=True)
+    return 0
+
+
+def cmd_mocktime(args):
+    if len(args) != 1:
+        die("usage: mocktime SECS (advance chain time by SECS from the tip; 0 = real time)")
+    secs = int(args[0])
+    envj = require_env_json()
+    if secs == 0:
+        target = 0  # wall-clock time (stales the quorums; use deliberately)
+    else:
+        # Advance from the tip's block time (the chain's "now" under mocktime),
+        # NOT from wall-clock: jumping to real time would expire the quorums and
+        # break IS locking of new txs. This fork's getblockchaininfo has no
+        # "time" key, so read it from the tip block itself; and setmocktime
+        # takes SECONDS (util/time.cpp stores the value as-is — no *1000).
+        tip = faucet_rpc(envj, "getbestblockhash")
+        base = faucet_rpc(envj, "getblock", tip)["time"]
+        target = int(base + secs)
+    for n in envj["nodes"]:
+        rpc(n["rpc_port"], n["rpc_user"], n["rpc_password"], "setmocktime", target)
+    fresh = dict(envj or {})
+    fresh["mocktime"] = target
+    atomic_write_json(ENV_JSON, fresh)
+    log("mocktime set to %s on %d node(s)" % (target, len(envj["nodes"])))
+    print("mocktime=%d" % target, flush=True)
+    return 0
+
+
+def ensure_assets_ready(envj):
+    """Bring the env to a state where asset RPCs work (idempotent).
+
+    Assets need two gates open:
+    1. Round Voting (the update behind Updates().IsAssetsActive) — active by
+       ASSET_CHAIN_HEIGHT on regtest (feature_assets.py mines to 830).
+    2. SPORK_22_SPECIAL_TX_FEE nonzero (0 = "Under maintenance").
+    """
+    info = faucet_rpc(envj, "getblockchaininfo", timeout=60)
+    status = ((info.get("rip1_softforks") or {}).get("Round Voting") or {}).get("status")
+    h = info.get("blocks", 0)
+    if status != "active":
+        log("assets: Round Voting %r at height %d — mining to %d" % (status, h, ASSET_CHAIN_HEIGHT))
+        addr = faucet_rpc(envj, "getnewaddress")
+        # Bare generatetoaddress batches pin the mock clock while block time
+        # advances, so no DKG session completes: the height-150 quorum would be
+        # stale by 830 (signingActiveQuorumCount * dkgInterval = 60 blocks), so
+        # special txs never IS-lock (IsTxSafeForMining). Sessions run on the
+        # mocked clock, so mine one full session window per batch and advance
+        # the mock clock ahead of it (the framework's mine_quorum bumps per
+        # phase) — a quorum then commits inside every window and fresh signing
+        # quorums exist by the asset gate.
+        while h < ASSET_CHAIN_HEIGHT:
+            batch = min(LLMQ_TEST_DKG_INTERVAL, ASSET_CHAIN_HEIGHT - h)
+            mock_bump(envj, 3)
+            faucet_rpc(envj, "generatetoaddress", batch, addr)
+            h += batch
+            time.sleep(0.5)  # let the DKG phase handler process the window
+        status = ((faucet_rpc(envj, "getblockchaininfo", timeout=60).get("rip1_softforks") or {}).get("Round Voting") or {}).get("status")
+        log("assets: chain at %d, Round Voting %r" % (h, status))
+        if status != "active":
+            die("assets: Round Voting still %r at height %d (need ~%d+)" % (status, h, ASSET_CHAIN_HEIGHT))
+    spk = faucet_rpc(envj, "spork", "show")
+    if spk.get("SPORK_22_SPECIAL_TX_FEE", 0) == 0:
+        log("assets: opening SPORK_22 (fee %d)" % SPORK22_FEE)
+        faucet_rpc(envj, "spork", "SPORK_22_SPECIAL_TX_FEE", SPORK22_FEE)
+        time.sleep(3)  # let the spork propagate to the mesh
+
+
+def cmd_create_asset(args):
+    if not args:
+        die("usage: create-asset NAME [--maxmint N] [--decimals D] [--nft]")
+    envj = require_env_json()
+    ensure_assets_ready(envj)
+    name = args[0].upper()  # root assets must be uppercase
+    opts = {"maxmint": 1000, "decimals": 2, "nft": False}
+    i = 1
+    while i < len(args):
+        if args[i] == "--maxmint":
+            opts["maxmint"] = int(args[i + 1]); i += 2
+        elif args[i] == "--decimals":
+            opts["decimals"] = int(args[i + 1]); i += 2
+        elif args[i] == "--nft":
+            opts["nft"] = True; i += 1
+        else:
+            die("unknown option %s" % args[i])
+    owner = faucet_rpc(envj, "getnewaddress")
+    payload = {
+        "name": name,
+        "updatable": True,
+        "is_root": True,
+        "isunique": opts["nft"],
+        "decimalpoint": opts["decimals"],
+        "maxMintCount": opts["maxmint"],
+        "referenceHash": "",
+        "type": 0,
+        "targetAddress": owner,
+        "issueFrequency": 0,
+        "amount": 100,
+        "ownerAddress": owner,
+    }
+    # createasset takes params[0] as a JSON *object* (request.params[0].get_obj()).
+    res = faucet_rpc(envj, "createasset", payload)
+    txid = res.get("txid") if isinstance(res, dict) else res
+    if not mine_until_confirmed(envj, txid):
+        die("create-asset: tx %s still unconfirmed (not IS-locked?)" % txid)
+    la = faucet_rpc(envj, "listassets")
+    log("created asset %r (txid=%s) — listassets=%d entry(ies)" % (name, txid, len(la)))
+    print("create-asset ok name=%s txid=%s" % (name, txid), flush=True)
+    return 0
+
+
+def cmd_mint_asset(args):
+    """Mint the asset's distribution `amount` to its target address.
+
+    `create-asset` only writes asset metadata (a CNewAssetTx) — with the
+    default type=0 (manual) distribution nothing is issued until someone
+    mints. This is the prerequisite for `send-asset`: the faucet wallet must
+    hold the asset (and RTM for the special-tx fee) before it can transfer.
+    """
+    if len(args) != 1:
+        die("usage: mint-asset ASSETID (the txid `create-asset` returned)")
+    envj = require_env_json()
+    ensure_assets_ready(envj)
+    asset_id = args[0]
+    res = faucet_rpc(envj, "mintasset", asset_id)
+    txid = res.get("txid") if isinstance(res, dict) else res
+    if not mine_until_confirmed(envj, txid):
+        die("mint-asset: mint tx %s still unconfirmed (not IS-locked?)" % txid)
+    log("minted asset %s (txid=%s)" % (asset_id, txid))
+    print("mint-asset ok asset=%s txid=%s" % (asset_id, txid), flush=True)
+    return 0
+
+
+def cmd_send_asset(args):
+    if len(args) < 3:
+        die("usage: send-asset ASSETID AMOUNT ADDRESS [change_address [asset_change_address]]")
+    envj = require_env_json()
+    ensure_assets_ready(envj)
+    params = [args[0], float(args[1]), args[2]] + args[3:]
+    txid = faucet_rpc(envj, "sendasset", *params)
+    if not mine_until_confirmed(envj, txid):
+        die("send-asset: send tx %s still unconfirmed (not IS-locked?)" % txid)
+    log("sent asset %s x%s to %s (txid=%s)" % (args[0], args[1], args[2], txid))
+    print("send-asset ok txid=%s" % txid, flush=True)
+    return 0
+
+
+def cmd_e2e():
+    """G1 smoke (PLAN §9.5): env up, tip ChainLocked, a fresh tx IS-locks."""
+    envj = load_env_json()
+    if envj is None or not envj.get("ready") or not pid_alive(envj.get("runner_pid", 0)):
+        log("env not up — starting it (blocking until ready)")
+        rc = cmd_up()
+        if rc != 0:
+            return rc
+        envj = load_env_json()
+
+    f = envj["faucet"]
+    tip = faucet_rpc(envj, "getbestblockhash", timeout=30)
+    blk = faucet_rpc(envj, "getblock", tip, timeout=30)
+    if not blk.get("chainlock"):
+        log("tip not chainlocked yet — mining 1 block")
+        faucet_rpc(envj, "generatetoaddress", 1, faucet_rpc(envj, "getnewaddress"))
+        tip = faucet_rpc(envj, "getbestblockhash", timeout=30)
+    # A fresh block's ChainLock arrives on the mocked clock (the framework's
+    # wait_for_chainlocked_block bumps 1s per poll), so poll with bumps instead
+    # of a single immediate re-check.
+    t0 = time.monotonic()
+    while not blk.get("chainlock") and time.monotonic() - t0 < 60:
+        mock_bump(envj, 1)
+        time.sleep(0.5)
+        blk = faucet_rpc(envj, "getblock", tip, timeout=30)
+    if not blk.get("chainlock"):
+        die("e2e: tip %s is not chainlocked" % tip)
+    log("e2e: tip %s @ %s is chainlocked" % (tip, blk.get("height")))
+
+    addr = faucet_rpc(envj, "getnewaddress")
+    txid = faucet_rpc(envj, "sendtoaddress", addr, 1)
+    t0 = time.monotonic()
+    locked = False
+    while time.monotonic() - t0 < 120:
+        try:
+            locked = bool(faucet_rpc(envj, "getrawtransaction", txid, True, timeout=10).get("instantlock"))
+            if locked:
+                break
+        except Exception:
+            pass
+        # IS relay runs on the mocked clock: advance it each poll, as the
+        # framework's wait_for_instantlock does (bump 3s per 0.5s poll).
+        mock_bump(envj, 3)
+        time.sleep(0.5)
+    if not locked:
+        die("e2e: tx %s did not IS-lock within 120s (env may need `mine N` for a fresh quorum)" % txid)
+    log("e2e: fresh tx %s IS-locked in %.1fs" % (txid, time.monotonic() - t0))
+    print("regtest e2e OK: tip chainlocked, fresh tx IS-locked (env left running)", flush=True)
+    return 0
+
+
+# ----------------------------------------------------------------------- main
+
+def usage():
+    print(__doc__)
+    return 1
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help"):
+        return usage()
+    verb, rest = argv[0], argv[1:]
+
+    if verb == "_serve":
+        # The framework (mininode.py) needs asyncore — re-exec under a python
+        # that still ships it before anything imports test_framework.
+        py = find_framework_python()
+        if py and os.path.realpath(py) != os.path.realpath(sys.executable):
+            log("re-execing _serve under %s (current %s lacks asyncore)" % (py, sys.executable))
+            os.execv(py, [py, os.path.abspath(__file__), "_serve"])
+        cmd_serve()
+        return 0
+
+    table = {
+        "up": lambda rest: cmd_up(),
+        "down": lambda rest: cmd_down(),
+        "status": lambda rest: cmd_status(),
+        "mine": cmd_mine,
+        "fund": cmd_fund,
+        "mocktime": cmd_mocktime,
+        "create-asset": cmd_create_asset,
+        "mint-asset": cmd_mint_asset,
+        "send-asset": cmd_send_asset,
+        "e2e": lambda rest: cmd_e2e(),
+    }
+    fn = table.get(verb)
+    if fn is None:
+        die("unknown verb %r (up|down|status|mine|fund|mocktime|create-asset|send-asset|e2e)" % verb)
+    return fn(rest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

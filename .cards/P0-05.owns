@@ -1,0 +1,19 @@
+# P0-05 — tools/regtest/rl_env.py + xtask regtest (live regtest with CL + IS)
+
+tools/regtest/rl_env.py
+tools/regtest/regtest-env.json
+xtask/src/regtest.rs
+# P0-01 stub replacement: dispatch.rs routes `regtest <verb>` to regtest::run,
+# main.rs gains `mod regtest;` — two-line wiring edits the stub location needs.
+xtask/src/dispatch.rs
+xtask/src/main.rs
+# Card's own acceptance command (the gate runs .cards/P0-05.accept verbatim).
+.cards/P0-05.accept
+# Python tooling: rl_env.py emits __pycache__/ and .pyc when the gate's own
+# py-syntax (py_compile) + acceptance steps run. The gate's owned_check lists
+# untracked non-ignored files, so these bytecode artifacts must be gitignored
+# or the gate can never pass on a Python card. Additive; affects no other card.
+.gitignore
+# P0-05-R's failing-test suite (written by the reviewer, test-only); committed
+# by the P0-05-F fix card alongside the rl_env.py fixes.
+tools/regtest/test_rl_env_review.py
