@@ -5,9 +5,9 @@ local Qwen3.8-27B workers (one per RTX 3090) orchestrated by Hermes kanban.
 
 | | |
 |---|---|
-| Plan version | 1.0 — 2026-10-25 |
+| Plan version | 1.1 — 2026-10-26: mainnet produces no ChainLocks or InstantSend locks, so finality = 6 PoW-verified confirmations (§1.4, §5.13) |
 | Upstream analysed | `Raptor3um/raptoreum` branch `develop` @ `458a069` (committed 2026-10-25), protocol 70220 |
-| Live mainnet probe | 2026-10-25: tip **1,458,817**; ChainLocks + InstantSend sporks active; ElectrumX x1/x2 at tip |
+| Live mainnet probe | 2026-10-25: tip **1,458,817**; ElectrumX x1/x2 at tip. 2026-10-26: ChainLock + InstantSend sporks are on, but **neither is produced** (§1.4) |
 | Repo | `/home/superinodez/src/raptor-lite` (WSL2 Ubuntu 24.04, ext4), branch `main` |
 | Local origin | `/home/superinodez/git/raptor-lite.git` (bare) — workers push here; you push phases to GitHub |
 | License | MIT; Slint used under its royalty-free license (attribution in About) |
@@ -23,11 +23,12 @@ Appendix A is the `AGENTS.md` every worker loads; Appendix B is the card templat
 
 | Topic | Decision | What it implies |
 |---|---|---|
-| Client type | Light client (SPV). Never downloads or validates full blocks. | Seconds-to-minutes sync instead of days; trust anchored in checkpoints + PoW sampling + ChainLocks. |
-| Trust model | **P2P first.** Talks to smartnodes/peers directly, verifies headers, the smartnode list and ChainLocks. ElectrumX is an **optional accelerator** whose answers are always proven against our own headers. | Wallet keeps working if x1/x2.raptoreum.com disappear. Full-history restore over P2P takes minutes; with Electrum, seconds. |
+| Client type | Light client (SPV). Never downloads or validates full blocks. | Seconds-to-minutes sync instead of days; trust anchored in checkpoints + verified GhostRider PoW + multi-peer tip agreement (+ ChainLocks if the network ever produces them again). |
+| Trust model | **P2P first.** Talks to smartnodes/peers directly, verifies headers (GhostRider PoW, DGW), the smartnode list, and ChainLocks when the network produces them. ElectrumX is an **optional accelerator** whose answers are always proven against our own headers. | Wallet keeps working if x1/x2.raptoreum.com disappear. Full-history restore over P2P takes minutes; with Electrum, seconds. |
+| Finality | **6 confirmations** (Core wallet's `RecommendedNumConfirmations`), on PoW-verified headers and a tip ≥ 3 peers agree on (§5.13). A verified *live* ChainLock finalizes at once. | Mainnet has produced no ChainLock since height 1,122,354 and no InstantSend locks (§1.4): payments are Pending until mined, Final ~12 min later. |
 | Platforms | Desktop v1 (Linux, Windows; macOS via CI after the first GitHub push). Core API kept mobile-ready. | No desktop-only assumptions below `rl-gui`. Android/iOS later through Slint's mobile backends. |
 | UI | **Slint 1.18** (native, all-Rust). | Less model training data than web stacks → cookbook + component kit + headless UI tests are mandatory (§7.5). |
-| v1 RTM features | Send/receive, InstantSend, ChainLocks, **Futures**, **Assets: hold & send**. | Deferred: asset create/mint, smartnode tools, hardware wallets. |
+| v1 RTM features | Send/receive, **Futures**, **Assets: hold & send**. InstantSend and ChainLocks are implemented (tested on regtest) and appear only when the network produces them. | Deferred: asset create/mint, smartnode tools, hardware wallets. |
 | Migration | BIP39 seed restore on Core's path `m/44'/200'/…`, single WIF import, **`dumpwallet` file import**. | No Berkeley-DB `wallet.dat` parser. |
 | Privacy | Hardened bloom filters + optional **SOCKS5/Tor proxy**. | Embedded Tor (arti) is post-v1. |
 | Outbound services | Fiat price, update check and IPFS asset previews **on by default**, each with a toggle; all routed through SOCKS5 when set. | Onboarding states plainly what is contacted. |
@@ -87,7 +88,13 @@ RPC server, Berkeley-DB wallets, Qt.
 - **Every smartnode must serve BIP37 bloom filters** (`init.cpp`: "Smartnode must have bloom filters
   enabled"). The probed DNS-seed node advertised `NODE_NETWORK | NODE_BLOOM | NODE_NETWORK_LIMITED`.
   → BIP37 SPV works network-wide, and the smartnode list is a large, collateral-backed peer pool.
-- **ChainLocks active since 2024-05-13, InstantSend since 2024-11-08** (live spork values).
+- **ChainLocks and InstantSend are switched on but not produced.** Sporks 19 and 2 have been on since
+  2024-05-13 and 2024-11-08, but (checked 2026-10-26) the newest ChainLock any node holds is at height
+  **1,122,354** (~July 2025), and ElectrumX reports `instantlock=False`, `instantlock_internal=False` and
+  `chainlock=False` on every recent ordinary tx checked (12 txs at 15–54 confirmations; 130 type-0 txs in
+  the last 400 blocks). A 5-minute P2P listen saw no `isdlock` or new `clsig` announcements. Quorum
+  commitments (type 6, ~0.7 per block) are still mined: the LLMQ machinery runs but does not sign.
+  Raptor Lite therefore cannot rely on either; finality comes from confirmations (§5.13).
 - **BIP157/158 is not served.** `src/index/blockfilterindex.cpp` exists in-tree but isn't wired to P2P —
   a cheap upstream PR later (§12).
 - **Official ElectrumX** (fork `Raptor3um/electrumx-RTM`, ElectrumX 1.16, protocol 1.4) live at
@@ -287,7 +294,11 @@ LLMQ types (`src/llmq/quorums_parameters.h`):
 | 101 | `LLMQ_TEST_V17` | | 3 / 2 | | |
 
 > Mainnet quorums are far smaller than Dash's (12-of-20 for ChainLocks, **2-of-3 for InstantSend**).
-> The UI therefore calls an IS lock "Instant" and reserves "Final" for ChainLocked (§6.3).
+> The UI therefore calls an IS lock "Instant", never "Final" (§6.3).
+>
+> **Mainnet status 2026-10-26:** no ChainLock since height 1,122,354 and no InstantSend locks at all
+> (§1.4). Everything in this section is still implemented, tested on regtest, and used on mainnet only
+> while the network actually produces it (live-mode detection, §5.7).
 
 Signing primitives (`quorums_signing.cpp`, `quorums_utils.cpp`):
 
@@ -305,7 +316,8 @@ Signing primitives (`quorums_signing.cpp`, `quorums_utils.cpp`):
   otherwise use the current tip (`-1`).
 - **BLS**: Dash **legacy scheme only** (`fLegacyDefault = true`): 48-byte G1 public keys, 96-byte G2
   signatures, legacy (chia) serialization and hash-to-curve. Rust backend: `dash-pkc` (`scheme_chia.rs`,
-  `chia_h2c.rs` over `blst`) — proven against captured mainnet ChainLocks in Phase 0.
+  `chia_h2c.rs` over `blst`) — proven in Phase 0 against the network's best mainnet ChainLock (height
+  1,122,354, verified with the quorum set at its sign height) and live regtest ChainLocks.
 
 ### 3.10 P2P messages Raptor Lite uses
 
@@ -506,13 +518,18 @@ broadcast without `confirm`. The same API is what a future `uniffi` mobile bindi
 
 ```
 embedded checkpoint (in signed binary)
-  └─► headers linked by SHA256d, nBits = DGW(prev 60), PoW sampled (§5.5)
+  └─► headers linked by SHA256d, nBits = DGW(prev 60), GhostRider PoW verified (§5.5)
+        └─► best tip = most work, agreed by ≥ 3 peers on ≥ 2 /16 networks (§5.13)
+              └─► merkleblock proof for our tx (PMT vs header merkle root)        ⇒ CONFIRMED (1+)
+              └─► 6 confirmations, all headers PoW-verified                       ⇒ FINAL
         └─► coinbase CbTx proven in header (partial merkle tree)
               └─► merkleRootMNList / merkleRootQuorums  ─► quorum public keys
-                    └─► ChainLock on tip verified (12-of-20 BLS threshold sig)  ⇒ FINAL
-                    └─► isdlock on tx verified (2-of-3)                          ⇒ INSTANT
-        └─► merkleblock proofs for our txs (PMT vs header merkle root)            ⇒ CONFIRMED
+                    └─► recent ChainLock verified (12-of-20)  ⇒ FINAL at once   (only while CLs are live)
+                    └─► isdlock on tx verified (2-of-3)       ⇒ INSTANT         (only while IS is live)
 ```
+
+On mainnet today only the first branch exists (§1.4); the quorum branch is kept for regtest and for the
+day the network resumes signing.
 
 ### 5.2 Startup sequence
 
@@ -521,7 +538,8 @@ embedded checkpoint (in signed binary)
 3. Header sync to the best tip (§5.4); PoW policy runs behind it (§5.5).
 4. `getmnlistd` from the last verified SML block to `tip − 8`; verify (§3.8); update quorum history.
 5. `getsporks`; verify; cache.
-6. Request/await the ChainLock for the tip; verify; pin.
+6. Fetch the best ChainLock (a `mempool` request makes a node announce it) and verify it. If it is within
+   `CL_LIVE_WINDOW` blocks of the tip, pin it; otherwise run in no-ChainLock mode (§5.7).
 7. Load bloom filters on scan peers; scan merkleblocks from the wallet's `scanned_height` (or birthday).
 8. `mempool`, then steady state: `sendheaders` announcements → fetch filtered block; `inv` for
    `clsig`/`isdlock`/`tx` → fetch + verify.
@@ -546,7 +564,9 @@ embedded checkpoint (in signed binary)
 - **Full history:** segmented parallel download — each 10k-block segment between consecutive embedded
   checkpoints goes to a different peer (`getheaders` locator = segment start; must end exactly at the next
   checkpoint hash). Segments verify independently, so 8 peers fetch ~117 MB of headers concurrently.
-- Fork choice: most chainwork, but **never reorg below a ChainLocked block**.
+- Fork choice: most chainwork, and never reorg below a ChainLocked block (only matters while ChainLocks
+  are live). A reorg that removes a block with ≥ `FINALITY_DEPTH` confirmations should not happen without
+  an attack: it raises a `Warning`, marks affected txs Pending again and logs both branches.
 
 ### 5.5 PoW verification policy
 
@@ -556,7 +576,7 @@ GhostRider is expensive by design. Policy (constants finalized in ADR-0002 from 
 |---|---|
 | Headers before the newest embedded checkpoint | Linkage + DGW only (PoW was fully verified at build time). |
 | Last `TIP_WINDOW = 720` headers (≈ 1 day) and every new header | **Always** full GhostRider verification before the header counts toward "synced". |
-| Other post-checkpoint headers | Random sample `1/SAMPLE` (start at 1/32) verified in the background; any failure → ban peer, drop branch, resync from another peer. |
+| Other post-checkpoint headers | **All** verified in the background, newest first (with no ChainLocks, PoW is the only thing that makes these blocks expensive to fake). A tx becomes Final only once every header from the newest checkpoint through its 6th confirmation has passed. Any failure → ban peer, drop branch, resync from another peer. |
 | "Paranoid" setting (off by default) | Verify everything, in the background. |
 
 ### 5.6 Smartnode list and quorums
@@ -572,8 +592,13 @@ GhostRider is expensive by design. Policy (constants finalized in ADR-0002 from 
 
 Accept a `clsig` when: header at `nHeight` is known and equals `blockHash` (or fetch headers first),
 quorum selected per §3.9 verifies the signature, and `nHeight` ≥ the last ChainLock. Effects: mark the
-block and ancestors final, prune competing branches, emit `Tip { chainlocked: true }`. A tip that hasn't
-received a ChainLock within 15 minutes produces a `Warning`, not an error.
+block and ancestors final, prune competing branches, emit `Tip { chainlocked: true }`.
+
+**Live-mode detection.** ChainLocks count as live only while the best verified ChainLock is within
+`CL_LIVE_WINDOW` = 24 blocks (~48 min) of the tip. Otherwise the client runs in no-ChainLock mode:
+finality comes from depth (§5.13), nothing waits for or warns about missing ChainLocks, and Settings →
+Network shows "ChainLocks: not produced by the network (last at height N)". Fresh ChainLocks switch the
+mode back automatically.
 
 ### 5.8 Wallet discovery: hardened bloom scanning
 
@@ -596,6 +621,8 @@ received a ChainLock within 15 minutes produces a `Warning`, not an error.
 - After `filterload`, send `mempool`. Unconfirmed txs from a single peer are "Unverified" until a second
   peer relays them, an IS lock verifies, or a block includes them.
 - `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
+  InstantSend gets the same live-mode treatment as ChainLocks: nothing ever waits for a lock, and
+  "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
 - Own broadcasts go to 2 peers; success = `inv` echo from a third peer or an IS lock. Rebroadcast on new
   connections until mined; drop after 48 h if never seen (user is told).
 
@@ -621,10 +648,26 @@ recomputed from the new heights.
 | Attacker | Can | Cannot / mitigation |
 |---|---|---|
 | One malicious peer | Withhold txs; send junk; delay | Fake a confirmed tx (PMT + header proof); fake finality (BLS). Multi-peer scans and re-scans catch withholding. |
-| Eclipse (all peers hostile) | Feed a private chain with real-looking headers | Can't pass the tip-window PoW at real difficulty or forge a 12-of-20 ChainLock; missing ChainLocks raise a warning; Electrum header cross-check (when enabled) detects divergence. |
+| Eclipse (all peers hostile) | Feed a private chain with real-looking headers | Must mine every fed block at real GhostRider difficulty (we verify it), and at least 6 of them to make a tx Final. Peer diversity (≥ 2 /16s, smartnode peers), tip agreement (§5.13) and the Electrum tip cross-check (when enabled) make a full eclipse hard. Without ChainLocks this is the main residual risk: the same one Core's own wallet accepts. |
 | Electrum operator | Withhold history, lie about mempool | Can't fake confirmed txs (proofs); P2P remains source of truth. |
 | Network observer | See you use Raptoreum; correlate addresses via bloom filters | SOCKS5/Tor, high fp rate, partitioned filters. Residual risk is documented. |
-| Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; merchant-grade finality = ChainLock (12 of 20). |
+| Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; Final needs 6 confirmations (or a live 12-of-20 ChainLock). Moot while mainnet produces no IS locks. |
+
+### 5.13 Finality without ChainLocks
+
+- **Confirmed** = in a block on our best chain, with a verified merkleblock proof.
+- **Final** = `FINALITY_DEPTH` = **6** confirmations (Core wallet's `RecommendedNumConfirmations`,
+  `src/qt/transactionrecord.h:112`), every header from the newest checkpoint through the 6th confirmation
+  PoW-verified (§5.5), on a tip the peers agree on (below). A verified live ChainLock (§5.7) makes a block
+  Final immediately.
+- **Tip agreement:** "Synced" requires ≥ `MIN_TIP_PEERS` = 3 handshaked peers on ≥ 2 distinct /16
+  networks (smartnodes preferred) whose announced tips are on our best chain or within 2 blocks of it. If
+  peers disagree, follow most work, raise a `Warning`, and fetch headers from 2 more peers. With Electrum
+  enabled, its tip header is one more cross-check.
+- Coinbase/smartnode rewards still need 100 confirmations (maturity) before they can be spent.
+- Constants live in `rl-spv::params`, one table per network (`FINALITY_DEPTH = 6`, `CL_LIVE_WINDOW = 24`,
+  `MIN_TIP_PEERS = 3`). Regtest tests both modes: sporks 2 and 19 on (Instant/ChainLock paths) and off
+  (mainnet behaviour).
 
 ---
 
@@ -654,9 +697,9 @@ recomputed from the new heights.
 ### 6.3 Transaction and coin states
 
 ```
-Unverified ─(2nd peer / own broadcast)→ Pending ─(isdlock ok)→ Instant ─(in block)→ Confirmed(n) ─(ChainLock)→ Final
-     │                                     │                       │                     │
-     └──────────────(conflict seen / dropped 48 h)──────────→ Conflicted / Dropped       └─(reorg)→ Pending
+Unverified ─(2nd peer / own broadcast)→ Pending ───────────(in block)───────────→ Confirmed(n) ─(n ≥ 6, PoW-verified; or live ChainLock)→ Final
+     │                                     └─(isdlock verified; only while IS is live)→ Instant ─(in block)─┘          │
+     └──────────────(conflict seen / dropped 48 h)──────────→ Conflicted / Dropped                       └─(reorg)→ Pending
 ```
 
 Coin flags, independent of tx state: `Immature` (coinbase < 100 conf), `FutureLocked { until_height,
@@ -665,7 +708,8 @@ an RTM input), `Frozen` (user coin control).
 
 ### 6.4 Balances shown
 
-- **Available** = Confirmed + Final + Instant (incoming) + own unconfirmed change.
+- **Available** = Confirmed + Final + Instant (incoming) + own unconfirmed change. With InstantSend off
+  (mainnet today), incoming funds become Available at 1 confirmation (~2 min) and Final at 6.
 - **Pending** = Unverified + Pending incoming.
 - **Locked** = FutureLocked + Immature, each with the next unlock time.
 - Assets are listed separately per asset ID (name, decimals, NFT IDs).
@@ -737,9 +781,9 @@ desktop; dark and light themes; animations 150–200 ms, never blocking input.
 | Screen | Contents |
 |---|---|
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday, Private vs Fast, path preset) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
-| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · Final #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
+| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
 | Activity | Filterable list; status badges Unverified/Pending/Instant/Confirmed n/Final; futures countdowns; asset rows |
-| Tx detail | Amounts, fee breakdown, confirmations, IS/CL proof status, inputs/outputs, label, explorer link (opt-in) |
+| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), IS/CL proof when one exists, inputs/outputs, label, explorer link (opt-in) |
 | Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander, review sheet with full fee breakdown, password confirm |
 | Receive | QR, address, copy, new address, label, amount request → URI |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
@@ -865,8 +909,8 @@ Changing a vector requires a **vector card** that states provenance; review card
 | `dumpwallet/` real dump files (regtest + offline mainnet-mode) | node RPC | P2-B3 |
 | `sporks/` captured live spork messages | `tools/vectors/capture_p2p.py` | P3-A3 |
 | `mnlistdiff/` full + incremental diffs with expected roots | P2P capture (mainnet) + regtest | P1-A2, P3-A1 |
-| `clsig/` mainnet ChainLocks + the quorum keys at sign height | P2P capture | P0-04, P3-A2 |
-| `isdlock/` regtest locks (+ mainnet opportunistic) | regtest harness | P3-A5 |
+| `clsig/` the network's best mainnet ChainLock (height 1,122,354; none newer exist) + the quorum keys at its sign height; live ChainLocks from regtest | P2P capture (`mempool` → best-ChainLock `inv` → `getdata`) + regtest harness | P0-04, P3-A2 |
+| `isdlock/` regtest locks only (mainnet produces none) | regtest harness | P3-A5 |
 | `bloom/` BIP37 vectors + Raptoreum-captured filterload | BIP37 + capture | P3-A4 |
 | `assets/` transfer scripts (short + PUSHDATA1 forms), NewAsset payloads | regtest `createasset`/`sendasset` | P1-B2, P4-B2/B3 |
 | `futures/` future txs + spendability timeline | regtest | P4-B1 |
@@ -885,11 +929,14 @@ Changing a vector requires a **vector card** that states provenance; review card
 
 ### 9.4 Mainnet suites
 
-- `mainnet-ro` (from P2): handshake ≥ 3 peers; header sync newest-checkpoint → tip within budget; SML roots
-  verify; ≥ 1 live ChainLock verifies within 10 min; the **watch set** — 3 public mainnet addresses with
+- `mainnet-ro` (from P2): handshake ≥ 3 peers; header sync newest-checkpoint → tip within budget; tip
+  agreement across ≥ 3 peers on ≥ 2 /16s; SML roots verify; the network's best ChainLock verifies against
+  its historical quorum and the client reports ChainLocks and InstantSend as not live (a fresh ChainLock or
+  IS lock instead is reported as a notable change, not a failure); the **watch set** — 3 public mainnet addresses with
   10–200 txs each, picked in P0-07 and stored in `test-vectors/mainnet/watch.json`, plus the test wallet's
   xpub from P3 on — has balance and history equal to the live Electrum oracle; bloom privacy stats recorded.
-- `mainnet-spend` (from P3, gated): self-send 0.1 RTM → see it Instant → Confirmed → Final; P4 adds one
+- `mainnet-spend` (from P3, gated): self-send 0.1 RTM → Pending → Confirmed → Final at 6 confirmations
+  (~12 min); P4 adds one
   Future to self (unlock after 2 blocks) and, if the test wallet holds an asset, an asset self-transfer.
 
 ### 9.5 Gates
@@ -1047,7 +1094,7 @@ phase gate".
 | P0-01 | B | — | Workspace bootstrap: 12 crate stubs + `xtask`; `rust-toolchain.toml` (1.95.0, MSRV 1.93), edition 2024, workspace lints, `clippy.toml` disallowed types (+ `allow-unwrap-in-tests = true`), `deny.toml`, `deps-allowlist.toml`, `.cargo/config.toml` (`rustc-wrapper = "sccache"`); `AGENTS.md` (Appendix A verbatim); split §3 into `docs/spec/`; `.cards/` owns-files mechanism; `xtask gate card` / `gate workspace`, `deps-check`, `unsafe-check`, `owned-check`, `vectors lock` / `vectors check`; **pre-wire every other `xtask` subcommand in this plan as a dispatcher** to a crate-owned bin/example or `tools/` script (so lane A never edits `xtask/`); `.gitignore` (`/target`, `.worktrees/`); MIT `LICENSE`; `origin` remote. | `cargo xtask gate workspace` green on stubs |
 | P0-02 | A | P0-01 | `rl-ghostrider`: vendor Core's GhostRider sources exactly as `contrib/ghostrider-py/setup.py` lists them (hash manifest), C shim, `pow_hash()`; build `ghostrider-py`; `tools/vectors/ghostrider/` generator (2,000+ mainnet headers via ElectrumX); benchmark example `crates/rl-ghostrider/examples/gr_bench.rs`. Writes ADR-0002 (PoW policy constants from measured hashes/s per thread). | all GR vectors pass; builds for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu` |
 | P0-03 | B | P0-01 | `tools/regtest/build-raptoreumd.sh` (develop@458a069, idempotent, cached). | `raptoreumd --version` prints 2.0.4.x from the cache path |
-| P0-04 | A | P0-01 | BLS + ChainLock spike: `tools/vectors/capture_p2p.py` (handshake, `getmnlistd` 0→tip−8, wait for `clsig`, save raw); `rl-bls` over `dash-pkc`; Rust test verifies the captured mainnet ChainLock with §3.9 selection. Writes ADR-0003 (BLS backend). | captured clsig verifies; 1-bit tamper fails; selection picks the quorum that verifies |
+| P0-04 | A | P0-01 | BLS + ChainLock spike: `tools/vectors/capture_p2p.py` (handshake; `mempool` to get the node's best-ChainLock `inv`, `getdata` it — height 1,122,354, none newer exist; `getmnlistd` for the quorum set at its sign height; save raw); `rl-bls` over `dash-pkc`; Rust test verifies that ChainLock with §3.9 selection. Writes ADR-0003 (BLS backend). | captured clsig verifies; 1-bit tamper fails; selection picks the quorum that verifies |
 | P0-05 | B | P0-03 | `tools/regtest/rl_env.py` + `xtask regtest …` (§9.3). | `xtask regtest up` reaches a ChainLocked block and an IS-locked tx within 10 min, twice in a row |
 | P0-06 | B | P0-01 | Contract freeze: implement `rl-primitives::{encoding,hash,network,events}`; signatures + docs for all §3 types (`unimplemented!()` bodies allowed only here, tracked by a P1 checklist); `rl-core/src/api.rs` per §4.7. Writes ADR-0001 (layering). | compiles; `missing_docs` clean; reviewer (A) signs off the contract |
 | P0-07 | A | P0-05, P0-06 | Vector corpus v1 (all §9.2 sets; live captures of sporks/mnlistdiff/clsig use P0-04's `capture_p2p.py`) + LOCK; pick the mainnet watch set (`test-vectors/mainnet/watch.json`). | `xtask vectors check` green; each folder has a README with provenance |
@@ -1073,7 +1120,7 @@ phase gate".
 | P2-A2 | A | P1-G | `headers.dat` + `chain.sqlite`, checkpoint format/loader, `HeaderChain` (linkage, chainwork, ChainLock-pinned fork choice). | proptest random forks |
 | P2-A3 | A | P2-A2 | DGW v3 + pre-DGW rule; `next_work_required`. | `dgw/` exact |
 | P2-A4 | A | P2-A2 | PoW policy engine (§5.5) on rayon, cancellation, audit mode. | invalid PoW in tip window always rejected |
-| P2-A5 | A | P2-A1, P2-A3, P2-A4 | Header sync driver (segmented parallel), progress events; checkpoint generator bin `crates/rl-spv/src/bin/gen_checkpoints.rs` behind `xtask gen-checkpoints` (two sources + header-merkle roots + Core list check). | mainnet-ro sync within budget; regtest follows tip |
+| P2-A5 | A | P2-A1, P2-A3, P2-A4 | Header sync driver (segmented parallel), progress events, tip agreement (§5.13); checkpoint generator bin `crates/rl-spv/src/bin/gen_checkpoints.rs` behind `xtask gen-checkpoints` (two sources + header-merkle roots + Core list check). | mainnet-ro sync within budget; regtest follows tip |
 | P2-B1 | B | P1-G | `rl-store`: schema, migrations, vault (§6.2), DB backup. | wrong password fails; migration test |
 | P2-B2 | B | P1-G | Keychain: BIP39 12–24 + passphrase, BIP32/44 per network, gap mgmt, watch-only (xpub or address list), imported keys. | `keys/` exact |
 | P2-B3 | B | P2-B2 | Importers: `dumpwallet` (all line types), WIF, birthday. Fuzz `dumpwallet`. | `dumpwallet/` vectors |
@@ -1085,14 +1132,14 @@ phase gate".
 | ID | Lane | Parents | Scope | Done when |
 |---|---|---|---|---|
 | P3-A1 | A | P2-G | SML sync (§3.8, §5.6), quorum history, persistence. | mainnet roots match; regtest diff chain |
-| P3-A2 | A | P3-A1 | ChainLock verifier + `clsig` handling + pinning. | `clsig/` vectors; live regtest CL |
+| P3-A2 | A | P3-A1 | ChainLock verifier + `clsig` handling + pinning + live-mode detection (§5.7). | `clsig/` vectors; live regtest CL; regtest with spork 19 off and mainnet both report "not live" |
 | P3-A3 | A | P2-G | Sporks: fetch, signature verify, store, spork 22 decode. | `sporks/`; tampered rejected |
 | P3-A4 | A | P2-G | Hardened bloom scanner (§5.8). | regtest: all txs to 60 addresses over 300 blocks found; mainnet-ro watch-only = Electrum oracle |
-| P3-A5 | A | P3-A1, P3-A4 | Mempool + `isdlock` verification (§5.9). | regtest IS lock verified; tamper rejected |
-| P3-B1 | B | P2-G | Ledger + state machine (§6.3), balances (§6.4), reorg rollback. | proptest event sequences keep invariants |
+| P3-A5 | A | P3-A1, P3-A4 | Mempool + `isdlock` verification + IS live-mode detection (§5.9). | regtest IS lock verified; tamper rejected; with spork 2 off nothing waits for a lock |
+| P3-B1 | B | P2-G | Ledger + state machine (§6.3) with `FINALITY_DEPTH` 6, balances (§6.4), reorg rollback. | proptest event sequences keep invariants |
 | P3-B2 | B | P3-B1 | Coin selection + fees + change/dust (§6.5). | proptest never selects excluded coins |
 | P3-B3 | B | P3-B2 | Builder + signer + draft/confirm + broadcast/rebroadcast (§6.6, §5.9). | regtest node accepts; local re-verify |
-| P3-B4 | B | P3-A2, P3-A5, P3-B3 | `rl-core` spv↔wallet wiring + CLI v1 (`sync`, `balance`, `history`, `receive`, `send`, `status`, `peers`). | regtest E2E: receive → Instant → Confirmed → Final; send; reorg via `invalidateblock` |
+| P3-B4 | B | P3-A2, P3-A5, P3-B3 | `rl-core` spv↔wallet wiring + CLI v1 (`sync`, `balance`, `history`, `receive`, `send`, `status`, `peers`). | regtest E2E, sporks 2/19 on: receive → Instant → Confirmed → Final (ChainLock); sporks off (= mainnet): receive → Pending → Confirmed → Final at 6; send; reorg via `invalidateblock` |
 | P3-I, P3-G | B | reviews | Gate adds full `mainnet-ro` + `mainnet-spend` (self-send). **You create/fund the test wallet before this gate.** | `phase-3` |
 
 ### Phase 4 — Raptoreum features and accelerators
@@ -1154,8 +1201,9 @@ Totals: 50 build cards, 50 reviews, 14 integrate/gate cards (plus fix cards).
 | Risk | Likelihood | Mitigation |
 |---|---|---|
 | GhostRider C/C++ doesn't build cleanly for Windows-gnu / ARM | Medium | P0-02 builds both targets first; portable fallbacks in `slow-hash.c`; macOS arm64 handled in CI later. |
-| `dash-pkc` legacy BLS is beta / API churn | Medium | Exact pin + vendored copy; vectors from real mainnet ChainLocks; FFI fallback to Core's `dashbls`. |
-| Quorum-selection subtleties (offset, scan order) | Medium | Verified against live mainnet ChainLocks in P0-04 before any sync code exists. |
+| ChainLocks and InstantSend not produced on mainnet (verified 2026-10-26) | Certain | Finality = 6 PoW-verified confirmations + tip agreement (§5.13); all post-checkpoint headers PoW-verified (§5.5); live-mode detection switches both back on automatically if the network resumes. |
+| `dash-pkc` legacy BLS is beta / API churn | Medium | Exact pin + vendored copy; vectors from the best mainnet ChainLock and regtest; FFI fallback to Core's `dashbls`. |
+| Quorum-selection subtleties (offset, scan order) | Medium | Verified in P0-04 against the best mainnet ChainLock (height 1,122,354) and live regtest ChainLocks, before any sync code exists. |
 | Thin peer bootstrap (1 DNS address, empty fixed seeds) | High | Curated seed list, cached peers, smartnode peers, Electrum as discovery fallback. |
 | Bloom privacy is weak by nature | Certain | High fp rate, partitioned filters, SOCKS5; BIP157 upstream PR. |
 | Upstream consensus changes (active `develop`) | Medium | `xtask upstream-watch` at every phase gate (Appendix D); vectors re-captured on change. |
@@ -1170,8 +1218,9 @@ Totals: 50 build cards, 50 reviews, 14 integrate/gate cards (plus fix cards).
 ## 14. Defaults I picked (change them before Phase 0 if you disagree)
 
 - Mnemonic length 24 by default; gap limit 50; Electrum fast restore off by default but offered on the
-  Restore screen; fiat currency USD; auto-lock 10 min; fp rate 2 %; `TIP_WINDOW` 720, sample 1/32 (to be
-  finalized by ADR-0002).
+  Restore screen; fiat currency USD; auto-lock 10 min; fp rate 2 %; `TIP_WINDOW` 720 (to be finalized by
+  ADR-0002); `FINALITY_DEPTH` 6 (Core's rule, confirmed by you 2026-10-26); `CL_LIVE_WINDOW` 24 blocks;
+  `MIN_TIP_PEERS` 3.
 - `rust-toolchain` pinned to 1.95.0 (what WSL has); MSRV 1.93 (what Windows has).
 - Windows dev builds cross-compiled from WSL (`x86_64-pc-windows-gnu`); release builds later in GitHub
   Actions.
