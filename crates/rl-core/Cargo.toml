@@ -11,7 +11,9 @@ description = "The API boundary for CLI/GUI: owns the tokio runtime, wires spv a
 tokio = { workspace = true, features = ["sync"] }
 # PLAN §4.7: passwords cross the API as SecretString (Debug never leaks).
 zeroize = { workspace = true }
-rl-primitives = { path = "../rl-primitives" }
+# cargo-deny bans wildcard deps; a bare path dep reads as one — pin the
+# workspace version explicitly (all members share 0.0.0 via version.workspace).
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 
 [lints]
 workspace = true

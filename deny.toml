@@ -16,9 +16,16 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
 ]
 # Permissive companions: Unicode-3.0 = ICU4X stack; BSD-* = arrayref & friends;
 # Unlicense = ksni (public-domain dedication).
+# CC0-1.0 = public-domain dedication; pulled by the dash-pkc chain (P0-04)
+# via dash-types/dash-num/base58ck/bitcoin_hashes. BSL-1.0 = Boost Software
+# License (OSI-approved); pulled by xxhash-rust (dash-types) and already the
+# de-facto supply-chain license of this repo: rl-ghostrider vendors 15k+
+# Boost 1.84 headers from Core (pinned via third_party.sha256).
 
 # The Slint stack (1.18.x) declares
 # "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0".
