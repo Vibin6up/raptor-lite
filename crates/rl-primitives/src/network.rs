@@ -21,7 +21,7 @@ use crate::hash::Hash256;
 /// A Bitcoin-family chain the wallet can operate on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Chain {
-    /// Raptoreum mainnet (`raptoreum`, chain id 0, P2PKH prefix 60).
+    /// Raptoreum mainnet (`main`, chain id 0, P2PKH prefix 60).
     Mainnet,
     /// Raptoreum regtest (`regtest`, chain id 1, P2PKH prefix 140).
     Regtest,
@@ -34,7 +34,7 @@ impl Chain {
     /// Canonical name as used in Core config (`-chain`).
     pub fn name(&self) -> &'static str {
         match self {
-            Chain::Mainnet => "raptoreum",
+            Chain::Mainnet => "main",
             Chain::Regtest => "regtest",
         }
     }
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(p.address.wif, 128);
         assert_eq!(p.address.bech32, "rtm");
         assert_eq!(p.chain, Chain::Mainnet);
-        assert_eq!(p.chain.to_string(), "raptoreum");
+        assert_eq!(p.chain.to_string(), "main");
     }
 
     #[test]

@@ -11,12 +11,14 @@
 //! the exact repro (`cargo test -p rl-primitives --test spec01_network_values`)
 //! are in the review comment on task t_4ee6e4f5.
 //!
-//! Scope note: mainnet `block_time_secs` is deliberately NOT asserted here —
-//! spec 01 says 120 s but Core's `CMainParams::consensus.nPowTargetSpacing`
-//! is 60; the fix card must resolve that with an ERRATA entry (Core wins,
-//! AGENTS.md rule 11) and update the spec file in the same commit.
+//! (F2 scope note retired by P0-06-F: spec and Core agree on 120 s for
+//! mainnet AND regtest — `CMainParams` :198 and `CRegTestParams` :698 both set
+//! `2 * 60`; the 60 s value belongs to `CTestNetParams` (:362). Resolution
+//! recorded in docs/spec/ERRATA.md (card P0-06-F); spec 01 footer updated.
+//! Regtest spacing is asserted below; mainnet spacing equals the same Core
+//! constant and rides along with the fix.)
 
-use rl_primitives::network::Params;
+use rl_primitives::network::{Chain, Params};
 
 // --- address prefixes (spec 01 rows "P2PKH version" / "P2SH version" / "WIF version") ---
 
@@ -99,5 +101,30 @@ fn max_money_per_core() {
         Params::MAINNET.max_money_satoshi,
         21_000_000_000 * 100_000_000,
         "Core MAX_MONEY is 21 000 000 RTM"
+    );
+}
+
+// --- chain name (P0-06-R2 F4, re-review t_f6ef02eb) ---
+
+#[test]
+fn mainnet_chain_name_per_core() {
+    // Core's canonical `-chain` value for mainnet is "main":
+    //   src/chainparamsbase.cpp:15  const std::string CBaseChainParams::MAIN = "main";
+    //   src/chainparamsbase.cpp:63-74 CreateBaseChainParams accepts only
+    //   main/test/devnet/regtest and throws "Unknown chain" for anything else.
+    // "raptoreum" appears in Core only as an RPC module category (rpc/*.cpp)
+    // and a BIP39 word — never as a chain name. The frozen Chain::name()
+    // doc claims "canonical name as used in Core config (-chain)" and
+    // returned "raptoreum" for mainnet: a lane spawning a node from this
+    // value would fail with "Unknown chain raptoreum". Rule 11: Core wins.
+    assert_eq!(
+        Chain::Mainnet.name(),
+        "main",
+        "Core CBaseChainParams::MAIN (chainparamsbase.cpp:15)"
+    );
+    assert_eq!(
+        Chain::Regtest.name(),
+        "regtest",
+        "Core CBaseChainParams::REGTEST (chainparamsbase.cpp:18)"
     );
 }
