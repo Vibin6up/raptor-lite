@@ -1,0 +1,5 @@
+# P1-B1 — txid + payload encode/decode for types 5–10 + vector corpus additions
+crates/rl-primitives/src/tx.rs
+test-vectors/tx/**
+tools/vectors/**
+docs/spec/P1-CHECKLIST.md
