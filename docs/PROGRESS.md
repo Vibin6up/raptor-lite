@@ -608,3 +608,25 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   branches at start. B2-R (`t_e780511c`) → ready on gpu0, queued behind
   A2 (92), A3 (84), B1-R (72).
 - No merge to main yet — still waiting on B1-R + B2-R CLEAN.
+
+## 18:30 — B3 block (coordinator gap) resolved; B1+B2 merged to main @ d6ca5555
+- Run 95 (B3, 18:14–18:17) BLOCKED itself correctly: card text says "if
+  origin/main lacks B1 or B2 (coordinator failure): block `dependency`, do not
+  implement around it". Main lacked both — B3's board gate was B1+B2
+  *completion*, but the card requires them *merged*. Worker wrote the full
+  merge recipe in cmt 73 (good guardrail behavior).
+- Coordinator executed the recipe from repo root: `git merge --no-ff
+  swarm/p1-b1` (B1) → `7cd9f4ff`, then `wt/t_1fd79994` (B2) → `b949a932` —
+  both ZERO conflicts (P1-CHECKLIST.md rows auto-merged). LOCK regenerated via
+  `cargo xtask vectors lock` → 63 files (worker's 65 estimate off by 2; tool is
+  authoritative) → `d6ca5555`.
+- `cargo xtask gate workspace` (G1) PASS on merged tree: all crates + doc +
+  deny + suites, incl. regtest E2E (env left running, runner pid 71974).
+- Pushed to LOCAL origin only (d7402c30→d6ca5555). Commented cmt 74 on the
+  card, unblocked → run 96 RUNNING on gpu1 (fast-forwarded its worktree to the
+  merged base).
+- Review discipline unchanged: B1-R/B2-R still run (queued gpu0); any finding
+  lands as a follow-up fix on main. This merge is the card's stated B3
+  precondition, not a review bypass.
+- Lane state: gpu0 = A1 running (run 93) → A2/A3/B1-R/B2-R queued; gpu1 = B3
+  running (run 96).
