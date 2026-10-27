@@ -1,6 +1,6 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-26 ~18:50 EDT (**P0-04 UNBLOCKED AGAIN**: dispatcher gave up after two consecutive 128/128 runs (16:59); coordinator re-unblocked 18:45 with **cmt 37 resume-directive** — run 47 had left real artifacts (`clsig.bin` + `mnlistdiff.raw` captured in the worktree) so the next run resumes, not restarts. Node still at tip **1,459,507** (pid 546472, healthy). **P0-07A run 48 RUNNING on gpu0 since 17:32** (pid 563165) — self-diagnosed its peer RSTs as rate-limit from its own rapid multi-process dials (version byte-correct, IP not banned); cooling down, then ONE paced full run led by 139.99.201.216. gpu1 idle by design. NETWORK RULE: mainnet reachable ONLY on port 10226)
+Last updated: 2026-10-26 ~19:58 EDT (**P0-07A run 48 exhausted 128/128** — 7 sub-runs, ~50 peers dialed, **0 full handshakes**: version byte verified byte-correct, IP not globally banned (map_peers connected cleanly 23:04Z) but nodes persist per-node refuses → **public egress saturated**; stop redialing public peers. Card blocked → coordinator resolved it without operator input). Local node had quietly **clean-shutdown at 18:53 EDT** (launcher-session cleanup; the worker's "DEAD" note read the wrong datadir log) — **relaunched 19:52: pid 579805** (tracked daemon session, persists across resets), 12× `-addnode`, **tip 1,459,541 / 16 peers / IBD=false**; RPC is now **cookie-auth** (`CRED=$(cat ~/.cache/raptor-lite/p0-04-node/.cookie); curl -s -u "$CRED" -X POST ... http://127.0.0.1:18776`; 401 = re-read cookie). **P0-07A UNBLOCKED 19:58 (cmt 40)**: capture all 5 sets vs **127.0.0.1:18775**, resume committed tool `0819321a`. **P0-04 run 49 RUNNING on gpu0 since ~19:50** (cmt 39: node status + cookie quirk). gpu1 idle by design. NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
 - **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
@@ -71,16 +71,17 @@ Last updated: 2026-10-26 ~18:50 EDT (**P0-04 UNBLOCKED AGAIN**: dispatcher gave 
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` ready
   gpu0 (54)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (18:50):** gpu0 = **P0-07A run 48 (RUNNING since 17:32, pid 563165 —
-  peer pacing, then one full run)** → **P0-04 RETRY (82, unblocked 18:45 — cmt 37 resume
-  from run-47 artifacts)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
+- **Lane balance (19:58):** gpu0 = **P0-04 run 49 (RUNNING since ~19:50 — cmt 37 resume
+  from run-47 artifacts; node relaunch + cookie-auth in cmt 39)** → **P0-07A (70,
+  READY — unblocked 19:58, cmt 40 directive: all 5 sets vs 127.0.0.1:18775, tool
+  `0819321a`, NO public dialing)** → P0-07B (69) → C (68) → P0-05-R2 (57) →
   P0-06-R2 (56) → P0-01-R2 (54) → P0-03-R (53). gpu1 = P0-04-R (52)
   → P0-07-R (49) — **sits idle until P0-04 lands; that's the chain's shape** (every
   remaining ready card is a gpu0 review that must stay opposite its fix lane). Do NOT
-  move the -R2 re-reviews off gpu0 (cross-review independence). If cmt 33's relaunch
-  also shows 0 blocks in 15 min, P0-04 blocks needs_input (human: operator peer) and
-  the queue past it (P0-07A→B→C) still proceeds on gpu0 — the vector-capture sets don't
-  depend on the local node.
+  move the -R2 re-reviews off gpu0 (cross-review independence). NOTE 19:58: the
+  vector-capture sets now use the local node as capture target too (cmt 40) — keep
+  node pid 579805 alive through P0-07C; if it dies, relaunch per cmt 33 (12× -addnode,
+  warm datadir → tip in minutes) before the capture card runs.
 - **Iteration cap is 128** on both worker profiles, xhigh; main session 256. Re-read per
   spawn — no gateway restart.
 - **Do NOT run `cargo xtask gate workspace`** while a Rust build is active. G1 already
@@ -251,7 +252,12 @@ budget.
   `ps aux | grep raptoreumd` before re-queueing. (Happened on P0-05 run 30.) As of
   11:55: **zero** raptoreumd processes running. When P0-04 runs next, ONE intentional
   local node appears (P2P 18775 / RPC 18776, datadir `~/.cache/raptor-lite/p0-04-node`)
-  — do NOT kill it; it may outlive the run by design (P0-07A reuse).
+  — do NOT kill it; it may outlive the run by design (P0-07A reuse). Current instance:
+  **pid 579805** (coordinator-relaunched 19:52 after an 18:53 clean shutdown; tracked
+  daemon session with persist_on_release — survives session resets). Its RPC is
+  **cookie-auth**: `CRED=$(cat ~/.cache/raptor-lite/p0-04-node/.cookie); curl -s -u
+  "$CRED" -X POST -H 'Content-Type: application/json' --data '<json>' http://127.0.0.1:18776`
+  (401 = re-read the cookie; GET→404 remains normal).
 - CLI kanban commands need `HERMES_KANBAN_BOARD=raptor-lite` (no `--board` flag);
   `reassign <task> <profile>` moves a ready card between lanes.
 - Review verdicts: Clean → `kanban_complete` {approved:true}. Problems → failing tests
