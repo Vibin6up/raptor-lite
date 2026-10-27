@@ -23,12 +23,13 @@ quorumUpdateVotes. Each file carries `source`, `captured_at`, and the peer.
 
 ## Regtest sets (P0-07B)
 
-`mnlistdiff_full_base0_tip_regtest.json`,
-`mnlistdiff_incremental_base<T>_tip_regtest.json` and
-`verification_regtest.json` — the same three-part corpus against the
+`regtest_full_base0_tip.json`,
+`regtest_incremental_59c1789ab790864e_881f3940d9262036.json` and
+`regtest_verification.json` — the same three-part corpus against the
 P0-05 regtest env (5 nodes, 4 registered smartnodes + driver-registered
 MN, one LLMQ_5_60 quorum): full list from base null, one incremental
-diff from a grid anchor before the capture tip, and the offline
+diff from the full-capture tip after one more ProTx registration (the
+filename embeds the 16-char base/tip hash prefixes), and the offline
 re-computation of both coinbase Merkle roots against that regtest tip.
 Same root semantics as the mainnet files (SML entries sorted via
 uint256::Compare = memcmp on little-endian hash storage; quorum leaves

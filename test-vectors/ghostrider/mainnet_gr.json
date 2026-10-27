@@ -4,7 +4,7 @@
   "source": "https://explorer.raptoreum.com/api (official Raptoreum explorer; proxies Core RPC getblock)",
   "tip_at_generation": 1458989,
   "generated_at_utc": "2026-10-26T10:49:36Z",
-  "generator": "tools/vectors/ghostrider/generate.py (3.14.9) + raptoreum_hash built from Raptoreum Core develop @ 458a069 contrib/ghostrider-py",
+  "generator": "test-vectors/ghostrider/generate.py (3.14.9) + raptoreum_hash built from Raptoreum Core develop @ 458a069 contrib/ghostrider-py",
   "byte_order": {
    "header": "serialised (as mined)",
    "gr_hash": "internal little-endian (stored order); display = reversed"

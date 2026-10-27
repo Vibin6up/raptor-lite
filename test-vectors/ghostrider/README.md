@@ -1,4 +1,4 @@
-# tools/vectors/ghostrider/
+# test-vectors/ghostrider/
 
 GhostRider PoW vectors: real Raptoreum **mainnet** block headers with the
 expected GhostRider PoW hash for each. Consumed by
@@ -45,7 +45,7 @@ Entry fields:
   The docstring of that binding states the result is "in internal
   (little-endian) byte order, matching the node", i.e. the same stored order
   our `pow_hash().inner()` returns.
-- **Generator.** Python 3.14.9, `tools/vectors/ghostrider/generate.py`, stdlib
+- **Generator.** Python 3.14.9, `test-vectors/ghostrider/generate.py`, stdlib
   only plus the `raptoreum_hash` extension.
 
 ## Regenerating
@@ -58,7 +58,7 @@ uv venv /tmp/grref && uv pip install -p /tmp/grref/bin/python --python 3.14 \
 #   e.g. BOOST_INCLUDEDIR=<boost root> uv pip install -p /tmp/grref/bin/python <core-tree>/contrib/ghostrider-py
 
 # 2. Generate (resumable; safe to interrupt and re-run):
-/tmp/grref/bin/python tools/vectors/ghostrider/generate.py
+/tmp/grref/bin/python test-vectors/ghostrider/generate.py
 ```
 
 Then re-run `cargo test -p rl-ghostrider --test gr_vectors` and re-commit the
