@@ -155,19 +155,23 @@ pub fn owned_check(card: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // ignore / todo drift
 
-/// No NEW ignored tests / todo markers / unimplemented markers vs the merge
-/// base with `main` (PLAN §9.5 G0). Counted in EVERY changed text file — not
-/// just `*.rs` — so a card cannot smuggle markers into a compiled crate via
-/// `include!()` of a non-.rs file it self-globs (P0-01-R F4). P0-06 is the
-/// one card allowed unimplemented() bodies, tracked by the P1 checklist;
-/// everyone else may not add occurrences. Tokens are assembled from split
+/// No NEW ignored tests / todo markers vs the merge base with `main`
+/// (PLAN §9.5 G0). Counted in EVERY changed text file — not just `*.rs` —
+/// so a card cannot smuggle markers into a compiled crate via `include!()`
+/// of a non-.rs file it self-globs (P0-01-R F4). For card P0-06 only, NEW
+/// `unimplemented!()` markers are allowed: that card is the single
+/// authorized exception to the no-`unimplemented!()` rule (AGENTS.md
+/// rule 2), every body is tracked in `docs/spec/P1-CHECKLIST.md`, and once
+/// P0-06 merges to `main` the stubs are the baseline for all later diffs —
+/// so no downstream card needs the exception. The ignore and todo markers
+/// stay hard-banned for every card. Tokens are assembled from split
 /// literals so this file never contains the raw markers (it would trip its
 /// own check).
-pub fn ignore_diff(root: &Path) -> Result<(), String> {
-    let tokens = [
-        format!("{}{}", "#[", "ignore]"),
-        format!("{}{}", "todo", "!("),
-        format!("{}{}", "unimplemented", "!("),
+pub fn ignore_diff(root: &Path, card: Option<&str>) -> Result<(), String> {
+    let tokens: [(&str, String); 3] = [
+        ("ignore", format!("{}{}", "#[", "ignore]")),
+        ("todo", format!("{}{}", "todo", "!(")),
+        ("unimp", format!("{}{}", "unimplemented", "!(")),
     ];
     let changed = changed_files(root)?;
     let base = merge_base(root);
@@ -180,7 +184,10 @@ pub fn ignore_diff(root: &Path) -> Result<(), String> {
         };
         let base_ref = format!("{base}:{f}");
         let b = paths::git(root, &["show", &base_ref]).unwrap_or_default();
-        for tok in &tokens {
+        for (name, tok) in &tokens {
+            if *name == "unimp" && card == Some("P0-06") {
+                continue;
+            }
             let c = cur.matches(tok.as_str()).count();
             let bc = b.matches(tok.as_str()).count();
             if c > bc {

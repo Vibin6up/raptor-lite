@@ -3974,6 +3974,11 @@ version = "0.0.0"
 [[package]]
 name = "rl-core"
 version = "0.0.0"
+dependencies = [
+ "rl-primitives",
+ "tokio",
+ "zeroize",
+]
 
 [[package]]
 name = "rl-electrum"
