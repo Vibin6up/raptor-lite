@@ -1,0 +1,70 @@
+{
+ "headers_genesis": {
+  "file": "headers/genesis_2100.json",
+  "at": 1793060368,
+  "count": 2101
+ },
+ "headers_cp_5145": {
+  "file": "headers/checkpoint_0005145.json",
+  "at": 1793060370,
+  "count": 2217,
+  "anchor": 3978
+ },
+ "headers_cp_35000": {
+  "file": "headers/checkpoint_0035000.json",
+  "at": 1793060372,
+  "count": 2237,
+  "anchor": 33813
+ },
+ "headers_cp_61900": {
+  "file": "headers/checkpoint_0061900.json",
+  "at": 1793060374,
+  "count": 2617,
+  "anchor": 60333
+ },
+ "headers_cp_394273": {
+  "file": "headers/checkpoint_0394273.json",
+  "at": 1793060376,
+  "count": 2164,
+  "anchor": 393159
+ },
+ "headers_cp_1352257": {
+  "file": "headers/checkpoint_1352257.json",
+  "at": 1793060378,
+  "count": 2113,
+  "anchor": 1351194
+ },
+ "headers_recent": {
+  "file": "headers/recent_window.json",
+  "at": 1793060380,
+  "count": 2278,
+  "anchor": 1457274,
+  "tip": 1459552
+ },
+ "mnlist_full": {
+  "file": "mnlistdiff/full_base0_tip.json",
+  "at": 1793060381,
+  "mn_count": 1023,
+  "quorums": 56
+ },
+ "mnlist_incr": {
+  "file": "mnlistdiff/incremental_base1416168_tip.json",
+  "at": 1793060382,
+  "base_height": 1416168,
+  "mn_count": 106,
+  "deleted": 34
+ },
+ "sporks": {
+  "file": "sporks/live_sporks.json",
+  "at": 1793060397,
+  "count": 6
+ },
+ "clsig": {
+  "file": "clsig/chainlocks.json",
+  "at": 1793061017,
+  "chainlocks": 1,
+  "islocks": 0,
+  "listen_seconds": 300,
+  "note": ""
+ }
+}

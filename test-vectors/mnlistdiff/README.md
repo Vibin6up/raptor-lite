@@ -20,3 +20,19 @@ against the Raptoreum Core develop@458a069 wire format:
 CService is 18 bytes (legacy 16-byte CNetAddr + u16 port); entries are 151
 bytes; CFinalCommitment carries a u16 nVersion and sentinel-terminated
 quorumUpdateVotes. Each file carries `source`, `captured_at`, and the peer.
+
+## Regtest sets (P0-07B)
+
+`mnlistdiff_full_base0_tip_regtest.json`,
+`mnlistdiff_incremental_base<T>_tip_regtest.json` and
+`verification_regtest.json` — the same three-part corpus against the
+P0-05 regtest env (5 nodes, 4 registered smartnodes + driver-registered
+MN, one LLMQ_5_60 quorum): full list from base null, one incremental
+diff from a grid anchor before the capture tip, and the offline
+re-computation of both coinbase Merkle roots against that regtest tip.
+Same root semantics as the mainnet files (SML entries sorted via
+uint256::Compare = memcmp on little-endian hash storage; quorum leaves
+SHA256d of CFinalCommitment serialization). Regtest heights/hashes are
+capture-run-specific and not reproducible across env rebuilds; the
+serialization is what downstream tests validate. Provenance in each
+file's `source` field (driver + env commit).

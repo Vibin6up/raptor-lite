@@ -8,15 +8,20 @@ performs the version/verack handshake (protocol 70220, magic "rtm."), then:
   headers    fetch a run of block headers via getheaders from an anchor hash
   mnlistdiff request + parse getmnlistdiff (base -> target)
   gettx      fetch a raw transaction by txid via getdata
-  listen     passively capture spork / clsig / islock messages for N seconds
+  listen     passively capture spork / clsig / islock / isdlock messages
+  selftest   parse the locked mainnet mnlistdiff vectors + synthetic messages
 
 Wire formats are pinned to Raptoreum Core develop @ 458a069
-(protocol 70220): message framing (src/main.cpp), CService (src/netaddress.h),
-spork (src/spork.h), clsig (src/llmq/chainlocks.h), islock
-(src/llmq/quorums_instantsend.h), mnlistdiff + CFinalCommitment
-(src/evo/simplifiedmns.h, src/llmq/quorums_commitment.h), transactions
-(src/primitives/transaction.h: int32 nVersion|(nType<<16), vin, vout, u32
-nLockTime, then vExtraPayload var-bytes iff nVersion==3 && nType!=0).
+(protocol 70220): message framing (src/main.cpp), CService (src/netaddress.h,
+18 bytes: 16B address + 2B port BE, NO version prefix), CAddress = 34 bytes
+(CService 18 + nTime 8 + nServices 8), spork (src/spork.h), clsig
+(src/llmq/chainlocks.h), isdlock = deterministic InstantSend lock (msg name
+"isdlock", nVersion=1: u8 version + varvec(COutPoint) + uint256 txid +
+uint256 cycleHash + 96B sig; src/llmq/quorums_instantsend.h), legacy islock
+(old Dash layout), mnlistdiff + CFinalCommitment (src/evo/simplifiedmns.h,
+src/llmq/quorums_commitment.h — mn entry 151 bytes, commitment nVersion u16),
+transactions (src/primitives/transaction.h: int32 nVersion|(nType<<16), vin,
+vout, u32 nLockTime, then vExtraPayload var-bytes iff nVersion==3 && nType!=0).
 BLS keys are legacy: G1 public key 48 bytes, signature 96 bytes (src/bls/bls.h).
 Hashes are displayed reversed (Core RPC style) but stored as received.
 
@@ -34,7 +39,8 @@ import struct
 import sys
 import time
 
-MAGIC = b"rtm."
+MAGIC = b"rtm."  # mainnet (chainparams.cpp CMainParams)
+REGTEST_MAGIC = b"\xfc\xc1\xb7\xdc"  # regtest (chainparams.cpp CRegTestParams)
 PROTO_VERSION = 70220
 SUBVER = "/RaptorLite-probe/1.0"
 GENESIS_HASH = "b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0"
@@ -86,25 +92,37 @@ def read_varvec_u32(b, off):
 
 
 def caddr(ip, port):
+    """18-byte CService: 16B address (IPv4-mapped) + 2B port BE (no version field)."""
     raw = socket.inet_pton(socket.AF_INET, ip)
     ip16 = b"\x00" * 10 + b"\xff\xff" + raw
-    return struct.pack("<i", 1) + ip16 + struct.pack(">H", port)
+    return ip16 + struct.pack(">H", port)
 
 
 def caddress(ip, port, service_time=0):
-    """CAddress = CService(22) + nServiceInto u32 (26 bytes)."""
-    return caddr(ip, port) + struct.pack("<I", service_time)
+    """CAddress = CService(18) + nTime(8) + nServices(8) = 34 bytes."""
+    return caddr(ip, port) + struct.pack("<qQ", service_time, 0)
+
+
+def caddr26(ip, port, services=0):
+    """26-byte classic CAddress (nServices 8 + 16B ip + 2B port BE) as used by
+    this fork's CNetMsgVersion — verified against a live node's version
+    message (154-byte payload, subvar at offset 80)."""
+    raw = socket.inet_pton(socket.AF_INET, ip)
+    ip16 = b"\x00" * 10 + b"\xff\xff" + raw
+    return struct.pack("<Q", services) + ip16 + struct.pack(">H", port)
 
 
 def read_cservice(b, off):
-    ver = struct.unpack_from("<i", b, off)[0]
-    ip16 = b[off + 4:off + 20]
-    port = struct.unpack_from(">H", b, off + 20)[0]
-    if ver == 1 and ip16[:10] == b"\x00" * 10 and ip16[10:12] == b"\xff\xff":
+    """18-byte CService (src/netaddress.h): 16B address + 2B port BE."""
+    if off + 18 > len(b):
+        raise ValueError("truncated CService at %d" % off)
+    ip16 = b[off:off + 16]
+    port = struct.unpack_from(">H", b, off + 16)[0]
+    if ip16[:10] == b"\x00" * 10 and ip16[10:12] == b"\xff\xff":
         ip = socket.inet_ntop(socket.AF_INET, ip16[12:16])
     else:
         ip = socket.inet_ntop(socket.AF_INET6, ip16)
-    return "%s:%d" % (ip, port), off + 22
+    return "%s:%d" % (ip, port), off + 18
 
 
 def parse_header(h):
@@ -160,8 +178,9 @@ def clsig_invs(pl):
 
 # ------------------------------------------------------------------- client
 class Peer:
-    def __init__(self, ip, port, timeout=15.0):
+    def __init__(self, ip, port, timeout=15.0, magic=MAGIC):
         self.ip, self.port, self.timeout = ip, int(port), timeout
+        self.magic = magic
         self.s = socket.create_connection((ip, int(port)), timeout=self.timeout)
         self.buf = b""
         self.nonce = int.from_bytes(os.urandom(8), "little")
@@ -182,13 +201,13 @@ class Peer:
         return out
 
     def send_message(self, cmd, payload):
-        data = MAGIC + cmd.encode()[:12].ljust(12, b"\x00") + struct.pack("<I", len(payload))
+        data = self.magic + cmd.encode()[:12].ljust(12, b"\x00") + struct.pack("<I", len(payload))
         data += dhash(payload)[:4] + payload
         self.s.sendall(data)
 
     def read_message(self):
         hdr = self._read(24)
-        if hdr[:4] != MAGIC:
+        if hdr[:4] != self.magic:
             raise ValueError("bad magic: %r" % hdr[:4])
         cmd = hdr[4:16].rstrip(b"\x00").decode()
         (length,) = struct.unpack("<I", hdr[16:20])
@@ -201,7 +220,7 @@ class Peer:
     def build_version(self, services=0, start_height=0):
         now = int(time.time())
         payload = struct.pack("<iQq", PROTO_VERSION, services, now)
-        payload += caddress("0.0.0.0", 0) + caddress("0.0.0.0", 0)
+        payload += caddr26("0.0.0.0", 0) + caddr26("0.0.0.0", 0)
         payload += struct.pack("<Q", self.nonce)
         payload += varint(len(SUBVER)) + SUBVER.encode()
         payload += struct.pack("<i", start_height) + b"\x01"
@@ -216,8 +235,11 @@ class Peer:
                 continue
             proto, services = struct.unpack_from("<iQ", payload, 0)
             (nTime,) = struct.unpack_from("<q", payload, 12)
-            # nVersion(4) nServices(8) nTime(8), then addrMe + addrFrom are each
-            # CAddress (26 bytes: CService 22 + service-time u32), then nNonce (8).
+            # nVersion(4) nServices(8) nTime(8), then addrMe + addrFrom are
+            # each the 26-byte classic CAddress (nServices + ip16 + port),
+            # then nNonce (8). This fork's CNetMsgVersion has NO client
+            # version field after the nonce and no trailing hash is needed
+            # for the fields we read (start_height is last useful field).
             off = 4 + 8 + 8 + 26 + 26 + 8
             n, off = read_varint(payload, off)
             subver = payload[off:off + n].decode(errors="replace")
@@ -257,8 +279,12 @@ class Peer:
 
 
 # ---------------------------------------------------------------- subcommands
+def _magic(a):
+    return REGTEST_MAGIC if getattr(a, "regtest", False) else MAGIC
+
+
 def cmd_probe(a):
-    p = Peer(a.ip, a.port)
+    p = Peer(a.ip, a.port, magic=_magic(a))
     try:
         info = p.handshake()
         print(json.dumps({"peer": "%s:%s" % (a.ip, a.port), **info}, indent=2))
@@ -267,7 +293,7 @@ def cmd_probe(a):
 
 
 def cmd_headers(a):
-    p = Peer(a.ip, a.port)
+    p = Peer(a.ip, a.port, magic=_magic(a))
     try:
         p.handshake()
     except Exception as e:
@@ -385,35 +411,50 @@ def tx_len(b):
 
 
 def parse_final_commitment(b, off):
-    """CFinalCommitment (src/llmq/quorums_commitment.h):
-    u8 nVersion, u8 llmqType, uint256 quorumHash, DYNBITSET signers,
-    DYNBITSET validMembers, [vec<i32> quorumUpdateVotes if nVersion>=2],
-    CBLSPublicKey(48), uint256 quorumVvecHash, CBLSSignature(96),
-    CBLSSignature membersSig(96)."""
-    nversion, llmq_type = b[off], b[off + 1]
-    quorum_hash = rev(b[off + 2:off + 34])
-    off += 34
+    """CFinalCommitment (src/llmq/quorums_commitment.h) — layout verified
+    byte-exact on mainnet data by tools/vectors/mainnet_vectors.py:
+    u16 nVersion, u8 llmqType, uint256 quorumHash, DYNBITSET signers,
+    DYNBITSET validMembers, votes [(u8 bit, u16 n)* until n==0] ONLY when
+    nVersion > 1 (SERIALIZE_METHODS guard), CBLSPublicKey(48),
+    uint256 quorumVvecHash, CBLSSignature(96), CBLSSignature membersSig(96).
+    Verified against live regtest mnlistdiff: v1 commitment = 272 tail bytes
+    with zero votes."""
+    start = off
+    (nversion,) = struct.unpack_from("<H", b, off)
+    off += 2
+    llmq_type = b[off]
+    off += 1
+    quorum_hash = rev(b[off:off + 32])
+    off += 32
 
-    def dynbitset(off):
+    def dynbitset():
+        nonlocal off
         n, off = read_varint(b, off)
-        raw = b[off:off + (n + 7) // 8]
-        return {"bits": n, "raw": raw.hex()}, off + (n + 7) // 8
+        nbytes = (n + 7) // 8
+        raw = b[off:off + nbytes]
+        off += nbytes
+        return {"bits": n, "raw": raw.hex()}
 
-    signers, off = dynbitset(off)
-    valid_members, off = dynbitset(off)
-    res = {}
-    if nversion >= 2:
-        nv, off = read_varint(b, off)
-        res["quorum_update_votes"] = list(struct.unpack_from("<%di" % nv, b, off)) if nv else []
-        off += 4 * nv
-    res.update({
+    signers = dynbitset()
+    valid_members = dynbitset()
+    votes = []
+    if nversion > 1:  # fork: quorumUpdateVotes serialized only for nVersion > 1
+        for _ in range(100000):  # guard against malformed streams
+            bit = b[off]
+            (n,) = struct.unpack_from("<H", b, off + 1)
+            off += 3
+            if n == 0:
+                break
+            votes.append({"bit": bit, "votes": n})
+    res = {
         "n_version": nversion,
         "llmq_type": llmq_type,
         "quorum_hash": quorum_hash,
         "signers": signers,
         "valid_members": valid_members,
+        "quorum_update_votes": votes,
         "quorum_public_key": b[off:off + 48].hex(),
-    })
+    }
     off += 48
     res["quorum_vvec_hash"] = rev(b[off:off + 32])
     off += 32
@@ -421,44 +462,54 @@ def parse_final_commitment(b, off):
     off += 96
     res["members_sig"] = b[off:off + 96].hex()
     off += 96
-    return res, off
+    return res, off, b[start:off]
+
+
+def parse_mn_entry(b, off):
+    """CSimplifiedMNListEntry, 151 bytes (src/evo/simplifiedmns.h):
+    uint256 proRegTxHash + uint256 confirmedHash + CService(18) +
+    operator public key(48) + keyIDVoting(20) + is_valid(1)."""
+    if off + 151 > len(b):
+        raise ValueError("truncated mn entry at %d" % off)
+    raw = b[off:off + 151]
+    service, _ = read_cservice(raw, 64)
+    return {
+        "pro_reg_tx_hash": rev(raw[0:32]),
+        "confirmed_hash": rev(raw[32:64]),
+        "service": service,
+        "operator_public_key": raw[82:130].hex(),
+        "key_id_voting": rev(raw[130:150]),
+        "is_valid": bool(raw[150]),
+        "raw_hex": raw.hex(),
+    }, off + 151
 
 
 def parse_mnlistdiff(pl):
     """CSimplifiedMNListDiff (src/evo/simplifiedmns.h):
-    baseBlockHash, blockHash, CPartialMerkleTree, cbTx (full CTransaction),
-    deletedMNs, mnList, deletedQuorums, newQuorums."""
+    baseBlockHash, blockHash, CPartialMerkleTree (u32 totalTx + varvec(uint256)
+    + bitmap varbytes — hashes BEFORE the bitmap, src/merkleblock.h),
+    cbTx (full CTransaction), deletedMNs, mnList, deletedQuorums, newQuorums.
+    Layout verified byte-exact on mainnet data by tools/vectors/mainnet_vectors.py."""
     base_hash = rev(pl[0:32])
     block_hash = rev(pl[32:64])
     off = 64
     (total_tx,) = struct.unpack_from("<I", pl, off)
     off += 4
-    flag_data, off = read_varbytes(pl, off)
-    hashes, off = read_varvec_u32(pl, off)
+    nhash, off = read_varint(pl, off)
+    hashes = [rev(pl[off + i * 32:off + (i + 1) * 32]) for i in range(nhash)]
+    off += 32 * nhash
+    bitmap, off = read_varbytes(pl, off)
     cb_tx_raw = pl[off:off + tx_len(pl[off:])]
     cb_tx = parse_tx(cb_tx_raw)
     off += len(cb_tx_raw)
-    deleted_mns, off = read_varvec_u32(pl, off)
-    nmn, off = read_varint(pl, off)
+    ndel, off = read_varint(pl, off)
+    deleted_mns = [rev(pl[off + i * 32:off + (i + 1) * 32]) for i in range(ndel)]
+    off += 32 * ndel
+    nmns, off = read_varint(pl, off)
     mn_list = []
-    for _ in range(nmn):
-        start = off
-        service, off = read_cservice(pl, off + 64)
-        op_key = pl[off:off + 48]
-        off += 48
-        key_id_voting = rev(pl[off:off + 20])
-        off += 20
-        is_valid = pl[off]
-        off += 1
-        assert off - start == 155
-        mn_list.append({
-            "pro_reg_tx_hash": rev(pl[start:start + 32]),
-            "confirmed_hash": rev(pl[start + 32:start + 64]),
-            "service": service,
-            "operator_public_key": op_key.hex(),
-            "key_id_voting": key_id_voting,
-            "is_valid": bool(is_valid),
-        })
+    for _ in range(nmns):
+        e, off = parse_mn_entry(pl, off)
+        mn_list.append(e)
     nq, off = read_varint(pl, off)
     deleted_quorums = []
     for _ in range(nq):
@@ -467,32 +518,38 @@ def parse_mnlistdiff(pl):
     nq2, off = read_varint(pl, off)
     new_quorums = []
     for _ in range(nq2):
-        q, off = parse_final_commitment(pl, off)
+        q, off, raw = parse_final_commitment(pl, off)
+        q["raw_hex"] = raw.hex()
         new_quorums.append(q)
+    if off != len(pl):
+        raise ValueError("mnlistdiff: %d trailing bytes" % (len(pl) - off))
     return {
         "base_block_hash": base_hash,
         "block_hash": block_hash,
-        "cb_tx_merkle_tree": {
+        "cmpkt": {
             "total_transactions": total_tx,
-            "flag_data": flag_data.hex(),
-            "hashes": [rev(h) for h in hashes],
+            "hashes": hashes,
+            "bitmap": bitmap.hex(),
         },
         "cb_tx_raw_hex": cb_tx_raw.hex(),
         "cb_tx": cb_tx,
-        "deleted_mns": [rev(h) for h in deleted_mns],
+        "deleted_mns": deleted_mns,
         "mn_list": mn_list,
         "deleted_quorums": deleted_quorums,
         "new_quorums": new_quorums,
+        "consumed": off,
     }
 
 
 def cmd_mnlistdiff(a):
-    p = Peer(a.ip, a.port)
+    p = Peer(a.ip, a.port, magic=_magic(a))
     try:
         p.handshake()
         base = b"\x00" * 32 if a.base == "0" else rev(a.base)
         target = rev(a.target)
-        pl = p.request("getmnlistdiff", base + target, "mnlistdiff", timeout=90.0)
+        # Wire command is "getmnlistd" (protocol.cpp NetMsgType::GETMNLISTDIFF)
+        # — the full word is not what the node expects.
+        pl = p.request("getmnlistd", base + target, "mnlistdiff", timeout=90.0)
         parsed = parse_mnlistdiff(pl)
         out = {
             "source": "getmnlistdiff base=%s target=%s via peer %s:%d "
@@ -514,7 +571,7 @@ def cmd_mnlistdiff(a):
 
 
 def cmd_gettx(a):
-    p = Peer(a.ip, a.port)
+    p = Peer(a.ip, a.port, magic=_magic(a))
     try:
         p.handshake()
         inv = struct.pack("<i", 1) + rev(a.txid)
@@ -533,6 +590,82 @@ def cmd_gettx(a):
             json.dump(out, sys.stdout, indent=1)
     finally:
         p.close()
+
+
+def cmd_selftest(_a):
+    """Offline parser selftest: parse every locked mnlistdiff vector that
+    carries raw_payload_hex (full consumption required) + synthetic
+    isdlock/clsig/spork round-trips. Exits non-zero on any failure."""
+    vdir = _a.vectors_dir
+    if vdir is None:
+        vdir = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "test-vectors"))
+    failures = []
+
+    # CService round-trip (18 bytes, no version prefix)
+    svc_raw = caddr("127.0.0.1", 12345)
+    assert len(svc_raw) == 18, "CService must be 18 bytes, got %d" % len(svc_raw)
+    svc, _ = read_cservice(svc_raw, 0)
+    if svc != "127.0.0.1:12345":
+        failures.append("CService round-trip: %r" % svc)
+    if len(caddress("0.0.0.0", 0)) != 34:
+        failures.append("CAddress must be 34 bytes")
+
+    # synthetic isdlock: 1 input, nVersion=1
+    inp = bytes.fromhex("11" * 32) + struct.pack("<I", 1)
+    txid = bytes.fromhex("22" * 32)
+    cycle = bytes.fromhex("33" * 32)
+    sig = bytes.fromhex("ab" * 96)
+    pl = b"\x01" + varint(1) + inp + txid + cycle + sig
+    d = parse_isdlock(pl)
+    ok = (d["n_version"] == 1 and len(d["inputs"]) == 1
+          and d["inputs"][0]["out_index"] == 1
+          and d["txid"] == rev(txid) and d["cycle_hash"] == rev(cycle)
+          and d["signature"] == sig.hex())
+    if not ok:
+        failures.append("synthetic isdlock: %r" % d)
+
+    # synthetic clsig / spork round-trips
+    cpl = struct.pack("<i", 123) + bytes.fromhex("aa" * 32) + bytes(96)
+    c = parse_clsig(cpl)
+    if not (c["height"] == 123 and len(c["signature"]) == 192):
+        failures.append("synthetic clsig: %r" % c)
+    spl = struct.pack("<iqq", 17, 0, 999) + bytes(512)
+    s = parse_spork(spl)
+    if not (s["spork_id"] == 17 and s["time_signed"] == 999):
+        failures.append("synthetic spork: %r" % s)
+
+    # locked mainnet mnlistdiff vectors: full-consumption parse
+    mn_dir = os.path.join(vdir, "mnlistdiff")
+    checked = 0
+    if os.path.isdir(mn_dir):
+        for f in sorted(os.listdir(mn_dir)):
+            if not f.endswith(".json") or f == "verification.json":
+                continue
+            d = json.load(open(os.path.join(mn_dir, f)))
+            if "raw_payload_hex" not in d:
+                continue
+            pl = bytes.fromhex(d["raw_payload_hex"])
+            try:
+                parsed = parse_mnlistdiff(pl)
+            except Exception as e:
+                failures.append("%s: parse failed: %r" % (f, e))
+                continue
+            if parsed["consumed"] != len(pl):
+                failures.append("%s: consumed %d != %d"
+                                % (f, parsed["consumed"], len(pl)))
+            checked += 1
+            print("selftest mnlistdiff %s: consumed=%d/%d mn=%d quorums=%d OK"
+                  % (f, parsed["consumed"], len(pl),
+                     len(parsed["mn_list"]), len(parsed["new_quorums"])),
+                  file=sys.stderr)
+
+    if failures:
+        for m in failures:
+            print("SELFTEST FAIL: %s" % m, file=sys.stderr)
+        sys.exit(1)
+    print("selftest OK (%d mnlistdiff vector(s) parsed, synthetic round-trips pass)"
+          % checked, file=sys.stderr)
 
 
 def parse_spork(pl):
@@ -554,17 +687,67 @@ def parse_clsig(pl):
 
 
 def parse_islock(pl):
-    """CInstantSendLock (src/llmq/quorums_instantsend.h): uint256 txid,
-    LLMQType llmqType, uint256 quorumHash, CBLSSignature sig (96 bytes)."""
+    """Legacy islock (old Dash layout, not emitted by this fork at protocol
+    70220): uint256 txid, LLMQType llmqType, uint256 quorumHash,
+    CBLSSignature sig (96 bytes)."""
     return {"txid": rev(pl[0:32]), "llmq_type": pl[32],
             "quorum_hash": rev(pl[33:65]), "signature": pl[65:65 + 96].hex()}
 
 
-PARSERS = {"spork": parse_spork, "clsig": parse_clsig, "islock": parse_islock}
+def parse_isdlock(pl):
+    """Deterministic InstantSend lock, msg name "isdlock" (protocol 70220,
+    nVersion=1; src/llmq/quorums_instantsend.h):
+    u8 nVersion + varvec(COutPoint inputs) + uint256 txid + uint256 cycleHash
+    + CBLSLazySignature (96 raw bytes, src/bls/bls.h BLS_CURVE_SIG_SIZE)."""
+    nversion = pl[0]
+    if nversion != 1:
+        raise ValueError("unsupported isdlock nVersion %d" % nversion)
+    off = 1
+    n, off = read_varint(pl, off)
+    inputs = []
+    for _ in range(n):
+        inputs.append({"txid": rev(pl[off:off + 32]), "out_index":
+                       struct.unpack_from("<I", pl, off + 32)[0]})
+        off += 36
+    txid = rev(pl[off:off + 32])
+    off += 32
+    cycle_hash = rev(pl[off:off + 32])
+    off += 32
+    sig = pl[off:off + 96]
+    off += 96
+    if off != len(pl):
+        raise ValueError("isdlock: %d trailing bytes" % (len(pl) - off))
+    return {"n_version": nversion, "inputs": inputs, "txid": txid,
+            "cycle_hash": cycle_hash, "signature": sig.hex()}
+
+
+PARSERS = {"spork": parse_spork, "clsig": parse_clsig,
+           "islock": parse_islock, "isdlock": parse_isdlock}
+
+# src/protocol.h GetDataMsg (ISDLOCK is the deterministic lock type)
+MSG_ISDLOCK = 31
+
+
+def parse_inv(pl):
+    """inv entries: varint count + (u32 LE type + 32-byte hash each)."""
+    n, off = read_varint(pl, 0)
+    out = []
+    for _ in range(n):
+        t = struct.unpack_from("<I", pl, off)[0]
+        out.append((t, pl[off + 4:off + 36]))
+        off += 36
+    return out
+
+
+def build_getdata(entries):
+    pl = varint(len(entries))
+    for t, h in entries:
+        pl += struct.pack("<I", t) + h
+    return pl
 
 
 def cmd_listen(a):
-    p = Peer(a.ip, a.port)
+    p = Peer(a.ip, a.port, magic=_magic(a))
     expect = set(x for x in a.expect.split(",") if x)
     lines = []
     got = {}
@@ -622,6 +805,9 @@ def main():
         p.add_argument("ip")
         p.add_argument("port", type=int)
         p.add_argument("--timeout", type=float, default=timeout)
+        p.add_argument("--regtest", action="store_true",
+                       help="use the regtest wire magic (fc c1 b7 dc) instead "
+                            "of mainnet (rtm.)")
 
     pp = sub.add_parser("probe"); add_peer(pp); pp.set_defaults(fn=cmd_probe)
 
@@ -645,10 +831,15 @@ def main():
 
     pl = sub.add_parser("listen"); add_peer(pl, timeout=30.0)
     pl.add_argument("seconds", type=int)
-    pl.add_argument("--expect", default="spork,clsig,islock")
+    pl.add_argument("--expect", default="spork,clsig,islock,isdlock")
     pl.add_argument("--out")
     pl.add_argument("--summary-out")
     pl.set_defaults(fn=cmd_listen)
+
+    ps = sub.add_parser("selftest")
+    ps.add_argument("--vectors-dir", default=None,
+                    help="test-vectors dir (default: ../../test-vectors)")
+    ps.set_defaults(fn=cmd_selftest)
 
     a = ap.parse_args()
     a.fn(a)
