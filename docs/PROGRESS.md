@@ -1095,3 +1095,28 @@ Executed 01:2x per the plan:
   fix, verified byte-level. B1-R2 (t_af050229) READY on gpu0, queued behind A3 run 105.
 - Run 105: API call #95 @ 02:05 — inside Claude's done-or-capped window (~02:00–02:15);
   terminal event expected soon.
+
+## 02:25 — A3 run 105 capped (3rd) → gave up; CAP HANDOFF posted; awaiting GO
+- Run 105 (pid 315248) hit 128/128 ~02:18 — third consecutive failure (101/104/105) →
+  dispatcher gave_up; t_87e3e79a now BLOCKED (no auto-retry). Per lane-plan protocol:
+  final message posted VERBATIM as CAP HANDOFF 1/2 + 2/2 (comments 92/93).
+- **End state is excellent**: cargo check clean; cargo test ALL GREEN (framing 11/11,
+  passthrough 6/6, vectors 5/5 byte-exact incl. the 174,199 B mainnet mnlistdiff + rebuilt
+  incremental + regtest, lib unit 1/1). Six root causes fixed this run: TxIn vin (48B→full
+  TxIn), cbTx extra-payload 0x80 var_bytes→0xFD compact, DynamicBitset trailing-padding
+  check removed, framing checksum vectors, 13-char→"getblockhash", bitmap cs-length push.
+- **Remaining tail (per final msg) = purely mechanical**: clippy -D warnings has 15
+  residual errors, all in test HELPER functions (vectors.rs: 40,68,72,74,101–102,120,122,
+  124,149,161–163,167; framing.rs:9) → unwrap/expect → if-let+panic!; then
+  `cargo xtask gate card --crate rl-p2p --card P1-A3`; single commit on wt/t_87e3e79a; done.
+  No research needed.
+- Worktree .worktrees/p1-a3: NO commits; 3 modified (Cargo.lock, rl-p2p/Cargo.toml,
+  lib.rs) + 12 new (cmd, cs, discovery, finality, framing, mn, payload, pmt, session,
+  spork, fuzz/, tests/, .cards/P1-A3.owns) — WIP intact, do not delete.
+- **DECISION NEEDED (Michael, two options):**
+  A) run apply_recut.sh (Claude's staged 3-card split, handoffs/p1-a3-recut/) — planned path;
+  B) unblock t_87e3e79a as-is — CAP HANDOFF now carries the exact tail; a fresh run can
+     plausibly finish lint tail + gate + commit in ONE 128 budget (101/104 died mid-fix;
+     105 reached green tests). Cheaper + faster if it holds.
+- gpu0 NOT starved: A1-R2 claimed (t_285ec43f running), then B1-R2 → B2-R → B3-R queued.
+- A3 stays BLOCKED until the decision; nothing else touches it.
