@@ -20,11 +20,18 @@ Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
 10. Work only in your worktree. Never commit to main, never push, never touch another worktree.
 11. If the spec and Raptoreum Core (develop@458a069) disagree, Core wins: implement Core's behaviour and add
     an entry to docs/spec/ERRATA.md in your commit.
+12. Shared tracking docs (docs/spec/P1-CHECKLIST.md and later phase checklists, docs/spec/ERRATA.md):
+    change only your own lines with a targeted edit (patch, or sed on the exact row). Never rewrite or
+    regenerate the whole file. ERRATA is append-only. Before committing, `git diff` on these files must
+    show only your rows and the counters they change.
 
 ## Loop
 1. Read the card, then the spec files it names (docs/spec/*), then at most the source files it names.
 2. Write or wire the vector tests first. Run them; watch them fail.
 3. Implement until `cargo xtask gate card --crate <crate> --card <ID>` is green.
+   Run `cargo clippy -p <crate> --all-targets -- -D warnings` after each file you finish; don't leave lint
+   for the gate. Tests may use unwrap()/expect() (clippy.toml allows both in test code); library code
+   follows rule 5.
 4. Commit: "[<ID>] <crate>: <what>" + body + trailer "Card: <ID>".
 5. kanban_complete with a 3-line summary and the last 20 lines of the gate output.
 

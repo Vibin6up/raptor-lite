@@ -3,6 +3,7 @@
 # `unwrap_used`/`expect_used` are denied by the workspace lints (Cargo.toml);
 # this keeps them out of test code so vector tests can panic on mismatch.
 allow-unwrap-in-tests = true
+allow-expect-in-tests = true
 
 # Raptoreum has its own consensus types in rl-primitives (PLAN §4.4, AGENTS.md
 # rule 6). From the bitcoin crate only these modules are allowed: bip32,
