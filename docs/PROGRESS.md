@@ -1120,3 +1120,26 @@ Executed 01:2x per the plan:
      105 reached green tests). Cheaper + faster if it holds.
 - gpu0 NOT starved: A1-R2 claimed (t_285ec43f running), then B1-R2 → B2-R → B3-R queued.
 - A3 stays BLOCKED until the decision; nothing else touches it.
+
+## 02:40 — A1 review cycle closed: R2 CLEAN, pair converged, A1+A1-F merged (ef7ea12d)
+- A1-R2 (t_285ec43f) verdict CLEAN: fix round b74129d2 verified (P1-CHECKLIST.md
+  byte-identical to independent rebuild from 479f176d; ERRATA history restored; worktree
+  clean).
+- Pair converged: original A1-R (t_e2a2f42a, changes-requested) completed by coordinator
+  with the R2 verdict → both A1 reviews now `done`.
+- Merged wt/t_f1ea61a9 (A1 7fdfda26 + A1-F b74129d2) to main as **ef7ea12d** (--no-ff).
+  Conflict in docs/spec/P1-CHECKLIST.md (both sides edited the count lines) resolved by
+  RECOMPUTING counts from the merged content, not picking a side: row-set audit proved
+  merged = main's rows minus A1's (8 body rows + summary row + its sub-table), multiset
+  exact. Final file: 36 total = 19 rl-primitives (block 1, special 4, tx 2, script 5,
+  address 6, sighash 1 — every `### file (n)` annotation audited against actual rows)
+  + 17 rl-core; summary card rows 6+11+1+1+6+3+8 = 36 ✓. One drift fixed: A1-F's rebuild
+  had re-derived the Gate-interaction prose "these N bodies" as the live count (51);
+  restored to the historical P0-06 freeze value 59 (base AND main both carried 59 — that
+  sentence documents the freeze, not a live count).
+- P1-I (t_29912ca0) parent status: A1-R done, A2-R done, A3-R scheduled (gated on A3 —
+  awaiting the recut-vs-tail-retry decision), B1-R blocked (awaits B1-R2), B2-R running,
+  B3-R running.
+- Lane rebalance: B3-R (first review, no lane affinity) reassigned gpu0→gpu1 — gpu1 was
+  starved after B1-R parked as a blocked verdict. Now gpu0 = B2-R → B1-R2; gpu1 = B3-R.
+  R2 opposite-lane rule intact (B1-R2 stays on gpu0, opposite its B1-F fix on gpu1).
