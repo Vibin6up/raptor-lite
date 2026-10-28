@@ -1417,3 +1417,16 @@ Executed 01:2x per the plan:
 - **Direction given: none. No intervention.** Standing items for Michael when home:
   GitHub push (`git -C ~/src/raptor-lite push github main --follow-tags`) +
   GATE-HARDEN unblock-or-not decision.
+
+## 12:0x — GitHub sync landed + push-line docs fix (handoff step 1/3)
+- **GitHub now holds `main` + `phase-0` + `phase-1`** — Michael pushed 2026-10-28,
+  naming the tags explicitly (the documented `--follow-tags` form would NOT have
+  pushed them: phase tags are lightweight).
+- This commit fixes PLAN §10.6: push line is now
+  `git -C ~/src/raptor-lite push github main phase-N` (name the tag); one-time
+  `remote add github git@github.com:inodezRW/raptor-lite.git` marked done 2026-10-28.
+  P0.md/P1.md/PHASE_1_REPORT.md left untouched (history); every future P*-G card
+  body uses the corrected line.
+- Next: step 2 — dispatch t_eb79b420 P1-GATE-HARDEN on worker-gpu1 (fresh worktree
+  `.worktrees/p1-gate-harden`) + its review card on worker-gpu0; step 3 — write all
+  P2 card bodies into docs/cards/P2.md (no board cards until Claude + Michael sign off).

@@ -1048,9 +1048,10 @@ GitHub                                       remote "github", pushed by you only
 - Commit message: `[P2-A3] spv: DGW v3 retarget` + body + trailer `Card: P2-A3`.
 - After each green phase gate, you run (your SSH key's password is entered by you):
   ```bash
-  git -C ~/src/raptor-lite push github main --follow-tags
+  git -C ~/src/raptor-lite push github main phase-N
   ```
-- One-time: `git -C ~/src/raptor-lite remote add github git@github.com:<you>/raptor-lite.git`.
+  Phase tags are lightweight; name the tag (--follow-tags skips lightweight tags).
+- One-time (done 2026-10-28): `git -C ~/src/raptor-lite remote add github git@github.com:inodezRW/raptor-lite.git`.
 
 ### 10.7 Orchestrator prompt per phase
 
