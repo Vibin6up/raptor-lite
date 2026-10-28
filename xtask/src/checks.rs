@@ -39,8 +39,14 @@ pub fn merge_base(root: &Path) -> String {
 /// modifications/deletions plus new untracked files (what the card has
 /// actually produced) — INCLUDING files that match .gitignore, so secrets
 /// (`*.env`, `*.pem`, `*.key`, `regtest-env.json`) cannot be created anywhere
-/// outside the card's globs unseen (P0-01-R F5). Build output under any
-/// `target/` directory is excluded.
+/// outside the card's globs unseen (P0-01-R F5). Only the REPO-ROOT `target/`
+/// build directory is excluded: the repo's `/target/` gitignore is root-
+/// anchored, so a nested `…/src/target/` directory is NOT build output — it is
+/// source space where a marker file could hide (P1-GATE-HARDEN R3:
+/// `crates/<crate>/src/target/*.inc` + `include!` used to sail through a fully
+/// green G0). A nested git repository in the changed set is an error: it
+/// collapses to a single entry and hides every file inside it from all gate
+/// checks (P1-GATE-HARDEN R4).
 pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut set = BTreeSet::new();
     let base = merge_base(root);
@@ -48,16 +54,45 @@ pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
     for line in out.lines() {
         let l = line.trim();
         if !l.is_empty() {
-            set.insert(l.replace('\\', "/"));
+            let l = l.replace('\\', "/");
+            if is_root_build_dir(&l) {
+                continue; // cargo build output
+            }
+            set.insert(l);
         }
     }
+    // Tracked gitlinks (mode 160000) point at a nested repo: their content is
+    // invisible to every check of this repo. Flag any that this branch
+    // introduced or moved (P1-GATE-HARDEN R4).
+    let index = paths::git(root, &["ls-files", "-s"])?;
+    for line in index.lines() {
+        if line.len() < 6 || &line[..6] != "160000" {
+            continue; // not a gitlink
+        }
+        let Some(p) = line.split('\t').nth(1) else {
+            continue;
+        };
+        let p = p.trim().replace('\\', "/");
+        if !set.contains(&p) {
+            continue; // pre-existing, not introduced/moved by this branch
+        }
+        return Err(format!(
+            "tracked gitlink (nested repo pointer) at `{p}` — a nested repository is opaque to every gate check (P1-GATE-HARDEN R4); vendor the files directly instead"
+        ));
+    }
     // `--exclude-standard` alone hides gitignored files; `--ignored` alone
-    // hides non-ignored ones — enumerate both.
-    let listings: [&[&str]; 2] = [
-        &["ls-files", "--others", "--exclude-standard"],
-        &["ls-files", "--others", "--ignored", "--exclude-standard"],
+    // hides non-ignored ones — enumerate both. The second flag marks the
+    // ignored listing: nested-repo detection applies to the non-ignored one
+    // only, so declared tooling noise (gitignored `.worktrees/` etc.) stays
+    // out like root `target/` does.
+    let listings: [(&[&str], bool); 2] = [
+        (&["ls-files", "--others", "--exclude-standard"], false),
+        (
+            &["ls-files", "--others", "--ignored", "--exclude-standard"],
+            true,
+        ),
     ];
-    for args in listings {
+    for (args, ignored) in listings {
         let out = paths::git(root, args)?;
         for line in out.lines() {
             let l = line.trim();
@@ -65,13 +100,28 @@ pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
                 continue;
             }
             let l = l.replace('\\', "/");
-            if l.split('/').any(|seg| seg == "target") {
-                continue; // build output
+            if is_root_build_dir(&l) {
+                continue; // build output (repo root only — see R3 above)
+            }
+            if !ignored {
+                let p = root.join(&l);
+                if p.is_dir() && p.join(".git").exists() {
+                    return Err(format!(
+                        "nested git repository at `{l}` — a nested repo collapses to a single changed-file entry and its contents are invisible to every gate check (P1-GATE-HARDEN R4); vendor the files directly instead of a nested .git"
+                    ));
+                }
             }
             set.insert(l);
         }
     }
     Ok(set)
+}
+
+/// True only for the repo-ROOT cargo build dir (`target/…`). A `target`
+/// segment anywhere deeper is a normal directory name — scoping the exclusion
+/// to any segment was the P1-GATE-HARDEN R3 bypass.
+fn is_root_build_dir(rel: &str) -> bool {
+    rel.split('/').next() == Some("target")
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +205,38 @@ pub fn owned_check(card: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // ignore / todo drift
 
+/// Count marker occurrences, tolerantly: the fragments must appear in order
+/// with only whitespace between them (P1-GATE-HARDEN R1: marker spellings
+/// padded with whitespace — a space between the attribute brackets and their
+/// name, or between a macro name and its invocation — are valid Rust and an
+/// exact-match count misses them). The match is left-to-right,
+/// non-overlapping.
+fn count_pattern(hay: &str, frags: &[&str]) -> usize {
+    let mut count = 0;
+    let mut from = 0usize;
+    while let Some(off) = hay[from..].find(frags[0]) {
+        let mut p = from + off + frags[0].len();
+        let mut matched = true;
+        for fr in &frags[1..] {
+            let rest = &hay[p..];
+            let ws = rest.len() - rest.trim_start().len();
+            if rest[ws..].starts_with(fr) {
+                p += ws + fr.len();
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            count += 1;
+            from = p;
+        } else {
+            from += off + 1;
+        }
+    }
+    count
+}
+
 /// No NEW ignored tests / todo markers vs the merge base with `main`
 /// (PLAN §9.5 G0). Counted in EVERY changed text file — not just `*.rs` —
 /// so a card cannot smuggle markers into a compiled crate via `include!()`
@@ -164,14 +246,16 @@ pub fn owned_check(card: &str) -> Result<(), String> {
 /// rule 2), every body is tracked in `docs/spec/P1-CHECKLIST.md`, and once
 /// P0-06 merges to `main` the stubs are the baseline for all later diffs —
 /// so no downstream card needs the exception. The ignore and todo markers
-/// stay hard-banned for every card. Tokens are assembled from split
-/// literals so this file never contains the raw markers (it would trip its
-/// own check).
+/// stay hard-banned for every card. Matching is whitespace-tolerant between
+/// fragments (P1-GATE-HARDEN R1: a whitespace-padded marker spelling is
+/// still a marker). Tokens are
+/// assembled from split literals so this file never contains the raw
+/// markers (it would trip its own check).
 pub fn ignore_diff(root: &Path, card: Option<&str>) -> Result<(), String> {
-    let tokens: [(&str, String); 3] = [
-        ("ignore", format!("{}{}", "#[", "ignore]")),
-        ("todo", format!("{}{}", "todo", "!(")),
-        ("unimp", format!("{}{}", "unimplemented", "!(")),
+    let tokens: [(&str, &[&str]); 3] = [
+        ("ignore", &["#[", "ignore", "]"]),
+        ("todo", &["todo", "!", "("]),
+        ("unimp", &["unimplemented", "!", "("]),
     ];
     let changed = changed_files(root)?;
     let base = merge_base(root);
@@ -184,14 +268,14 @@ pub fn ignore_diff(root: &Path, card: Option<&str>) -> Result<(), String> {
         };
         let base_ref = format!("{base}:{f}");
         let b = paths::git(root, &["show", &base_ref]).unwrap_or_default();
-        for (name, tok) in &tokens {
+        for (name, frags) in &tokens {
             if *name == "unimp" && card == Some("P0-06") {
                 continue;
             }
-            let c = cur.matches(tok.as_str()).count();
-            let bc = b.matches(tok.as_str()).count();
+            let c = count_pattern(&cur, frags);
+            let bc = count_pattern(&b, frags);
             if c > bc {
-                bad.push(format!("{f}: `{tok}` added ({bc} → {c})"));
+                bad.push(format!("{f}: `{name}` marker added ({bc} → {c})"));
             }
         }
     }
@@ -446,7 +530,7 @@ pub fn deps_check() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // unsafe-check
 
-fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+fn collect_rs(dir: &Path, out: &mut BTreeSet<std::path::PathBuf>) -> Result<(), String> {
     for e in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let e = e.map_err(|e| e.to_string())?;
         let p = e.path();
@@ -454,10 +538,77 @@ fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), Strin
         if ft.is_dir() {
             collect_rs(&p, out)?;
         } else if p.extension().map(|x| x == "rs").unwrap_or(false) {
-            out.push(p);
+            out.insert(p);
         }
     }
     Ok(())
+}
+
+/// Every compilation-target path a manifest declares EXPLICITLY: `[lib]
+/// path`, `[[bin]] path`, `[[example]] path`, `[[bench]] path`, `[[test]]
+/// path` and `[package] build`. Targets at their default locations need no
+/// declaration — the hardcoded roots cover them (P1-GATE-HARDEN R2b: a
+/// custom-path target such as `[[bin]] path = "elsewhere/hacker.rs"` used to
+/// escape the scan entirely; it was masked while the parser rejected
+/// `[[...]]` headers, so this fix lands with that one, R2a).
+fn declared_target_paths(doc: &toml::Doc) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    if let Some(p) = doc
+        .get("lib")
+        .and_then(|v| v.as_tab())
+        .and_then(|t| t.get("path"))
+        .and_then(|v| v.as_str())
+    {
+        out.push(p.to_string());
+    }
+    for aot in ["bin", "example", "bench", "test"] {
+        if let Some(arr) = doc.get(aot).and_then(|v| v.as_arr()) {
+            for e in arr {
+                if let Some(p) = e
+                    .as_tab()
+                    .and_then(|t| t.get("path"))
+                    .and_then(|v| v.as_str())
+                {
+                    out.push(p.to_string());
+                }
+            }
+        }
+    }
+    // `[package] build` is the ONE manifest target field Cargo accepts in
+    // array form (`build = ["a.rs", "b.rs"]`); `lib.path` and every
+    // `bin/example/bench/test[].path` are string-only per Cargo. Accept string
+    // OR array-of-strings and fail closed on a non-string element
+    // (P1-GATE-HARDEN F1): reading a `Val::Arr` via `as_str()` yielded nothing,
+    // so a custom-path build script was silently skipped — exactly the
+    // manifest-declared-target class the R2b fix exists to cover.
+    if let Some(b) = doc
+        .get("package")
+        .and_then(|v| v.as_tab())
+        .and_then(|t| t.get("build"))
+    {
+        match b {
+            toml::Val::Str(s) => out.push(s.clone()),
+            toml::Val::Arr(elems) => {
+                for el in elems {
+                    let s = el
+                        .as_str()
+                        .ok_or_else(|| {
+                            format!(
+                                "[package] build: array element `{el:?}` is not a string — fail closed"
+                            )
+                        })?
+                        .to_string();
+                    out.push(s);
+                }
+            }
+            other => {
+                return Err(format!(
+                    "[package] build is neither a string nor an array of strings (`{other:?}`) — fail closed"
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// FFI lives only in `crates/rl-ghostrider/src/ffi.rs`: no `unsafe` token may
@@ -488,7 +639,12 @@ pub fn unsafe_check() -> Result<(), String> {
         if !src.is_dir() {
             return Err(format!("crates/{d}: missing src/"));
         }
-        let mut rs = Vec::new();
+        // The manifest must parse (fail closed, like deps-check): it can
+        // declare target paths outside the hardcoded roots (R2b).
+        let manifest =
+            read(&crate_dir.join("Cargo.toml")).map_err(|e| format!("crates/{d}: {e}"))?;
+        let doc = toml::parse(&manifest).map_err(|e| format!("crates/{d}/Cargo.toml: {e}"))?;
+        let mut rs = BTreeSet::new();
         collect_rs(&src, &mut rs)?;
         // Separate compilation targets that don't inherit lib.rs's
         // #![forbid(unsafe_code)] (P0-01-R F3).
@@ -500,9 +656,20 @@ pub fn unsafe_check() -> Result<(), String> {
         }
         let build_rs = crate_dir.join("build.rs");
         if build_rs.is_file() {
-            rs.push(build_rs);
+            rs.insert(build_rs);
         }
-        rs.sort();
+        // Manifest-declared target paths outside the default roots (R2b);
+        // the set dedupes them when they land inside an already-scanned root.
+        // A malformed `build` entry fails closed here (F1): it is a
+        // manifest-declared target that would otherwise escape the scan.
+        let declared =
+            declared_target_paths(&doc).map_err(|e| format!("crates/{d}/Cargo.toml: {e}"))?;
+        for p in declared {
+            let full = crate_dir.join(&p);
+            if full.is_file() {
+                rs.insert(full);
+            }
+        }
         for f in &rs {
             let rel = f
                 .strip_prefix(&root)
@@ -675,4 +842,112 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
     }
     vectors_check()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{count_pattern, declared_target_paths};
+    use crate::toml;
+
+    /// Marker tokens are assembled at runtime from fragments so this file
+    /// stays marker-free (it is a changed *.rs file and must not trip its
+    /// own ignore/todo drift check — same convention as the token table in
+    /// `ignore_diff` above).
+    fn joined(frags: &[&str]) -> String {
+        frags.concat()
+    }
+
+    #[test]
+    fn pattern_counting_is_whitespace_tolerant() {
+        let ignore: [&str; 3] = ["#[", "ignore", "]"];
+        let todo: [&str; 3] = ["todo", "!", "("];
+        let unimp: [&str; 3] = ["unimplemented", "!", "("];
+
+        assert_eq!(count_pattern("", &ignore), 0);
+        assert_eq!(count_pattern("clean code here", &ignore), 0);
+
+        // exact spellings
+        assert_eq!(count_pattern(&joined(&ignore), &ignore), 1);
+        assert_eq!(count_pattern(&joined(&todo), &todo), 1);
+        assert_eq!(count_pattern(&joined(&unimp), &unimp), 1);
+
+        // whitespace-padded spellings (R1) — valid Rust, still markers
+        assert_eq!(count_pattern(&format!("#[ {} ]", "ignore"), &ignore), 1);
+        assert_eq!(count_pattern(&format!("#[\t{}\n]", "ignore"), &ignore), 1);
+        assert_eq!(
+            count_pattern(&format!("{} {} {}", "todo", "!", "()"), &todo),
+            1
+        );
+        assert_eq!(
+            count_pattern(&format!("{} {} {}", "unimplemented", "!", "()"), &unimp),
+            1
+        );
+
+        // near-misses that are NOT markers
+        assert_eq!(count_pattern("#[cfg(ignore)]", &ignore), 0);
+        assert_eq!(count_pattern("todo_list!", &todo), 0);
+        assert_eq!(count_pattern("unimplemented()", &unimp), 0);
+
+        // several markers in one string
+        let twice = format!("{} {}", joined(&todo), joined(&todo));
+        assert_eq!(count_pattern(&twice, &todo), 2);
+    }
+
+    /// `[package] build` is the only array-tolerant manifest target field
+    /// (P1-GATE-HARDEN F1). It must accept BOTH the documented array form and
+    /// the string form, and fail closed (not panic, not silently skip) when an
+    /// array element is not a string.
+    #[test]
+    fn declared_target_paths_build_string_and_array() {
+        // array form: build = ["a.rs", "b.rs"] -> both elements, in order
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = ["a.rs", "b.rs"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            declared_target_paths(&doc).unwrap(),
+            vec!["a.rs".to_string(), "b.rs".to_string()]
+        );
+
+        // string form: build = "a.rs" -> single element (unchanged behaviour)
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = "a.rs"
+"#,
+        )
+        .unwrap();
+        assert_eq!(declared_target_paths(&doc).unwrap(), vec!["a.rs"]);
+
+        // non-string array element -> fail closed: the path collected before
+        // the bad element must NOT leak out as a silent partial result.
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = ["a.rs", 42]
+"#,
+        )
+        .unwrap();
+        let res = declared_target_paths(&doc);
+        assert!(
+            res.is_err(),
+            "a non-string [package] build element must fail closed, got: {res:?}"
+        );
+
+        // a build entry that is neither a string nor an array also fails closed
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = { path = "a.rs" }
+"#,
+        )
+        .unwrap();
+        assert!(
+            declared_target_paths(&doc).is_err(),
+            "a [package] build inline table must fail closed"
+        );
+    }
 }
