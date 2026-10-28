@@ -1245,3 +1245,14 @@ Executed 01:2x per the plan:
 - Card-body lesson (for Opus/Claude): reviewer-authored FIX cards for already-merged builds
   must target the dispatcher worktree at current main, not the (stale) build branch/worktree.
   The A1-F "work in the build's worktree" template only applies while the build is unmerged.
+
+## 04:0x — hourly check: swarm idle; two converged first-round reviews closed (bookkeeping)
+- Both lanes idle since 03:4x (B2-R2 finished 03:39). No running/ready cards, no worker
+  processes. Node pid 335457 healthy (tip 1,460,477, IBD=false).
+- Closed (coordinator): **P1-B2-R t_e780511c** and **P1-B1-R t_f948411d** — both sat blocked
+  (changes-requested) with fully converged fix cycles (B2-F 59bfdb26 → B2-R2 CLEAN → merged
+  e6c148fb; B1-F a3e8a52d → B1-R2 CLEAN → merged d1b2fff9; both on main @ 24b61a92). Board now
+  blocked-only: P1-A3 t_87e3e79a (parked, CAP HANDOFF).
+- P1-I (t_29912ca0) remains parent-gated on A3-R (t_fd30dae1) → 5/6 until Michael's
+  recut-vs-tail-retry call. No lane rebalance needed (no ready cards).
+- Stale regtest env run-1793140075 (5 nodes) still up — optional cleanup only.
