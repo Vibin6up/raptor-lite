@@ -1319,3 +1319,18 @@ Executed 01:2x per the plan:
 - Coordinator actions done: both cards subscribed to #kanban (worker context can't mutate subs);
   A3-R stays open — I close it with the R2 verdict once R2 returns CLEAN (convergence pattern,
   same as A1-R/B1-R/B2-R). P1-I (t_29912ca0) parent-gated on t_fd30dae1 → unblocks then.
+
+## 12:1x — A3-R2 CLEAN → P1-A3 merged (261021f6) → ALL 6 P1 review cycles CLOSED → P1-I running
+- P1-A3-R2 (t_341683f3, gpu1) FINAL verdict: **CLEAN**. F1 fix 4c4b1665 verified against Core source:
+  optional receive chain mirrors net_processing.cpp:2377-2445 1:1 (send: PushNodeVersion 496-502);
+  fresh G0 PASS; 30/30 tests (version 4: 11-field byte-identical / smartnode=1 / truncated 10-field /
+  legacy 9-field round-trip); oracle ALL OK; frozen Params/rl-primitives 0-line diff.
+  R2 caught its OWN earlier repro error: CAddress is 30 B on the wire (CService 18 B = 16 B IP +
+  2 B BE port, protocol.h:370) — the F1 repro used 28 B + wrong varstr prefix; codec was always right.
+  Non-blocking N5: addr_me doc label is perspective-relative (record, don't act).
+- Merged wt/t_87e3e79a → main = **261021f6** (d4236428 + 4c4b1665; clean merge — new crate only;
+  committed-blob verified: session.rs 11-field chain + 30 B CAddress, tests/version.rs present). PUSHED.
+- t_fd30dae1 (A3-R) closed by coordinator with the R2 verdict (convergence pattern, 4th cycle:
+  A1/B1/B2/A3). All six P1 review cycles now formally done.
+- **P1-I (t_29912ca0) auto-promoted → running on gpu1.** P1-G (t_4d7ad1c0, phase-1 tag) queued behind.
+- After P1-G: Michael's step when home — `git -C ~/src/raptor-lite push github main --follow-tags`.
