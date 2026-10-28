@@ -1632,3 +1632,41 @@ Staged sizes measured: all 14 build-card bodies (card + common block) ≤ 5,517
 chars < 7,500 cap. Base `main @ b7dc0318`. **Status: awaiting Claude
 re-verification + Michael sign-off — no board cards cut.** Wave 1 at sign-off:
 A2, A1-1, B1, B2.
+
+## 17:00 — hourly check (cron): steady state — live session landed the P2 rewrite (ae59809f); 2nd Claude note queued
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes (`managed_worker` none), no cargo active.
+- **Live-session activity since 16:00:** Michael directed the live Discord
+  session (16:10) to act on Claude's P2 changes-request; the session applied it
+  and committed **`ae59809f`** (P2.md rewrite: 14 builds + 10 reviews + I + G,
+  parent graph + workspace convention per note 1) to main, pushed to LOCAL
+  bare. main == local bare @ `ae59809f`; working tree clean; single worktree
+  (main only).
+- **GitHub:** per Michael 16:45 ("Push is done 🙂") GitHub main is synced at
+  `ae59809f` — NOT verified from this cron context (no SSH agent in the cron
+  session); low risk, next live session can confirm.
+- **Node pid 335457:** tip **1,460,863** (+30 since 16:00), IBD=false —
+  healthy, keep running.
+- **Stray processes (not touched):** 6-node regtest cluster `/tmp/p3-rerun`
+  (`~/src/rtm-p3/src/raptoreumd`, mocktime, up ~17:00) = Michael's rtm-p3
+  session — same convention as rtm-p1/rtm-p2: do not kill, do not count.
+  Regtest env run-1793207928 (GATE-HARDEN E2E) has exited since ~16:00 —
+  nothing left to clean up.
+- **Queued for the live session:** Claude's SECOND P2 note
+  (`handoffs/2026-10-28-message-to-hermes-p2-review-2.txt`, 16:43) — verdict:
+  card STRUCTURE clean at `ae59809f`, but card *content* (scope/oracle text)
+  needs a second round: restore per-card scope/oracles from `c4366755`
+  (which matched PLAN), apply only note-1's structural changes; key items:
+  A2 = 80-byte headers + full HeaderChain duties (linkage, chainwork, most-work
+  fork choice, pin hook, sqlite tables per PLAN 468, no `blocks` table); A1
+  seeds = no explorer API (DNS seed lbdn.raptoreum.com + curated 10226 peers +
+  getpeerinfo); A3 overflow = Core's exact SetCompact rule; A4 = per-header
+  DGW nBits check + PLAN §5.5 policy (TIP_WINDOW 720, params FINALITY_DEPTH 6 /
+  CL_LIVE_WINDOW 24 / MIN_TIP_PEERS 3 / TIP_WINDOW 720 / SAMPLE 32); A5-1 =
+  PLAN sync start points + 2000-header getheaders. "Do not create cards yet."
+  Michael handed it to the live session at 16:45.
+- **Direction given: none** (cron scope — no workers to direct). No rebalance,
+  no unblock, no closes due.
+- **Standing for Michael/Claude:** P2 wave still unsigned — after the content
+  fix round, Claude re-verify + Michael sign-off, then board cards cut
+  (wave 1: A2, A1-1, B1, B2).
