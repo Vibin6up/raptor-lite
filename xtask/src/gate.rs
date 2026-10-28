@@ -276,7 +276,20 @@ fn phase_gate(phase: u32) -> Result<(), String> {
                 }
             }
         }
-        1 => run_suites(&["fuzz-smoke"], &mut rows)?,
+        1 => {
+            let id = "ADR-0004";
+            let found = adr_present(&root, id)?;
+            rows.push((
+                format!("ADR {id}"),
+                if found { "PASS" } else { "FAIL" }.into(),
+            ));
+            if !found {
+                return Err(format!(
+                    "phase 1 profile requires docs/adr/{id}-*.md (PLAN §11 P1 profile)"
+                ));
+            }
+            run_suites(&["fuzz-smoke"], &mut rows)?;
+        }
         2 | 3 => {
             run_suites(&["fuzz-smoke", "mainnet-ro", "bench"], &mut rows)?;
         }
