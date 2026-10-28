@@ -1166,3 +1166,38 @@ Executed 01:2x per the plan:
 - Stale regtest env run-1793140075 (5 nodes, ~8.5 h) still up — optional cleanup, not touched.
 - P1-I (t_29912ca0) still parent-gated: B2-R running, B1-R blocked (awaits B1-R2 verdict), A3-R scheduled
   (awaits the A3 decision). Nothing else to unblock.
+
+## 03:1x — B3-R CLEAN → B3 merged (d1021e68); A1-merge corruption found + repaired (afdfec94)
+- **B3-R verdict CLEAN** (t_8dabb159, gpu1 — the card I rebalanced there): fresh G0 re-run
+  PASS (83 lib + 10 integration); oracle authenticity triple-verified (node regtest vs
+  develop@458a069 with empty diff to reviewed source, JSON provenance strings, plus a
+  from-scratch Python reimplementation matching all 4 vectors on sighash/txid/low-S);
+  type-7 vExtraPayload fold confirmed line-by-line vs interpreter.cpp:1386; RFC6979
+  re-sign byte-identical across runs; non-blocking note: flag-variant vectors (NONE/SINGLE/ACP)
+  covered by source cross-check + unit tests only, per card spec.
+- **CORRUPTION FOUND (important):** while merging A2 I discovered **ef7ea12d (the A1 merge)
+  committed P1-CHECKLIST.md with unresolved conflict markers** — both sides of the three
+  count-line hunks present (44/51, 27/34), prose stuck at the branch value (51). The
+  recomputed-counts edit had been applied to a /tmp copy that was never written back to the
+  worktree before `git add`. The A2 merge inherited the broken file, and the hourly
+  monitoring session (which also commits/pushes to this repo) propagated it as its own A2
+  merge fc1ed5b5 before I caught it. No force-push used.
+- **Repair (afdfec94):** rebuilt the file from row-set ground truth — pre-A1 main (3b655f13)
+  minus A1 deletions minus A2 deletions — with data rows audited exact, all `### file (n)`
+  annotations regenerated from actual row counts, empty subsections pruned (special, tx),
+  count lines recomputed, P0-06 freeze prose restored to 59. Verified: 30 = 13 primitives
+  + 17 core, summary card rows sum to 30. ef7ea12d/fc1ed5b5 remain in history as artifacts;
+  tip is correct.
+- **A2 merged** (a19b0b05 + c5cea40d, review A2-R CLEAN; LLMQ finality + SML + special tx +
+  CoinbaseV2). **B3 merged as d1021e68** (b9a5bd62; clean auto-merge — B3 branch left
+  counters per B2 precedent; I recomputed: 29 = 12 primitives + 17 core, sighash section
+  pruned, summary sums to 29).
+- P1 builds now on main: A1+A1-F, A2, B1, B2, B3. Remaining: **B1-F (a3e8a52d) waits on
+  B1-R2 CLEAN** (queued on gpu0 after B2-R, which is running). A3 awaiting Michael's
+  recut-vs-tail-retry call.
+- **PROCEDURAL NOTE (for Claude + the hourly session):** before committing ANY merge with a
+  hand-resolved file, verify the WORKTREE file (not a /tmp scratch copy): grep for
+  `<<<<<<<`/`=======`/`>>>>>>>`, run the row/annotation audit on the staged blob
+  (`git diff --cached`), and confirm exactly one occurrence of each count line. The hourly
+  session shares this worktree and pushes — coordinate: if you see an uncommitted merge in
+  progress, note it and do not commit/push it.
