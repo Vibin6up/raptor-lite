@@ -1491,3 +1491,48 @@ Executed 01:2x per the plan:
   into main, push local bare, cycle closed; P2 wave still awaiting Claude+Michael
   sign-off (docs/cards/P2.md). If R2 comes back CHANGES REQUESTED → another fix
   round on gpu1.
+
+## 13:2x — hourly check (cron): GATE-HARDEN cycle CLOSED (R2 CLEAN → merged), duplicate-dispatch incident resolved
+- **Live session had already dispatched the canonical pair at 13:01** (missed by
+  this check's stale board read at ~13:05): **t_bc9724b9** (P1-GATE-HARDEN-F1,
+  gpu1) ran 13:01–13:11 and landed the F1 fix at tip **`8484f6b5`** on
+  `swarm/p1-gate-harden` (string-or-array + fail-closed, unit test + pinned
+  `r2b_f1` regression; pre/post repro exit 0→1; G1 PASS incl. regtest E2E;
+  gate_harden 6/6, gate_enforcement 6/6, unit 14/14; clippy+fmt clean; xtask-only;
+  trailer `Card: P1-GATE-HARDEN-F1`; worktree clean). Its gated R2 **t_455a0649**
+  (gpu0) ran 13:12–13:18: verdict **CLEAN** — independent re-verification of the
+  F1 repro (pre-fix `d1c36fa2` binary → exit 0; post-fix `8484f6b5` → exit 1
+  flagging `crates/probe/elsewhere/probe.rs:3`; string form identical; extra
+  fail-closed probe `build=[...,42]` → clean error, no panic), red/green pair
+  confirmed on the new pinned test, gate_harden 6/6 + unit 14/14, diff audit
+  `da6f59af..8484f6b5` = 2 commits / 3 files, xtask-only (+885/−48), frozen
+  crates/ untouched, no new deps, both trailers present, read-only rules held,
+  review trees removed.
+- **COORDINATOR MERGED (this tick):** `swarm/p1-gate-harden` → main, merge
+  commit **`abb75e37`** (clean, no-ff; brings d1c36fa2 + 8484f6b5, xtask-only),
+  pushed to LOCAL BARE only (`df0ba2ec..abb75e37`). GATE-HARDEN cycle fully
+  closed: build → review (CHANGES REQUESTED, F1) → fix → R2 CLEAN → merge.
+  Worktrees cleaned: `.worktrees/t_44c44960-review`, `.worktrees/p1-gate-harden`
+  removed; `/tmp/p1gh-f1-base` (fix-round leftover flagged in the R2 verdict)
+  moved to scratch for auto-prune. Branch `swarm/p1-gate-harden` kept
+  (reference); `phase-1` tag untouched (`1cc83b55`).
+- **Incident (own error, contained):** this check's board read at ~13:05 was
+  STALE (pre-13:01 view) — it did not show the live session's t_bc9724b9/
+  t_455a0649, so I dispatched duplicate cards **t_16075440** (fix, gpu1) and
+  **t_e9952f2d** (R2, gpu0, parent-gated). Detected at 13:12 when run 133 was
+  seen running `cargo xtask gate workspace` in the shared build worktree (R2's
+  read path). Verified the branch tip was still exactly `8484f6b5` with a clean
+  tree (no duplicate commit made), then aborted run 133 at 13:16 before any
+  commit could land. Both duplicates archived with reasons on the cards
+  (t_16075440 blocked→archived: "superseded … do not requeue"; t_e9952f2d
+  archived: duplicate of t_455a0649). Lesson: re-read the board IMMEDIATELY
+  before any dispatch in this check, and cross-check created card IDs against a
+  fresh list after creating them (concurrent live-session writes can race).
+- **Node pid 335457:** tip **1,460,764** (+47 since 12:00), IBD=false — healthy,
+  keep running. No worker processes left running; no cargo active.
+- **Board:** fully dark again — all cards done/archived (62 total incl. 2
+  archived duplicates).
+- **Next / standing for Michael when home:** GitHub push now owes main through
+  `abb75e37` (+ `phase-0`/`phase-1` tags): `git -C ~/src/raptor-lite push github
+  main --follow-tags`. P2 wave (docs/cards/P2.md, 8+8+I+G) still awaiting
+  Claude+Michael sign-off before board cards are cut.
