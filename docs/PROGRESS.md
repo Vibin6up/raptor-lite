@@ -1383,3 +1383,21 @@ Executed 01:2x per the plan:
   doc to the main checkout while run 129 is live (worker's 3 commits + tag follow on top).
 - Next: P1-G lands → **phase-1 tag** on local bare → Michael's step when home:
   `git push github main --follow-tags`.
+
+## 10:2x — P1-G DONE → `phase-1` TAG LANDED → PHASE 1 COMPLETE
+
+- Run 129 (retry after run 128 cap-died at 128/128) resumed from RETRY-NOTES-p1-g.md exactly:
+  cs.rs strict compact-size fix (crash `878e4c0f…` regressed clean), gate run 7/7 GREEN exit 0,
+  report filled (199 tests/38 bins, 69/69 vectors, E2E @170 chainlocked + 0.5 s IS lock,
+  fuzz-smoke 60 s × 3 zero crashes), 3 commits, tag, push.
+- **Commits:** `7a6a17b2` fuzz harness fixes → `aea16e8f` codec fixes (RawTx.tx_type u8→u16 +
+  non-canonical compact-size rejection) → `1cc83b55` report+tag. (Hourly progress commit
+  `a04a7479` interleaved; `4f899365` xtask wiring below.)
+- **`phase-1` → `1cc83b55`** (= origin/main = local main). RETRY-NOTES removed by the run.
+  Tree clean. All P1 cards done: builds A1/A2/A3/B1/B2/B3 + all reviews converged + P1-I
+  (integration, 3 G1 fixes @ `0a6ec2f5`) + P1-G.
+- Fuzz earned its keep: 2 real codec defects (tx_type width, 2 lenient compact readers)
+  would have shipped untested; both regression-tested now.
+- Parked: **t_eb79b420 P1-GATE-HARDEN** (unblock post-review — Michael's call).
+- **Michael's step when home: `git -C ~/src/raptor-lite push github main --follow-tags`**
+  (tip carries the phase-1 tag; phase-0 already tagged).
