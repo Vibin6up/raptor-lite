@@ -657,3 +657,19 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   needed (unlike A1's gave_up). Resume comment posted (verify → gate →
   commit; do not re-implement).
 - Lanes: gpu0 = A2 (run 97) → A1 (ready, p100); gpu1 = B3 (run 98).
+
+## 20:26 — P1-B3 done (3rd P1 completion; B-lane implementation complete)
+- Run 98 (fresh session, 20:17→20:26, 9 min) took the resume comment and did
+  exactly the tail: commit `b9a5bd62` on wt/t_2a14dce2, 16 files, +2059/−23,
+  tree clean. Iteration-cap retries with a ground-truth resume note are now a
+  proven recovery pattern (A1 tail pending; B3 tail = 9 min).
+- Quality notes from the run: signed regtest vectors (type0 ×2 incl.
+  multi-input, type7 CFutureTx ×2; IS-locked + mined vs develop@458a069) —
+  each recomputes its recorded sighash, re-signs byte-identical to the node's
+  RFC 6979 sig, passes verify, fails the tamper suite (flipped bit / wrong
+  key / high-S). secp256k1 0.29 allowlisted in-commit; LOCK 69 files;
+  documented divergence: RTM never zeroes nLockTime under NONE/SINGLE.
+- Board: B3-R (`t_8dabb159`) → ready (gpu0). All three B-lane cards DONE:
+  B1+B2 already on main (@ d6ca5555); B3 on its wt branch until B3-R CLEAN,
+  merged at P1-I.
+- Queue after A2 (run 97): A1 (p100, tail) → A3 (p84, impl) → reviews.
