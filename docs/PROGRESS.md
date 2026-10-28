@@ -1263,3 +1263,21 @@ Executed 01:2x per the plan:
   as A1-R (t_e2a2f42a, run 111): cycle closed via R2 CLEAN + fix merge. Verified summaries
   against ground truth (fix commits, R2 verdicts, merge hashes all correct).
 - P1-I (t_29912ca0) parents: 5/6 done; gated only on A3-R (t_fd30dae1, scheduled).
+
+## 07:0x — A3 recut APPLIED (Michael's call: option A) — split live, Part 1 dispatching
+- Michael authorized option A (recut split) at 07:07; A3 freeze lifted. Ran the staged
+  `handoffs/p1-a3-recut/apply_recut.sh worker-gpu0` (planner-authored, idempotent).
+- New serial cards, all on worker-gpu0, sharing `.worktrees/p1-a3` (branch `wt/t_87e3e79a`,
+  run-105 WIP of ~2,200 uncommitted lines carries into them):
+  - **t_0c2e9813** P1-A3-1 — compile + framing (unblocked, READY → dispatching now)
+  - **t_5604c4b4** P1-A3-2 — clsig/isdlock/spork vectors (gated on -1)
+  - **t_f9350938** P1-A3-3 — mnlistdiff vectors + `cargo xtask gate card --crate rl-p2p --card P1-A3` (gated on -2)
+- P1-A3-R **t_fd30dae1** re-linked under part 3 (was under umbrella); stays on worker-gpu1 —
+  opposite lane from part 3, per rule. Umbrella t_87e3e79a stays blocked; close by hand after part 3.
+- All three cards subscribed to #kanban (1564046285882003687).
+- Comment 101 on t_0c2e9813 hands the worker run-105's verified end state (cargo check clean,
+  tests all green incl. 5/5 vectors byte-exact w/ PMT) so it converges on the actual tail —
+  15 clippy lints in tests/vectors.rs + tests/framing.rs — instead of re-doing the 51 compile
+  errors its body describes (body predates run 105).
+- Remaining P1 flow: A3-1 → A3-2 → A3-3 → A3-R (gpu1) → P1-I (t_29912ca0) → P1-G (t_4d7ad1c0,
+  phase-1 tag). GitHub push stays deferred until after P1-I/P1-G.
