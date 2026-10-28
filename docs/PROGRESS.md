@@ -748,3 +748,44 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   diverges, confirming the uint256 merkle fix is load-bearing.
 - Board: A1-R now running (gpu1); A3 (last impl) running (gpu0);
   B1-R/B2-R/B3-R queued on gpu0 behind A3. 1 of 6 reviews CLEAN.
+
+## 22:24 — PAUSE (Michael): hold board while current workers finish; gateway restart for a config tweak
+**Instruction (verbatim):** "Pause everything when the current workers
+finish the current task/card — I want to restart the gateway to effect a
+tweak opus suggested."
+
+**State at pause (22:24 EDT):**
+- RUNNING (let them finish): A3 `t_87e3e79a` (gpu0, last P1 impl card, base
+  118854b5) + A1-R `t_e2a2f42a` (gpu1, review of `7fdfda26`).
+- PARKED via `hermes kanban schedule` (reversible — `unblock` resumes):
+  B1-R `t_f948411d`, B2-R `t_e780511c`, B3-R `t_8dabb159`, A3-R
+  `t_fd30dae1` (pre-parked; stays parked even when A3 completes),
+  GATE-HARDEN `t_eb79b420` (had been unblocked earlier today — parked now;
+  P0 residuals R2a/R2b/R3; Michael's call whether it runs as part of P1).
+- GATED (will not move while reviews are parked): P1-I `t_29912ca0`,
+  P1-G `t_4d7ad1c0`.
+- After A3 + A1-R finish: **both lanes idle, nothing auto-dispatches.**
+
+**Resume steps (new session after gateway restart):**
+1. Ground truth: sqlite board dump (no `running` rows), `ps aux | grep
+   worker-gpu`, `git log --oneline -3` on main.
+2. If A3 completed: verify its commit on `wt/t_87e3e79a`, then
+   `hermes kanban unblock t_fd30dae1 t_f948411d t_e780511c t_8dabb159`
+   (order by priority is automatic; all cross-lane: A3-R→gpu1, B*-R→gpu0).
+   Leave GATE-HARDEN parked until Michael decides.
+3. Reviews CLEAN → P1-I auto-promotes: merge green branches to main —
+   A1 `7fdfda26` (wt/t_f1ea61a9), A3 (wt/t_87e3e79a), B3 `b9a5bd62`
+   (wt/t_2a14dce2); B1 `04ea2e9f` + B2 `d528e415` + A2 `a19b0b05`/`c5cea40d`
+   already on main. LOCK regen + G1 gate → P1-G: G2 + PHASE_1_REPORT +
+   `phase-1` tag.
+4. Env at pause: regtest env UP (runner pid 71974, ports 14066-14070 /
+   19066-19070, tools/regtest/regtest-env.json); p0-04-node pid 12849;
+   LLM 127.0.0.1:8000 (Qwen 27B). Hourly cron c39f504a2cfb keeps posting
+   idle-state reports to #general (harmless; disable if noisy).
+5. P0 still parked for Michael's review. His push step
+   (`git -C ~/src/raptor-lite push github main --follow-tags`) will carry
+   ALL of main — recommend doing it AFTER P1-I/P1-G so GitHub receives a
+   gated, tagged `phase-1` tip (main was `521cc7ab` pre-this-entry).
+- Cleanup candidates (destructive ops gated while Michael away): stale
+  `.worktrees/p1-a1` (swarm/p1-a1, dirty files identical to `7fdfda26`)
+  and `.worktrees/stale-p1-b3` (orphan).
