@@ -1227,3 +1227,21 @@ Executed 01:2x per the plan:
   17 core**; prune empty script.rs/address.rs subsections; counters 29→18, 12→1; keep the
   "these 59 bodies" historical freeze prose). Code files auto-merge (B2's changes already in
   main as identical hunks). P1-I then at 5/6; only A3-R remains (gated on Michael).
+
+## 03:5x — B1-F + B2-F both merged to main; 5 of 6 P1-I reviews done
+- **B1-R2 CLEAN** (t_af050229, gpu0): fix `a3e8a52d` scope-verified (1 file, 1+/1−, source line
+  now names real asset id `fec6480f…`, repro script passes, fresh G0 PASS 59 tests). Merged as
+  **d1b2fff9** (auto, single-line test-vector fix).
+- **B2-R2 CLEAN** (t_f2e0afac, gpu0; verdict in completion summary — no comment left this time):
+  `59bfdb26` byte-verified (12 row deletions + 5 counter edits, grep P1-B2 = 0, docs-only,
+  fresh G0 PASS 63+10). Merged as **e6c148fb**: checklist conflict resolved per standing
+  ground-truth recipe — B2 rows + script.rs/address.rs subsections + summary row out,
+  counts recomputed to **18 = 1 primitives (block) + 17 core**, annotations audited,
+  committed blob verified marker-free (post-ef7ea12d discipline).
+- **P1-I now 5/6:** A1, A2, B1, B2, B3 review cycles all closed. Only A3-R (t_fd30dae1)
+  remains — gated on A3, which is parked awaiting Michael's recut-vs-tail-retry call.
+- All P1 build work is on main (A1+A1-F, A2, B1+B1-F, B2+B2-F, B3). Both lanes idle.
+  GitHub push still deferred until after P1-I/P1-G (phase-1 tag on tip).
+- Card-body lesson (for Opus/Claude): reviewer-authored FIX cards for already-merged builds
+  must target the dispatcher worktree at current main, not the (stale) build branch/worktree.
+  The A1-F "work in the build's worktree" template only applies while the build is unmerged.
