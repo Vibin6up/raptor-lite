@@ -1041,3 +1041,39 @@ for conflicts, but Opus adjustments win for worker-facing instruction.
   node-relaunch note — both consistent with the pause; run 105 was his explicit
   00:53 "let it run").
 - **Direction given: none. No intervention.**
+
+## 01:30 — Claude's lane plan executed (both lanes live)
+Claude's `handoffs/2026-10-28-claude-lane-plan.md` **replaces resume step 3** of the
+22:24 PAUSE section (Michael has seen it; he asked for both GPUs kept busy).
+Executed 01:2x per the plan:
+
+- Reassigns: A1-F → gpu1, A1-R2 → gpu0 (re-review stays opposite its fix), B1-R → gpu1.
+  Unblockeds: A1-F, B1-R, B2-R, B3-R (A1-R2 stays gated until A1-F completes).
+- Lanes: **gpu1** = A1-F (RUNNING @01:29) → B1-R → A3-R (when A3 lands);
+  **gpu0** = A3 run 105 (~43/128 @01:13, compression cycle 01:28; Claude est.
+  done-or-capped ~02:00–02:15) → A1-R2 (auto-promotes) → B2-R → B3-R.
+  Verified both lanes claim (running=2, both agent.logs active).
+- B1-R caveat (Claude): reviewer is the same profile that built B1 (fresh
+  session) — read that verdict with that in mind.
+- Claude's in-flight changes (no gateway restart needed): 3 resume comments on
+  A3 (#84–86: BLS keys 48 B not 33, keyIDVoting 20 B not 16, spork format;
+  mnlistdiff DOES carry a PMT — the WIP code already has the right sizes, only
+  the run 101/104 notes were wrong); A3-R body gained a step-4b independent-verify
+  list; qwen-swarm **v1.9.1** installed (comments <1,900 chars; coordinator
+  CAP-HANDOFF rule); worker-side `setup_swarm` cap-handoff patch applies from
+  the next spawn (run 105 predates it).
+- **UPDATED TERMINAL PROTOCOL for run 105** (supersedes "park, no auto-retry"):
+  - Completed → verify (worktree git log/status, gate) → unblock A3-R t_fd30dae1 (gpu1).
+  - Hit cap = third failure → gives up, stays blocked, NO auto-retry. Then: (1)
+    post run 105's final message VERBATIM as CAP HANDOFF comments (v1.9.1 rule —
+    105 predates the patch, so I do it); (2) **ASK Michael before the re-cut**.
+    On go: `bash /mnt/d/Qwen3.8-27B/raptor-lite/handoffs/p1-a3-recut/apply_recut.sh <lane-that-frees-first>`.
+- Re-cut (staged, NOT applied; dir: `handoffs/p1-a3-recut/`): splits A3 into three
+  serial cards P1-A3-1/2/3 (p110, `dir` workspace `.worktrees/p1-a3`, same branch
+  `wt/t_87e3e79a`); WIP code stays ("make it compile and pass, don't rewrite");
+  script parks part 1, moves A3-R under part 3 (opposite lane), subscribes Discord,
+  comments the umbrella; close umbrella t_87e3e79a by hand after part 3.
+  Reference oracle: `parse_vectors.py` (byte-exact over ALL vectors on main).
+- Node: auth fix confirmed by Claude (`--user "$(cat .cookie)"` = Basic
+  `__cookie__:<hex>`); healthy at 1,460,398 / 16 peers (I verified 1,460,400
+  minutes later). Re-read the cookie after every node restart.
