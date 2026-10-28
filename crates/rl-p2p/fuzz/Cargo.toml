@@ -1,0 +1,20 @@
+[package]
+name = "rl-p2p-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rl-p2p = { path = ".." }
+rl-primitives = { path = "../../rl-primitives" }
+
+[workspace]
+
+[[bin]]
+name = "p2p_frame"
+path = "fuzz_targets/p2p_frame.rs"
+harness = false

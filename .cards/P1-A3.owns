@@ -1,0 +1,5 @@
+crates/rl-p2p/**
+# rl-p2p's new deps (rl-primitives path dep, thiserror) update the workspace
+# lockfile as an unavoidable consequence (P1-B2 precedent):
+Cargo.lock
+.cards/P1-A3.owns
