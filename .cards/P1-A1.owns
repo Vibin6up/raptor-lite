@@ -1,0 +1,15 @@
+# P1-A1 — Headers + PoW + Merkle/PMT primitives (rl-primitives block.rs + merkle.rs)
+
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/merkle.rs
+# Fuzz harness mandated by the card Goal (header + pmt targets):
+crates/rl-primitives/fuzz/**
+# Removal protocol: my 8 rows (4 block + 4 merkle) leave the checklist;
+# the total-body counters move with them:
+docs/spec/P1-CHECKLIST.md
+# Rule-11 duty: SetCompact 23-bit mantissa divergence noted in the errata:
+docs/spec/ERRATA.md
+# cargo-fuzz build touches the lockfile if deps change:
+Cargo.lock
+# the owns file itself (P0-01 precedent):
+.cards/P1-A1.owns

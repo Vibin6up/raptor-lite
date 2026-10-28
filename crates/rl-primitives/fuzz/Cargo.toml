@@ -1,0 +1,25 @@
+[package]
+name = "rl-primitives-fuzz"
+version = "0.0.0"
+private = true
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rl-primitives = { path = ".." }
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+
+[[bin]]
+name = "pmt"
+path = "fuzz_targets/pmt.rs"
+
+# This crate is not part of the workspace (see the empty [workspace] table):
+# it only builds under `cargo +nightly fuzz` run from crates/rl-primitives.
+[workspace]

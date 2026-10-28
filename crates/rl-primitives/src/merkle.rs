@@ -1,50 +1,498 @@
-//! Merkle trees and partial merkle trees (PMTs) per spec 02 / PLAN §5.1.
+//! Merkle trees and partial merkle trees (PMTs) per spec 02 / spec 10 / PLAN §5.1.
 //!
 //! Every 32-byte hash in this module is a [`Hash256`] in wire order; PMT
 //! verification recomputes the header merkle root and compares byte-for-byte
-//! (raw-byte order, spec 09 note). P1-A1 implements the behaviour; this file
-//! freezes the shapes.
+//! (raw-byte order, spec 09 note).
+//!
+//! [`PartialMerkleTree`] is a faithful port of Raptoreum Core's
+//! `CPartialMerkleTree` (develop@458a069, `src/merkleblock.{h,cpp}`): build
+//! takes the txid list plus a match selection; extraction is self-contained
+//! (internal nodes are recomputed from the stored hashes, so no txid list is
+//! needed) and returns the recomputed root. Structurally malleable trees —
+//! a traversed sibling pair whose halves are equal — are rejected.
 
-use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder};
+use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder};
 use crate::hash::Hash256;
+use std::fmt;
 
-/// The merkle root of a set of txids (Bitcoin pairing rule: odd last element
-/// duplicated). Frozen shape; P1-A1 implements.
-pub fn merkle_root(_hashes: &[Hash256]) -> Hash256 {
-    unimplemented!()
+/// Maximum number of transactions a PMT may describe. Core caps extraction
+/// at `MaxBlockSize() / 60` (= 2_000_000 / 60, consensus limit).
+pub const MAX_PMT_TRANSACTIONS: u32 = 33_333;
+
+/// sha256d of `left ‖ right` (64 stored bytes), stored in wire order.
+fn pair(left: &Hash256, right: &Hash256) -> Hash256 {
+    let mut buf = [0u8; 64];
+    buf[..32].copy_from_slice(left.as_bytes());
+    buf[32..].copy_from_slice(right.as_bytes());
+    Hash256::of(&buf)
 }
 
-/// A partial merkle tree proof (PLAN §5.1: PMT → header merkle root).
+/// The merkle root of `hashes` — Core's `ComputeMerkleRoot` pairing rule:
+/// pair adjacent nodes bottom-up, duplicating the last node at each level
+/// when the count is odd. An empty input yields [`Hash256::ZERO`] (a block
+/// never has zero transactions).
+pub fn merkle_root(hashes: &[Hash256]) -> Hash256 {
+    if hashes.is_empty() {
+        return Hash256::ZERO;
+    }
+    let mut level: Vec<Hash256> = hashes.to_vec();
+    while level.len() > 1 {
+        if level.len() % 2 == 1 {
+            let last = level[level.len() - 1];
+            level.push(last);
+        }
+        let next = level.chunks_exact(2).map(|p| pair(&p[0], &p[1])).collect();
+        level = next;
+    }
+    level[0]
+}
+
+/// A single-node merkle proof.
 ///
-/// Each node pairs a sibling hash with a flag: `true` = the sibling sits on
-/// the **right** of the level-join, `false` = on the left.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Wire layout (frozen by P0-06): the leaf first, then one entry per node —
+/// 32 bytes (the sibling hash) plus 1 flag byte (1 = that sibling sits to
+/// the RIGHT of the accumulated path node). The proof ends at the root.
+#[derive(Clone, Debug)]
 pub struct MerkleProof {
-    /// The leaf txid being proven.
-    pub leaf: Hash256,
-    /// Sibling nodes bottom-up, with side flags.
-    pub nodes: Vec<(Hash256, bool)>,
+    leaf: Hash256,
+    nodes: Vec<(Hash256, bool)>,
 }
 
 impl MerkleProof {
-    /// Recompute the root from the leaf and siblings, and check it equals
-    /// `root`. Frozen shape; P1-A1 implements.
-    pub fn verify(&self, _root: &Hash256) -> bool {
-        unimplemented!()
+    /// Build a proof from a leaf and its sibling-path (each entry: hash,
+    /// `right` = that sibling is on the right).
+    pub fn new(leaf: Hash256, nodes: Vec<(Hash256, bool)>) -> Self {
+        Self { leaf, nodes }
+    }
+
+    /// Reconstruct the root by walking the path; compare byte-for-byte
+    /// against the expected root (spec 09 note).
+    pub fn verify(&self, root: &Hash256) -> bool {
+        let mut cur = self.leaf;
+        for (h, right) in &self.nodes {
+            cur = if *right { pair(&cur, h) } else { pair(h, &cur) };
+        }
+        cur == *root
     }
 }
 
 impl Encodable for MerkleProof {
-    /// Wire layout (merkleblock payload, spec 10): leaf, then one entry per
-    /// node (32 bytes + 1 flag byte).
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
+        self.leaf.encode(e)?;
+        for (h, right) in &self.nodes {
+            h.encode(e)?;
+            e.u8(*right as u8);
+        }
+        Ok(())
     }
 }
 
 impl Decodable for MerkleProof {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let leaf = Hash256::decode(d)?;
+        let mut nodes = Vec::new();
+        while !d.is_finished() {
+            let h = Hash256::decode(d)?;
+            let f = d.u8()?;
+            nodes.push((h, f != 0));
+        }
+        Ok(Self { leaf, nodes })
+    }
+}
+
+/// Errors from [`PartialMerkleTree::extract_matches`].
+#[derive(Debug)]
+pub enum PmtError {
+    /// The tree is structurally invalid (over-limit, truncated traversal,
+    /// or malleable).
+    Invalid(String),
+}
+
+impl fmt::Display for PmtError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PmtError::Invalid(msg) => write!(f, "invalid partial merkle tree: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PmtError {}
+
+/// The result of a PMT extraction: the matched txids (in block order),
+/// their block indices, and the recomputed merkle root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmtMatches {
+    /// Matched txids in block order.
+    pub txids: Vec<Hash256>,
+    /// Their indices within the block's transaction list.
+    pub indices: Vec<u32>,
+    /// The merkle root recomputed from the tree.
+    pub root: Hash256,
+}
+
+/// A partial merkle tree over a block's transactions (Core
+/// `CPartialMerkleTree`, develop@458a069).
+///
+/// Wire layout: `u32 n_transactions | csize n_hashes | hashes | csize
+/// flag_bytes | flags` — flag bits address the stored hashes LSB-first.
+/// The length prefixes are Core's compact size (threshold 253), exactly as
+/// `CPartialMerkleTree::Serialize` writes `vHash` and the flag byte vector.
+#[derive(Clone, Debug)]
+pub struct PartialMerkleTree {
+    n_transactions: u32,
+    v_hash: Vec<Hash256>,
+    /// Packed flag bits, LSB-first (Core `vBits` after `BytesToBits`).
+    v_bits: Vec<u8>,
+    /// Number of flag bits actually in use (`v_bits.len()*8` after decode,
+    /// accumulated during build).
+    n_bits: usize,
+    f_bad: bool,
+}
+
+impl PartialMerkleTree {
+    /// The empty (bad) tree — Core's default constructor sets `fBad`.
+    pub fn new() -> Self {
+        Self {
+            n_transactions: 0,
+            v_hash: Vec::new(),
+            v_bits: Vec::new(),
+            n_bits: 0,
+            f_bad: true,
+        }
+    }
+
+    /// Build the PMT for `txids`, storing every node on the paths to the
+    /// `matched` leaves (a full tree for an all-true mask). The input must be
+    /// non-empty with a matching mask length; violations yield the bad
+    /// default (Core asserts here; the zero-dependency library returns a
+    /// value).
+    pub fn build(txids: &[Hash256], matched: &[bool]) -> Self {
+        if txids.is_empty() || matched.len() != txids.len() {
+            return Self::new();
+        }
+        let n_transactions = txids.len() as u32;
+        let mut t = Self {
+            n_transactions,
+            v_hash: Vec::with_capacity(
+                n_transactions.div_ceil(2) as usize + tree_height(n_transactions),
+            ),
+            v_bits: Vec::new(),
+            n_bits: 0,
+            f_bad: false,
+        };
+        traverse_build(&mut t, tree_height(n_transactions), 0, txids, matched);
+        t
+    }
+
+    /// The number of transactions this tree describes.
+    pub fn n_transactions(&self) -> u32 {
+        self.n_transactions
+    }
+
+    /// Whether the tree failed structural validation (`fBad`).
+    pub fn is_bad(&self) -> bool {
+        self.f_bad
+    }
+
+    /// Recompute the full merkle root from the txid list (the build-side
+    /// `CalcHash`: no duplicate check — that is Bitcoin-master-only).
+    /// Returns `None` if the list length does not match the tree.
+    pub fn calc_root(&self, txids: &[Hash256]) -> Option<Hash256> {
+        if txids.is_empty() || txids.len() as u32 != self.n_transactions {
+            return None;
+        }
+        Some(calc_hash(tree_height(self.n_transactions), 0, txids))
+    }
+
+    /// Extract the matched txids and return the recomputed merkle root
+    /// (Core `ExtractMatches`, which returns the root — null on failure,
+    /// mirrored here as `Err`).
+    pub fn extract_matches(&self) -> Result<PmtMatches, PmtError> {
+        if self.n_transactions == 0 {
+            return Err(PmtError::Invalid("tree describes zero transactions".into()));
+        }
+        if self.n_transactions > MAX_PMT_TRANSACTIONS {
+            return Err(PmtError::Invalid(format!(
+                "tree describes {} transactions, over the {} limit",
+                self.n_transactions, MAX_PMT_TRANSACTIONS
+            )));
+        }
+        if self.v_hash.len() > self.n_transactions as usize {
+            return Err(PmtError::Invalid(format!(
+                "{} stored hashes exceed the {} described transactions",
+                self.v_hash.len(),
+                self.n_transactions
+            )));
+        }
+        if self.n_bits < self.v_hash.len() {
+            return Err(PmtError::Invalid(format!(
+                "{} flag bits cannot address {} stored hashes",
+                self.n_bits,
+                self.v_hash.len()
+            )));
+        }
+        let height = tree_height(self.n_transactions);
+        let mut st = ExtractState {
+            bad: false,
+            hashes: &self.v_hash,
+            bits: &self.v_bits,
+            bits_used: 0,
+            hash_used: 0,
+            n_tx: self.n_transactions,
+            matches: Vec::new(),
+        };
+        let root = traverse_extract(&mut st, height, 0);
+        if st.bad {
+            return Err(PmtError::Invalid(
+                "traversal failed: malleable or truncated tree".into(),
+            ));
+        }
+        if st.bits_used.div_ceil(8) != self.v_bits.len() {
+            return Err(PmtError::Invalid(format!(
+                "flags not fully consumed ({} of {} bits used)",
+                st.bits_used, self.n_bits
+            )));
+        }
+        if st.hash_used != self.v_hash.len() {
+            return Err(PmtError::Invalid(format!(
+                "hashes not fully consumed ({} of {} used)",
+                st.hash_used,
+                self.v_hash.len()
+            )));
+        }
+        let (txids, indices) = st.matches.into_iter().unzip();
+        Ok(PmtMatches {
+            txids,
+            indices,
+            root,
+        })
+    }
+}
+
+impl Default for PartialMerkleTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Encodable for PartialMerkleTree {
+    fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
+        e.u32(self.n_transactions);
+        write_csize(e, self.v_hash.len() as u64);
+        for h in &self.v_hash {
+            h.encode(e)?;
+        }
+        write_csize(e, self.v_bits.len() as u64);
+        for b in &self.v_bits {
+            e.u8(*b);
+        }
+        Ok(())
+    }
+}
+
+impl Decodable for PartialMerkleTree {
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let n_transactions = d.u32()?;
+        let n_hashes = read_csize(d)? as usize;
+        let mut v_hash = Vec::with_capacity(n_hashes);
+        for _ in 0..n_hashes {
+            v_hash.push(Hash256::decode(d)?);
+        }
+        let n_flag_bytes = read_csize(d)? as usize;
+        let v_bits = d.bytes(n_flag_bytes)?.to_vec();
+        let n_bits = v_bits.len() * 8;
+        Ok(Self {
+            n_transactions,
+            v_hash,
+            v_bits,
+            n_bits,
+            f_bad: false,
+        })
+    }
+}
+
+/// Write Core's compact size (`WriteCompactSize`, develop@458a069
+/// `src/serialize.h`): values below 253 are one byte; above, `0xFD + u16`,
+/// `0xFE + u32`, `0xFF + u64` little-endian. NOTE: this is NOT
+/// `encoding::write_varint`'s 0x80-threshold form — the PMT wire format is
+/// frozen by Core's serialization, so the two prefixes differ for counts in
+/// `[128, 252]`.
+fn write_csize(e: &mut Encoder, v: u64) {
+    if v < 253 {
+        e.u8(v as u8);
+    } else if v <= 0xFFFF {
+        e.u8(0xFD);
+        e.u16(v as u16);
+    } else if v <= 0xFFFF_FFFF {
+        e.u8(0xFE);
+        e.u32(v as u32);
+    } else {
+        e.u8(0xFF);
+        e.u64(v);
+    }
+}
+
+/// Read Core's compact size (`ReadCompactSize`), rejecting non-canonical
+/// forms the way Core throws on them: a widened body must carry that form's
+/// minimum value (253 / 0x10000 / 0x100000000).
+fn read_csize(d: &mut Decoder) -> Result<u64, DecodeError> {
+    let first = d.u8()?;
+    match first {
+        0..=252 => Ok(first as u64),
+        0xFD => {
+            let v = d.u16()? as u64;
+            if v < 253 {
+                return Err(DecodeError::Invalid(format!(
+                    "non-canonical compact size: 0xFD form with value {v}"
+                )));
+            }
+            Ok(v)
+        }
+        0xFE => {
+            let v = d.u32()? as u64;
+            if v <= 0xFFFF {
+                return Err(DecodeError::Invalid(format!(
+                    "non-canonical compact size: 0xFE form with value {v}"
+                )));
+            }
+            Ok(v)
+        }
+        0xFF => {
+            let v = d.u64()?;
+            if v <= 0xFFFF_FFFF {
+                return Err(DecodeError::Invalid(format!(
+                    "non-canonical compact size: 0xFF form with value {v}"
+                )));
+            }
+            Ok(v)
+        }
+    }
+}
+
+/// Tree height (number of levels above the leaves) for `n` leaves — Core
+/// `CPartialMerkleTree::init`'s height computation.
+fn tree_height(n: u32) -> usize {
+    let mut h = 0;
+    let mut w = n;
+    while w > 1 {
+        w = w.div_ceil(2);
+        h += 1;
+    }
+    h
+}
+
+/// Number of nodes at a given level (0 = leaves).
+fn width(n: u32, height: usize) -> u64 {
+    let mut w = n as u64;
+    let mut h = height;
+    while h > 0 {
+        w = w.div_ceil(2);
+        h -= 1;
+    }
+    w
+}
+
+/// Recompute one node from the txid list (build-side `CalcHash`).
+fn calc_hash(height: usize, pos: u32, txids: &[Hash256]) -> Hash256 {
+    if height == 0 {
+        txids[pos as usize]
+    } else {
+        let left = calc_hash(height - 1, pos * 2, txids);
+        let right = if ((pos * 2 + 1) as u64) < width(txids.len() as u32, height - 1) {
+            calc_hash(height - 1, pos * 2 + 1, txids)
+        } else {
+            // Odd count: the virtual duplicate copies the left child.
+            left
+        };
+        pair(&left, &right)
+    }
+}
+
+/// Core `TraverseAndBuild`: store a node when no descendant matches;
+/// recurse when some does.
+fn traverse_build(
+    t: &mut PartialMerkleTree,
+    height: usize,
+    pos: u32,
+    txids: &[Hash256],
+    matched: &[bool],
+) {
+    let n = t.n_transactions;
+    let start = (pos as u64) << height;
+    let end = ((pos + 1) as u64) << height;
+    let mut parent_of_match = false;
+    for p in start.min(n as u64)..end.min(n as u64) {
+        if matched[p as usize] {
+            parent_of_match = true;
+        }
+    }
+    push_bit(t, parent_of_match);
+    if height == 0 || !parent_of_match {
+        t.v_hash.push(calc_hash(height, pos, txids));
+    } else {
+        traverse_build(t, height - 1, pos * 2, txids, matched);
+        if ((pos * 2 + 1) as u64) < width(n, height - 1) {
+            traverse_build(t, height - 1, pos * 2 + 1, txids, matched);
+        }
+    }
+}
+
+/// Append one flag bit (LSB-first packing, Core `vBits`).
+fn push_bit(t: &mut PartialMerkleTree, b: bool) {
+    if t.n_bits.is_multiple_of(8) {
+        t.v_bits.push(0);
+    }
+    if b {
+        let byte = t.v_bits.len() - 1;
+        t.v_bits[byte] |= 1 << (t.n_bits % 8);
+    }
+    t.n_bits += 1;
+}
+
+struct ExtractState<'a> {
+    bad: bool,
+    hashes: &'a [Hash256],
+    bits: &'a [u8],
+    bits_used: usize,
+    hash_used: usize,
+    n_tx: u32,
+    matches: Vec<(Hash256, u32)>,
+}
+
+/// Core `TraverseAndExtract`: consume the stored hashes, recompute internal
+/// nodes, collect matched leaves. A traversed sibling pair with equal halves
+/// is structurally malleable and marks the tree bad (the virtual-duplicate
+/// branch is NOT checked — Core `right = left` without the equality test).
+fn traverse_extract(st: &mut ExtractState, height: usize, pos: u32) -> Hash256 {
+    if st.bits_used >= st.bits.len() * 8 {
+        st.bad = true;
+        return Hash256::ZERO;
+    }
+    let bit = (st.bits[st.bits_used / 8] >> (st.bits_used % 8)) & 1;
+    st.bits_used += 1;
+    if height == 0 || bit == 0 {
+        if st.hash_used >= st.hashes.len() {
+            st.bad = true;
+            return Hash256::ZERO;
+        }
+        let h = st.hashes[st.hash_used];
+        st.hash_used += 1;
+        if height == 0 && bit == 1 {
+            st.matches.push((h, pos));
+        }
+        h
+    } else {
+        let left = traverse_extract(st, height - 1, pos * 2);
+        let right = if ((pos * 2 + 1) as u64) < width(st.n_tx, height - 1) {
+            let r = traverse_extract(st, height - 1, pos * 2 + 1);
+            if r == left {
+                st.bad = true;
+            }
+            r
+        } else {
+            left
+        };
+        pair(&left, &right)
     }
 }
 
@@ -52,13 +500,328 @@ impl Decodable for MerkleProof {
 mod tests {
     use super::*;
 
+    fn h(tag: u8) -> Hash256 {
+        Hash256::of(&[tag])
+    }
+
+    fn txids(n: usize) -> Vec<Hash256> {
+        (0..n).map(|i| h(i as u8)).collect()
+    }
+
     #[test]
-    fn proof_shape_roundtrips_as_data() {
-        let p = MerkleProof {
-            leaf: Hash256::ZERO,
-            nodes: vec![(Hash256::ZERO, true), (Hash256::ZERO, false)],
+    fn merkle_root_empty_is_zero() {
+        assert_eq!(merkle_root(&[]), Hash256::ZERO);
+    }
+
+    #[test]
+    fn merkle_root_single_is_the_leaf() {
+        assert_eq!(merkle_root(&[h(1)]), h(1));
+    }
+
+    #[test]
+    fn merkle_root_two_and_three() {
+        let a = h(1);
+        let b = h(2);
+        let c = h(3);
+        assert_eq!(merkle_root(&[a, b]), pair(&a, &b));
+        // 3 leaves: level 1 = (ab, c c); root = H(ab ‖ cc).
+        let cc = pair(&c, &c);
+        assert_eq!(merkle_root(&[a, b, c]), pair(&pair(&a, &b), &cc));
+    }
+
+    #[test]
+    fn proof_verify_and_tamper_fail() {
+        let a = h(1);
+        let b = h(2);
+        let c = h(3);
+        let root = merkle_root(&[a, b, c]);
+
+        // Proof for leaf b (index 1): siblings a (left), H(c c) (right).
+        let proof = MerkleProof::new(b, vec![(a, false), (pair(&c, &c), true)]);
+        assert!(proof.verify(&root));
+        assert!(!proof.verify(&h(99)), "wrong root must fail");
+
+        // Tamper a sibling → failure.
+        let bad = MerkleProof::new(b, vec![(h(42), false), (pair(&c, &c), true)]);
+        assert!(!bad.verify(&root));
+
+        // Tamper the side flag → different recomputation → failure.
+        let side = MerkleProof::new(b, vec![(a, true), (pair(&c, &c), true)]);
+        assert!(!side.verify(&root));
+
+        // Empty proof: the leaf IS the root (single-tx block).
+        let p1 = MerkleProof::new(a, vec![]);
+        assert!(p1.verify(&a));
+    }
+
+    #[test]
+    fn proof_encode_decode_roundtrip() {
+        let leaf = h(7);
+        let s1 = h(8); // first sibling sits on the right
+        let s2 = h(9); // second sibling sits on the left
+        let proof = MerkleProof::new(leaf, vec![(s1, true), (s2, false)]);
+        let root = pair(&s2, &pair(&leaf, &s1));
+        assert!(proof.verify(&root));
+
+        let mut e = Encoder::new();
+        proof.encode(&mut e).unwrap();
+        let wire = e.finish();
+        // Frozen P0-06 layout: 32-byte leaf, then two 33-byte entries
+        // (32-byte sibling hash + 1 flag byte each) = 98 bytes.
+        assert_eq!(wire.len(), 32 + 2 * 33);
+        let back = MerkleProof::decode(&mut Decoder::new(&wire)).unwrap();
+        assert!(back.verify(&root));
+        assert!(!back.verify(&h(0)), "unrelated root must fail");
+    }
+
+    #[test]
+    fn pmt_full_tree_root_equals_direct() {
+        for n in [1usize, 2, 3, 5, 12, 16, 33, 64, 100] {
+            let txs = txids(n);
+            let tree = PartialMerkleTree::build(&txs, &vec![true; n]);
+            assert!(!tree.is_bad());
+            assert_eq!(tree.calc_root(&txs), Some(merkle_root(&txs)));
+            let m = tree.extract_matches().unwrap();
+            assert_eq!(m.root, merkle_root(&txs));
+            assert_eq!(m.txids, txs);
+            assert_eq!(m.indices, (0..n as u32).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn pmt_single_tx_tree() {
+        let t = h(5);
+        let tree = PartialMerkleTree::build(&[t], &[true]);
+        let m = tree.extract_matches().unwrap();
+        assert_eq!(m.root, t);
+        assert_eq!(m.txids, vec![t]);
+        assert_eq!(m.indices, vec![0]);
+    }
+
+    #[test]
+    fn pmt_partial_selects_only_matched() {
+        let txs = txids(8);
+        let matched = vec![false, true, false, false, true, false, false, false];
+        let tree = PartialMerkleTree::build(&txs, &matched);
+        let m = tree.extract_matches().unwrap();
+        assert_eq!(m.root, merkle_root(&txs));
+        assert_eq!(m.txids, vec![txs[1], txs[4]]);
+        assert_eq!(m.indices, vec![1, 4]);
+    }
+
+    #[test]
+    fn pmt_odd_all_matched_passes() {
+        // 3 transactions, all matched: the virtual-duplicate branch is not
+        // malleability-checked (Core `right = left` without the equality
+        // test), so this must extract cleanly.
+        let txs = txids(3);
+        let tree = PartialMerkleTree::build(&txs, &[true, true, true]);
+        let m = tree.extract_matches().unwrap();
+        assert_eq!(m.root, merkle_root(&txs));
+        assert_eq!(m.txids, txs);
+    }
+
+    #[test]
+    fn pmt_malleability_rejected() {
+        // Core's pmt_malleability case: 10 unique txids + duplicated 9th/10th
+        // (12 total), matching the duplicate pair → equal traversed sibling
+        // halves → the root is null in Core, `Err` here.
+        let txs = (1u8..=10).map(h).chain([h(9), h(10)]).collect::<Vec<_>>();
+        let matched = vec![
+            false, false, false, false, false, false, false, false, false, true, true, false,
+        ];
+        let tree = PartialMerkleTree::build(&txs, &matched);
+        let err = tree.extract_matches().unwrap_err();
+        assert!(err.to_string().contains("malleable"));
+    }
+
+    #[test]
+    fn pmt_encode_decode_roundtrip_preserves_extraction() {
+        // n=513 is covered by pmt_full_period_duplicate_rejected instead:
+        // with a 1-byte seed its txids are a full period of duplicates, a
+        // tree Core itself rejects.
+        for n in [1usize, 4, 7, 17, 56, 100, 127, 256, 312] {
+            let txs = txids(n);
+            let matched: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
+            let tree = PartialMerkleTree::build(&txs, &matched);
+            let before = tree.extract_matches().unwrap();
+
+            let mut e = Encoder::new();
+            tree.encode(&mut e).unwrap();
+            let wire = e.finish();
+            let decoded = PartialMerkleTree::decode(&mut Decoder::new(&wire)).unwrap();
+            assert_eq!(decoded.n_transactions(), n as u32);
+            let after = decoded.extract_matches().unwrap();
+            assert_eq!(before, after);
+            assert_eq!(after.root, merkle_root(&txs));
+        }
+    }
+
+    #[test]
+    fn pmt_full_period_duplicate_rejected() {
+        // 513 txids from a 1-byte seed: txids 256..511 repeat 0..255 exactly,
+        // so the two child subtrees of node (height 9, pos 0) hash identically
+        // — a genuinely malleable tree. Verified against Core develop@458a069
+        // (compiled merkleblock.cpp: ExtractMatches returns the zero root for
+        // exactly this input), so the port must reject it too.
+        let txs = txids(513);
+        let matched: Vec<bool> = (0..513).map(|i| i % 3 == 0).collect();
+        let tree = PartialMerkleTree::build(&txs, &matched);
+        let err = tree.extract_matches().unwrap_err();
+        assert!(err.to_string().contains("malleable"));
+    }
+
+    #[test]
+    fn pmt_encode_layout_is_core_serialization() {
+        // 4 txs, only index 2 matched: Core serialization = u32 n | csize
+        // n_hashes | hashes | csize n_flag_bytes | flags. Tree: root (1)
+        // → left (0: stored `ab`) and right (1) → leaf 2 (1, matched) and
+        // leaf 3 (0). So 3 stored hashes and 5 flag bits (1 byte, bits
+        // LSB-first = 1+0·2+1·4+1·8+0·16 = 13).
+        let txs = txids(4);
+        let tree = PartialMerkleTree::build(&txs, &[false, false, true, false]);
+        let mut e = Encoder::new();
+        tree.encode(&mut e).unwrap();
+        let wire = e.finish();
+        // 4 + 1 + 3*32 + 1 + 1 = 105 bytes.
+        assert_eq!(wire.len(), 4 + 1 + 3 * 32 + 1 + 1);
+        assert_eq!(&wire[..4], &(4u32).to_le_bytes());
+        assert_eq!(wire[4], 3); // csize hash count
+        assert_eq!(wire[4 + 1 + 3 * 32], 1); // csize flag byte count
+        assert_eq!(wire[4 + 1 + 3 * 32 + 1], 13); // the flag byte itself
+    }
+
+    #[test]
+    fn pmt_encoded_size_bound_holds() {
+        // Core pmt_test1's size guarantee: for matched leaves, the encoded
+        // size stays within 10 + (258*n' + 7)/8 with n' = min(nTx, 1 +
+        // matched * nHeight).
+        for n in [1u32, 4, 7, 17, 56, 100, 127, 256, 312, 513, 1000, 4095] {
+            let txs = txids(n as usize);
+            for pattern in 0..3u8 {
+                let matched: Vec<bool> = (0..n)
+                    .map(|i| (i as u8).is_multiple_of(pattern + 1))
+                    .collect();
+                let n_matched = matched.iter().filter(|&&m| m).count() as u32;
+                let tree = PartialMerkleTree::build(&txs, &matched);
+                let mut e = Encoder::new();
+                tree.encode(&mut e).unwrap();
+                // Core's test-height loop (one level more conservative than
+                // the strict height).
+                let mut n_h = n;
+                let mut nheight = 1u32;
+                while n_h > 1 {
+                    n_h = n_h.div_ceil(2);
+                    nheight += 1;
+                }
+                let n_prime = n.min(1 + n_matched * nheight);
+                let bound = 10usize + (258 * n_prime as usize).div_ceil(8);
+                assert!(
+                    e.finish().len() <= bound,
+                    "n={n} pattern={pattern}: size exceeds Core bound {bound}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pmt_error_paths() {
+        // Zero-transaction tree: bad by construction.
+        assert!(PartialMerkleTree::new().extract_matches().is_err());
+
+        // Over the 33333-transaction limit: crafted wire bytes
+        // (u32 40000 | csize 0 hashes | csize 0 flag bytes).
+        let over = [40000u32.to_le_bytes().as_slice(), &[0u8], &[0u8]].concat();
+        let t = PartialMerkleTree::decode(&mut Decoder::new(&over)).unwrap();
+        assert!(
+            t.extract_matches()
+                .unwrap_err()
+                .to_string()
+                .contains("limit")
+        );
+
+        // Stored hashes outnumber described transactions.
+        let five = [4u32.to_le_bytes().as_slice(), &[5u8]]
+            .concat()
+            .into_iter()
+            .chain(vec![0u8; 5 * 32])
+            .chain([0u8])
+            .collect::<Vec<_>>();
+        let t = PartialMerkleTree::decode(&mut Decoder::new(&five)).unwrap();
+        assert!(
+            t.extract_matches()
+                .unwrap_err()
+                .to_string()
+                .contains("exceed")
+        );
+
+        // Flag count explicitly zero (no flag bytes) cannot address the
+        // stored hashes.
+        let short = [4u32.to_le_bytes().as_slice(), &[4u8]]
+            .concat()
+            .into_iter()
+            .chain(vec![0u8; 4 * 32])
+            .chain([0u8])
+            .collect::<Vec<_>>();
+        let t = PartialMerkleTree::decode(&mut Decoder::new(&short)).unwrap();
+        assert!(
+            t.extract_matches()
+                .unwrap_err()
+                .to_string()
+                .contains("cannot address")
+        );
+
+        // One all-zero flag byte: the root's flag bit stops the traversal
+        // after the first stored hash, leaving 3 hashes unconsumed (Core's
+        // `nHashUsed != vHash.size()` rejection).
+        let trunc = [4u32.to_le_bytes().as_slice(), &[4u8]]
+            .concat()
+            .into_iter()
+            .chain(vec![0u8; 4 * 32])
+            .chain([1u8, 0u8])
+            .collect::<Vec<_>>();
+        let t = PartialMerkleTree::decode(&mut Decoder::new(&trunc)).unwrap();
+        assert!(
+            t.extract_matches()
+                .unwrap_err()
+                .to_string()
+                .contains("not fully consumed")
+        );
+
+        // Truncated wire (not even a full u32) is a decode error.
+        assert!(PartialMerkleTree::decode(&mut Decoder::new(&[1, 2])).is_err());
+    }
+
+    #[test]
+    fn pmt_damage_breaks_authentication() {
+        // Corrupting a stored hash changes the recomputed root (or fails
+        // the structural checks) — authentication is broken either way.
+        let txs = txids(10);
+        let matched = vec![
+            false, true, false, false, true, false, false, false, false, false,
+        ];
+        let tree = PartialMerkleTree::build(&txs, &matched);
+        let good = tree.extract_matches().unwrap();
+        assert_eq!(good.root, merkle_root(&txs));
+
+        // Flip a bit in the first stored hash, re-wrap into a tree.
+        let mut tampered_bytes = *tree.v_hash[0].as_bytes();
+        tampered_bytes[0] ^= 0x01;
+        let tampered = PartialMerkleTree {
+            n_transactions: tree.n_transactions,
+            v_hash: {
+                let mut v = tree.v_hash.clone();
+                v[0] = Hash256::from_stored(tampered_bytes);
+                v
+            },
+            v_bits: tree.v_bits.clone(),
+            n_bits: tree.n_bits,
+            f_bad: false,
         };
-        assert_eq!(p.nodes.len(), 2);
-        assert_eq!(p, p.clone());
+        let res = tampered.extract_matches();
+        // structural rejection (Err) is equally acceptable
+        if let Ok(m) = res {
+            assert_ne!(m.root, good.root, "damaged tree must not re-authenticate");
+        }
     }
 }
