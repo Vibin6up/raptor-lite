@@ -1303,3 +1303,19 @@ Executed 01:2x per the plan:
 - **Lanes:** gpu0 idle (no ready cards anywhere — chain shape, not starvation); gpu1 on A3-R.
   P1-I (t_29912ca0) parent-gated **5/6**, unblocks when A3-R lands. P1-GATE-HARDEN t_eb79b420
   stays parked (scheduled) for Michael. Next: A3-R verdict → P1-I → P1-G (phase-1 tag).
+
+## 11:5x — A3-R verdict: CHANGES REQUESTED (F1 version fields) — fix pair live (3rd self-created pair)
+- P1-A3-R (t_fd30dae1, gpu1) re-reviewed d4236428: everything PASS (fresh G0 green, 26 tests,
+  oracle ALL OK on every vector incl. 174,199 B mnlistdiff, all 4b layout claims vs Core
+  develop@458a069, no forbidden deps, Params frozen, trailer ok) — ONE blocking finding:
+- **F1:** session.rs `Version` = 9-field Bitcoin layout; Raptoreum Core sends 11 fields
+  (PushNodeVersion net_processing.cpp:496-499 appends mnauthChallenge uint256 + m_smartnode_connection
+  bool). Real-peer version frames carry 33 trailing bytes → rl-p2p rejects → handshake can't complete.
+  Receive path (net_processing.cpp:2377-2435) reads the optional tail "while bytes remain".
+- Reviewer self-created the fix pair (pattern now 3/3): **P1-A3-F t_6b4e3398** (gpu0, same
+  .worktrees/p1-a3 worktree @ d4236428 — correct base, A3 unmerged; TDD body: failing test
+  verbatim first, Core oracle pinned, "do not re-derive") — already RUNNING.
+  **P1-A3-R2 t_341683f3** (gpu1, parent-gated on fix — opposite lane from fix, per rule).
+- Coordinator actions done: both cards subscribed to #kanban (worker context can't mutate subs);
+  A3-R stays open — I close it with the R2 verdict once R2 returns CLEAN (convergence pattern,
+  same as A1-R/B1-R/B2-R). P1-I (t_29912ca0) parent-gated on t_fd30dae1 → unblocks then.
