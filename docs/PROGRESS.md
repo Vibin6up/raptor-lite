@@ -1691,3 +1691,20 @@ A2, A1-1, B1, B2.
 - **Standing for Michael/Claude:** after the round-2 P2 revision commits →
   Claude re-verify + Michael sign-off → board cards cut (wave 1: A2, A1-1, B1,
   B2).
+
+## 19:00 — hourly check (cron): steady state — P2 now through review round 3 (0d35b301); board still dark
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes (`managed_worker` none), no cargo active.
+- **Live session (since 18:00):** the round-2 content fix committed as
+  **`75a5657e`** (docs/cards/P2.md per Claude note 2), and Claude's **round-3
+  targeted fixes landed as `0d35b301`** (+172/−106, P2.md only) — main == local
+  bare @ `0d35b301`; working tree clean; single worktree (main only). No board
+  cards cut yet — sign-off still pending (same gate as before).
+- **Node pid 335457:** tip **1,460,927** (+28 since 18:00), IBD=false,
+  verificationprogress 0.99999995 — healthy, keep running.
+- **Strays:** none — rtm-p3 `/tmp/p3-rerun` cluster remains exited (dir left per
+  convention); no leftover regtest envs.
+- **Direction given: none.** Nothing to rebalance, no unblocks, no closes due.
+- **Standing for Michael/Claude:** P2 card set is now through three Claude review
+  rounds (ae59809f → 75a5657e → 0d35b301). Final step: Claude re-verify +
+  Michael sign-off → board cards cut (wave 1: A2, A1-1, B1, B2).
