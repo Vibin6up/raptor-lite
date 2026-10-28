@@ -3,8 +3,11 @@ name = "rl-p2p"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "P2P message codec, peer connection state machine, PeerManager, SOCKS5 (PLAN §4.2)."
+description = "Raptor Lite P2P wire message framing and payload codecs (spec 10)"
 
+[dependencies]
+thiserror = { workspace = true }
+rl-primitives = { path = "../rl-primitives" }
 
 [lints]
 workspace = true
