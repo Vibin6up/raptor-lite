@@ -1,7 +1,11 @@
 # P1-CHECKLIST — tracked `unimplemented!()` bodies from the P0-06 contract freeze
 
 **Frozen by:** card P0-06 (contract freeze, 2026-10-26).
+<<<<<<< HEAD
 **Total bodies:** **44** — 27 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
+=======
+**Total bodies:** **51** — 34 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
+>>>>>>> wt/t_f1ea61a9
 
 This is the single authorized exception to AGENTS.md rule 2 (no
 `unimplemented!()`). P0-06 freezes the §3 type shapes and the PLAN §4.7 API
@@ -13,7 +17,7 @@ corresponding rows when it lands.
 - `xtask`'s G0 ignore/todo-drift check (`xtask::checks::ignore_diff`) treats
   new `unimplemented!()` markers as a violation **except** for `--card P0-06`,
   which is the only card allowed to add them.
-- After P0-06 merges to `main`, these 59 bodies are part of the `main`
+- After P0-06 merges to `main`, these 51 bodies are part of the `main`
   baseline: no later card needs the exception, and any card that adds a new
   body fails G0.
 - Line numbers below are the post-`cargo fmt` positions at the P0-06 commit;
@@ -28,26 +32,17 @@ corresponding rows when it lands.
 4. Do not delete rows for other cards' items; do not weaken a body into a
    weaker stub.
 
+<<<<<<< HEAD
 ## rl-primitives — 27 bodies
+=======
+## rl-primitives — 34 bodies
+>>>>>>> wt/t_f1ea61a9
 
-### `crates/rl-primitives/src/block.rs` (5)
+### `crates/rl-primitives/src/block.rs` (1)
 
 | Line | Item | Owning card |
 |---|---|---|
-| 38 | `BlockHeader::hash` (sha256d of the 80-byte serialization) | P1-A1 |
-| 46 | `Encodable for BlockHeader::encode` (80 bytes LE) | P1-A1 |
-| 52 | `Decodable for BlockHeader::decode` | P1-A1 |
-| 68 | `target_from_bits` (compact target ↔ U256, spec 03) | P1-A1 |
 | 74 | `check_pow` (hash ≤ target) | P2-A3 |
-
-### `crates/rl-primitives/src/merkle.rs` (4)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 14 | `merkle_root` (odd-last duplication rule) | P1-A1 |
-| 33 | `MerkleProof::verify` (recompute root, byte-for-byte) | P1-A1 |
-| 41 | `Encodable for MerkleProof::encode` (leaf + nodes/flags) | P1-A1 |
-| 47 | `Decodable for MerkleProof::decode` | P1-A1 |
 
 ### `crates/rl-primitives/src/special.rs` (4)
 
@@ -120,7 +115,6 @@ corresponding rows when it lands.
 
 | Card | Bodies | Module scope |
 |---|---|---|
-| P1-A1 | 8 | block (4) + merkle (4) |
 | P1-A2 | 6 | special (4) + CoinbaseV2 encode/decode (2) |
 | P1-B2 | 11 | script (5) + address/WIF/URI (6) |
 | P1-B3 | 1 | legacy sighash |
@@ -128,4 +122,8 @@ corresponding rows when it lands.
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
 | P3-B4 | 8 | spv↔wallet wiring: queries, snapshot, subscribe, settings |
+<<<<<<< HEAD
 | **Total** | **44** | |
+=======
+| **Total** | **51** | |
+>>>>>>> wt/t_f1ea61a9
