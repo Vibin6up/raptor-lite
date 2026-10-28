@@ -40,25 +40,9 @@ corresponding rows when it lands.
 
 ### `crates/rl-primitives/src/block.rs` (1)
 
-| Line | Item | Owning card |
-|---|---|---|
+
+
 | 74 | `check_pow` (hash ≤ target) | P2-A3 |
-
-### `crates/rl-primitives/src/special.rs` (4)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 31 | `ProTxPayload::parse` (type-specific decode, types 1–4/6) | P1-A2 |
-| 39 | `Encodable for ProTxPayload::encode` | P1-A2 |
-| 45 | `Decodable for ProTxPayload::decode` | P1-A2 |
-| 61 | `QuorumCommitment::hash` (CFinalCommitment digest) | P1-A2 |
-
-### `crates/rl-primitives/src/tx.rs` (2)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 216 | `Encodable for CoinbaseV2::encode` (CbTx, type 5) | P1-A2 |
-| 222 | `Decodable for CoinbaseV2::decode` | P1-A2 |
 
 ### `crates/rl-primitives/src/script.rs` (5)
 
@@ -115,7 +99,7 @@ corresponding rows when it lands.
 
 | Card | Bodies | Module scope |
 |---|---|---|
-| P1-A2 | 6 | special (4) + CoinbaseV2 encode/decode (2) |
+
 | P1-B2 | 11 | script (5) + address/WIF/URI (6) |
 | P1-B3 | 1 | legacy sighash |
 | P2-A3 | 1 | `check_pow` (DGW engine) |

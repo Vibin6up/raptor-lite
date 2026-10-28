@@ -344,15 +344,29 @@ pub struct CoinbaseV2 {
 }
 
 impl Encodable for CoinbaseV2 {
-    /// Wire layout: u16 version, i32 height, two 32-byte roots.
-    fn encode(&self, _e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        unimplemented!()
+    /// Wire layout: u16 version, i32 height, two 32-byte roots (stored
+    /// byte order), exactly as Core `CCbTx` serializes (`cbtx.h`).
+    fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
+        e.u16(self.version);
+        e.i32(self.height);
+        e.raw(self.merkle_root_mnlist.as_bytes());
+        e.raw(self.merkle_root_quorums.as_bytes());
+        Ok(())
     }
 }
 
 impl Decodable for CoinbaseV2 {
-    fn decode(_d: &mut Decoder) -> Result<Self, DecodeError> {
-        unimplemented!()
+    fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
+        let version = d.u16()?;
+        let height = d.i32()?;
+        let merkle_root_mnlist = Hash256::decode(d)?;
+        let merkle_root_quorums = Hash256::decode(d)?;
+        Ok(Self {
+            version,
+            height,
+            merkle_root_mnlist,
+            merkle_root_quorums,
+        })
     }
 }
 
@@ -605,6 +619,41 @@ mod tests {
         assert_eq!(tx.outputs[0].value, 0);
         assert_eq!(tx.extra_payload, vec![0xAA, 0xBB]);
         assert_eq!(tx, tx.clone());
+    }
+
+    /// type5 vector: `extra_payload` (70 bytes) from
+    /// `test-vectors/tx/type5_coinbase.json` — decode → re-encode must be
+    /// byte-identical, and the fields must equal the vector's recorded
+    /// CbTx values.
+    #[test]
+    fn coinbase_v2_roundtrips_type5_vector() {
+        fn hex(s: &str) -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        const EXTRA: &str = "02005403000013308fe197ec9f0e2c4b85bfa9b3db5a3cc0ba9c608d306491c207bfbd7282557679bc552bd570ced8ac5cbdafa61e03ef29463f823b939c533b4a42c71830a5";
+        let raw = hex(EXTRA);
+        let cb = CoinbaseV2::decode(&mut Decoder::new(&raw)).unwrap();
+        assert_eq!(cb.version, 2);
+        assert_eq!(cb.height, 852);
+        assert_eq!(
+            cb.merkle_root_mnlist.to_string(),
+            "558272bdbf07c29164308d609cbac03c5adbb3a9bf854b2c0e9fec97e18f3013"
+        );
+        assert_eq!(
+            cb.merkle_root_quorums.to_string(),
+            "a53018c7424a3b539c933b823f4629ef031ea6afbd5cacd8ce70d52b55bc7976"
+        );
+        let mut e = Encoder::new();
+        cb.encode(&mut e).unwrap();
+        assert_eq!(e.finish(), raw);
+        // truncated input must fail cleanly, not panic
+        assert!(matches!(
+            CoinbaseV2::decode(&mut Decoder::new(&raw[..65])),
+            Err(DecodeError::Truncated { .. })
+        ));
     }
 }
 
