@@ -1401,3 +1401,19 @@ Executed 01:2x per the plan:
 - Parked: **t_eb79b420 P1-GATE-HARDEN** (unblock post-review — Michael's call).
 - **Michael's step when home: `git -C ~/src/raptor-lite push github main --follow-tags`**
   (tip carries the phase-1 tag; phase-0 already tagged).
+
+## 11:00 — hourly check (cron): steady state — Phase 1 complete, board fully dark
+- **Board: zero running, zero ready, zero blocked.** Only non-done card is
+  **t_eb79b420 P1-GATE-HARDEN (scheduled/parked)** — Michael's call when home.
+- **No worker processes** (`managed_worker` none); last gateway activity = P1-G
+  completion notification 10:10. Nothing to direct, nothing to rebalance, no closes due.
+- **Repo:** main == origin/main (local bare) @ `afea08e6`; tags `phase-0`, `phase-1`
+  (= `1cc83b55`) on both. Main checkout clean; single worktree (main only — all
+  lane worktrees pruned by P1-I).
+- **Node pid 335457:** tip **1,460,690** (+29 since 10:00), IBD=false,
+  verificationprogress 0.9999982 — healthy, keep running.
+- Regtest env run-1793193607 (5 nodes, up since ~09:20) = P1-G gate E2E env left by
+  design — optional cleanup only, not touched.
+- **Direction given: none. No intervention.** Standing items for Michael when home:
+  GitHub push (`git -C ~/src/raptor-lite push github main --follow-tags`) +
+  GATE-HARDEN unblock-or-not decision.
