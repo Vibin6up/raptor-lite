@@ -568,7 +568,7 @@ mod vector_corpus {
                 (tx.version, tx.tx_type),
                 (
                     json_int_field(&text, "version").expect("version") as u32,
-                    json_int_field(&text, "tx_type").expect("tx_type") as u8
+                    json_int_field(&text, "tx_type").expect("tx_type") as u16
                 ),
                 "{fname}: version/type mismatch"
             );

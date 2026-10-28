@@ -181,8 +181,10 @@ impl TxType {
 pub struct RawTx {
     /// `nVersion` (low 16 bits of the serialized int32).
     pub version: u32,
-    /// The transaction type (upper 16 bits of the serialized int32).
-    pub tx_type: u8,
+    /// The transaction type (upper 16 bits of the serialized int32; Core
+    /// `nType` is `uint16_t`). Real transactions use types 0–10, but the
+    /// codec must round-trip any value losslessly.
+    pub tx_type: u16,
     /// Inputs in order.
     pub inputs: Vec<TxIn>,
     /// Outputs in order.
@@ -226,16 +228,43 @@ const MAX_IO_COUNT: u64 = 200_000;
 /// 1-byte lengths 0x80..=0xFC that Core accepts — e.g. the 160-byte (0xA0)
 /// payload length in `test-vectors/tx/type8_newasset.json`. The frozen
 /// helper is left untouched (P0-06 freeze); see the P1-B1 kanban note.
+///
+/// Rejects non-canonical widened forms the same way [`crate::merkle`]'s
+/// `read_csize` does (fuzz-found in P1-G: a `0xFD`-form zero re-encodes as
+/// one byte, so a lenient read would change the payload's length and break
+/// byte-exact round trips): a widened body must carry that form's minimum
+/// value (253 / 0x10000 / 0x100000000).
 fn read_compact_size(d: &mut Decoder) -> Result<u64, DecodeError> {
     let first = d.u8()?;
-    if first < 0xFD {
-        Ok(first as u64)
-    } else if first == 0xFD {
-        Ok(d.u16()? as u64)
-    } else if first == 0xFE {
-        Ok(d.u32()? as u64)
-    } else {
-        d.u64()
+    match first {
+        0..=252 => Ok(first as u64),
+        0xFD => {
+            let v = d.u16()? as u64;
+            if v < 253 {
+                return Err(DecodeError::Invalid(format!(
+                    "non-canonical compact size: 0xFD form with value {v}"
+                )));
+            }
+            Ok(v)
+        }
+        0xFE => {
+            let v = d.u32()? as u64;
+            if v <= 0xFFFF {
+                return Err(DecodeError::Invalid(format!(
+                    "non-canonical compact size: 0xFE form with value {v}"
+                )));
+            }
+            Ok(v)
+        }
+        _ => {
+            let v = d.u64()?;
+            if v <= u32::MAX as u64 {
+                return Err(DecodeError::Invalid(format!(
+                    "non-canonical compact size: 0xFF form with value {v}"
+                )));
+            }
+            Ok(v)
+        }
     }
 }
 
@@ -287,7 +316,7 @@ impl Decodable for RawTx {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let n32 = d.u32()?;
         let version = n32 & 0xFFFF;
-        let tx_type = ((n32 >> 16) & 0xFFFF) as u8;
+        let tx_type = ((n32 >> 16) & 0xFFFF) as u16;
         let nin = read_compact_size(d)?;
         if nin > MAX_IO_COUNT {
             return Err(DecodeError::Invalid(format!(
@@ -593,6 +622,58 @@ mod tests {
             assert_eq!(TxType::from_u8(t.to_u8()).unwrap(), t);
         }
         assert!(matches!(TxType::from_u8(11), Err(DecodeError::Invalid(_))));
+    }
+
+    #[test]
+    fn n32bit_version_16_bit_type_roundtrips_losslessly() {
+        // Fuzz regression (P1-G gate smoke): the upper half of n32bitVersion
+        // holds Core's `uint16_t` nType. Values above 0xFF must round-trip
+        // byte-for-byte, not silently truncate to 8 bits.
+        for n32 in [0x0164_0000u32, 0x0100_0003, 0xFFFF_FFFF, 0x00FF_0001] {
+            let mut raw = n32.to_le_bytes().to_vec();
+            raw.push(0); // zero inputs
+            raw.push(0); // zero outputs
+            raw.extend_from_slice(&0u32.to_le_bytes()); // nLockTime
+            if (n32 & 0xFFFF) == 3 && (n32 >> 16) != 0 {
+                raw.push(0); // vExtraPayload: compact size 0
+            }
+            let mut d = Decoder::new(&raw);
+            let tx = RawTx::decode(&mut d).unwrap_or_else(|e| panic!("{n32:#010x}: {e}"));
+            assert_eq!(tx.n32bit_version(), n32, "version/type split lost bits");
+            let mut e = Encoder::new();
+            tx.encode(&mut e).expect("encode");
+            assert_eq!(e.finish(), raw, "re-encoded bytes must equal input");
+        }
+    }
+
+    #[test]
+    fn compact_size_rejects_non_canonical_forms() {
+        // Fuzz regression (P1-G): widened forms that carry a value the
+        // smaller form covers are rejected, mirroring merkle::read_csize —
+        // otherwise they re-encode shorter and break byte-exact round trips.
+        let read = |b: &[u8]| {
+            let mut d = Decoder::new(b);
+            read_compact_size(&mut d)
+        };
+        assert_eq!(read(&[0x00]).unwrap(), 0);
+        assert_eq!(read(&[0xfd, 0xfd, 0x00]).unwrap(), 253); // canonical min
+        assert!(matches!(
+            read(&[0xfd, 0x00, 0x00]),
+            Err(DecodeError::Invalid(_))
+        )); // 0xFD form with zero (the fuzzer's input)
+        assert!(matches!(
+            read(&[0xfe, 0xff, 0xff, 0x00, 0x00]),
+            Err(DecodeError::Invalid(_))
+        ));
+        assert_eq!(read(&[0xfe, 0x00, 0x00, 0x01, 0x00]).unwrap(), 0x10000);
+        assert!(matches!(
+            read(&[0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00]),
+            Err(DecodeError::Invalid(_))
+        ));
+        assert_eq!(
+            read(&[0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]).unwrap(),
+            0x1_0000_0000
+        );
     }
 
     #[test]
