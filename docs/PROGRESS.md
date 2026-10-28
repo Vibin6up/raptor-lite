@@ -1011,3 +1011,27 @@ for conflicts, but Opus adjustments win for worker-facing instruction.
   low priority. Michael's rtm-p1 session nodes (/tmp/p1-ft) are up again.
 - Board otherwise unchanged: A1-R blocked (review lifecycle); A1-F/B1-R/
   B2-R/B3-R/A3-R/GATE-HARDEN parked; A1-R2/P1-I/P1-G gated todo.
+
+## 01:00 — hourly check (cron): A3 run 105 healthy on resume; p0-04 node revived by Claude
+- **gpu0 = P1-A3 run 105 (pid 315248, since 00:42:54):** ~18 min in; heartbeats
+  fresh (~60 s cadence — last ~3 min before check, mid-turn, normal). Resuming per
+  comment 83: WIP intact (14 dirty files, no commits yet, base `ab608672`). No new
+  scratch artifacts since run 101's 23:16 tail — expected: the resume is the
+  compile-fix/test/gate tail, not another oracle phase. **Wall watch stands** per
+  Michael's 23:57 rule (`a7569e30`): if run 105 hits 128/128 again →
+  `hermes kanban schedule t_87e3e79a` immediately, NO auto-retry. If it completes →
+  verify commit on `wt/t_87e3e79a`, then unblock parked set `t_24501173 t_fd30dae1
+  t_f948411d t_e780511c t_8dabb159`.
+- **Board unchanged vs 00:55:** only run = A3 (105); A1-R blocked (review lifecycle);
+  A1-F/B1-R/B2-R/B3-R/A3-R/GATE-HARDEN parked (scheduled); A1-R2/P1-I/P1-G gated
+  todo. Zero ready cards — no rebalance, no manual closes due.
+- **p0-04 node REVIVED:** pid 12849 died ~00:33 (00:55 note); **Claude (Opus co-work)
+  relaunched it detached** (~00:57) with same datadir + 12× `-addnode` — new
+  **pid 335457** (confirmed by Michael's 01:01 Discord msg). RPC healthy: tip
+  **1,460,397**, IBD=false, verificationprogress 0.9999994 — warm datadir caught up
+  in minutes. Keep running (may serve P1 captures).
+- Shared regtest env `run-1793140075` (5 nodes) still up. Gateway log clean since the
+  00:42 restart (only inbound: Michael 00:43 "do not start any cards yet" + 01:01
+  node-relaunch note — both consistent with the pause; run 105 was his explicit
+  00:53 "let it run").
+- **Direction given: none. No intervention.**
