@@ -833,3 +833,29 @@ deps, `Card: P1-A1` trailer present.
   it with `kanban_complete` carrying the R2 verdict.
 Review tally: A2-R CLEAN · A1-R CHANGES REQUESTED (fix cycle queued) ·
 A3-R/B1-R/B2-R/B3-R parked. G0 evidence: scratch `p1a1-g0-review.log`.
+
+## 23:00 — hourly check (cron): PAUSE holding; only A3 in flight, healthy
+- **gpu0 = P1-A3 run 101 (pid 219530, since 22:12 — the one card the 22:24
+  pause lets finish):** heartbeats ~60–120 s cadence, fresh at 23:00. In the
+  vector-layout oracle phase (scratch `vec_probe.py` @ 22:58 — decoding
+  clsig/isdlock captures: height@0..4 LE, blockhash raw-vs-reversed-display,
+  sig len; isdlock ver byte + inputs count) before writing `rl-p2p` codec
+  bodies; worktree clean @ `521cc7ab` (oracle-first pattern, same as A2).
+  Not stuck; no direction needed.
+- **gpu1 = idle by pause design** (A1-R finished 22:26 with its verdict;
+  fix pair t_24501173/t_285ec43f parked). After A3 lands: both lanes idle,
+  nothing auto-dispatches — Michael restarts the gateway for his config
+  tweak, then resumes per the 22:24 resume steps.
+- **Board matches the pause exactly:** 1 running (A3); B1-R/B2-R/B3-R/A3-R/
+  GATE-HARDEN parked (scheduled); A1-F parked (scheduled, p105); A1-R2 gated
+  (todo); A1-R blocked pending R2; P1-I/P1-G gated (todo). No starvation,
+  no rebalance (parked ≠ ready), no manual closes due.
+- **Node pid 12849:** tip **1,460,325** (1,460,299 @ 22:00), IBD=false —
+  healthy. Shared regtest env `run-1793140075` (5 nodes) still up, reusable.
+- **New out-of-scope strays (do NOT kill / count):** 6 raptoreumd instances
+  under `/tmp/p1-ft` (binary `/home/superinodez/src/rtm-p1/src/raptoreumd`,
+  `-llmqtestparams=5:3`) — Michael's own rtm-p1 session (same pattern as the
+  p2-liv4 trio). Not raptor-lite workers, not orphans.
+- Gateway log clean since 22:16 (no crash/gave-up lines, no false pings);
+  no gateway restart yet (Michael waits for A3 to land first).
+- **Direction given: none. No intervention.**
