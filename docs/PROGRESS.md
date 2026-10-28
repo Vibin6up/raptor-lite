@@ -978,3 +978,36 @@ for conflicts, but Opus adjustments win for worker-facing instruction.
   follow resume step 0 (diff-survey of Claude's card-body tuning) then step 2
   — unblock `t_87e3e79a` WITH the parked set so A3 resumes off its WIP + tuned
   body (fresh 128 budget; WIP should make it fit comfortably).
+
+## 00:55 — post-restart verification (fresh session) + A3 run 105 RUNNING
+- **Correction to 00:33 section:** the "no further auto-retry will start"
+  statement was wrong — on gateway restart the dispatcher re-queued
+  t_87e3e79a (gave_up/retry state did not survive the restart). Run 105
+  (pid 315248) started 00:42:54 automatically. Michael ruled at 00:53:
+  **let it run** per Claude's updated notes (his analysis: WIP on disk +
+  tuned body should make it fit).
+- **A3 card-body diff-survey (resume step 0, A3 portion) — DONE.** Board
+  body vs `docs/cards/P1.md` baseline: restructured into explicit sections;
+  content identical; two NEW fences added by Claude:
+  1. **Provisioning note** — work on branch `wt/t_87e3e79a`; do NOT run the
+     Setup line or rename the branch (kills the setup-confusion trap that
+     likely burned iterations in runs 101/104).
+  2. **Contract section** — frozen Params, no `bitcoin` crate types, no new
+     deps without allowlist update.
+  No scope changes/cuts to A3 itself. (Other parked-card bodies still to be
+  re-read at unblock time — standing rule.)
+- **Run 105 status (00:55):** ~10/128, heartbeats fresh (~60 s cadence),
+  resuming per comment 83 — WIP intact (14 files), already editing
+  `Cargo.toml` (trimming a dep the dead run had added). No commits yet.
+- **WALL PROTOCOL STANDS (Michael's 23:57 ask):** if run 105 exhausts
+  128/128 again → `hermes kanban schedule t_87e3e79a` immediately, NO
+  auto-retry (re-queue-on-restart just demonstrated itself — do not repeat).
+  If it COMPLETES: verify commit on `wt/t_87e3e79a`, then unblock parked set
+  `t_24501173 t_fd30dae1 t_f948411d t_e780511c t_8dabb159`.
+- **Environment verified:** LLM :8000 → 200; regtest shared env
+  (run-1793140075, 5 nodes) alive; main @ 5278aad5, chain intact.
+  ⚠️ p0-04 mainnet-watch node (pid 12849) is GONE (last healthy: tip
+  1,460,368 @ 00:00). Daily 17:20 cron relaunches it; P0 is parked, so
+  low priority. Michael's rtm-p1 session nodes (/tmp/p1-ft) are up again.
+- Board otherwise unchanged: A1-R blocked (review lifecycle); A1-F/B1-R/
+  B2-R/B3-R/A3-R/GATE-HARDEN parked; A1-R2/P1-I/P1-G gated todo.
