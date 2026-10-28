@@ -1256,3 +1256,10 @@ Executed 01:2x per the plan:
 - P1-I (t_29912ca0) remains parent-gated on A3-R (t_fd30dae1) → 5/6 until Michael's
   recut-vs-tail-retry call. No lane rebalance needed (no ready cards).
 - Stale regtest env run-1793140075 (5 nodes) still up — optional cleanup only.
+
+## 04:0x — B1-R + B2-R verdict records converged (both done); all 5 non-A3 P1-I parents formally closed
+- The two parked CHANGES-REQUESTED review cards (t_f948411d B1-R, t_e780511c B2-R) were
+  completed by a coordinator convergence sweep (03:53) with accurate summaries — same pattern
+  as A1-R (t_e2a2f42a, run 111): cycle closed via R2 CLEAN + fix merge. Verified summaries
+  against ground truth (fix commits, R2 verdicts, merge hashes all correct).
+- P1-I (t_29912ca0) parents: 5/6 done; gated only on A3-R (t_fd30dae1, scheduled).
