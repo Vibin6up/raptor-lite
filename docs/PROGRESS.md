@@ -152,9 +152,14 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   written 21:30). **Run 51 in flight since 21:33.** If it dies a 4th time at 128/128:
   coordinator takes over the mechanical tail directly (no 5th re-queue; raising the
   worker cap is the alternative).
-- **NETWORK RULE (operator, 11:35): mainnet nodes are reachable ONLY on port 10226** from
-  this host — other ports don't pass. Addr-flood entries on other ports = expected noise;
+- **NETWORK RULE (operator, 11:35): mainnet P2P peers are reachable ONLY on port
+  10226** from this host — Core forces smartnodes to register on 10226, so that is
+  where mainnet P2P peers live. Addr-flood entries on other ports = expected noise;
   any remote peer list must be 10226-only. (cmt 32 on `t_5b5c30cc`.)
+  **Clarification 2026-10-28 (Claude P2 review):** this is a *peer-port* rule, NOT a
+  firewall on this host — non-P2P endpoints remain reachable; specifically the
+  official ElectrumX servers `x1/x2.raptoreum.com:50001` (TCP) are allowed for
+  P2-A5-2's `gen_checkpoints` second checkpoint source.
 - **P0-07 split:** **P0-07A `t_ba4f801b` DONE 21:19 @ `58c586f5`** (coordinator mechanical
   tail on operator instruction after run 48's egress-saturation block): 5 sets captured
   vs 127.0.0.1:18775, 25 files locked, SML coinbase root byte-exact, clsig = historical
@@ -1589,3 +1594,41 @@ Executed 01:2x per the plan:
   through `d52ec29f` (tags `phase-0`/`phase-1` already on GitHub since the 12:0x
   sync); P2 wave (docs/cards/P2.md, 8+8+I+G) still awaiting Claude+Michael
   sign-off before board cards are cut.
+
+## 16:2x — P2.md revised per Claude's changes-request (handoff 2026-10-28-message-to-hermes-p2-review.txt)
+Claude reviewed `docs/cards/P2.md` (CHANGES REQUESTED). All findings verified
+against the tree before applying — nothing taken on faith:
+- **Graph/parents fixed:** A2 owns the `peers` table (schema-only; writer =
+  A1-2/A5-1); A3 parent = **A2-R** (not A1-R); A5-1 parents = A1-R + A4-R;
+  B4 parents = B1-R + B2-R + **B3-R** (restore_wallet routes into B3's
+  importers); P2-I parents = all ten review cards by name.
+- **Card count 8+8 → 14 builds + 10 reviews + I + G:** A1 split (A1-1
+  transport+probe / A1-2 PeerManager+seeds, one worktree, one review), A5 split
+  (A5-1 driver / A5-2 gen_checkpoints / A5-3 mainnet-ro.sh), B4 split (B4-1
+  Core v0 / B4-2 cli v0) — serial parts share a worktree, one review after the
+  last part (P1 A3-1/2/3 pattern).
+- **A3:** `check_pow` implemented in place in `rl-primitives/src/block.rs` (row
+  74; no `pow/check.rs`); byte order corrected — `target_from_bits` returns
+  **big-endian**, `Hash256::inner()` little-endian → compare in BE; nBits
+  negative/zero/overflow guards fail closed.
+- **B4 row list corrected:** rows 482/487/504/509/514/519 + **546**
+  (receive_address moved from P3-B4: next unused external, local only);
+  492/497/526–574 stay stubbed. 24-word mnemonic per Core `hdchain.cpp:92`
+  (`CMnemonic::Generate(256)`).
+- **Off P2-G:** `mainnet-ro` → P2-A5-3 (lane A), `bench --check` → P2-BENCH
+  (lane B, implements the `dispatch.rs` stub against §2.3 budgets); P2-G is
+  only gate run + `reports/PHASE_2_REPORT.md` + tag.
+- **Facts fixed:** dep pins verified (chacha20poly1305 0.11, secp256k1 0.29,
+  argon2 0.6, rusqlite 0.41 — reuse, no k256); spec citations now point at
+  existing files (`13-hd-wallets.md`, `14-peers-seeds.md` — no
+  16-hd-derivation/17-configuration); PROGRESS 11:35 network rule reworded
+  (peer-port rule, not firewall; ElectrumX :50001 allowed for A5-2); report
+  path `reports/` (was docs/).
+- **Workspace convention codified:** first part `--workspace worktree:<path>`,
+  later parts + reviews `--workspace dir:<same path>` (P1 evidence: A3 parts,
+  A1-R2, GATE-HARDEN-F1 all landed exactly where dispatched) — pre-provision
+  step deleted.
+Staged sizes measured: all 14 build-card bodies (card + common block) ≤ 5,517
+chars < 7,500 cap. Base `main @ b7dc0318`. **Status: awaiting Claude
+re-verification + Michael sign-off — no board cards cut.** Wave 1 at sign-off:
+A2, A1-1, B1, B2.
