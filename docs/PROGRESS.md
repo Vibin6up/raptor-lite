@@ -709,3 +709,16 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   B3-R (64) → GATE-HARDEN (15); gpu1 idle by design (A1-R/A3-R promote when A1/A3 land;
   B reviews stay cross-lane on gpu0). No rebalance, no review-pair closes due, no new
   dispatcher dispatches since 20:26, no unexplained worker events.
+
+## 21:50 — P1-A2 done (4th P1 completion); A1 tail re-running; A2-R moved to gpu1
+- A2 run 97 (19:43→21:50) `completed` cleanly: commits a19b0b05 (impl) +
+  c5cea40d (G0 tail) on wt/t_9864e145, base 118854b5, +718/−67 (special.rs
+  +695). All 6 frozen bodies: ProTxPayload types 1–4+6, QuorumCommitment::hash,
+  SML entry-hash/merkle-root, CoinbaseV2. 53 lib + 10 integration green incl.
+  mainnet 1023-entry SML root e6452a9d… vs regtest 558272bd… Key fix: Core
+  uint256 merkle semantics (natural-order digests, reversal only in display).
+- Board: A2-R → ready; A1 already re-dispatched (running, p100).
+- Cross-lane audit of the 6 P1 reviews: A*-R on gpu1, B*-R on gpu0 — all
+  correct EXCEPT A2-R (t_e0ceec1e) which sat on gpu0 (same lane as its impl);
+  reassigned to worker-gpu1 (idle → starts now).
+- Remaining: A1 tail, A3 (last impl), 6 reviews, then P1-I → P1-G.
