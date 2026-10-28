@@ -1455,3 +1455,39 @@ Executed 01:2x per the plan:
   `t_44c44960` is CLEAN.
 - Next: watch GATE-HARDEN (hourly cron covers it); on merge + CLEAN review → create
   board cards from P2.md, subscribe, unblock wave 1.
+
+## 13:0x — hourly check (cron): GATE-HARDEN build DONE, review CHANGES REQUESTED (F1), fix round dispatched
+- **t_eb79b420 (P1-GATE-HARDEN, gpu1) DONE ~12:41** — commit `d1c36fa2` on
+  `swarm/p1-gate-harden` (base `da6f59af`; xtask-only: checks.rs/toml.rs + new
+  tests/gate_harden.rs, 5 pinned red/green regressions). All five bypasses
+  reproduced pre-fix on the base, gated post-fix; G1 green at build time.
+- **t_44c44960 (review, gpu0) verdict ~12:58: CHANGES REQUESTED — single F1**:
+  residual R2b — array-form `[package] build = ["..."]` escapes unsafe-check
+  (`declared_target_paths` read the string form only; Cargo accepts the array
+  form; exit 0). Full repro + suggested fix on the card's comment; everything
+  else independently verified (diff shape, red/green pairs, gate_harden 5/5,
+  G1 genuinely green on HEAD, adversarial spot-checks, staleness audit —
+  nothing was declared stale).
+- **Arrival state 13:0x:** build worktree `.worktrees/p1-gate-harden` carried an
+  UNCOMMITTED WIP diff (+36/−6 in checks.rs) that implements the reviewer's
+  suggested F1 fix verbatim (string-or-array, fail-closed, Result propagated to
+  unsafe-check) — uncommitted, untested, no regression tests added; no worker
+  process alive.
+- **Dispatched (this tick):** **t_16075440** P1-GATE-HARDEN-F (worker-gpu1, p50,
+  READY — dispatcher pickup): verify the WIP against the F1 repro (must exit 1),
+  keep/repair, add unit test + pinned r2b-array red/green regression in
+  gate_harden.rs, G1 green, one commit trailer `Card: P1-GATE-HARDEN-F`.
+  **t_e9952f2d** P1-GATE-HARDEN-R2 (worker-gpu0, p49) parent-gated on
+  t_16075440 — auto-promotes when the fix lands; targeted F1-only re-verification;
+  self-provisions `/tmp/p1gh-r2` at the branch tip (t_44c44960 lesson: the
+  dispatcher worktree cut from main is ignored).
+- **Node pid 335457:** tip **1,460,750** (+33 since 12:00), IBD=false — healthy,
+  keep running.
+- **Repo:** main `7169448d` == local bare; `phase-1` `1cc83b55` / `phase-0`
+  `cdd965b1` on both; main checkout clean. GitHub already synced (12:0x); next
+  push owed after GATE-HARDEN lands on main.
+- **Board:** 59 done + t_16075440 ready (gpu1) + t_e9952f2d gated (gpu0).
+- **Next:** t_16075440 done + t_e9952f2d CLEAN → merge `swarm/p1-gate-harden`
+  into main, push local bare, cycle closed; P2 wave still awaiting Claude+Michael
+  sign-off (docs/cards/P2.md). If R2 comes back CHANGES REQUESTED → another fix
+  round on gpu1.
