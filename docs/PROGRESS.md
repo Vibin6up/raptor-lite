@@ -1430,3 +1430,28 @@ Executed 01:2x per the plan:
 - Next: step 2 — dispatch t_eb79b420 P1-GATE-HARDEN on worker-gpu1 (fresh worktree
   `.worktrees/p1-gate-harden`) + its review card on worker-gpu0; step 3 — write all
   P2 card bodies into docs/cards/P2.md (no board cards until Claude + Michael sign off).
+
+## 12:3x — Steps 2+3 done: GATE-HARDEN dispatched + P2 card set drafted
+- **Step 2 (dispatch):** `t_eb79b420` (P1-GATE-HARDEN build) reassigned to
+  **worker-gpu1** and unblocked — running since ~12:12 in the fresh worktree
+  `.worktrees/p1-gate-harden` (branch `swarm/p1-gate-harden`, base `da6f59af`).
+  Dispatch comment (id 114) records the workspace override + the staleness warning:
+  findings date from phase 0 (`619d562f`), so the worker must RE-READ current files and
+  reproduce R2a/R2b/R3/R4 before acting. Review card **`t_44c44960`** created for
+  **worker-gpu0** (parent `t_eb79b420`, priority 16, workspace = the build's worktree;
+  no new branch, no commits on `swarm/p1-gate-harden`, nothing pushed). Both cards
+  subscribed to #kanban (`discord:1564046285882003687`) via `hermes kanban
+  notify-subscribe`. Lane inversion (build gpu1 / review gpu0) is one-off.
+- **Step 3 (draft):** all P2 card bodies written into **`docs/cards/P2.md`** (8 build
+  cards + 8 reviews + P2-I + P2-G, house style per P1.md). Phase-2 gate profile
+  (`xtask/src/gate.rs`) shapes P2-G: `fuzz-smoke` (wired in P1-G) + `mainnet-ro` (suite
+  does not exist yet — P2-G writes it, headers part) + `bench --check` (stub — P2-G
+  implements it). Key layout: A-lane on gpu0 A2→A1→A3→A4→A5 (A2 first so A1's peers
+  table rides its store framework); B-lane on gpu1 B1→B2→B3→B4; cross-lane reviews;
+  P2-I/P2-G on gpu1 at repo root. Residuals parked for P3: upstream-watch stub,
+  rl-electrum, all P3 rows.
+- **NO board cards created yet** — `docs/cards/P2.md` is pending Claude + Michael
+  sign-off; wave-1 dispatch (A2, B1, B2) happens only after `t_eb79b420` merges and
+  `t_44c44960` is CLEAN.
+- Next: watch GATE-HARDEN (hourly cron covers it); on merge + CLEAN review → create
+  board cards from P2.md, subscribe, unblock wave 1.
