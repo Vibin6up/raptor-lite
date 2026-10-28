@@ -1,11 +1,7 @@
 # P1-CHECKLIST — tracked `unimplemented!()` bodies from the P0-06 contract freeze
 
 **Frozen by:** card P0-06 (contract freeze, 2026-10-26).
-<<<<<<< HEAD
-**Total bodies:** **44** — 27 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
-=======
-**Total bodies:** **51** — 34 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
->>>>>>> wt/t_f1ea61a9
+**Total bodies:** **30** — 13 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
 
 This is the single authorized exception to AGENTS.md rule 2 (no
 `unimplemented!()`). P0-06 freezes the §3 type shapes and the PLAN §4.7 API
@@ -17,7 +13,7 @@ corresponding rows when it lands.
 - `xtask`'s G0 ignore/todo-drift check (`xtask::checks::ignore_diff`) treats
   new `unimplemented!()` markers as a violation **except** for `--card P0-06`,
   which is the only card allowed to add them.
-- After P0-06 merges to `main`, these 51 bodies are part of the `main`
+- After P0-06 merges to `main`, these 59 bodies are part of the `main`
   baseline: no later card needs the exception, and any card that adds a new
   body fails G0.
 - Line numbers below are the post-`cargo fmt` positions at the P0-06 commit;
@@ -32,15 +28,9 @@ corresponding rows when it lands.
 4. Do not delete rows for other cards' items; do not weaken a body into a
    weaker stub.
 
-<<<<<<< HEAD
-## rl-primitives — 27 bodies
-=======
-## rl-primitives — 34 bodies
->>>>>>> wt/t_f1ea61a9
+## rl-primitives — 13 bodies
 
 ### `crates/rl-primitives/src/block.rs` (1)
-
-
 
 | 74 | `check_pow` (hash ≤ target) | P2-A3 |
 
@@ -106,8 +96,4 @@ corresponding rows when it lands.
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
 | P3-B4 | 8 | spv↔wallet wiring: queries, snapshot, subscribe, settings |
-<<<<<<< HEAD
-| **Total** | **44** | |
-=======
-| **Total** | **51** | |
->>>>>>> wt/t_f1ea61a9
+| **Total** | **30** | |
