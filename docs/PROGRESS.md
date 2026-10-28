@@ -1573,3 +1573,19 @@ Executed 01:2x per the plan:
 - **Standing for Michael when home:** same as 14:00 — GitHub push owes main
   through `abb75e37` + tags `phase-0`/`phase-1` named explicitly; P2 wave awaits
   sign-off.
+
+## 16:00 — hourly check (cron): steady state — board fully dark, node healthy, awaiting Michael
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked/scheduled.
+  Both lanes free; no worker processes, no cargo active.
+- **Node pid 335457:** tip **1,460,833** (+34 since 15:00), IBD=false — healthy,
+  keep running.
+- **Repo:** main == local bare @ `d52ec29f` (15:00 tick note); working tree clean,
+  single worktree (main only).
+- **Regtest env run-1793207928:** still up by design (GATE-HARDEN G1 E2E env) —
+  not touched.
+- **Direction given: none. No intervention.** Nothing to rebalance (no ready
+  cards anywhere), nothing to unblock, no closes due.
+- **Standing for Michael when home:** same as 15:00 — GitHub push owes main
+  through `d52ec29f` (tags `phase-0`/`phase-1` already on GitHub since the 12:0x
+  sync); P2 wave (docs/cards/P2.md, 8+8+I+G) still awaiting Claude+Michael
+  sign-off before board cards are cut.
