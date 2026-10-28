@@ -1281,3 +1281,25 @@ Executed 01:2x per the plan:
   errors its body describes (body predates run 105).
 - Remaining P1 flow: A3-1 → A3-2 → A3-3 → A3-R (gpu1) → P1-I (t_29912ca0) → P1-G (t_4d7ad1c0,
   phase-1 tag). GitHub push stays deferred until after P1-I/P1-G.
+
+## 08:00 — hourly check (cron): recut parts 1–3 all DONE; A3-R run 122 live on gpu1
+- **A3-1** (t_0c2e9813, gpu0) DONE ~07:33 — tail converged exactly as the CAP HANDOFF predicted:
+  15 clippy lints fixed across tests/vectors.rs + tests/framing.rs, committed as **d4236428**
+  "[P1-A3] rl-p2p: compile + framing (1/3)" on `wt/t_87e3e79a`.
+- **A3-2** (t_5604c4b4) DONE ~07:41 and **A3-3** (t_f9350938) DONE ~07:44 — both verification
+  passes on the same commit (no new code): clsig/isdlock/spork vectors byte-exact (incl. the two
+  hand-built 2020-era blocks) and mnlistdiff round-trips verified incl. the 174,199 B mainnet full
+  list; `cargo xtask gate card --crate rl-p2p --card P1-A3` **G0 PASS** (tests ok, deps/unsafe/
+  LOCK/owned-files ok); `cargo test -p rl-p2p` 26/26. Worktree `.worktrees/p1-a3` clean at d4236428
+  (verified this tick).
+- **Umbrella t_87e3e79a CLOSED by coordinator** (08:00) per the recut note "close by hand after
+  part 3" — superseded by the three parts; nothing runs under it anymore.
+- **A3-R** (t_fd30dae1, gpu1) unblocked 07:49, claimed as **run 122** (~07:50 start): reviewing
+  d4236428 against spec + the three part summaries; fresh heartbeats every ~60 s. Correct lane
+  (opposite part 3's gpu0), correct worktree discipline (reviews in own worktree). No direction
+  needed.
+- Node pid 335457 healthy: tip **1,460,605**, IBD=false (+70 since 06:00). Stale regtest env
+  run-1793140075 still up — optional cleanup only.
+- **Lanes:** gpu0 idle (no ready cards anywhere — chain shape, not starvation); gpu1 on A3-R.
+  P1-I (t_29912ca0) parent-gated **5/6**, unblocks when A3-R lands. P1-GATE-HARDEN t_eb79b420
+  stays parked (scheduled) for Michael. Next: A3-R verdict → P1-I → P1-G (phase-1 tag).
