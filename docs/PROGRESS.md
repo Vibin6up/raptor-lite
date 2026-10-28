@@ -782,6 +782,12 @@ tweak opus suggested."
    when R2 lands CLEAN, the coordinator converges `t_e2a2f42a`
    (`kanban_complete` with the R2 verdict) so all six reviews count as done
    for P1-I.
+   If A3 instead walled at 128/128 again and is PARKED (Michael's 23:57
+   pre-bed-restart ask): unblock it too (`t_87e3e79a` joins the set) — its
+   retry now runs off Claude's TUNED body (board DB, 23:51), which the
+   diff-survey (step 0) documents first. Worktree check: if any WIP landed
+   on disk, ground-truth resume note first (A1/B3 pattern); if clean, plain
+   unblock is enough.
 3. Reviews CLEAN → P1-I auto-promotes: merge green branches to main —
    A1 `7fdfda26` (wt/t_f1ea61a9), A3 (wt/t_87e3e79a), B3 `b9a5bd62`
    (wt/t_2a14dce2); B1 `04ea2e9f` + B2 `d528e415` + A2 `a19b0b05`/`c5cea40d`
