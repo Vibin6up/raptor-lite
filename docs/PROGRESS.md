@@ -768,6 +768,10 @@ tweak opus suggested."
 - After A3 + A1-R finish: **both lanes idle, nothing auto-dispatches.**
 
 **Resume steps (new session after gateway restart):**
+0. **Diff-survey first** (see "23:55 — Claude (Opus 5.5) co-work protocol"
+   below): read every new commit on main since `9b1bb2f7`; dump the current
+   card bodies from kanban.db and compare against the `docs/cards/P1.md`
+   baseline; re-read each card body immediately before unblock/dispatch.
 1. Ground truth: sqlite board dump (no `running` rows), `ps aux | grep
    worker-gpu`, `git log --oneline -3` on main.
 2. If A3 completed: verify its commit on `wt/t_87e3e79a`, then unblock the
@@ -872,3 +876,42 @@ A3-R/B1-R/B2-R/B3-R parked. G0 evidence: scratch `p1a1-g0-review.log`.
 - Gateway log clean since 22:16 (no crash/gave-up lines, no false pings);
   no gateway restart yet (Michael waits for A3 to land first).
 - **Direction given: none. No intervention.**
+
+## 23:55 — Claude (Opus 5.5) co-work protocol (Michael)
+**New operating arrangement:** Michael has Claude (running Opus 5.5, on this
+machine via Claude Desktop, with local FS access — it can commit to main and
+mutate the board DB) join as **planner**: analyzes card outcomes and tweaks
+the REMAINING P1 card bodies to speed up production within the workers'
+128-iteration windows. Hermes stays coordinator of local code production.
+Claude's card-body edits make card bodies VOLATILE — re-read each board body
+immediately before unblock/dispatch; workers take the board body as the spec
+at dispatch time. Committed `docs/cards/P1.md` stays the canonical reference
+for conflicts, but Opus adjustments win for worker-facing instruction.
+
+**Observed changes (as of 23:55, not yet fully diffed):**
+- Commit `73ebbdbf` on main (author Claude, 23:48):
+  - `clippy.toml`: `allow-expect-in-tests = true` — fixes 33 of the 54 clippy
+    errors A1 hit at its first gate run (unwrap was allowed, expect was not).
+  - `AGENTS.md` rule 12: shared docs (`P1-CHECKLIST.md`, `ERRATA.md`) get
+    TARGETED edits only — own lines only, never rewrite/regenerate the whole
+    file; ERRATA append-only; `git diff` before commit must show only your
+    rows. Loop step 3: run crate clippy after each finished file.
+    → This directly addresses A1-R findings F1 (checklist rewrite w/ ~45
+    stale rows) and F2 (ERRATA deletions).
+- Board DB last written 23:51 — card-body tweaks applied; **exact contents
+  NOT yet verified (deliberately deferred)**.
+- A3 run 104 (started 23:17) is running off its ORIGINAL body (frozen at
+  22:12 dispatch). If run 104 walls at 128/128 again (worktree still clean
+  at 106/128 as of 23:49), any subsequent retry will pick up the NEW body
+  automatically.
+
+**Diff-survey checklist for the post-restart session (first task):**
+1. `git log --oneline 9b1bb2f7..main` — read every new commit in full.
+2. Dump all card bodies from kanban.db (sqlite `tasks` table) and compare
+   against `docs/cards/P1.md` sections + known prior state. Watch for: scope
+   fences, step reordering, budget hints, "tuned" markers.
+3. A1-F `t_24501173`: confirm its fenced F1+F2 scope now reflects AGENTS.md
+   rule 12 (fix = targeted row edits, not checklist reconstruction).
+4. A3 `t_87e3e79a`: note body changes before its next retry (if needed).
+5. Re-read each parked card body at unblock time (A1-F, A3-R, B1-R, B2-R,
+   B3-R) — do not dispatch from memory of the old bodies.
