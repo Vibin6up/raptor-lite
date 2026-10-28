@@ -1536,3 +1536,26 @@ Executed 01:2x per the plan:
   `abb75e37` (+ `phase-0`/`phase-1` tags): `git -C ~/src/raptor-lite push github
   main --follow-tags`. P2 wave (docs/cards/P2.md, 8+8+I+G) still awaiting
   Claude+Michael sign-off before board cards are cut.
+
+## 14:00 — hourly check (cron): steady state — board fully dark, GATE-HARDEN merged, awaiting Michael
+- **Board:** fully dark — all 61 cards done (2 duplicate cards archived). Zero
+  running/ready/blocked. No worker processes (`managed_worker` none), no cargo active.
+- **Repo:** main == origin/main (local bare) @ `530bd446` (GATE-HARDEN merge
+  `abb75e37` + docs); `phase-1` @ `1cc83b55`, `phase-0` @ `cdd965b1` on both. Main
+  checkout clean; single worktree (main only). GitHub already synced at 12:0x but
+  main has moved since — push below still owed.
+- **Node pid 335457:** tip **1,460,779** (+15 since 13:2x), IBD=false,
+  verificationprogress 0.9999995 — healthy, keep running.
+- **Regtest env run-1793207928** (5 mocktime nodes, up since ~13:18) = the
+  GATE-HARDEN final G1's E2E env, left running by design — optional cleanup only,
+  NOT touched (same convention as run-1793193607, whose nodes are now gone; Oct 26
+  husk dirs run-1792992* have no processes). If a future gate rerun hits
+  premature-spend-of-future, `cargo xtask regtest down` first.
+- **Direction given: none. No intervention.** Nothing to rebalance (no ready
+  cards anywhere), nothing to unblock, no closes due.
+- **Standing for Michael when home:** GitHub push owes main through `abb75e37`
+  plus the lightweight tags named explicitly (`--follow-tags` does NOT carry them
+  — corrected line per PLAN §10.6 fix at 12:0x):
+  `git -C ~/src/raptor-lite push github main phase-0 phase-1`. P2 wave
+  (docs/cards/P2.md, 8+8+I+G) still awaiting Claude+Michael sign-off before board
+  cards are cut.
