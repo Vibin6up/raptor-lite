@@ -1,6 +1,12 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 21:00 EDT (**hourly cron: A2 run 97 (gpu0) healthy but zero committed WIP
+Last updated: 2026-10-28 00:00 EDT (**hourly cron: PAUSE holding — A3 run 104 (gpu0, since
+23:17) healthy at 43 min: heartbeats ~61 s, worktree clean @ `521cc7ab`, no new artifacts
+yet (matches run 101's quiet spec-read phase); wall watch: if it hits 128/128 again (~00:20
+at run 101's pace) → PARK per Michael's 23:57 rule (`a7569e30`), NO auto-retry; board
+unchanged vs pause (A1-F parked p105, A1-R2 gated, A1-R blocked, reviews + GATE-HARDEN
+parked, P1-I/P1-G gated); node pid 12849 tip 1,460,368 IBD=false; gpu1 idle by design.
+Previous 21:00: A2 run 97 (gpu0) healthy but zero committed WIP
 after ~80 min — oracle phase complete (SML/CFinalCommitment/PMT/CCbTx layouts verified vs regtest
 vectors), checkpoint comment cmt 78 posted (stop probing → Rust bodies → early WIP commit per
 card's protocol); B3 DONE 20:26 @ `b9a5bd62` → B3-R ready on gpu0; node pid 12849 tip 1,460,287
@@ -921,3 +927,25 @@ for conflicts, but Opus adjustments win for worker-facing instruction.
 4. A3 `t_87e3e79a`: note body changes before its next retry (if needed).
 5. Re-read each parked card body at unblock time (A1-F, A3-R, B1-R, B2-R,
    B3-R) — do not dispatch from memory of the old bodies.
+
+## 00:00 — hourly check (cron): pause holding; A3 run 104 healthy at 43 min, wall watch on
+- **gpu0 = P1-A3 run 104 (pid 244254, since 23:17):** heartbeats ~61 s cadence,
+  fresh at 00:01 (last at :49, 6 s before check). Worktree still clean @
+  `521cc7ab`, NO new scratch artifacts since run 101's 23:16 tail probes
+  (spork_probe.py last write) — consistent with run 101's own shape (it wrote
+  nothing for its first ~55 min either; quiet spec-read/oracle-prep phase, then
+  probe burst near the budget end). Not stuck: process alive + heartbeats fresh.
+  **Wall watch:** run 101 spent 128 iters over 64 min → run 104 hits the budget
+  ≈ 00:20 if the pace holds. Per Michael's 23:57 rule (commit `a7569e30`):
+  if it walls at 128/128 again → PARK immediately (`hermes kanban schedule
+  t_87e3e79a`), NO auto-retry — the dispatcher will otherwise requeue it as it
+  did 101→104. If WIP landed before the wall, ground-truth resume note first
+  (A1/B3 pattern).
+- **Board unchanged vs 23:00:** A3 running; A1-F parked (p105), A1-R2 gated
+  (todo), A1-R blocked pending R2, B1-R/B2-R/B3-R/A3-R/GATE-HARDEN parked;
+  P1-I/P1-G gated. Nothing auto-dispatches.
+- **Node pid 12849:** tip **1,460,368** (1,460,325 @ 23:00), IBD=false — healthy.
+  Shared regtest env `run-1793140075` (5 nodes) still up. The `/tmp/p1-ft` strays
+  noted at 23:00 are gone (Michael's rtm-p1 session ended); nothing to clean.
+- Gateway log clean since 23:00 (no false pings / no unexpected deaths).
+- **Direction given: none. No intervention.**
