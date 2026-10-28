@@ -215,6 +215,47 @@ fn r2b_unsafe_check_scans_manifest_declared_target_paths() {
 }
 
 // ---------------------------------------------------------------------------
+// R2b/F1 (residual): unsafe-check must scan a manifest-declared build script
+// in ARRAY form. Fixture: [package] build = ["elsewhere/probe.rs"] carrying an
+// unsafe block. Pre-fix (da6f59af / d1c36fa2): declared_target_paths read
+// `build` via as_str() only, so an array-form build script was silently skipped
+// and unsafe-check exited 0 (repro-verified). Post-fix: exit 1 flagging the
+// build-script path — green here, red on da6f59af.
+// ---------------------------------------------------------------------------
+#[test]
+fn r2b_f1_unsafe_check_scans_array_form_build_script() {
+    let dir = temp_dir("r2b_f1");
+    write(
+        &dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/probe\"]\n",
+    );
+    write(
+        &dir.join("crates/probe/Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
+         build = [\"elsewhere/probe.rs\"]\n",
+    );
+    write(
+        &dir.join("crates/probe/src/lib.rs"),
+        "#![forbid(unsafe_code)]\n//! probe\n",
+    );
+    write(
+        &dir.join("crates/probe/elsewhere/probe.rs"),
+        "fn main() {\n    let x: i32 = 42;\n    \
+         let _y: i32 = unsafe { std::ptr::read_volatile(&x) };\n}\n",
+    );
+
+    let st = xtask(&["unsafe-check"], &dir);
+    assert!(
+        !st.success(),
+        "F1: unsafe-check passed while a manifest-declared [package] build \
+         script in ARRAY form (elsewhere/probe.rs) contains an unsafe block — \
+         declared_target_paths read `build` via as_str() only, so an array-form \
+         build script was silently skipped (the manifest-declared-target class \
+         R2b exists to cover)"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // R3: full G0 bypass. A marker file at crates/probe/src/target/smuggle.inc
 // (NOT build output — the repo's /target/ gitignore is root-anchored) is
 // pulled into the crate via include!. Pre-fix: changed_files() dropped every

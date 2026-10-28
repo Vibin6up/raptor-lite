@@ -551,7 +551,7 @@ fn collect_rs(dir: &Path, out: &mut BTreeSet<std::path::PathBuf>) -> Result<(), 
 /// custom-path target such as `[[bin]] path = "elsewhere/hacker.rs"` used to
 /// escape the scan entirely; it was masked while the parser rejected
 /// `[[...]]` headers, so this fix lands with that one, R2a).
-fn declared_target_paths(doc: &toml::Doc) -> Vec<String> {
+fn declared_target_paths(doc: &toml::Doc) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     if let Some(p) = doc
         .get("lib")
@@ -574,15 +574,41 @@ fn declared_target_paths(doc: &toml::Doc) -> Vec<String> {
             }
         }
     }
-    if let Some(p) = doc
+    // `[package] build` is the ONE manifest target field Cargo accepts in
+    // array form (`build = ["a.rs", "b.rs"]`); `lib.path` and every
+    // `bin/example/bench/test[].path` are string-only per Cargo. Accept string
+    // OR array-of-strings and fail closed on a non-string element
+    // (P1-GATE-HARDEN F1): reading a `Val::Arr` via `as_str()` yielded nothing,
+    // so a custom-path build script was silently skipped — exactly the
+    // manifest-declared-target class the R2b fix exists to cover.
+    if let Some(b) = doc
         .get("package")
         .and_then(|v| v.as_tab())
         .and_then(|t| t.get("build"))
-        .and_then(|v| v.as_str())
     {
-        out.push(p.to_string());
+        match b {
+            toml::Val::Str(s) => out.push(s.clone()),
+            toml::Val::Arr(elems) => {
+                for el in elems {
+                    let s = el
+                        .as_str()
+                        .ok_or_else(|| {
+                            format!(
+                                "[package] build: array element `{el:?}` is not a string — fail closed"
+                            )
+                        })?
+                        .to_string();
+                    out.push(s);
+                }
+            }
+            other => {
+                return Err(format!(
+                    "[package] build is neither a string nor an array of strings (`{other:?}`) — fail closed"
+                ));
+            }
+        }
     }
-    out
+    Ok(out)
 }
 
 /// FFI lives only in `crates/rl-ghostrider/src/ffi.rs`: no `unsafe` token may
@@ -634,7 +660,11 @@ pub fn unsafe_check() -> Result<(), String> {
         }
         // Manifest-declared target paths outside the default roots (R2b);
         // the set dedupes them when they land inside an already-scanned root.
-        for p in declared_target_paths(&doc) {
+        // A malformed `build` entry fails closed here (F1): it is a
+        // manifest-declared target that would otherwise escape the scan.
+        let declared =
+            declared_target_paths(&doc).map_err(|e| format!("crates/{d}/Cargo.toml: {e}"))?;
+        for p in declared {
             let full = crate_dir.join(&p);
             if full.is_file() {
                 rs.insert(full);
@@ -816,7 +846,8 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::count_pattern;
+    use super::{count_pattern, declared_target_paths};
+    use crate::toml;
 
     /// Marker tokens are assembled at runtime from fragments so this file
     /// stays marker-free (it is a changed *.rs file and must not trip its
@@ -860,5 +891,63 @@ mod tests {
         // several markers in one string
         let twice = format!("{} {}", joined(&todo), joined(&todo));
         assert_eq!(count_pattern(&twice, &todo), 2);
+    }
+
+    /// `[package] build` is the only array-tolerant manifest target field
+    /// (P1-GATE-HARDEN F1). It must accept BOTH the documented array form and
+    /// the string form, and fail closed (not panic, not silently skip) when an
+    /// array element is not a string.
+    #[test]
+    fn declared_target_paths_build_string_and_array() {
+        // array form: build = ["a.rs", "b.rs"] -> both elements, in order
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = ["a.rs", "b.rs"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            declared_target_paths(&doc).unwrap(),
+            vec!["a.rs".to_string(), "b.rs".to_string()]
+        );
+
+        // string form: build = "a.rs" -> single element (unchanged behaviour)
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = "a.rs"
+"#,
+        )
+        .unwrap();
+        assert_eq!(declared_target_paths(&doc).unwrap(), vec!["a.rs"]);
+
+        // non-string array element -> fail closed: the path collected before
+        // the bad element must NOT leak out as a silent partial result.
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = ["a.rs", 42]
+"#,
+        )
+        .unwrap();
+        let res = declared_target_paths(&doc);
+        assert!(
+            res.is_err(),
+            "a non-string [package] build element must fail closed, got: {res:?}"
+        );
+
+        // a build entry that is neither a string nor an array also fails closed
+        let doc = toml::parse(
+            r#"[package]
+name = "probe"
+build = { path = "a.rs" }
+"#,
+        )
+        .unwrap();
+        assert!(
+            declared_target_paths(&doc).is_err(),
+            "a [package] build inline table must fail closed"
+        );
     }
 }
