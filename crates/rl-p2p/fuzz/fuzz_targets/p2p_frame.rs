@@ -38,11 +38,31 @@ fuzz_target!(|data: &[u8]| {
 
     // Payload layer: unknown commands must preserve the raw bytes exactly;
     // known commands may reject malformed payloads but must never panic.
+    let tolerant = dec.command.as_str() == "version";
     match Payload::decode(&dec.command, &dec.payload) {
         Ok(p) => {
             let mut e = Encoder::new();
             p.encode(&mut e).expect("payload encode");
-            assert_eq!(e.finish(), payload, "payload must round-trip");
+            let wire = e.finish();
+            assert_eq!(wire.len(), payload.len(), "payload round-trip length");
+            // Byte-identical round-trip, with one documented exception for
+            // `version`: its `relay` and `smartnode_connection` fields
+            // decode any nonzero byte as `true` (Core `ss >> bool`) and
+            // re-encode as canonical 0x01, so a non-canonical input byte
+            // (e.g. 0x48) is normalized on the way through. This mirrors
+            // Core's parse exactly (rl-p2p mirrors CNetMsgVersion); real
+            // nodes always send 0/1. For every other command the round-
+            // trip must be byte-exact — no tolerance.
+            for (i, (a, b)) in wire.iter().zip(payload.iter()).enumerate() {
+                let canonicalized = *a == 1 && !matches!(b, 0 | 1);
+                assert!(
+                    *a == *b || (tolerant && canonicalized),
+                    "round-trip byte {} differs: wire={:02x} input={:02x}",
+                    i,
+                    a,
+                    b
+                );
+            }
         }
         Err(_) => {
             // Legitimate rejection of a malformed known-command payload.

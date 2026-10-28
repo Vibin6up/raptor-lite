@@ -33,7 +33,13 @@ fuzz_target!(|bytes: &[u8]| {
     // Target expansion is total and deterministic for any nBits.
     let t1 = target_from_bits(h.bits);
     assert_eq!(t1, target_from_bits(h.bits));
-    if (h.bits >> 24) <= 32 && (h.bits & 0x007F_FFFF) != 0 {
+    // Exponents 0..3 take Core's right-shift branch (arith_uint256::
+    // SetCompact): mantissa bytes fall off the low end, so a nonzero
+    // mantissa CAN expand to the all-zero target (exp 0 always does —
+    // mantissa < 2^23 shifted right by 24). From exp 3 up the shift is
+    // leftward (or none), all three mantissa bytes fit in 32, and a
+    // nonzero mantissa never vanishes.
+    if (3..=32).contains(&(h.bits >> 24)) && (h.bits & 0x007F_FFFF) != 0 {
         // Nonzero mantissa within the reachable exponent window never
         // expands to the all-zero target.
         assert!(!t1.iter().all(|&b| b == 0));

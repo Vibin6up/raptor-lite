@@ -24,7 +24,7 @@ fuzz_target!(|data: &[u8]| {
         let b = data[(i + 1) % data.len()];
         let mut seed = [0u8; 9];
         seed[0] = b;
-        seed[1..].copy_from_slice(&(i as u32).to_le_bytes());
+        seed[1..5].copy_from_slice(&(i as u32).to_le_bytes());
         txids.push(Hash256::of(&seed));
         matched.push(b & 0x80 != 0);
     }
@@ -43,23 +43,20 @@ fuzz_target!(|data: &[u8]| {
     let decoded = PartialMerkleTree::decode(&mut Decoder::new(&wire)).expect("pmt decode");
     assert_eq!(decoded.n_transactions(), tree.n_transactions());
 
-    match decoded.extract_matches() {
-        Ok(m) => {
-            assert_eq!(m.root, direct, "extraction must re-authenticate the root");
-            let expect: Vec<Hash256> = txids
-                .iter()
-                .zip(matched.iter())
-                .filter(|(_, &m)| m)
-                .map(|(t, _)| *t)
-                .collect();
-            assert_eq!(m.txids, expect, "matched txids in block order");
-            for (k, &idx) in m.indices.iter().enumerate() {
-                assert!(matched[idx as usize]);
-                assert_eq!(m.txids[k], txids[idx as usize]);
-            }
+    if let Ok(m) = decoded.extract_matches() {
+        assert_eq!(m.root, direct, "extraction must re-authenticate the root");
+        let expect: Vec<Hash256> = txids
+            .iter()
+            .zip(matched.iter())
+            .filter(|(_, &m)| m)
+            .map(|(t, _)| *t)
+            .collect();
+        assert_eq!(m.txids, expect, "matched txids in block order");
+        for (k, &idx) in m.indices.iter().enumerate() {
+            assert!(matched[idx as usize]);
+            assert_eq!(m.txids[k], txids[idx as usize]);
         }
-        // A malleable tree (duplicate txids selected together) is
-        // legitimately rejected — both outcomes are correct behaviour.
-        Err(_) => {}
     }
+    // `Err(_)` — a malleable tree (duplicate txids selected together) is
+    // legitimately rejected — both outcomes are correct behaviour.
 });
