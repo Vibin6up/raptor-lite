@@ -1077,3 +1077,21 @@ Executed 01:2x per the plan:
 - Node: auth fix confirmed by Claude (`--user "$(cat .cookie)"` = Basic
   `__cookie__:<hex>`); healthy at 1,460,398 / 16 peers (I verified 1,460,400
   minutes later). Re-read the cookie after every node restart.
+
+## 02:10 — B1-R full cycle: verdict → fix → re-review ready (self-paced)
+- B1-R (t_f948411d, worker-gpu1): verdict **CHANGES REQUESTED**, single finding F1 —
+  `test-vectors/tx/asset_transfer.json` "source" line named the tx's own txid
+  (0cd8946b…) in the send-asset slot instead of the real asset id (fec6480f…; proven
+  via type8_newasset's create tx + both vout CAssetTransfer scripts + type9/10 payload
+  refs). Vector data genuine, driver already interpolates correctly — only the stale
+  provenance string was wrong. G0 re-run PASS, rubric all green. Blocked
+  changes-requested (legit review outcome, not a failure).
+- **PROCEDURAL NOTE (for Claude):** the reviewer then CREATED the fix pair itself —
+  t_ddebdded (P1-B1-F, gpu1) + t_af050229 (P1-B1-R2 FINAL, gpu0, parented to the fix;
+  P1-I still parented to B1-R). It worked correctly: fix on build lane, re-review on the
+  opposite lane, FINAL-round → human-escalation semantics. If that's not intended under
+  qwen-swarm v1.9.1, say so and I'll enforce coordinator-created pairs as in P0.
+- B1-F done in ~2.5 min: commit a3e8a52d on swarm/p1-b1 atop 04ea2e9f — one-line source
+  fix, verified byte-level. B1-R2 (t_af050229) READY on gpu0, queued behind A3 run 105.
+- Run 105: API call #95 @ 02:05 — inside Claude's done-or-capped window (~02:00–02:15);
+  terminal event expected soon.
