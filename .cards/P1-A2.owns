@@ -1,0 +1,9 @@
+# P1-A2 — LLMQ finality / smartnode lists / tx payloads / encoding
+# (rl-primitives: ProTx types 1-4+6, quorum commitment hash, SML entry-hash
+# + root API, CoinbaseV2 bodies; P1-CHECKLIST row drops)
+
+crates/rl-primitives/src/special.rs
+crates/rl-primitives/src/tx.rs
+docs/spec/P1-CHECKLIST.md
+# the owns file itself (P0-06 precedent):
+.cards/P1-A2.owns
