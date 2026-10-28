@@ -642,3 +642,18 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   unblocked → A1 `ready` at priority 100, next on the gpu0 lane after A2
   (run 97, started 19:43) finishes.
 - gpu1 meanwhile: B3 run 96 running on the merged base.
+
+## 20:17 — B3 run 96: iteration-cap "timed out" (same tail pattern as A1); auto-retried
+- Run 96 (18:29→20:17, 6471s) ended outcome=timed_out with err "Iteration
+  budget exhausted (256/256)" — dispatcher's label for budget death, NOT a
+  runtime cap (cap was 57600s). Systemic pattern: 256 iters ≈ ~2h of local-27B
+  work; A1+B3 both finished implementation before dying in the tail
+  (checklist row + G0 + commit).
+- B3 WIP verified complete on disk: sighash.rs 0 stubs, ecdsa.rs 369 lines
+  (wif/low_s/sign/verify), 4 sighash vectors + generator, deps allowlisted.
+  One checklist row uncleared, nothing committed (HEAD = b7bf6a93, merged
+  base ff'd per cmt 73 recipe).
+- Dispatcher auto-retried as run 98 (20:17:05, pid 149442) — no unblock
+  needed (unlike A1's gave_up). Resume comment posted (verify → gate →
+  commit; do not re-implement).
+- Lanes: gpu0 = A2 (run 97) → A1 (ready, p100); gpu1 = B3 (run 98).
