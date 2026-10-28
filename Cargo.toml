@@ -43,6 +43,9 @@ disallowed_methods = "deny"
 tokio = "1.54"
 tokio-socks = "0.5.3"
 bitcoin = { version = "0.32" }
+# secp256k1: ECDSA sign/verify for P1-B3 (sighash vectors + ecdsa module).
+# Same crate/version family as bitcoin 0.32's re-export; AGENTS.md rule 6.
+secp256k1 = { version = "0.29" }
 bip39 = "3.0"
 dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }
 rusqlite = { version = "0.41", features = ["bundled"] }

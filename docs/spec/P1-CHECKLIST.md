@@ -86,12 +86,6 @@ corresponding rows when it lands.
 | 84 | `PaymentUri::render` (`raptoreum:` BIP-21-style) | P1-B2 |
 | 89 | `PaymentUri::parse` | P1-B2 |
 
-### `crates/rl-primitives/src/sighash.rs` (1)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 67 | `legacy_sighash` (v3 folds `vExtraPayload` in) | P1-B3 |
-
 ## rl-core — 17 bodies
 
 ### `crates/rl-core/src/api.rs` (17)
@@ -123,7 +117,6 @@ corresponding rows when it lands.
 | P1-A1 | 8 | block (4) + merkle (4) |
 | P1-A2 | 6 | special (4) + CoinbaseV2 encode/decode (2) |
 | P1-B2 | 11 | script (5) + address/WIF/URI (6) |
-| P1-B3 | 1 | legacy sighash |
 | P2-A3 | 1 | `check_pow` (DGW engine) |
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
