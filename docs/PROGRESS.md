@@ -1006,9 +1006,15 @@ for conflicts, but Opus adjustments win for worker-facing instruction.
   `t_24501173 t_fd30dae1 t_f948411d t_e780511c t_8dabb159`.
 - **Environment verified:** LLM :8000 → 200; regtest shared env
   (run-1793140075, 5 nodes) alive; main @ 5278aad5, chain intact.
-  ⚠️ p0-04 mainnet-watch node (pid 12849) is GONE (last healthy: tip
-  1,460,368 @ 00:00). Daily 17:20 cron relaunches it; P0 is parked, so
-  low priority. Michael's rtm-p1 session nodes (/tmp/p1-ft) are up again.
+  ⚠️→✅ p0-04 mainnet-watch node: was down (pid 12849); Claude relaunched
+  it 00:52 detached (pid 335457, same ports 18775/18776, 13 -addnode peers
+  on 10226). RPC auth fix (from Claude): Basic auth, username `__cookie__`,
+  password = hex in `.cookie` — NOT a Cookie header, NOT an empty user.
+  Verified 01:08: tip 1,460,400 (+32 since 00:00), IBD=false, 16 peers —
+  tip monitoring restored. Michael's rtm-p1 session nodes (/tmp/p1-ft) are
+  up again. NOTE: Claude is writing an "A3 re-cut" apply script — if it
+  lands mid-run, run 105 keeps its dispatch-time body; the re-cut applies
+  to any subsequent retry (volatile-body rule holds).
 - Board otherwise unchanged: A1-R blocked (review lifecycle); A1-F/B1-R/
   B2-R/B3-R/A3-R/GATE-HARDEN parked; A1-R2/P1-I/P1-G gated todo.
 
