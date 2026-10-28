@@ -7,7 +7,7 @@ description = "Raptor Lite P2P wire message framing and payload codecs (spec 10)
 
 [dependencies]
 thiserror = { workspace = true }
-rl-primitives = { path = "../rl-primitives" }
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 
 [lints]
 workspace = true

@@ -3,7 +3,7 @@
 //! (`script/bitcoin-consensus.h` + the low-S check in `CheckSignature`,
 //! develop@458a069).
 //!
-//! This module is the signing side of P1-B3: [`sighash::legacy_sighash`]
+//! This module is the signing side of P1-B3: [`crate::sighash::legacy_sighash`]
 //! produces the digest to sign, this module turns that digest into the DER
 //! signature bytes that go into a `scriptSig`, and it can verify them back.
 //!
