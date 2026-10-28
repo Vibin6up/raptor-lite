@@ -756,7 +756,8 @@ tweak opus suggested."
 
 **State at pause (22:24 EDT):**
 - RUNNING (let them finish): A3 `t_87e3e79a` (gpu0, last P1 impl card, base
-  118854b5) + A1-R `t_e2a2f42a` (gpu1, review of `7fdfda26`).
+  118854b5). A1-R `t_e2a2f42a` (gpu1) FINISHED 22:26 — see below; gpu1 now
+  idle. Only A3 remains in flight.
 - PARKED via `hermes kanban schedule` (reversible — `unblock` resumes):
   B1-R `t_f948411d`, B2-R `t_e780511c`, B3-R `t_8dabb159`, A3-R
   `t_fd30dae1` (pre-parked; stays parked even when A3 completes),
@@ -769,10 +770,14 @@ tweak opus suggested."
 **Resume steps (new session after gateway restart):**
 1. Ground truth: sqlite board dump (no `running` rows), `ps aux | grep
    worker-gpu`, `git log --oneline -3` on main.
-2. If A3 completed: verify its commit on `wt/t_87e3e79a`, then
-   `hermes kanban unblock t_fd30dae1 t_f948411d t_e780511c t_8dabb159`
-   (order by priority is automatic; all cross-lane: A3-R→gpu1, B*-R→gpu0).
-   Leave GATE-HARDEN parked until Michael decides.
+2. If A3 completed: verify its commit on `wt/t_87e3e79a`, then unblock the
+   parked set — `hermes kanban unblock t_24501173 t_fd30dae1 t_f948411d
+   t_e780511c t_8dabb159` (priorities auto-order; A1-F(105) runs first on
+   gpu0; A3-R→gpu1; B*-R→gpu0). Leave GATE-HARDEN parked until Michael
+   decides. P1-A1-R2 `t_285ec43f` (gpu1) auto-promotes when A1-F completes;
+   when R2 lands CLEAN, the coordinator converges `t_e2a2f42a`
+   (`kanban_complete` with the R2 verdict) so all six reviews count as done
+   for P1-I.
 3. Reviews CLEAN → P1-I auto-promotes: merge green branches to main —
    A1 `7fdfda26` (wt/t_f1ea61a9), A3 (wt/t_87e3e79a), B3 `b9a5bd62`
    (wt/t_2a14dce2); B1 `04ea2e9f` + B2 `d528e415` + A2 `a19b0b05`/`c5cea40d`
@@ -789,3 +794,42 @@ tweak opus suggested."
 - Cleanup candidates (destructive ops gated while Michael away): stale
   `.worktrees/p1-a1` (swarm/p1-a1, dirty files identical to `7fdfda26`)
   and `.worktrees/stale-p1-b3` (orphan).
+
+## 22:26 — P1-A1-R verdict: CHANGES REQUESTED (docs findings; code approved)
+Reviewer (run 102, gpu1) blocked `t_e2a2f42a` under the review lifecycle,
+reason `changes-requested`. Code itself **approved**: fresh G0 PASS (72/72,
+fmt/clippy/deny/deps/unsafe/vectors LOCK ok), all 8 header vector files
+byte-identical field-for-field vs recorded Core hashes, PMT edge suite
+verified (incl. 513-txid malleability case vs compiled Core develop@458a069),
+frozen API unchanged at merge-base 479f176d, 9/9 owned files, no forbidden
+deps, `Card: P1-A1` trailer present.
+**Blocking findings (docs, not code):**
+- **F1** — `docs/spec/P1-CHECKLIST.md` was *rewritten*, not row-dropped:
+  ~45 rows owned by other cards now carry item names/line numbers from
+  run-93's divergent initial draft that match **no code on this branch**
+  (repro: `grep -rnE "parse_coinbase_v2|hash_for_sighash|wallet_send|
+  sighash_type0" crates/ --include='*.rs'` → no matches). Actual stub
+  inventory (51 bodies) sits at frozen positions. Summary table sums to 49
+  (B3 row vanished); header claims 34+17 vs tables 33+18. Merging this to
+  main via P1-I would misdirect every P1-B*/P2/P3 card. Row-count note:
+  P1-A1 owns **8** rows (check_pow line 74 is P2-A3 per the P0-06 freeze).
+- **G0 gate gap (non-blocking)** — ignore/todo-drift check passed despite
+  the content drift; flagged to P1-GATE-HARDEN `t_eb79b420`.
+- **F2** — `docs/spec/ERRATA.md` deleted two prior entries (2026-10-26
+  P0-06-F block-time; 2026-10-27 P0-06-F2 chain-name) and rewrote the
+  header — errata is append-only (rule 11). The new 23-bit-mantissa entry
+  is legitimate (Core `arith_uint256::SetCompact`, Dash lineage) and stays.
+**Fix cycle (created by reviewer, PARKED per 22:24 pause):**
+- `t_24501173` P1-A1-F — round 1 of max 2, worker-gpu0, dir workspace at
+  `.worktrees/t_f1ea61a9` on `wt/t_f1ea61a9` @ `7fdfda26`, fenced to F1+F2
+  exactly, priority 105. Was `ready` (would have auto-started after A3) →
+  scheduled/parked by coordinator 22:3x.
+- `t_285ec43f` P1-A1-R2 — re-review, worker-gpu1, gated on the fix,
+  priority 105 (stays gated while the fix is parked).
+- Both now subscribed to Discord `#kanban` (chat 1564046285882003687) —
+  done by coordinator at reviewer's request (its delegate context has a
+  board-mutation guard).
+- `t_e2a2f42a` stays `blocked` until R2 lands CLEAN; coordinator converges
+  it with `kanban_complete` carrying the R2 verdict.
+Review tally: A2-R CLEAN · A1-R CHANGES REQUESTED (fix cycle queued) ·
+A3-R/B1-R/B2-R/B3-R parked. G0 evidence: scratch `p1a1-g0-review.log`.
