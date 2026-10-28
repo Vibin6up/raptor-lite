@@ -1,0 +1,24 @@
+# P1-B3 — Legacy sighash + ECDSA
+
+crates/rl-primitives/src/sighash.rs
+crates/rl-primitives/src/ecdsa.rs
+deps-allowlist.toml
+test-vectors/sighash/**
+docs/spec/P1-CHECKLIST.md
+Cargo.lock
+# --- disclosed scope additions (see commit body) ---
+# Adding the secp256k1 workspace dependency requires the Cargo manifests the
+# card's "Owns" list omits; the card mandates the dep ("add a secp256k1 crate
+# ONLY via deps-allowlist.toml"), so the manifest edits ride the same commit:
+Cargo.toml
+crates/rl-primitives/Cargo.toml
+# The new vector directory test-vectors/sighash/ requires regenerating the
+# corpus LOCK (PLAN §9.2; xtask lock_unchanged allows exactly this for cards
+# owning test-vectors/**) — same precedent as P1-B2 (.cards/P1-B2.owns):
+test-vectors/LOCK.sha256
+# The new ecdsa module must be registered in the crate root; the card's
+# "Owns" list omits lib.rs, so the `pub mod ecdsa;` line (+ one doc-comment
+# line) rides the same commit:
+crates/rl-primitives/src/lib.rs
+# the owns file itself (P0-01 precedent):
+.cards/P1-B3.owns

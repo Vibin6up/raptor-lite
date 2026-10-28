@@ -20,6 +20,10 @@ tokio-socks = { version = "0.5.3" }
 # restriction is enforced by clippy disallowed-types, which bans the
 # tx/block/address/network types (PLAN §4.4).
 bitcoin = { version = "0.32" }
+# P1-B3: direct secp256k1 dep for the ecdsa module (AGENTS.md rule 6 allows the
+# bitcoin-crate secp256k1 module; the direct dep pins the same 0.29 family and
+# adds no new C code beyond what bitcoin 0.32 already pulls in).
+secp256k1 = { version = "0.29" }
 bip39 = { version = "3.0" }
 # Legacy Dash BLS (ChainLocks / InstantSend); pinned exactly, beta API.
 dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }

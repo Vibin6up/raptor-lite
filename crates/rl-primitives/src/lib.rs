@@ -21,11 +21,14 @@
 //! Core RPC and the genesis-hash tables use). See [`hash::Hash256`].
 //!
 //! `bitcoin`-crate types are banned here (AGENTS.md rule 6); from `bitcoin` only
-//! `bip32`, `secp256k1`, `hashes`, `base58` may be used, and this crate currently
-//! depends on none of them — hashing is implemented in-tree (see [`hash`]).
+//! `bip32`, `secp256k1`, `hashes`, `base58` may be used. The [`ecdsa`] module
+//! takes a direct `secp256k1` dep (the same 0.29 family `bitcoin` re-exports)
+//! for RFC 6979 sign/verify; all other hashing is implemented in-tree
+//! (see [`hash`]).
 
 pub mod address;
 pub mod block;
+pub mod ecdsa;
 pub mod encoding;
 pub mod events;
 pub mod hash;

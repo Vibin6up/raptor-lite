@@ -1,0 +1,38 @@
+{
+ "source": "createrawtransaction + signrawtransactionwithkey(WIF from dumpprivkey) + sendrawtransaction + mine 1 (faucet wallet, regtest node0, raptoreumd develop@458a069327298fa10e4d5058369f935624e9ff6f)",
+ "captured_at": "2026-10-27T23:43:48Z",
+ "network": "regtest",
+ "node_commit": "458a069327298fa10e4d5058369f935624e9ff6f",
+ "private_key_wif": "cMceqPhHedrhbcR9eXgzmfWy7kRqLyAxMYwFT6ABDWsiwUp9Nsq9",
+ "public_key_hex": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+ "unsigned_raw_hex": "0200000001c822293ebb1e8832bfb94fad6158e6328a01a431d0f9189c8db765554eb0c94f0000000000ffffffff01f05cd717000000001976a914ca950596a3941a11a650c269bd57d0655e9d643788ac00000000",
+ "signed_raw_hex": "0200000001c822293ebb1e8832bfb94fad6158e6328a01a431d0f9189c8db765554eb0c94f000000006b483045022100b8dd0ab4efeb92f97edf7a08ddac1532905d4887aefa2812144e559f3329500d022033eb032e7d410c254f5e69a6b2e26fbe86d4b31a9f7bed23e07f60b2ca42078b0121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078fffffffff01f05cd717000000001976a914ca950596a3941a11a650c269bd57d0655e9d643788ac00000000",
+ "version": 2,
+ "tx_type": 0,
+ "nlocktime": 0,
+ "extra_payload_hex": "",
+ "num_inputs": 1,
+ "signing_input_index": 0,
+ "prev_script_0": "76a91479b000887626b294a914501a4cd226b58b23598388ac",
+ "inputs": [
+  {
+   "txid": "4fc9b04e5565b78d9c18f9d031a4018a32e65861ad4fb9bf32881ebb3e2922c8",
+   "vout": 0,
+   "prev_script_hex": "76a91479b000887626b294a914501a4cd226b58b23598388ac"
+  }
+ ],
+ "outputs": [
+  {
+   "value": 399990000,
+   "script": "76a914ca950596a3941a11a650c269bd57d0655e9d643788ac"
+  }
+ ],
+ "flags": 1,
+ "hashtype": 1,
+ "expected_sighash": "72e8488ed37503ae557c512df5454783cc65b08573616ea30c6e346ef3d985ab",
+ "signature_hashtype_byte": 1,
+ "produced_signature_der_hex": "3045022100b8dd0ab4efeb92f97edf7a08ddac1532905d4887aefa2812144e559f3329500d022033eb032e7d410c254f5e69a6b2e26fbe86d4b31a9f7bed23e07f60b2ca42078b",
+ "script_sig_hex": "483045022100b8dd0ab4efeb92f97edf7a08ddac1532905d4887aefa2812144e559f3329500d022033eb032e7d410c254f5e69a6b2e26fbe86d4b31a9f7bed23e07f60b2ca42078b0121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+ "txid": "b2535ee68da5881243052cf2bae5e344ed9606acb48622daff6f3ac1afc38b5c",
+ "confirmed_in_block": "8e66c58e975a78bc69244dc2ec948901a39c9d9f81643eb15621a0c72dcea72d"
+}

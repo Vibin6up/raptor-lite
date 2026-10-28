@@ -1,7 +1,7 @@
 # P1-CHECKLIST — tracked `unimplemented!()` bodies from the P0-06 contract freeze
 
 **Frozen by:** card P0-06 (contract freeze, 2026-10-26).
-**Total bodies:** **30** — 13 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
+**Total bodies:** **29** — 12 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
 
 This is the single authorized exception to AGENTS.md rule 2 (no
 `unimplemented!()`). P0-06 freezes the §3 type shapes and the PLAN §4.7 API
@@ -28,7 +28,7 @@ corresponding rows when it lands.
 4. Do not delete rows for other cards' items; do not weaken a body into a
    weaker stub.
 
-## rl-primitives — 13 bodies
+## rl-primitives — 12 bodies
 
 ### `crates/rl-primitives/src/block.rs` (1)
 
@@ -54,12 +54,6 @@ corresponding rows when it lands.
 | 64 | `wif_parse` (prefix + checksum validation) | P1-B2 |
 | 84 | `PaymentUri::render` (`raptoreum:` BIP-21-style) | P1-B2 |
 | 89 | `PaymentUri::parse` | P1-B2 |
-
-### `crates/rl-primitives/src/sighash.rs` (1)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 67 | `legacy_sighash` (v3 folds `vExtraPayload` in) | P1-B3 |
 
 ## rl-core — 17 bodies
 
@@ -91,9 +85,8 @@ corresponding rows when it lands.
 |---|---|---|
 
 | P1-B2 | 11 | script (5) + address/WIF/URI (6) |
-| P1-B3 | 1 | legacy sighash |
 | P2-A3 | 1 | `check_pow` (DGW engine) |
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
 | P3-B4 | 8 | spv↔wallet wiring: queries, snapshot, subscribe, settings |
-| **Total** | **30** | |
+| **Total** | **29** | |

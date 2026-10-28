@@ -1,0 +1,44 @@
+{
+ "source": "createrawtransaction (TWO faucet UTXOs) + signrawtransactionwithkey(WIF from dumpprivkey) + sendrawtransaction + mine 1 (regtest node0, raptoreumd develop@458a069327298fa10e4d5058369f935624e9ff6f); signing_input_index=0 so input 1's empty scriptSig and real sequence enter the preimage",
+ "captured_at": "2026-10-27T23:43:48Z",
+ "network": "regtest",
+ "node_commit": "458a069327298fa10e4d5058369f935624e9ff6f",
+ "private_key_wif": "cMceqPhHedrhbcR9eXgzmfWy7kRqLyAxMYwFT6ABDWsiwUp9Nsq9",
+ "public_key_hex": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+ "unsigned_raw_hex": "0200000002c416e92e6a874fda4b6e0f6cc88a27fdbf48c2fe92b5e19a26966e55a7afcc220000000000ffffffffc1a1b05adc85df5532c5e84788dd5cfc4da5e8756aa98a816514239d045287f00000000000ffffffff01f0e0ae2f000000001976a914d170313b2e913255febb018067ea3dc77da4b85b88ac00000000",
+ "signed_raw_hex": "0200000002c416e92e6a874fda4b6e0f6cc88a27fdbf48c2fe92b5e19a26966e55a7afcc22000000006b483045022100f804b78f42946b7c91d83e90cdb12425086534d0425e5a809f1ee2ea5951edc2022073955ab171ba86766adf54733ce98ce8f6c4b3c3999f2d1d61e890b57fda457e0121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078fffffffffc1a1b05adc85df5532c5e84788dd5cfc4da5e8756aa98a816514239d045287f0000000006a47304402202e0494ddac8f5a309a7745bdf331eefcf1c4746e3a486d1fb0618342e72de58302200ae2bf954fdb6b80a4900520a19daedcd6da0175a79e5392d698d7cac5039a0c0121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078fffffffff01f0e0ae2f000000001976a914d170313b2e913255febb018067ea3dc77da4b85b88ac00000000",
+ "version": 2,
+ "tx_type": 0,
+ "nlocktime": 0,
+ "extra_payload_hex": "",
+ "num_inputs": 2,
+ "signing_input_index": 0,
+ "prev_script_0": "76a91479b000887626b294a914501a4cd226b58b23598388ac",
+ "inputs": [
+  {
+   "txid": "22ccafa7556e96269ae1b592fec248bffd278ac86c0f6e4bda4f876a2ee916c4",
+   "vout": 0,
+   "prev_script_hex": "76a91479b000887626b294a914501a4cd226b58b23598388ac"
+  },
+  {
+   "txid": "f08752049d231465818aa96a75e8a54dfc5cdd8847e8c53255df85dc5ab0a1c1",
+   "vout": 0,
+   "prev_script_hex": "76a91479b000887626b294a914501a4cd226b58b23598388ac"
+  }
+ ],
+ "outputs": [
+  {
+   "value": 799990000,
+   "script": "76a914d170313b2e913255febb018067ea3dc77da4b85b88ac"
+  }
+ ],
+ "flags": 1,
+ "hashtype": 1,
+ "expected_sighash": "0a8e81681d467e14b4102c878c44aa32cd8b461e462038790df8ab5e018eb249",
+ "signature_hashtype_byte": 1,
+ "produced_signature_der_hex": "3045022100f804b78f42946b7c91d83e90cdb12425086534d0425e5a809f1ee2ea5951edc2022073955ab171ba86766adf54733ce98ce8f6c4b3c3999f2d1d61e890b57fda457e",
+ "script_sig_hex": "483045022100f804b78f42946b7c91d83e90cdb12425086534d0425e5a809f1ee2ea5951edc2022073955ab171ba86766adf54733ce98ce8f6c4b3c3999f2d1d61e890b57fda457e0121031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+ "prev_script_1": "76a91479b000887626b294a914501a4cd226b58b23598388ac",
+ "txid": "5cc0d6e535bf40ae87c50cfd8ca0b040ebcf57ab8d2a2ab4ec0129cfa43cc23d",
+ "confirmed_in_block": "145c0233c39e4bbb6164d222b539d8741dc9c4b4ba093cbde6f306e91c45b614"
+}
