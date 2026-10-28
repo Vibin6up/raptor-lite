@@ -738,3 +738,13 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   A2-R already running (gpu1, cross-lane fix held).
 - Remaining: A3 + 6 reviews → P1-I (merge all green branches) → P1-G →
   phase-1 tag.
+
+## P1-A2-R: CLEAN (first review verdict; no findings)
+- Reviewer re-ran G0 fresh (PASS, 53+10 green), adversarial scope check
+  (4 owned files, Card: trailers, frozen API unchanged, no forbidden deps),
+  and independently recomputed all SML/quorum roots in Python: regtest
+  full 558272bd…, merged 4230d4e9…, mainnet 1023-entry e6452a9d…, quorum
+  a53018c7… — all match; digest-sorted vs as-received ordering provably
+  diverges, confirming the uint256 merkle fix is load-bearing.
+- Board: A1-R now running (gpu1); A3 (last impl) running (gpu0);
+  B1-R/B2-R/B3-R queued on gpu0 behind A3. 1 of 6 reviews CLEAN.
