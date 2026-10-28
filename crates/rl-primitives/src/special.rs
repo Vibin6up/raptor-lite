@@ -10,8 +10,8 @@
 //! Wire layouts mirror Raptoreum Core `develop@458a0693` (`src/evo/
 //! providertx.h`, `src/llmq/quorums_commitment.h`, `src/evo/simplifiedmns.h`).
 
-use crate::encoding::{read_varint, Decodable, DecodeError, Decoder, Encodable, Encoder};
-use crate::hash::{sha256d, Hash256};
+use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder, read_varint};
+use crate::hash::{Hash256, sha256d};
 
 /// LLMQ type `LLMQ_100_60` (Raptoreum quorums_parameters.h).
 pub const LLMQ_100_60: u8 = 100;
@@ -63,7 +63,7 @@ impl ProTxPayload {
             t => {
                 return Err(DecodeError::Invalid(format!(
                     "ProTx type {t} is not a ProTx-family type (expected 1–4 or 6)"
-                )))
+                )));
             }
         }
         Ok(Self {
@@ -85,9 +85,7 @@ impl ProTxPayload {
     fn validate_proreg(b: &[u8]) -> Result<(), DecodeError> {
         let mut d = Decoder::new(b);
         if d.u16()? != 1 {
-            return Err(DecodeError::Invalid(
-                "CProRegTx version must be 1".into(),
-            ));
+            return Err(DecodeError::Invalid("CProRegTx version must be 1".into()));
         }
         if d.u16()? != 0 || d.u16()? != 0 {
             return Err(DecodeError::Invalid(
@@ -125,9 +123,7 @@ impl ProTxPayload {
     fn validate_propupreg(b: &[u8]) -> Result<(), DecodeError> {
         let mut d = Decoder::new(b);
         if d.u16()? != 1 {
-            return Err(DecodeError::Invalid(
-                "CProUpRegTx version must be 1".into(),
-            ));
+            return Err(DecodeError::Invalid("CProUpRegTx version must be 1".into()));
         }
         d.fixed::<32>()?; // proTxHash
         if d.u16()? != 0 {
@@ -146,9 +142,7 @@ impl ProTxPayload {
     fn validate_propuprev(b: &[u8]) -> Result<(), DecodeError> {
         let mut d = Decoder::new(b);
         if d.u16()? != 1 {
-            return Err(DecodeError::Invalid(
-                "CProUpRevTx version must be 1".into(),
-            ));
+            return Err(DecodeError::Invalid("CProUpRevTx version must be 1".into()));
         }
         d.fixed::<32>()?; // proTxHash
         let reason = d.u16()?;
@@ -201,7 +195,10 @@ impl Decodable for ProTxPayload {
     /// enclosing transaction's `nType` instead.
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let payload = d.var_bytes()?;
-        Ok(Self { tx_type: 0, payload })
+        Ok(Self {
+            tx_type: 0,
+            payload,
+        })
     }
 }
 
@@ -259,7 +256,7 @@ fn validate_commitment(raw: &[u8]) -> Result<(), DecodeError> {
         v => {
             return Err(DecodeError::Invalid(format!(
                 "CFinalCommitment version {v} (expected 1 or 2)"
-            )))
+            )));
         }
     }
     let llmq = d.u8()?;
@@ -405,7 +402,11 @@ impl Decodable for SmlEntry {
 pub fn sml_merkle_root(entries: &[SmlEntry]) -> Hash256 {
     let mut leaves: Vec<[u8; 32]> = Vec::with_capacity(entries.len());
     let mut sorted = entries.iter().collect::<Vec<_>>();
-    sorted.sort_by(|a, b| a.pro_reg_tx_hash.as_bytes().cmp(b.pro_reg_tx_hash.as_bytes()));
+    sorted.sort_by(|a, b| {
+        a.pro_reg_tx_hash
+            .as_bytes()
+            .cmp(b.pro_reg_tx_hash.as_bytes())
+    });
     for e in sorted {
         // natural-order digest bytes (Core uint256 internal representation)
         leaves.push(sha256d(&e.serialize()));
@@ -441,7 +442,8 @@ fn merkle_raw(leaves: &[[u8; 32]]) -> [u8; 32] {
     }
     while level.len() > 1 {
         if level.len() % 2 == 1 {
-            level.push(*level.last().expect("level non-empty"));
+            // len > 1 and odd ⇒ len ≥ 3, so this index is always valid.
+            level.push(level[level.len() - 1]);
         }
         let mut next = Vec::with_capacity(level.len() / 2);
         let mut i = 0;
@@ -525,8 +527,14 @@ mod tests {
         // unknown / out-of-family types
         let p = ProTxPayload::parse(0, &[1, 2, 3]);
         assert!(matches!(p, Err(DecodeError::Invalid(_))));
-        assert!(matches!(ProTxPayload::parse(5, &[]), Err(DecodeError::Invalid(_))));
-        assert!(matches!(ProTxPayload::parse(7, &[]), Err(DecodeError::Invalid(_))));
+        assert!(matches!(
+            ProTxPayload::parse(5, &[]),
+            Err(DecodeError::Invalid(_))
+        ));
+        assert!(matches!(
+            ProTxPayload::parse(7, &[]),
+            Err(DecodeError::Invalid(_))
+        ));
         // truncated payloads
         let t1 = hex(TYPE1);
         assert!(matches!(
@@ -590,10 +598,7 @@ mod tests {
             .iter()
             .map(|v| QuorumCommitment::decode(&mut Decoder::new(&hex(v))).unwrap())
             .collect();
-        assert_eq!(
-            quorum_merkle_root(&qs).to_string(),
-            REGTEST_QUORUM_ROOT
-        );
+        assert_eq!(quorum_merkle_root(&qs).to_string(), REGTEST_QUORUM_ROOT);
     }
 
     fn sml_entries() -> Vec<SmlEntry> {
@@ -639,7 +644,10 @@ mod tests {
             REGTEST_FULL_ROOT
         );
         // …and the naive display-order merkle is a different value:
-        let leaves: Vec<[u8; 32]> = display_order.iter().map(|e| sha256d(&e.serialize())).collect();
+        let leaves: Vec<[u8; 32]> = display_order
+            .iter()
+            .map(|e| sha256d(&e.serialize()))
+            .collect();
         assert_ne!(
             Hash256::from_stored(merkle_raw(&leaves)).to_string(),
             REGTEST_FULL_ROOT
@@ -666,11 +674,16 @@ mod tests {
                 continue;
             }
             if let Some(rest) = t.strip_prefix("\"raw_hex\": \"") {
-                let h = rest.strip_suffix('"').expect("vector format drift");
-                entries.push(
-                    SmlEntry::decode(&mut Decoder::new(&hex(h)))
-                        .expect("vector entry must decode"),
-                );
+                let h = match rest.strip_suffix('"') {
+                    Some(h) => h,
+                    None => panic!("vector format drift"),
+                };
+                let raw = hex(h);
+                let entry = match SmlEntry::decode(&mut Decoder::new(&raw)) {
+                    Ok(e) => e,
+                    Err(err) => panic!("vector entry must decode: {err:?}"),
+                };
+                entries.push(entry);
             }
         }
         assert_eq!(entries.len(), 1023, "mainnet full vector size");

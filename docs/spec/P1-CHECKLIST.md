@@ -1,7 +1,7 @@
 # P1-CHECKLIST — tracked `unimplemented!()` bodies from the P0-06 contract freeze
 
 **Frozen by:** card P0-06 (contract freeze, 2026-10-26).
-**Total bodies:** **59** — 42 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
+**Total bodies:** **53** — 36 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
 
 This is the single authorized exception to AGENTS.md rule 2 (no
 `unimplemented!()`). P0-06 freezes the §3 type shapes and the PLAN §4.7 API
@@ -13,7 +13,7 @@ corresponding rows when it lands.
 - `xtask`'s G0 ignore/todo-drift check (`xtask::checks::ignore_diff`) treats
   new `unimplemented!()` markers as a violation **except** for `--card P0-06`,
   which is the only card allowed to add them.
-- After P0-06 merges to `main`, these 59 bodies are part of the `main`
+- After P0-06 merges to `main`, these 53 bodies are part of the `main`
   baseline: no later card needs the exception, and any card that adds a new
   body fails G0.
 - Line numbers below are the post-`cargo fmt` positions at the P0-06 commit;
@@ -28,7 +28,7 @@ corresponding rows when it lands.
 4. Do not delete rows for other cards' items; do not weaken a body into a
    weaker stub.
 
-## rl-primitives — 42 bodies
+## rl-primitives — 36 bodies
 
 ### `crates/rl-primitives/src/block.rs` (5)
 
@@ -49,16 +49,7 @@ corresponding rows when it lands.
 | 41 | `Encodable for MerkleProof::encode` (leaf + nodes/flags) | P1-A1 |
 | 47 | `Decodable for MerkleProof::decode` | P1-A1 |
 
-### `crates/rl-primitives/src/special.rs` (4)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 31 | `ProTxPayload::parse` (type-specific decode, types 1–4/6) | P1-A2 |
-| 39 | `Encodable for ProTxPayload::encode` | P1-A2 |
-| 45 | `Decodable for ProTxPayload::decode` | P1-A2 |
-| 61 | `QuorumCommitment::hash` (CFinalCommitment digest) | P1-A2 |
-
-### `crates/rl-primitives/src/tx.rs` (17)
+### `crates/rl-primitives/src/tx.rs` (15)
 
 | Line | Item | Owning card |
 |---|---|---|
@@ -71,8 +62,6 @@ corresponding rows when it lands.
 | 182 | `RawTx::txid` (SHA256d of serialization) | P1-B1 |
 | 190 | `Encodable for RawTx::encode` (spec 04 layout incl. vExtraPayload) | P1-B1 |
 | 196 | `Decodable for RawTx::decode` | P1-B1 |
-| 216 | `Encodable for CoinbaseV2::encode` (CbTx, type 5) | P1-A2 |
-| 222 | `Decodable for CoinbaseV2::decode` | P1-A2 |
 | 256 | `Encodable for FutureTx::encode` (type 7, CFutureTx) | P1-B1 |
 | 262 | `Decodable for FutureTx::decode` | P1-B1 |
 | 269 | `inputs_hash` (CalcTxInputsHash over vin prevouts) | P1-B1 |
@@ -136,7 +125,6 @@ corresponding rows when it lands.
 | Card | Bodies | Module scope |
 |---|---|---|
 | P1-A1 | 8 | block (4) + merkle (4) |
-| P1-A2 | 6 | special (4) + CoinbaseV2 encode/decode (2) |
 | P1-B1 | 15 | tx core, txid, future, asset payload, inputs hash |
 | P1-B2 | 11 | script (5) + address/WIF/URI (6) |
 | P1-B3 | 1 | legacy sighash |
@@ -144,4 +132,4 @@ corresponding rows when it lands.
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
 | P3-B4 | 8 | spv↔wallet wiring: queries, snapshot, subscribe, settings |
-| **Total** | **59** | |
+| **Total** | **53** | |
