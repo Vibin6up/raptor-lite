@@ -722,3 +722,19 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   correct EXCEPT A2-R (t_e0ceec1e) which sat on gpu0 (same lane as its impl);
   reassigned to worker-gpu1 (idle → starts now).
 - Remaining: A1 tail, A3 (last impl), 6 reviews, then P1-I → P1-G.
+
+## 22:0x — P1-A1 done (5th P1 completion) via tail run; A3 now the last impl card
+- A1's fresh session took the resume note exactly: synced run 90/93's
+  uncommitted WIP into the dispatcher worktree, fixed 54 clippy errors,
+  G0 green, committed `7fdfda26` on wt/t_f1ea61a9 (9 files, +1568/−153:
+  block.rs +463, merkle.rs +827, fuzz harness header+pmt, ERRATA incl.
+  Core's 23-bit mantissa note, 8 checklist rows dropped). Second
+  proof that iteration-cap tail-death + ground-truth resume note = clean
+  recovery without re-implementation.
+- Stale WIP note: .worktrees/p1-a1 (branch swarm/p1-a1) still holds the
+  identical dirty files from run 93 — harmless; prune with Michael present
+  (destructive ops gated while he's away).
+- Board: A1-R → ready (gpu1); A3 → running (gpu0, last impl card);
+  A2-R already running (gpu1, cross-lane fix held).
+- Remaining: A3 + 6 reviews → P1-I (merge all green branches) → P1-G →
+  phase-1 tag.
