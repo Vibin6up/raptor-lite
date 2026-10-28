@@ -1,7 +1,7 @@
 # P1-CHECKLIST — tracked `unimplemented!()` bodies from the P0-06 contract freeze
 
 **Frozen by:** card P0-06 (contract freeze, 2026-10-26).
-**Total bodies:** **29** — 12 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
+**Total bodies:** **18** — 1 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
 
 This is the single authorized exception to AGENTS.md rule 2 (no
 `unimplemented!()`). P0-06 freezes the §3 type shapes and the PLAN §4.7 API
@@ -28,32 +28,11 @@ corresponding rows when it lands.
 4. Do not delete rows for other cards' items; do not weaken a body into a
    weaker stub.
 
-## rl-primitives — 12 bodies
+## rl-primitives — 1 bodies
 
 ### `crates/rl-primitives/src/block.rs` (1)
 
 | 74 | `check_pow` (hash ≤ target) | P2-A3 |
-
-### `crates/rl-primitives/src/script.rs` (5)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 45 | `Script::is_p2pkh` (25-byte shape) | P1-B2 |
-| 51 | `Script::is_p2sh` (23-byte shape) | P1-B2 |
-| 57 | `Script::is_witness_program` | P1-B2 |
-| 64 | `Script::is_asset_script` (exact `IsAssetScript`, spec 06) | P1-B2 |
-| 72 | `Script::asset_transfer` (parse trailing CAssetTransfer) | P1-B2 |
-
-### `crates/rl-primitives/src/address.rs` (6)
-
-| Line | Item | Owning card |
-|---|---|---|
-| 44 | `Address::display` (base58Check / bech32 per `Params`) | P1-B2 |
-| 50 | `Address::parse` (prefix validation) | P1-B2 |
-| 57 | `wif_encode` (prefix ‖ key ‖ [0x01] ‖ checksum) | P1-B2 |
-| 64 | `wif_parse` (prefix + checksum validation) | P1-B2 |
-| 84 | `PaymentUri::render` (`raptoreum:` BIP-21-style) | P1-B2 |
-| 89 | `PaymentUri::parse` | P1-B2 |
 
 ## rl-core — 17 bodies
 
@@ -84,9 +63,8 @@ corresponding rows when it lands.
 | Card | Bodies | Module scope |
 |---|---|---|
 
-| P1-B2 | 11 | script (5) + address/WIF/URI (6) |
 | P2-A3 | 1 | `check_pow` (DGW engine) |
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
 | P3-B4 | 8 | spv↔wallet wiring: queries, snapshot, subscribe, settings |
-| **Total** | **29** | |
+| **Total** | **18** | |
