@@ -1,6 +1,11 @@
 # PROGRESS — raptor-lite Phase 0
 
-Last updated: 2026-10-27 17:20 EDT (**WSL VM REBOOT ~17:02 killed the p0-04 node + both worker runs;
+Last updated: 2026-10-27 21:00 EDT (**hourly cron: A2 run 97 (gpu0) healthy but zero committed WIP
+after ~80 min — oracle phase complete (SML/CFinalCommitment/PMT/CCbTx layouts verified vs regtest
+vectors), checkpoint comment cmt 78 posted (stop probing → Rust bodies → early WIP commit per
+card's protocol); B3 DONE 20:26 @ `b9a5bd62` → B3-R ready on gpu0; node pid 12849 tip 1,460,287
+IBD=false; gpu1 idle by design; CORRECTION: /tmp/p2-liv4 liveness nodes are Michael's own
+claude/rtm-p2 session, NOT B3. Previous 17:20: WSL VM REBOOT ~17:02 killed the p0-04 node + both worker runs;
 gateway back 17:07, dispatcher auto-retried A1→run 93 / B2→run 94, node relaunched pid 12849 @ tip
 1,460,172 IBD=false — full detail in the 17:20 section at the bottom. Previous ~10:20: PHASE 1 WAVE 1
 RUNNING — coordinator resolved a swarm-wide startup crash loop** — detail in TL;DR first bullet. Previous 09:05: **PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
@@ -673,3 +678,34 @@ keep P0 parked for his return. Sequence per item 4 above, executed:
   B1+B2 already on main (@ d6ca5555); B3 on its wt branch until B3-R CLEAN,
   merged at P1-I.
 - Queue after A2 (run 97): A1 (p100, tail) → A3 (p84, impl) → reviews.
+
+## 21:00 — hourly check (cron)
+- **gpu0 = P1-A2 run 97 (pid 125195, since 19:44):** heartbeats ~60–120s cadence, fresh at 21:02.
+  Oracle phase COMPLETE and high quality — `p1a2_decode.py`/`p1a2_hex.py` (19:52),
+  `p1a2_verify_layout.py` (20:40), `p1a2_oracle_check.py` (20:54): SML entry 151-byte layout
+  (32 proRegTxHash + 32 confirmedHash + 18 CService + 48 opPubKey + 20 keyIDVoting + 1 isValid),
+  CFinalCommitment v1/v2 field layout (DYNBITSET ×2, votes loop only when nVersion>1), PMT
+  (u32 ntx + varint hashCount + hashes + varint flagCount + LSB-first bitmap), CCbTx
+  (u16 ver + i32 height + 2×32 roots), LE-memcmp sort and display-vs-stored byte order all
+  cross-checked against the captured regtest mnlistdiff vectors. Worktree still clean @
+  `118854b5` (base main pre-B-merge — expected, card anticipates union-merge in P1-I;
+  only the 2 CoinbaseV2 bodies of tx.rs touched, disjoint from B1's 15).
+- **Direction given (preventive):** cmt 78 on `t_9864e145` — stop probing, write the Rust
+  bodies now, and commit WIP early (trailer `Card: P1-A2`) as soon as implementation is
+  substantially complete, per the card's own checkpoint protocol. Rationale: run started 19:44,
+  256 iters ≈ ~2h here, so the cap will likely land in the gate/commit tail — the exact
+  A1-run-93 / B3-run-96 pattern; an early commit shrinks the resume tail to minutes (B3 run 98:
+  9 min).
+- **CORRECTION to the 20:00 snapshot:** the `/tmp/p2-liv4` trio (feature_llmq_liveness.py,
+  `-livenessparams=300:60:120`, binary `/home/superinodez/src/rtm-p2/src/raptoreumd`) was
+  launched 20:55 by Michael's OWN Claude session (claude temp scratchpad `livbase.sh`,
+  3-node liveness functional test, `timeout 1800`) working on the **rtm-p2** project — NOT
+  B3 (whose run 96 died 20:17 and run 98 committed 20:26). Out of raptor-lite scope: do not
+  kill, do not count as a worker orphan.
+- **Mainnet node pid 12849:** tip **1,460,287** (1,460,247 @ 20:00), IBD=false — healthy.
+- **Shared regtest env** `run-1793140075` (5 nodes, mocktime ON) still up since the 18:30 G1 —
+  reusable for A2/A3/reviews; no strays beyond it + p2-liv4 (Michael's).
+- **Lanes:** gpu0 queue after A2 = A1 (p100 tail) → A3 (p84) → B1-R (72) → B2-R (68) →
+  B3-R (64) → GATE-HARDEN (15); gpu1 idle by design (A1-R/A3-R promote when A1/A3 land;
+  B reviews stay cross-lane on gpu0). No rebalance, no review-pair closes due, no new
+  dispatcher dispatches since 20:26, no unexplained worker events.
