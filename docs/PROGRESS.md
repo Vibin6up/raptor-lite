@@ -834,6 +834,19 @@ deps, `Card: P1-A1` trailer present.
 Review tally: A2-R CLEAN · A1-R CHANGES REQUESTED (fix cycle queued) ·
 A3-R/B1-R/B2-R/B3-R parked. G0 evidence: scratch `p1a1-g0-review.log`.
 
+## 23:17 — P1-A3 run 101: timed out at 128/128 (intentional budget); run 104 retrying
+- Run 101 (22:12→23:17, 64 min) exhausted the **128**-iteration budget.
+  **Michael confirmed 23:1x: this is deliberate** — tuned down from 256 after
+  log analysis per Opus ("the second 128 iterations isn't worth it"). Do NOT
+  treat 128/128 exhaustion as a config bug; do NOT raise the budget.
+- Run 104 (pid 244246) auto-retry started 23:17:10 in `.worktrees/p1-a3`
+  (`wt/t_87e3e79a` @ `521cc7ab`) — continuation of the same in-flight card,
+  consistent with the 22:24 pause (no new work dispatched).
+- Worktree was clean at timeout: run 101 committed nothing and left no
+  dirty files (spent its budget researching/building; assess WIP again when
+  run 104 lands). rl-p2p currently shows 0 `unimplemented!` at this HEAD —
+  verify against the card's frozen body list before believing that.
+
 ## 23:00 — hourly check (cron): PAUSE holding; only A3 in flight, healthy
 - **gpu0 = P1-A3 run 101 (pid 219530, since 22:12 — the one card the 22:24
   pause lets finish):** heartbeats ~60–120 s cadence, fresh at 23:00. In the
