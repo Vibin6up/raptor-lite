@@ -182,7 +182,16 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` RUNNING on gpu0 (run 64 since
   06:02, heartbeats fresh)** — round 2 of max 2; any further findings escalate to the human.
-- **Lane balance (09:05):** BOTH PROFILES IDLE — wind-down complete (P0-07-R2 CLEAN 07:38 → P0-07-R
+- **Lane balance (10:0x):** gpu1 = **P1-G t_4d7ad1c0 RUNNING run 129 (since 09:56)** — run 128 hit the
+  128 cap at 09:56 with a clean handoff (RETRY-NOTES-p1-g.md at repo root); run 129 landed the last
+  fix (cs.rs read_compact_size strict non-canonical rejection + regression tests, fuzz crash
+  878e4c0f) and is mid gate run #7 (deny/deps/unsafe/69-vectors ok, e2e tip @170 chainlocked,
+  fuzz-smoke windows in flight). Main checkout dirty BY DESIGN (worker's uncommitted fuzz-harness +
+  codec fixes) — coordinator commits nothing there except docs. After green: report placeholders →
+  reports/PHASE_1_REPORT.md → 3 commits → tag phase-1 → push LOCAL bare → complete. gpu0 idle — no
+  ready cards anywhere (P1-G is the last card; chain shape, not starvation). Parked: t_eb79b420
+  GATE-HARDEN (Michael's call). Node pid 335457 tip **1,460,661** (+35 since 09:00). — previous
+  (09:05): BOTH PROFILES IDLE — wind-down complete (P0-07-R2 CLEAN 07:38 → P0-07-R
   closed; P0-03-R done; P0-01-R2 clean → P0-01-R closed; P0-06-R3 clean → P0-06-R + P0-06-R2 closed;
   P0-I + P0-G done). Nothing to dispatch — paused for Michael's review. Node pid 579805 tip
   **1,459,925** healthy. — previous 06:17: gpu0 = **P0-01-R2 run 64 (RUNNING since 06:02 — heartbeats
@@ -1348,3 +1357,29 @@ Executed 01:2x per the plan:
   anywhere (chain shape: P1-G t_4d7ad1c0 sits on gpu1's lane, gated on P1-I). Stale regtest env
   run-1793140075 still up (optional cleanup only).
 - **No direction needed.** Next: P1-I completes → P1-G auto-promotes (phase-1 tag, G2).
+
+## 2026-10-28 10:00 — hourly check (cron): P1-G run 129 live — cs.rs strict fix landed, gate run #7 in flight
+- **P1-I (t_29912ca0) DONE 09:04** (see 09:0x section): all 6 P1 branches on main, G1 PASS @
+  0a6ec2f5, worktrees+refs cleaned, pushed to local bare.
+- **P1-G (t_4d7ad1c0, gpu1):** run 128 (09:03→09:56) hit the 128 cap with a clean handoff — committed
+  4f899365 (gate wiring: fuzz-smoke.sh + ADR-0004 presence check); gate runs #1–#6 each surfaced and
+  fixed a real defect (stale regtest env; 3 fuzz-harness bugs; RawTx.tx_type u8→u16 truncating
+  Core's uint16_t nType; non-canonical compact-size in tx.rs; cs.rs leniency — crash 878e4c0f,
+  `getaddr` payload `0xFD 00 00`). **Run 129 (since ~09:56, proc 630693, heartbeats ~60 s)** applied
+  the cs.rs strict rejection (0xFD form <253 / 0xFE <0x10000 / 0xFF <0x100000000, matching
+  tx.rs/merkle.rs) + regression tests, formatted, and is mid **gate run #7** (`p1g_g2g.log`):
+  cargo-deny ok, deps 13-vs-30 allowlist ok, unsafe ok, 69 vectors vs LOCK ok, regtest E2E tip @170
+  chainlocked, fuzz-smoke 60 s × {header PASS, pmt running, p2p_frame queued} — zero crashes so far.
+  Uncommitted (by design): 3 fuzz targets + 2 .gitignore + 2 fuzz Cargo.lock; codec fixes
+  tx.rs/sighash.rs/cs.rs. After green: fill 3 report placeholders → reports/PHASE_1_REPORT.md →
+  3 commits (trailer `Card: P1-G`) → tag phase-1 → push main+tag to LOCAL bare ONLY → delete
+  RETRY-NOTES → complete.
+- **gpu0:** idle — no ready cards anywhere (P1-G is the last card; chain shape, not starvation).
+- Parked: **t_eb79b420 P1-GATE-HARDEN** (scheduled — Michael's call when home; post-P1-G).
+- Node pid 335457 healthy: tip **1,460,661**, IBD=false (+35 since 09:00). Regtest env
+  run-1793193607 (5 nodes) up since 09:20 — the gate's E2E leaves envs running by design
+  (`regtest down` first if a rerun hits premature-spend-of-future).
+- **No direction needed** — worker is tracking RETRY-NOTES exactly. Coordinator commits only this
+  doc to the main checkout while run 129 is live (worker's 3 commits + tag follow on top).
+- Next: P1-G lands → **phase-1 tag** on local bare → Michael's step when home:
+  `git push github main --follow-tags`.
