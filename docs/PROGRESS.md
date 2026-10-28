@@ -1670,3 +1670,24 @@ A2, A1-1, B1, B2.
 - **Standing for Michael/Claude:** P2 wave still unsigned — after the content
   fix round, Claude re-verify + Michael sign-off, then board cards cut
   (wave 1: A2, A1-1, B1, B2).
+
+## 18:00 — hourly check (cron): steady state — P2 round-2 content revision in flight in the main checkout
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes (`managed_worker` none), no cargo active.
+- **Live session (since 17:00):** the P2 **round-2 content fix** (Claude note 2)
+  is in progress — `docs/cards/P2.md` rewritten in the main checkout
+  (+637/−453, UNCOMMITTED at check time, mtime 18:00:50): keeps note-1's
+  structure, restores per-card scope/oracles from `c4366755`, applies note 2's
+  13 corrections (A2 80-byte records + HeaderChain duties; A1 seeds via DNS
+  lbdn.raptoreum.com; A3 Core SetCompact overflow; A4 per-header DGW + TIP_WINDOW
+  720 policy; A5-1 sync start points; B4-1/2 split). The live session commits
+  when done — cron did NOT touch or commit that file (this tick commits
+  PROGRESS.md by explicit path only).
+- **Node pid 335457:** tip **1,460,899** (+36 since 17:00), IBD=false,
+  verificationprogress 0.99999985 — healthy, keep running.
+- **Michael's rtm-p3 session:** the 6-node `/tmp/p3-rerun` cluster has exited
+  (dir remains — left per rtm-pN convention; no processes).
+- **Direction given: none.** Nothing to rebalance, no unblocks, no closes due.
+- **Standing for Michael/Claude:** after the round-2 P2 revision commits →
+  Claude re-verify + Michael sign-off → board cards cut (wave 1: A2, A1-1, B1,
+  B2).
