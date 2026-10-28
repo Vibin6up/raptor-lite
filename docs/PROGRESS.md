@@ -949,3 +949,32 @@ for conflicts, but Opus adjustments win for worker-facing instruction.
   noted at 23:00 are gone (Michael's rtm-p1 session ended); nothing to clean.
 - Gateway log clean since 23:00 (no false pings / no unexpected deaths).
 - **Direction given: none. No intervention.**
+
+## 00:33 — P1-A3 run 104: GAVE UP at 128/128 (retries exhausted); board FULLY DARK
+- Run 104 (pid 244246, 23:17→00:33, 76 min) exhausted its 128-iteration budget
+  (iteration #116 at ~00:10 after the compression pause; last activity ~00:33).
+  Outcome `gave_up` — the dispatcher's retry budget for this card is now
+  EXHAUSTED (runs 101 + 104). Task t_87e3e79a is `blocked`: **no further
+  auto-retry will start.** This satisfies Michael's 23:57 ask (wall ⇒ stop,
+  he restarts the gateway pre-bed). Nothing to park.
+- **WIP LEFT ON DISK (big upgrade over run 101's zero):** 14 dirty files in
+  `.worktrees/p1-a3` (branch `wt/t_87e3e79a`, ff'd to main `ab608672`):
+  - 9 new rl-p2p modules (~1648 lines): mn.rs 407, payload.rs 254,
+    discovery.rs 255, session.rs 197, framing.rs 185, finality.rs 166,
+    cmd.rs 125, spork.rs 59; lib.rs rewired (43 lines)
+  - tests/: vectors.rs 295, framing.rs 133, passthrough.rs 73 (501 lines)
+  - fuzz/: p2p_frame target + Cargo.toml; Cargo.toml/lock deps updated;
+    .cards/P1-A3.owns present
+  - WIP may not compile — the run died mid-work at the cap (likely during
+    test/gate phase). Do NOT delete.
+- **Resume note posted on the task (kanban comment 83, 00:35):** cargo check
+  → fix → cargo test (3 test files exist) → `cargo xtask gate card --crate
+  rl-p2p --card P1-A3` → commit with `Card: P1-A3` trailer. Read the TUNED
+  card body (board DB 23:51) first.
+- **Board verified dark (sqlite, 00:35):** zero `running`, zero `ready`.
+  A3 + A1-R blocked; A1-F/B1-R/B2-R/B3-R/A3-R/GATE-HARDEN parked (scheduled);
+  A1-R2/P1-I/P1-G todo (gated). No worker-gpu processes alive.
+- Michael is restarting the gateway now (~00:33). Post-restart session:
+  follow resume step 0 (diff-survey of Claude's card-body tuning) then step 2
+  — unblock `t_87e3e79a` WITH the parked set so A3 resumes off its WIP + tuned
+  body (fresh 128 budget; WIP should make it fit comfortably).
