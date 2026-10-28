@@ -1143,3 +1143,26 @@ Executed 01:2x per the plan:
 - Lane rebalance: B3-R (first review, no lane affinity) reassigned gpu0→gpu1 — gpu1 was
   starved after B1-R parked as a blocked verdict. Now gpu0 = B2-R → B1-R2; gpu1 = B3-R.
   R2 opposite-lane rule intact (B1-R2 stays on gpu0, opposite its B1-F fix on gpu1).
+
+## 2026-10-28 03:02 — Hourly check (cron) — B2-R mid-review; B3-R CLEAN; A2 merge pushed; A3 awaiting Michael's recut decision
+
+- **A3 (t_87e3e79a): capped at run 105 (3rd failure), BLOCKED, CAP HANDOFF posted (cmt 92/93)** — as of 02:25;
+  still awaiting Michael's recut-vs-tail-retry decision (Option A = apply handoffs/p1-a3-recut/apply_recut.sh,
+  Option B = unblock + retry with a ground-truth resume note). A3-R (t_fd30dae1) stays scheduled (parent-gated);
+  GATE-HARDEN (t_eb79b420) stays parked (scheduled). Neither unblocked.
+- **P1-B2-R (run 110, gpu0, pid 394137): in flight, healthy.** Started 02:23:53; heartbeats steady ~61 s
+  (last seen 02:58:5x); no cargo at check instant (between phases); build worktree .worktrees/p1-b2 confirmed at
+  d528e415 + clean (G0 precondition per card). ~40 min elapsed is normal for a full cross-review (B1-R took ~45 min).
+  No intervention needed.
+- **P1-B3-R CLEAN @ 02:47 (run 112, gpu1)** — P1-B3 (b9a5bd62) approved: ADR-0003 HRP `raptor` re-verified against
+  Core develop@458a069 chainparams.cpp:234; WIF round-trips; oracle authenticity re-derived (mainnet 3-address corpus
+  byte-exact vs raptoreumd output; regtest txid 54e33350… re-checked against node RPC getrawtransaction);
+  LOCK 54→56; fresh G0 PASS. Pair converged — B3 merges at P1-I.
+- **P1-B1-R2 (t_af050229, gpu0): READY** — queued behind B2-R; final re-review of B1-F (a3e8a52d, F1 asset_transfer
+  source-line fix).
+- **main**: A2 merge fc1ed5b5 ([P1-A2] LLMQ finality + SML + special txs + CoinbaseV2) landed after the 02:40 push;
+  now pushed to the local bare (9b0b3383..fc1ed5b5). main == origin/main == fc1ed5b5.
+- Node pid 335457: tip 1,460,456 (+32 since 02:15), IBD=false, healthy.
+- Stale regtest env run-1793140075 (5 nodes, ~8.5 h) still up — optional cleanup, not touched.
+- P1-I (t_29912ca0) still parent-gated: B2-R running, B1-R blocked (awaits B1-R2 verdict), A3-R scheduled
+  (awaits the A3 decision). Nothing else to unblock.
