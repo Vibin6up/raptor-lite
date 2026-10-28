@@ -1559,3 +1559,17 @@ Executed 01:2x per the plan:
   `git -C ~/src/raptor-lite push github main phase-0 phase-1`. P2 wave
   (docs/cards/P2.md, 8+8+I+G) still awaiting Claude+Michael sign-off before board
   cards are cut.
+
+## 15:00 — hourly check (cron): steady state — board fully dark, node healthy, awaiting Michael
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes, no cargo active.
+- **Node pid 335457:** tip **1,460,799** (+20 since 14:00), IBD=false,
+  verificationprogress 0.99999978 — healthy, keep running.
+- **Repo:** main == local bare @ `cc06455f` (14:00 tick note); working tree clean,
+  no new commits since last tick.
+- **Regtest env run-1793207928:** still up by design (GATE-HARDEN G1 E2E env) —
+  not touched.
+- **Direction given: none. No intervention.**
+- **Standing for Michael when home:** same as 14:00 — GitHub push owes main
+  through `abb75e37` + tags `phase-0`/`phase-1` named explicitly; P2 wave awaits
+  sign-off.
