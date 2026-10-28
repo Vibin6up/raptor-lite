@@ -1201,3 +1201,29 @@ Executed 01:2x per the plan:
   (`git diff --cached`), and confirm exactly one occurrence of each count line. The hourly
   session shares this worktree and pushes — coordinate: if you see an uncommitted merge in
   progress, note it and do not commit/push it.
+
+## 03:4x — B2-R CHANGES REQUESTED → fix pair (2nd self-created pair); fix on stale branch; R2 queued
+- **B2-R verdict CHANGES REQUESTED** (t_e780511c, gpu0): single blocking finding F1 — B2 build
+  commit d528e415 (merged long ago as b949a932) left all 11 P1-B2 checklist rows in
+  P1-CHECKLIST.md, against card DoD (P1.md:278 "remove 11 lines of yourself"). Same failure
+  mode A1-R caught (F1 there). Reviewer self-created the fix pair again (pattern now 2/2):
+  P1-B2-F t_388823a1 (gpu1) + P1-B2-R2 t_f2e0afac (gpu0, parent-gated on the fix).
+- **Coordinator intervention (too late, recorded):** the fix-card body (reviewer-authored)
+  reused the A1-F template — "work in the build's worktree (.worktrees/p1-b2 @ d528e415)" —
+  which only works for UNMERGED builds (A1 case). B2 is already merged, so that base is ~15
+  commits stale (missing the afdfec94 rebuild + d1021e68). I corrected the body + posted
+  comment 98 redirecting to the dispatcher worktree t_388823a1 @ 758c1c2a — but the worker
+  had already finished under the original body (commit landed 03:36, my comment 03:38).
+  Lesson: fix cards for ALREADY-MERGED builds must target current main (dispatcher worktree),
+  never the build branch.
+- **Fix commit 59bfdb26** (on wt/t_1fd79994, stale base d528e415): audited clean — exactly
+  11 detail rows + P1-B2 summary row deleted, 5 counter lines adjusted (59→48 total,
+  42→31 primitives, script 5→0, address 6→0), docs-only, G0 PASS (63 lib + 10 integration),
+  trailer Card: P1-B2-F, N1/N2 recorded-not-acted. Quirk: left the two now-empty subsections
+  (script.rs (0), address.rs (0)) — original body didn't require pruning.
+- **Next:** B2-R2 (t_f2e0afac, gpu0, free) re-reviews 59bfdb26. On CLEAN: merge
+  wt/t_1fd79994 → main; checklist conflict resolves via the standing ground-truth recipe
+  (current main 29 rows − 11 B2 data rows − 1 summary row = **18 = 1 primitives (block) +
+  17 core**; prune empty script.rs/address.rs subsections; counters 29→18, 12→1; keep the
+  "these 59 bodies" historical freeze prose). Code files auto-merge (B2's changes already in
+  main as identical hunks). P1-I then at 5/6; only A3-R remains (gated on Michael).
