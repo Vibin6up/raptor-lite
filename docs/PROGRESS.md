@@ -1334,3 +1334,17 @@ Executed 01:2x per the plan:
   A1/B1/B2/A3). All six P1 review cycles now formally done.
 - **P1-I (t_29912ca0) auto-promoted → running on gpu1.** P1-G (t_4d7ad1c0, phase-1 tag) queued behind.
 - After P1-G: Michael's step when home — `git -C ~/src/raptor-lite push github main --follow-tags`.
+
+## 09:0x — hourly check: P1-I run 127 nearly done — G1 PASS, tree clean, main at 0a6ec2f5 (on local bare)
+- **P1-I (t_29912ca0, gpu1, run 127):** all six P1 branches verified already in main (nothing left to merge);
+  worktree cleanup DONE — `git worktree list` = main checkout only, all wt/* refs deleted. Committed three
+  G1 gate fixes as **0a6ec2f5** (trailer `Card: P1-I`): rustdoc sibling link → `crate::` path, rl-p2p bare
+  path dep → `version = "0.0.0"` (cargo-deny wildcard), LOCK.sha256 regenerated (exactly 1 line:
+  asset_transfer.json 79967d56 → 7e949fa0, from B1-F's provenance reword; vector data untouched).
+- **G1 run 4: PASS** (08:59, G1_EXIT=0) incl. regtest E2E: tip chainlocked @185, fresh tx IS-locked in 0.5s.
+  0a6ec2f5 pushed to LOCAL bare origin (GitHub still deferred). Remaining DoD: kanban_complete only — worker
+  finishing; heartbeats fresh (~60 s), process 580708 alive.
+- Node pid 335457 healthy: tip **1,460,626**, IBD=false (+21 since 08:00). gpu0 idle — no ready cards
+  anywhere (chain shape: P1-G t_4d7ad1c0 sits on gpu1's lane, gated on P1-I). Stale regtest env
+  run-1793140075 still up (optional cleanup only).
+- **No direction needed.** Next: P1-I completes → P1-G auto-promotes (phase-1 tag, G2).
