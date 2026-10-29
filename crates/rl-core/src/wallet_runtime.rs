@@ -1,0 +1,1307 @@
+//! Wallet lifecycle runtime (P2-B4-1, PLAN §6.1/§6.2/§6.9, spec 13, ADR-0005).
+//!
+//! [`CoreRuntime`] is the single process-wide state behind [`crate::api::Core`]
+//! (held in [`crate::core`]'s slot): one open wallet database (B1 `rl-store`),
+//! the vault-derived key material held in process memory while unlocked (B2
+//! `rl-wallet` keys + B3 importers), and the persisted receive counters.
+//!
+//! Secret discipline (AGENTS rule 8, ADR-0005):
+//! - vault payloads are B1's `Zeroizing` types — wiped on drop;
+//! - [`CoreRuntime`]'s `Debug` prints flags/paths only: never words,
+//!   passphrases, xprvs or key bytes;
+//! - `lock()` and shutdown drop all derived material.
+//!
+//! v0 scope (this card): start/shutdown, create, restore (all four
+//! [`crate::api::RestoreSource`] variants), lock/unlock, `receive_address`
+//! (next unused external, local only) and the xpub read shortcut that the
+//! P3-B4 snapshot flow supersedes. Peers, chain DBs and spend land in the
+//! later P3 cards.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rl_primitives::address::{Address, wif_encode};
+use rl_primitives::network::Params;
+use rl_store::{StoreError, VaultSecrets, WalletDb};
+use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
+use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly};
+use tokio::sync::broadcast;
+
+use crate::api::{
+    CoreConfig, CoreError, CreateWallet, Event, RestoreSource, RestoreWallet, WalletInfo,
+};
+use crate::core::{map_import, map_key, map_store};
+
+/// The only account in v0 (BIP44 account 0).
+const DEFAULT_ACCOUNT: u32 = 0;
+/// `keys.chain` / `addresses.chain` value for the external (receive) chain.
+const CHAIN_EXTERNAL: i64 = 0;
+/// `keys.chain` / `addresses.chain` value for the internal (change) chain.
+const CHAIN_INTERNAL: i64 = 1;
+
+/// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
+pub(crate) struct CoreRuntime {
+    cfg: CoreConfig,
+    params: Params,
+    /// `<data_dir>/<chain>` (e.g. `~/.local/share/raptorlite/regtest`).
+    chain_dir: PathBuf,
+    /// `<chain_dir>/wallets` — one `<name>.sqlite` per wallet (B1).
+    wallets_dir: PathBuf,
+    // Unlocked material first: on drop it is cleared before the DB handle.
+    /// Loaded vault secrets (zeroized on drop) — `Some` iff unlocked.
+    secrets: Option<VaultSecrets>,
+    /// HD keychain rebuilt from the vault mnemonic (B2); `None` while locked.
+    keychain: Option<Keychain>,
+    /// WIF-imported keys (B2 pseudo-account, via B3); `None` while locked.
+    imported: Option<ImportedAccount>,
+    /// Gap policy for the default account; feeds the scan window P3 wires.
+    gap: GapPolicy,
+    // Public material (survives lock — rebuildable from the xpub row).
+    /// Account-xpub derived addresses (valid while locked).
+    watch_only: Option<WatchOnly>,
+    /// The open wallet database (B1) — `None` until a wallet exists.
+    db: Option<WalletDb>,
+    /// Name of the open wallet (file stem under `wallets/`).
+    wallet_name: Option<String>,
+    /// Broadcast event stream (initial sync state published on start).
+    /// Receiver-side (`Core::subscribe`) lands with P3-B4; the sender is
+    /// needed now for the first sync state (PLAN §5.2) and P3-B3 broadcasts.
+    #[allow(dead_code)]
+    events: broadcast::Sender<Event>,
+}
+
+impl fmt::Debug for CoreRuntime {
+    /// Redacted: flags and paths only (AGENTS rule 8). No mnemonic words,
+    /// passphrase, xprv or key bytes can appear.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CoreRuntime")
+            .field("chain", &self.cfg.network)
+            .field("chain_dir", &self.chain_dir)
+            .field("wallet", &self.wallet_name())
+            .field("db_path", &self.db.as_ref().map(|d| d.path()))
+            .field("unlocked", &self.is_unlocked())
+            .field("keychain", &self.keychain.is_some())
+            .field(
+                "imported_keys",
+                &self
+                    .imported
+                    .as_ref()
+                    .map(ImportedAccount::len)
+                    .unwrap_or(0),
+            )
+            .field("watch_only", &self.watch_only.is_some())
+            .finish()
+    }
+}
+
+impl CoreRuntime {
+    /// Assemble the runtime after B1's DB was opened (or skipped). Builds the
+    /// public watch-only cache from the stored xpub row when one exists.
+    pub(crate) fn new(
+        cfg: CoreConfig,
+        params: Params,
+        chain_dir: PathBuf,
+        wallets_dir: PathBuf,
+        db: Option<WalletDb>,
+        wallet_name: Option<String>,
+        events: broadcast::Sender<Event>,
+    ) -> Result<Self, CoreError> {
+        let mut watch_only = None;
+        if let Some(db) = &db
+            && let Some(xpub) = Self::read_xpub_row(db)?
+        {
+            watch_only =
+                Some(WatchOnly::from_xpub(&xpub, DEFAULT_ACCOUNT, &params).map_err(map_key)?);
+        }
+        Ok(Self {
+            cfg,
+            params,
+            chain_dir,
+            wallets_dir,
+            secrets: None,
+            keychain: None,
+            imported: None,
+            gap: GapPolicy::new(),
+            watch_only,
+            db,
+            wallet_name,
+            events,
+        })
+    }
+
+    /// True while the vault is loaded (key material held in memory).
+    pub(crate) fn is_unlocked(&self) -> bool {
+        self.secrets.is_some()
+    }
+
+    /// Name of the open wallet, if any.
+    pub(crate) fn wallet_name(&self) -> Option<&str> {
+        self.wallet_name.as_deref()
+    }
+
+    // ------------------------------------------------------------------
+    // create (api.rs row 504)
+
+    /// Create a fresh wallet: a new 256-bit-entropy (24-word) BIP39 mnemonic
+    /// per spec 13 and Core `hdchain.cpp:92` (`CMnemonic::Generate(256)`),
+    /// stored through B1's vault; the keychain via B1's keys rows.
+    ///
+    /// The mnemonic rides out in the result **exactly once**; nothing but the
+    /// vault-encrypted seed material persists it.
+    pub(crate) fn create_wallet(&mut self, req: &CreateWallet) -> Result<WalletInfo, CoreError> {
+        if self.db.is_some() {
+            return Err(CoreError::Other(
+                "a wallet already exists in this data directory (v0: one wallet per data dir)"
+                    .into(),
+            ));
+        }
+        validate_wallet_name(&req.name)?;
+
+        // 256-bit entropy → 24 English words (spec 13; hdchain.cpp:92).
+        let mnemonic = Mnemonic::generate_core_default().map_err(map_key)?;
+        let passphrase = req
+            .passphrase
+            .as_ref()
+            .map(|p| p.to_string())
+            .unwrap_or_default();
+        let keychain =
+            Keychain::from_mnemonic(&mnemonic, &passphrase, &self.params).map_err(map_key)?;
+        let xpub = keychain
+            .xpub_for_account(DEFAULT_ACCOUNT)
+            .map_err(map_key)?
+            .to_string();
+        let words = mnemonic.words();
+
+        let (db, path) = self.open_new_db(&req.name)?;
+        let secrets = VaultSecrets::new(
+            words.clone().into_bytes(),
+            passphrase.into_bytes(),
+            Vec::new(),
+        );
+        let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
+        if let Err(e) = r {
+            discard_wallet_files(&path);
+            return Err(e);
+        }
+        self.activate(db, &req.name, Some(keychain), None, secrets)?;
+        let words_vec: Vec<String> = words.split_whitespace().map(str::to_string).collect();
+        self.wallet_info(&req.name, Some(words_vec))
+    }
+
+    // ------------------------------------------------------------------
+    // restore (api.rs row 509)
+
+    /// Restore a wallet from any of the four [`RestoreSource`] variants. The
+    /// variant alone decides the source type — no content sniffing:
+    /// words → B2's mnemonic seed; xpub → B2's watch-only; dumpwallet/WIF →
+    /// B3's importers, whose results (labels / birthday / scan ranges) this
+    /// card writes to B1's store.
+    pub(crate) fn restore_wallet(&mut self, req: &RestoreWallet) -> Result<WalletInfo, CoreError> {
+        if self.db.is_some() {
+            return Err(CoreError::Other(
+                "a wallet already exists in this data directory (v0: one wallet per data dir)"
+                    .into(),
+            ));
+        }
+        validate_wallet_name(&req.name)?;
+
+        match &req.source {
+            RestoreSource::Mnemonic { words, passphrase } => {
+                let m = Mnemonic::from_words(words).map_err(map_key)?;
+                let pass = passphrase
+                    .as_ref()
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                let keychain = Keychain::from_mnemonic(&m, &pass, &self.params).map_err(map_key)?;
+                let xpub = keychain
+                    .xpub_for_account(DEFAULT_ACCOUNT)
+                    .map_err(map_key)?
+                    .to_string();
+
+                let (db, path) = self.open_new_db(&req.name)?;
+                let secrets =
+                    VaultSecrets::new(m.words().into_bytes(), pass.into_bytes(), Vec::new());
+                let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
+                if let Err(e) = r {
+                    discard_wallet_files(&path);
+                    return Err(e);
+                }
+                self.activate(db, &req.name, Some(keychain), None, secrets)?;
+                self.wallet_info(&req.name, None)
+            }
+            RestoreSource::Xpub(xpub_str) => {
+                let wo = WatchOnly::from_xpub(xpub_str, DEFAULT_ACCOUNT, &self.params)
+                    .map_err(map_key)?;
+                let xpub = wo.root().to_string();
+
+                let (db, path) = self.open_new_db(&req.name)?;
+                let secrets = VaultSecrets::new(Vec::new(), Vec::new(), Vec::new());
+                let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
+                if let Err(e) = r {
+                    discard_wallet_files(&path);
+                    return Err(e);
+                }
+                self.activate(db, &req.name, None, None, secrets)?;
+                self.wallet_info(&req.name, None)
+            }
+            RestoreSource::DumpFile(path) => {
+                // B3's dumpwallet importer — parse BEFORE any file is created:
+                // malformed content → typed error, store untouched.
+                let bytes = std::fs::read(path).map_err(|e| {
+                    CoreError::Io(format!("failed to read dump file {}: {e}", path.display()))
+                })?;
+                let res = import_dump(&bytes, &self.params).map_err(map_import)?;
+
+                // Re-encode the imported WIFs for the vault (deterministic:
+                // same key bytes + compression flag + network → same WIF).
+                let wifs: Vec<Vec<u8>> = res
+                    .imported
+                    .keys()
+                    .map(|k| wif_encode(&k.bytes(), k.is_compressed(), &self.params).into_bytes())
+                    .collect();
+                let (mn, pass) = res
+                    .hd
+                    .as_ref()
+                    .map(|h| {
+                        (
+                            h.mnemonic.words().into_bytes(),
+                            h.passphrase.clone().into_bytes(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let secrets = VaultSecrets::new(mn, pass, wifs);
+
+                let (db, db_path) = self.open_new_db(&req.name)?;
+                let r = persist_dump_restore(
+                    &db,
+                    req.password.as_bytes(),
+                    &self.params,
+                    &res,
+                    &secrets,
+                );
+                if let Err(e) = r {
+                    discard_wallet_files(&db_path);
+                    return Err(e);
+                }
+
+                // Rebuild the keychain from the restored HD section (B3
+                // already cross-checked mnemonic ↔ seed ↔ xprv ↔ xpub).
+                let keychain = res
+                    .hd
+                    .as_ref()
+                    .map(|h| {
+                        Keychain::from_mnemonic(&h.mnemonic, &h.passphrase, &self.params)
+                            .map_err(map_key)
+                    })
+                    .transpose()?;
+                self.activate(db, &req.name, keychain, Some(res.imported), secrets)?;
+                self.wallet_info(&req.name, None)
+            }
+            RestoreSource::Wif(wif) => {
+                // B3's standalone WIF importer (full-history birthday: v0's
+                // restore carries no user date). Parse before creating files.
+                let imp = import_wif(wif, &self.params, None, None).map_err(map_import)?;
+
+                let (db, path) = self.open_new_db(&req.name)?;
+                // Store the original WIF string — it round-trips exactly.
+                let secrets =
+                    VaultSecrets::new(Vec::new(), Vec::new(), vec![wif.as_bytes().to_vec()]);
+                let r = persist_wif_restore(&db, req.password.as_bytes(), &secrets, &imp);
+                if let Err(e) = r {
+                    discard_wallet_files(&path);
+                    return Err(e);
+                }
+                self.activate(db, &req.name, None, Some(imp.account), secrets)?;
+                self.wallet_info(&req.name, None)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // lock / unlock (api.rs rows 519 / 514)
+
+    /// Unlock: password → B1's vault load → the derived material held in
+    /// process memory for as long as the wallet stays unlocked.
+    pub(crate) fn unlock(&mut self, password: &[u8]) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let secrets = db.load_vault(password).map_err(|e| match e {
+            StoreError::Vault(rl_store::VaultError::Authentication) => CoreError::WrongPassword,
+            other => map_store(other),
+        })?;
+        self.lock(); // idempotent: clear any prior material first
+        self.materialize(secrets)
+    }
+
+    /// Lock: drop every derived secret. `VaultSecrets` (and its WIF
+    /// payloads) are zeroized on drop; the keychain's extended private key is
+    /// dropped with the struct. Public material (the xpub-derived cache, gap
+    /// counters) survives by design — it is rebuildable from the xpub row.
+    pub(crate) fn lock(&mut self) {
+        self.secrets = None;
+        self.keychain = None;
+        self.imported = None;
+    }
+
+    /// Rebuild the in-memory material from freshly loaded vault secrets.
+    fn materialize(&mut self, secrets: VaultSecrets) -> Result<(), CoreError> {
+        let mut keychain = None;
+        if !secrets.mnemonic().is_empty() {
+            let words = String::from_utf8_lossy(secrets.mnemonic());
+            let m = Mnemonic::from_words(&words).map_err(map_key)?;
+            let pass = String::from_utf8_lossy(secrets.bip39_passphrase()).into_owned();
+            keychain = Some(Keychain::from_mnemonic(&m, &pass, &self.params).map_err(map_key)?);
+        }
+        let mut imported = None;
+        if !secrets.imported_wifs().is_empty() {
+            let mut acc = ImportedAccount::new();
+            for w in secrets.imported_wifs() {
+                let s = std::str::from_utf8(w.as_slice()).map_err(|_| {
+                    CoreError::Other("imported WIF payload is not valid UTF-8".into())
+                })?;
+                let (bytes, compressed) = decode_wif(s, &self.params).map_err(map_import)?;
+                acc.ingest(&bytes, compressed).map_err(map_key)?;
+            }
+            imported = Some(acc);
+        }
+        self.keychain = keychain;
+        self.imported = imported;
+        self.secrets = Some(secrets);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // receive_address (api.rs row 546 — v0 semantics)
+
+    /// Next unused external address for the default account, **local only**:
+    /// derive, persist, advance the persisted counter. No network broadcast
+    /// (P3 wires peers). Works while locked — derivation is public (xpub
+    /// row) or an unlocked imported key.
+    pub(crate) fn receive_address(&mut self, label: Option<&str>) -> Result<Address, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let index = next_external_index(db)?;
+        let addr = self.derive_external(index)?;
+
+        db.conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    DEFAULT_ACCOUNT as i64,
+                    CHAIN_EXTERNAL,
+                    index as i64,
+                    addr.display(&self.params)
+                ],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        db.settings_set(
+            &format!("counter/{DEFAULT_ACCOUNT}/external"),
+            &(index + 1).to_string(),
+        )
+        .map_err(map_store)?;
+        if let Some(l) = label
+            && !l.is_empty()
+        {
+            db.conn()
+                .execute(
+                    "INSERT INTO address_book (address, label)\n             VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
+                    rusqlite::params![addr.display(&self.params), l],
+                )
+                .map_err(|e| map_store(StoreError::Db(e)))?;
+        }
+        // v0: an allocated address is a known address — extend the gap scan
+        // window so a P3 scanner covers it (P3 refines with tx data).
+        self.gap.mark_used(false, index);
+        Ok(addr)
+    }
+
+    /// Derive the external address at `index`: the stored xpub row when
+    /// present (HD or watch-only wallet — public derivation, valid while
+    /// locked), else the first imported key (needs the unlocked material).
+    fn derive_external(&self, index: u32) -> Result<Address, CoreError> {
+        let s = if let Some(wo) = &self.watch_only {
+            wo.address(false, index, &self.params).map_err(map_key)?
+        } else if let Some(k) = self.imported.as_ref().and_then(|a| a.keys().next()) {
+            k.address(&self.params).map_err(map_key)?
+        } else {
+            return Err(CoreError::Other(
+                "no address source: wallet has no xpub row and no imported keys".into(),
+            ));
+        };
+        Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))
+    }
+
+    // ------------------------------------------------------------------
+    // persistence helpers
+
+    /// Open a fresh `<wallets_dir>/<name>.sqlite` (B1 creates + migrates).
+    fn open_new_db(&self, name: &str) -> Result<(WalletDb, PathBuf), CoreError> {
+        let path = self.wallets_dir.join(format!("{name}.sqlite"));
+        let db = WalletDb::create(&path).map_err(map_store)?;
+        Ok((db, path))
+    }
+
+    /// Read the stored account-xpub row.
+    ///
+    /// v0 shortcut — superseded by the P3-B4 snapshot: single-process read
+    /// from B1's keychain storage; the cross-instance flow lands in P3-B4.
+    pub(crate) fn read_xpub_row(db: &WalletDb) -> Result<Option<String>, CoreError> {
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT xpub FROM keys WHERE account = ?1 AND chain = ?2 LIMIT 1")
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let mut rows = stmt
+            .query_map(
+                rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        match rows.next() {
+            Some(row) => Ok(row.map_err(|e| map_store(StoreError::Db(e)))?),
+            // No keys rows at all (WIF-only wallet) — an empty table is not
+            // an error.
+            None => Ok(None),
+        }
+    }
+
+    /// Move the open DB into the runtime and mark the wallet unlocked
+    /// (the caller holds the fresh `VaultSecrets`).
+    fn activate(
+        &mut self,
+        db: WalletDb,
+        name: &str,
+        keychain: Option<Keychain>,
+        imported: Option<ImportedAccount>,
+        secrets: VaultSecrets,
+    ) -> Result<(), CoreError> {
+        let xpub = Self::read_xpub_row(&db)?;
+        self.watch_only = xpub
+            .as_ref()
+            .map(|x| WatchOnly::from_xpub(x, DEFAULT_ACCOUNT, &self.params))
+            .transpose()
+            .map_err(map_key)?;
+        self.secrets = Some(secrets);
+        self.keychain = keychain;
+        self.imported = imported;
+        self.db = Some(db);
+        self.wallet_name = Some(name.to_string());
+        Ok(())
+    }
+
+    /// Build the result value; `words` is set only by create (the once-only
+    /// channel, PLAN §4.7). The xpub is read back from B1's keys row (v0
+    /// shortcut — superseded by the P3-B4 snapshot).
+    fn wallet_info(&self, name: &str, words: Option<Vec<String>>) -> Result<WalletInfo, CoreError> {
+        let xpub = self
+            .db
+            .as_ref()
+            .and_then(|db| Self::read_xpub_row(db).ok().flatten());
+        Ok(WalletInfo {
+            name: name.to_string(),
+            created_at: now_unix_secs(),
+            words,
+            xpub,
+        })
+    }
+}
+
+/// Write the vault + keys rows for a brand-new wallet (create / words /
+/// xpub restores). On error the caller discards the half-written file.
+fn persist_new_wallet(
+    db: &WalletDb,
+    password: &[u8],
+    secrets: &VaultSecrets,
+    xpub: &str,
+) -> Result<(), CoreError> {
+    db.store_vault(password, secrets).map_err(map_store)?;
+    store_xpub_rows(db, xpub)
+}
+
+/// Store the account-xpub on both chains (B1's keychain storage).
+fn store_xpub_rows(db: &WalletDb, xpub: &str) -> Result<(), CoreError> {
+    for chain in [CHAIN_EXTERNAL, CHAIN_INTERNAL] {
+        db.conn()
+            .execute(
+                "INSERT OR REPLACE INTO keys (account, chain, xpub) VALUES (?1, ?2, ?3)",
+                rusqlite::params![DEFAULT_ACCOUNT as i64, chain, xpub],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+    }
+    Ok(())
+}
+
+/// Write B3's dumpwallet import result into B1's store: the vault (HD
+/// material or the re-encoded WIFs), the keys rows (HD only), scan-range
+/// counters, the address book and the birthday.
+fn persist_dump_restore(
+    db: &WalletDb,
+    password: &[u8],
+    params: &Params,
+    res: &ImportResult,
+    secrets: &VaultSecrets,
+) -> Result<(), CoreError> {
+    db.store_vault(password, secrets).map_err(map_store)?;
+
+    if let Some(hd) = &res.hd {
+        let kc = Keychain::from_mnemonic(&hd.mnemonic, &hd.passphrase, params).map_err(map_key)?;
+        let xpub = kc
+            .xpub_for_account(DEFAULT_ACCOUNT)
+            .map_err(map_key)?
+            .to_string();
+        store_xpub_rows(db, &xpub)?;
+        if let Some(c) = res.scan_ranges.first() {
+            db.settings_set(
+                &format!("counter/{DEFAULT_ACCOUNT}/external"),
+                &c.external.to_string(),
+            )
+            .map_err(map_store)?;
+            db.settings_set(
+                &format!("counter/{DEFAULT_ACCOUNT}/internal"),
+                &c.internal.to_string(),
+            )
+            .map_err(map_store)?;
+        }
+    }
+
+    for al in &res.labels {
+        db.conn()
+            .execute(
+                "INSERT INTO address_book (address, label) VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
+                rusqlite::params![al.address, al.label],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+    }
+    if let Some(b) = res.birthday {
+        db.settings_set("birthday", &b.to_string())
+            .map_err(map_store)?;
+    }
+    Ok(())
+}
+
+/// Write B3's standalone WIF import result: the vault (the original WIF)
+/// plus the label row when the importer carried one.
+fn persist_wif_restore(
+    db: &WalletDb,
+    password: &[u8],
+    secrets: &VaultSecrets,
+    imp: &WifImport,
+) -> Result<(), CoreError> {
+    db.store_vault(password, secrets).map_err(map_store)?;
+    if let Some(label) = imp.label.as_deref()
+        && !label.is_empty()
+    {
+        db.conn()
+            .execute(
+                "INSERT INTO address_book (address, label) VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
+                rusqlite::params![imp.address, label],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+    }
+    if let Some(b) = imp.birthday {
+        db.settings_set("birthday", &b.to_string())
+            .map_err(map_store)?;
+    }
+    Ok(())
+}
+
+/// Best-effort removal of a half-created wallet file and its WAL sidecars.
+fn discard_wallet_files(path: &Path) {
+    for p in [
+        path.to_path_buf(),
+        path.with_extension("sqlite-wal"),
+        path.with_extension("sqlite-shm"),
+    ] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Validate a wallet name: it becomes a filename under `wallets/`.
+fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
+    if name.is_empty()
+        || name.len() > 64
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(CoreError::Other(
+            "invalid wallet name: 1-64 characters, no '/', '\\', NUL or leading '.'".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The next unused external index for the default account: the persisted
+/// counter and the highest stored address row must both be honoured (a
+/// restored scan range may sit far ahead of any stored address).
+fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
+    let counter = db
+        .settings_get(&format!("counter/{DEFAULT_ACCOUNT}/external"))
+        .map_err(map_store)?
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let max_index: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT MAX(derivation_index) FROM addresses\n             WHERE account = ?1 AND chain = ?2",
+            rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+            |r| r.get(0),
+        )
+        .map_err(|e| map_store(StoreError::Db(e)))?;
+    let next = std::cmp::max(
+        counter,
+        max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
+    );
+    Ok(next)
+}
+
+/// Unix seconds now (clock skew → 0; a timestamp, never a secret).
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{CreateWallet, RestoreSource, RestoreWallet, SecretString};
+    use crate::core::{shutdown, start, test_reset, with_runtime};
+    use rl_primitives::network::{Chain, Params};
+    use rl_store::testing::temp_dir;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// BIP39 vector #1 (published test vector, not a live seed).
+    const M12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    /// The master xprv of M12 (passphrase "") per the published BIP32/BIP39
+    /// vectors — also the value in test-vectors/dumpwallet/hd_counter.txt.
+    const M12_XPRV: &str = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
+
+    /// One runtime per process: serialize every test that touches the slot,
+    /// and clear any runtime a previously panicked test left behind (a panic
+    /// skips the test's `shutdown()`; without this, later tests see
+    /// "core is already started").
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        let g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        shutdown();
+        test_reset();
+        g
+    }
+
+    fn cfg(dir: PathBuf, network: Chain) -> CoreConfig {
+        CoreConfig {
+            data_dir: dir,
+            network,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        }
+    }
+
+    fn pw(v: &str) -> SecretString {
+        SecretString::new(v.to_string())
+    }
+
+    fn create_req(name: &str) -> CreateWallet {
+        CreateWallet {
+            name: name.to_string(),
+            password: pw("pw"),
+            passphrase: None,
+        }
+    }
+
+    fn new_dir(tag: &str) -> PathBuf {
+        temp_dir(tag)
+    }
+
+    /// The address book as a map (test-only read-back).
+    fn address_book(rt: &CoreRuntime) -> BTreeMap<String, String> {
+        let db = rt.db.as_ref().expect("db");
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT address, label FROM address_book ORDER BY address")
+            .expect("prepare");
+        let rows = stmt
+            .query_map([], |r| {
+                let a = r.get::<_, String>(0)?;
+                let b = r.get::<_, String>(1)?;
+                Ok((a, b))
+            })
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows");
+        rows.into_iter().collect()
+    }
+
+    /// External derivation indices stored so far, in insertion order.
+    fn stored_indices(rt: &CoreRuntime) -> Vec<i64> {
+        let db = rt.db.as_ref().expect("db");
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT derivation_index FROM addresses\n             WHERE account = 0 AND chain = 0\n             ORDER BY id",
+            )
+            .expect("prepare");
+        stmt.query_map([], |r| r.get::<_, i64>(0))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows")
+    }
+
+    // ----------------------------------------------------------------
+    // create: the word is shown exactly once
+
+    #[test]
+    fn create_wallet_shows_words_exactly_once() {
+        let _g = guard();
+        let dir = new_dir("z9k2-create");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+
+        let info = with_runtime(|rt| rt.create_wallet(&create_req("w1"))).expect("create");
+        // The result carries the 24-word mnemonic exactly once.
+        let words = info.words.expect("words in result");
+        assert_eq!(words.len(), 24, "256-bit entropy → 24 words (spec 13)");
+        assert!(info.xpub.is_some(), "xpub exported (v0 shortcut)");
+        assert!(info.created_at > 0);
+        let mnemonic_full = words.join(" ");
+
+        // No second read path returns the words: Debug is redacted.
+        let dbg = with_runtime(|rt| Ok(format!("{rt:?}"))).expect("runtime");
+        assert!(!dbg.contains(&mnemonic_full), "Debug leaked the mnemonic");
+        // Nothing persists the mnemonic in the clear: the vault is AEAD.
+        let db_path = dir.join("regtest").join("wallets").join("w1.sqlite");
+        let raw = std::fs::read(&db_path).expect("read db file");
+        let needle = mnemonic_full.as_bytes();
+        let found = raw.windows(needle.len()).any(|w| w == needle);
+        assert!(!found, "mnemonic persisted in the clear");
+
+        // A second create cannot mint a second copy of the words.
+        let err =
+            with_runtime(|rt| rt.create_wallet(&create_req("w2"))).expect_err("second create");
+        assert!(matches!(err, CoreError::Other(_)));
+
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn create_wallet_rejects_bad_names() {
+        let _g = guard();
+        let dir = new_dir("z9k2-badnames");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        for bad in ["", "a/b", "x\\y", ".hidden", "&".repeat(65).leak()] {
+            let req = CreateWallet {
+                name: bad.to_string(),
+                password: pw("pw"),
+                passphrase: None,
+            };
+            let err = with_runtime(|rt| rt.create_wallet(&req)).expect_err(&format!("{bad:?}"));
+            assert!(matches!(err, CoreError::Other(_)), "{bad:?}");
+        }
+        shutdown();
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // lock clears secrets (canary)
+
+    #[test]
+    fn lock_clears_secrets() {
+        let _g = guard();
+        let dir = new_dir("z9k2-lock");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+
+        let req = CreateWallet {
+            name: "c".to_string(),
+            password: pw("pw"),
+            passphrase: Some(SecretString::new("canary-passphrase-Z9".to_string())),
+        };
+        with_runtime(|rt| rt.create_wallet(&req)).expect("create");
+
+        let canary = with_runtime(|rt| {
+            Ok(rt
+                .keychain
+                .as_ref()
+                .expect("unlocked after create")
+                .xprv()
+                .to_string())
+        })
+        .expect("xprv");
+        assert!(!canary.is_empty());
+
+        // Lock: no reference to the derived material remains.
+        with_runtime(|rt| {
+            rt.lock();
+            Ok(())
+        })
+        .expect("lock");
+        let (dbg, unlocked, kc) =
+            with_runtime(|rt| Ok((format!("{rt:?}"), rt.is_unlocked(), rt.keychain.is_some())))
+                .expect("post-lock");
+        assert!(!unlocked, "still unlocked after lock");
+        assert!(!kc, "keychain survived lock");
+        assert!(!dbg.contains(&canary), "Debug carried xprv after lock");
+        assert!(!dbg.contains("canary-passphrase-Z9"));
+
+        // Wrong password → typed error; correct password restores the same
+        // material.
+        let wrong = with_runtime(|rt| rt.unlock(b"wrong-pw"));
+        assert!(
+            matches!(wrong, Err(CoreError::WrongPassword)),
+            "wrong password must be typed, got {wrong:?}"
+        );
+        with_runtime(|rt| rt.unlock(b"pw")).expect("correct password unlocks");
+        let again = with_runtime(|rt| Ok(rt.keychain.as_ref().expect("kc").xprv().to_string()))
+            .expect("xprv again");
+        assert_eq!(again, canary, "re-unlock rebuilds identical material");
+
+        shutdown();
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // restore routing: one fixture per RestoreSource variant
+
+    /// A minimal mainnet dumpwallet fixture built from published vectors:
+    /// the M12 HD section (passphrase empty), the node-generated index-0
+    /// HD-derived line from test-vectors/dumpwallet/hd_counter.txt carrying
+    /// a label, and one truly imported WIF line carrying a label. Counters
+    /// mirror hd_counter.txt (external 1003 / internal 1001).
+    fn dump_fixture() -> String {
+        let m = Mnemonic::from_words(M12).expect("fixed vector");
+        let kc = Keychain::from_mnemonic(&m, "", &Params::MAINNET).expect("derive");
+        let xprv = kc.xprv().to_string();
+        let xpub = kc.xpub().to_string();
+        let seed_hex: String = m.seed("").iter().map(|b| format!("{b:02x}")).collect();
+        let key = [1u8; 32];
+        let wif = wif_encode(&key, true, &Params::MAINNET);
+        let mut imp = ImportedAccount::new();
+        imp.ingest(&key, true).expect("ingest");
+        let addr = imp
+            .keys()
+            .next()
+            .expect("key")
+            .address(&Params::MAINNET)
+            .expect("addr");
+        format!(
+            "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
+             # * Created on 2026-10-29T16:15:19Z\n\
+             # * Best block at time of backup was 0 (b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0),\n\
+             #   mined on 2021-02-26T20:00:00Z\n\
+             \n\
+             # mnemonic: {m12}\n\
+             # mnemonic passphrase: \n\
+             \n\
+             # HD seed: {seed_hex}\n\
+             \n\
+             # extended private masterkey: {xprv}\n\
+             # extended public masterkey: {xpub}\n\
+             \n\
+             # external chain counter: 1003\n\
+             # internal chain counter: 1001\n\
+             \n\
+             L2mD7Ugn5CzY8ovQzWFti6yugxdoRStNTQGn8ddZ3BPMwY5rsydQ 2026-10-29T16:15:17Z label=Friend # addr=RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9 hdkeypath=m/44'/200'/0'/0/0\n\
+             {wif} 2026-08-01T00:00:00Z label=OldKey # addr={addr}\n\
+             \n\
+             # End of dump\n",
+            m12 = M12
+        )
+    }
+
+    #[test]
+    fn restore_dumpwallet_routes_to_b3_and_persists_result() {
+        let _g = guard();
+        let dir = new_dir("z9k2-dump");
+        let dump_path = dir.join("dump.txt");
+        std::fs::write(&dump_path, dump_fixture()).expect("write fixture");
+
+        start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
+        let req = RestoreWallet {
+            name: "dump".to_string(),
+            password: pw("pw"),
+            source: RestoreSource::DumpFile(dump_path),
+        };
+        let info = with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        assert_eq!(info.name, "dump");
+        assert!(info.words.is_none(), "restore never re-shows words");
+        assert!(info.xpub.is_some());
+        let xpub = info.xpub.clone().expect("xpub");
+
+        with_runtime(|rt| {
+            // Routing spy: the B3 dumpwallet path was taken — HD section
+            // rebuilt, exactly the non-hdkeypath line ingested.
+            let kc = rt.keychain.as_ref().expect("HD keychain restored");
+            assert_eq!(
+                kc.xprv().to_string(),
+                M12_XPRV,
+                "restored keychain matches the B2 vector master"
+            );
+            let imported = rt.imported.as_ref().expect("imported account");
+            assert_eq!(imported.len(), 1, "only the non-HD line is ingested");
+            assert!(rt.watch_only.is_some(), "xpub row stored → public cache");
+            // Label round-trip (moved from B3): B3's parsed labels are in
+            // B1's address book, read back exactly.
+            let book = address_book(rt);
+            assert_eq!(
+                book.get("RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9"),
+                Some(&"Friend".to_string())
+            );
+            let old_addr = imported
+                .keys()
+                .next()
+                .expect("k")
+                .address(&rt.params)
+                .expect("a");
+            assert_eq!(book.get(&old_addr), Some(&"OldKey".to_string()));
+            // Scan-range counters + birthday written to the store.
+            let db = rt.db.as_ref().expect("db");
+            assert_eq!(
+                db.settings_get("counter/0/external")
+                    .expect("get")
+                    .as_deref(),
+                Some("1003")
+            );
+            assert_eq!(
+                db.settings_get("counter/0/internal")
+                    .expect("get")
+                    .as_deref(),
+                Some("1001")
+            );
+            // earliest key time 2026-08-01T00:00:00Z (1785542400) − 1 day
+            assert_eq!(
+                db.settings_get("birthday").expect("get").as_deref(),
+                Some("1785456000")
+            );
+            // The restored counter drives the next allocation: 1003, and
+            // the address matches public derivation from the stored xpub.
+            let addr = rt.receive_address(None).expect("receive");
+            assert_eq!(stored_indices(rt), vec![1003]);
+            let want = WatchOnly::from_xpub(&xpub, 0, &rt.params)
+                .expect("wo")
+                .address(false, 1003, &rt.params)
+                .expect("addr");
+            assert_eq!(addr.display(&rt.params), want);
+            Ok(())
+        })
+        .expect("check");
+
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wif_routes_to_b3_wif_path() {
+        let _g = guard();
+        let dir = new_dir("z9k2-wif");
+        let wif = wif_encode(&[1u8; 32], true, &Params::REGTEST);
+
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "wif".to_string(),
+            password: pw("pw"),
+            source: RestoreSource::Wif(wif),
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+
+        with_runtime(|rt| {
+            assert!(rt.keychain.is_none(), "WIF import has no HD keychain");
+            let want = rt
+                .imported
+                .as_ref()
+                .expect("imported account")
+                .keys()
+                .next()
+                .expect("k")
+                .address(&rt.params)
+                .expect("addr");
+            assert_eq!(rt.imported.as_ref().expect("imported account").len(), 1);
+            assert!(
+                rt.watch_only.is_none(),
+                "no xpub row for an imported-only wallet"
+            );
+            assert!(address_book(rt).is_empty());
+            // Receive falls back to the imported key (unlocked material).
+            let a = rt.receive_address(None).expect("receive");
+            assert_eq!(a.display(&rt.params), want);
+            Ok(())
+        })
+        .expect("check");
+
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_words_routes_to_b2_mnemonic_seed() {
+        let _g = guard();
+        let dir = new_dir("z9k2-words");
+        start(cfg(dir, Chain::Mainnet)).expect("start");
+        let req = RestoreWallet {
+            name: "words".to_string(),
+            password: pw("pw"),
+            source: RestoreSource::Mnemonic {
+                words: M12.to_string(),
+                passphrase: None,
+            },
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+
+        with_runtime(|rt| {
+            // B2's mnemonic-seed path: master xprv equals the published
+            // vector for M12 (passphrase "").
+            assert_eq!(
+                rt.keychain.as_ref().expect("keychain").xprv().to_string(),
+                M12_XPRV
+            );
+            assert!(rt.imported.is_none());
+            assert!(rt.watch_only.is_some(), "xpub row stored");
+            Ok(())
+        })
+        .expect("check");
+
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_xpub_routes_to_b2_watch_only() {
+        let _g = guard();
+        let dir = new_dir("z9k2-xpub");
+        let m = Mnemonic::from_words(M12).expect("vector");
+        let kc = Keychain::from_mnemonic(&m, "", &Params::MAINNET).expect("derive");
+        let xpub = kc.xpub_for_account(0).expect("xpub").to_string();
+
+        start(cfg(dir, Chain::Mainnet)).expect("start");
+        let req = RestoreWallet {
+            name: "watch".to_string(),
+            password: pw("pw"),
+            source: RestoreSource::Xpub(xpub),
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+
+        with_runtime(|rt| {
+            assert!(rt.keychain.is_none(), "watch-only holds no keys");
+            assert!(rt.imported.is_none());
+            let want = rt
+                .watch_only
+                .as_ref()
+                .expect("watch-only cache")
+                .address(false, 0, &rt.params)
+                .expect("addr");
+            // Public derivation matches private derivation byte-for-byte.
+            let a0 = rt.receive_address(None).expect("receive");
+            assert_eq!(a0.display(&rt.params), want);
+            assert_eq!(stored_indices(rt), vec![0]);
+            Ok(())
+        })
+        .expect("check");
+
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_malformed_is_typed_and_store_untouched() {
+        let _g = guard();
+        let dir = new_dir("z9k2-malformed");
+        std::fs::write(dir.join("garbage.txt"), b"this is not a dump at all\n###\n")
+            .expect("write");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+
+        let bad_sources = [
+            // words: not a BIP39 mnemonic
+            RestoreSource::Mnemonic {
+                words: "definitely not twelve valid bip39 words here nope".to_string(),
+                passphrase: None,
+            },
+            // xpub: not base58check
+            RestoreSource::Xpub("xpub-not-base58check!!".to_string()),
+            // dumpwallet: garbage file
+            RestoreSource::DumpFile(dir.join("garbage.txt")),
+            // wif: garbage
+            RestoreSource::Wif("LnotAWIF".to_string()),
+        ];
+
+        for (i, source) in bad_sources.iter().enumerate() {
+            let err = with_runtime(|rt| {
+                rt.restore_wallet(&RestoreWallet {
+                    name: format!("bad{i}"),
+                    password: pw("pw"),
+                    source: source.clone(),
+                })
+            })
+            .expect_err(&format!("source {i} must fail"));
+            assert!(
+                matches!(err, CoreError::Other(_)),
+                "source {i}: expected typed Other, got {err:?}"
+            );
+        }
+        with_runtime(|rt| {
+            assert!(rt.db.is_none(), "no wallet opened");
+            assert!(rt.wallet_name().is_none());
+            Ok(())
+        })
+        .expect("check");
+        // No partial files: the wallets dir is empty.
+        let wallets = dir.join("regtest").join("wallets");
+        let n = std::fs::read_dir(&wallets)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .count();
+        assert_eq!(n, 0, "store must be untouched on malformed input");
+
+        shutdown();
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // receive_address: advances across calls and across lock/unlock + restart
+
+    #[test]
+    fn receive_address_advances_and_survives_restart() {
+        let _g = guard();
+        let dir = new_dir("z9k2-advance");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("adv"))).expect("create");
+
+        let a0 = with_runtime(|rt| rt.receive_address(None)).expect("a0");
+        let a1 = with_runtime(|rt| rt.receive_address(Some("lbl"))).expect("a1");
+        assert_ne!(a0, a1);
+
+        // Locked: derivation is still possible via the xpub row.
+        with_runtime(|rt| {
+            rt.lock();
+            Ok(())
+        })
+        .expect("lock");
+        let a2 = with_runtime(|rt| rt.receive_address(None)).expect("a2 while locked");
+        // Unlocked again.
+        with_runtime(|rt| rt.unlock(b"pw")).expect("unlock");
+        let a3 = with_runtime(|rt| rt.receive_address(None)).expect("a3");
+
+        with_runtime(|rt| {
+            assert_eq!(stored_indices(rt), vec![0, 1, 2, 3]);
+            let book = address_book(rt);
+            let a1s = a1.display(&rt.params);
+            assert_eq!(book.get(&a1s), Some(&"lbl".to_string()));
+            Ok(())
+        })
+        .expect("check");
+
+        // Restart: the counters and stored rows survive (B1 restart pattern).
+        shutdown();
+        start(cfg(dir.clone(), Chain::Regtest)).expect("restart");
+        with_runtime(|rt| {
+            assert_eq!(rt.wallet_name(), Some("adv"), "wallet reopened by name");
+            assert!(!rt.is_unlocked(), "restart starts locked");
+            Ok(())
+        })
+        .expect("check");
+        let a4 = with_runtime(|rt| rt.receive_address(None)).expect("a4 after restart");
+        with_runtime(|rt| {
+            assert_eq!(stored_indices(rt), vec![0, 1, 2, 3, 4]);
+            let a4s = a4.display(&rt.params);
+            for prev in [&a0, &a1, &a2, &a3] {
+                assert_ne!(a4s, prev.display(&rt.params), "duplicate address");
+            }
+            Ok(())
+        })
+        .expect("check");
+
+        shutdown();
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // xpub export (v0 shortcut) + start/shutdown shape
+
+    #[test]
+    fn xpub_export_matches_stored_row() {
+        let _g = guard();
+        let dir = new_dir("z9k2-xpub-export");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let info = with_runtime(|rt| rt.create_wallet(&create_req("xp"))).expect("create");
+        let info_xpub = info.xpub.expect("xpub in info");
+        with_runtime(|rt| {
+            // v0 shortcut — superseded by the P3-B4 snapshot: the exported
+            // xpub is read back from B1's keychain storage.
+            let row = CoreRuntime::read_xpub_row(rt.db.as_ref().expect("db")).expect("row");
+            assert_eq!(row.as_deref(), Some(info_xpub.as_str()));
+            let wo = rt.watch_only.as_ref().expect("cache");
+            assert_eq!(wo.root().to_string(), info_xpub);
+            Ok(())
+        })
+        .expect("check");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn start_fresh_and_shutdown_clears_slot() {
+        let _g = guard();
+        let dir = new_dir("z9k2-start");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| {
+            assert!(rt.db.is_none());
+            assert!(rt.wallet_name().is_none());
+            assert!(!rt.is_unlocked());
+            Ok(())
+        })
+        .expect("fresh");
+        shutdown();
+        assert!(
+            matches!(
+                with_runtime(|rt| Ok(rt.is_unlocked())),
+                Err(CoreError::NotStarted)
+            ),
+            "slot cleared after shutdown"
+        );
+        // A fresh start on the same dir works again.
+        start(cfg(dir, Chain::Regtest)).expect("restart");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn start_twice_fails() {
+        let _g = guard();
+        let dir = new_dir("z9k2-twice");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("first");
+        let err = start(cfg(dir, Chain::Regtest)).expect_err("second start");
+        assert!(matches!(err, CoreError::Other(_)));
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn start_with_multiple_wallets_fails() {
+        let _g = guard();
+        let dir = new_dir("z9k2-multi");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("w1"))).expect("create");
+        shutdown();
+        let wallets = dir.join("regtest").join("wallets");
+        std::fs::copy(wallets.join("w1.sqlite"), wallets.join("w2.sqlite")).expect("copy");
+        let err = start(cfg(dir, Chain::Regtest)).expect_err("multiple wallets");
+        assert!(matches!(err, CoreError::Other(_)));
+        test_reset();
+    }
+
+    #[test]
+    fn operations_before_start_are_not_started() {
+        let _g = guard();
+        assert!(matches!(
+            with_runtime(|rt| {
+                let _ = rt.unlock(b"pw");
+                Ok(())
+            }),
+            Err(CoreError::NotStarted)
+        ));
+        test_reset();
+    }
+}

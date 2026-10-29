@@ -479,12 +479,13 @@ impl Core {
     /// Returns once the first sync state is published (cached balances are
     /// available immediately, PLAN §5.2).
     pub fn start(_cfg: CoreConfig) -> Result<Core, CoreError> {
-        unimplemented!()
+        crate::core::start(_cfg)?;
+        Ok(Core { _private: () })
     }
 
     /// Stop cleanly (flush DBs, close peers). Consumes the runtime.
     pub async fn shutdown(self) {
-        unimplemented!()
+        crate::core::shutdown();
     }
 
     /// A receiver on the broadcast event stream.
@@ -501,22 +502,25 @@ impl Core {
 
     /// Create a wallet; returns the words exactly once (PLAN §4.7).
     pub async fn create_wallet(&self, _req: CreateWallet) -> Result<WalletInfo, CoreError> {
-        unimplemented!()
+        crate::core::with_runtime(|rt| rt.create_wallet(&_req))
     }
 
     /// Restore from words|xpub|dumpwallet|wif (spec 13).
     pub async fn restore_wallet(&self, _req: RestoreWallet) -> Result<WalletInfo, CoreError> {
-        unimplemented!()
+        crate::core::with_runtime(|rt| rt.restore_wallet(&_req))
     }
 
     /// Unlock the vault for keychain operations.
     pub async fn unlock(&self, _password: SecretString) -> Result<(), CoreError> {
-        unimplemented!()
+        crate::core::with_runtime(|rt| rt.unlock(_password.as_bytes()))
     }
 
     /// Lock the vault (drops in-memory key material).
     pub async fn lock(&self) {
-        unimplemented!()
+        let _ = crate::core::with_runtime(|rt| {
+            rt.lock();
+            Ok(())
+        });
     }
 
     // queries
@@ -543,7 +547,13 @@ impl Core {
 
     /// A fresh receive address for the default account.
     pub async fn receive_address(&self, _label: Option<String>) -> Address {
-        unimplemented!()
+        // Precondition (v0): a started runtime with an open wallet — the
+        // frozen signature has no error channel, so a violated precondition
+        // fails loudly with the typed message (never secret material).
+        match crate::core::with_runtime(|rt| rt.receive_address(_label.as_deref())) {
+            Ok(addr) => addr,
+            Err(e) => panic!("receive_address precondition violated: {e}"),
+        }
     }
 
     // spending: build → review → confirm

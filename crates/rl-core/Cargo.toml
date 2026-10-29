@@ -14,6 +14,13 @@ zeroize = { workspace = true }
 # cargo-deny bans wildcard deps; a bare path dep reads as one — pin the
 # workspace version explicitly (all members share 0.0.0 via version.workspace).
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
+# P2-B4-1: the wallet-lane crates this runtime drives (PLAN §4.3 layering:
+# rl-core → rl-wallet + rl-store).
+rl-wallet = { path = "../rl-wallet", version = "0.0.0" }
+rl-store = { path = "../rl-store", version = "0.0.0" }
+# B1 exposes the raw connection for wallet-lane CRUD (rl-store db.rs);
+# rusqlite is the allowlisted workspace dep B1 pins — no new external crate.
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true
