@@ -1,0 +1,288 @@
+//! `HeaderChain` fork behaviour (proptest random forks), the ChainLock `pin`
+//! primitive ("never reorg below a pinned block", PLAN §5.4) exercised without
+//! real CLs, the nMinimumChainWork floor as a typed error, out-of-order
+//! arrival, and a random-corruption proptest for stored link bytes.
+
+use std::fs;
+use std::path::Path;
+
+use proptest::prelude::*;
+use rl_primitives::Hash256;
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::encoding::{Decodable, Decoder};
+use rl_spv::chain::{ChainError, HeaderChain, block_work, wire_to_display};
+use rl_spv::store::checkpoints::MAINNET;
+use rl_spv::store::{Store, StoreError, U256};
+
+const BITS: u32 = 0x2000_1fff; // per-block work 0x800 = 2048
+
+fn synth(prev: BlockHash, nonce: u64) -> BlockHeader {
+    // `prev` arrives in display byte order (what `hash()` returns); the wire
+    // field carries the reversal, which `HeaderChain`/`Store` normalize back
+    // on ingest.
+    BlockHeader {
+        version: 4,
+        prev_block: wire_to_display(&prev),
+        merkle_root: Hash256::of(&nonce.to_le_bytes()),
+        time: 1_700_000_000,
+        bits: BITS,
+        nonce: (nonce % 0x100_000_000) as u32,
+    }
+}
+
+fn build_branch(
+    chain: &mut HeaderChain,
+    from: BlockHash,
+    n: usize,
+    seed: u64,
+) -> Result<(Vec<BlockHash>, BlockHash), ChainError> {
+    let mut hashes = Vec::with_capacity(n);
+    let mut cur = from;
+    for i in 0..n {
+        let h = synth(cur, seed.wrapping_mul(1_000_003).wrapping_add(i as u64));
+        chain.connect(&h)?;
+        hashes.push(h.hash());
+        cur = h.hash();
+    }
+    Ok((hashes, cur))
+}
+
+/// Deterministic twin of the proptest: the strictly longer branch wins.
+#[test]
+fn fork_choice_picks_most_work_branch() {
+    assert_eq!(block_work(BITS), U256::from(0x800), "per-block work oracle");
+    let mut chain = HeaderChain::new();
+    let cp = MAINNET[0]; // 5145 anchor
+    chain.seed_checkpoint(cp).expect("seed 5145");
+
+    let (_, tip_a) = build_branch(&mut chain, cp.hash, 2, 7).expect("branch A");
+    let (_, tip_b) = build_branch(&mut chain, cp.hash, 5, 9).expect("branch B");
+    assert_eq!(chain.best_hash(), Some(tip_b), "longer branch wins");
+    chain.verify(tip_a).expect("branch A anchored");
+    chain.verify(tip_b).expect("branch B anchored");
+    assert_eq!(chain.best_chain().first().copied(), Some(tip_b));
+}
+
+proptest::proptest! {
+#[test]
+fn random_forks_most_work_wins(
+    len_a in 1usize..=10,
+    len_b in 1usize..=10,
+    seed in any::<u64>(),
+) {
+    let mut chain = HeaderChain::new();
+    let cp = MAINNET[0];
+    chain.seed_checkpoint(cp).expect("seed");
+    let (_, tip_a) = build_branch(&mut chain, cp.hash, len_a, seed).expect("A");
+    let (_, tip_b) = build_branch(&mut chain, cp.hash, len_b, seed.wrapping_add(1)).expect("B");
+
+    // Equal per-block work ⇒ more blocks = more work; ties keep the
+    // first-connected tip (A is connected first).
+    let want = if len_a >= len_b { tip_a } else { tip_b };
+    prop_assert_eq!(chain.best_hash(), Some(want));
+    chain.verify(tip_a).expect("A anchored");
+    chain.verify(tip_b).expect("B anchored");
+    prop_assert_eq!(chain.best_chain().first().copied(), Some(want));
+}
+}
+
+/// PLAN §5.4: pinning a block makes the fork choice refuse to orphan it.
+#[test]
+fn pin_refuses_reorg_below_it() {
+    let mut chain = HeaderChain::new();
+    let cp = MAINNET[0];
+    chain.seed_checkpoint(cp).expect("seed");
+
+    let (_, tip_a) = build_branch(&mut chain, cp.hash, 4, 7).expect("branch A");
+    chain.pin(tip_a).expect("pin tip A");
+    assert!(chain.is_pinned(tip_a));
+    assert!(matches!(
+        chain.pin(Hash256::of(b"unknown")),
+        Err(ChainError::UnknownNode { .. })
+    ));
+
+    // Branch B up to parity with A: equal work → no switch, pin untouched.
+    let mut b = cp.hash;
+    for i in 0..4 {
+        let h = synth(b, 1_000 + i);
+        chain.connect(&h).expect("connect B (parity)");
+        b = h.hash();
+    }
+    assert_eq!(chain.best_hash(), Some(tip_a), "tie keeps A");
+
+    // One block past parity: B strictly more work → must be refused.
+    let h = synth(b, 2_000);
+    match chain.connect(&h) {
+        Err(ChainError::ReorgBelowPin { pin, new_tip }) => {
+            assert_eq!(pin, tip_a);
+            assert_eq!(new_tip, h.hash());
+        }
+        other => panic!("expected ReorgBelowPin, got {other:?}"),
+    }
+    assert_eq!(chain.best_hash(), Some(tip_a), "best unchanged");
+
+    // Extending the pinned branch stays allowed and takes best.
+    let h2 = synth(tip_a, 3_000);
+    chain.connect(&h2).expect("extend A");
+    assert_eq!(chain.best_hash(), Some(h2.hash()));
+}
+
+proptest::proptest! {
+#[test]
+fn pin_never_orphaned(
+    pinned_at in 1usize..=5,
+    ext in 1usize..=5,
+    seed in any::<u64>(),
+) {
+    let mut chain = HeaderChain::new();
+    let cp = MAINNET[0];
+    chain.seed_checkpoint(cp).expect("seed");
+    let (a, _) = build_branch(&mut chain, cp.hash, pinned_at, seed).expect("branch A");
+    let pin = a[pinned_at - 1];
+    chain.pin(pin).expect("pin");
+
+    let mut b = cp.hash;
+    let mut refused = false;
+    for i in 0..(pinned_at + ext) {
+        let h = synth(b, seed.wrapping_add(1).wrapping_mul(1_000) + i as u64);
+        match chain.connect(&h) {
+            Ok(_) => {}
+            Err(ChainError::ReorgBelowPin { .. }) => refused = true,
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+        b = h.hash();
+        let best = chain.best_hash().expect("best exists");
+        prop_assert!(chain.is_ancestor(pin, best), "best left the pinned branch");
+    }
+    // B is strictly longer than A ⇒ at some point a switch was refused.
+    prop_assert!(refused);
+}
+}
+
+/// Out-of-order arrival: a grandchild may arrive before its parent; it stays
+/// unlinked (typed `NotAnchored` on verify) until the missing parent lands,
+/// then the branch anchors retroactively.
+#[test]
+fn out_of_order_arrival_anchors_later() {
+    let mut chain = HeaderChain::new();
+    let cp = MAINNET[0];
+    chain.seed_checkpoint(cp).expect("seed");
+
+    let h1 = synth(cp.hash, 11);
+    let h2 = synth(h1.hash(), 12);
+    chain.connect(&h2).expect("connect grandchild first");
+    assert!(chain.node(h2.hash()).unwrap().height.is_none(), "unlinked");
+    assert!(matches!(
+        chain.verify(h2.hash()),
+        Err(ChainError::NotAnchored { .. })
+    ));
+
+    chain.connect(&h1).expect("connect parent");
+    assert_eq!(chain.node(h2.hash()).unwrap().height, Some(5147));
+    chain.verify(h2.hash()).expect("anchored now");
+}
+
+/// The nMinimumChainWork floor is enforced as a typed error at both the
+/// seed path and the connect path — never a panic.
+#[test]
+fn work_floor_is_typed_error() {
+    // Seed path: anchor exactly at the floor height with too little work.
+    let mut c = HeaderChain::with_minimum(10, U256::from(10_000));
+    let h = synth(BlockHash::ZERO, 1);
+    let err = c
+        .seed_anchor(10, h.hash(), U256::from(9_999))
+        .expect_err("floor");
+    assert!(matches!(
+        err,
+        ChainError::BelowMinimumChainWork { height: 10, .. }
+    ));
+
+    // Connect path: cumulative work below the floor at the floor height.
+    let child = synth(h.hash(), 2); // 36_000 + 2_048 = 38_048 < 40_000
+    let mut c4 = HeaderChain::with_minimum(10, U256::from(40_000));
+    c4.seed_anchor(9, h.hash(), U256::from(36_000))
+        .expect("anchor");
+    let err = c4.connect(&child).expect_err("floor on connect");
+    assert!(matches!(
+        err,
+        ChainError::BelowMinimumChainWork { height: 10, .. }
+    ));
+    // The node is still recorded (unlinked), so later context can reuse it.
+    assert!(c4.node(child.hash()).is_some());
+}
+
+fn tiny_store_dir(name: &str) -> std::path::PathBuf {
+    // Unique per case: proptest cases run concurrently and must never share
+    // a store directory (one case's cold-open would wipe another's file).
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/p2a2-tests")
+        .join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+    let _ = fs::remove_dir_all(&d);
+    d
+}
+
+fn first_headers(n: usize) -> Result<Vec<BlockHeader>, String> {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/headers/genesis_2100.json");
+    let text = fs::read_to_string(&path).map_err(|e| format!("read vectors: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("parse vectors: {e}"))?;
+    let hs = v["headers"]
+        .as_array()
+        .ok_or_else(|| "headers array".to_string())?;
+    hs.iter()
+        .take(n)
+        .map(|e| {
+            let hex = e["header"]
+                .as_str()
+                .ok_or_else(|| "raw header hex".to_string())?;
+            let mut raw = [0u8; 80];
+            for k in 0..80 {
+                raw[k] = u8::from_str_radix(&hex[2 * k..2 * k + 2], 16)
+                    .map_err(|e| format!("hex byte: {e}"))?;
+            }
+            BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|e| format!("decode: {e}"))
+        })
+        .collect()
+}
+
+proptest::proptest! {
+#[test]
+fn corrupted_link_byte_random_rejected(
+    rec in 1usize..=2,
+    off in 0usize..32,
+    byte in any::<u8>(),
+) {
+    let dir = tiny_store_dir("proptest-corrupt");
+    let hs = first_headers(3).expect("vectors");
+    let mut store = Store::open_cold(&dir, 0).expect("cold");
+    for h in &hs {
+        store.append(h).expect("append");
+    }
+    store.close().expect("close");
+
+    let path = dir.join("headers.dat");
+    let mut buf = fs::read(&path).expect("read");
+    let pos = rec * 80 + 4 + off; // inside the record's prev_block field
+    let orig = buf[pos];
+    buf[pos] = byte;
+    fs::write(&path, buf).expect("corrupt");
+
+    let mut s2 = Store::open(&dir).expect("reopen");
+    if byte == orig {
+        s2.check_links().expect("unchanged byte: ok");
+    } else {
+        match s2.check_links() {
+            Err(StoreError::BrokenLink { .. })
+            | Err(StoreError::CorruptRecord { .. }) => {}
+            other => panic!("expected a link error, got {other:?}"),
+        }
+    }
+}
+}
