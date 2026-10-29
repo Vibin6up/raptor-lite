@@ -1,0 +1,15 @@
+# P2-B3 — Importers: dumpwallet / WIF / birthday
+
+crates/rl-wallet/src/import/**
+crates/rl-wallet/src/lib.rs
+crates/rl-wallet/fuzz/**
+crates/rl-wallet/tests/import_vectors.rs
+test-vectors/dumpwallet/**
+tools/suites/fuzz-smoke.sh
+Cargo.lock
+# Vector LOCK re-generated with `cargo xtask vectors lock` after adding
+# test-vectors/dumpwallet/** (P2-B2 precedent; xtask lock_unchanged allows
+# this for cards owning test-vectors/**):
+test-vectors/LOCK.sha256
+# the owns file itself (P0-01 precedent):
+.cards/P2-B3.owns

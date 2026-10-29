@@ -1,0 +1,11 @@
+# Wallet dump created by Raptoreum Core v2.0.04.01-unk
+# * Created on 2026-10-29T16:15:15Z
+# * Best block at time of backup was 0 (b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0),
+#   mined on 2021-02-26T20:00:00Z
+
+L5JX8TMbaEnxUKXVphcdLv9jWCZZxegbg31tri2HPXqMR3rTGod4 2020-09-13T12:26:40Z label=legacy%20import # addr=RQLMm7WvXw6Cx7FogCP5D8ydNtfiGiDu9s
+KyUTgcaZad9s1uWqTqGrUnq3VAMgFXDRqJKHbD5vnMrHCmPD3pkW 2020-09-14T12:26:40Z label=second%20legacy # addr=RDwVL9GMJBKofJM4sA7T8aMwRnd3seDzBC
+L3ni815JuSVygKzD2mAxz3XTZtZYwP1dorpfbtR6J5hkckN74ScD 2026-10-29T16:15:15Z reserve=1 # addr=R9vUBwYe83pQHFSKM7bowuqKEjYFSzP86G
+
+
+# End of dump
