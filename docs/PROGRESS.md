@@ -76,10 +76,44 @@ orchestrator cleanup not needed). New env `run-1793079441` (5 nodes, mocktime ON
 pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01:05: P0-04-F DONE 00:16 @
 `260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
+## Roles — READ FIRST (Michael, 2026-10-28; restated 2026-10-29 07:40)
+
+From Phase 2 on, card TEXT belongs to Claude and the BOARD belongs to Hermes. This
+overrides every older "orchestrator spawns fix card" / "self-created pair" entry further
+down this file (those are Phase 0/1 history, not current procedure).
+
+- **Claude** (Opus, Michael's Claude Desktop session) writes and changes ALL card text:
+  phase cards, fix cards (`-F`), re-review cards (`-R2`), titles and bodies.
+- **Hermes** (the live session AND the hourly cron) runs the board: dispatch, lane
+  rebalancing, monitoring, merging a branch into main on a CLEAN verdict, local-bare
+  pushes, PROGRESS.md, Discord reports.
+- **On CHANGES REQUESTED, Hermes does NOT** create fix or re-review cards, does NOT run
+  `kanban create` or `kanban edit --title/--body` for them, and does NOT merge that
+  branch. It posts one Discord line for Michael — `P2-X-R: CHANGES REQUESTED, verdict =
+  comment <id>; waiting on Claude's fix card` — and carries on with the rest of the board.
+- **Never retype or paraphrase a finding.** Cite a verdict by card id + comment id. If
+  text is needed, copy it from `kanban show`, never from memory.
+  Why: at 06:00 on 2026-10-29 the cron cut P2-A1-F / P2-B1-F with "verbatim" findings
+  that do not exist in the code (a `p2p.rs` file, an `rl-transport` crate, TLV padding
+  frames in `backup`). The workers caught it and fixed the real findings, but both
+  re-review cards checked the invented ones and had to be held and rewritten.
+- **A card blocked with "HOLD by Claude"** stays blocked until Claude unblocks it. Do not
+  unblock, edit, replace or archive it.
+- Unsure whether something is card text or board work → ask Michael on Discord.
+
 ## TL;DR — resume in 60s
+- **07:40 10-29 — Claude correction (Michael's call):** the 06:00 fix cards quoted findings
+  that do not exist (see Roles above). A1-F `5f81baeb` and B1-F `4de92f24` fixed the REAL
+  findings (comments 170 / 171). Claude held A1-R2 `t_9ab9f43a` and B1-R2 `t_9ab5d746` to
+  rewrite them against those real fixes, and is adding **P2-B1-F2** — vault KDF back to
+  PLAN §6.2's 64 MiB / t=3 / p=1 (B1 lowered it to 32 MiB / t=1 on a debug-build timing)
+  with the KDF params stored in the blob. **B1 stays UNMERGED until B1-R2 is CLEAN on
+  B1-F + B1-F2** (Michael). The R2s become parents of A5-1 / B4-1 / P2-I so nothing
+  downstream starts on an unmerged branch.
 - **P2 WAVE 1 COMPLETE + WAVE 2 LAUNCHED (06:00 10-29):** all five wave-1 builds done; reviews
-  A2-R CLEAN / B2-R CLEAN / A1-R CHANGES REQUESTED (F1: handshake-fail drops a live peer) /
-  B1-R CHANGES REQUESTED (F1: backup::decode panics on encode's own trailing padding frame).
+  A2-R CLEAN / B2-R CLEAN / A1-R CHANGES REQUESTED (F1 = comment 170: the ≤2-per-/16 cap
+  was relaxed when no other /16 remained) / B1-R CHANGES REQUESTED (F1 = comment 171:
+  `backup::decode` integer-overflow panic on a crafted declared length ≥ u64::MAX−51).
   Coordinator merged A2 (`bdff5996`) + B2 (`8397baed` + lock fixup `6232509b`) into main
   (now `6232509b` on local bare) and unblocked **A3 (gpu0) + B3 (gpu1)** — both ready. Fix cycles
   cut: A1-F `t_66a33d56` (gpu0) → A1-R2 `t_9ab9f43a` (gpu1); B1-F `t_a87b2511` (gpu1) → B1-R2
@@ -452,6 +486,8 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   lanes; the idle ends when P0-04 lands (P0-04-R, 52).
 
 ## Coordinator check-in (standing, added 2026-10-26 ~19:05)
+
+**Card text (fix cards, re-reviews, bodies, titles) is Claude's, not the coordinator's — see "Roles — READ FIRST" at the top.**
 - Hourly cron `raptor-lite hourly worker check` (job `c39f504a2cfb`) fires **on the
   hour**: reads this file first, checks what each worker is actually doing, gives
   direction via `kanban_comment` only when needed, posts a tight status to Discord
@@ -489,8 +525,9 @@ budget.
 - CLI kanban commands need `HERMES_KANBAN_BOARD=raptor-lite` (no `--board` flag);
   `reassign <task> <profile>` moves a ready card between lanes.
 - Review verdicts: Clean → `kanban_complete` {approved:true}. Problems → failing tests
-  + comment + `kanban_block` changes-requested → orchestrator spawns fix card + fresh
-  re-review (max 2 fix rounds, then human). Re-reviews cross-assigned (fix on gpu1 →
+  + comment + `kanban_block` changes-requested → coordinator reports the verdict
+  comment id to Michael; **Claude writes the fix card + fresh re-review** (Roles, top of
+  file — the coordinator never writes card text). Max 2 fix rounds, then human. Re-reviews cross-assigned (fix on gpu1 →
   re-review on gpu0) for independent verification.
 
 ## Resume steps (fresh /new session)
