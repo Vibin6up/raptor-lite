@@ -1901,9 +1901,10 @@ A2, A1-1, B1, B2.
   9d8f0318) → P2-B1-R2 t_9ab5d746 (gpu0 — opposite lane, p90, parent-gated). Cross-lane rule held
   (fix on build lane, re-review opposite). Round cap 2 — a NOT-clean R2 escalates to Michael, no
   round-2 fix.
-- **Lanes:** gpu0 queue A3 (92) → A1-F (90) → B1-R2 (90, gated) → B3-R (79); gpu1 queue B3 (96) →
-  B1-F (95) → A1-R2 (90, gated) → B4-1 (94, gated on B3-R). Both lanes fill immediately — no
-  starvation, no rebalance.
+- **Lanes:** dispatcher took the fix cards first (they went ready at creation, ahead of the
+  unblock): gpu0 running **A1-F** (run 155) with A3 (92) queued; gpu1 running **B1-F** (run 154)
+  with B3 (96) queued. Then the R2 re-reviews (gated on the fixes): gpu0 B1-R2 (90) → B3-R (79);
+  gpu1 A1-R2 (90) → B4-1 (94, gated on B3-R). Cross-lane rule held; no starvation, no rebalance.
 - **Node pid 920:** tip **1,461,237** (+44 since 04:00), vp 0.9999992 — healthy, keep running.
   Regtest env run-1793254674 (5 nodes, up since ~02:18) still running — harmless, may serve
   upcoming gates; left untouched.
