@@ -1756,3 +1756,42 @@ A2, A1-1, B1, B2.
   p2-a2-store + p2-b1-store.
 - **Standing for Michael:** no new asks — GitHub sync was completed 16:45 (@
   ae59809f); next GitHub push becomes owed once wave 1 merges onto main.
+
+## 23:00 — hourly check (cron): wave-1 handoff — B1 DONE (`9d8f0318`), B2 live; A2 in checkpoint-oracle phase
+- **P2-B1 (t_9eb55a65, gpu1, run 137) DONE 22:31** — commit **`9d8f0318`** on
+  `swarm/p2-b1-store` (base ff'd to `e3a78017` pre-commit per the card recipe):
+  rl-store is the secrets-at-rest layer — wallet.sqlite schema (WAL, A2-style
+  schema_version ledger), Argon2id→XChaCha20-Poly1305 encrypted vault, portable
+  backup; G0 green per the completion summary.
+- **P2-B1-R (t_41026714, gpu0, p83) auto-promoted → READY** — workspace_kind=dir
+  at `.worktrees/p2-b1-store` (the build worktree itself — no stale-base risk),
+  opposite lane from B1 ✓. Queued behind A1-1 on gpu0.
+- **P2-A2 (t_c69b7923, gpu0, run 136, since 21:55, ~70 min):** checkpoint-oracle
+  phase in scratch `p2a2/` — fetch 22:17; `scan_blocks.py` failed 22:25 ("only
+  reached chain height -1"), recovered via `fetch_final.py` →
+  `checkpoint_data.json` @22:38 (Core's 5 checkpoints pulled from the live node
+  over cookie-auth RPC); `work_probe.py` @22:48 pinning the exact per-block work
+  formula (bits→target verified against the node). Heartbeats fresh ~60 s,
+  process alive (pid 2103), last artifact ~16 min old — NOT stuck (90-min rule).
+  Worktree clean at base = normal, vectors-before-code ordering.
+- **P2-B2 (t_2ddd4bc9, gpu1, run 138, since 22:31):** implementing the key layer —
+  rl-wallet dep block + `src/keys/` (mnemonic/derivation/watch-only/imported/gap)
+  + `test-vectors/keys/` generated with the cached raptoreumd (regtest oracle
+  shut down cleanly 22:52; mainnet `-connect=0` oracle 23:00); heartbeats fresh,
+  process alive (pid 20481). Uncommitted WIP by design (one commit at DoD).
+- **Lanes:** gpu0 = A2; ready queue A1-1 (t_a342dd1e, p96, worktree
+  `p2-a1-transport`) → B1-R (p83). gpu1 = B2; A2-R (t_a73d63af, dir-kind at
+  `p2-a2-store`) auto-promotes when A2 lands. Both lanes busy — no rebalance;
+  B1-R stays on gpu0 (cross-review independence, never toward the builder).
+- **Node pid 920:** tip **1,461,041** (+25 since 22:00), verificationprogress
+  0.9999998, IBD=false — healthy, keep running.
+- **Repo:** main == local bare @ `e3a78017` (this tick's note commits on top);
+  worktrees = main + `p2-a2-store` (clean @ base) + `p2-b1-store` @ `9d8f0318`
+  + `p2-b2-keys` (active WIP).
+- **Ops note:** this tick's kanban_list payload garbled A2's id once (rendered
+  `t_c69b7813`, priority 100→90); board DB + kanban_show agree A2 =
+  **t_c69b7923** — trust the DB / show over list renders when they disagree.
+- **Direction given: none.** No unblocks owed (A2-R parent-gated on A2), no
+  closes due (no converged review pair yet).
+- **For Michael:** no new asks — GitHub sync done 16:45; next push owed when
+  wave 1 merges onto main.
