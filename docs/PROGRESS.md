@@ -1729,3 +1729,30 @@ A2, A1-1, B1, B2.
 - **Standing for Michael/Claude:** cards are cut but PARKED — on sign-off
   (Claude re-verify + Michael), unblock wave 1 (A2, A1-1, B1, B2); the rest stay
   parent-gated/parked. Do not unblock preemptively.
+
+## 22:00 — hourly check (cron): P2 wave 1 LIVE on both lanes — sign-off gate cleared 21:54; host rebooted ~21:49
+- **Board:** 93 total = 61 done + 6 archived + 26 P2 — now **2 running / 2 ready**:
+  P2-A2 t_c69b7923 (gpu0, run 136, since 21:55) and P2-B1 t_9eb55a65 (gpu1, run 137,
+  since 21:55) RUNNING; P2-A1-1 t_a342dd1e (gpu0, p96) + P2-B2 t_2ddd4bc9 (gpu1, p98)
+  READY — auto-promote when A2/B1 land (lane concurrency 1).
+- **Since 20:00 (live session):** the sign-off gate cleared — comment "UNBLOCK: P2
+  sign-off — releasing wave 1" (21:54:56) unblocked wave 1; dispatcher cut
+  `.worktrees/p2-a2-store` + `.worktrees/p2-b1-store` (branches swarm/*, base main @
+  5c738c77) and claimed both runs at 21:55.
+- **WSL VM rebooted ~21:49** (uptime 16 min at check) — same pattern as the Oct 26
+  17:02 reboot. Mainnet node back: pid **920** (was 335457), same datadir
+  ~/.cache/raptor-lite/p0-04-node, same 12× -addnode line, tip **1,461,016** (+58
+  since 20:00), verificationprogress 0.9999993 — healthy and advancing (no IBD field
+  at this tip = caught up). Worker processes came back clean (pids 2103/2112).
+- **Workers:** A2 (gpu0) ~10 min in — worktree still clean, early spec-read/TDD phase
+  (headers.dat + chain.sqlite + HeaderChain card); heartbeats ~60 s, fresh. B1 (gpu1)
+  same age, already implementing — rl-store Cargo.toml dep block + new error.rs +
+  .cards/P2-B1.owns (wallet DB + vault card); heartbeats fresh. Both on the correct
+  cards, no drift, no stuck signals (stuck = process gone OR 90+ min silent — neither).
+- **Direction given: none.** No rebalance (both lanes busy), no unblocks owed (wave 2
+  is lane-gated behind A2/B1), no closes due (no review pairs yet — A2-R t_a73d63af /
+  B1-R t_41026714 still gated).
+- **Repo:** main == local bare @ `5c738c77`; main checkout clean; worktrees = main +
+  p2-a2-store + p2-b1-store.
+- **Standing for Michael:** no new asks — GitHub sync was completed 16:45 (@
+  ae59809f); next GitHub push becomes owed once wave 1 merges onto main.
