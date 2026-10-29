@@ -1795,3 +1795,33 @@ A2, A1-1, B1, B2.
   closes due (no converged review pair yet).
 - **For Michael:** no new asks — GitHub sync done 16:45; next push owed when
   wave 1 merges onto main.
+
+## 02:00 — hourly check (cron): B2 landed (`871e48db`) after 3rd attempt; A2 run 142 mid compile-fix loop
+- **P2-B2 (t_2ddd4bc9, gpu1) DONE 00:02** — 3rd attempt (run 141, started 23:56)
+  landed the mechanical tail from its 138/139 cap handoffs: Hash160
+  reversed-byte fix → build → test → 50 vectors locked → commit **`871e48db`**
+  on `swarm/p2-b2-keys` ("[P2-B2] rl-wallet: keychain — BIP39/32/44 + watch-only
+  + imported ingest"); worktree clean. The 00:00 watch item (third 128-cap →
+  park + escalate) resolved without escalation.
+- **P2-A2 (t_c69b7923, gpu0, run 142, since 01:08, ~55 min):** 3rd attempt (136
+  and 140 both capped). All source/test files now written (store + chain +
+  8-vector roundtrip + proptest forks; memmap2 dropped for std::fs — ERRATA
+  entry added), in the compile-fix loop on the two knowns from the run-140
+  handoff (chain_forks `proptest!` regression + one stale assert). Heartbeats
+  fresh ~60 s, process alive. Tail is short — should land this run; if run 142
+  caps a 3rd time → park + escalate to Michael per the P2 cap rule.
+- **Lanes:** gpu1 idle BY DESIGN — its next card A2-R (t_a73d63af) auto-promotes
+  when A2 lands. gpu0 ready queue: A1-1 (t_a342dd1e, p96) → B1-R (t_41026714,
+  p83) → B2-R (t_995bb146, p81, just promoted by B2's completion); B3
+  (t_f6bfb15b) stays parent-gated on B2-R. Cross-review placement intact
+  (B1-R/B2-R on gpu0, opposite their gpu1 builds) — no rebalance.
+- **Node pid 920:** tip **1,461,132** (+91 since 23:00; +53 since 00:00),
+  verificationprogress 0.9999998 — healthy, keep running. A transient regtest
+  raptoreumd (18555/18556) seen earlier has exited; mainnet node is the only
+  raptoreumd running.
+- **Repo:** main == local bare @ `eef75b98`; wave-1 branch commits (B1
+  `9d8f0318`, B2 `871e48db`) await CLEAN reviews before merge; A2 uncommitted
+  by design (one commit at DoD).
+- **Direction given: none.** A2 is tracking the precise run-140 handoff with no
+  drift; no unblocks owed, no closes due (no converged review pair yet).
+- **For Michael:** no new asks — next GitHub push still owed when wave 1 merges.
