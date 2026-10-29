@@ -1,2 +1,19 @@
-#![forbid(unsafe_code)]
 //! raptor-lite-cli: every feature scriptable, --json output (PLAN §4.2).
+//!
+//! Layering (PLAN §4.3): this crate depends only on `rl-core` (plus the
+//! allowlisted `clap`/`serde_json`/`tokio`); the wallet itself is reached
+//! exclusively through the frozen `rl_core::api` surface.
+//!
+//! Exit codes (documented in the `--help` epilogue):
+//! - `0` ok
+//! - `1` usage error (clap argument errors, missing input, invalid name)
+//! - `2` vault / wrong password
+//! - `3` store error (I/O, no wallet, wallet already exists, runtime)
+//! - `4` import parse error (restore/import source content is malformed)
+
+#![forbid(unsafe_code)]
+
+mod cli;
+mod storefile;
+
+pub use cli::run;

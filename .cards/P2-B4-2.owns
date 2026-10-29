@@ -1,0 +1,9 @@
+# P2-B4-2 — rl-cli v0 + assert_cmd suite (card body "Owns")
+crates/rl-cli/src/**
+crates/rl-cli/Cargo.toml
+crates/rl-cli/tests/**
+Cargo.lock
+# Shared tracking doc: only the P2-B4-2 ERRATA entry (append-only).
+docs/spec/ERRATA.md
+# Contract decision 2026-10-29 (card body): the rl-core re-export block only.
+crates/rl-core/src/lib.rs

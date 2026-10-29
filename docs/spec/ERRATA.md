@@ -106,3 +106,27 @@ Action: rl-p2p's handshake now (de)serializes `version` with 26-byte
         regtest harness (run-1793254674, ports 12934–12938) → 5/5
         handshakes succeeded, exit 0. The session.rs `Version` codec
         (post-handshake context) is untouched — out of this card's owns.
+
+### 2026-10-29 — rl-cli cannot construct `CoreConfig`: `Chain` is not re-exported from `rl-core` (card: P2-B4-2)
+Spec:  PLAN §4.3 layering says `rl-cli` (and `rl-gui`) depend **only** on
+        `rl-core`; §4.7 freezes `Core::start(cfg: CoreConfig)` with
+        `CoreConfig.network: Chain` (`rl_primitives::network::Chain`).
+Code:  `rl-core`'s public surface is `pub mod api` only (lib.rs); `api.rs`
+        imports `Chain` privately and re-exports nothing (no `pub use`
+        anywhere in crates/rl-core/src/). With no re-export, a
+        layering-conformant consumer cannot name `Chain`, cannot construct
+        `CoreConfig`, and therefore cannot start the runtime — the same gap
+        would hit `rl-gui` in P5. (Related, smaller: printing an address
+        needs `Params` for `Address::display(&Params)`.)
+Action: RESOLVED (2026-10-29): option (a) + tokio rt, per Claude's
+        decision on the card. `crates/rl-core/src/lib.rs` now re-exports
+        the boundary types the `api` surface names (plus `Params` for
+        `Address::display`): `Address`, `BlockHash`, `Chain`, `Params`,
+        `AssetMeta`, `AssetTransfer`, `Txid` — additive only, `api.rs`
+        untouched, no signature change; consumers (rl-cli, later
+        rl-gui) stay on `rl-core` only (PLAN §4.3). `rl-cli` drives the
+        async surface with one current-thread tokio runtime (`rt`
+        feature, workspace pin 1.54 — allowlisted) built in-process;
+        `Core::start` is called outside any `block_on`. The assert_cmd
+        e2e suite enforces the create → address → restore (generated
+        dump) → address-sequence-continues chain plus all exit codes.

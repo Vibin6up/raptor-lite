@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-//! raptor-lite-cli binary entry point.
-//! CLI v0 lands in P2-B4 (PLAN §11); every feature scriptable with --json.
-fn main() {
-    println!("raptor-lite-cli: not implemented until P2-B4");
+//! raptor-lite-cli binary entry point (thin — logic lives in `rl_cli`).
+//! Every feature scriptable with `--json` (PLAN §4.2); exit codes are
+//! documented in the `--help` epilogue.
+fn main() -> std::process::ExitCode {
+    rl_cli::run()
 }
