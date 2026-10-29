@@ -1,7 +1,7 @@
 # P1-CHECKLIST — tracked `unimplemented!()` bodies from the P0-06 contract freeze
 
 **Frozen by:** card P0-06 (contract freeze, 2026-10-26).
-**Total bodies:** **18** — 1 in `crates/rl-primitives/src/`, 17 in `crates/rl-core/src/api.rs`.
+**Total bodies:** **17** — all 17 in `crates/rl-core/src/api.rs`.
 
 This is the single authorized exception to AGENTS.md rule 2 (no
 `unimplemented!()`). P0-06 freezes the §3 type shapes and the PLAN §4.7 API
@@ -27,12 +27,6 @@ corresponding rows when it lands.
    pass with your rows gone.
 4. Do not delete rows for other cards' items; do not weaken a body into a
    weaker stub.
-
-## rl-primitives — 1 bodies
-
-### `crates/rl-primitives/src/block.rs` (1)
-
-| 74 | `check_pow` (hash ≤ target) | P2-A3 |
 
 ## rl-core — 17 bodies
 
@@ -63,8 +57,7 @@ corresponding rows when it lands.
 | Card | Bodies | Module scope |
 |---|---|---|
 
-| P2-A3 | 1 | `check_pow` (DGW engine) |
 | P2-B4 | 6 | `Core` runtime v0: start/shutdown + wallet lifecycle |
 | P3-B3 | 3 | draft/confirm spending |
 | P3-B4 | 8 | spv↔wallet wiring: queries, snapshot, subscribe, settings |
-| **Total** | **18** | |
+| **Total** | **17** | |

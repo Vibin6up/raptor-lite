@@ -130,7 +130,32 @@ pub fn target_from_bits(bits: u32) -> [u8; 32] {
 /// Check that a GhostRider hash is below the compact target (spec 03).
 /// Frozen shape; P2-A3 implements alongside the DGW engine.
 pub fn check_pow(_pow_hash: &Hash256, _bits: u32) -> bool {
-    unimplemented!()
+    // Port of Core's CheckProofOfWork (src/pow.cpp @ 458a069): expand the
+    // target with arith_uint256::SetCompact's exact rules (see
+    // `target_from_bits`) and fail closed on a negative, zero, or
+    // overflowing nBits before comparing values. The additional
+    // `bnTarget > powLimit` bound is enforced by the policy layer (P2-A4),
+    // which holds the chain params this frozen signature has no room for.
+    let exp = _bits >> 24;
+    let word = _bits & 0x007f_ffff;
+    let f_negative = word != 0 && _bits & 0x0080_0000 != 0;
+    let f_overflow =
+        word != 0 && (exp > 34 || (exp > 33 && word > 0xff) || (exp > 32 && word > 0xffff));
+    if f_negative || f_overflow {
+        return false;
+    }
+    let target = target_from_bits(_bits);
+    if target.iter().all(|&b| b == 0) {
+        return false;
+    }
+    // `Hash256` stores the digest in wire (little-endian) order while the
+    // expanded target is big-endian: reverse before comparing values
+    // (AGENTS.md rule 7 — display-order or raw-`inner()` comparison would be
+    // wrong, the P0-07 SML gotcha).
+    let mut hash_be = *_pow_hash.as_bytes();
+    hash_be.reverse();
+    // Core: `if (UintToArith256(hash) > bnTarget) return false;` — equality passes.
+    hash_be.cmp(&target).is_le()
 }
 
 #[cfg(test)]

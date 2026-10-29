@@ -1,0 +1,11 @@
+crates/rl-spv/src/pow/**
+crates/rl-spv/src/lib.rs
+crates/rl-spv/tests/**
+crates/rl-primitives/src/block.rs
+# No new deps: ruint/proptest/serde_json are already rl-spv deps (P2-A2).
+# Listed so a lockfile-only drift cannot trip the owned check:
+Cargo.lock
+.cards/P2-A3.owns
+
+# Shared tracking doc — only row 74 + the counters it changes (rule 12).
+docs/spec/P1-CHECKLIST.md
