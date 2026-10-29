@@ -187,3 +187,57 @@ fn non_backup_file_rejected_by_magic() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Craft a minimal 52-byte envelope: magic + format version 1 + declared
+/// payload length + 32 zero checksum bytes. The length check is the one that
+/// must reject these files, so the checksum bytes are never reached.
+fn crafted_envelope(declared: u64) -> Vec<u8> {
+    let mut v = Vec::with_capacity(backup::HEADER_LEN + backup::CHECKSUM_LEN);
+    v.extend_from_slice(backup::MAGIC);
+    v.extend_from_slice(&backup::FORMAT_VERSION.to_le_bytes());
+    v.extend_from_slice(&declared.to_le_bytes());
+    v.extend_from_slice(&[0_u8; backup::CHECKSUM_LEN]);
+    v
+}
+
+#[test]
+fn decode_rejects_oversized_declared_length_with_typed_error() {
+    // P2-B1-R F1: the length field is disk-supplied. A crafted `declared` in
+    // [u64::MAX - 51, u64::MAX] overflowed the usize length check in debug
+    // builds (panic: attempt to add with overflow) instead of failing closed
+    // with the typed error (AGENTS rule 5). Every value in and around the
+    // former panic window must return BackupError::Truncated.
+    for declared in [
+        u64::MAX,      // former panic (debug overflow)
+        u64::MAX - 51, // former panic (debug overflow)
+        u64::MAX - 52, // boundary: typed pre-fix, pinned here
+        u64::MAX - 53, // just below the boundary
+        1024,          // plainly wrong length
+    ] {
+        let err = backup::decode(&crafted_envelope(declared)).unwrap_err();
+        match &err {
+            BackupError::Truncated => {}
+            other => panic!("declared={declared}: expected Truncated, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn encode_decode_round_trips_payloads_of_all_lengths() {
+    // Every file `encode` emits must decode back to exactly its payload.
+    // The envelope has no padding: the encoded length is exactly
+    // header + payload + checksum for every n, so odd lengths (e.g. 7) and
+    // the 64-byte case round-trip byte-identically.
+    for n in 0..=64_usize {
+        let payload: Vec<u8> = (0..n).map(|i| (i * 31 + 7) as u8).collect();
+        let encoded = backup::encode(&payload);
+        assert_eq!(
+            encoded.len(),
+            backup::HEADER_LEN + n + backup::CHECKSUM_LEN,
+            "envelope must be exactly header + payload + checksum (no padding), n={n}"
+        );
+        let decoded =
+            backup::decode(&encoded).unwrap_or_else(|e| panic!("decode failed for n={n}: {e:?}"));
+        assert_eq!(decoded, payload.as_slice(), "round-trip mismatch at n={n}");
+    }
+}

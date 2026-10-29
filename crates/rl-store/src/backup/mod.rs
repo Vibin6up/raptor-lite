@@ -47,7 +47,9 @@ pub fn encode(payload: &[u8]) -> Vec<u8> {
 /// Parse and verify a backup envelope; returns the database file image.
 /// Fails closed: bad magic, unknown version, length mismatch or checksum
 /// mismatch are all distinct typed errors — the payload is never returned
-/// unverified.
+/// unverified. The disk-supplied length field is compared with checked
+/// arithmetic, so a crafted oversized value can only ever yield
+/// `BackupError::Truncated`, never a panic (AGENTS rule 5).
 pub fn decode(file: &[u8]) -> Result<&[u8], BackupError> {
     if file.len() < HEADER_LEN + CHECKSUM_LEN {
         return Err(BackupError::Truncated);
@@ -61,10 +63,21 @@ pub fn decode(file: &[u8]) -> Result<&[u8], BackupError> {
     }
     let mut len_bytes = [0_u8; 8];
     len_bytes.copy_from_slice(&file[12..20]);
-    let declared = u64::from_le_bytes(len_bytes) as usize;
-    if file.len() != HEADER_LEN + declared + CHECKSUM_LEN {
+    // The length is disk-supplied: compare in u64 with checked arithmetic so
+    // a crafted `declared` near u64::MAX is rejected with the typed error
+    // instead of overflowing the usize length check (P2-B1-R F1; AGENTS rule
+    // 5 — never panic on data from disk).
+    let declared = u64::from_le_bytes(len_bytes);
+    let total = match declared.checked_add((HEADER_LEN + CHECKSUM_LEN) as u64) {
+        Some(t) => t,
+        None => return Err(BackupError::Truncated),
+    };
+    if total != file.len() as u64 {
         return Err(BackupError::Truncated);
     }
+    // `total == file.len()` proves `declared < total <= usize::MAX`, so this
+    // cast cannot truncate.
+    let declared = declared as usize;
     let payload = &file[HEADER_LEN..HEADER_LEN + declared];
     let mut checksum = [0_u8; CHECKSUM_LEN];
     checksum.copy_from_slice(&file[HEADER_LEN + declared..]);
