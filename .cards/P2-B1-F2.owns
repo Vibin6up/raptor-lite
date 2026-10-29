@@ -1,0 +1,13 @@
+# P2-B1-F2 — rl-store: vault KDF back to PLAN §6.2 (64 MiB, t=3) + KDF params in the blob header
+# Same globs as the build card, plus the root Cargo.toml (the profile.dev.package
+# override block) and the earlier .cards files: the branch tip still carries
+# P2-B1's and P2-B1-F's .owns (unmerged), which the owned-files check sees in
+# the merge-base diff. P2-B1-F2.owns itself is exempt by the gate.
+crates/rl-store/src/**
+crates/rl-store/Cargo.toml
+crates/rl-store/tests/**
+docs/adr/ADR-0005.md
+Cargo.toml
+Cargo.lock
+.cards/P2-B1.owns
+.cards/P2-B1-F.owns
