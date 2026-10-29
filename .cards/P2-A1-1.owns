@@ -1,0 +1,14 @@
+# P2-A1-1 — rl-p2p transport: TCP/SOCKS5 + handshake + p2p_probe
+
+crates/rl-p2p/src/peer/**
+crates/rl-p2p/src/bin/p2p_probe.rs
+crates/rl-p2p/src/lib.rs
+crates/rl-p2p/Cargo.toml
+# tokio + tokio-socks (both allowlisted) change the workspace lockfile:
+Cargo.lock
+# Rule-11 duty: Core's version message uses 26-byte CAddress (stream version
+# INIT_PROTO_VERSION=209 < CADDR_TIME_VERSION) plus the full 11-field tail —
+# divergence vs. the 30-byte assumption recorded in the errata:
+docs/spec/ERRATA.md
+# the owns file itself (P0-01 precedent):
+.cards/P2-A1-1.owns

@@ -7,6 +7,10 @@ description = "Raptor Lite P2P wire message framing and payload codecs (spec 10)
 
 [dependencies]
 thiserror = { workspace = true }
+# P2-A1-1: live wire for the codecs — tokio TCP + SOCKS5 proxy (PLAN §5.3;
+# both allowlisted in deps-allowlist.toml, no new deps).
+tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
+tokio-socks = { workspace = true }
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 
 [lints]
