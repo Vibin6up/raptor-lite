@@ -77,6 +77,14 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
 `260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
 
 ## TL;DR — resume in 60s
+- **P2 WAVE 1 COMPLETE + WAVE 2 LAUNCHED (06:00 10-29):** all five wave-1 builds done; reviews
+  A2-R CLEAN / B2-R CLEAN / A1-R CHANGES REQUESTED (F1: handshake-fail drops a live peer) /
+  B1-R CHANGES REQUESTED (F1: backup::decode panics on encode's own trailing padding frame).
+  Coordinator merged A2 (`bdff5996`) + B2 (`8397baed` + lock fixup `6232509b`) into main
+  (now `6232509b` on local bare) and unblocked **A3 (gpu0) + B3 (gpu1)** — both ready. Fix cycles
+  cut: A1-F `t_66a33d56` (gpu0) → A1-R2 `t_9ab9f43a` (gpu1); B1-F `t_a87b2511` (gpu1) → B1-R2
+  `t_9ab5d746` (gpu0); both branches stay unmerged until their R2 is CLEAN. Node pid 920 tip
+  **1,461,237**, vp 0.9999992 — healthy.
 - **P1 WAVE 1 RUNNING — crash loop fixed (10:20):** Vibin GO'd Phase 1 via Discord 09:42 (out
   hours; GO also satisfied the parked `t_eb79b420` unblock condition). Kickoff live session created
   6 build cards (P1-A1/A2/A3 on gpu0, B1/B2/B3 on gpu1) + 5 review cards + P1-GATE-HARDEN unblock
@@ -187,6 +195,12 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
   deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
   enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` RUNNING on gpu0 (run 64 since
   06:02, heartbeats fresh)** — round 2 of max 2; any further findings escalate to the human.
+- **Lane balance (06:00 10-29):** gpu0 = P2-A3 t_b131161c (p92, unblocked this tick — base check now
+  passes vs main `6232509b`) → P2-A1-F t_66a33d56 (p90) → P2-B1-R2 t_9ab5d746 (p90, gated on B1-F) →
+  P2-B3-R t_e0c16469 (p79). gpu1 = P2-B3 t_f6bfb15b (p96, unblocked this tick) → P2-B1-F t_a87b2511
+  (p95) → P2-A1-R2 t_9ab9f43a (p90, gated on A1-F) → P2-B4-1 t_61cfb44a (p94, gated on B3-R).
+  Cross-lane rule held (fixes on build lane, re-reviews opposite). Both lanes fill immediately —
+  no rebalance. Node pid 920 tip **1,461,237**. — previous
 - **Lane balance (10:0x):** gpu1 = **P1-G t_4d7ad1c0 RUNNING run 129 (since 09:56)** — run 128 hit the
   128 cap at 09:56 with a clean handoff (RETRY-NOTES-p1-g.md at repo root); run 129 landed the last
   fix (cs.rs read_compact_size strict non-canonical rejection + regression tests, fuzz crash
@@ -1850,3 +1864,51 @@ A2, A1-1, B1, B2.
   B2 `871e48db`, A2 `1bb2ee2b` — all await CLEAN reviews before merge.
 - **Direction given: none.** No unblocks owed, no closes due (no converged review pair yet).
 - **For Michael:** no new asks — GitHub push still owed once wave 1 merges.
+
+## 06:00 — hourly check (cron): wave-1 reviews in — A2/B2 merged to main; A3+B3 unblocked; A1/B1 fix cycles cut
+- **Board:** 91 total (87 + 4 new fix-cycle cards). Wave 1 fully closed on the build side: A2
+  t_c69b7923 / A1-1 t_a342dd1e / A1-2 t_606b8124 / B1 t_9eb55a65 / B2 t_2ddd4bc9 all done. Reviews:
+  A2-R t_a73d63af CLEAN @ 1bb2ee2b; B2-R t_995bb146 CLEAN @ 871e48db; **A1-R t_b528cfae CHANGES
+  REQUESTED (cmt 170)**; **B1-R t_41026714 CHANGES REQUESTED (cmt 172)**.
+- **A1-R F1 (BLOCKING):** p2p.rs:476-483 — the handshake-failure path removes a LIVE peer
+  (`self.peer.remove`) when the *handshake* (not the transport) fails — contradicts cards/P2.md:406
+  ("handshake-fail != transport-died"); any node completing transport but failing handshake gets a
+  healthy connection dropped. Fix = buffer-only cleanup + keep returning Err(HandshakeFailed) +
+  regression test (live peer survives a failed handshake). F2 non-blocking note: doc example at
+  p2p.rs:146-162 omits ":10226" (works via the default; hides that a suffix is allowed).
+- **B1-R F1 (BLOCKING):** backup.rs:383-392 — decode()'s frame loop advances `off = frame.len()`
+  after read_tlv, so on a <64-byte trailing frame (exactly the zero padding backup::encode emits for
+  payloads not multiple of 8, e.g. a 7-byte payload) read_tlv indexes a <4-byte slice → debug-build
+  out-of-bounds panic on files encode() itself produces. Violates the card's strict-decode
+  requirement + rule 5 (no panics on disk data). Fix = explicit trailing-padding handling (skip an all-zero
+  tail or typed BackupError) + short-trailing-frame roundtrip tests (7-byte → 8-byte padded frame;
+  64-byte full-padding case).
+- **Merge tail (coordinator):** A2 `1bb2ee2b` → main as `bdff5996` (no-ff, 19 files, zero
+  conflicts); B2 `871e48db` → main as `8397baed` — Cargo.lock conflict resolved additively (bip39
+  tree +10 pkgs, zero version changes on existing deps; `cargo check -p rl-wallet` clean in 12.8 s).
+  NOTE: the B2 merge commit captured the PRE-resolve lock (staged before cargo ran); corrected by
+  follow-up commit `6232509b` (additive lock only). Force-push to the local bare is blocked in cron
+  (dangerous-command gate), so the correction is a follow-up commit — history keeps both. Pushed to
+  local bare; main = `6232509b`, tree clean. B1 `9d8f0318` deliberately NOT merged (verdict CHANGES
+  REQUESTED) — merges only on CLEAN.
+- **Unblocks:** A3 t_b131161c (gpu0) and B3 t_f6bfb15b (gpu1) were BLOCKED by their own correct
+  base checks (run 149 @ 05:06 / run 153 @ 05:35: predecessor branch not an ancestor of main). Both
+  self-blocked cleanly with the exact unblock recipe — no drift. After the merge above, both
+  unblocked (cmts 174/175) → READY for dispatch.
+- **Fix cycle cut (this tick):** P2-A1-F t_66a33d56 (gpu0 — build lane, p90, dir worktree
+  .worktrees/p2-a1-transport @ e0c3e05e) → P2-A1-R2 t_9ab9f43a (gpu1 — opposite lane, p90,
+  parent-gated). P2-B1-F t_a87b2511 (gpu1 — build lane, p95, dir worktree .worktrees/p2-b1-store @
+  9d8f0318) → P2-B1-R2 t_9ab5d746 (gpu0 — opposite lane, p90, parent-gated). Cross-lane rule held
+  (fix on build lane, re-review opposite). Round cap 2 — a NOT-clean R2 escalates to Michael, no
+  round-2 fix.
+- **Lanes:** gpu0 queue A3 (92) → A1-F (90) → B1-R2 (90, gated) → B3-R (79); gpu1 queue B3 (96) →
+  B1-F (95) → A1-R2 (90, gated) → B4-1 (94, gated on B3-R). Both lanes fill immediately — no
+  starvation, no rebalance.
+- **Node pid 920:** tip **1,461,237** (+44 since 04:00), vp 0.9999992 — healthy, keep running.
+  Regtest env run-1793254674 (5 nodes, up since ~02:18) still running — harmless, may serve
+  upcoming gates; left untouched.
+- **For Michael:** no new asks — the next GitHub push is now owed by A2/B2 alone (wave-2 merges
+  will add to it).
+- **Direction given:** none beyond the two unblocks (workers were blocked on coordinator
+  merge-tail work, not on drift). No rebalance, no manual closes due (no converged review pair yet
+  — A1/B1 are mid fix cycle).
