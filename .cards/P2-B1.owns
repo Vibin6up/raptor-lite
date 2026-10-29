@@ -1,0 +1,6 @@
+# P2-B1 — rl-store: wallet.sqlite + migrations, secret vault (§6.2), backups, ADR-0005
+crates/rl-store/src/**
+crates/rl-store/Cargo.toml
+crates/rl-store/tests/**
+docs/adr/ADR-0005.md
+Cargo.lock

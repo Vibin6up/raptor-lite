@@ -1,0 +1,109 @@
+//! Portable wallet backup: a copy of `wallet.sqlite` wrapped in a
+//! self-describing envelope with an integrity checksum verified BEFORE
+//! restore (PLAN §6.2; format in ADR-0005).
+//!
+//! Envelope layout (all little-endian):
+//! ```text
+//! [8]  magic            = "RTMVLT01"
+//! [4]  format version   = 1
+//! [8]  payload length N (bytes of the following file image)
+//! [N]  payload          = the wallet database file (WAL checkpointed first)
+//! [32] SHA-256(payload)
+//! ```
+//!
+//! The secrets inside stay AEAD-encrypted under the wallet password; the
+//! envelope adds integrity (magic + checksum), not a second encryption
+//! layer. The SHA-256 comes from the `bitcoin::hashes` module (AGENTS rule
+//! 6 allows `hashes`).
+
+use std::path::Path;
+
+use bitcoin::hashes::{Hash, HashEngine, sha256::Hash as Sha256};
+
+use crate::db::WalletDb;
+use crate::error::{BackupError, StoreError};
+
+/// 8-byte envelope magic.
+pub const MAGIC: &[u8; 8] = b"RTMVLT01";
+/// Envelope format version.
+pub const FORMAT_VERSION: u32 = 1;
+/// Header size: magic + version + payload length.
+pub const HEADER_LEN: usize = 8 + 4 + 8;
+/// Trailing checksum size (SHA-256).
+pub const CHECKSUM_LEN: usize = 32;
+
+/// Wrap a database file image into the backup envelope (magic, version,
+/// length, payload, SHA-256).
+pub fn encode(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len() + CHECKSUM_LEN);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&sha256(payload));
+    out
+}
+
+/// Parse and verify a backup envelope; returns the database file image.
+/// Fails closed: bad magic, unknown version, length mismatch or checksum
+/// mismatch are all distinct typed errors — the payload is never returned
+/// unverified.
+pub fn decode(file: &[u8]) -> Result<&[u8], BackupError> {
+    if file.len() < HEADER_LEN + CHECKSUM_LEN {
+        return Err(BackupError::Truncated);
+    }
+    if &file[0..8] != MAGIC {
+        return Err(BackupError::BadMagic);
+    }
+    let version = u32::from_le_bytes([file[8], file[9], file[10], file[11]]);
+    if version != FORMAT_VERSION {
+        return Err(BackupError::UnsupportedVersion(version));
+    }
+    let mut len_bytes = [0_u8; 8];
+    len_bytes.copy_from_slice(&file[12..20]);
+    let declared = u64::from_le_bytes(len_bytes) as usize;
+    if file.len() != HEADER_LEN + declared + CHECKSUM_LEN {
+        return Err(BackupError::Truncated);
+    }
+    let payload = &file[HEADER_LEN..HEADER_LEN + declared];
+    let mut checksum = [0_u8; CHECKSUM_LEN];
+    checksum.copy_from_slice(&file[HEADER_LEN + declared..]);
+    if checksum != sha256(payload) {
+        return Err(BackupError::ChecksumMismatch);
+    }
+    Ok(payload)
+}
+
+/// Checksum a backup file (verify only; does not touch the target).
+pub fn verify(backup_path: &Path) -> Result<(), StoreError> {
+    let data = std::fs::read(backup_path)?;
+    decode(&data)?;
+    Ok(())
+}
+
+/// Write a portable backup of `db` to `out_path`: checkpoint the WAL so the
+/// main file is a self-contained snapshot, copy it, wrap it in the
+/// envelope. Returns the payload (database image) byte length.
+pub fn backup(db: &WalletDb, out_path: &Path) -> Result<usize, StoreError> {
+    db.checkpoint()?;
+    let data = std::fs::read(db.path())?;
+    let encoded = encode(&data);
+    std::fs::write(out_path, &encoded)?;
+    Ok(data.len())
+}
+
+/// Restore a backup into `target_path`. The envelope is verified (magic,
+/// version, length, checksum) BEFORE any byte is written; a tampered file
+/// leaves the target untouched.
+pub fn restore(backup_path: &Path, target_path: &Path) -> Result<(), StoreError> {
+    let data = std::fs::read(backup_path)?;
+    let payload = decode(&data)?;
+    std::fs::write(target_path, payload)?;
+    Ok(())
+}
+
+fn sha256(data: &[u8]) -> [u8; CHECKSUM_LEN] {
+    let mut engine = Sha256::engine();
+    engine.input(data);
+    Sha256::from_engine(engine).to_byte_array()
+}
