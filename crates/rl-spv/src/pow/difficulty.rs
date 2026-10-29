@@ -144,19 +144,25 @@ fn next_work_required_btc(
         // Mainnet: carry the last block's nBits verbatim.
         return CompactTarget::from_bits(tip.bits);
     }
-    // Retarget boundary. Core walks back `DifficultyAdjustmentInterval - 1`
-    // blocks, then one further (pindexFirst ends below the interval);
-    // unreachable on mainnet (onset 60 < 720) but ported for faithfulness.
+    // Retarget boundary. Core: `nHeightFirst = tip − (DAI − 1)`,
+    // `assert(nHeightFirst >= 0)`, `pindexFirst = GetAncestor(nHeightFirst)`
+    // — GetAncestor lands exactly on `nHeightFirst`, the first block OF the
+    // interval (there is no "one further"). Unreachable on mainnet (onset
+    // 60 < 720) but ported for faithfulness.
     let dai_u = params.difficulty_adjustment_interval();
-    if tip.height < dai_u {
+    if tip.height.saturating_add(1) < dai_u {
+        // Core: assert(nHeightFirst >= 0). At a real boundary tip + 1 is a
+        // multiple of DAI (hence ≥ DAI), so this cannot fire — it mirrors
+        // the assert for parameterized devnets.
         return limit;
     }
-    let below_height = tip.height - dai_u;
-    let Some(below) = last.iter().find(|m| m.height == below_height) else {
-        // Core: `if (!pindexFirst) return bnPowLimit.GetCompact();`
+    let first_height = tip.height - (dai_u - 1);
+    let Some(first) = last.iter().find(|m| m.height == first_height) else {
+        // Core: `assert(pindexFirst)` — a missing header fails closed to
+        // powLimit (rule 5: no panic on header data).
         return limit;
     };
-    calculate_next_work_required(tip, below.time, params)
+    calculate_next_work_required(tip, first.time, params)
 }
 
 /// `CalculateNextWorkRequired` (src/pow.cpp @ 458a069).
@@ -268,6 +274,71 @@ mod tests {
         assert_eq!(
             next_work_required(&last, &PowParams::MAINNET),
             CompactTarget::from_bits(0x2000_1fff)
+        );
+    }
+
+    #[test]
+    fn btc_retarget_boundary_first_block_of_interval() {
+        // P2-A3-R F1 regression (Core `GetNextWorkRequiredBTC` @ 458a069):
+        // at a boundary tip, `nHeightFirst = tip − (DAI − 1)` and
+        // `GetAncestor(nHeightFirst)` lands exactly there — the first block
+        // OF the interval. Devnet-shaped params put DAI at 4.
+        let params = PowParams {
+            n_pow_target_timespan: 480,
+            n_pow_target_spacing: 120,
+            n_pow_dgw_height: 1000,
+            n_minimum_difficulty_blocks: 0,
+            f_pow_allow_min_difficulty_blocks: false,
+            f_pow_no_retargeting: false,
+            ..PowParams::MAINNET
+        };
+        assert_eq!(params.difficulty_adjustment_interval(), 4);
+        // Distinct times, 100 s apart, chosen so the candidate first blocks
+        // (h0 for tip 3; h3 vs h4 for tip 7) give different compacts.
+        let hdrs: Vec<HeaderMeta> = (0..=8)
+            .map(|i| h(i, (1_000_000 + i * 100) as u32, 0x1f00_ffff))
+            .collect();
+        // Core `CalculateNextWorkRequired` computed in-test: clamp
+        // tip.time − first.time to [T/4, 4T], scale the tip target by
+        // actual/T, cap at powLimit.
+        fn core_retarget(tip: &HeaderMeta, first_time: u32, p: &PowParams) -> CompactTarget {
+            let mut actual = tip.time as i64 - first_time as i64;
+            actual = actual.max(p.n_pow_target_timespan / 4);
+            actual = actual.min(p.n_pow_target_timespan * 4);
+            let mut bn = u256_target(tip.bits);
+            bn *= U256::from(actual as u64);
+            bn /= U256::from(p.n_pow_target_timespan as u64);
+            let limit = U256::from_be_bytes(p.pow_limit_target);
+            if bn.is_zero() || bn > limit {
+                bn = limit;
+            }
+            CompactTarget::from_bits(to_compact(&bn))
+        }
+
+        // tip = 3: boundary (3 + 1 ≡ 0 mod 4); first_height = 3 − 3 = 0.
+        // The old port returned powLimit here (`tip < DAI`); Core computes
+        // from h0's time.
+        assert_eq!(
+            next_work_required(&hdrs[0..4], &params),
+            core_retarget(&hdrs[3], hdrs[0].time, &params),
+            "tip=3 must retarget from h0.time (first block of the interval)"
+        );
+        assert_ne!(
+            next_work_required(&hdrs[0..4], &params),
+            CompactTarget::from_bits(params.pow_limit),
+            "tip=3 must not fall back to powLimit"
+        );
+        // tip = 7: boundary (7 + 1 ≡ 0 mod 4); first_height = 7 − 3 = 4 —
+        // h4's time, not h3's (the old port's tip − DAI).
+        assert_eq!(
+            next_work_required(&hdrs[0..8], &params),
+            core_retarget(&hdrs[7], hdrs[4].time, &params),
+            "tip=7 must use h4.time (Core: tip − (DAI − 1))"
+        );
+        assert_ne!(
+            next_work_required(&hdrs[0..8], &params),
+            core_retarget(&hdrs[7], hdrs[3].time, &params),
+            "the old port's h3.time (tip − DAI) must give a different compact"
         );
     }
 
