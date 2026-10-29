@@ -104,8 +104,8 @@ down this file (those are Phase 0/1 history, not current procedure).
 ## TL;DR — resume in 60s
 - **07:40 10-29 — Claude correction (Michael's call):** the 06:00 fix cards quoted findings
   that do not exist (see Roles above). A1-F `5f81baeb` and B1-F `4de92f24` fixed the REAL
-  findings (comments 170 / 171). Claude held A1-R2 `t_9ab9f43a` and B1-R2 `t_9ab5d746` to
-  rewrite them against those real fixes, and is adding **P2-B1-F2** — vault KDF back to
+  findings (comments 170 / 171). Claude held, rewrote and released A1-R2 `t_9ab9f43a` (ready,
+  gpu1) and B1-R2 `t_9ab5d746` (gated on F2, gpu0), and added **P2-B1-F2** `t_3357a283` (gpu1) — vault KDF back to
   PLAN §6.2's 64 MiB / t=3 / p=1 (B1 lowered it to 32 MiB / t=1 on a debug-build timing)
   with the KDF params stored in the blob. **B1 stays UNMERGED until B1-R2 is CLEAN on
   B1-F + B1-F2** (Michael). The R2s become parents of A5-1 / B4-1 / P2-I so nothing
