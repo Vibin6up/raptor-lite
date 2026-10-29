@@ -127,6 +127,12 @@ file (those are Phase 0/1 history, not current procedure).
   rule (`a7569e30`) for gate-and-commit tails.
 - **Check cadence: hourly, on the hour (Michael, 2026-10-29)**, so a finished card never waits
   long for its merge.
+- **Pushing worker branches (Claude, 2026-10-29 12:30).** Push a worker's branch to the
+  local bare only once its card is done (e.g. a finished card the worker forgot to push, like
+  A4 at 12:00). Never push the branch of a running, parked or blocked card: the worker may
+  still squash or rewrite it, and a coordinator push turns its final push into a
+  non-fast-forward. (12:00: B3's WIP tip `3bdc516b` was pushed mid-run, so B3 now needs a
+  lease push after its squash, per comment 211.)
 - Unsure whether something is card text or board work → ask Michael on Discord.
 
 ## TL;DR — resume in 60s
