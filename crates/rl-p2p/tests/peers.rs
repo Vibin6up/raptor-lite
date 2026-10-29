@@ -98,6 +98,52 @@ fn fill_never_fills_slots_with_one_sixteen_only() {
 }
 
 #[test]
+fn fill_never_relaxes_the_sixteen_cap_when_no_other_network_remains() {
+    // A1-R F1 regression: a pool of two /16s (2 x 10.1.0.x + 6 x 10.9.0.x,
+    // all Dns, 8 slots). The old code admitted all 6 into 10.9 once no
+    // candidate in another /16 was left. Now the cap is hard: 2 per /16,
+    // the rest rejected with SixteenCap, slots stay empty.
+    let mut m = fresh();
+    for h in ["10.1.0.1:10226", "10.1.0.2:10226"] {
+        m.add_candidate(&ep(h), CandidateSource::Dns);
+    }
+    for i in 1..=6 {
+        m.add_candidate(&ep(&format!("10.9.0.{i}:10226")), CandidateSource::Dns);
+    }
+
+    let plan = m.plan_fill(NOW);
+    let c10_1 = plan
+        .chosen
+        .iter()
+        .filter(|e| e.host.starts_with("10.1."))
+        .count();
+    let c10_9 = plan
+        .chosen
+        .iter()
+        .filter(|e| e.host.starts_with("10.9."))
+        .count();
+    assert_eq!(c10_1, 2);
+    assert_eq!(
+        c10_9, 2,
+        "no 3rd+ peer into 10.9 even though no other /16 remains in the pool"
+    );
+    assert_eq!(
+        plan.chosen.len(),
+        4,
+        "slots stay empty rather than break the cap"
+    );
+    assert_eq!(plan.rejected.len(), 4);
+    assert!(
+        plan.rejected
+            .iter()
+            .all(|(_, r)| matches!(r, rl_p2p::peer::manager::RejectReason::SixteenCap)),
+        "every overflow rejection is SixteenCap, got {:?}",
+        plan.rejected
+    );
+    assert!(plan.diversity_ok, "two distinct /16s are present");
+}
+
+#[test]
 fn fill_priority_order_is_cached_then_smartnode_then_seed_then_dns_then_gossip() {
     let mut m = fresh();
     m.add_candidate(&ep("9.9.9.9:10226"), CandidateSource::Cached);
@@ -197,6 +243,53 @@ fn mark_connected_enforces_slots_sixteen_cap_and_bans() {
         m.mark_connected(&ep("10.2.0.9:10226"), 10, NOW),
         Err(rl_p2p::peer::manager::ManagerError::Banned(_, _))
     ));
+}
+
+#[test]
+fn mark_connected_never_relaxes_the_sixteen_cap_when_no_other_network_remains() {
+    // A1-R F1 regression (live path): fill two distinct /16s to the cap,
+    // then with only same-/16 candidates left in the pool, a 3rd peer into
+    // an occupied /16 must be rejected — the old code accepted it because
+    // no candidate in another /16 remained.
+    let mut m = fresh();
+    for h in [
+        "10.1.0.1:10226",
+        "10.1.0.2:10226",
+        "10.9.0.1:10226",
+        "10.9.0.2:10226",
+    ] {
+        expect_ok(m.mark_connected(&ep(h), 10, NOW), "connect ok");
+    }
+    for i in 4..=6 {
+        m.add_candidate(&ep(&format!("10.9.0.{i}:10226")), CandidateSource::Dns);
+    }
+
+    assert!(
+        matches!(
+            m.mark_connected(&ep("10.9.0.3:10226"), 10, NOW),
+            Err(rl_p2p::peer::manager::ManagerError::SixteenCap(_))
+        ),
+        "a 3rd peer into an occupied /16 is rejected (hard cap)"
+    );
+    assert_eq!(
+        m.free_slots(),
+        4,
+        "slots stay empty rather than break the cap"
+    );
+
+    // Same for the other occupied /16.
+    assert!(matches!(
+        m.mark_connected(&ep("10.1.0.5:10226"), 10, NOW),
+        Err(rl_p2p::peer::manager::ManagerError::SixteenCap(_))
+    ));
+    assert_eq!(m.free_slots(), 4);
+
+    // A fresh /16 still connects — the cap is per-network, not global.
+    expect_ok(
+        m.mark_connected(&ep("172.16.0.9:10226"), 10, NOW),
+        "other /16 ok",
+    );
+    assert_eq!(m.free_slots(), 3);
 }
 
 // ------------------------------------------------------------------ bans

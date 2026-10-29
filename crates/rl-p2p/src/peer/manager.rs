@@ -194,8 +194,9 @@ pub enum ManagerError {
     /// The endpoint is currently banned.
     #[error("banned until {1}: {0}")]
     Banned(String, u32),
-    /// A /16 already holds `max_per_sixteen` peers and other networks were
-    /// still available (or diversity would drop below `min_sixteens`).
+    /// A /16 already holds `max_per_sixteen` peers — PLAN §5.3's hard cap,
+    /// never relaxed, even when no candidate in another /16 remains
+    /// (A1-R F1).
     #[error("/16 cap: {0}")]
     SixteenCap(String),
     /// Address-book error.
@@ -210,7 +211,7 @@ pub enum RejectReason {
     Banned(u32),
     /// Already occupies a live slot.
     AlreadyConnected,
-    /// /16 cap hit while other networks were still available.
+    /// /16 cap hit (the /16 already holds `max_per_sixteen` peers).
     SixteenCap,
     /// The plan filled all outbound slots before reaching this candidate.
     SlotsFull,
@@ -523,23 +524,11 @@ impl<S: AddressStore> PeerManager<S> {
         let counts = self.net_counts();
         let n = counts.get(&net).copied().unwrap_or(0);
         if n >= self.cfg.max_per_sixteen {
-            // Distinct /16 count of (connected ∪ {this candidate}).
-            let mut nets = self.distinct_nets();
-            if !nets.contains(&net) {
-                nets.push(net);
-            }
-            let distinct_after = nets.len();
-            let other_available = self.candidate_list().iter().any(|c| {
-                let ck = super::address::endpoint_key(&c.endpoint);
-                if self.connected.contains_key(&ck) || self.is_banned(&c.endpoint, now) {
-                    return false;
-                }
-                let cn = sixteen_key(&c.endpoint.host);
-                cn != net && counts.get(&cn).copied().unwrap_or(0) < self.cfg.max_per_sixteen
-            });
-            if distinct_after < self.cfg.min_sixteens || other_available {
-                return Err(ManagerError::SixteenCap(key));
-            }
+            // PLAN §5.3 hard numbers: never more than `max_per_sixteen`
+            // peers per /16 — even when no candidate in another /16
+            // remains in the pool. Slots stay empty rather than break
+            // the cap (A1-R F1).
+            return Err(ManagerError::SixteenCap(key));
         }
         let (cand_score, smartnode) = self
             .candidates
@@ -595,10 +584,10 @@ impl<S: AddressStore> PeerManager<S> {
     }
 
     /// Plan the outbound fill: pick candidates (priority: tier, score) so
-    /// that no /16 exceeds `max_per_sixteen` while another network is
-    /// available, and the resulting set spans ≥ `min_sixteens` distinct /16
-    /// networks whenever the pool allows. Slots may stay empty rather than
-    /// break diversity.
+    /// that no /16 ever exceeds `max_per_sixteen` — a full /16 is rejected
+    /// even when no candidate in another /16 remains (slots stay empty
+    /// rather than relax the cap; A1-R F1) — and the resulting set spans ≥
+    /// `min_sixteens` distinct /16 networks whenever the pool allows.
     pub fn plan_fill(&self, now: u32) -> FillResult {
         let ordered = self.candidate_list();
         let counts0 = self.net_counts();
@@ -606,7 +595,7 @@ impl<S: AddressStore> PeerManager<S> {
         let mut chosen: Vec<Endpoint> = Vec::new();
         let mut rejected: Vec<(Endpoint, RejectReason)> = Vec::new();
 
-        for (i, c) in ordered.iter().enumerate() {
+        for c in ordered.iter() {
             let key = super::address::endpoint_key(&c.endpoint);
             if self.connected.contains_key(&key) {
                 rejected.push((c.endpoint.clone(), RejectReason::AlreadyConnected));
@@ -628,36 +617,12 @@ impl<S: AddressStore> PeerManager<S> {
             let net = sixteen_key(&c.endpoint.host);
             let n = counts.get(&net).copied().unwrap_or(0);
             if n >= self.cfg.max_per_sixteen {
-                // Distinct /16 count of (connected ∪ chosen ∪ {this candidate}).
-                let mut nets = self.distinct_nets();
-                for e in &chosen {
-                    let k = sixteen_key(&e.host);
-                    if !nets.contains(&k) {
-                        nets.push(k);
-                    }
-                }
-                if !nets.contains(&net) {
-                    nets.push(net);
-                }
-                let distinct_after = nets.len();
-                let later_available = ordered[i + 1..].iter().any(|c2| {
-                    let ck = super::address::endpoint_key(&c2.endpoint);
-                    if self.connected.contains_key(&ck)
-                        || self
-                            .store
-                            .get(&c2.endpoint)
-                            .and_then(|r| r.banned_until)
-                            .is_some_and(|u| u > now)
-                    {
-                        return false;
-                    }
-                    let cn = sixteen_key(&c2.endpoint.host);
-                    cn != net && counts.get(&cn).copied().unwrap_or(0) < self.cfg.max_per_sixteen
-                });
-                if distinct_after < self.cfg.min_sixteens || later_available {
-                    rejected.push((c.endpoint.clone(), RejectReason::SixteenCap));
-                    continue;
-                }
+                // PLAN §5.3 hard numbers: never more than
+                // `max_per_sixteen` peers per /16, regardless of whether
+                // other networks remain in this tier or a later one —
+                // slots stay empty rather than relax the cap (A1-R F1).
+                rejected.push((c.endpoint.clone(), RejectReason::SixteenCap));
+                continue;
             }
             *counts.entry(net).or_insert(0) += 1;
             chosen.push(c.endpoint.clone());
