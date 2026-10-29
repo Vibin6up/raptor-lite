@@ -109,6 +109,24 @@ file (those are Phase 0/1 history, not current procedure).
   "-R2 stays opposite its fix" rule, including the R2 EXCEPTION in step 4 of the hourly-check
   prompt. An idle lane with ready cards on the other lane IS starvation now, not "the chain's
   shape". Moving a card never changes its text: Hermes reassigns, it does not edit.
+- **Capped cards — escalation (Michael, 2026-10-29).** When the dispatcher parks a card after
+  repeated 128/128 caps, the coordinator may finish its *mechanical tail*, and only that:
+  1. check that the worktree matches the card's last CAP HANDOFF;
+  2. do the base step the card body gives (e.g. merge origin/main);
+  3. run the card's gate exactly as the body gives it;
+  4. if G0 passes, make the card's one commit of exactly the worker's changes (message and
+     trailer per the card; note in the body that the coordinator committed the worker's
+     tree), push the branch to the local bare origin, and complete the card noting the
+     takeover. The card's review then runs as normal.
+
+  The coordinator must NOT change a single line of code, tests, vectors, `.cards/*.owns`,
+  Cargo files or docs to get the gate green. If the gate fails, the tree does not match the
+  handoff, a file the card needs is missing, or the base merge conflicts: `kanban block <id>
+  --kind needs_input` with the failing lines, post one Discord line for Michael, and stop.
+  Claude takes it from there. This replaces the 2026-10-27 23:57 "park, Claude takes over"
+  rule (`a7569e30`) for gate-and-commit tails.
+- **Check cadence: hourly, on the hour (Michael, 2026-10-29)**, so a finished card never waits
+  long for its merge.
 - Unsure whether something is card text or board work → ask Michael on Discord.
 
 ## TL;DR — resume in 60s
