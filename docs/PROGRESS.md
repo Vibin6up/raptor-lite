@@ -79,8 +79,9 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
 ## Roles — READ FIRST (Michael, 2026-10-28; restated 2026-10-29 07:40)
 
 From Phase 2 on, card TEXT belongs to Claude and the BOARD belongs to Hermes. This
-overrides every older "orchestrator spawns fix card" / "self-created pair" entry further
-down this file (those are Phase 0/1 history, not current procedure).
+overrides every older "orchestrator spawns fix card" / "self-created pair" entry and every
+"cross-review independence" / "re-review stays opposite its fix" lane rule further down this
+file (those are Phase 0/1 history, not current procedure).
 
 - **Claude** (Opus, Michael's Claude Desktop session) writes and changes ALL card text:
   phase cards, fix cards (`-F`), re-review cards (`-R2`), titles and bodies.
@@ -99,6 +100,15 @@ down this file (those are Phase 0/1 history, not current procedure).
   re-review cards checked the invented ones and had to be held and rewritten.
 - **A card blocked with "HOLD by Claude"** stays blocked until Claude unblocks it. Do not
   unblock, edit, replace or archive it.
+- **Lanes (Michael, 2026-10-29 08:30): keep both GPUs working.** Any card — build, fix,
+  review or re-review — may run on whichever lane is free. When one lane is idle and ready
+  cards wait on the other, move one over:
+  `HERMES_KANBAN_BOARD=raptor-lite hermes kanban reassign <task> <profile> --reason "lane rebalance"`.
+  Both GPUs run the same model, so the lane adds no review independence (that comes from a
+  fresh session, plus Claude spot-checking high-stakes cards). This replaces the old
+  "-R2 stays opposite its fix" rule, including the R2 EXCEPTION in step 4 of the hourly-check
+  prompt. An idle lane with ready cards on the other lane IS starvation now, not "the chain's
+  shape". Moving a card never changes its text: Hermes reassigns, it does not edit.
 - Unsure whether something is card text or board work → ask Michael on Discord.
 
 ## TL;DR — resume in 60s
@@ -486,11 +496,10 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   export HERMES_KANBAN_BOARD=raptor-lite   # CLI has no --board flag
   hermes kanban reassign <task_id> worker-gpu1 --reason "lane rebalance"
   ```
-  Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1). Exception:
-  -R2 re-reviews stay on the lane OPPOSITE their fix card (cross-review) — never
-  rebalance them toward the fixer. NOTE 11:55: gpu1 idles after P0-01-F by design —
-  the remaining ready cards are all gpu0 reviews that must stay opposite their fix
-  lanes; the idle ends when P0-04 lands (P0-04-R, 52).
+  Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1). Since
+  2026-10-29 (Michael) there is NO exception: re-reviews (-R2/-R3) and fix cards move to
+  the free lane too — see "Lanes" under Roles at the top. (The old "-R2 stays opposite
+  its fix" rule and the P0 11:55 note that gpu1 "idles by design" are superseded.)
 
 ## Coordinator check-in (standing, added 2026-10-26 ~19:05)
 
@@ -534,8 +543,8 @@ budget.
 - Review verdicts: Clean → `kanban_complete` {approved:true}. Problems → failing tests
   + comment + `kanban_block` changes-requested → coordinator reports the verdict
   comment id to Michael; **Claude writes the fix card + fresh re-review** (Roles, top of
-  file — the coordinator never writes card text). Max 2 fix rounds, then human. Re-reviews cross-assigned (fix on gpu1 →
-  re-review on gpu0) for independent verification.
+  file — the coordinator never writes card text). Max 2 fix rounds, then human. Reviews and re-reviews run on
+  whichever lane is free (Roles → Lanes, top of file).
 
 ## Resume steps (fresh /new session)
 **PHASE 0 COMPLETE + PAUSED for Michael's review (2026-10-27 09:05 EDT). Do NOT dispatch
