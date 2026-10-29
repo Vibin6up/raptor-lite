@@ -1825,3 +1825,28 @@ A2, A1-1, B1, B2.
 - **Direction given: none.** A2 is tracking the precise run-140 handoff with no
   drift; no unblocks owed, no closes due (no converged review pair yet).
 - **For Michael:** no new asks — next GitHub push still owed when wave 1 merges.
+
+## 04:00 — hourly check (cron): A2 landed (`1bb2ee2b`) — coordinator mechanical-tail takeover after 3rd cap
+- **P2-A2 (t_c69b7923, gpu0) DONE 04:0x** — run 142 (started 01:08) hit 128/128 a 3rd time at 02:09;
+  dispatcher auto-parked it (gave_up after 3 failures). Per cron step 6 + the standing escalation, the
+  coordinator took over the mechanical tail: verified the on-disk tree matched handoff 3 (all files
+  present; the only outstanding gate failure — the "unsafe" doc token at headers_dat.rs:8 — was already
+  reworded by the worker), ff-merged origin/main (eef75b98→d51c8949, docs-only), ran the gate once →
+  **G0 PASS** (tests 15+7+7+7 green; deps/unsafe/ignore/vectors/owned-files ok, 19 files in globs),
+  committed **`1bb2ee2b`** on `swarm/p2-a2-store` with the worker's verbatim message; tree clean. All
+  implementation/tests were the workers' own (runs 136/140/142) — the takeover was merge + gate + commit
+  only. The 02:00 escalation watch item resolved without operator input.
+- **P2-A1-2 (t_606b8124, gpu0, run 145 since 03:48):** ~12 min in at check time; heartbeats steady ~60 s,
+  process alive; still in the research/writing phase (no cargo active at check time). No drift — no
+  intervention.
+- **Lanes:** A2-R (t_a73d63af, gpu1, p89) auto-promoted by A2's completion → first card off gpu1's idle.
+  gpu0 queue after A1-2: A3 (t_b131161c, p92 — gated on A2-R) → B1-R (t_41026714, p83) → B2-R
+  (t_995bb146, p81); B3 stays parent-gated on B2-R. Cross-review placement intact (A2-R opposite A2's
+  gpu0 build; B1-R/B2-R opposite their gpu1 builds) — no rebalance.
+- **Node pid 920:** tip **1,461,193** (+61 since 02:00), vp 0.9999987 — healthy, keep running. Regtest
+  harness run-1793254674 (5 nodes, up since 02:18 — spun up by A1-1 for its acceptance test) still
+  running; harmless, may serve A1-2; left untouched.
+- **Repo:** main == local bare @ `d51c8949`; wave-1 branch commits: A1-1 `01b59dac`, B1 `9d8f0318`,
+  B2 `871e48db`, A2 `1bb2ee2b` — all await CLEAN reviews before merge.
+- **Direction given: none.** No unblocks owed, no closes due (no converged review pair yet).
+- **For Michael:** no new asks — GitHub push still owed once wave 1 merges.
