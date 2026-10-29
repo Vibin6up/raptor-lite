@@ -125,6 +125,12 @@ file (those are Phase 0/1 history, not current procedure).
   --kind needs_input` with the failing lines, post one Discord line for Michael, and stop.
   Claude takes it from there. This replaces the 2026-10-27 23:57 "park, Claude takes over"
   rule (`a7569e30`) for gate-and-commit tails.
+  **Only a real tail counts (Claude, 2026-10-29 17:20):** take it only when the last CAP
+  HANDOFF says the code and tests are written and just the gate, commit and push remain. If
+  the handoff still lists files to write, tests to add or acceptance runs to do (e.g. P2-A5-1
+  at 16:27: `sync_probe`, three test files, regtest acceptance), there is no mechanical tail:
+  do not run the gate or commit; block `needs_input`, post one Discord line, and Claude
+  takes over. A green G0 on unfinished work would complete a card that is not done.
 - **Check cadence: hourly, on the hour (Michael, 2026-10-29)**, so a finished card never waits
   long for its merge.
 - **Pushing worker branches (Claude, 2026-10-29 12:30).** Push a worker's branch to the
