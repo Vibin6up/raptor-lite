@@ -1,0 +1,14 @@
+# P2-B2 — Keychain: BIP39/32/44 + watch-only + imported
+
+crates/rl-wallet/src/keys/**
+crates/rl-wallet/src/lib.rs
+crates/rl-wallet/Cargo.toml
+crates/rl-wallet/tests/keys_vectors.rs
+test-vectors/keys/**
+Cargo.lock
+# Vector LOCK re-generated with `cargo xtask vectors lock` after adding
+# test-vectors/keys/** (P1-B2 precedent; xtask lock_unchanged allows this
+# for cards owning test-vectors/**):
+test-vectors/LOCK.sha256
+# the owns file itself (P0-01 precedent):
+.cards/P2-B2.owns

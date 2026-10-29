@@ -5,6 +5,17 @@ version.workspace = true
 license.workspace = true
 description = "Keychain (BIP39/32/44), ledger, balances, coin selection, tx builder/signer, futures, assets (PLAN §4.2)."
 
+[dependencies]
+thiserror = { workspace = true }
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
+bip39 = { workspace = true }
+secp256k1 = { workspace = true }
+bitcoin = { workspace = true }
+rand = { workspace = true }
+
+# Vector tests parse test-vectors/keys/*.json (see tests/keys_vectors.rs).
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

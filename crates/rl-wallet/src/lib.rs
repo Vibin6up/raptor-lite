@@ -1,2 +1,18 @@
 #![forbid(unsafe_code)]
-//! Keychain (BIP39/32/44), ledger, balances, coin selection, tx builder/signer, futures, assets (PLAN §4.2).
+//! Key layer of `rl-wallet` (PLAN §4.2, spec 13): BIP39 mnemonics,
+//! BIP32/44 HD derivation, gap management, watch-only and imported keys.
+//!
+//! Modules:
+//! - [`keys::mnemonic`] — BIP39 (12/24 words, CSPRNG generation, checksum
+//!   validation, entropy↔words, seed with optional passphrase).
+//! - [`keys::derivation`] — BIP32/44 keychain on
+//!   `m/{44'}/{coin'}/{account'}/{chain}/{index}` with per-network coin
+//!   types (mainnet 200', regtest 1') and per-account chain counters.
+//! - [`keys::gap`] — gap-limit scan windows (default gap 50).
+//! - [`keys::watch_only`] — xpub/tpub import → derived addresses, no keys.
+//! - [`keys::imported`] — WIF ingest API for the imported pseudo-account.
+//!
+//! Storage is out of scope here (B4-1 owns persistence); this module is the
+//! in-memory key layer that reads/writes it.
+
+pub mod keys;
