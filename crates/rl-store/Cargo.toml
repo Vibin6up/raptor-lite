@@ -3,8 +3,18 @@ name = "rl-store"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "wallet.sqlite schema + migrations, secret vault, backups (PLAN §4.2)."
+description = "wallet.sqlite schema + migrations, secret vault, backups (PLAN §6.2)."
 
+[dependencies]
+rusqlite = { workspace = true }
+argon2 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+zeroize = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+# bitcoin crate: ONLY the `hashes` module (SHA-256 for the backup integrity
+# checksum; AGENTS rule 6 allows bip32/secp256k1/hashes/base58).
+bitcoin = { workspace = true }
 
 [lints]
 workspace = true

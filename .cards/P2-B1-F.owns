@@ -1,0 +1,10 @@
+# P2-B1-F — rl-store: fix P2-B1-R F1 (backup::decode oversized declared length)
+# Same globs as P2-B1.owns, plus `.cards/**`: the branch tip still carries the
+# build's .cards/P2-B1.owns (unmerged), which the owned-files check sees in the
+# merge-base diff; the P2-B1-F owns file itself is exempt by the gate.
+crates/rl-store/src/**
+crates/rl-store/Cargo.toml
+crates/rl-store/tests/**
+docs/adr/ADR-0005.md
+Cargo.lock
+.cards/**
