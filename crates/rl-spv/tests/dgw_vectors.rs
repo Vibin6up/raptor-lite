@@ -208,13 +208,18 @@ fn recent_2100_every_entry_matches() {
 
 /// A valid (non-negative, non-zero, non-overflowing) compact target.
 fn valid_bits() -> impl Strategy<Value = u32> {
-    (1u32..=34, 1u32..=0x007f_ffff).prop_filter_map(
-        "not a SetCompact-valid compact",
-        |(exp, word)| {
+    (1u32..=34, 1u32..=0x007f_ffff)
+        .prop_filter_map("not a SetCompact-valid compact", |(exp, word)| {
             let ok = exp <= 32 || (exp == 33 && word <= 0xffff) || (exp == 34 && word <= 0xff);
             ok.then_some((exp << 24) | word)
-        },
-    )
+        })
+        // Expands to an all-zero target (e.g. exp = 1 with a small mantissa):
+        // no target exists, so "passes exactly at target" has no premise.
+        // check_pow fails closed on those like Core's CheckProofOfWork
+        // (bnTarget == 0); that class is covered by the block.rs unit vectors.
+        .prop_filter_map("expands to a non-zero target", |bits| {
+            (!target_from_bits(bits).iter().all(|&b| b == 0)).then_some(bits)
+        })
 }
 
 /// A compact that SetCompact flags negative, zero, or overflowing.

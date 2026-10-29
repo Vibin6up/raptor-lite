@@ -1,0 +1,9 @@
+crates/rl-spv/src/pow/**
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/params.rs
+crates/rl-spv/tests/**
+crates/rl-spv/Cargo.toml
+# Deps declared by this card (deps-allowlist.toml already closed & allowlisted):
+#   rayon (workspace 1.12.0) — dedicated audit pool, PLAN §5.5
+#   rl-ghostrider (path) — dev-dependency ONLY: seam-honesty smoke test
+Cargo.lock
