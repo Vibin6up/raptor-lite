@@ -1708,3 +1708,24 @@ A2, A1-1, B1, B2.
 - **Standing for Michael/Claude:** P2 card set is now through three Claude review
   rounds (ae59809f → 75a5657e → 0d35b301). Final step: Claude re-verify +
   Michael sign-off → board cards cut (wave 1: A2, A1-1, B1, B2).
+
+## 20:00 — hourly check (cron): steady state — P2 board card set CUT (26, parked blocked); sign-off still the gate
+- **Board:** 93 total = 61 done + 6 archived + **26 P2 cards** — zero
+  running/ready. Both lanes free; no worker processes (`managed_worker`
+  none), no cargo active.
+- **Since 19:00 (live session):** `08339b2e` (19:20, P2 common block — review
+  cards are read-only: skip merge/commit steps, base checked via `git log -1` /
+  `merge-base --is-ancestor`), then the **P2 board card set was cut 19:25–19:26
+  from `docs/cards/P2.md`**: 14 builds + 10 reviews + P2-I + P2-G, all parked
+  `blocked` (`initial_status`) = the sign-off gate. Lane shape per spec: A-builds
+  gpu0 / B-builds gpu1, every review on the opposite lane (cross-review
+  independence held), P2-I/P2-G on gpu1. Wave 1 ids: A2 `t_c69b7923`, A1-1
+  `t_a342dd1e`, B1 `t_9eb55a65`, B2 `t_2ddd4bc9`. main == local bare @
+  `08339b2e`; working tree clean; single worktree (main only).
+- **Node pid 335457:** tip **1,460,958** (+31 since 19:00), IBD=false — healthy,
+  keep running.
+- **Direction given: none.** Nothing to rebalance (no ready cards), nothing to
+  unblock, no closes due.
+- **Standing for Michael/Claude:** cards are cut but PARKED — on sign-off
+  (Claude re-verify + Michael), unblock wave 1 (A2, A1-1, B1, B2); the rest stay
+  parent-gated/parked. Do not unblock preemptively.
