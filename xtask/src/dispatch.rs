@@ -37,9 +37,10 @@ pub fn run_bin(crate_name: &str, bin: &str, rest: &[String]) -> Result<(), Strin
     Ok(())
 }
 
-/// §2.3 budget enforcement (`bench --check`) — P2.
-pub fn bench(_rest: &[String]) -> Result<(), String> {
-    Err("bench: not implemented until P2 (PLAN §2.3 budgets; `bench --check` joins the gate from the P2 profile)".into())
+/// §2.3 budget enforcement (`bench --check`) — P2-BENCH. `--check` is the
+/// only subcommand (the phase-2 gate calls this with `&["--check"]`).
+pub fn bench(rest: &[String]) -> Result<(), String> {
+    crate::bench::run(rest)
 }
 
 /// Packaging — P6-B1.
