@@ -5,6 +5,16 @@ version.workspace = true
 license.workspace = true
 description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLock/IS verification, sporks, bloom scanning (PLAN §4.2)."
 
+[dependencies]
+rl-primitives = { path = "../rl-primitives" }
+rl-p2p = { path = "../rl-p2p" }
+rusqlite = { workspace = true }
+ruint = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

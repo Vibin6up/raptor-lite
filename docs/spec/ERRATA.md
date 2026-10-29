@@ -49,3 +49,37 @@ Action: implemented `target_from_bits` with Core's 23-bit mask
         (crates/rl-primitives/src/block.rs). Spec 02 is not in this card's
         owns list, so its wording is unchanged; the divergence is recorded
         here per rule 11.
+
+### 2026-10-29 — headers.dat is a std::fs-backed buffer, not an mmap'd file (card: P2-A2)
+Spec:  PLAN §4.6 / line 176 says `headers.dat` holds 80-byte records "mmap'd".
+Core:  no conflict — Core prescribes the 80-byte record layout only (src/primitives/
+        block.h `CBlockHeader`); how a light wallet maps the file is not Core behaviour.
+Action: `headers.dat` keeps the exact 80-byte on-disk layout (index = height −
+        base), but is backed by a userspace byte buffer over a pre-grown `File`;
+        the dirty tail is written on `flush()` (close, and before checkpoint
+        persistence). No memmap2 release offers a *safe* read-write file mapping:
+        0.9.x `Mmap::map`/`map_mut` are `unsafe` and `map_if_safe` is read-only;
+        0.5.10's `map`/`map_mut` are also `unsafe` (checked in both versions'
+        sources). AGENTS.md rule 4 forbids `unsafe` in this crate, so memmap2 was
+        never added to `deps-allowlist.toml` and the PLAN line above is superseded
+        by this implementation for rl-spv.
+
+### 2026-10-29 — rl-spv normalizes wire-decoded hashes to display byte order before any hash equality (card: P2-A2)
+Spec:  01 (hash layout) + frozen `rl-primitives` contract (P0-06).
+Core:  Core serializes each 32-byte hash field as stored in the struct
+        (the computation-order `sha256d` digest); its display string is the
+        reversal. Verified against `test-vectors/headers/`: record N+1's wire
+        `prev_block` bytes are exactly the computation-order `sha256d` of
+        record N's 80 raw bytes, while the recorded `hash` field is the
+        display string (reversal).
+Action: the frozen `rl-primitives` keeps `Hash256::of` (returned by
+        `BlockHeader::hash()`) in the *display* byte order, while `Decodable`
+        leaves wire fields untouched — the two representations of one hash
+        are byte reversals, and `Hash256::to_display_hex()` is only correct
+        for wire-ordered values. `rl-spv` therefore performs all hash
+        equality in display byte order (node keys, anchors, pins, and the
+        embedded checkpoint constants already are) and normalizes each
+        decoded `prev_block` exactly once at ingest via
+        `chain::hashes::wire_to_display`. `rl-primitives` is frozen (P0-06)
+        and is not modified here; a later card should reconcile the two
+        storage orders of `Hash256`.

@@ -1,0 +1,403 @@
+//! `headers.dat`: the 80-byte header records (PLAN §4.6).
+//!
+//! Layout: a fixed-size file of [`RECORD_SIZE`] (80) byte records, record
+//! `i` holding the header at `store_base_height + i`. The file is pre-grown
+//! at open so appends never reallocate, and the whole file is kept in a
+//! byte-addressable buffer (the mmap the plan asks for, minus the syscall —
+//! see the ERRATA entry: no memmap2 version offers a *safe* read-write
+//! file mapping, and AGENTS.md rule 4 confines raw code to the ghostrider
+//! FFI module);
+//! [`HeadersDat::flush`] writes the dirty tail back and syncs it.
+//!
+//! The base height lives in `chain.sqlite` (`meta`); a stale `headers.dat`
+//! therefore never gets silently mis-indexed — the base comes from the
+//! database, not the file. Chain state is a disposable cache (PLAN §4.3):
+//! deleting `chain/` must always be safe (the cold-open path, proven in
+//! `tests/store_roundtrip.rs`).
+//!
+//! Integrity: every append checks the **prev link** against the last stored
+//! record ([`StoreError::BrokenLink`]), and [`HeadersDat::check_links`]
+//! re-verifies the whole file after a reopen — a corrupted link byte is a
+//! typed error, never a panic.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use crate::chain::hashes::wire_to_display;
+use crate::store::checkpoints::Checkpoint;
+use crate::store::error::StoreError;
+use crate::store::{RECORD_SIZE, U256};
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
+use rl_primitives::hash::Hash256;
+
+/// An open `headers.dat` plus its indexing context.
+#[derive(Debug)]
+pub struct HeadersDat {
+    /// Backing file (used to write the dirty tail back on flush).
+    file: File,
+    /// The whole file as records, in memory (byte-addressable like an mmap;
+    /// see the module docs for why this is a buffer instead of a mapping).
+    buf: Vec<u8>,
+    /// Earliest offset that has been modified since the last flush.
+    flush_from: usize,
+    /// Path of the backing file.
+    path: std::path::PathBuf,
+    /// Height of record 0.
+    base_height: u64,
+    /// Number of valid records currently written.
+    count: u64,
+}
+
+impl HeadersDat {
+    /// Open (creating if needed) the `headers.dat` inside `dir`, anchored at
+    /// `base_height`.
+    ///
+    /// Pre-existing data is validated: the file size must be a whole number
+    /// of 80-byte records (otherwise [`StoreError::TruncatedRecord`]).
+    /// `initial_records` reserves headroom beyond the existing content.
+    pub fn open(dir: &Path, base_height: u64, initial_records: u64) -> Result<Self, StoreError> {
+        fs::create_dir_all(dir).map_err(StoreError::Io)?;
+        let path = dir.join("headers.dat");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            // Never truncate: this path also reopens an existing
+            // `headers.dat` whose records must be preserved and validated.
+            .truncate(false)
+            .open(&path)
+            .map_err(StoreError::Io)?;
+        let existing = file.metadata().map_err(StoreError::Io)?.len();
+        let rem = existing % RECORD_SIZE;
+        if rem != 0 {
+            return Err(StoreError::TruncatedRecord {
+                file_len: existing,
+                rem,
+            });
+        }
+        let count = existing / RECORD_SIZE;
+        let target_len = (initial_records.max(count)) * RECORD_SIZE;
+        if target_len > existing {
+            file.set_len(target_len).map_err(StoreError::Io)?;
+        }
+        let mut buf = vec![0u8; target_len as usize];
+        file.seek(SeekFrom::Start(0)).map_err(StoreError::Io)?;
+        file.read_exact(&mut buf).map_err(StoreError::Io)?;
+        Ok(Self {
+            file,
+            buf,
+            flush_from: target_len as usize,
+            path,
+            base_height,
+            count,
+        })
+    }
+
+    /// The path of the backing file.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The height of record 0.
+    pub fn base_height(&self) -> u64 {
+        self.base_height
+    }
+
+    /// Number of records written so far.
+    pub fn len(&self) -> u64 {
+        self.count
+    }
+
+    /// Whether no records are written yet.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The height covered by the last record (`None` when empty).
+    pub fn tip_height(&self) -> Option<u64> {
+        // `then_some`'s argument evaluates eagerly, so the `count > 0` guard
+        // below would still underflow at `count == 0`; branch instead.
+        match self.count {
+            0 => None,
+            _ => Some(self.base_height + self.count - 1),
+        }
+    }
+
+    /// Append a header as the next dense record.
+    ///
+    /// The append height is implied (dense file): `base_height` when empty,
+    /// else `tip + 1`. Two typed checks run first:
+    /// - an explicit `height` argument that does not equal the implied one
+    ///   is [`StoreError::UnknownHeight`];
+    /// - the header's `prev_block` must equal the hash of the last stored
+    ///   record (and for a base-0 store, the first record's prev must be
+    ///   null) — a mismatch is [`StoreError::BrokenLink`].
+    ///
+    /// Returns the height the header was written at.
+    pub fn append(&mut self, header: &BlockHeader) -> Result<u64, StoreError> {
+        let height = match self.tip_height() {
+            None => self.base_height,
+            Some(t) => t + 1,
+        };
+        self.check_link(height, header)?;
+        let buf = encode_header(header)?;
+        let off = (self.count as usize) * (RECORD_SIZE as usize);
+        if off + RECORD_SIZE as usize > self.buf.len() {
+            // Beyond the pre-grown headroom: double the capacity and extend
+            // the backing file (`flush` truncates it back to `count` records
+            // afterwards, so the on-disk size always encodes `count`).
+            let new_len = (self.count as usize * 2 * (RECORD_SIZE as usize))
+                .max(off + (RECORD_SIZE as usize));
+            self.file.set_len(new_len as u64).map_err(StoreError::Io)?;
+            self.buf.resize(new_len, 0);
+        }
+        self.buf[off..off + RECORD_SIZE as usize].copy_from_slice(&buf);
+        if off < self.flush_from {
+            self.flush_from = off;
+        }
+        self.count += 1;
+        Ok(height)
+    }
+
+    /// Verify `header` may be stored at `height` (prev-link check only;
+    /// callers own the height arithmetic).
+    fn check_link(&mut self, height: u64, header: &BlockHeader) -> Result<(), StoreError> {
+        if height < self.base_height || (self.count > 0 && height != self.base_height + self.count)
+        {
+            return Err(StoreError::UnknownHeight {
+                height,
+                base: self.base_height,
+                len: self.count,
+            });
+        }
+        // Normalize the wire-ordered `prev_block` to display byte order
+        // (see `crate::chain::hashes`) before comparing: `last_hash` below is
+        // the display-order `BlockHeader::hash()` value.
+        let prev = wire_to_display(&header.prev_block);
+        if self.count == 0 {
+            if self.base_height == 0 && prev != BlockHash::ZERO {
+                return Err(StoreError::BrokenLink {
+                    expected: BlockHash::ZERO,
+                    got: prev,
+                });
+            }
+            return Ok(());
+        }
+        // Link against the last stored record.
+        let last = self.read_at(self.base_height + self.count - 1);
+        let last_hash = last.map(|h| h.hash()).ok_or(StoreError::CorruptRecord {
+            height: self.base_height + self.count - 1,
+            reason: "last record does not decode",
+        })?;
+        if prev != last_hash {
+            return Err(StoreError::BrokenLink {
+                expected: last_hash,
+                got: prev,
+            });
+        }
+        Ok(())
+    }
+
+    /// Re-verify the whole file after a reopen: every record must decode,
+    /// and (except the base record) its `prev_block` must equal the hash of
+    /// the record below it. A corrupted link byte yields
+    /// [`StoreError::BrokenLink`] (or [`StoreError::CorruptRecord`] for an
+    /// undecodable record) — typed, never a panic.
+    pub fn check_links(&mut self) -> Result<(), StoreError> {
+        let mut prev_hash: Option<BlockHash> = None;
+        for idx in 0..self.count {
+            let height = self.base_height + idx;
+            let raw = match self.raw_at(height) {
+                Some(r) => r,
+                None => break,
+            };
+            let rec = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|_| {
+                StoreError::CorruptRecord {
+                    height,
+                    reason: "record does not decode",
+                }
+            })?;
+            let h = rec.hash();
+            let prev = wire_to_display(&rec.prev_block);
+            match prev_hash {
+                Some(p) if p != prev => {
+                    return Err(StoreError::BrokenLink {
+                        expected: p,
+                        got: prev,
+                    });
+                }
+                None if self.base_height == 0 && prev != BlockHash::ZERO => {
+                    return Err(StoreError::BrokenLink {
+                        expected: BlockHash::ZERO,
+                        got: prev,
+                    });
+                }
+                _ => {}
+            }
+            prev_hash = Some(h);
+        }
+        Ok(())
+    }
+
+    /// Read the decoded header record at `height` (`None` outside the
+    /// written range).
+    pub fn read_at(&mut self, height: u64) -> Option<BlockHeader> {
+        let raw = self.raw_at(height)?;
+        BlockHeader::decode(&mut Decoder::new(&raw)).ok()
+    }
+
+    /// The raw 80 bytes of the record at `height`.
+    pub fn raw_at(&self, height: u64) -> Option<[u8; 80]> {
+        if height < self.base_height {
+            return None;
+        }
+        let idx = height - self.base_height;
+        if idx >= self.count {
+            return None;
+        }
+        let off = (idx as usize) * (RECORD_SIZE as usize);
+        let mut out = [0u8; 80];
+        out.copy_from_slice(&self.buf[off..off + RECORD_SIZE as usize]);
+        Some(out)
+    }
+
+    /// Write the dirty tail of the buffer back to the file and sync it.
+    pub fn flush(&mut self) -> Result<(), StoreError> {
+        let end = self.count as usize * RECORD_SIZE as usize;
+        debug_assert!(end <= self.buf.len());
+        // Keep the on-disk file exactly `count` records: the pre-grown
+        // zero tail (append headroom, see `open`) must never survive to
+        // disk, or a later open would recover it as spurious records
+        // (`open` recovers the record count from the file size).
+        if end < self.buf.len() {
+            self.file.set_len(end as u64).map_err(StoreError::Io)?;
+        }
+        if self.flush_from >= end {
+            self.flush_from = self.buf.len();
+            return Ok(());
+        }
+        self.file
+            .seek(SeekFrom::Start(self.flush_from as u64))
+            .map_err(StoreError::Io)?;
+        self.file
+            .write_all(&self.buf[self.flush_from..end])
+            .map_err(StoreError::Io)?;
+        self.file.sync_data().map_err(StoreError::Io)?;
+        self.flush_from = self.buf.len();
+        Ok(())
+    }
+}
+
+fn encode_header(h: &BlockHeader) -> Result<[u8; 80], StoreError> {
+    let mut e = Encoder::new();
+    h.encode(&mut e).map_err(StoreError::Encode)?;
+    let v = e.finish();
+    if v.len() != RECORD_SIZE as usize {
+        return Err(StoreError::RecordSizeMismatch {
+            got: v.len(),
+            expected: RECORD_SIZE,
+        });
+    }
+    let mut out = [0u8; 80];
+    out.copy_from_slice(&v);
+    Ok(out)
+}
+
+/// Persist one checkpoint row into the `checkpoints` table (upsert by
+/// height). Called by [`crate::store::Store::persist_checkpoint`].
+pub(crate) fn persist_checkpoint_row(
+    conn: &rusqlite::Connection,
+    cp: &Checkpoint,
+) -> Result<(), StoreError> {
+    let hash: Vec<u8> = cp.hash.as_bytes().to_vec();
+    let mroot: Vec<u8> = cp.merkle_root.as_bytes().to_vec();
+    let work: Vec<u8> = cp.chainwork.to_be_bytes::<32>().to_vec();
+    conn.execute(
+        "INSERT INTO checkpoints (height, hash, nbits, time, chainwork, merkle_root)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(height) DO UPDATE SET
+           hash = excluded.hash,
+           nbits = excluded.nbits,
+           time = excluded.time,
+           chainwork = excluded.chainwork,
+           merkle_root = excluded.merkle_root",
+        rusqlite::params![cp.height as i64, hash, cp.nbits, cp.time, work, mroot],
+    )
+    .map_err(StoreError::Sql)?;
+    Ok(())
+}
+
+/// Read every persisted checkpoint row, ascending by height.
+pub(crate) fn read_checkpoint_rows(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<Checkpoint>, StoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT height, hash, nbits, time, chainwork, merkle_root
+             FROM checkpoints ORDER BY height ASC",
+        )
+        .map_err(StoreError::Sql)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let height: i64 = row.get(0)?;
+            let hash: Vec<u8> = row.get(1)?;
+            let nbits: u32 = row.get(2)?;
+            let time: u32 = row.get(3)?;
+            let work: Vec<u8> = row.get(4)?;
+            let mroot: Vec<u8> = row.get(5)?;
+            Ok((height as u64, hash, nbits, time, work, mroot))
+        })
+        .map_err(StoreError::Sql)?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (height, hash, nbits, time, work, mroot) = r.map_err(StoreError::Sql)?;
+        if hash.len() != 32 || mroot.len() != 32 || work.len() != 32 {
+            return Err(StoreError::CorruptRecord {
+                height,
+                reason: "checkpoint row of wrong width",
+            });
+        }
+        let mut h = [0u8; 32];
+        let mut mr = [0u8; 32];
+        let mut w = [0u8; 32];
+        h.copy_from_slice(&hash);
+        mr.copy_from_slice(&mroot);
+        w.copy_from_slice(&work);
+        out.push(Checkpoint {
+            height,
+            hash: Hash256::from_stored(h),
+            nbits,
+            time,
+            chainwork: U256::from_be_bytes(w),
+            merkle_root: Hash256::from_stored(mr),
+        });
+    }
+    Ok(out)
+}
+
+/// Upsert a `meta` key/value pair.
+pub(crate) fn set_meta(
+    conn: &rusqlite::Connection,
+    key: &str,
+    value: &str,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, value],
+    )
+    .map_err(StoreError::Sql)?;
+    Ok(())
+}
+
+/// Read a `meta` value (`None` when absent).
+pub(crate) fn get_meta(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = ?1",
+        rusqlite::params![key],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+}

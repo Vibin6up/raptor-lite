@@ -1,0 +1,14 @@
+crates/rl-spv/src/store/**
+crates/rl-spv/src/chain/**
+crates/rl-spv/src/lib.rs
+crates/rl-spv/Cargo.toml
+crates/rl-spv/tests/**
+# rl-spv's new deps (path deps, rusqlite, ruint, thiserror, memmap2) update
+# the workspace lockfile as an unavoidable consequence (P1-A3 precedent):
+Cargo.lock
+# memmap2 allowlist entry (PLAN §4.6 mmap layout; pure Rust, no native deps):
+deps-allowlist.toml
+.cards/P2-A2.owns
+
+# Shared tracking doc — append-only per rule 12 (precedent: P0-06, P1-A1).
+docs/spec/ERRATA.md

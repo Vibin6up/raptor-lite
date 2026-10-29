@@ -1,0 +1,181 @@
+//! The `chain/` directory store: `headers.dat` (80-byte records) +
+//! `chain.sqlite` (schema, meta, checkpoints).
+//!
+//! Chain state is a **disposable cache** (PLAN §4.3): deleting `chain/`
+//! must always be safe — a fresh directory cold-opens with the embedded
+//! checkpoint table ([`Store::open_cold`]) and sync rebuilds everything.
+//! There is deliberately no `blocks` table (PLAN 467–468).
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use crate::chain::header_chain::{ChainError, HeaderChain};
+use crate::store::checkpoints::{self, Checkpoint, CheckpointTable};
+use crate::store::error::StoreError;
+use crate::store::headers_dat::HeadersDat;
+use rl_primitives::block::BlockHeader;
+
+/// A fully opened chain store.
+#[derive(Debug)]
+pub struct Store {
+    /// The `chain/` directory.
+    pub dir: PathBuf,
+    conn: Connection,
+    /// The header records file.
+    pub dat: HeadersDat,
+    /// The validated checkpoint table (persisted in `chain.sqlite`).
+    pub checkpoints: CheckpointTable,
+}
+
+impl Store {
+    /// Open an existing store directory.
+    ///
+    /// - migrates `chain.sqlite` forward if needed;
+    /// - loads the persisted checkpoint table and re-validates it (the five
+    ///   Core checkpoints must be present, min-work enforced — typed errors);
+    /// - opens `headers.dat` at the persisted base height.
+    ///
+    /// Every failure class is a typed [`StoreError`] — never a panic. A
+    /// directory that was never initialised (no `chain.sqlite`) fails with
+    /// [`StoreError::MissingStore`]; use [`Store::open_cold`] to create one.
+    pub fn open(dir: &Path) -> Result<Self, StoreError> {
+        fs_ok(dir)?;
+        let db = dir.join("chain.sqlite");
+        if !db.exists() {
+            return Err(StoreError::MissingStore {
+                dir: dir.to_path_buf(),
+            });
+        }
+        let conn = open_sqlite(&db)?;
+        crate::store::migrations::migrate(&conn)?;
+
+        let rows = crate::store::headers_dat::read_checkpoint_rows(&conn)?;
+        let table = CheckpointTable::load(&rows)?;
+
+        let base = crate::store::headers_dat::get_meta(&conn, "base_height")
+            .ok_or(StoreError::MissingMeta { key: "base_height" })?
+            .parse::<u64>()
+            .map_err(|_| StoreError::MissingMeta { key: "base_height" })?;
+
+        let dat = HeadersDat::open(dir, base, 0)?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            conn,
+            dat,
+            checkpoints: table,
+        })
+    }
+
+    /// Cold-open: initialise a fresh `chain/` directory from the embedded
+    /// checkpoint table (disposable-cache guarantee, PLAN §4.3).
+    ///
+    /// `base_height` becomes record 0 of `headers.dat`; the checkpoint table
+    /// is persisted and re-validated before anything else is written.
+    pub fn open_cold(dir: &Path, base_height: u64) -> Result<Self, StoreError> {
+        fs_ok(dir)?;
+        let conn = open_sqlite(&dir.join("chain.sqlite"))?;
+        crate::store::migrations::migrate(&conn)?;
+
+        let rows = crate::store::headers_dat::read_checkpoint_rows(&conn)?;
+        if rows.is_empty() {
+            let table = CheckpointTable::load(checkpoints::MAINNET)?;
+            for cp in table.as_slice() {
+                crate::store::headers_dat::persist_checkpoint_row(&conn, cp)?;
+            }
+        }
+        let table =
+            CheckpointTable::load(&crate::store::headers_dat::read_checkpoint_rows(&conn)?)?;
+        crate::store::headers_dat::set_meta(&conn, "base_height", &base_height.to_string())?;
+
+        let dat = HeadersDat::open(dir, base_height, 1_024)?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            conn,
+            dat,
+            checkpoints: table,
+        })
+    }
+
+    /// The persisted, validated checkpoint table.
+    pub fn checkpoint_table(&self) -> &CheckpointTable {
+        &self.checkpoints
+    }
+
+    /// Persist one loaded checkpoint row (upsert by height) and reload the
+    /// validated table. Re-validation runs on every load — a row that fails
+    /// it yields a typed error even if it was written earlier.
+    pub fn persist_checkpoint(&mut self, cp: Checkpoint) -> Result<(), StoreError> {
+        crate::store::headers_dat::persist_checkpoint_row(&self.conn, &cp)?;
+        let rows = crate::store::headers_dat::read_checkpoint_rows(&self.conn)?;
+        self.checkpoints = CheckpointTable::load(&rows)?;
+        Ok(())
+    }
+
+    /// Append a connected header as the next dense record in `headers.dat`
+    /// (prev-link verified) and return the height it was written at.
+    pub fn append(&mut self, header: &BlockHeader) -> Result<u64, StoreError> {
+        let h = self.dat.append(header)?;
+        Ok(h)
+    }
+
+    /// Read a stored header back (`None` outside the written range).
+    pub fn read_header(&mut self, height: u64) -> Option<BlockHeader> {
+        self.dat.read_at(height)
+    }
+
+    /// Verify the prev links of the whole `headers.dat` after a reopen
+    /// (corrupted link byte → [`StoreError::BrokenLink`]).
+    pub fn check_links(&mut self) -> Result<(), StoreError> {
+        self.dat.check_links()
+    }
+
+    /// Build in-memory chain state over the stored headers: seed the
+    /// persisted checkpoint table (genesis included), then connect every
+    /// stored header in order.
+    ///
+    /// The work floor is enforced while connecting — a stored branch below
+    /// the `nMinimumChainWork` height fails with a typed [`ChainError`].
+    pub fn build_chain(&mut self) -> Result<HeaderChain, ChainError> {
+        let mut chain = HeaderChain::new();
+        chain.seed_table(&self.checkpoints)?;
+        let base = self.dat.base_height();
+        let tip = match self.dat.tip_height() {
+            Some(t) => t,
+            None => return Ok(chain),
+        };
+        for h in base..=tip {
+            match self.dat.read_at(h) {
+                Some(hdr) => {
+                    chain.connect(&hdr)?;
+                }
+                None => {
+                    return Err(ChainError::UnknownNode {
+                        hash: rl_primitives::block::BlockHash::ZERO,
+                    });
+                }
+            }
+        }
+        Ok(chain)
+    }
+
+    /// Close: flush the records buffer and the database.
+    pub fn close(&mut self) -> Result<(), StoreError> {
+        self.dat.flush()?;
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(StoreError::Sql)?;
+        Ok(())
+    }
+}
+
+fn fs_ok(dir: &Path) -> Result<(), StoreError> {
+    std::fs::create_dir_all(dir).map_err(StoreError::Io)
+}
+
+fn open_sqlite(path: &Path) -> Result<Connection, StoreError> {
+    Connection::open(path).map_err(StoreError::Sql)
+}
+
+/// Re-export the checkpoint helpers under the store namespace.
+pub use checkpoints::header_window_root;
