@@ -10,11 +10,16 @@ rl-primitives = { path = "../rl-primitives" }
 rl-p2p = { path = "../rl-p2p" }
 rusqlite = { workspace = true }
 ruint = { workspace = true }
+rayon = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
 serde_json = { workspace = true }
+# Smoke test only: run the real GhostRider `pow_hash` on real headers to
+# prove the `PowHasher` seam is honest (see tests/pow_policy.rs). Not used
+# by library code — the policy engine takes a `PowHasher` trait object.
+rl-ghostrider = { path = "../rl-ghostrider" }
 
 [lints]
 workspace = true

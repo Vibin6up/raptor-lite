@@ -1,11 +1,17 @@
-//! PoW math for Raptoreum (PLAN §4.2, card P2-A3).
+//! PoW math and policy for Raptoreum (PLAN §4.2, cards P2-A3/P2-A4).
 //!
-//! This module is the **pure difficulty engine**: it ports Raptoreum Core's
+//! The **pure difficulty engine** ([`difficulty`]) ports Raptoreum Core's
 //! `GetNextWorkRequired` / `DarkGravityWave` / `CalculateNextWorkRequired`
 //! (`src/pow.cpp`, develop@458a069) as a function of header metadata and
-//! consensus parameters, with no storage, networking, or policy. The PoW
-//! *policy* engine (checkpoint interaction, target enforcement on received
-//! headers) is P2-A4; this card is the math only.
+//! consensus parameters, with no storage, networking, or policy.
+//!
+//! The **policy engine** (P2-A4) layers PLAN §5.5 on top: [`verify`]
+//! enforces the bad-diffbits rule on every header (pre- and post-checkpoint,
+//! before any GhostRider gate), runs full GhostRider PoW synchronously for
+//! the last `TIP_WINDOW` headers and every new header, and defers every
+//! other post-checkpoint header to the background audit pool ([`pool`]) —
+//! all of them, newest first, no sampling (ADR-0002's `SAMPLE = 1/32` stays
+//! dormant until its re-measure clause triggers).
 //!
 //! Mainnet behaviour: heights below `nPowDGWHeight` (60) carry the tip's
 //! `nBits` verbatim (Bitcoin-style, no retarget boundary is reachable at
@@ -20,8 +26,19 @@
 
 /// Difficulty engine: `GetNextWorkRequired` port (DGW v3 + BTC-style carry).
 pub mod difficulty;
+/// Background verification pool — "audit mode" (P2-A4).
+pub mod pool;
+/// PoW verification policy engine — PLAN §5.5 (P2-A4).
+pub mod verify;
 
 pub use difficulty::next_work_required;
+pub use pool::{
+    AuditItem, AuditPool, AuditedItem, BatchOutcome, ItemResult, PoolBuildError, pool_size,
+};
+pub use verify::{
+    AuditFailure, AuditOutcome, HeaderClass, PeerBanHook, PolicyEngine, PolicyError, PowHasher,
+    PowPolicy, SyncContext, header_bytes, pow_within_target,
+};
 
 use rl_primitives::block::target_from_bits;
 

@@ -5180,6 +5180,8 @@ name = "rl-spv"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rayon",
+ "rl-ghostrider",
  "rl-p2p",
  "rl-primitives",
  "ruint",
