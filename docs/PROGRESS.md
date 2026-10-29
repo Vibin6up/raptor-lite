@@ -102,6 +102,13 @@ down this file (those are Phase 0/1 history, not current procedure).
 - Unsure whether something is card text or board work → ask Michael on Discord.
 
 ## TL;DR — resume in 60s
+**08:05 10-29 — hourly cron: A3 landed; lanes rebalanced; B3 healthy after crash-loop**
+- **P2-A3 t_b131161c DONE** (run 157, worker-gpu0, ~07:51): commit `b4f149cd` on `swarm/p2-a3-dgw` — DGW engine `next_work_required` (Core `GetNextWorkRequired` @ 458a069: min-diff prefix, BTC retarget <60, DGW v3 60-block window) in `rl-spv::pow` + frozen row-74 `check_pow` body in `rl-primitives::block` (SetCompact fail-closed, big-endian compare). 201+2,100 vector entries all match (no sampling); row 74 dropped (18→17); G0 green both crates. Finding: Core caps at powLimit (2^248−1), not SetCompact(0x2000ffff) — now `PowParams.pow_limit_target`. → **P2-A3-R t_d54c34e4** ready (first-round review).
+- **Lane rebalance (this check): A3-R t_d54c34e4 reassigned gpu1→gpu0.** gpu0 was idle with zero ready cards while all 3 ready cards (B1-F2 p95, A1-R2 p90, A3-R p85) queued on gpu1 behind running B3. B1-F2 (fix → build lane gpu1) and A1-R2 (R2 → opposite lane gpu1) stay put — only the first-round review moved (no lane affinity; P1-A2-R precedent).
+- **P2-B3 t_f6bfb15b (run 161, gpu1) alive and progressing** — rl-wallet import: ~2,500 lines written (wif/dumpwallet/birthday modules + 340-line `import_vectors.rs`), sccache compile active at 08:05, current worker process (spawned 07:42:46) healthy. Caution: run has crash-looped since 05:35 (dispatcher reaped zombie workers 06:19/06:30/07:12/07:42; gen script DIED line 100 — `importmulti` -32700 parse error, likely empty `$SCRIPT_HEX`). Comment 191 posted with the fix + warm hd-pass node :18801 (pid 264243) to reuse. If it restarts again → watch the 128-cap per escalation rules.
+- **Lanes now**: gpu0 = A3-R (p85, dispatching) → A4 (p90, unblocks on A3-R). gpu1 = B3 (p96, running) → B1-F2 (p95) → A1-R2 (p90) → B4-1 (p94, unblocks on B3-R). **B1 remains UNMERGED until B1-R2 (t_9ab5d746, gpu0, gated on B1-F2) is CLEAN** — covers B1-F 4de92f24 + B1-F2 (KDF 64 MiB/t=3/p=1). A1 stays unmerged pending A1-R2 t_9ab9f43a.
+- **Node**: pid 920 alive, tip **1,461,316** (+79 since 06:00), vp 0.9999998. Regtest env run-1793254674 (5 nodes, mocktime ON, up since 02:18) — REUSE. Dispatcher "stuck: ready queue non-empty" warnings are false positives (all ready cards sit on the busy gpu1 profile; per-profile concurrency 1) — no dispatcher action taken.
+
 - **07:40 10-29 — Claude correction (Michael's call):** the 06:00 fix cards quoted findings
   that do not exist (see Roles above). A1-F `5f81baeb` and B1-F `4de92f24` fixed the REAL
   findings (comments 170 / 171). Claude held, rewrote and released A1-R2 `t_9ab9f43a` (ready,
