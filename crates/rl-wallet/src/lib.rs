@@ -11,8 +11,12 @@
 //! - [`keys::gap`] — gap-limit scan windows (default gap 50).
 //! - [`keys::watch_only`] — xpub/tpub import → derived addresses, no keys.
 //! - [`keys::imported`] — WIF ingest API for the imported pseudo-account.
+//! - [`import`] — the import surface (P2-B3): `dumpwallet` parser,
+//!   standalone WIF import, birthday computation. Labels / scan ranges /
+//!   birthday ride in a result struct for B4-1 to persist.
 //!
 //! Storage is out of scope here (B4-1 owns persistence); this module is the
 //! in-memory key layer that reads/writes it.
 
+pub mod import;
 pub mod keys;
