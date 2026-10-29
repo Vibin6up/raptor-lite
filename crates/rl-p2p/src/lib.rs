@@ -14,11 +14,13 @@
 //! `decode(raw) → encode() == raw` holds byte-identically ("politely
 //! ignore", spec 10 §3.10). No error is raised for unknown commands.
 //!
-//! [`peer`] carries the live wire (P2-A1-1, PLAN §5.3): tokio TCP / SOCKS5
+//! [`peer`] carries the live wire: P2-A1-1 landed tokio TCP / SOCKS5
 //! transport plus the `version`/`verack` handshake and ping/pong liveness,
-//! generic over streams so it runs on a socket or an in-memory test pipe.
-//! PeerManager, ban scoring, and seed management remain out of scope
-//! (P2-A1-2).
+//! generic over streams so it runs on a socket or an in-memory test pipe;
+//! P2-A1-2 landed peer management — `PeerManager` (8 outbound slots, /16
+//! diversity, scoring, 24-hour bans, 10-second stall detection), the
+//! `AddressStore` trait with an in-memory impl, and the embedded curated
+//! seed list (`cargo xtask gen-seeds` regenerates it).
 
 #![forbid(unsafe_code)]
 

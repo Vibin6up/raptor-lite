@@ -11,6 +11,10 @@ thiserror = { workspace = true }
 # both allowlisted in deps-allowlist.toml, no new deps).
 tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
 tokio-socks = { workspace = true }
+# P2-A1-2: seed-file codec + gen-seeds' RPC reply (both already
+# allowlisted; see .cards/P2-A1-2.owns).
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 
 [lints]

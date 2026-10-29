@@ -1,0 +1,31 @@
+# P2-A1-2 — rl-p2p PeerManager + AddressStore (in-memory) + seeds
+#
+# Extends A1-1's peer module: manager (outbound slots, /16 diversity,
+# scoring, 24-hour bans, 10-second stall detection), the AddressStore trait
+# + in-memory impl, the embedded curated seed list, and the gen_seeds bin.
+# Transport/handshake stay A1-1's; this card only extends.
+
+crates/rl-p2p/src/peer/**
+crates/rl-p2p/src/bin/gen_seeds.rs
+crates/rl-p2p/seeds/**
+crates/rl-p2p/src/lib.rs
+crates/rl-p2p/Cargo.toml
+crates/rl-p2p/tests/**
+# serde + serde_json are already allowlisted (workspace "1" / "1.0.154");
+# adding them as direct deps of rl-p2p touches the lockfile:
+Cargo.lock
+.cards/P2-A1-2.owns
+
+# --- Inherited scope (stacked branch) ---------------------------------------
+# A1-2 is part 2 of 2 on the shared p2-a1-transport branch (card body: "continue
+# from A1-1's HEAD; no second worktree"). A1-1's commit (01b59dac) is not in
+# main yet, so the branch diff vs the merge base with main includes A1-1's
+# committed files. The gate's owned-files check (xtask/src/checks.rs) requires
+# the whole diff to sit inside this card's globs, so the last card on the
+# branch declares the predecessor's remaining files. A1-2 makes NO edits to
+# any of them; they are declared here only so G0's owned-files step can pass.
+# A1-1's other files (peer/handshake.rs, peer/transport.rs, lib.rs,
+# Cargo.toml, Cargo.lock) already match the globs above.
+.cards/P2-A1-1.owns
+crates/rl-p2p/src/bin/p2p_probe.rs
+docs/spec/ERRATA.md
