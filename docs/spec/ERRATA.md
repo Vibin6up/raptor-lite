@@ -83,3 +83,26 @@ Action: the frozen `rl-primitives` keeps `Hash256::of` (returned by
         `chain::hashes::wire_to_display`. `rl-primitives` is frozen (P0-06)
         and is not modified here; a later card should reconcile the two
         storage orders of `Hash256`.
+### 2026-10-29 — version message: 26-byte CAddress in stream (INIT_PROTO_VERSION=209), full 11-field tail (card: P2-A1-1)
+Spec:  docs/spec/10-p2p-messages.md lists the `version` fields but does not
+        state the wire size of the embedded addresses (no nTime /
+        CADDR_TIME_VERSION mention), so no spec line contradicts Core; the
+        divergence is from the working assumption (30-byte addresses, as used
+        by post-handshake `addr` messages).
+Core:  The `version` exchange runs under stream version INIT_PROTO_VERSION =
+        209 (src/net.h:18, develop@458a069), which is below CADDR_TIME_VERSION
+        = 31402, so `CAddress::Serialize` (src/protocol.h:154–165) omits
+        `nTime` → **26 bytes** (8 services + 16 ip + 2 port BE). Both addrMe
+        and addrFrom in the sent version are 26 bytes (src/net_processing.cpp
+        SendMessages, develop@458a069). A live regtest node emits a 154-byte
+        version payload: 4+8+8+26+26+8+(1+36)+4+1+32+1 = 154 with the full
+        eleven CNetMsgVersion fields incl. mnAuthChallenge + fSmartNode.
+        Post-handshake messages (stream version ≥ 70000) use the 30-byte form.
+Action: rl-p2p's handshake now (de)serializes `version` with 26-byte
+        addresses (`write_caddress26`/`read_caddress26`,
+        crates/rl-p2p/src/peer/handshake.rs) and the full 11-field tail;
+        `decode_real_core_regtest_capture` decodes the captured 154-byte
+        regtest payload byte-exact. Acceptance: p2p_probe against the P0-05
+        regtest harness (run-1793254674, ports 12934–12938) → 5/5
+        handshakes succeeded, exit 0. The session.rs `Version` codec
+        (post-handshake context) is untouched — out of this card's owns.

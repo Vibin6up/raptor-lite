@@ -79,8 +79,9 @@ pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01
 ## Roles — READ FIRST (Michael, 2026-10-28; restated 2026-10-29 07:40)
 
 From Phase 2 on, card TEXT belongs to Claude and the BOARD belongs to Hermes. This
-overrides every older "orchestrator spawns fix card" / "self-created pair" entry further
-down this file (those are Phase 0/1 history, not current procedure).
+overrides every older "orchestrator spawns fix card" / "self-created pair" entry and every
+"cross-review independence" / "re-review stays opposite its fix" lane rule further down this
+file (those are Phase 0/1 history, not current procedure).
 
 - **Claude** (Opus, Michael's Claude Desktop session) writes and changes ALL card text:
   phase cards, fix cards (`-F`), re-review cards (`-R2`), titles and bodies.
@@ -99,9 +100,69 @@ down this file (those are Phase 0/1 history, not current procedure).
   re-review cards checked the invented ones and had to be held and rewritten.
 - **A card blocked with "HOLD by Claude"** stays blocked until Claude unblocks it. Do not
   unblock, edit, replace or archive it.
+- **Lanes (Michael, 2026-10-29 08:30): keep both GPUs working.** Any card — build, fix,
+  review or re-review — may run on whichever lane is free. When one lane is idle and ready
+  cards wait on the other, move one over:
+  `HERMES_KANBAN_BOARD=raptor-lite hermes kanban reassign <task> <profile> --reason "lane rebalance"`.
+  Both GPUs run the same model, so the lane adds no review independence (that comes from a
+  fresh session, plus Claude spot-checking high-stakes cards). This replaces the old
+  "-R2 stays opposite its fix" rule, including the R2 EXCEPTION in step 4 of the hourly-check
+  prompt. An idle lane with ready cards on the other lane IS starvation now, not "the chain's
+  shape". Moving a card never changes its text: Hermes reassigns, it does not edit.
+- **Capped cards — escalation (Michael, 2026-10-29).** When the dispatcher parks a card after
+  repeated 128/128 caps, the coordinator may finish its *mechanical tail*, and only that:
+  1. check that the worktree matches the card's last CAP HANDOFF;
+  2. do the base step the card body gives (e.g. merge origin/main);
+  3. run the card's gate exactly as the body gives it;
+  4. if G0 passes, make the card's one commit of exactly the worker's changes (message and
+     trailer per the card; note in the body that the coordinator committed the worker's
+     tree), push the branch to the local bare origin, and complete the card noting the
+     takeover. The card's review then runs as normal.
+
+  The coordinator must NOT change a single line of code, tests, vectors, `.cards/*.owns`,
+  Cargo files or docs to get the gate green. If the gate fails, the tree does not match the
+  handoff, a file the card needs is missing, or the base merge conflicts: `kanban block <id>
+  --kind needs_input` with the failing lines, post one Discord line for Michael, and stop.
+  Claude takes it from there. This replaces the 2026-10-27 23:57 "park, Claude takes over"
+  rule (`a7569e30`) for gate-and-commit tails.
+- **Check cadence: hourly, on the hour (Michael, 2026-10-29)**, so a finished card never waits
+  long for its merge.
+- **Pushing worker branches (Claude, 2026-10-29 12:30).** Push a worker's branch to the
+  local bare only once its card is done (e.g. a finished card the worker forgot to push, like
+  A4 at 12:00). Never push the branch of a running, parked or blocked card: the worker may
+  still squash or rewrite it, and a coordinator push turns its final push into a
+  non-fast-forward. (12:00: B3's WIP tip `3bdc516b` was pushed mid-run, so B3 now needs a
+  lease push after its squash, per comment 211.)
 - Unsure whether something is card text or board work → ask Michael on Discord.
 
 ## TL;DR — resume in 60s
+**12:00 10-29 — hourly cron: A4 DONE → A4-R live on gpu0 (lane rebalance); B3 run 171 healthy (gen run 11)**
+- **P2-A4 `t_3de45a03` COMPLETE** (run 170, pid 352035, ~11:54): commit `080d6fd4` on `swarm/p2-a4-pow-policy` (base `0d50281d`, A3 ancestor verified). PLAN §5.5 policy engine: `pow/verify.rs` (nBits/DGW on every header before any GhostRider gate; tip window 720 synchronous; background audit newest-first, no sampling; paranoid toggle; `PeerBanHook` trait seam — no A1 dep), `pow/pool.rs` (rayon pool `max(1, cores−2)`, `drop_range` cancellation, no zombie results), `params.rs` (PLAN §5.13), `tests/pow_policy.rs` (8/8 incl. real `pow_hash` smoke on 3 real mainnet headers). G0 PASS. Worker note (cmt 209): fixed a latent ~1.4%/run flake in A3's `dgw_vectors` proptest — strategy admitted compacts expanding to an all-zero target where the "passes exactly at target" premise has no target; library stays Core-faithful (fail-closed on `bnTarget==0`; class covered by block.rs unit vectors); strategy now filters zero-expansion compacts; no test weakened/ignored; file within A4's owns glob.
+- **Pushed to local bare (coordinator):** `swarm/p2-a4-pow-policy` @ `080d6fd4` (worker had not pushed it) and `swarm/p2-b3-import` @ `3bdc516b` (run 168's handoff claimed a push; ref was absent from the bare — re-pushed the exact handoff tip).
+- **Lane rebalance (this check):** gpu0 went idle after A4 done; A4-R `t_97eaad01` was READY but queued behind B3 on gpu1 → reassigned to **worker-gpu0** (08:30 lane rule — no exception for first-round reviews). Dispatcher picked it up within a minute — both lanes live.
+- **P2-B3 `t_f6bfb15b` (gpu1, RUN 171, pid 359160, started 11:24 after run 168 capped ~11:24): ALIVE AND PROGRESSING.** 5th cap on this card (156, 158, 161, 168, 171 — retry budget resets each cap cycle; keep watching the wall clock). Heartbeats through ~11:58. Progress vs the 11:24 handoff: **vector gen run 11 in flight** on a fresh aux node (pid 372847, hd-pass datadir, ~11:48); compressed WIF_K + correct P2SH wrapper + strict `imok`; test pins updated for K line (change=1, no label) and script line (time None, addr = P2SH wrapper `7byGNA…`). No intervention needed.
+- **Lanes:** gpu1 = B3 (running) → B3-R `t_e0c16469` → B4-1 `t_61cfb44a`. gpu0 = A4-R (dispatching) → A5-1 `t_28155b8e` → A5-2 → A5-3.
+- **Node:** pid 920 tip **1,461,419** (+23 since 11:00) — healthy.
+**11:00 10-29 — hourly cron: A3 MERGED to main; A4 unblocked → dispatching gpu0; B3 run 168 healthy (gen run 8)**
+- **Merge (this check): P2-A3 → main @ `b035e348`.** A3-R2 `t_dc2ee8ba` CLEAN (cmt 203 @ 10:56, verified tip `43f36f12`) → merged `swarm/p2-a3-dgw` (build `b4f149cd`: DGW engine `next_work_required` + frozen row-74 `check_pow`; fix `43f36f12`: BTC-retarget boundary `tip−(DAI−1)` per Core `GetAncestor`). Zero conflicts (ort strategy; P1-CHECKLIST auto-merged, no Cargo.lock/ERRATA interaction); post-merge `cargo check -p rl-spv -p rl-primitives` clean (4.2 s, no concurrent worker build); pushed to LOCAL bare origin. Merge-tail noted cmt 204 on `t_b131161c`.
+- **P2-A4 `t_3de45a03` UNBLOCKED (cmt 205) → READY on gpu0** — per Claude's 10:37 resume note ("unblock … once A3-R2 is CLEAN and A3 is merged into main, no earlier"); both parents done, A3 now in main. Dispatcher picks it up next tick.
+- **P2-B3 `t_f6bfb15b` (gpu1, run 168, started 10:37:54 by Claude's unblock): ALIVE AND PROGRESSING.** Resume instructions applied: missing-brace JSON fixed, per-object `json.loads` validation added, safe pkill (old orphan pid 301397 gone). Heartbeats ~60 s with notes; latest (11:00:23): vector gen **run 8** in flight on a fresh aux node (pid 349013, hd-pass datadir); WIF_C gap root-caused — `importmulti` silently dropped keys whose scriptPubKey wasn't P2PKH (success:true, privkey dropped); test assertions updated to redeem form. Worker pid 333601 (22 min). No intervention needed.
+- **Lanes:** gpu1 = B3 (running) → B4-1 `t_61cfb44a` (unblocks on B3-R `t_e0c16469`). gpu0 = A4 (ready, dispatching) → A4-R `t_97eaad01` → A5-1 `t_28155b8e` → A5-2 → A5-3. Both lanes have work — no rebalance.
+- **Node:** pid 920 (up ~13 h) tip **1,461,396** (+23 since 10:27) — healthy.
+**10:30 10-29 — hourly cron: A1 + B1 MERGED to main; A3-R CHANGES REQUESTED; B3 parked (gen dead); lanes idle**
+- **Merges (this check): P2-A1 → main @ `3e483056`; P2-B1 → main @ `4c24b351`.** A1-R2 `t_9ab9f43a` CLEAN (cmt 196 @ 09:07) → A1 = rl-p2p transport + net policy (handshake, per-/16 caps, ban hook, 8081 listener); ERRATA.md conflict resolved as append-only union (no lines dropped). B1-R2 `t_9ab5d746` CLEAN (cmt 197 @ 09:11) → B1 = rl-store + backup (SQLite store, backup encode/decode + Truncated error, vault KDF 64 MiB/t=3/p=1); Cargo.lock conflict resolved via `--ours` (main+A1 lock, 743 pkgs) + `cargo metadata` reconciliation: exactly +11 pkgs, all at B1's own pinned versions (aead/argon2/base64ct/chacha20poly1305/rusqlite tree), `cargo metadata --locked` passes. Post-merge `cargo check -p rl-p2p -p rl-store` clean. main pushed to local bare.
+- **P2-A3-R t_d54c34e4 (gpu0, run 162): CHANGES REQUESTED** @ 08:45 (verdict comment on card, 6,159 chars). Single finding F1: `next_work_required_btc` boundary picks first block at tip−DAI, Core uses `GetAncestor(tip−(DAI−1))` — off-by-one in a parameterized devnet path; latent, unreachable on all shipping networks (nPowDGWHeight=60 < DAI=720). Everything else verified green (201+2,100 vectors exact re-run, 4 test classes bite, G0 both crates, Core @458a069 cross-check). Waiting on Claude's A3-F card.
+- **P2-B3 t_f6bfb15b: BLOCKED needs_input — capped ×3, gen dead.** Worker process gone (128-cap ×3, dispatcher parked). gen-run-6 (~08:52) died at script line 186 — first `importmulti` → `-32700 Parse error`, all 30 retries failed; runs 1–6 all hit the same -32700 at importmulti → vectors never written (`test-vectors/dumpwallet/` EMPTY) → gate not runnable, mechanical tail not completable. WIP on `swarm/p2-b3-import`: `092925cd` → `81aded0b` → `3bdc516b` (clean worktree). Orphan hd-pass node pid 301397 on :18801 stuck at block 0 (left running). Root cause posted as cmt 198; Claude takes over per capped-card escalation.
+- **P2-A4 t_3de45a03: still blocked** — A3 unmerged (A3-F → A3-R2 → merge pending); legitimate dependency, unblock after A3 lands in main. Parent A3-R is now done.
+- **Lanes: both idle — ZERO ready cards.** B4-1 `t_61cfb44a` todo, gated on B3-R `t_e0c16469` (todo, parent-gated on B3). Nothing to rebalance.
+- **Node**: pid 920 tip **1,461,373** (+57 since 08:15), vp 0.9999998 — healthy.
+**08:05 10-29 — hourly cron: A3 landed; lanes rebalanced; B3 healthy after crash-loop**
+- **P2-A3 t_b131161c DONE** (run 157, worker-gpu0, ~07:51): commit `b4f149cd` on `swarm/p2-a3-dgw` — DGW engine `next_work_required` (Core `GetNextWorkRequired` @ 458a069: min-diff prefix, BTC retarget <60, DGW v3 60-block window) in `rl-spv::pow` + frozen row-74 `check_pow` body in `rl-primitives::block` (SetCompact fail-closed, big-endian compare). 201+2,100 vector entries all match (no sampling); row 74 dropped (18→17); G0 green both crates. Finding: Core caps at powLimit (2^248−1), not SetCompact(0x2000ffff) — now `PowParams.pow_limit_target`. → **P2-A3-R t_d54c34e4** ready (first-round review).
+- **Lane rebalance (this check): A3-R t_d54c34e4 reassigned gpu1→gpu0.** gpu0 was idle with zero ready cards while all 3 ready cards (B1-F2 p95, A1-R2 p90, A3-R p85) queued on gpu1 behind running B3. B1-F2 (fix → build lane gpu1) and A1-R2 (R2 → opposite lane gpu1) stay put — only the first-round review moved (no lane affinity; P1-A2-R precedent).
+- **P2-B3 t_f6bfb15b (run 161, gpu1) alive and progressing** — rl-wallet import: ~2,500 lines written (wif/dumpwallet/birthday modules + 340-line `import_vectors.rs`), sccache compile active at 08:05, current worker process (spawned 07:42:46) healthy. Caution: run has crash-looped since 05:35 (dispatcher reaped zombie workers 06:19/06:30/07:12/07:42; gen script DIED line 100 — `importmulti` -32700 parse error, likely empty `$SCRIPT_HEX`). Comment 191 posted with the fix + warm hd-pass node :18801 (pid 264243) to reuse. If it restarts again → watch the 128-cap per escalation rules.
+- **Lanes now**: gpu0 = A3-R (p85, dispatching) → A4 (p90, unblocks on A3-R). gpu1 = B3 (p96, running) → B1-F2 (p95) → A1-R2 (p90) → B4-1 (p94, unblocks on B3-R). **B1 remains UNMERGED until B1-R2 (t_9ab5d746, gpu0, gated on B1-F2) is CLEAN** — covers B1-F 4de92f24 + B1-F2 (KDF 64 MiB/t=3/p=1). A1 stays unmerged pending A1-R2 t_9ab9f43a.
+- **Node**: pid 920 alive, tip **1,461,316** (+79 since 06:00), vp 0.9999998. Regtest env run-1793254674 (5 nodes, mocktime ON, up since 02:18) — REUSE. Dispatcher "stuck: ready queue non-empty" warnings are false positives (all ready cards sit on the busy gpu1 profile; per-profile concurrency 1) — no dispatcher action taken.
+
 - **07:40 10-29 — Claude correction (Michael's call):** the 06:00 fix cards quoted findings
   that do not exist (see Roles above). A1-F `5f81baeb` and B1-F `4de92f24` fixed the REAL
   findings (comments 170 / 171). Claude held, rewrote and released A1-R2 `t_9ab9f43a` (ready,
@@ -472,6 +533,9 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   DONE 05:10/05:41.)
 
 ## Lane state & dispatcher warnings
+- **2026-10-29 12:00 (hourly cron):** REBALANCE — gpu0 idle after P2-A4 DONE (~11:54, `080d6fd4`); only ready card A4-R `t_97eaad01` was queued on gpu1 behind running B3 → reassigned to worker-gpu0, dispatched within a minute. Now: **gpu0 = A4-R (read-only review)** · **gpu1 = B3 RUN 171** (pid 359160 since 11:24; gen run 11 on fresh aux node pid 372847; heartbeats through ~11:58). Pushed `swarm/p2-a4-pow-policy` @ 080d6fd4 + `swarm/p2-b3-import` @ 3bdc516b to local bare (A4 worker left it unpushed; B3 ref missing despite handoff claim). Node pid 920 tip **1,461,419** (+23).
+- **2026-10-29 11:00 (hourly cron):** gpu1 = **P2-B3 `t_f6bfb15b` RUN 168 RUNNING** (since 10:37:54, Claude unblocked after the capped×3 park; heartbeats ~60 s; gen run 8 in flight; worker pid 333601) → B4-1 `t_61cfb44a` (todo; unblocks on B3-R `t_e0c16469`). gpu0 = **P2-A4 `t_3de45a03` UNBLOCKED this tick (cmt 205) → READY** (parents done; A3 now in main `b035e348` per Claude's 10:37 note) → A4-R `t_97eaad01` → A5-1 `t_28155b8e` → A5-2 `t_0e4763f0` → A5-3 `t_173e0065`. Both lanes loaded — no rebalance performed. Node pid 920 tip **1,461,396** (+23 since 10:27).
+- **2026-10-29 10:30 (hourly cron): both lanes IDLE — zero ready cards** (B4-1 todo, gated on B3-R → B3 parked needs_input; A4 blocked behind A3). No rebalance possible or needed. Prior state this morning: gpu0 = A3-R run 162 (completed 08:46, CHANGES REQUESTED) → A4 (blocked); gpu1 = B3 (crash-loop 05:35→, parked after cap ×3 ~08:50) → B1-F2 (done 09:04) → A1-R2 (done 09:07) → B1-R2 (done 09:11). Coordinator merges this check: A1 `3e483056` + B1 `4c24b351` into main.
 - "dispatcher stuck: ready queue non-empty / 0 workers spawned" = **lane starvation,
   not a fault**: per-profile concurrency is 1. Diagnose: `hermes kanban list --status
   ready` — if all ready cards are one profile's, reassign a review (no lane affinity):
@@ -479,11 +543,10 @@ All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
   export HERMES_KANBAN_BOARD=raptor-lite   # CLI has no --board flag
   hermes kanban reassign <task_id> worker-gpu1 --reason "lane rebalance"
   ```
-  Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1). Exception:
-  -R2 re-reviews stay on the lane OPPOSITE their fix card (cross-review) — never
-  rebalance them toward the fixer. NOTE 11:55: gpu1 idles after P0-01-F by design —
-  the remaining ready cards are all gpu0 reviews that must stay opposite their fix
-  lanes; the idle ends when P0-04 lands (P0-04-R, 52).
+  Applied 05:18 (P0-05-R/P0-06-R → gpu1) and 09:08 (P0-01-R → gpu1). Since
+  2026-10-29 (Michael) there is NO exception: re-reviews (-R2/-R3) and fix cards move to
+  the free lane too — see "Lanes" under Roles at the top. (The old "-R2 stays opposite
+  its fix" rule and the P0 11:55 note that gpu1 "idles by design" are superseded.)
 
 ## Coordinator check-in (standing, added 2026-10-26 ~19:05)
 
@@ -527,8 +590,8 @@ budget.
 - Review verdicts: Clean → `kanban_complete` {approved:true}. Problems → failing tests
   + comment + `kanban_block` changes-requested → coordinator reports the verdict
   comment id to Michael; **Claude writes the fix card + fresh re-review** (Roles, top of
-  file — the coordinator never writes card text). Max 2 fix rounds, then human. Re-reviews cross-assigned (fix on gpu1 →
-  re-review on gpu0) for independent verification.
+  file — the coordinator never writes card text). Max 2 fix rounds, then human. Reviews and re-reviews run on
+  whichever lane is free (Roles → Lanes, top of file).
 
 ## Resume steps (fresh /new session)
 **PHASE 0 COMPLETE + PAUSED for Michael's review (2026-10-27 09:05 EDT). Do NOT dispatch

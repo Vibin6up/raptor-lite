@@ -1,0 +1,30 @@
+# P2-A1-F — rl-p2p: enforce the /16 cap unconditionally (A1-R F1)
+#
+# Fix for P2-A1-R (t_b528cfae) finding F1: plan_fill and mark_connected
+# admitted a 3rd peer into a full /16 when no candidate in another /16
+# remained. PLAN §5.3 states "≤ 2 peers per /16" as a hard number — this
+# card enforces it unconditionally and pins it with a 2-/16-pool
+# regression test (both paths).
+#
+# NOTE: this card's body described a different (phantom) finding —
+# "handshake-fail must not drop a live peer" at p2p.rs:476-483. That file
+# does not exist on this branch, there is no HandshakeFailed variant or
+# peer.remove() path, and the quoted spec line (cards/P2.md:406) is not in
+# the repo. The manager already returns typed errors on the live path and
+# leaves removal to the caller (drop_peer), matching the design intent.
+# See the card thread for details.
+
+crates/rl-p2p/src/peer/**
+crates/rl-p2p/tests/**
+
+# --- Inherited scope (stacked branch; declared so G0's owned-files check
+# --- (diff vs merge-base with main) passes. This card edits only
+# --- src/peer/manager.rs + tests/peers.rs of these.)
+.cards/P2-A1-1.owns
+.cards/P2-A1-2.owns
+Cargo.lock
+crates/rl-p2p/Cargo.toml
+crates/rl-p2p/seeds/**
+crates/rl-p2p/src/lib.rs
+crates/rl-p2p/src/bin/**
+docs/spec/ERRATA.md
