@@ -86,6 +86,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
 use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
+use rl_primitives::block::BlockHeader;
 use rl_primitives::network::{Chain, Params};
 use rl_spv::peers::SqliteAddressStore;
 use rl_spv::pow::pool::{AuditPool, pool_size};
@@ -121,6 +122,36 @@ impl From<SyncError> for ProbeError {
     fn from(e: SyncError) -> Self {
         ProbeError::Sync(e.to_string())
     }
+}
+
+/// Decode a 160-char hex string into its 80 bytes — the committed table's
+/// pre-header encoding (`checkpoints_mainnet.json` `headers`). Typed error
+/// on any malformed input; never a panic.
+fn decode_hex160(s: &str) -> Result<Vec<u8>, ProbeError> {
+    let b = s.as_bytes();
+    if b.len() != 160 {
+        return Err(ProbeError::Usage(format!(
+            "header hex is {} chars, expected 160",
+            b.len()
+        )));
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(80);
+    for pair in b.chunks(2) {
+        let hi = nib(pair[0])
+            .ok_or_else(|| ProbeError::Usage("non-hex character in header".to_string()))?;
+        let lo = nib(pair[1])
+            .ok_or_else(|| ProbeError::Usage("non-hex character in header".to_string()))?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
 }
 
 struct Args {
@@ -391,35 +422,71 @@ async fn main() -> Result<(), ProbeError> {
     let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban_hook.clone());
     let mut driver = SyncDriver::new(np, policy, fetcher, params.genesis_hash);
 
-    // Resolve the base: mainnet uses the embedded checkpoint table (the
-    // store's own copy, seeded on cold open); regtest starts from genesis
-    // and never reaches a checkpoint boundary (tip << first boundary), so
-    // the store's table is used as-is (`cps_override: None`).
-    let (mode, cps_override, cold_base): (SyncMode, Option<&CheckpointTable>, u64) =
-        match args.chain {
-            Chain::Mainnet => {
-                let cps = CheckpointTable::load(rl_spv::store::MAINNET)
-                    .map_err(|e| ProbeError::Sync(e.to_string()))?;
-                let base = if args.newest {
-                    cps.latest().map_or(0, |c| c.height)
-                } else {
-                    let cutoff = now_unix().saturating_sub(86_400);
-                    cps.as_slice()
-                        .iter()
-                        .filter(|c| c.time <= cutoff)
-                        .map(|c| c.height)
-                        .max()
-                        .unwrap_or(0)
-                };
-                let mode = if args.newest {
-                    SyncMode::Newest
-                } else {
-                    SyncMode::Birthday(now_unix() as u64)
-                };
-                (mode, None, base)
+    // Resolve the base: mainnet uses the generated checkpoint table
+    // (`checkpoints_mainnet.json`, written by this card's `gen_checkpoints`
+    // run: every 10k blocks + Core's five off-grid heights, newest row
+    // ~1,460,000). It is passed as `cps_override` so the driver resolves
+    // against the generated table — the six-entry embedded list tops out at
+    // 1,352,257 and cannot serve `--checkpoint newest`. Regtest starts from
+    // genesis and never reaches a checkpoint boundary (tip << first
+    // boundary), so the store's table is used as-is (`cps_override: None`).
+    const TABLE_JSON: &str = include_str!("../../checkpoints_mainnet.json");
+    let (mode, cps, cold_base, pre_headers): (
+        SyncMode,
+        Option<CheckpointTable>,
+        u64,
+        Vec<BlockHeader>,
+    ) = match args.chain {
+        Chain::Mainnet => {
+            let table: rl_spv::gen_checkpoints::MainnetTable = serde_json::from_str(TABLE_JSON)
+                .map_err(|e| ProbeError::Sync(format!("checkpoints table: {e}")))?;
+            table
+                .validate()
+                .map_err(|e| ProbeError::Sync(format!("checkpoints table: {e}")))?;
+            let rows = table
+                .to_checkpoints()
+                .map_err(|e| ProbeError::Sync(format!("checkpoints table: {e}")))?;
+            let cps = CheckpointTable::load(&rows).map_err(|e| ProbeError::Sync(e.to_string()))?;
+            let base = if args.newest {
+                cps.latest().map_or(0, |c| c.height)
+            } else {
+                let cutoff = now_unix().saturating_sub(86_400);
+                cps.as_slice()
+                    .iter()
+                    .filter(|c| c.time <= cutoff)
+                    .map(|c| c.height)
+                    .max()
+                    .unwrap_or(0)
+            };
+            let mode = if args.newest {
+                SyncMode::Newest
+            } else {
+                SyncMode::Birthday(now_unix() as u64)
+            };
+            // Warm window (PLAN §5.4): the table embeds the 60 headers
+            // preceding its newest checkpoint; decode them so a cold start
+            // can seed them into the dat (opened 60 records below the base)
+            // and the DGW window is full at the first diffbits gate. Any
+            // other base has no embedded window — A5-1's degenerate window
+            // and A3's fail-closed powLimit gate apply as before.
+            let mut pre_headers = Vec::new();
+            if Some(base) == table.newest_checkpoint() && !table.headers.is_empty() {
+                let decoded: Vec<Vec<u8>> = table
+                    .headers
+                    .iter()
+                    .map(|s| decode_hex160(s))
+                    .collect::<Result<_, _>>()?;
+                let raw = decoded.concat();
+                pre_headers = (0..decoded.len())
+                    .map(|i| rl_spv::gen_checkpoints::decode_header_at(&raw, i))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| ProbeError::Sync(format!("checkpoints table: {e}")))?;
             }
-            Chain::Regtest => (SyncMode::Base(0), None, 0),
-        };
+            (mode, Some(cps), base, pre_headers)
+        }
+        Chain::Regtest => (SyncMode::Base(0), None, 0, Vec::new()),
+    };
+    let cps_override: Option<&CheckpointTable> = cps.as_ref();
 
     let start = Instant::now();
     let overall_deadline = start + args.deadline;
@@ -436,6 +503,7 @@ async fn main() -> Result<(), ProbeError> {
         }
         let now = now_unix();
         eprintln!("sync_probe: pass {pass}: handshaking {} peers", seeds.len());
+        let t_h = Instant::now();
         let results = handshake_all(&seeds, &params, &proxy, args.timeout).await;
         let mut tips = Vec::new();
         for (ep, height, ms) in &results {
@@ -453,16 +521,56 @@ async fn main() -> Result<(), ProbeError> {
                 "no peer completed a handshake".to_string(),
             ));
         }
+        eprintln!(
+            "sync_probe: pass {pass}: handshake {} ms ({} ok)",
+            t_h.elapsed().as_millis(),
+            tips.len()
+        );
 
+        let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
         let mut store = match Store::open(&args.dir) {
             Ok(s) => s,
             // First pass: SqliteAddressStore already created chain.sqlite with
-            // no checkpoint rows — open_cold seeds them on a cold DB.
-            Err(_) => Store::open_cold(&args.dir, cold_base)
+            // no checkpoint rows — open_cold seeds them on a cold DB. With a
+            // non-empty warm window the dat opens 60 records below the base
+            // so the pre-headers precede the base record.
+            Err(_) => Store::open_cold(&args.dir, pre_window_base)
                 .map_err(|e| ProbeError::Sync(e.to_string()))?,
         };
-        let resume_from = store.dat.tip_height();
+        // Top up the embedded pre-headers (PLAN §5.4). Idempotent across
+        // crashes: the dat's records are contiguous from record 0, so a
+        // partially seeded store resumes where it stopped, and the driver
+        // only appends the base header once the full window is in place.
+        // A dat whose base is not the pre-window base (another run's layout)
+        // is left untouched — the window then degenerates as in A5-1.
+        let dbase = store.dat.base_height();
+        if !pre_headers.is_empty() && dbase == pre_window_base {
+            let target = pre_headers.len() as u64;
+            let have = store
+                .dat
+                .tip_height()
+                .map_or(0, |t| (t - dbase + 1).min(target));
+            for (i, hdr) in pre_headers.iter().enumerate().skip(have as usize) {
+                let h = store
+                    .dat
+                    .append(hdr)
+                    .map_err(|e| ProbeError::Sync(format!("pre-header seed: {e}")))?;
+                let expect = dbase + i as u64;
+                if h != expect {
+                    return Err(ProbeError::Sync(format!(
+                        "pre-header seed wrote height {h}, expected {expect}"
+                    )));
+                }
+            }
+        }
+        // A freshly seeded store's tip sits one record below the base (the
+        // pre-headers only) — it still cold-starts from the base (the
+        // driver fetches and appends the base header as the next record).
+        // Any other tip below the base keeps the driver's ResumeBelowBase
+        // guard (foreign dat layout), unchanged from A5-1.
+        let resume_from = store.dat.tip_height().filter(|&t| t >= cold_base);
 
+        let t_s = Instant::now();
         let result = driver
             .run(
                 &mut store,
@@ -500,6 +608,10 @@ async fn main() -> Result<(), ProbeError> {
                 for w in &report.decision.warnings {
                     eprintln!("sync_probe: warning: {w}");
                 }
+                eprintln!(
+                    "sync_probe: pass {pass}: sync {} ms",
+                    t_s.elapsed().as_millis()
+                );
                 eprintln!(
                     "sync_probe: pass {pass}: tip={} target={} synced={} eta={:?}",
                     report.progress.height,

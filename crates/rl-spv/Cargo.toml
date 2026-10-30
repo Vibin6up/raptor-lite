@@ -12,6 +12,12 @@ rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }
+# P2-A5-2: `gen_checkpoints` writes/parses the embedded table + its state, and
+# the lib wiring parses the committed checkpoints_mainnet.json. serde_json was
+# a dev-dep before; bins cannot see dev-deps, so it is promoted to a real
+# dependency (already allowlisted, already in Cargo.lock — no new dep).
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 # P2-A5-1: async sync driver + sync_probe bin.
 tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
 # P2-A5-1: production `PowHasher` for the sync driver and `sync_probe`
@@ -21,7 +27,6 @@ rl-ghostrider = { path = "../rl-ghostrider" }
 
 [dev-dependencies]
 proptest = { workspace = true }
-serde_json = { workspace = true }
 
 
 [lints]

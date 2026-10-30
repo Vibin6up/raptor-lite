@@ -178,3 +178,24 @@ Action: `crates/rl-p2p/src/payload.rs` decodes each entry as `BlockHeader`
         keeping round-trips byte-exact against Core's form. Pinned by
         `crates/rl-p2p/tests/headers.rs` (81-byte round-trip, nTx=1 rejected,
         bare 80-byte entries rejected).
+
+### 2026-10-30 — Checkpoint header-merkle roots follow the ElectrumX cp_height convention; A2's M_* constants do not (card: P2-A5-2)
+Spec:  docs/spec/15-checkpoints.md does not define the window or leaf order of the
+        per-checkpoint "header-merkle root". PLAN's Electrum section uses these
+        roots to check ElectrumX `blockchain.block.header(height, cp_height)`
+        proofs, which defines the convention: leaves = header hashes over the full
+        prefix 0..=cp_height, in wire (internal) byte order, standard tree (last
+        leaf duplicated when the count is odd), sha256d; the reported `root` is in
+        display order.
+Core:  Verified live against x1/x2.raptoreum.com:50001 on 2026-10-30: the
+        `blockchain.block.header(H, H)` root matches this construction at
+        H = 5145 (`42e6d160…a73413`) and H = 1352257 (`575f86af…bf26847`).
+        A2's `M_5145`/`M_1352257` (10k-block window, display-order leaves) match
+        neither construction in either byte order.
+Action: The `gen_checkpoints` table stores the ElectrumX-convention root in
+        display order (same order as the hash column). The table phase
+        cross-checks 5145 / 1352257 / newest against one live ElectrumX call
+        each, and drops the comparison with A2's merkle constants (hash equality
+        with A2's GENESIS/MAINNET rows is kept). P2-A2-F fixes A2's
+        `header_window_root` and `M_*` constants to this convention; A2's files
+        are not touched by this card.

@@ -234,9 +234,12 @@ impl TcpSegmentFetcher {
     async fn fetch_block(&self, ep: &Endpoint, hash: BlockHash) -> Result<BlockHeader, SyncError> {
         let mut t = self.open(ep).await?;
 
+        // Wire boundary (A5-1-ER F1): the driver keeps display-order hashes
+        // internally; the wire carries computation order. `wire_to_display`
+        // is its own inverse, so one flip lands the bytes in wire order.
         let invs = vec![Inv {
             inv_type: InvType::Block,
-            hash,
+            hash: wire_to_display(&hash),
         }];
         let mut enc = Encoder::new();
         Payload::GetData(invs)

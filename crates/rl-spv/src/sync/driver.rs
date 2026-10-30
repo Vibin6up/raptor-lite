@@ -339,14 +339,18 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         Ok(())
     }
 
-    /// Resolve the base (height, hash) for the run.
+    /// Resolve the base (height, hash) for the run. The returned hash is
+    /// always **display order** — the checkpoint rows (A2 table) already are;
+    /// the genesis constant (`Params::genesis_hash`) is computation/wire
+    /// ordered and is normalized here so every caller sees one convention
+    /// (A5-1-ER F1).
     fn resolve_base(
         &self,
         mode: SyncMode,
         cps: &[Checkpoint],
     ) -> Result<(u64, BlockHash), SyncError> {
         Ok(match mode {
-            SyncMode::Base(0) => (0, self.genesis),
+            SyncMode::Base(0) => (0, wire_to_display(&self.genesis)),
             SyncMode::Base(h) => {
                 let cp = cps
                     .iter()
@@ -371,7 +375,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 }
                 match best {
                     Some(cp) => (cp.height, cp.hash),
-                    None => (0, self.genesis),
+                    None => (0, wire_to_display(&self.genesis)),
                 }
             }
         })
@@ -621,26 +625,33 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         let ctx_tip = Self::net_tip(&decision0, tips, local);
 
         // Difficulty window: the up-to-61 stored headers ending at the local
-        // tip. Clamped to the base record — before it nothing is stored
-        // (cold start: only the base header exists), and A3 fails closed to
-        // powLimit on an incomplete window (its documented contract). Note:
-        // on a mainnet cold start (base ≫ min-difficulty height) the first
-        // ≤59 headers therefore cannot pass the bad-diffbits gate — flagged
-        // in docs/spec/ERRATA.md (A3's fail-closed is stricter than Core's
-        // partial walk; regtest/fixture chains sit inside the min-difficulty
-        // range and are unaffected).
+        // tip. Heights at or above the run base must exist (hard error).
+        // Below the base a missing record simply ends the walk: the consumer
+        // may have pre-seeded the 60 pre-headers preceding the checkpoint
+        // into the dat (PLAN §5.4 — `sync_probe` seeds them from the
+        // committed mainnet table when the dat's base is 60 below the run
+        // base), and then the window is full 61 on a mainnet cold start.
+        // With nothing stored before the base the window degenerates to
+        // [base..=local] and A3 fails closed to powLimit on the incomplete
+        // window (its documented contract — docs/spec/ERRATA.md;
+        // regtest/fixture chains sit inside the min-difficulty range and
+        // are unaffected).
         let mut window: Vec<HeaderMeta> = Vec::with_capacity(61);
-        let wlo = local.saturating_sub(60).max(base_height);
-        for h in wlo..=local {
-            let hdr = store
-                .read_header(h)
-                .ok_or_else(|| SyncError::Store(format!("missing header at {h}")))?;
-            window.push(HeaderMeta {
-                height: h,
-                time: hdr.time,
-                bits: hdr.bits,
-            });
+        let wlo = local.saturating_sub(60);
+        for h in (wlo..=local).rev() {
+            match store.read_header(h) {
+                Some(hdr) => window.push(HeaderMeta {
+                    height: h,
+                    time: hdr.time,
+                    bits: hdr.bits,
+                }),
+                None if h >= base_height => {
+                    return Err(SyncError::Store(format!("missing header at {h}")));
+                }
+                None => break, // nothing stored before the run base
+            }
         }
+        window.reverse();
 
         // ---- 4. segmented download --------------------------------------
         let mut served: BTreeSet<String> = BTreeSet::new();
