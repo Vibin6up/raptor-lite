@@ -199,3 +199,18 @@ Action: The `gen_checkpoints` table stores the ElectrumX-convention root in
         with A2's GENESIS/MAINNET rows is kept). P2-A2-F fixes A2's
         `header_window_root` and `M_*` constants to this convention; A2's files
         are not touched by this card.
+
+### 2026-10-30 — regtest powLimit: the card body's `0x1d7fffff` is a typo; Core's `CRegTestParams` is `~uint256(0) >> 1` = compact `0x207fffff` (card: P2-A5-1-F)
+Spec:  P2-A5-1's card body listed the regtest powLimit as `0x1d7fffff`
+        (Bitcoin's regtest value), and `crates/rl-spv/src/params.rs` pointed
+        at this entry for the divergence — but no entry existed (dangling
+        pointer flagged by review A5-1-ER F2).
+Core:  src/chainparams.cpp @ 458a069 `CRegTestParams` sets
+        `powLimit = ~uint256(0) >> 1` — the largest target with the top bit
+        clear, compact `0x207fffff`.
+Action: rule 11 — the implementation follows Core: `params::REGTEST.pow_limit`
+        is `0x207fffff` (with the matching `pow_limit_target` `0x7f` + 31 ×
+        `0xff`), verified against the live regtest node at heights
+        0/1/60/120/170 (every header carries these bits); pinned by
+        `regtest_table_matches_c_reg_test_params`. The `params.rs` pointer
+        now resolves to this entry.

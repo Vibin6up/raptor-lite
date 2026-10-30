@@ -124,6 +124,16 @@ impl Store {
         self.dat.read_at(height)
     }
 
+    /// Deliberate truncate (A5-1-ER F3): roll the store back below
+    /// `drop_from` — the lowest height that failed audit — so the tip sits
+    /// just below it. The base record is never dropped. Returns the new
+    /// tip height (`None` when the store is empty). See
+    /// [`HeadersDat::truncate_below`] for the crash-safety contract; the
+    /// rollback lands on the next flush (`close`).
+    pub fn truncate_below(&mut self, drop_from: u64) -> Option<u64> {
+        self.dat.truncate_below(drop_from)
+    }
+
     /// Verify the prev links of the whole `headers.dat` after a reopen
     /// (corrupted link byte → [`StoreError::BrokenLink`]).
     pub fn check_links(&mut self) -> Result<(), StoreError> {

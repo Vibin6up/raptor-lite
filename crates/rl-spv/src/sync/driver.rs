@@ -25,7 +25,11 @@
 //!    the serving peer is banned, and the segment is refetched from a
 //!    different peer.
 //! 3. **Audit drain** — `wait_idle` on the background pool, collect failures
-//!    (the policy's ban hook fires for each).
+//!    (the policy's ban hook fires for each). A failure means the store's tip
+//!    sits over a bad-PoW header: roll it back below the lowest failed
+//!    height (`Store::truncate_below`; the base record survives) and end the
+//!    pass not-synced, so the next pass refetches the range from a peer that
+//!    was not banned (A5-1-ER F3).
 //! 4. **Tip agreement** (§5.13) — re-decide with the announced tips; a
 //!    disagreement raises warnings and fetches headers from 2 more peers.
 //! 5. **Flush** — `Store::close()` (flush + WAL checkpoint); report a
@@ -780,15 +784,35 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         progress.transition_to(SyncPhase::AuditDrain);
         self.policy.wait_idle(Some(Duration::from_secs(30)));
         let mut audit_failures = 0u64;
+        let mut lowest_failed: Option<u64> = None;
         for outcome in self.policy.collect() {
-            // Non-empty failures: the policy's ban hook already fired per
-            // header; the batch's branch is discarded and re-fetched from
-            // another peer on the next run.
-            audit_failures += outcome.failures.len() as u64;
+            // The policy's ban hook has already fired per failed header (the
+            // serving peer is out of the next pass' pool). A failed header is
+            // Audit class — below the tip window — so it cleared the
+            // synchronous gate and is already stored: counting it here would
+            // leave the bad-PoW prefix in `headers.dat`, and the next run
+            // would resume from the stored tip (the ban stops the peer, not
+            // the data — A5-1-ER F3).
+            for f in &outcome.failures {
+                audit_failures += 1;
+                lowest_failed = Some(lowest_failed.map_or(f.height, |m| m.min(f.height)));
+            }
         }
-        if audit_failures > 0 {
+        if let Some(low) = lowest_failed {
+            // Drop the branch: roll the store back below the lowest failed
+            // height (the base record is never dropped), so the failed
+            // height becomes unreadable. The pass then ends not-synced
+            // (`local` now sits below the agreed target), and the next pass
+            // refetches the range from a peer that was not banned — the
+            // production loop resumes every pass from the stored tip.
+            let new_tip = store
+                .truncate_below(low)
+                .unwrap_or_else(|| store.dat.base_height());
+            local = new_tip;
             eprintln!(
-                "sync: {audit_failures} header(s) failed background PoW audit (serving peers banned)"
+                "sync: {audit_failures} header(s) failed background PoW audit (serving peers banned); \
+                 dropped the branch below height {low} (tip now {new_tip}) — the next pass \
+                 refetches from a different peer"
             );
         }
 

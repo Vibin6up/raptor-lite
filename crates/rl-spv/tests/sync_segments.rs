@@ -32,9 +32,9 @@ use rl_p2p::peer::manager::BadData;
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_spv::chain::wire_to_display;
-use rl_spv::params::MAINNET;
+use rl_spv::params::{MAINNET, NetworkParams};
 use rl_spv::pow::pool::{AuditPool, pool_size};
-use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy};
+use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy, header_bytes};
 use rl_spv::store::MAINNET as CORE_CPS;
 use rl_spv::store::U256;
 use rl_spv::store::{Checkpoint, CheckpointTable, Store};
@@ -110,6 +110,9 @@ struct StubFetcher {
     poison: Arc<Mutex<Poison>>,
     /// `(endpoint, start_height, headers_returned)` per `getheaders` call.
     calls: Arc<Mutex<Vec<(String, u64, u64)>>>,
+    /// Per-endpoint chain overrides (the audit-failure rig: the bad peer
+    /// serves its own fork). Endpoints without an override serve `chain`.
+    overrides: Arc<Mutex<BTreeMap<String, Arc<Vec<BlockHeader>>>>>,
 }
 
 impl StubFetcher {
@@ -118,7 +121,18 @@ impl StubFetcher {
             chain: Arc::new(chain),
             poison: Arc::new(Mutex::new(poison)),
             calls: Arc::new(Mutex::new(Vec::new())),
+            overrides: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Make `ep` serve `chain` instead of the default (the good peers keep
+    /// serving the default chain).
+    fn serving(self, ep: &str, chain: Vec<BlockHeader>) -> Self {
+        self.overrides
+            .lock()
+            .unwrap()
+            .insert(ep.to_string(), Arc::new(chain));
+        self
     }
 
     fn calls(&self) -> Vec<(String, u64, u64)> {
@@ -138,10 +152,15 @@ impl SegmentFetcher for StubFetcher {
     where
         Self: 'a,
     {
-        let chain = Arc::clone(&self.chain);
+        let who = format!("{}:{}", endpoint.host, endpoint.port);
+        let chain = {
+            let o = self.overrides.lock().unwrap();
+            o.get(&who)
+                .cloned()
+                .unwrap_or_else(|| Arc::clone(&self.chain))
+        };
         let poison = Arc::clone(&self.poison);
         let calls = Arc::clone(&self.calls);
-        let who = format!("{}:{}", endpoint.host, endpoint.port);
         Box::pin(async move {
             // At most `max` headers, first at `start_height` (Core's
             // getheaders semantics: MAX_HEADERS_RESULTS bounds the reply).
@@ -569,4 +588,320 @@ fn expired_deadline_stops_the_run_typed() {
         matches!(err, SyncError::Deadline),
         "deadline surfaces as the typed SyncError::Deadline, got {err:?}"
     );
+}
+
+// --------------------------------------------- audit failure (A5-1-ER F3)
+
+/// Test params for the audit rig: the newest "checkpoint" is the fixture
+/// base (4) and the tip window shrinks to 4, so the fixture chain straddles
+/// the class split — heights ≤ TIP−4 sit in the **Audit** class
+/// (post-checkpoint, outside the window; full PoW in the background pool)
+/// while 9..=TIP sit in the **TipWindow** (full PoW synchronously at the
+/// gate). MAINNET's difficulty constants (powLimit) are unchanged.
+fn audit_params() -> NetworkParams {
+    NetworkParams {
+        newest_checkpoint_height: 4,
+        tip_window: 4,
+        ..MAINNET
+    }
+}
+
+/// Synthetic table with a single fixture checkpoint at 4 (plus the five
+/// Core rows `CheckpointTable::load` requires). No checkpoint between the
+/// fork point (6) and the target — the shape of the sparse mainnet table,
+/// where a fork between two checkpoints is invisible to the segment
+/// end-hash check and only the background audit catches it.
+fn cps4(chain: &[BlockHeader]) -> CheckpointTable {
+    let mut entries = vec![checkpoint(4, &chain[4])];
+    entries.extend_from_slice(CORE_CPS);
+    entries.sort_by_key(|c| c.height);
+    CheckpointTable::load(&entries).expect("synthetic checkpoint table loads")
+}
+
+/// The bad peer's chain: identical to `good` up to `fork_at`, then one
+/// flipped nonce (the header that fails GhostRider PoW in the audit pool),
+/// with every later header re-linked over the fork — a coherent fork that
+/// passes linkage and nBits, whose tail clears the synchronous gate (the
+/// stub hasher passes it), and whose fork header fails in the background.
+fn fork_after(good: &[BlockHeader], fork_at: u64) -> Vec<BlockHeader> {
+    let mut out = good.to_vec();
+    out[fork_at as usize].nonce += 1;
+    for h in (fork_at + 1)..(good.len() as u64) {
+        let mut hdr = good[h as usize];
+        hdr.prev_block = wire_to_display(&out[(h - 1) as usize].hash());
+        out[h as usize] = hdr;
+    }
+    out
+}
+
+/// A [`PowHasher`] for the audit rig: every header hashes to zero (passes
+/// PoW at `powLimit`) except the one failing preimage, which hashes to the
+/// all-ones value — the maximum U256, above every target.
+#[derive(Debug, Clone, Copy)]
+struct ForkFailHasher {
+    fail: [u8; 80],
+}
+
+impl PowHasher for ForkFailHasher {
+    fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32] {
+        if *header == self.fail {
+            [0xff; 32]
+        } else {
+            [0u8; 32]
+        }
+    }
+}
+
+/// A [`PeerBanHook`] that records the bans the policy fires (audit-pool
+/// failures go through this seam; the driver's report only carries
+/// sync-gate bans).
+#[derive(Default)]
+struct RecordingHook {
+    bans: Arc<Mutex<Vec<(String, u64)>>>,
+}
+
+impl PeerBanHook for RecordingHook {
+    fn ban(&self, peer: &str, height: u64) {
+        self.bans.lock().unwrap().push((peer.to_string(), height));
+    }
+}
+
+const PEERS_AUDIT: [&str; 4] = [
+    "10.1.0.1:10226",
+    "10.2.0.1:10226", // serves the bad fork
+    "10.3.0.1:10226",
+    "10.4.0.1:10226",
+];
+
+fn endpoints_of(list: &[&str]) -> Vec<Endpoint> {
+    list.iter().map(|p| ep(p)).collect()
+}
+
+fn tips_of(list: &[&str]) -> Vec<PeerTip> {
+    list.iter()
+        .map(|p| PeerTip {
+            endpoint: ep(p),
+            height: TIP,
+        })
+        .collect()
+}
+
+/// F3: an Audit-class header that fails GhostRider PoW in the background
+/// pool must not poison the store — the driver rolls the store back below
+/// it, the pass ends not-synced, and the next pass refetches the range from
+/// a peer that was not banned.
+#[test]
+fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
+    let good = build_chain(TIP);
+    let fork = fork_after(&good, 6);
+    let fail_bytes = header_bytes(&fork[6]).expect("fork header serializes");
+    let dir = tmp_dir("audit-fail");
+    let table = cps4(&good);
+    let params = audit_params();
+    let hook = Arc::new(RecordingHook::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ForkFailHasher { fail: fail_bytes }))
+            .expect("audit pool builds"),
+        hook.clone(),
+    );
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
+    let genesis = good[0].hash();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Pass 1 (fresh store): rotation puts the cold-start base on 10.1 and
+    // the first segment on 10.2 — the bad peer serves its fork. The fork
+    // passes linkage and nBits and clears the synchronous gate (its tail is
+    // TipWindow class); its fork header (6) is Audit class and fails in the
+    // background pool.
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis);
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips_of(&PEERS_AUDIT),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("pass 1 completes");
+
+    assert!(
+        !report.decision.synced,
+        "the pass ends not-synced so the next pass refetches"
+    );
+    assert_eq!(report.progress.phase, SyncPhase::AuditDrain);
+    assert!(
+        report.bans.entries().is_empty(),
+        "no sync-gate ban: the fork cleared the gate"
+    );
+    assert_eq!(
+        *hook.bans.lock().unwrap(),
+        vec![("10.2.0.1:10226".to_string(), 6)],
+        "the policy banned the serving peer for the failed height"
+    );
+
+    // The store was rolled back below the failed height: reopened, the bad
+    // height is unreadable and the prefix is intact.
+    let mut store = reopened(&dir);
+    assert_eq!(
+        store.dat.tip_height(),
+        Some(5),
+        "tip sits just below the failed height"
+    );
+    assert!(
+        store.read_header(6).is_none(),
+        "the bad height is not readable"
+    );
+    assert_eq!(
+        store.read_header(5).unwrap().hash(),
+        good[5].hash(),
+        "prefix intact"
+    );
+
+    // Pass 2 (wallet re-run): the banned peer is out of the handshake pool,
+    // the run resumes from the stored tip, and a good peer's chain replaces
+    // the dropped range.
+    let good_peers = ["10.1.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&good_peers),
+            &tips_of(&good_peers),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: Some(5),
+                deadline: None,
+            },
+        ))
+        .expect("pass 2 completes");
+
+    assert!(
+        report.decision.synced,
+        "pass 2 reaches agreement at the tip"
+    );
+    assert_eq!(report.decision.consensus, Some(TIP));
+    assert!(report.progress.is_synced());
+    assert_eq!(
+        hook.bans.lock().unwrap().len(),
+        1,
+        "no new bans on the clean pass"
+    );
+
+    let mut store = reopened(&dir);
+    assert_eq!(store.dat.tip_height(), Some(TIP));
+    for h in 4..=TIP {
+        assert_eq!(
+            store.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "height {h} holds the genuine header (a good peer's chain replaced the fork)"
+        );
+    }
+}
+
+/// F3 (negative): a run whose Audit class passes PoW never truncates.
+#[test]
+fn audit_without_failures_never_truncates() {
+    let good = build_chain(TIP);
+    let dir = tmp_dir("audit-clean");
+    let table = cps4(&good);
+    let params = audit_params();
+    let hook = Arc::new(RecordingHook::default());
+    // ZeroHasher: every audited header passes (the failing preimage is
+    // never served) — the pool still runs the whole Audit class.
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
+        hook.clone(),
+    );
+    let fetcher = StubFetcher::new(good.clone(), Poison::default());
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips_of(&PEERS_AUDIT),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("run completes");
+
+    assert!(report.decision.synced, "a clean audit reaches the tip");
+    assert_eq!(report.decision.consensus, Some(TIP));
+    assert!(
+        hook.bans.lock().unwrap().is_empty(),
+        "clean audit => no bans"
+    );
+
+    let mut store = reopened(&dir);
+    assert_eq!(
+        store.dat.tip_height(),
+        Some(TIP),
+        "no truncate on a clean audit"
+    );
+    assert_eq!(
+        store.read_header(TIP).unwrap().hash(),
+        good[TIP as usize].hash(),
+        "tip landed"
+    );
+}
+
+/// F3 (store level): the deliberate truncate rolls back below the failed
+/// height, clamps at the base record, and what a reopen recovers is the
+/// truncated size (crash-safety: the file length encodes the tip).
+#[test]
+fn truncate_below_never_drops_the_base_record() {
+    let dir = tmp_dir("truncate-base");
+    let chain = build_chain(7);
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    for h in 4..=7 {
+        store.append(&chain[h as usize]).unwrap();
+    }
+    assert_eq!(
+        store.truncate_below(6),
+        Some(5),
+        "roll back below the failed height"
+    );
+    assert_eq!(store.dat.tip_height(), Some(5));
+
+    // A requested roll-back below the base clamps to the base record, and a
+    // failure at the base itself keeps the base too.
+    assert_eq!(store.truncate_below(3), Some(4), "never below the base");
+    assert_eq!(store.truncate_below(4), Some(4));
+
+    // Close flushes the truncated size to disk; the reopen recovers it.
+    store.close().unwrap();
+    let mut store = reopened(&dir);
+    assert_eq!(store.dat.tip_height(), Some(4));
+    assert_eq!(
+        store.read_header(4).unwrap().hash(),
+        chain[4].hash(),
+        "base record survives"
+    );
+    assert!(
+        store.read_header(5).is_none(),
+        "dropped height is gone after reopen"
+    );
+
+    // An empty store truncates to nothing.
+    let dir2 = tmp_dir("truncate-empty");
+    let mut empty = Store::open_cold(&dir2, 100).unwrap();
+    assert_eq!(empty.truncate_below(50), None);
+    assert_eq!(empty.dat.tip_height(), None);
 }
