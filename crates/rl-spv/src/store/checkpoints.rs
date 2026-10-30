@@ -2,10 +2,22 @@
 //!
 //! Every 10,000 blocks a checkpoint carries (height, hash, nBits, time,
 //! cumulative chain work) plus the **header Merkle root** for that height —
-//! [`header_window_root`] of the ids `[0..=h]`, i.e. the **full prefix from
-//! genesis**: the same tree ElectrumX builds for
+//! [`checkpoint_prefix_root`] of the ids `[0..=h]`, i.e. the **full prefix
+//! from genesis**: the same tree ElectrumX builds for
 //! `blockchain.block.header(height, cp_height)` proofs (its `cp_height`
 //! convention), consumed by P3's Electrum checkpoint proofs (§5.11 / PLAN 650).
+//!
+//! That construction has exactly **one implementation** in the crate —
+//! [`checkpoint_prefix_root`] (A2-F-R F1): leaves are the raw wire digests
+//! (the byte-reversal of the stored hashes), interior nodes are plain
+//! double-SHA256 of `left ‖ right` in raw byte order, an odd level
+//! duplicates its last node, and the final root is byte-reversed once, back
+//! to stored/display order. [`header_window_root`] is the store-level
+//! entry point that delegates to it, and P2-A5-2's
+//! [`crate::gen_checkpoints::prefix_root`] delegates to it as well — the
+//! two front ends can never diverge. (`rl_primitives::merkle_root` is NOT
+//! usable here: its `Hash256::of` pair reverses the digest at every level,
+//! the wrong tree for any 2+-leaf prefix.)
 //!
 //! Hash / nBits / time / chain work were captured from the Raptoreum Core
 //! node (develop@458a069) and cross-checked against
@@ -19,8 +31,7 @@
 //! strings (its genesis row equals `H_GENESIS`), hence
 //! [`Hash256::from_stored`].
 
-use rl_primitives::hash::Hash256;
-use rl_primitives::merkle::merkle_root;
+use rl_primitives::hash::{Hash256, sha256d};
 
 use crate::store::error::{StoreError, U256};
 
@@ -109,14 +120,79 @@ pub const MINIMUM_CHAIN_WORK_HEIGHT: u64 = 1_352_257;
 /// chain work at 1352257).
 pub const MINIMUM_CHAIN_WORK: U256 = U256::from_limbs([0x1995158ec834f2, 0, 0, 0]);
 
-/// Header Merkle root over the given block ids — the ElectrumX construction:
-/// standard Bitcoin tree, leaves in wire (stored) byte order, odd node
-/// duplicated, sha256d (P1-A1 [`merkle_root`]). For a checkpoint at height
-/// `h` the input is the **full prefix** of block hashes `[0..=h]` —
-/// ElectrumX's `cp_height` convention (its root covers all headers from
-/// genesis), not a trailing window.
+/// Header Merkle root over the given block ids — the **single** ElectrumX
+/// `cp_height` construction in the crate (A2-F-R F1): each leaf is the
+/// byte-reversal of its stored (display-order) hash, i.e. the **raw wire
+/// digest**; interior nodes are plain double-SHA256 of `left ‖ right` in
+/// raw byte order (no per-level reversal); an odd level duplicates its last
+/// node; and the final root is byte-reversed once, back to stored/display
+/// order. `n == 1` is the identity (a lone leaf is its own root, so the
+/// genesis-only checkpoint's Merkle root is the genesis hash itself);
+/// `n == 0` returns the zero hash, keeping the function total.
+///
+/// For a checkpoint at height `h` the input is the **full prefix** of block
+/// hashes `[0..=h]` — ElectrumX's `cp_height` convention (its root covers
+/// all headers from genesis), not a trailing window. This is the function
+/// P3 recomputes checkpoint roots with, and P2-A5-2's
+/// [`crate::gen_checkpoints::prefix_root`] (live-verified against ElectrumX,
+/// e.g. the 5145/1352257 rows pinned in
+/// `checkpoint_roots_match_electrumx`) delegates to it — one
+/// implementation, two front ends. Do **not** route this through
+/// `rl_primitives::merkle_root`: its `Hash256::of` pair reverses the digest
+/// at every level, which disagrees with ElectrumX for every 2+-leaf prefix.
+#[must_use]
+pub fn checkpoint_prefix_root(hashes: &[Hash256]) -> Hash256 {
+    let n = hashes.len();
+    if n == 0 {
+        // No hashes. No checkpoint row ever takes this branch (a row covers
+        // 0..=h, at least the genesis); the zero hash keeps the function
+        // total.
+        return Hash256::from_stored([0u8; 32]);
+    }
+    if n == 1 {
+        // A lone leaf is its own root.
+        return hashes[0];
+    }
+    // Leaf: stored (display-order) bytes → raw wire digest.
+    let mut level: Vec<[u8; 32]> = hashes
+        .iter()
+        .map(|h| {
+            let mut d = *h.as_bytes();
+            d.reverse();
+            d
+        })
+        .collect();
+    while level.len() > 1 {
+        let last = level[level.len() - 1];
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut i = 0usize;
+        while i < level.len() {
+            let a = level[i];
+            let b = if i + 1 < level.len() {
+                level[i + 1]
+            } else {
+                last
+            };
+            let mut buf = [0u8; 64];
+            buf[..32].copy_from_slice(&a);
+            buf[32..].copy_from_slice(&b);
+            next.push(sha256d(&buf)); // raw digest bytes; no per-level reversal
+            i += 2;
+        }
+        level = next;
+    }
+    let mut root = level[0];
+    root.reverse(); // the single final reversal: raw digest → stored/display order
+    Hash256::from_stored(root)
+}
+
+/// Header Merkle root over the given block ids — store-level entry point
+/// delegating to [`checkpoint_prefix_root`] (the single ElectrumX
+/// `cp_height` implementation; A2-F-R F1). For a checkpoint at height `h`
+/// the input is the full prefix of block hashes `[0..=h]`.
+#[must_use]
 pub fn header_window_root(ids: &[Hash256]) -> Hash256 {
-    merkle_root(ids)
+    checkpoint_prefix_root(ids)
 }
 
 /// A loaded, validated checkpoint table.
@@ -364,30 +440,122 @@ mod tests {
 
     #[test]
     fn prefix_root_semantics() {
-        // The ElectrumX construction: standard Bitcoin Merkle tree — leaves
-        // in wire (stored) byte order, odd node duplicated, sha256d.
+        // The ElectrumX `cp_height` construction (single implementation:
+        // [`checkpoint_prefix_root`]): leaves are the **raw wire digests**
+        // (byte-reversal of the stored hashes), interior nodes are plain
+        // sha256d of left‖right in raw order, an odd level duplicates its
+        // last node, and the root is reversed **once** back to
+        // stored/display order. Hand-built expectations below, so any
+        // regression to a per-level-reversal tree (the old
+        // `rl_primitives::merkle_root` path) fails this test.
         let a = Hash256::of(b"a");
         let b = Hash256::of(b"b");
         let c = Hash256::of(b"c");
-        let concat2 = |x: &Hash256, y: &Hash256| {
-            let mut v = Vec::with_capacity(64);
-            v.extend_from_slice(x.as_bytes()); // wire (stored) order
-            v.extend_from_slice(y.as_bytes());
-            v
+        // Raw wire digest = byte-reversal of the stored (display) bytes.
+        let raw = |h: &Hash256| {
+            let mut d = *h.as_bytes();
+            d.reverse();
+            d
+        };
+        // Plain double-SHA256, raw digest bytes (no reversal).
+        let pair = |x: &[u8; 32], y: &[u8; 32]| -> [u8; 32] {
+            let mut buf = [0u8; 64];
+            buf[..32].copy_from_slice(x);
+            buf[32..].copy_from_slice(y);
+            sha256d(&buf)
+        };
+        // Stored form of a raw-digest tree top: the single final reversal.
+        let stored_top = |top: [u8; 32]| -> Hash256 {
+            let mut s = top;
+            s.reverse();
+            Hash256::from_stored(s)
         };
         // Prefix [0..=0] (one leaf): the root is the leaf itself.
         assert_eq!(header_window_root(&[a]), a);
-        // Prefix [0..=1] (two leaves): one pair.
-        assert_eq!(header_window_root(&[a, b]), Hash256::of(&concat2(&a, &b)));
-        // Prefix [0..=2] (three leaves): odd node duplicated — pair(ab) with pair(cc).
-        let ab = Hash256::of(&concat2(&a, &b));
-        let cc = Hash256::of(&concat2(&c, &c));
+        // Empty input: total function, zero hash.
+        assert_eq!(checkpoint_prefix_root(&[]), Hash256::from_stored([0u8; 32]));
+        // Prefix [0..=1] (two leaves): one pair of the raw digests.
         assert_eq!(
-            header_window_root(&[a, b, c]),
-            Hash256::of(&concat2(&ab, &cc))
+            header_window_root(&[a, b]),
+            stored_top(pair(&raw(&a), &raw(&b)))
+        );
+        // Prefix [0..=2] (three leaves): odd node duplicated — pair(ab) with
+        // pair(cc), then the single final reversal.
+        assert_eq!(
+            checkpoint_prefix_root(&[a, b, c]),
+            stored_top(pair(&pair(&raw(&a), &raw(&b)), &pair(&raw(&c), &raw(&c))))
         );
         // Genesis prefix [0..=0]: root is the genesis hash itself.
         assert_eq!(header_window_root(&[GENESIS.hash]), GENESIS.merkle_root);
+        // One implementation: the gen_checkpoints front end agrees on the
+        // same data (raw-digest leaves in, same root out).
+        let leaves = [raw(&a), raw(&b), raw(&c)];
+        assert_eq!(
+            header_window_root(&[a, b, c]),
+            crate::gen_checkpoints::prefix_root(&leaves, 3)
+        );
+    }
+
+    #[test]
+    fn checkpoint_prefix_root_matches_independent_vectors() {
+        // Construction-biting (A2-F-R F1): recompute prefix roots from
+        // `test-vectors/headers/genesis_2100.json` (heights 0..=2100) at
+        // n = 2, 3, 4 and 2101 leaves, pinned against values computed
+        // independently with Python `hashlib` (sha256d tree over the raw
+        // wire digests, odd-node duplication, single final reversal). The
+        // n = 2..4 pins equal the reviewer's ElectrumX counterexample
+        // values; the per-level-reversal tree (old `merkle_root` path)
+        // disagrees with all of them for n ≥ 2.
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-vectors/headers/genesis_2100.json"
+        ))
+        .expect("vector file");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        let leaves: Vec<Hash256> = v["headers"]
+            .as_array()
+            .expect("headers array")
+            .iter()
+            .take(2101)
+            .map(|h| {
+                let hx: String = h["header"].as_str().expect("header hex").to_string();
+                let mut bytes = [0u8; 80];
+                for (i, chunk) in hx.as_bytes().chunks_exact(2).enumerate() {
+                    bytes[i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+                }
+                rl_primitives::block::BlockHeader::decode(&mut Decoder::new(&bytes))
+                    .expect("decode")
+                    .hash()
+            })
+            .collect();
+        assert_eq!(leaves.len(), 2101);
+        let hex_of =
+            |h: Hash256| -> String { h.as_bytes().iter().map(|x| format!("{x:02x}")).collect() };
+        let pins: [(usize, &str); 4] = [
+            (
+                2,
+                "6315015e4bc6649844d8e21c8c3f02cd2f22b9c0428edfde3a8cfd1bec1b0ea5",
+            ),
+            (
+                3,
+                "5a6fa4362aa2559e282f0f8f99912388d4ebb8bea1b1a492caa68da5dec0b699",
+            ),
+            (
+                4,
+                "8907ce3b012120356312de747fd95d4e36be2f4f0740a5f9cb5fd317acd9a1bc",
+            ),
+            (
+                2101,
+                "195f21df631ff76ab5bf07732db80da4fd29dc85899cc5f4a656bcd91c5d950b",
+            ),
+        ];
+        for (n, pin) in pins {
+            assert_eq!(
+                hex_of(checkpoint_prefix_root(&leaves[..n])),
+                pin,
+                "prefix root at n={n}"
+            );
+        }
     }
 
     #[test]

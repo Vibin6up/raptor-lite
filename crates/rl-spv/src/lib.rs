@@ -374,23 +374,20 @@ pub mod gen_checkpoints {
         *wire_to_display(&h.hash()).as_bytes()
     }
 
-    /// Double-SHA256 with the raw output bytes (internal/wire order — the
-    /// order a digest has before Core prints it reversed).
-    #[must_use]
-    pub fn sha256d_raw(m: &[u8]) -> [u8; 32] {
-        let mut r = *Hash256::of(m).as_bytes();
-        r.reverse();
-        r
-    }
-
     /// Merkle root over the first `count` leaf digests in the ElectrumX
     /// `cp_height` convention (the 06:45 decision): a standard tree — when a
     /// level holds an odd number of nodes the last one is duplicated, and a
     /// parent is double-SHA256 of its two children concatenated in raw
-    /// (internal/wire) byte order. `count == 1` is the identity: a lone leaf
-    /// is its own root, so a genesis-only root equals the genesis hash. The
-    /// result is returned in display order — the same order as the table's
-    /// `hash` column and the `root` ElectrumX reports.
+    /// (internal/wire) byte order; the root is reversed once to display
+    /// order. `count == 1` is the identity: a lone leaf is its own root, so
+    /// a genesis-only root equals the genesis hash. The result is returned
+    /// in display order — the same order as the table's `hash` column and
+    /// the `root` ElectrumX reports.
+    ///
+    /// Single implementation (A2-F-R F1): this is a thin front end over
+    /// [`crate::store::checkpoints::checkpoint_prefix_root`] — the store
+    /// function P3 recomputes checkpoint roots with — so the two front ends
+    /// can never diverge.
     #[must_use]
     pub fn prefix_root(leaves: &[[u8; 32]], count: usize) -> Hash256 {
         let n = count.min(leaves.len());
@@ -399,35 +396,17 @@ pub mod gen_checkpoints {
             // covers 0..=h); the zero hash keeps the function total.
             return Hash256::from_stored([0u8; 32]);
         }
-        if n == 1 {
-            let mut d = leaves[0];
-            d.reverse();
-            return Hash256::from_stored(d);
-        }
-        let mut level: Vec<[u8; 32]> = leaves[..n].to_vec();
-        while level.len() > 1 {
-            let last = level[level.len() - 1];
-            let mut next = Vec::with_capacity(level.len().div_ceil(2));
-            let mut i = 0usize;
-            while i < level.len() {
-                let a = level[i];
-                let b = if i + 1 < level.len() {
-                    level[i + 1]
-                } else {
-                    last
-                };
-                let mut buf = [0u8; 64];
-                buf[..32].copy_from_slice(&a);
-                buf[32..].copy_from_slice(&b);
-                next.push(sha256d_raw(&buf));
-                i += 2;
-            }
-            level = next;
-        }
-        let root = level[0];
-        let mut d = root;
-        d.reverse();
-        Hash256::from_stored(d)
+        // Raw wire digests → stored-order hashes (the exact inverse of the
+        // store function's leaf transform).
+        let hashes: Vec<Hash256> = leaves[..n]
+            .iter()
+            .map(|d| {
+                let mut s = *d;
+                s.reverse();
+                Hash256::from_stored(s)
+            })
+            .collect();
+        crate::store::checkpoints::checkpoint_prefix_root(&hashes)
     }
 
     /// The checkpoint-table Merkle root for height `h`: [`prefix_root`] over
