@@ -11,7 +11,7 @@
 //! providertx.h`, `src/llmq/quorums_commitment.h`, `src/evo/simplifiedmns.h`).
 
 use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder, read_varint};
-use crate::hash::{Hash256, sha256d};
+use crate::hash::Hash256;
 
 /// LLMQ type `LLMQ_100_60` (Raptoreum quorums_parameters.h).
 pub const LLMQ_100_60: u8 = 100;
@@ -400,63 +400,27 @@ impl Decodable for SmlEntry {
 /// `test-vectors/mnlistdiff/README.md`), then the standard Bitcoin-style
 /// merkle over the entry hashes.
 pub fn sml_merkle_root(entries: &[SmlEntry]) -> Hash256 {
-    let mut leaves: Vec<[u8; 32]> = Vec::with_capacity(entries.len());
     let mut sorted = entries.iter().collect::<Vec<_>>();
     sorted.sort_by(|a, b| {
         a.pro_reg_tx_hash
             .as_bytes()
             .cmp(b.pro_reg_tx_hash.as_bytes())
     });
-    for e in sorted {
-        // natural-order digest bytes (Core uint256 internal representation)
-        leaves.push(sha256d(&e.serialize()));
-    }
-    Hash256::from_stored(merkle_raw(&leaves))
+    let leaves: Vec<Hash256> = sorted.iter().map(|e| e.hash()).collect();
+    crate::merkle::merkle_root(&leaves)
 }
 
 /// Merkle root over quorum commitments — Core
 /// `CalcCbTxMerkleRootQuorums`: one leaf per commitment, the leaf being
-/// `SerializeHash` = `sha256d` of the raw commitment in stored byte order;
-/// leaves are sorted **ascending by leaf digest** (memcmp — Core's
-/// `std::sort` over `vector<uint256>`), then the standard double-SHA256
-/// merkle. Returns the display-order root.
+/// `SerializeHash` = the `sha256d` digest of the raw commitment in Core's
+/// internal (wire) byte order; leaves are sorted **ascending by leaf
+/// digest** (memcmp — Core's `std::sort` over `vector<uint256>`), then the
+/// standard double-SHA256 merkle. The returned hash holds Core's internal
+/// (wire) bytes; `Display` prints them reversed (AGENTS.md rule 7).
 pub fn quorum_merkle_root(commitments: &[QuorumCommitment]) -> Hash256 {
-    let mut leaves: Vec<[u8; 32]> = commitments.iter().map(|c| sha256d(&c.raw)).collect();
+    let mut leaves: Vec<Hash256> = commitments.iter().map(|c| c.hash()).collect();
     leaves.sort();
-    Hash256::from_stored(merkle_raw(&leaves))
-}
-
-/// Bitcoin-style merkle over raw 32-byte digests (Core `ComputeMerkleRoot`):
-/// an odd trailing node is duplicated; parents are `SHA256d(left || right)`.
-///
-/// Core operates on `uint256` internal (little-endian) bytes, i.e. the
-/// *natural* double-SHA256 digest output as produced, at every level —
-/// reversal happens only in `GetHex` at the very end. Inputs here must
-/// therefore be natural-order digests; the returned value is the root in
-/// the same natural order, ready for `Hash256::from_stored` (whose
-/// `Display` then applies the final reversal). Empty input → zero hash.
-fn merkle_raw(leaves: &[[u8; 32]]) -> [u8; 32] {
-    let mut level: Vec<[u8; 32]> = leaves.to_vec();
-    if level.is_empty() {
-        return [0u8; 32];
-    }
-    while level.len() > 1 {
-        if level.len() % 2 == 1 {
-            // len > 1 and odd ⇒ len ≥ 3, so this index is always valid.
-            level.push(level[level.len() - 1]);
-        }
-        let mut next = Vec::with_capacity(level.len() / 2);
-        let mut i = 0;
-        while i < level.len() {
-            let mut buf = [0u8; 64];
-            buf[..32].copy_from_slice(&level[i]);
-            buf[32..].copy_from_slice(&level[i + 1]);
-            next.push(sha256d(&buf));
-            i += 2;
-        }
-        level = next;
-    }
-    level[0]
+    crate::merkle::merkle_root(&leaves)
 }
 
 #[cfg(test)]
@@ -644,12 +608,9 @@ mod tests {
             REGTEST_FULL_ROOT
         );
         // …and the naive display-order merkle is a different value:
-        let leaves: Vec<[u8; 32]> = display_order
-            .iter()
-            .map(|e| sha256d(&e.serialize()))
-            .collect();
+        let leaves: Vec<Hash256> = display_order.iter().map(|e| e.hash()).collect();
         assert_ne!(
-            Hash256::from_stored(merkle_raw(&leaves)).to_string(),
+            crate::merkle::merkle_root(&leaves).to_string(),
             REGTEST_FULL_ROOT
         );
     }

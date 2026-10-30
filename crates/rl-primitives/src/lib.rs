@@ -16,9 +16,11 @@
 //! `docs/spec/P1-CHECKLIST.md` with the owning P1 card. After P0-06 these files
 //! change only through a contract-change card (PLAN §4.7).
 //!
-//! Byte-order convention (AGENTS.md rule 7): 256-bit hashes are **stored in Core
-//! wire order** (internal little-endian) and **printed reversed** (the hex string
-//! Core RPC and the genesis-hash tables use). See [`hash::Hash256`].
+//! Byte-order convention (AGENTS.md rule 7): a `Hash256`/`Hash160` holds
+//! **Core's internal (wire) bytes** — `Hash256::of` is the natural sha256d
+//! digest — and is **printed reversed** (the hex string Core RPC and the
+//! genesis-hash tables use). Only `Display`/`FromStr`/`to_display_hex`/
+//! `from_display_hex` reverse. See [`hash::Hash256`].
 //!
 //! `bitcoin`-crate types are banned here (AGENTS.md rule 6); from `bitcoin` only
 //! `bip32`, `secp256k1`, `hashes`, `base58` may be used. The [`ecdsa`] module
