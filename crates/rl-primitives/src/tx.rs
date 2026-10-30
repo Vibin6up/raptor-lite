@@ -14,7 +14,8 @@
 use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder};
 use crate::hash::Hash256;
 
-/// A transaction id (display-reversed 256-bit hash, spec 04).
+/// A transaction id (256-bit sha256d of the serialized transaction; stored in
+/// Core's internal byte order, printed reversed — AGENTS.md rule 7, spec 04).
 pub type Txid = Hash256;
 
 /// Reference to a specific output of a previous transaction (spec 04).
@@ -202,7 +203,8 @@ impl RawTx {
         (self.version & 0xFFFF) | ((self.tx_type as u32) << 16)
     }
 
-    /// `SHA256d(serialization)` — the txid (display-reversed).
+    /// `SHA256d(serialization)` — the txid. Stored bytes are Core's internal
+    /// (wire) digest; the display form is reversed (AGENTS.md rule 7).
     pub fn txid(&self) -> Txid {
         let mut e = Encoder::new();
         if self.encode(&mut e).is_err() {
@@ -479,20 +481,16 @@ impl Decodable for FutureTx {
 /// (spec 04 §3.5): each prevout contributes its 32-byte txid (wire order)
 /// followed by the 4-byte little-endian vout.
 ///
-/// Returns the digest in **wire (storage) byte order**, i.e. the exact
+/// Returns Core's internal (wire) bytes (AGENTS.md rule 7) — the exact
 /// `uint256` a node writes into a special-tx payload's `inputsHash` field
-/// (see `type7_future.json`). `Hash256::of` stores the digest
-/// byte-reversed (its `to_string` is the display-reversed hex), so the
-/// digest bytes are reversed back to wire order before constructing.
+/// (see `type7_future.json`); the display form is reversed.
 pub fn inputs_hash(vins: &[TxIn]) -> Hash256 {
     let mut buf = Vec::with_capacity(vins.len() * 36);
     for vin in vins {
         buf.extend_from_slice(vin.prev_out.txid.as_bytes());
         buf.extend_from_slice(&vin.prev_out.vout.to_le_bytes());
     }
-    let mut b = *Hash256::of(&buf).as_bytes();
-    b.reverse();
-    Hash256::from_stored(b)
+    Hash256::of(&buf)
 }
 
 /// Asset transfer data (`CAssetTransfer`, spec 06): what follows the `rtm`
@@ -767,16 +765,6 @@ mod vector_corpus {
         Some(v[..end].to_string())
     }
 
-    /// Raptoreum Core displays hashes in the conventional display-reversed
-    /// (RPC) hex — the same string `raptoreumd` reports for a txid. The
-    /// corpus `txid`/`inputs_hash` fields store exactly that string, and it
-    /// is the hex of `Hash256::as_bytes()` (the stored bytes are in display
-    /// order for a hash built via `Hash256::of`; note `Display` emits the
-    /// byte-reversed, storage-order hex instead).
-    fn display_hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
-
     #[test]
     fn corpus_roundtrip_and_txid() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/tx");
@@ -810,13 +798,9 @@ mod vector_corpus {
             if let Some(recorded) = json_hex_field(&text, "txid") {
                 // The corpus stores the display-reversed SHA256d digest — the
                 // same string `raptoreumd` reports via RPC (verified live
-                // 2026-10-27 against develop@458a069). For a hash built via
-                // `Hash256::of` that is the hex of `as_bytes()`.
-                assert_eq!(
-                    display_hex(tx.txid().as_bytes()),
-                    recorded,
-                    "{fname}: txid mismatch"
-                );
+                // 2026-10-27 against develop@458a069); `Display` emits
+                // exactly that string for a stored (internal-order) hash.
+                assert_eq!(tx.txid().to_string(), recorded, "{fname}: txid mismatch");
             }
             if let Some(recorded) = json_hex_field(&text, "inputs_hash") {
                 assert_eq!(

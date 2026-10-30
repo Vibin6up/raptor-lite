@@ -214,3 +214,28 @@ Action: rule 11 — the implementation follows Core: `params::REGTEST.pow_limit`
         0/1/60/120/170 (every header carries these bits); pinned by
         `regtest_table_matches_c_reg_test_params`. The `params.rs` pointer
         now resolves to this entry.
+
+### 2026-10-30 — Hash256::of / Hash160::of stored the digest reversed; now Core's internal order (card: P2-BO-1)
+Spec:  The frozen contract (hash.rs module doc, AGENTS.md rule 7) says stored
+        = the bytes Core puts on the wire, displayed reversed. But
+        `Hash256::of` and `Hash160::of` stored the digest byte-REVERSED
+        (display order), while decoded values (`from_stored`) held wire
+        bytes — so a computed hash (block hash, txid, merkle root, sighash)
+        was in the opposite order from the same hash decoded off the wire.
+        `merkle_root` reversed at every level, wrong for any tree with 2+
+        leaves (checked against real 4-tx block 1,462,093). Downstream code
+        carried per-call `.reverse()` workarounds.
+Core:  develop@458a069 keeps `Hash()`'s natural digest bytes in its
+        `uint256` (the same bytes that go on the wire); only `GetHex()`
+        reverses.
+Action: Rule now (AGENTS.md rule 7): a `Hash256`/`Hash160` always holds
+        Core's internal (wire) bytes, computed (`of`) and decoded alike;
+        `Hash256::of` is the natural sha256d digest (`of(b"")` stores
+        `5df6e0e2…9456`, displays `56944c5d…f65d`). Only
+        `Display`/`FromStr`/`to_display_hex`/`from_display_hex` reverse.
+        Any `.reverse()` on a hash elsewhere is a bug. P2-BO-2 withdraws
+        the 2026-10-29 P2-A2 entry (rl-spv display-order normalization).
+        Stores made before this fix hold display-order hash bytes and must
+        be recreated; Michael deletes the old test dirs (no card deletes
+        data). Signatures are unchanged (approved contract fix,
+        2026-10-30).
