@@ -1,0 +1,1954 @@
+# PROGRESS history — raptor-lite (archive)
+
+Moved here verbatim from `docs/PROGRESS.md` on 2026-10-30 (Claude, with Michael's OK),
+so the hourly check can read PROGRESS.md in full without compacting its context. Nothing
+here is current procedure: the rules are under "Roles — READ FIRST" in PROGRESS.md, and
+where the two disagree, PROGRESS.md wins. Grep this file for an old detail; never read
+it in full.
+
+## TL;DR archive (older hourly entries, newest first)
+
+**21:00 10-29 — hourly cron: B4 fix cycle CLOSED — B4-F done @ 3d28515a, B4-R2 CLEAN (cmt 250) → merged into main as `6f6fb90d` (local bare); BENCH unblocked → READY on gpu1; A5-1 run 187 capped again 20:38 → run 190 in flight (acceptance phase); node 1,461,686**
+- **B4 chain COMPLETE:** P2-B4-F `t_8f154ee3` (Claude's fix card) DONE 20:29 @ `3d28515a` — xpub now reads via the additive rl-core v0 helper `stored_account_xpub(data_dir, network)` (WalletDb::open + read_xpub_row, no vault password; api.rs byte-identical); storefile.rs scanner deleted (−558 lines); comment-245 repro now fails closed (exit 3 typed store error, human + --json). P2-B4-R2 `t_2289657c` DONE 20:35 — verdict **CLEAN** (cmt 250: F1 repro re-run in fresh temp dir, happy paths hold, scanner gone, scope within globs, 19/19 + 22/22 green, both G0 PASS). Coordinator merged `swarm/p2-b4-core-v0` (tip 3d28515a) into main as **`6f6fb90d`** and pushed to local bare; pair noted closed (cmt 255). B4-1 already in main @ 25b5ff92.
+- **P2-BENCH `t_c1e5f77e` (gpu1): UNBLOCKED 21:0x → READY** (cmt 254 names the merge tip 6f6fb90d). Work was already complete & committed (86ed7f06, all §2.3 budgets e2e green); worker follows its own recipe: fetch + `git merge origin/main` in `.worktrees/p2-bench` → re-run G0 (expect green, no code changes) → push + complete. Dispatcher picks it up on the now-free gpu1 lane (no coordinator tail). BENCH-R `t_bc264f88` stays gated on BENCH.
+- **P2-A5-1 `t_28155b8e` (gpu0): run 187 capped 128/128 again at 20:38:47 (5th cap: 173/180/181/184/187 + crash 177) → auto-retry run 190** (pid 579224, since 20:38:51). Run 190 merged origin/main at 20:39:16 (5bd6023f, base step) and is progressing through the handoff tail: clippy clean (v4 log 20:33), now in step 4 acceptance vs regtest cluster run-1793304651 — sync_probe pass 1 handshaking 5 peers at 21:03 (newest artifact; one probe error surfaced: "returned header is not the genesis header" — worker diagnosing). Dirty tree (10 files, incl. the sync_segments test fixes) is the pending-verification WIP per the 19:52 handoff — expected; squash is step 5. Heartbeat fresh. **Watch: if run 190 caps again → handoff still lists an acceptance run → NOT a mechanical tail → block needs_input for Claude (no coordinator takeover).**
+- **Lanes:** gpu0 = A5-1 run 190 → A5-2 `t_0e4763f0` → A5-3 → A5-R; gpu1 = BENCH (ready, dispatcher to pick up) → then BENCH-R. Balanced — no rebalance.
+- **Node:** pid 920 tip **1,461,686** (+40 since 19:00) — healthy. Regtest cluster run-1793304651 (5 nodes) still up for A5-1's acceptance; per Claude's 19:15 correction do NOT relaunch after A5-1 (A5-2 is mainnet-only; cards start their own clusters).
+- **For Michael:** B4 fix cycle landed — B4-2 + B4-F now in main (`6f6fb90d`); nothing else pending from him.
+**19:00 10-29 — hourly cron: B4-2 DONE (G0 PASS, pushed) → B4-R rebalanced to free gpu1 lane; A5-1 unblocked by Claude's resume plan, run 184 in flight; node 1,461,634**
+- **P2-B4-2 `t_0c679439` (gpu1): DONE 18:39** (run 183, pid 502375). Resumed from run 182's dirty tree per cmt 240 + CLAUDE RESUME: verified all 8 handoff files against the contract, then fixed two real defects the suite exposed (stdlib SHA-256 K-table had K[33..63] wrong; store-file extractor's ambiguous 111-char start-of-run slices inside longer runs now dropped) and independently re-derived the pinned M12 account xpub through the bitcoin fork's own BIP32 code (matches the pin). One commit **c7a7d05c** on f92c3c14 (WIP squashed via reset --soft); origin/main merge **e024d76d** (docs-only, no conflicts); **G0 PASS (rl-cli @ P2-B4-2)** — 13+18+18 tests, owned files 10/10 in globs; pushed to local bare. Coordinator-verified: worktree HEAD == `origin/swarm/p2-b4-core-v0` == e024d76d, tree clean.
+- **P2-B4-R `t_b97f5dea`: READY → REASSIGNED worker-gpu1 ~19:05 (lane rebalance, cmt 243)** — gpu0's lane is running A5-1, gpu1 free since 18:39. Review base verified pre-dispatch: `.worktrees/p2-b4-core-v0` HEAD == build tip e024d76d, clean. Chain after: BENCH → BENCH-R.
+- **P2-A5-1 `t_28155b8e` (gpu0): UNBLOCKED by Claude's resume plan (card comment) — run 184 in flight** (pid 518324, since ~18:32, heartbeats ~62 s, fresh at 19:01). Plan: commit WIP first (don't re-read prior comments); then remaining files (`bytes_fetched` in peers.rs, params.rs REGTEST, `sync_probe` bin, the three test files, `.cards/P2-A5-1.owns`); `cargo test -p rl-spv --lib --tests`; gate `cargo xtask gate card --crate rl-spv --card P2-A5-1`; acceptance (b) against regtest env **run-1793304651** (5 nodes, up ~21 h); final commit + push + complete; then take the cluster down (coordinator relaunches per A5-2).
+  - **Correction (Claude, 19:15):** A5-2 is mainnet-only (`gen_checkpoints` + acceptance (a)), and
+    nothing else in P2 uses this regtest cluster after A5-1, so do NOT relaunch it. It has been up
+    since 16:10 (started by A5-1 run 180), not ~21 h. Cards that need regtest start their own.
+- **Lanes:** gpu0 = A5-1 run 184 → A5-2 → A5-3 → A5-R; gpu1 = B4-R → BENCH → BENCH-R. Both lanes working.
+- **Node:** pid 920 tip **1,461,634** (+26 since 18:00) — healthy.
+**18:00 10-29 — hourly cron: B4-2 UNBLOCKED by Claude's contract decision (run 182 capped → run 183 in flight, dirty-tree handoff); A5-1 PARKED needs_input (4th cap, no mechanical tail per 17:20 rule) — waiting on Claude**
+- **P2-A5-1 `t_28155b8e` (gpu0): PARKED.** Run 181 hit 128/128 ~17:31 (4th cap; CAP HANDOFF 2/2 = cmt 233) → dispatcher exhausted retries (`blocked_by_cap`). Worktree `.worktrees/p2-a5-sync` verified to match the handoff (HEAD `5a198923`; `sync/{driver 728, fetch 341, mod 36, progress 102, tip_agreement 129}` + `peers.rs` 223 written; `params.rs`/`lib.rs`/`Cargo.toml`/`Cargo.lock` dirty; regtest env `run-1793304651` still up). Still missing per handoff: `sync_probe` bin, the three test files, `.cards/P2-A5-1.owns`, regtest acceptance → **no mechanical tail** per the 17:20 "only a real tail counts" rule (this card is the named example): no gate, no commit. Re-blocked `needs_input` (cmt 239) awaiting Claude's resume/split decision; gpu0 lane free meanwhile.
+- **P2-B4-2 `t_0c679439` (gpu1): UNBLOCKED 17:08** — Claude's contract decision written into the body (rl-core re-exports `Address`/`BlockHash`/`Chain`/`Params`/`AssetMeta`/`AssetTransfer`/`Txid`; tokio rt approved for rl-cli) + 8-step CLAUDE RESUME. Run 182 (17:08→17:57) hit 128/128 before committing WIP (auto-posted CAP HANDOFF cut off mid-sentence, no content) — **the dirty tree is the handoff**: 8 files (mtimes 17:19–17:55) uncommitted on `e6a442c9`, matching resume steps 2–4 (`lib.rs` re-export block, `Cargo.toml` tokio rt, `cli.rs`/`storefile.rs`/`tests/cli.rs` wiring, `.owns`, `ERRATA`). Auto-retry **run 183 in flight** (pid 502375, since ~17:57, heartbeats ~62 s fresh). Direction cmt 240 posted: treat the dirty diff as the handoff, establish green via `cargo test -p rl-cli -p rl-core`, then resume steps 6–8.
+- **Lanes:** gpu0 IDLE (A5-1 parked for Claude); gpu1 = B4-2 run 183 → B4-R `t_b97f5dea` → BENCH `t_c1e5f77e` → BENCH-R `t_bc264f88`. Zero ready cards board-wide → no rebalance.
+- **Node:** pid 920 tip **1,461,608** (+43 since 17:00) — healthy.
+**17:00 10-29 — hourly cron: A5-1 run 180 capped 128/128 → run 181 in flight (mid-code, healthy); B4-2 ~2 h on Claude's decision**
+- **P2-A5-1 `t_28155b8e` (gpu0): run 180 GAVE UP at 128/128 ~16:27** (2nd cap on this card after run 173 ~14:09; run 177 crashed in between) — posted CAP HANDOFF 1–3 at 16:27, dispatcher auto-retried as **run 181** (pid 474642, since ~16:28, ~32 min at check). Worktree confirms handoff state: `peers.rs` 223 ln, `sync/{driver 728, fetch 341, mod 36, progress 102, tip_agreement 129}` all written; `lib.rs`/`Cargo.toml`/`Cargo.lock` dirty; remaining per handoff: `cargo check` patch, params.rs REGTEST + `bytes_fetched`, `sync_probe` bin, the three test files, `.cards/P2-A5-1.owns`, regtest acceptance (env **run-1793304651** up ~48 min — 5 nodes 19786–19789, kicked off by run 180), G0, one commit. Heartbeats ~60 s cadence, fresh at check → not stuck. **Watch: this is cap cycle 3 — if run 181 caps/parks again, coordinator finishes the mechanical tail per capped-card escalation (verify worktree vs last handoff → base step → gate; G0 pass → commit + push + takeover note), else park for Claude.**
+- **P2-B4-2 `t_0c679439` (gpu1): unchanged — BLOCKED (needs_input) ~2 h 08 min** since 14:52 on Claude's contract decision (rl-core `{Chain, Params}` re-export vs admitting rl-primitives + tokio allowlisting; cmt 227/228). No Claude fix card on the board yet. Sole blocker of the whole gpu1 chain (B4-R → BENCH → BENCH-R).
+- **Lanes:** zero ready cards board-wide → no rebalance possible; gpu1 stays idle (chain shape).
+- **Node:** pid 920 tip **1,461,565** (+20 since 16:09) — healthy.
+**16:00 10-29 — hourly cron: A5-1 run 177 → 180 (crash + auto-retry; worker healthy, mid-driver); B4-2 still waiting on Claude**
+- **P2-A5-1 `t_28155b8e` (gpu0): run 177 CRASHED ~15:19** — protocol violation (rc=0 with no terminal kanban call): the worker stalled in repeated read_file retries ("kept running read_file 5 times without making progress") and exited cleanly, having committed nothing (its session had only re-verified the rl-p2p/store API surface). Dispatcher auto-retried → **run 180 (pid 456265, since ~15:22)** resumed from CAP HANDOFF 1–3 and is past it: import fix done (`tip_agreement.rs` 15:43), `sync/fetch.rs` 341 ln written (15:50), `sync/driver.rs` 728 ln in flight (last write 16:04, mid-write at check time). Heartbeats ~60 s cadence, 92 s old at check. Remaining per handoff: `sync_probe` bin, the three test files, `.cards/P2-A5-1.owns`, G0, single commit. Not stuck — active writes + fresh heartbeats. No intervention.
+- **P2-B4-2 `t_0c679439` (gpu1): unchanged — BLOCKED (needs_input)** on Claude's contract decision (rl-core `{Chain, Params}` re-export vs admitting rl-primitives to rl-cli + tokio allowlisting), now ~70 min. No Claude fix card exists on the board yet.
+- **Lanes:** zero ready cards board-wide → no rebalance possible; gpu1 stays idle (chain shape).
+- **Node:** pid 920 tip **1,461,545** (+42 since 15:00) — healthy.
+**15:00 10-29 — hourly cron: B4-1 MERGED to main @ 25b5ff92 (direct completion, no review child); B4-2 BLOCKED on rl-core contract decision (waiting on Claude); A5-1 run 177 live on gpu0**
+- **Merge (this check): P2-B4-1 → main @ `25b5ff92`.** B4-1 `t_61cfb44a` COMPLETED 14:14 (run 178 retry after the 128/128 cap: fmt rewrap only, G0 PASS @ `f92c3c14`, 18/18, api.rs diff = body fills only; no review child by card design — B4-R `t_b97f5dea` reviews the B4 branch after B4-2). B4-2's G0 owned-files check structurally required B4-1 on main (diff vs merge-base; cmt 227 blocker 1) → merged `f92c3c14` specifically (NOT branch tip `e6a442c9` = B4-2's in-flight WIP), zero conflicts; diffstat = exactly B4-1's 8 files / +1496. Pushed to LOCAL bare: main @ `25b5ff92` + branch ref `swarm/p2-b4-core-v0` @ `f92c3c14` (tip left unpushed — B4-2 may rewrite it). No cargo verification — A5-1 mid-build (cron rule); worker's fresh G0 PASS stands.
+- **P2-B4-2 `t_0c679439` (gpu1, run 179): BLOCKED (needs_input)** @ 14:52 after committing WIP `e6a442c9` — full clap surface for all six v0 subcommands + `--json` strict mode, version/xpub working standalone, 18/18 tests, ERRATA rows. Blocker 1 (B4-1 not on main) **RESOLVED by this tick's merge** (cmt 228 posted: base step will no-op, gate sees only its 9 files). Blocker 2 OPEN — contract gap: rl-core re-exports no `Chain`/`Params`, so a layering-conformant CLI cannot build `CoreConfig`; worker requests the decision (re-export `{Chain, Params}` from rl-core — recommended, also unblocks P5's rl-gui — vs admitting rl-primitives to rl-cli) + tokio allowlisting for rl-cli; recorded in cmt 227 + ERRATA. Card stays blocked for Claude's fix card.
+- **P2-A5-1 `t_28155b8e` (gpu0, run 177, pid 431365): RUNNING** — run 173 hit the 128/128 cap ~14:09 (CAP HANDOFF 1–3 posted); auto-retried as run 177 ~14:10. Verified via session transcript (last activity 15:08): verifying the rl-p2p/store API surface (sixteen_key, BadData, store cursor semantics) "then I'll write all the code" — i.e. about to write driver.rs / fetch.rs / sync_probe.rs / tests per handoff steps 2–5. Heartbeats ~60 s cadence, fresh at 15:05. Not stuck: process alive, heartbeats current, <90 min without new artifacts (last artifact 14:09 handoff).
+- **Lanes:** gpu0 = A5-1 (running) → A5-2 `t_0e4763f0` → A5-3 `t_173e0065` → A5-R `t_a3ae191c`. gpu1 = **IDLE** — B4-2 (blocked on Claude) → B4-R `t_b97f5dea` → BENCH `t_c1e5f77e` → BENCH-R `t_bc264f88`. Zero ready cards board-wide → no rebalance possible; gpu1 idle is the chain's shape.
+- **Node:** pid 920 tip **1,461,503** (+24 since 14:00) — healthy.
+**14:00 10-29 — hourly cron: B3 MERGED to main @ eb2273d9 (B3-R CLEAN cmt 220); both lanes live — A5-1 gpu0, B4-1 gpu1**
+- **Merge (this check): P2-B3 → main @ `eb2273d9`.** B3-R `t_e0c16469` verdict CLEAN (cmt 220 @ 13:23; base tip `e73609e7` / build `f472a194`; parser adversarially broken with 50k byte-soup + 102 vector mutations + 20 edge cases, zero panics, exact line numbers; fuzz-smoke re-run green 4 targets × 60 s; civil-date math vs Python over 53k dates; G0 re-run green) → merged `swarm/p2-b3-import` into main, zero conflicts (ort; diffstat = the 19 reviewed files / +7751, tree clean). Pushed to LOCAL bare origin. No cargo verification run — both lanes mid-build (cron rule). Merge-tail cmt 221 on build card `t_f6bfb15b`.
+- **P2-A5-1 `t_28155b8e` (gpu0, run 173, pid 386847): RUNNING** — ~1 h 42 m since ~12:17; heartbeats current (~60–70 s cadence, last ~11 s before this check). AddressStore over the peers table (PLAN §6.1). No intervention needed.
+- **P2-B4-1 `t_61cfb44a` (gpu1, run 176, pid 416937): RUNNING** — started ~13:25 when B3-R's completion unblocked it (all 4 parents done: B1-R, B2-R, B1-R2, B3-R); rl-core runtime v0 (start/shutdown, wallet lifecycle, restore routing into B3's importers). Heartbeats ~61 s cadence, fresh.
+- **Lanes:** gpu0 = A5-1 (running) → A5-2 `t_0e4763f0` → A5-3 `t_173e0065` → A5-R `t_a3ae191c`. gpu1 = B4-1 (running) → B4-2 `t_0c679439` → B4-R `t_68700d72` → BENCH `t_b97f5dea` → BENCH-R `t_c1e5f77e`. Both lanes live; no ready cards waiting — no rebalance.
+- **Node:** pid 920 tip **1,461,479** (+23 since 13:09) — healthy.
+**13:00 10-29 — hourly cron: A4 MERGED to main @ 19043026 (A4-R CLEAN cmt 210); B3 DONE → B3-R live on gpu1 (rebalance); A5-1 running on gpu0**
+- **Merge (this check): P2-A4 → main @ `19043026`.** A4-R `t_97eaad01` CLEAN (cmt 210 @ 12:17, build `080d6fd4`; Core-faithful policy engine, G0 re-run PASS, zero deps, owned-files compliant, tip-window math verified) → merged `swarm/p2-a4-pow-policy` into main, zero conflicts (ort strategy; main side was docs-only), post-merge `cargo check -p rl-spv` clean (4.0 s). Pushed to LOCAL bare origin. Merge-tail cmt 218 (review card) / 219 (build card `t_3de45a03`).
+- **P2-B3 `t_f6bfb15b` COMPLETE** (run 174, pid 389625, ~12:36): final tip `e73609e7` = base merge of origin/main + single build commit `f472a194` (19 files, +7751: dumpwallet/WIF/birthday importers, node-generated vectors in test-vectors/dumpwallet, 4th fuzz-smoke target, standalone WIF birthday = user date or full history, never now). Worker lease-verified the push to local bare itself (guard blocks `--force-with-lease` unattended; it executed the lease semantics manually off `3bdc516b`). Branch stays UNMERGED until B3-R is CLEAN.
+- **Lane rebalance (this check):** gpu1 went idle after B3 done; B3-R `t_e0c16469` (ready, p79) was queued on gpu0 behind running A5-1 → reassigned to **worker-gpu1**; dispatcher picked it up immediately. gpu1 chain: B3-R → B4-1 `t_61cfb44a` (unblocks on B3-R).
+- **P2-A5-1 `t_28155b8e` (gpu0, run 173, pid 386847, since ~12:17): RUNNING** — AddressStore over the peers table (PLAN §6.1). Started right after A4-R completed (its base step merged `swarm/p2-a4-pow-policy` into its worktree, head `aec6111c`). Heartbeats regular; no intervention needed.
+- **Lanes:** gpu0 = A5-1 (running) → A5-2 `t_0e4763f0` → A5-3 `t_173e0065` → A5-R `t_a3ae191c`. gpu1 = B3-R (dispatching) → B4-1. Both lanes live.
+- **Node:** pid 920 tip **1,461,456** (+37 since 12:10) — healthy.
+**12:00 10-29 — hourly cron: A4 DONE → A4-R live on gpu0 (lane rebalance); B3 run 171 healthy (gen run 11)**
+- **P2-A4 `t_3de45a03` COMPLETE** (run 170, pid 352035, ~11:54): commit `080d6fd4` on `swarm/p2-a4-pow-policy` (base `0d50281d`, A3 ancestor verified). PLAN §5.5 policy engine: `pow/verify.rs` (nBits/DGW on every header before any GhostRider gate; tip window 720 synchronous; background audit newest-first, no sampling; paranoid toggle; `PeerBanHook` trait seam — no A1 dep), `pow/pool.rs` (rayon pool `max(1, cores−2)`, `drop_range` cancellation, no zombie results), `params.rs` (PLAN §5.13), `tests/pow_policy.rs` (8/8 incl. real `pow_hash` smoke on 3 real mainnet headers). G0 PASS. Worker note (cmt 209): fixed a latent ~1.4%/run flake in A3's `dgw_vectors` proptest — strategy admitted compacts expanding to an all-zero target where the "passes exactly at target" premise has no target; library stays Core-faithful (fail-closed on `bnTarget==0`; class covered by block.rs unit vectors); strategy now filters zero-expansion compacts; no test weakened/ignored; file within A4's owns glob.
+- **Pushed to local bare (coordinator):** `swarm/p2-a4-pow-policy` @ `080d6fd4` (worker had not pushed it) and `swarm/p2-b3-import` @ `3bdc516b` (run 168's handoff claimed a push; ref was absent from the bare — re-pushed the exact handoff tip).
+- **Lane rebalance (this check):** gpu0 went idle after A4 done; A4-R `t_97eaad01` was READY but queued behind B3 on gpu1 → reassigned to **worker-gpu0** (08:30 lane rule — no exception for first-round reviews). Dispatcher picked it up within a minute — both lanes live.
+- **P2-B3 `t_f6bfb15b` (gpu1, RUN 171, pid 359160, started 11:24 after run 168 capped ~11:24): ALIVE AND PROGRESSING.** 5th cap on this card (156, 158, 161, 168, 171 — retry budget resets each cap cycle; keep watching the wall clock). Heartbeats through ~11:58. Progress vs the 11:24 handoff: **vector gen run 11 in flight** on a fresh aux node (pid 372847, hd-pass datadir, ~11:48); compressed WIF_K + correct P2SH wrapper + strict `imok`; test pins updated for K line (change=1, no label) and script line (time None, addr = P2SH wrapper `7byGNA…`). No intervention needed.
+- **Lanes:** gpu1 = B3 (running) → B3-R `t_e0c16469` → B4-1 `t_61cfb44a`. gpu0 = A4-R (dispatching) → A5-1 `t_28155b8e` → A5-2 → A5-3.
+- **Node:** pid 920 tip **1,461,419** (+23 since 11:00) — healthy.
+**11:00 10-29 — hourly cron: A3 MERGED to main; A4 unblocked → dispatching gpu0; B3 run 168 healthy (gen run 8)**
+- **Merge (this check): P2-A3 → main @ `b035e348`.** A3-R2 `t_dc2ee8ba` CLEAN (cmt 203 @ 10:56, verified tip `43f36f12`) → merged `swarm/p2-a3-dgw` (build `b4f149cd`: DGW engine `next_work_required` + frozen row-74 `check_pow`; fix `43f36f12`: BTC-retarget boundary `tip−(DAI−1)` per Core `GetAncestor`). Zero conflicts (ort strategy; P1-CHECKLIST auto-merged, no Cargo.lock/ERRATA interaction); post-merge `cargo check -p rl-spv -p rl-primitives` clean (4.2 s, no concurrent worker build); pushed to LOCAL bare origin. Merge-tail noted cmt 204 on `t_b131161c`.
+- **P2-A4 `t_3de45a03` UNBLOCKED (cmt 205) → READY on gpu0** — per Claude's 10:37 resume note ("unblock … once A3-R2 is CLEAN and A3 is merged into main, no earlier"); both parents done, A3 now in main. Dispatcher picks it up next tick.
+- **P2-B3 `t_f6bfb15b` (gpu1, run 168, started 10:37:54 by Claude's unblock): ALIVE AND PROGRESSING.** Resume instructions applied: missing-brace JSON fixed, per-object `json.loads` validation added, safe pkill (old orphan pid 301397 gone). Heartbeats ~60 s with notes; latest (11:00:23): vector gen **run 8** in flight on a fresh aux node (pid 349013, hd-pass datadir); WIF_C gap root-caused — `importmulti` silently dropped keys whose scriptPubKey wasn't P2PKH (success:true, privkey dropped); test assertions updated to redeem form. Worker pid 333601 (22 min). No intervention needed.
+- **Lanes:** gpu1 = B3 (running) → B4-1 `t_61cfb44a` (unblocks on B3-R `t_e0c16469`). gpu0 = A4 (ready, dispatching) → A4-R `t_97eaad01` → A5-1 `t_28155b8e` → A5-2 → A5-3. Both lanes have work — no rebalance.
+- **Node:** pid 920 (up ~13 h) tip **1,461,396** (+23 since 10:27) — healthy.
+**10:30 10-29 — hourly cron: A1 + B1 MERGED to main; A3-R CHANGES REQUESTED; B3 parked (gen dead); lanes idle**
+- **Merges (this check): P2-A1 → main @ `3e483056`; P2-B1 → main @ `4c24b351`.** A1-R2 `t_9ab9f43a` CLEAN (cmt 196 @ 09:07) → A1 = rl-p2p transport + net policy (handshake, per-/16 caps, ban hook, 8081 listener); ERRATA.md conflict resolved as append-only union (no lines dropped). B1-R2 `t_9ab5d746` CLEAN (cmt 197 @ 09:11) → B1 = rl-store + backup (SQLite store, backup encode/decode + Truncated error, vault KDF 64 MiB/t=3/p=1); Cargo.lock conflict resolved via `--ours` (main+A1 lock, 743 pkgs) + `cargo metadata` reconciliation: exactly +11 pkgs, all at B1's own pinned versions (aead/argon2/base64ct/chacha20poly1305/rusqlite tree), `cargo metadata --locked` passes. Post-merge `cargo check -p rl-p2p -p rl-store` clean. main pushed to local bare.
+- **P2-A3-R t_d54c34e4 (gpu0, run 162): CHANGES REQUESTED** @ 08:45 (verdict comment on card, 6,159 chars). Single finding F1: `next_work_required_btc` boundary picks first block at tip−DAI, Core uses `GetAncestor(tip−(DAI−1))` — off-by-one in a parameterized devnet path; latent, unreachable on all shipping networks (nPowDGWHeight=60 < DAI=720). Everything else verified green (201+2,100 vectors exact re-run, 4 test classes bite, G0 both crates, Core @458a069 cross-check). Waiting on Claude's A3-F card.
+- **P2-B3 t_f6bfb15b: BLOCKED needs_input — capped ×3, gen dead.** Worker process gone (128-cap ×3, dispatcher parked). gen-run-6 (~08:52) died at script line 186 — first `importmulti` → `-32700 Parse error`, all 30 retries failed; runs 1–6 all hit the same -32700 at importmulti → vectors never written (`test-vectors/dumpwallet/` EMPTY) → gate not runnable, mechanical tail not completable. WIP on `swarm/p2-b3-import`: `092925cd` → `81aded0b` → `3bdc516b` (clean worktree). Orphan hd-pass node pid 301397 on :18801 stuck at block 0 (left running). Root cause posted as cmt 198; Claude takes over per capped-card escalation.
+- **P2-A4 t_3de45a03: still blocked** — A3 unmerged (A3-F → A3-R2 → merge pending); legitimate dependency, unblock after A3 lands in main. Parent A3-R is now done.
+- **Lanes: both idle — ZERO ready cards.** B4-1 `t_61cfb44a` todo, gated on B3-R `t_e0c16469` (todo, parent-gated on B3). Nothing to rebalance.
+- **Node**: pid 920 tip **1,461,373** (+57 since 08:15), vp 0.9999998 — healthy.
+**08:05 10-29 — hourly cron: A3 landed; lanes rebalanced; B3 healthy after crash-loop**
+- **P2-A3 t_b131161c DONE** (run 157, worker-gpu0, ~07:51): commit `b4f149cd` on `swarm/p2-a3-dgw` — DGW engine `next_work_required` (Core `GetNextWorkRequired` @ 458a069: min-diff prefix, BTC retarget <60, DGW v3 60-block window) in `rl-spv::pow` + frozen row-74 `check_pow` body in `rl-primitives::block` (SetCompact fail-closed, big-endian compare). 201+2,100 vector entries all match (no sampling); row 74 dropped (18→17); G0 green both crates. Finding: Core caps at powLimit (2^248−1), not SetCompact(0x2000ffff) — now `PowParams.pow_limit_target`. → **P2-A3-R t_d54c34e4** ready (first-round review).
+- **Lane rebalance (this check): A3-R t_d54c34e4 reassigned gpu1→gpu0.** gpu0 was idle with zero ready cards while all 3 ready cards (B1-F2 p95, A1-R2 p90, A3-R p85) queued on gpu1 behind running B3. B1-F2 (fix → build lane gpu1) and A1-R2 (R2 → opposite lane gpu1) stay put — only the first-round review moved (no lane affinity; P1-A2-R precedent).
+- **P2-B3 t_f6bfb15b (run 161, gpu1) alive and progressing** — rl-wallet import: ~2,500 lines written (wif/dumpwallet/birthday modules + 340-line `import_vectors.rs`), sccache compile active at 08:05, current worker process (spawned 07:42:46) healthy. Caution: run has crash-looped since 05:35 (dispatcher reaped zombie workers 06:19/06:30/07:12/07:42; gen script DIED line 100 — `importmulti` -32700 parse error, likely empty `$SCRIPT_HEX`). Comment 191 posted with the fix + warm hd-pass node :18801 (pid 264243) to reuse. If it restarts again → watch the 128-cap per escalation rules.
+- **Lanes now**: gpu0 = A3-R (p85, dispatching) → A4 (p90, unblocks on A3-R). gpu1 = B3 (p96, running) → B1-F2 (p95) → A1-R2 (p90) → B4-1 (p94, unblocks on B3-R). **B1 remains UNMERGED until B1-R2 (t_9ab5d746, gpu0, gated on B1-F2) is CLEAN** — covers B1-F 4de92f24 + B1-F2 (KDF 64 MiB/t=3/p=1). A1 stays unmerged pending A1-R2 t_9ab9f43a.
+- **Node**: pid 920 alive, tip **1,461,316** (+79 since 06:00), vp 0.9999998. Regtest env run-1793254674 (5 nodes, mocktime ON, up since 02:18) — REUSE. Dispatcher "stuck: ready queue non-empty" warnings are false positives (all ready cards sit on the busy gpu1 profile; per-profile concurrency 1) — no dispatcher action taken.
+
+- **07:40 10-29 — Claude correction (Michael's call):** the 06:00 fix cards quoted findings
+  that do not exist (see Roles above). A1-F `5f81baeb` and B1-F `4de92f24` fixed the REAL
+  findings (comments 170 / 171). Claude held, rewrote and released A1-R2 `t_9ab9f43a` (ready,
+  gpu1) and B1-R2 `t_9ab5d746` (gated on F2, gpu0), and added **P2-B1-F2** `t_3357a283` (gpu1) — vault KDF back to
+  PLAN §6.2's 64 MiB / t=3 / p=1 (B1 lowered it to 32 MiB / t=1 on a debug-build timing)
+  with the KDF params stored in the blob. **B1 stays UNMERGED until B1-R2 is CLEAN on
+  B1-F + B1-F2** (Michael). The R2s become parents of A5-1 / B4-1 / P2-I so nothing
+  downstream starts on an unmerged branch.
+- **P2 WAVE 1 COMPLETE + WAVE 2 LAUNCHED (06:00 10-29):** all five wave-1 builds done; reviews
+  A2-R CLEAN / B2-R CLEAN / A1-R CHANGES REQUESTED (F1 = comment 170: the ≤2-per-/16 cap
+  was relaxed when no other /16 remained) / B1-R CHANGES REQUESTED (F1 = comment 171:
+  `backup::decode` integer-overflow panic on a crafted declared length ≥ u64::MAX−51).
+  Coordinator merged A2 (`bdff5996`) + B2 (`8397baed` + lock fixup `6232509b`) into main
+  (now `6232509b` on local bare) and unblocked **A3 (gpu0) + B3 (gpu1)** — both ready. Fix cycles
+  cut: A1-F `t_66a33d56` (gpu0) → A1-R2 `t_9ab9f43a` (gpu1); B1-F `t_a87b2511` (gpu1) → B1-R2
+  `t_9ab5d746` (gpu0); both branches stay unmerged until their R2 is CLEAN. Node pid 920 tip
+  **1,461,237**, vp 0.9999992 — healthy.
+- **P1 WAVE 1 RUNNING — crash loop fixed (10:20):** Vibin GO'd Phase 1 via Discord 09:42 (out
+  hours; GO also satisfied the parked `t_eb79b420` unblock condition). Kickoff live session created
+  6 build cards (P1-A1/A2/A3 on gpu0, B1/B2/B3 on gpu1) + 5 review cards + P1-GATE-HARDEN unblock
+  (docs commit `118854b5`, `docs/cards/P1.md`). ALL SIX first dispatches (runs 78–89) died at
+  STARTUP: every card pins skill `qwen-swarm`, which existed only in the default profile — both
+  worker profiles lacked it → `ValueError: kanban_skills_unavailable`
+  (`gateway/session_kanban.py:355`) → dispatcher recorded `gave_up` on each after 2 crashes.
+  **Coordinator fix 10:15:** copied `qwen-swarm` v1.6.0 into worker-gpu0 + worker-gpu1
+  `skills/devops/` (resolution verified under both profile homes); unblocked all 6 crashed cards
+  + `t_eb79b420`; linked **P1-B3-R `t_8dabb159` → P1-B3 `t_2a14dce2`** (it had NO parent link and
+  was dispatching while its build was still todo — creation flaw). **UPDATED 13:00 (hourly
+  check): P1-A1 still running on gpu0 (run 90, ~2h45m — fuzz harness landed (Cargo.toml +
+  header/pmt targets), block.rs/merkle.rs impl in flight, heartbeats fresh); P1-B1 DONE 12:24 @
+  `04ea2e9f` → P1-B2 now running on gpu1 (run 92 since 12:24 — ADR-0004 + test-vectors/addresses/
+  complete, own isolated test nodes on 18781/18782, deliberately NOT merging B1 — merge would fail
+  G0 owned-check baseline); ready queue on gpu0 A2(92)/A3(84)/B1-R(72)/GATE-HARDEN(15); P1-B3
+  gated on B2 (B1 done). Node pid 579805 tip **1,460,038**, healthy. A2-R
+  (`t_e0ceec1e`) sits on the build's own lane (gpu0) — first-round review, allowed by swarm
+  convention (cross-review is a preference, not a requirement); left as created. Hourly cron
+  resumes full P1 monitoring (PAUSE lifted by GO).
+- **PHASE 0 COMPLETE + PAUSED (09:05):** P0-I merged all 7 swarm/* branches into `main` (`30102ceb`,
+  G1 PASS); P0-G ran G2 GREEN, report @ `cdd965b1`, tag `phase-0` on local bare. Board fully wound
+  down — no ready/running cards; only parked `t_eb79b420` (P1-GATE-HARDEN, human-approved deferral,
+  unblock only post-review). Michael's remaining step: review + `git -C ~/src/raptor-lite push
+  github main --follow-tags`. Hourly cron: report PAUSE-only, dispatch nothing new.
+- **Builds:** P0-01, P0-02 (`8c8b0d7b`), P0-03, P0-05 (`8fa620b1` + fix `cceb9c42`),
+  P0-06 (`c5a71c01` + fix `ec57107d`) all land. **P0-04 code is complete and committed**
+  (`2f29b027`), **landed 23:28 @ `0e8a061b`** (real mainnet CL h1,122,354 captured via
+  local node; G0 PASS 21/21). P0-04-R found a real consensus bug (F1: pool filter must
+  use mined height) — fix cycle P0-04-F → P0-04-R2 in flight (see lane balance).
+- **Why P0-04 was blocked (11:18, run 43, needs_input):** every visible mainnet peer from
+  this host (500-peer sweep + 2 DNS seeds) completes the version handshake then responds
+  to NOTHING — no pong, no CLSIG inv. Perpetual-IBT VPS cohort; `bestChainLock` memory-only
+  → null. The dead P0-07 probe node was never going to serve it either.
+  **Decision 11:30 (cmt 31): Option A approved — run a LOCAL raptoreumd full-sync node**
+  (fresh datadir `~/.cache/raptor-lite/p0-04-node`, P2P **18775** / RPC **18776** — do not
+  touch 10226/18765 or 19998), let IBT finish (poll w/ long sleeps), then
+  `capture_p2p.py` vs 127.0.0.1:18775 → conv_clsigs → cargo test vectors → gate card →
+  amend into the single `Card: P0-04` commit. Escape hatch: node still 0 blocks after
+  ~15 min → seed-discovery once, else STOP + human; **leave the node running** (P0-07A
+  may reuse it as capture target). Unblocked → ready, prio **82**: gpu0 picks it up the
+  moment P0-07A finishes.
+  **RUN 46 RESULT (13:10): FAILED — node sat at height 0 for 30+ min.** Both mainnet
+  DNS seeds (`lbdn.raptoreum.com`, `51.89.21.112` — the only two in `chainparams.cpp`)
+  returned "0 addresses found"; the worker launched WITHOUT `-addnode` and the fresh
+  datadir had no `peers.dat` → zero connection attempts, `nTriedPeerCount 0`. Run 46
+  also died at 128/128. Coordinator killed the node (datadir kept — powcache warm,
+  379k elements). **cmt 33 = relaunch plan:** same binary/datadir + 5 × `-addnode=<ip>:10226`
+  (the runbook peer list); poll `getblockcount` 90–120 s; `blocks>0` → continue to
+  capture; after 15 min still 0 blocks AND 0/silent peers → STOP + `kanban_block`
+  needs_input: **swarm cannot bootstrap mainnet by itself — operator must supply a
+  healthy peer or alternate route** (500-peer sweep + dead seeds = starved cohort).
+  **RESOLVED 13:36–13:41 (cmt 35):** run 47's 5-peer node relaunched 13:21 also stalled
+  (starved cohort) → coordinator killed it; **operator supplied 7 fresh peers** (151.244.85.19 /
+  185.72.199.76 / 62.171.166.173 / 212.227.51.205 / 209.54.107.141 / 193.181.35.199 /
+  178.255.148.209 @ :10226; standing reference: explorer.rtm-1.zelcore.io masternodes tab) —
+  all 12 TCP-verified open; node relaunched with 12× `-addnode` (pid 546472) → live
+  handshakes within seconds, **chain fully synced: tip 1,459,446, verificationprogress
+  0.9999995** (datadir was partly warm from run 47's window). RPC note baked into cmt 35:
+  **POST-only JSON-RPC** (GET→404), `getpeercount` not implemented (-32601),
+  `getblockchaininfo` uses `blocks` not `height`. Worker now goes straight to clsig
+  capture (cmt 31 steps); node stays running for P0-07A reuse. **Standing peer
+  sources (operator, 16:45, cmt 36 on t_ba4f801b):** `explorer.raptoreum.com/api/getsmartnodes`
+  (1,023 nodes, `ip` already `host:10226`, filter `status==ENABLED`) +
+  `explorer.rtm-1.zelcore.io/#tab-masternodes` fallback.
+  **16:59:** runs 46/47 both died at 128/128 → card BLOCKED (dispatcher gave up, cap 2).
+  Run 47's final work was REAL: `tools/vectors/clsig/{clsig.bin,mnlistdiff.raw}` captured
+  (~17:2x) + modified `capture_p2p.py` + scratch `window_diff.*`. **18:45: UNBLOCKED** +
+  cmt 37 (resume: inventory artifacts → POST-RPC node check (tip 1,459,507) → convert →
+  `cargo test -p rl-bls` → `gate card --card P0-04` → one commit → complete). Queued
+  behind P0-07A run 48 (prio 82). **Run 49 (since ~19:50) died at 128/128 on its 3rd try
+  (21:33) after real progress** (mnlistdiff parsed: 56 commitments; quorums.bin 340B
+  written 21:30). **Run 51 in flight since 21:33.** If it dies a 4th time at 128/128:
+  coordinator takes over the mechanical tail directly (no 5th re-queue; raising the
+  worker cap is the alternative).
+- **P0-07 split:** **P0-07A `t_ba4f801b` DONE 21:19 @ `58c586f5`** (coordinator mechanical
+  tail on operator instruction after run 48's egress-saturation block): 5 sets captured
+  vs 127.0.0.1:18775, 25 files locked, SML coinbase root byte-exact, clsig = historical
+  CL h1,122,354 only, Plan v1.1 doc notes in. **P0-07B `t_18b1ea1a` DONE 02:39 @ `2fd528eb`**
+  (run 55: regtest sets — tx types 0–6, 11 isdlock captures, 3 assets, mnlistdiff
+  full+incremental with recomputed SML roots; vectors lock 52 files + check PASS).
+  **P0-07C `t_7e51c6ce` (68) DONE 04:35 @ `0c63d208`** (mainnet watch set via
+  full-chain fetch from the local node + Core functional tests grounding the MN-payment
+  scan; 54 files locked). Push of `2fd528eb`+`0c63d208` to local bare EXECUTED 05:10
+  (58c586f5..0c63d208) + two `__pycache__` cleanups done in the same sweep.
+  History: run 44 TIMED OUT 128/128 (~13:00) — wrote `tools/vectors/mainnet_vectors.py` (resumable state) and mis-diagnosed its
+  selftest failure (wrong "varint count prefix" hypothesis). Coordinator verified parser
+  against Core @458a069 (96-byte `CBLSSignature`; votes loop sentinel-terminated, NO
+  count prefix) and fixed the **fixture**: (1) DYNBITSET `bytes([3])`=1 byte →
+  `bytes(3)` ×2, (2) commitment nVersion 1→2 (SER emits quorumUpdateVotes only when
+  nVersion>1; mainnet CURRENT_VERSION=2), (3) coinbase nType 1→5 (`TRANSACTION_COINBASE`,
+  parse_tx cbtx gate). `selftest` now GREEN (exit 0). **Retry READY prio 70 (cmt 34)** —
+  tool lives in shared `.worktrees/p0-07-vectors` (NOT `t_ba4f801b`); retry goes
+  straight to capture. Then B `t_18b1ea1a`
+  (69) → C `t_7e51c6ce` (68), parent-gated, same lane.
+- **P0-01 review cycle (fix round LANDED):** P0-01-R verdict (09:59, cmt 29): CHANGES
+  REQUESTED — 6 gate-enforcement findings (see findings section); reviewer shipped 6 RED
+  regression tests (`dc89d149`). **P0-01-F `t_b87eab14` DONE ~11:50 — `619d562f`** (single
+  commit on `swarm/p0-01-bootstrap` above `dc89d149`: plain bitcoin pin, target-scoped
+  deps walked, unsafe-check roots extended, include! smuggling closed, gitignored files
+  enforced, merge-base diff) — 6 red tests green, G1 green. **P0-01-R2 `t_f7e1783b` RUNNING on gpu0 (run 64 since
+  06:02, heartbeats fresh)** — round 2 of max 2; any further findings escalate to the human.
+- **Lane balance (06:00 10-29):** gpu0 = P2-A3 t_b131161c (p92, unblocked this tick — base check now
+  passes vs main `6232509b`) → P2-A1-F t_66a33d56 (p90) → P2-B1-R2 t_9ab5d746 (p90, gated on B1-F) →
+  P2-B3-R t_e0c16469 (p79). gpu1 = P2-B3 t_f6bfb15b (p96, unblocked this tick) → P2-B1-F t_a87b2511
+  (p95) → P2-A1-R2 t_9ab9f43a (p90, gated on A1-F) → P2-B4-1 t_61cfb44a (p94, gated on B3-R).
+  Cross-lane rule held (fixes on build lane, re-reviews opposite). Both lanes fill immediately —
+  no rebalance. Node pid 920 tip **1,461,237**. — previous
+- **Lane balance (10:0x):** gpu1 = **P1-G t_4d7ad1c0 RUNNING run 129 (since 09:56)** — run 128 hit the
+  128 cap at 09:56 with a clean handoff (RETRY-NOTES-p1-g.md at repo root); run 129 landed the last
+  fix (cs.rs read_compact_size strict non-canonical rejection + regression tests, fuzz crash
+  878e4c0f) and is mid gate run #7 (deny/deps/unsafe/69-vectors ok, e2e tip @170 chainlocked,
+  fuzz-smoke windows in flight). Main checkout dirty BY DESIGN (worker's uncommitted fuzz-harness +
+  codec fixes) — coordinator commits nothing there except docs. After green: report placeholders →
+  reports/PHASE_1_REPORT.md → 3 commits → tag phase-1 → push LOCAL bare → complete. gpu0 idle — no
+  ready cards anywhere (P1-G is the last card; chain shape, not starvation). Parked: t_eb79b420
+  GATE-HARDEN (Michael's call). Node pid 335457 tip **1,460,661** (+35 since 09:00). — previous
+  (09:05): BOTH PROFILES IDLE — wind-down complete (P0-07-R2 CLEAN 07:38 → P0-07-R
+  closed; P0-03-R done; P0-01-R2 clean → P0-01-R closed; P0-06-R3 clean → P0-06-R + P0-06-R2 closed;
+  P0-I + P0-G done). Nothing to dispatch — paused for Michael's review. Node pid 579805 tip
+  **1,459,925** healthy. — previous 06:17: gpu0 = **P0-01-R2 run 64 (RUNNING since 06:02 — heartbeats
+  fresh)** → P0-07-F (55, README/provenance fix for P0-07-R F1–F3) → P0-06-R3 (54, FINAL
+  re-review of P0-06-F2 `515b6270`) → P0-03-R (53). gpu1 = idle after P0-06-F2 landed in
+  99 s (warm-worktree one-value fix) — next: P0-07-R2 (54), parent-gated on P0-07-F; the
+  idle until then is cross-review shape, not starvation (fixes stay on the builder lane:
+  P0-06 build = gpu1, P0-07 build = gpu0). **Round caps:** P0-06 is on fix round 2 of 2 —
+  P0-06-R3 finding anything open → HUMAN escalation (Michael), no round 3; P0-07 is on fix
+  round 1 of 2. Do NOT move the -R2/-R3 re-reviews off their lanes (cross-review
+  independence). Node pid 579805 tip **1,459,846 @ 06:17**, healthy — keep it alive
+  (relaunch per cmt 33 if it dies).
+
+## Lane state archive (dated entries, 2026-10-29)
+
+- **2026-10-29 17:00 (hourly cron):** NO REBALANCE — zero ready cards board-wide (gpu1 idle = chain shape: B4-2 still blocked on Claude's contract decision, ~2 h 08 min, no fix card on the board yet). **A5-1 run 180 gave up at 128/128 ~16:27** (CAP HANDOFF 1–3 posted) → dispatcher **auto-retry run 181** (pid 474642, since ~16:28) progressing per handoff: `peers.rs` 223 ln + `sync/{driver 728, fetch 341, mod 36, progress 102, tip_agreement 129}` written; remaining: `cargo check` patch, params.rs REGTEST + `bytes_fetched`, `sync_probe` bin, three test files, `.owns`, regtest acceptance (env run-1793304651 up ~48 min, 5 nodes), G0, one commit; heartbeats ~60 s, fresh at check. Now: **gpu0 = A5-1 RUN 181** → A5-2 `t_0e4763f0` → A5-3 `t_173e0065` → A5-R `t_a3ae191c` · **gpu1 = IDLE** — B4-2 `t_0c679439` BLOCKED (needs_input; WIP `e6a442c9`; cmt 227/228) → B4-R `t_b97f5dea` → BENCH `t_c1e5f77e` → BENCH-R `t_bc264f88`. Node pid 920 tip **1,461,565** (+20 since 16:09).
+- **2026-10-29 16:00 (hourly cron):** NO REBALANCE — zero ready cards board-wide (gpu1 idle = chain shape: B4-2 still blocked on Claude's contract decision, ~70 min, no fix card on the board yet). **A5-1 run 177 CRASHED ~15:19** (protocol violation: clean exit, no terminal kanban call — worker stalled in repeated read_file retries; no work lost, it had committed nothing) → dispatcher **auto-retry run 180** (pid 456265, since ~15:22) progressing per CAP HANDOFF 1–3: import fix (15:43) → `sync/fetch.rs` 341 ln (15:50) → `sync/driver.rs` 728 ln in flight (16:04); heartbeats ~60 s cadence, 92 s old at check; remaining: sync_probe bin, tests, .owns, G0, one commit. Now: **gpu0 = A5-1 RUN 180** → A5-2 `t_0e4763f0` → A5-3 `t_173e0065` → A5-R `t_a3ae191c` · **gpu1 = IDLE** — B4-2 `t_0c679439` BLOCKED (needs_input; WIP `e6a442c9`; cmt 227/228) → B4-R `t_b97f5dea` → BENCH `t_c1e5f77e` → BENCH-R `t_bc264f88`. Node pid 920 tip **1,461,545** (+42 since 15:00).
+- **2026-10-29 15:00 (hourly cron):** NO REBALANCE — zero ready cards board-wide (gpu1 idle is the chain's shape: B4-2 blocked on Claude's contract decision; B4-R/BENCH downstream). Merged P2-B4-1 into main @ `25b5ff92` (merge commit over `f92c3c14`; direct completion — no review child, B4-R reviews the branch after B4-2; zero conflicts; diffstat = exactly B4-1's 8 files / +1496; pushed main + branch ref @ `f92c3c14` to local bare; no cargo verify — A5-1 mid-build). Now: **gpu0 = A5-1 RUN 177** (pid 431365, since ~14:10; run 173 capped 128/128 ~14:09 + CAP HANDOFF 1–3 posted; transcript 15:08: API verification done, about to write driver.rs/fetch.rs/sync_probe/tests; heartbeats ~60 s) → A5-2 `t_0e4763f0` → A5-3 `t_173e0065` → A5-R `t_a3ae191c` · **gpu1 = IDLE** — B4-2 `t_0c679439` BLOCKED needs_input (WIP `e6a442c9` committed; cmt 227: blocker 1 resolved by this tick's merge, cmt 228; blocker 2 = rl-core `{Chain, Params}` re-export decision + tokio approval — waiting on Claude's fix card) → B4-R `t_b97f5dea` → BENCH `t_c1e5f77e` → BENCH-R `t_bc264f88`. Node pid 920 tip 1,461,503 (+24 since 14:00).
+- **2026-10-29 14:00 (hourly cron):** NO REBALANCE — both lanes live and loaded. Merged P2-B3 into main @ `eb2273d9` (B3-R CLEAN cmt 220; zero-conflict ort merge; diffstat = the 19 reviewed files / +7751; pushed to local bare; cargo verify skipped — both workers mid-build). Now: **gpu0 = A5-1 RUN 173** (pid 386847, ~1 h 42 m, heartbeats current) → A5-2 → A5-3 → A5-R · **gpu1 = B4-1 RUN 176** (pid 416937, started ~13:25 when B3-R completion unblocked it — all 4 parents done; heartbeats ~61 s cadence) → B4-2 → B4-R → BENCH → BENCH-R. No ready cards queued anywhere. Node pid 920 tip **1,461,479** (+23 since 13:09).
+- **2026-10-29 13:00 (hourly cron):** REBALANCE — gpu1 idle after P2-B3 DONE (~12:36, tip `e73609e7` on `swarm/p2-b3-import`, already on local bare); ready card B3-R `t_e0c16469` was queued on gpu0 behind running A5-1 → reassigned to worker-gpu1, dispatched within the tick. Now: **gpu0 = A5-1 RUN 173** (pid 386847 since ~12:17) → A5-2 → A5-3 → A5-R · **gpu1 = B3-R (dispatching)** → B4-1. Merged P2-A4 into main @ `19043026` (A4-R CLEAN cmt 210; zero-conflict; `cargo check -p rl-spv` clean; pushed to local bare). Node pid 920 tip **1,461,456** (+37).
+- **2026-10-29 12:00 (hourly cron):** REBALANCE — gpu0 idle after P2-A4 DONE (~11:54, `080d6fd4`); only ready card A4-R `t_97eaad01` was queued on gpu1 behind running B3 → reassigned to worker-gpu0, dispatched within a minute. Now: **gpu0 = A4-R (read-only review)** · **gpu1 = B3 RUN 171** (pid 359160 since 11:24; gen run 11 on fresh aux node pid 372847; heartbeats through ~11:58). Pushed `swarm/p2-a4-pow-policy` @ 080d6fd4 + `swarm/p2-b3-import` @ 3bdc516b to local bare (A4 worker left it unpushed; B3 ref missing despite handoff claim). Node pid 920 tip **1,461,419** (+23).
+- **2026-10-29 11:00 (hourly cron):** gpu1 = **P2-B3 `t_f6bfb15b` RUN 168 RUNNING** (since 10:37:54, Claude unblocked after the capped×3 park; heartbeats ~60 s; gen run 8 in flight; worker pid 333601) → B4-1 `t_61cfb44a` (todo; unblocks on B3-R `t_e0c16469`). gpu0 = **P2-A4 `t_3de45a03` UNBLOCKED this tick (cmt 205) → READY** (parents done; A3 now in main `b035e348` per Claude's 10:37 note) → A4-R `t_97eaad01` → A5-1 `t_28155b8e` → A5-2 `t_0e4763f0` → A5-3 `t_173e0065`. Both lanes loaded — no rebalance performed. Node pid 920 tip **1,461,396** (+23 since 10:27).
+- **2026-10-29 10:30 (hourly cron): both lanes IDLE — zero ready cards** (B4-1 todo, gated on B3-R → B3 parked needs_input; A4 blocked behind A3). No rebalance possible or needed. Prior state this morning: gpu0 = A3-R run 162 (completed 08:46, CHANGES REQUESTED) → A4 (blocked); gpu1 = B3 (crash-loop 05:35→, parked after cap ×3 ~08:50) → B1-F2 (done 09:04) → A1-R2 (done 09:07) → B1-R2 (done 09:11). Coordinator merges this check: A1 `3e483056` + B1 `4c24b351` into main.
+
+## Archived sections (in their original order)
+
+# PROGRESS — raptor-lite Phase 0
+
+Last updated: 2026-10-28 02:15 EDT (**hourly cron: PAUSE holding — **B1-R verdict + B1-F fix landed overnight; A3 run 105 in the wall window.** **P1-B1-R run 107 (gpu1) 02:01: CHANGES REQUESTED, 1 finding F1** — `test-vectors/tx/asset_transfer.json` "source" line carries the transfer's own txid (0cd8946b…) in the send-asset slot instead of the real asset id (fec6480f…); the recorded command cannot reproduce the vector. Everything else verified clean: fresh G0 PASS; 12/12 corpus txids independently re-verified (hashlib + sha256sum + openssl, three toolchains); type7 inputs_hash triple-consistent; frozen API / owned-globs / 15 checklist rows / trailer / v3 framing / A2-untouched all PASS. Non-blocking notes N1 (compact-size 0x80..=0xFC workaround local to tx.rs — P0-06 follow-up is a coordinator call), N2 (txid() → ZERO on encode-error, frozen signature), N3 (spec-05 fee-field wording). B1-R blocked for changes-requested; pair closes on the R2 outcome. **P1-B1-F (t_ddebdded) DONE 02:04 @ `a3e8a52d`** (run 108, gpu1, 2.5-min run — scoped 1-line fix): targeted patch to the send-asset slot only (getrawtransaction arg + "txid" field untouched), single commit on top of 04ea2e9f, worktree clean, post-fix repro prints True/False/fec6480f…, gate **G0 PASS** (gate's "2 changed files" = the fix + a pre-existing gitignored `__pycache__/*.pyc` inside P1-B1 owns-globs, not created by the run). **P1-B1-R2 (t_af050229, gpu0, p74) now READY** — coordinator ran the Discord #kanban notify-subscribe the worker requested (CLI mutations blocked in worker context; exact commands were commented on t_ddebdded). **P1-A1-F (t_24501173) DONE 01:31 @ `b74129d2`** (P1-CHECKLIST.md rebuilt with only A1's row-drops + ERRATA history, from merge-base 479f176d) → **P1-A1-R2 (t_285ec43f, gpu0, p105) now READY — head of gpu0's queue**. **P1-A3 (t_87e3e79a) run 105 (gpu0, since 00:42:54)**: ~90 min in, active in the expected test-fix tail — rl-p2p/tests/vectors.rs bitmap compact-size handling (JSON stores packed bitmap bytes WITHOUT the cs-length the wire carries); sccache building rl-p2p (27 min); session at ~113/128 iterations (prev two runs died at exactly 128, ws_orphan_reap) → **wall imminent** (run-101 pace put it at ~01:50–02:15). Per Michael's 23:57 rule (`a7569e30`): wall again → park immediately, NO auto-retry (Claude takes over the mechanical tail or writes the handoff). WIP: 14 files (12 new rl-p2p modules + tests/fuzz + Cargo.toml/lock + `.cards/P1-A3.owns`), no commits yet — expected (this run is compile-fix/test/gate, not oracle work). **Board diff vs pause:** A1-F done → A1-R2 ready; B1-F + B1-R2 added mid-run; else unchanged. Ready queue is all gpu0 cross-reviews (A1-R2 105 > B1-R2 74 > B2-R 68 > B3-R 64) → gpu1 idle with zero ready cards on its lane = chain's shape, not starvation; no rebalance (R2s stay opposite their fixer). **Node pid 335457 tip 1,460,424 IBD=false** (up from 1,460,400, advancing). Note: stale regtest env run-1793140075 (5 nodes, up since ~17:36 yesterday) still running — harmless, cleanup optional. Previous 00:00: **hourly cron: PAUSE holding — A3 run 104 (gpu0, since
+23:17) healthy at 43 min: heartbeats ~61 s, worktree clean @ `521cc7ab`, no new artifacts
+yet (matches run 101's quiet spec-read phase); wall watch: if it hits 128/128 again (~00:20
+at run 101's pace) → PARK per Michael's 23:57 rule (`a7569e30`), NO auto-retry; board
+unchanged vs pause (A1-F parked p105, A1-R2 gated, A1-R blocked, reviews + GATE-HARDEN
+parked, P1-I/P1-G gated); node pid 12849 tip 1,460,368 IBD=false; gpu1 idle by design.
+Previous 21:00: A2 run 97 (gpu0) healthy but zero committed WIP
+after ~80 min — oracle phase complete (SML/CFinalCommitment/PMT/CCbTx layouts verified vs regtest
+vectors), checkpoint comment cmt 78 posted (stop probing → Rust bodies → early WIP commit per
+card's protocol); B3 DONE 20:26 @ `b9a5bd62` → B3-R ready on gpu0; node pid 12849 tip 1,460,287
+IBD=false; gpu1 idle by design; CORRECTION: /tmp/p2-liv4 liveness nodes are Michael's own
+claude/rtm-p2 session, NOT B3. Previous 17:20: WSL VM REBOOT ~17:02 killed the p0-04 node + both worker runs;
+gateway back 17:07, dispatcher auto-retried A1→run 93 / B2→run 94, node relaunched pid 12849 @ tip
+1,460,172 IBD=false — full detail in the 17:20 section at the bottom. Previous ~10:20: PHASE 1 WAVE 1
+RUNNING — coordinator resolved a swarm-wide startup crash loop** — detail in TL;DR first bullet. Previous 09:05: **PHASE 0 COMPLETE — P0-G GREEN @ `cdd965b1`**: G2 `cargo xtask
+gate phase --phase 0` exit 0 (fmt/clippy/doc ok, tests 103/103 incl. gate_enforcement 6/6, vectors
+54/54 vs LOCK, cargo-deny ok, deps-check ok, unsafe-check ok, regtest E2E ok — env UP 28.0s, CL
+a6844b29…@170, fresh tx IS-locked 0.5s — ADR-0001/0002/0003 present; NO suite skipped, fail-closed
+held). `reports/PHASE_0_REPORT.md` committed `cdd965b1`; tag `phase-0` = `cdd965b1` on local bare
+origin (main `30102ceb`→`cdd965b1`, tag pushed; **GitHub push left to Michael**:
+`git -C ~/src/raptor-lite push github main --follow-tags`). Coordinator closed the residual: 5
+leftover lane worktrees removed (wt/* branches were 0 unique commits vs main; 2 `__pycache__`
+cleaned by explicit-path rm) — repo now has no worktrees; `wt/*` scratch branch refs left in place
+(force-delete approval-gated in cron; cosmetic). Node pid 579805 healthy, tip **1,459,925** — keep
+running (may serve Phase 1 captures). **PAUSED for Michael's review — dispatch nothing new; hourly
+cron reports PAUSE-only unless state changes.** — previous 08:10: **P0-I DONE — all 7 Phase 0 branches merged into `main` in dependency order
+(P0-01 → 02 → 03 → 04 → 06 → 05 → 07); `cargo xtask gate workspace` = **G1 PASS** end-to-end; `origin/main`
+(LOCAL bare `/home/superinodez/git/raptor-lite.git`) advanced; all 7 lane worktrees removed.** Conflicts, all
+resolved toward declared ownership: xtask/src/checks.rs — union of both lanes' reviewed behavior (P0-01 F4:
+merge-base baseline + every changed text file; P0-06: card-scoped `unimplemented!()` exception, `ignore_diff(root,
+card)`); Cargo.lock — zeroize/zeroize_derive superset (HEAD side); PROGRESS.md — main kept (strictly newer
+rolling snapshot; P0-07's substantive doc obligations — §3.9 note — landed via PLAN.md + spec 09). **Three
+integration-only fixes (none a lane regression):** (1) `b248d001` rustdoc -D warnings (not run by any lane's
+G0): two intra-doc links to private `ffi` module in rl-ghostrider → plain code spans, unescaped `byte[25]` in
+rl-primitives → `byte\[25\]`; (2) `299b6b42` cargo-deny (G1-only step): allow CC0-1.0 + BSL-1.0 (dash-pkc chain
+pulls CC0 ×7 via dash-types/dash-num/base58ck/bitcoin_hashes, BSL via xxhash-rust; BSL already the repo's de-facto
+supply license — rl-ghostrider vendors Boost 1.84) and pin `rl-primitives = { path, version = "0.0.0" }` in
+rl-core (bare path dep reads as a wildcard under `bans.wildcards = deny`). G1 detail: fmt/clippy -D/tests
+(incl. xtask gate_enforcement 6/6)/doc -D/deny/deps/unsafe all ok; vector suite ok; regtest E2E: env UP 26.0s,
+CL block a429d91b…@170, fresh tx IS-locked in 0.5s, down clean 0 strays; p0-04-node pid 579805 intentionally
+left running (lane reuse). **Next: P0-G — phase gate (G2) + tagging.** — previous 06:17: **Both re-reviews came back CHANGES REQUESTED — fix cycles routed; P0-06 fix already landed.**
+**P0-05-R2 CLEAN 05:38** (run 58: 4/4, G0 PASS, regtest up/down clean) → coordinator closed P0-05-R `t_486db781` 05:41.
+**P0-06-R2 (run 62, gpu0) 05:52: F1–F3 confirmed fixed; NEW blocking F4** — `Chain::name()` returned
+"raptoreum" for mainnet; Core's canonical `-chain` is "main" (chainparamsbase.cpp:15; "raptoreum" exists
+only as an RPC module category + BIP39 word) — rule 11 → fix round 2 of 2 (FINAL); reviewer staged failing
+test `mainnet_chain_name_per_core` (9/10 red) uncommitted in `.worktrees/p0-06-contract`. **P0-07-R (run 61,
+gpu1) 05:31: DATA corpus verified CLEAN** (dgw 200/200 + SML root independently re-derived; watch 200/200/199;
+deferred sets honest) **but F1–F3 README/provenance findings** (stale regtest filenames in mnlistdiff README;
+never-existed generator path in ghostrider README + mainnet_gr.json meta.generator; clsig README claiming a
+nonexistent islocks.json + annotations the single CL entry lacks) → reviewer committed failing
+`tools/vectors/test_readme_consistency.py` @ `ef4e524e`. **Coordinator created 4 cards 06:12:** P0-06-F2
+`t_6f495ab0` (gpu1, final fix round) — **DONE 06:14 @ `515b6270`** (coordinator-verified: "main"/"regtest",
+lib test, ERRATA entry, staged test committed, worktree clean, self-reported G0 10/10) → P0-06-R3
+`t_54ce9386` (gpu0, FINAL re-review — anything open → HUMAN escalation, no round 3); P0-07-F `t_52830a49`
+(gpu0, README-only + meta.generator + vectors-lock re-run; oracle = test_readme_consistency exit 0) →
+P0-07-R2 `t_5a3d008b` (gpu1, parent-gated on P0-07-F). **P0-01-R2 run 64 RUNNING on gpu0 since 06:02**
+(heartbeats fresh). Node pid 579805 tip **1,459,846** and advancing. — previous 05:10: **P0-07C DONE 04:35 @ `0c63d208`** — mainnet watch.json: 3 real
+addresses × 199–200 coinbase-payment txs each, full P2P fetch from the local node, RPC-verified; 54
+files locked, gate green. **P0-04-R2 CLEAN-approved 04:59** (run 57, 22/22, G0 PASS; F1 mined-height
+pool filter + F2 ADR-0003 verified vs the live node) → coordinator closed P0-04-R `t_da946aaa`.
+**Umbrella `t_67df8a9b` closed 05:10** (A/B/C all landed) → P0-07-R auto-promoted on gpu1. Parked
+items CLEARED: two `__pycache__` dirs removed from the p0-07-vectors worktree (4 regenerable .pyc,
+explicit-path rm — recursive rm is approval-gated in cron) and `2fd528eb`+`0c63d208` pushed to the
+local bare (58c586f5..0c63d208). P0-05-R2 run 58 in flight on gpu0 (G0 gate + clean-room regtest
+repros F1–F4, heartbeats fresh). Node pid 579805 tip **1,459,808** and advancing. — previous
+04:00: P0-07C run 56 in flight (full-chain fetch ~76%, ETA ~9 min, heartbeats fresh); P0-07B done
+02:39; node tip 1,459,777; gpu1 idle by design. — previous 02:01: **P0-07B run 55 progressing well** — capture run 7 in flight after
+root-causing the empty isdlock/mnlistdiff: `p2p_capture.py` used the MAINNET magic `rtm` (node logs:
+INVALID MESSAGESTART); regtest magic is `fc c1 b7 dc` (CRegTestParams) and CNetMsgVersion parse fixed to
+26-byte CAddress with no client-version field (verified vs a live 154-byte version msg, proto 70220). One
+mnlistdiff p2p read-timeout in the run-7 log @01:59 — worker re-ran the full capture; heartbeats ~1/min,
+fresh at 02:01. Run-52 orphan env `run-1793075369` already cleaned BY THE WORKER (dir + pids gone —
+orchestrator cleanup not needed). New env `run-1793079441` (5 nodes, mocktime ON) up since ~01:38. Node
+pid 579805 tip **1,459,729** and advancing. gpu1 IDLE BY DESIGN. — previous 01:05: P0-04-F DONE 00:16 @
+`260aad7f`** — F1 mined-height pool filter + F2 ADR-0003 ref fixed, 22/22 green, G0 PASS; mined heights (1,064,182/1,065,622/1,068,142/1,068,501) resolved off the live node and recorded in clsig README; worktree PROGRESS.md synced to main so the gate owned-files check stays clean (cmt 44) — **P0-04-R2 `t_8f5c0e51` auto-promoted READY on gpu0**, manual close of `t_da946aaa` still owed. **P0-07B: run 52 TIMED_OUT 00:52 (iteration budget 256/256)** mid-env-cycle; **run 55 auto-retried 00:52, actively progressing** — own env `/tmp/r001` (6 nodes, mocktime ON), run-52 orphan env (`run-1793075369`, 5 nodes, pids 753843–753896) held as fallback, clean up AFTER the run per retry note in worktree; run-52 partials kept (regtest_vectors.py, p2p_capture.py +215/−70); `tx/type0_normal.json` captured 01:05, DKG in progress 01:09. Node pid 579805 tip 1,459,691 and advancing. — previous: P0-04 DONE 23:28** — run 51 completed clean; the 4th 128/128 death never came and the escalation was never triggered: commit **`0e8a061b`** on `swarm/p0-04-bls-cl` — verify_legacy over dash-pkc + §3.9 selection verified on REAL mainnet ChainLock h1,122,354 (LLMQ_400_60, size 400, pool 4), G0 PASS, 21 tests, true 4-pool quorums.bin). **P0-04-R verdict 23:57 (gpu1, cmt 42): CHANGES REQUESTED** — F1 (blocking): `select_signing_quorum` pool filter uses base/activation height instead of commitment MINED height (`lib.rs:129` vs Core `quorums_blockprocessor.cpp:470` + spec 09-llmq-finality.md:24-27); reviewer staged failing test `3391c2c2` (21/22 pass). F2 (minor): ADR-0003 cites non-existent `provenance.json`. All else verified clean — provenance byte-verified on the live node, BLS/tamper/layout match Core. **Fix cycle created 00:05:** P0-04-F `t_1054faf8` (gpu1, prio 66 — reviewer's lane, now free; reviewer had suggested gpu0 but gpu0 is queued behind P0-07B→C) → P0-04-R2 `t_8f5c0e51` (gpu0, 58, parent-gated; P0-I linked, now 11 parents). **gpu0 = P0-07B run 52 RUNNING since 23:29** (regtest vector sets, up/down cycles active, heartbeats fresh). Node pid 579805 healthy — tip 1,459,663 and advancing, cookie-auth RPC (401 = re-read cookie). NETWORK RULE: mainnet reachable ONLY on port 10226)
+
+## Review findings (authoritative — fix cards reference these)
+
+### P0-05-R (`t_486db781`) → changes-requested, 4 verified findings (comment id 23)
+- **F1**: `regtest-env.json` `sporks_enabled` is INVERTED — `rl_env.py` tests `v != 0`;
+  Core semantics: spork active iff `value < GetAdjustedTime()` (0 = always on).
+- **F2**: `mocktime` verb — (a) bases on wall clock (fork's `getblockchaininfo` has NO
+  `"time"` key — use `getblock` tip time); (b) multiplies by 1000 — `setmocktime` takes
+  SECONDS.
+- **F3**: `e2e`/`fund` IS-wait structurally unsatisfiable with mocktime ON — poll runs
+  on wall clock, quorum IS-signing on the mocked clock (fix: bump mocktime per poll).
+- **F4**: `create/mint/send-asset` deterministically fail after a plain `up` — no DKG
+  completes → special txs never IS-lock. Contradicted the P0-05 acceptance claim.
+- **RESOLVED by P0-05-F (`cceb9c42`)** — all four fixed, reviewer's failing suite
+  (`tools/regtest/test_rl_env_review.py`) committed alongside. Branch rebased onto
+  main (base now `5c0c2f98`). Awaiting P0-05-R2 re-review (`t_f30dffc4`, ready, gpu0).
+
+### P0-06-R (`t_4ee6e4f5`) → changes-requested, contract sign-off WITHHELD (comment id 24)
+- **F1 (blocker)**: `network.rs` froze Bitcoin-default params. Correct: mainnet P2PKH
+  **60**/P2SH **16**; regtest P2PKH **140**/P2SH **19**; P2P ports **10226/19899**;
+  regtest block time **120**; halving **210240/150**; subsidy **5000 RTM**; max money
+  **21M**. 9 failing tests staged (`crates/rl-primitives/tests/spec01_network_values.rs`).
+- **F2 (blocker)**: mainnet block time 60 (code/Core) vs spec 120 → ERRATA + spec update
+  in same commit.
+- **F3**: spec-01 constants missing from frozen module (magic bytes, genesis hashes,
+  BIP44 coin types 200/1, xpub/xprv prefixes, LLMQ types, spork address, DNS seeds).
+- **RESOLVED by P0-06-F (`ec57107d`)** — all nine params corrected to spec-01/Core@458a069
+  values (reviewer's 9 staged tests now pass), ERRATA + spec-01 update, constants
+  added. P0-06-R2 re-review came back changes-requested — see below.
+
+### P0-06-R2 (`t_f6ef02eb`) → changes-requested 05:52 (run 62) — F1–F3 CONFIRMED FIXED; new blocking F4
+- **F4 (BLOCKING, new)**: `Chain::name()` returned "raptoreum" for mainnet (network.rs:37);
+  Core's canonical `-chain` value is "main" (`CBaseChainParams::MAIN`, chainparamsbase.cpp:15;
+  `CreateBaseChainParams` accepts only main/test/devnet/regtest, else throws "Unknown chain").
+  The network.rs:34 doc comment ("Canonical name as used in Core config (`-chain`)") was false
+  under "raptoreum". Rule 11: Core wins. Reviewer staged failing test `mainnet_chain_name_per_core`
+  (`crates/rl-primitives/tests/spec01_network_values.rs`, 9/10 red) UNCOMMITTED in
+  `.worktrees/p0-06-contract`. Non-blocking N1–N3 recorded (bech32 HRP "rtm"/"bcrt" ungrounded —
+  ADR before P1-B2; `rpc_version()->2` ungrounded; Ports doc rationale wrong — Core carries
+  10225/10231/19798/19898 — but do NOT change the P2P-only freeze).
+- **FIX LANDED by P0-06-F2 (`t_6f495ab0`, gpu1) 06:14 @ `515b6270`** (fix round 2 of 2,
+  coordinator-verified): "main"/"regtest", lib test updated, variant doc corrected, ERRATA
+  entry, reviewer's staged test committed (inside `.cards/P0-06.owns`), worktree clean,
+  self-reported G0 10/10. Re-review: **P0-06-R3 `t_54ce9386` (gpu0) — FINAL round**; anything
+  open → escalate to Michael. Manual close owed: P0-06-R3 clean → close `t_4ee6e4f5` (P0-06-R)
+  AND `t_f6ef02eb` (P0-06-R2 — both are P0-I parents).
+
+### P0-07-R (`t_cfb7737e`) → changes-requested 05:31 (run 61) — data CLEAN; F1–F3 README/provenance
+- **Data verified clean**: G0 green; 3 dgw + 3 ghostrider sets + SML coinbase root independently
+  re-derived vs the live node; watch 200/200/199 (599 txs); deferred sets honestly marked.
+- **F1**: mnlistdiff/README.md "Regtest sets (P0-07B)" cites filenames that don't exist
+  (`mnlistdiff_full_base0_tip_regtest.json` etc.); real files are `regtest_full_base0_tip.json`,
+  `regtest_incremental_59c1789ab790864e_881f3940d9262036.json`, `regtest_verification.json`.
+- **F2**: ghostrider/README.md (H1 + Provenance + Regenerating) points at
+  `tools/vectors/ghostrider/generate.py` — never existed; generate.py has always lived at
+  `test-vectors/ghostrider/generate.py` (since 6c675ffa). Same stale path baked into
+  `test-vectors/ghostrider/mainnet_gr.json` meta.generator.
+- **F3**: clsig/README.md lists `islocks.json` (doesn't exist — 0 IS locks observed, per
+  test-vectors/.state.json) and claims per-entry quorum-annotation fields the single historical
+  CL entry (h1,122,354) does not have.
+- Reviewer committed failing regression test `tools/vectors/test_readme_consistency.py`
+  (`ef4e524e`, placed outside test-vectors/ so the LOCK stays invariant; 5 unresolved refs,
+  exits 1). **Fix: P0-07-F `t_52830a49` (gpu0, fix round 1 of 2)** — README text +
+  meta.generator + `cargo xtask vectors lock` re-run; NO corpus data values change. Fresh
+  review: P0-07-R2 `t_5a3d008b` (gpu1, parent-gated). Manual close owed: P0-07-R2 clean →
+  close `t_cfb7737e` (P0-I parent).
+
+### P0-01-R (`t_9720a9b7`) → changes-requested, 6 verified findings (comment id 29, 09:59)
+- **F4 (CRITICAL)**: `ignore_diff` counts #[ignore]/todo!() markers only in changed *.rs
+  files — a card can smuggle markers via `include!()` of a non-.rs file it owns (repro:
+  `.cards/P0-01.owns` self-expansion + probe.inc). Fix: count in ALL changed text files
+  (at least files pulled in via include!) and/or reject owns-growth beyond declared globs.
+- **F1 (HIGH)**: workspace bitcoin pin declares features that don't exist in bitcoin
+  0.32.102 (bip32/secp256k1/hashes/base58) → first consumer breaks resolution. Fix: plain
+  version pin.
+- **F2 (HIGH)**: deps-check parses only root dependencies/dev/build tables —
+  `[target.'cfg(...)'.dependencies]` slips past deps-check AND cargo-deny. Fix: walk
+  target-scoped tables with same allowlist+pin enforcement.
+- **F3 (HIGH)**: unsafe-check scans only `crates/*/src/**` — unsafe in
+  examples/benches/tests/build.rs invisible. Fix: extend scan roots.
+- **F5 (MEDIUM)**: owned-check uses `git ls-files --others --exclude-standard` —
+  gitignored files (*.env, *.pem, *.key, regtest-env.json) creatable anywhere unseen.
+  Fix: enumerate ignored untracked too (except `target/`), require glob match.
+- **F6 (MEDIUM)**: owned-check diffs HEAD vs main TIP → false positives on branches behind
+  main (gate card red at clean HEAD right now). Fix: diff vs `git merge-base main HEAD`.
+- Reviewer committed 6 RED regression tests `dc89d149` (`xtask/tests/gate_enforcement.rs`,
+  19 tests total, 6 red).
+- **FIX LANDED:** P0-01-F `t_b87eab14` **DONE ~11:50 @ `619d562f`** — single commit on
+  `swarm/p0-01-bootstrap` above `dc89d149`; all six fixed; 6 red tests green; G1 green.
+  P0-01-R2 `t_f7e1783b` (gpu0, 54) is the independent re-review — round 2 of max 2.
+  Manual close owed: P0-01-R2 clean → close `t_9720a9b7`.
+
+### P0-02-R (`t_24260ecd`) → CLEAN 07:15, approved `8c8b0d7b`
+All 81 vendored GhostRider files byte-identical to Core@458a069; G0 green.
+
+## P0-07 runbook (from the 09:02 checkpoint comment — embedded in split cards, kept here)
+- **Peers (port 10226, handshake-verified):** `192.210.140.11`, `151.244.85.183`,
+  `139.99.201.216`, `143.20.33.28` (Core 2.0.3.1), `193.181.35.196` (2.0.3.0).
+  Tip was ~1459221 at 09:00 — re-probe first. **Operator 11:35: mainnet is reachable
+  on port 10226 ONLY.**
+- **BAN MECHANICS (cost hours):** malformed `version` → `Misbehaving(+100)` → 120-min
+  IP ban. Max 1 fresh conn/peer/few-minutes; REUSE one persistent conn per peer; never
+  tight-loop reconnects. p2p_capture.py sends correct 26-byte CAddress version;
+  handshake parser reads subver at byte 80 (both fixed).
+- **Scratch (worker-gpu0 profile):** `~/.hermes/profiles/worker-gpu0/cache/scratch/` —
+  `test_p2pc.py` (self-test exit 0), `raw_probe.py`, `trace_pc.py`, `map_peers.py`,
+  `peermap.log`.
+- watch.json routes: explorer has NO address-tx-list endpoint; Blockchair doesn't
+  support RTM. Use GitHub-API `contents` to find but-electrumx `raptoreum.cfg`, or
+  block-window scan (MN payment interval in `chainparams.cpp`, reference
+  `~/.cache/raptor-lite/raptoreum-src` @ develop@458a069).
+- **Umbrella close: DONE 05:10** — `t_67df8a9b` marked done (summary: completed via split
+  A/B/C) → P0-07-R auto-promoted on gpu1 (it ran, verdict: changes-requested F1–F3).
+
+## Board snapshot (2026-10-27 06:17 EDT, 31 cards)
+
+### Done (20)
+- **P0-01** `t_0d2bcbe4` — bootstrap; on `main` as `8e4ae5e`; G1 green. (Review findings
+  F1–F6 fixed in P0-01-F — bootstrap card stays done; fixes land on its branch.)
+- **P0-02** `t_bf36ef16` — `8c8b0d7b` (07:00); 2,202 mainnet vectors.
+- **P0-03** `t_2ac24def` — build-raptoreumd.sh; Core@458a069 cached.
+- **P0-05** `t_88ccf901` — `8fa620b1`; acceptance 27.0s×2 (claim voided by review →
+  fixed, see below).
+- **P0-05-F** `t_bbaf5add` — **DONE 09:03**, `cceb9c42`; F1–F4 fixed + reviewer suite
+  committed; branch rebased (base `5c0c2f98`).
+- **P0-06** `t_b2bdff12` — `beece54c`→`c5a71c01` — pending P0-06-R3 sign-off (FINAL round).
+- **P0-06-F** `t_2fb1109e` — **DONE 09:17**, `ec57107d`; F1–F3 fixed, 9/9
+  spec01_network_values PASS, ERRATA + spec-01 updated, constants added.
+- **P0-02-R** `t_24260ecd` — review CLEAN.
+- **P0-01-F** `t_b87eab14` — **DONE ~11:50**, `619d562f`; F1–F6 fixed in one commit
+  (plain bitcoin pin; target-scoped deps walked; unsafe-check roots extended; include!
+  smuggling closed; gitignored files enforced; merge-base diff); 6 red tests green;
+  G1 green. Committed on the shared worktree `.worktrees/p0-01-bootstrap`.
+- **P0-07A** `t_ba4f801b` — **DONE 21:19**, `58c586f5` (coordinator mechanical tail):
+  5 mainnet sets captured vs local node, 25 files locked, SML coinbase root byte-exact,
+  clsig = historical CL h1,122,354; pushed to local bare origin.
+- **P0-04** `t_5b5c30cc` — **DONE 23:28** (run 51, clean finish — no 4th 128/128):
+  `0e8a061b` on `swarm/p0-04-bls-cl` — real mainnet CL h1,122,354 (LLMQ_400_60 size 400,
+  pool 4), dash-pkc pinned, G0 PASS 21 tests. Review: changes-requested (F1/F2).
+- **P0-04-F** `t_1054faf8` — **DONE 00:16**, `260aad7f` on `swarm/p0-04-bls-cl`:
+  F1 Quorum gains `mined_height`; `select_signing_quorum` filters `mined_height <=
+  sign_height−8`, orders newest-mined-first (Core `GetMinedCommitmentsUntilBlock`);
+  reviewer's staged test green, 22/22 pass; F2 ADR-0003 → `quorums.json` + real field
+  names. Mined heights from the live node (bases 1,064,160/1,065,600/1,068,120/1,068,480
+  → mined 1,064,182/1,065,622/1,068,142/1,068,501) recorded in clsig README. Worktree
+  PROGRESS.md synced to main (uncommitted) to keep the gate owned-files check clean
+  (cmt 44). P0-04-R2 `t_8f5c0e51` (gpu0, 58) is next; manual close of `t_da946aaa` owed
+  when it passes.
+- **P0-07B** `t_18b1ea1a` — **DONE 02:39**, `2fd528eb` on `swarm/p0-07-vectors`: regtest
+  sets (tx types 0–6, 7/8/9/10 deferred to P1; 11 isdlock captures via inv→getdata; 3 asset
+  vectors; mnlistdiff full+incremental with recomputed SML/quorum roots). Vectors lock 52
+  files + check PASS; gate tail G0 PASS. Env ended with `down` (zero strays); node 579805
+  untouched. Push to local bare executed 05:10 (with `0c63d208`; the two `__pycache__`
+  cleanups rode along, done via explicit-path rm).
+- **P0-07C** `t_7e51c6ce` — **DONE 04:35**, `0c63d208` on `swarm/p0-07-vectors` (ff-merged):
+  `test-vectors/mainnet/watch.json` = 3 real mainnet addresses × 199–200 coinbase-payment txs
+  each (full P2P fetch from the local node, RPC-verified); 54 files locked; gate green.
+  Pushed to local bare 05:10.
+- **P0-04-R2** `t_8f5c0e51` — **DONE 04:59 (CLEAN, approved)** — run 57: F1 mined-height pool
+  filter + F2 ADR-0003 verified (22/22, G0 PASS; adversarial subagent 6/6 vs Core; 2 of 4
+  mined heights spot-checked byte-exact on the live node). Fix commit `260aad7f` stands
+  approved. Coordinator closed P0-04-R `t_da946aaa` at 05:10.
+- **P0-07 umbrella** `t_67df8a9b` — **CLOSED 05:10 by coordinator** (completed via split
+  A/B/C) → P0-07-R auto-promoted on gpu1.
+- **P0-04-R** `t_da946aaa` — **CLOSED 05:10 by coordinator** (trigger: P0-04-R2 CLEAN).
+- **P0-05-R2** `t_f30dffc4` — **DONE 05:38 (CLEAN, approved)** — run 58: F1–F4 verified
+  fixed, 4/4 pass, G0 PASS, regtest up/down clean (0 strays).
+- **P0-05-R** `t_486db781` — **CLOSED 05:41 by coordinator** (trigger: P0-05-R2 CLEAN).
+- **P0-06-F2** `t_6f495ab0` — **DONE 06:14**, `515b6270` on `swarm/p0-06-contract`; F4
+  fixed (mainnet `-chain` name "main" per Core chainparamsbase.cpp:15; regtest "regtest"),
+  lib test updated, ERRATA entry added, reviewer's staged test `mainnet_chain_name_per_core`
+  committed; self-reported G0 10/10 (commit + worktree coordinator-verified at 06:17).
+
+### Running (1)
+- **P0-01-R2** `t_f7e1783b` (gpu0, **run 64 since 06:02**, prio 54) — re-review of
+  `619d562f` (round 2 of max 2; any further findings escalate to the human). Heartbeats
+  fresh at 06:17.
+
+### Ready (3)
+- **P0-07-F** `t_52830a49` (gpu0, 55) — fix round 1 of 2 for P0-07-R F1–F3: README text
+  (mnlistdiff + ghostrider + clsig) + `mainnet_gr.json` meta.generator + `cargo xtask
+  vectors lock` re-run; oracle = `tools/vectors/test_readme_consistency.py`
+  (`ef4e524e`) must exit 0; NO corpus data values change.
+- **P0-06-R3** `t_54ce9386` (gpu0, 54) — FINAL re-review of P0-06-F2 `515b6270` (fix round
+  2 of 2): confirm 10/10 incl. `mainnet_chain_name_per_core` + ERRATA entry; anything
+  open → HUMAN escalation (no round 3).
+- **P0-03-R** `t_3f348580` (gpu0, 53) — review: build-raptoreumd.sh.
+  (P0-05-R2 cleared to DONE 05:38; P0-06-R2 and P0-07-R now BLOCKED — changes-requested.)
+
+### Todo — parent-gated (3)
+- **P0-07-R2** `t_5a3d008b` (gpu1, 54) ← P0-07-F (gated) — fresh review of the P0-07-F fix;
+  acceptance = G0 green + `test_readme_consistency.py` exit 0 + README-only diff.
+- **P0-I** `t_cb59d804` (20) ← all first-round -R reviews + the re-reviews (11 parents) —
+  still needs: P0-03-R done; P0-01-R closed (P0-01-R2 clean); P0-06-R + P0-06-R2 closed
+  (P0-06-R3 clean); P0-07-R closed (P0-07-R2 clean); P0-01-R2 done.
+  **P0-G** `t_58d994e7` (10) ← P0-I.
+
+### Blocked (4) — all expected (changes-requested verdicts mid-fix-cycle), none stalled
+- **P0-06-R** `t_4ee6e4f5` — first-round verdict; manual close when P0-06-R3 clean
+  (FINAL round — anything open → escalate to Michael).
+- **P0-01-R** `t_9720a9b7` — first-round verdict; manual close when P0-01-R2 clean.
+- **P0-06-R2** `t_f6ef02eb` — changes-requested 05:52 (F4, fix round 2 of 2); manual close
+  when P0-06-R3 clean. **IS A P0-I PARENT** — must close before integration.
+- **P0-07-R** `t_cfb7737e` — changes-requested 05:31 (F1–F3, fix round 1 of 2); manual
+  close when P0-07-R2 clean. **IS A P0-I PARENT** — must close before integration.
+  (Umbrella `t_67df8a9b`, P0-04-R `t_da946aaa`, and P0-05-R `t_486db781` all CLEARED to
+  DONE 05:10/05:41.)
+
+## Config change 2026-10-26 ~01:16 — iteration cap 64 → 128
+Both worker profiles + main delegation at 128 (backups `config.yaml.bak.iter128`);
+main `agent.max_turns` stays 256. Budget re-read per spawn; in-flight runs keep old
+budget.
+
+(Superseded Phase 0 resume steps; the current ones are in PROGRESS.md.)
+
+## Resume steps (fresh /new session)
+**PHASE 0 COMPLETE + PAUSED for Michael's review (2026-10-27 09:05 EDT). Do NOT dispatch
+anything new; the hourly cron reports PAUSE-only unless the board state changes.**
+1. **Sanity:** `ps aux | grep raptoreumd` (expect exactly 1: p0-04-node pid 12849 —
+   NEVER kill; if dead, relaunch per the node section below, port 10226-only rule);
+   `HERMES_KANBAN_BOARD=raptor-lite hermes kanban list` (expect NO ready/running cards —
+   board fully wound down); `git log -1 main` (expect `56247768` or newer) and
+   `git tag -l` (expect `phase-0` = `cdd965b1`, also on the local bare origin).
+2. **State:** all 7 `swarm/*` branches merged into `main` (P0-I, G1 PASS end-to-end);
+   P0-G G2 GREEN — full report at `reports/PHASE_0_REPORT.md`. Open items carried
+   forward: parked `t_eb79b420` P1-GATE-HARDEN (R3 `src/target/` marker smuggling, R2a
+   TOML `[[...]]` tables, R2b unsafe custom paths — unblock ONLY after Michael's
+   review); bech32 HRP "rtm"/"bcrt" ungrounded → ADR before P1-B2; stale
+   `tools/vectors/ghostrider` path in historical planning docs only (regression test
+   guards it).
+3. **Michael's step before P1:** review `reports/PHASE_0_REPORT.md` + merge history,
+   then push himself: `git -C ~/src/raptor-lite push github main --follow-tags`
+   (origin is the LOCAL bare `/home/superinodez/git/raptor-lite.git` — workers NEVER
+   push to GitHub).
+4. **P1 kickoff (only after Michael says GO):** unblock `t_eb79b420` first (P1-prep,
+   worker-gpu0, fresh worktree off `main`; G0/G1 stay green), then decompose P1 from
+   `docs/PLAN.md` (plan v1.1). Keep p0-04-node (pid 12849) alive — it may serve Phase
+   1 captures.
+5. Update this file as things change and **keep it pushed to the local bare origin**.
+
+## P1 kickoff — GO received 2026-10-27 (Michael, Discord)
+Michael is away and will not review P0 for a while; explicit instruction: start P1 now,
+keep P0 parked for his return. Sequence per item 4 above, executed:
+1. `t_eb79b420` P1-GATE-HARDEN **unblocked** (GO = unblock condition satisfied; runs last
+   on worker-gpu0, priority 15, xtask-only — no overlap with P1 branches).
+2. **`docs/cards/P1.md` committed** — full P1 card set (this is the card doc of record;
+   board cards carry the same bodies). Scope: 42 `unimplemented!()` bodies in
+   `rl-primitives` (P1-CHECKLIST rows: A1 9, A2 6, B1 15, B2 11, B3 1 — the checklist's
+   59-row total also registers 17 P2/P3 bodies, out of scope) + new `rl-p2p` codec
+   (P1-A3, no stubs). Cards: P1-A1/A2/A3 (lane A, worker-gpu0), P1-B1/B2/B3 (lane B,
+   worker-gpu1), 6 cross-lane reviews, P1-I (integrate, dir), P1-G (phase gate → tag
+   `phase-1`). P0-G (t_58d994e7) is the parent of all wave-1 cards.
+3. **Runtime foundation merge** (qwen-swarm pitfall): P1-B3 dispatches after B1+B2 but
+   would branch from a `main` missing their unmerged `swarm/p1-*` code. Watchers
+   (`scripts/foundation_merge_watch.sh`, 3h ceiling) ff `main` → `swarm/p1-b1` on B1's
+   first commit, then `main` → `swarm/p1-b2` before B3 dispatches; LOCAL origin push only.
+4. Only parallel file overlap: `tx.rs` split A2 (2 CoinbaseV2 bodies) ∥ B1 (15 bodies) —
+   disjoint bodies, union-merge in P1-I if hunks clash.
+5. Open items carried into P1: bech32 HRP ungrounded → **ADR-0004 owed by P1-B2** before
+   implementing display/parse; P0 GitHub push remains Michael's step
+   (`git -C ~/src/raptor-lite push github main --follow-tags`) — independent of P1.
+6. Hourly cron now reports P1 progress (was PAUSE-only).
+
+## 10:34–10:51 — 10 phantom kanban "crash/gave up" pings (coordinator)
+- Pings on A1×2, B1×2, A2×2, B2×2, A3×2 — ALL false alarms, each verified against
+  `ps` (worker pids 1215443/1215448 alive throughout) + board DB (A1/B1 stayed
+  `running` runs 90/91 with current heartbeats; A2/B2/A3 stayed `ready`, no live worker).
+- Two causes: (1) liveness check fires during the silent 5–7 min context-compression
+  windows on local Qwen (threshold ~98k tokens; A1 compressed 2×, B1 3× by 10:50);
+  (2) dispatcher's stale failure counter re-reports pre-existing crash rows
+  (runs 78–87 = 10:03 skill loop; runs 88–89 = B3-R's 10:04 ungated dispatch,
+  owner-refused — since remediated via parent link + worktree relocation) as
+  fresh events, including "gave up (retries exhausted)" wording —
+  but no task ever actually transitioned to `gave_up`/`blocked` in the DB.
+- No re-dispatch, no unblock performed (would have collided with live workers).
+  Cards t_f1ea61a9 (cmt 68) and t_9e323012 (cmt 69) carry the pattern note for
+  the hourly monitor. Escalation trigger that WOULD matter: a process actually
+  disappearing (ps gone + heartbeats stop) or a task row transitioning to
+  `gave_up`/`blocked` in kanban.db.
+
+## 12:24 — P1-B1 done (first P1 completion)
+- Run 91 (gpu1, started 10:15) completed: commit `04ea2e9f` on `wt/t_9e323012`
+  (base 118854b5), 10 files, +1416/−64. All 15 frozen tx.rs stubs implemented
+  (RawTx::txid + OutPoint/TxIn/TxOut/RawTx encode/decode + types 5–10 payloads).
+  5 new regtest vectors captured live (type7_future, type8_newasset,
+  type9_updateasset, type10_mintasset, asset_transfer) and roundtrip-tested
+  against the 12-file corpus (byte-identical re-encode, node-verified
+  txid/inputs_hash). Checklist rows dropped; G0 green on committed tree.
+- Board: B1-R (`t_f948411d`, gpu0) auto-promoted to `ready`; B3 still gated
+  (B2 running).
+- Lanes: gpu0 = A1 running (WIP uncommitted) → queued A2 (92), A3 (84), then
+  B1-R (72); gpu1 = B2 running → B3 when B2 done.
+- No merge to main yet: coordinator merges B1+B2 once BOTH reviews CLEAN
+  (plan). B3 body already says "merge B1/B2 branches at start if unmerged".
+
+## 13:00 — hourly check (cron)
+- **gpu0 = P1-A1 run 90 (pid 1215443, ~2h45m since 10:16):** heartbeats ~60s cadence, fresh at
+  13:00. Fuzz harness landed (crates/rl-primitives/fuzz: Cargo.toml + fuzz_targets/{header,pmt}.rs);
+  block.rs still being written within the last 30 min; merkle.rs + ERRATA + P1-CHECKLIST rows
+  modified. WIP uncommitted (expected — one-commit card). Not stuck (heartbeats + active file
+  writes). Next on this lane after A1: A2 (92) → A3 (84) → B1-R (72) → GATE-HARDEN (15).
+- **gpu1 = P1-B2 run 92 (pid 1259614, since 12:24 — picked up the moment B1 finished):** heartbeats
+  fresh at 13:00. ADR-0004.md + test-vectors/addresses/{mainnet,regtest,uri}.json + README written;
+  worker's own isolated raptoreumd pair (p1-b2-main :18781 / p1-b2-regtest :18782, -connect=0,
+  wallet p1b2) up ~19 min for vector generation — separate from the shared p0-04 node (18775/18776),
+  no port clash. Card comment 12:34: `asset_transfer()` implemented against B1's frozen wire layout
+  WITHOUT merging swarm/p1-b1 (merge would fail G0 owned-check — B1's files would count as B2's
+  changes outside its owns-glob). Sound; no direction needed. Next on this lane after B2: B3
+  (gated — B1 done, B2 in flight).
+- **Node pid 579805:** tip **1,460,038** (up from 1,459,959 @ 10:34 / 1,460,019 @ 12:00) — advancing,
+  healthy. No relaunch.
+- **Board:** no ready-card starvation (both lanes busy; gpu0 queue is the designed shape). No
+  review-pair closes due (B1-R `t_f948411d` still queued on gpu0 behind A2/A3 by priority).
+  Foundation-merge watchers no longer needed — plan now: coordinator merges B1+B2 to main once
+  BOTH reviews CLEAN; B3 body already handles "merge B1/B2 at start if unmerged". main =
+  `bccd3b62` (docs-only), local bare origin in sync.
+- **Direction given: none. No intervention.**
+
+## 17:20 — hourly check (cron): WSL VM reboot, full recovery
+- **~17:02: WSL VM rebooted** (uptime showed 10 min at 17:12) — killed the p0-04 node (pid 579805,
+  last tip 1,460,046 @ 13:19, IBD=false), A1 run 90 (gpu0), B2 run 92 (gpu1), and B2's isolated pair
+  (p1-b2-main :18781 / p1-b2-regtest :18782).
+- 17:07:57 gateway restarted ("Recovered 2 background process(es)"); dispatcher recorded runs 90/92
+  crashed ("Gateway disconnected; turn outcome is unknown" — transient, NOT the iteration cap) and
+  auto-retried within seconds: **A1 = run 93 (worker pid 1214/1215), B2 = run 94** — both alive,
+  heartbeats fresh; sessions resume mid-card (worktrees + WIP intact, nothing lost).
+- 17:20 node relaunched per cmt 33 (same binary/datadir, 12× -addnode, persist_on_release):
+  **pid 12849** (daemon session proc_c42d5161147e). Warm datadir → tip **1,460,172** in ~2 min,
+  IBD=false.
+- Comments posted: t_f1ea61a9 cmt 71, t_1fd79994 cmt 72 (reboot heads-up; B2 told to relaunch its
+  isolated nodes when it needs them again).
+- Board otherwise unchanged: gpu0 queue A2(92)/A3(84)/B1-R(72)/GATE-HARDEN(15); P1-B3 gated on B2;
+  main = `bccd3b62`; no review-pair closes due.
+- **Direction given: heads-up comments only — no correction needed (both workers resumed cleanly).**
+
+## ~17:30 — Post-reboot damage verification (coordinator)
+- Complements the 17:20 cron entry. `cargo check -p rl-primitives` GREEN in BOTH
+  p1-a1 and p1-b2 worktrees — the killed sessions' uncommitted WIP is intact
+  (no torn files), B1's commit untouched.
+- The old A1 session (run 90) had hit 13 context compressions by death — a
+  compression death spiral; that is why it never committed in ~7h. Run 93 is a
+  fresh session over the same verified WIP (net improvement over resume).
+- B2's isolated raptoreumd pair (p1-b2-main :18781 / p1-b2-regtest :18782) died
+  in the reboot too; run 94 regenerated new vectors post-reboot (LOCK gained
+  4 files after 17:16), so it relaunched its pair as the cmt-72 heads-up said.
+- LLM server (127.0.0.1:8000, Windows-side) survived the reboot — compression
+  keeps working.
+
+## 18:14 — P1-B2 done (2nd P1 completion) + P1-B3 starts
+- Run 94 (gpu1, fresh post-restart session, 17:08→18:14) completed: commit
+  `d528e415` on `wt/t_1fd79994` (base 118854b5), 9 files, +1569/−19, tree
+  clean — the pre-kill WIP was continued and committed, not lost.
+- Address codec (base58Check/WIF/BIP-173 bech32/percent/PaymentUri) + asset
+  script ops (IsAssetScript index/short-push branch, AssetTransfer parse/build
+  w/ trailing OP_DROP), mirroring Core develop@458a069. 73 tests green
+  (63 lib + 10 spec01); 4 new address vectors (mainnet/regtest/uri + README),
+  LOCK regenerated 58 files; ADR-0004 committed (bech32 present-but-dormant —
+  RTM has no segwit). Full G0 gate PASS (deps/unsafe/LOCK/owned-files).
+- Board: B3 (`t_2a14dce2`) auto-promoted and now RUNNING on gpu1 — worktree
+  base = main (B1/B2 not yet merged); card body instructs merging both
+  branches at start. B2-R (`t_e780511c`) → ready on gpu0, queued behind
+  A2 (92), A3 (84), B1-R (72).
+- No merge to main yet — still waiting on B1-R + B2-R CLEAN.
+
+## 18:30 — B3 block (coordinator gap) resolved; B1+B2 merged to main @ d6ca5555
+- Run 95 (B3, 18:14–18:17) BLOCKED itself correctly: card text says "if
+  origin/main lacks B1 or B2 (coordinator failure): block `dependency`, do not
+  implement around it". Main lacked both — B3's board gate was B1+B2
+  *completion*, but the card requires them *merged*. Worker wrote the full
+  merge recipe in cmt 73 (good guardrail behavior).
+- Coordinator executed the recipe from repo root: `git merge --no-ff
+  swarm/p1-b1` (B1) → `7cd9f4ff`, then `wt/t_1fd79994` (B2) → `b949a932` —
+  both ZERO conflicts (P1-CHECKLIST.md rows auto-merged). LOCK regenerated via
+  `cargo xtask vectors lock` → 63 files (worker's 65 estimate off by 2; tool is
+  authoritative) → `d6ca5555`.
+- `cargo xtask gate workspace` (G1) PASS on merged tree: all crates + doc +
+  deny + suites, incl. regtest E2E (env left running, runner pid 71974).
+- Pushed to LOCAL origin only (d7402c30→d6ca5555). Commented cmt 74 on the
+  card, unblocked → run 96 RUNNING on gpu1 (fast-forwarded its worktree to the
+  merged base).
+- Review discipline unchanged: B1-R/B2-R still run (queued gpu0); any finding
+  lands as a follow-up fix on main. This merge is the card's stated B3
+  precondition, not a review bypass.
+- Lane state: gpu0 = A1 running (run 93) → A2/A3/B1-R/B2-R queued; gpu1 = B3
+  running (run 96).
+
+## 19:43 — P1-A1 run 93 hit the 256-iteration cap; work was DONE, re-dispatched
+- GENUINE `gave_up` (not a stale-counter replay): run 93 ran 17:08→19:43 and
+  ended "Iteration budget exhausted (256/256)". Worktree p1-a1 had ZERO
+  uncommitted... correction: uncommitted WIP with all 8 of A1's bodies
+  implemented (4 block + 4 merkle; checklist rows all cleared, 59→51) — the
+  budget died in the tail (gate/commit), not the implementation.
+- Resume comment posted on the card (verify → `cargo xtask gate card
+  --crate rl-primitives --card P1-A1` → commit; do not re-implement);
+  unblocked → A1 `ready` at priority 100, next on the gpu0 lane after A2
+  (run 97, started 19:43) finishes.
+- gpu1 meanwhile: B3 run 96 running on the merged base.
+
+## 20:17 — B3 run 96: iteration-cap "timed out" (same tail pattern as A1); auto-retried
+- Run 96 (18:29→20:17, 6471s) ended outcome=timed_out with err "Iteration
+  budget exhausted (256/256)" — dispatcher's label for budget death, NOT a
+  runtime cap (cap was 57600s). Systemic pattern: 256 iters ≈ ~2h of local-27B
+  work; A1+B3 both finished implementation before dying in the tail
+  (checklist row + G0 + commit).
+- B3 WIP verified complete on disk: sighash.rs 0 stubs, ecdsa.rs 369 lines
+  (wif/low_s/sign/verify), 4 sighash vectors + generator, deps allowlisted.
+  One checklist row uncleared, nothing committed (HEAD = b7bf6a93, merged
+  base ff'd per cmt 73 recipe).
+- Dispatcher auto-retried as run 98 (20:17:05, pid 149442) — no unblock
+  needed (unlike A1's gave_up). Resume comment posted (verify → gate →
+  commit; do not re-implement).
+- Lanes: gpu0 = A2 (run 97) → A1 (ready, p100); gpu1 = B3 (run 98).
+
+## 20:26 — P1-B3 done (3rd P1 completion; B-lane implementation complete)
+- Run 98 (fresh session, 20:17→20:26, 9 min) took the resume comment and did
+  exactly the tail: commit `b9a5bd62` on wt/t_2a14dce2, 16 files, +2059/−23,
+  tree clean. Iteration-cap retries with a ground-truth resume note are now a
+  proven recovery pattern (A1 tail pending; B3 tail = 9 min).
+- Quality notes from the run: signed regtest vectors (type0 ×2 incl.
+  multi-input, type7 CFutureTx ×2; IS-locked + mined vs develop@458a069) —
+  each recomputes its recorded sighash, re-signs byte-identical to the node's
+  RFC 6979 sig, passes verify, fails the tamper suite (flipped bit / wrong
+  key / high-S). secp256k1 0.29 allowlisted in-commit; LOCK 69 files;
+  documented divergence: RTM never zeroes nLockTime under NONE/SINGLE.
+- Board: B3-R (`t_8dabb159`) → ready (gpu0). All three B-lane cards DONE:
+  B1+B2 already on main (@ d6ca5555); B3 on its wt branch until B3-R CLEAN,
+  merged at P1-I.
+- Queue after A2 (run 97): A1 (p100, tail) → A3 (p84, impl) → reviews.
+
+## 21:00 — hourly check (cron)
+- **gpu0 = P1-A2 run 97 (pid 125195, since 19:44):** heartbeats ~60–120s cadence, fresh at 21:02.
+  Oracle phase COMPLETE and high quality — `p1a2_decode.py`/`p1a2_hex.py` (19:52),
+  `p1a2_verify_layout.py` (20:40), `p1a2_oracle_check.py` (20:54): SML entry 151-byte layout
+  (32 proRegTxHash + 32 confirmedHash + 18 CService + 48 opPubKey + 20 keyIDVoting + 1 isValid),
+  CFinalCommitment v1/v2 field layout (DYNBITSET ×2, votes loop only when nVersion>1), PMT
+  (u32 ntx + varint hashCount + hashes + varint flagCount + LSB-first bitmap), CCbTx
+  (u16 ver + i32 height + 2×32 roots), LE-memcmp sort and display-vs-stored byte order all
+  cross-checked against the captured regtest mnlistdiff vectors. Worktree still clean @
+  `118854b5` (base main pre-B-merge — expected, card anticipates union-merge in P1-I;
+  only the 2 CoinbaseV2 bodies of tx.rs touched, disjoint from B1's 15).
+- **Direction given (preventive):** cmt 78 on `t_9864e145` — stop probing, write the Rust
+  bodies now, and commit WIP early (trailer `Card: P1-A2`) as soon as implementation is
+  substantially complete, per the card's own checkpoint protocol. Rationale: run started 19:44,
+  256 iters ≈ ~2h here, so the cap will likely land in the gate/commit tail — the exact
+  A1-run-93 / B3-run-96 pattern; an early commit shrinks the resume tail to minutes (B3 run 98:
+  9 min).
+- **CORRECTION to the 20:00 snapshot:** the `/tmp/p2-liv4` trio (feature_llmq_liveness.py,
+  `-livenessparams=300:60:120`, binary `/home/superinodez/src/rtm-p2/src/raptoreumd`) was
+  launched 20:55 by Michael's OWN Claude session (claude temp scratchpad `livbase.sh`,
+  3-node liveness functional test, `timeout 1800`) working on the **rtm-p2** project — NOT
+  B3 (whose run 96 died 20:17 and run 98 committed 20:26). Out of raptor-lite scope: do not
+  kill, do not count as a worker orphan.
+- **Mainnet node pid 12849:** tip **1,460,287** (1,460,247 @ 20:00), IBD=false — healthy.
+- **Shared regtest env** `run-1793140075` (5 nodes, mocktime ON) still up since the 18:30 G1 —
+  reusable for A2/A3/reviews; no strays beyond it + p2-liv4 (Michael's).
+- **Lanes:** gpu0 queue after A2 = A1 (p100 tail) → A3 (p84) → B1-R (72) → B2-R (68) →
+  B3-R (64) → GATE-HARDEN (15); gpu1 idle by design (A1-R/A3-R promote when A1/A3 land;
+  B reviews stay cross-lane on gpu0). No rebalance, no review-pair closes due, no new
+  dispatcher dispatches since 20:26, no unexplained worker events.
+
+## 21:50 — P1-A2 done (4th P1 completion); A1 tail re-running; A2-R moved to gpu1
+- A2 run 97 (19:43→21:50) `completed` cleanly: commits a19b0b05 (impl) +
+  c5cea40d (G0 tail) on wt/t_9864e145, base 118854b5, +718/−67 (special.rs
+  +695). All 6 frozen bodies: ProTxPayload types 1–4+6, QuorumCommitment::hash,
+  SML entry-hash/merkle-root, CoinbaseV2. 53 lib + 10 integration green incl.
+  mainnet 1023-entry SML root e6452a9d… vs regtest 558272bd… Key fix: Core
+  uint256 merkle semantics (natural-order digests, reversal only in display).
+- Board: A2-R → ready; A1 already re-dispatched (running, p100).
+- Cross-lane audit of the 6 P1 reviews: A*-R on gpu1, B*-R on gpu0 — all
+  correct EXCEPT A2-R (t_e0ceec1e) which sat on gpu0 (same lane as its impl);
+  reassigned to worker-gpu1 (idle → starts now).
+- Remaining: A1 tail, A3 (last impl), 6 reviews, then P1-I → P1-G.
+
+## 22:0x — P1-A1 done (5th P1 completion) via tail run; A3 now the last impl card
+- A1's fresh session took the resume note exactly: synced run 90/93's
+  uncommitted WIP into the dispatcher worktree, fixed 54 clippy errors,
+  G0 green, committed `7fdfda26` on wt/t_f1ea61a9 (9 files, +1568/−153:
+  block.rs +463, merkle.rs +827, fuzz harness header+pmt, ERRATA incl.
+  Core's 23-bit mantissa note, 8 checklist rows dropped). Second
+  proof that iteration-cap tail-death + ground-truth resume note = clean
+  recovery without re-implementation.
+- Stale WIP note: .worktrees/p1-a1 (branch swarm/p1-a1) still holds the
+  identical dirty files from run 93 — harmless; prune with Michael present
+  (destructive ops gated while he's away).
+- Board: A1-R → ready (gpu1); A3 → running (gpu0, last impl card);
+  A2-R already running (gpu1, cross-lane fix held).
+- Remaining: A3 + 6 reviews → P1-I (merge all green branches) → P1-G →
+  phase-1 tag.
+
+## P1-A2-R: CLEAN (first review verdict; no findings)
+- Reviewer re-ran G0 fresh (PASS, 53+10 green), adversarial scope check
+  (4 owned files, Card: trailers, frozen API unchanged, no forbidden deps),
+  and independently recomputed all SML/quorum roots in Python: regtest
+  full 558272bd…, merged 4230d4e9…, mainnet 1023-entry e6452a9d…, quorum
+  a53018c7… — all match; digest-sorted vs as-received ordering provably
+  diverges, confirming the uint256 merkle fix is load-bearing.
+- Board: A1-R now running (gpu1); A3 (last impl) running (gpu0);
+  B1-R/B2-R/B3-R queued on gpu0 behind A3. 1 of 6 reviews CLEAN.
+
+## 22:24 — PAUSE (Michael): hold board while current workers finish; gateway restart for a config tweak
+**Instruction (verbatim):** "Pause everything when the current workers
+finish the current task/card — I want to restart the gateway to effect a
+tweak opus suggested."
+
+**State at pause (22:24 EDT):**
+- RUNNING (let them finish): A3 `t_87e3e79a` (gpu0, last P1 impl card, base
+  118854b5). A1-R `t_e2a2f42a` (gpu1) FINISHED 22:26 — see below; gpu1 now
+  idle. Only A3 remains in flight.
+- PARKED via `hermes kanban schedule` (reversible — `unblock` resumes):
+  B1-R `t_f948411d`, B2-R `t_e780511c`, B3-R `t_8dabb159`, A3-R
+  `t_fd30dae1` (pre-parked; stays parked even when A3 completes),
+  GATE-HARDEN `t_eb79b420` (had been unblocked earlier today — parked now;
+  P0 residuals R2a/R2b/R3; Michael's call whether it runs as part of P1).
+- GATED (will not move while reviews are parked): P1-I `t_29912ca0`,
+  P1-G `t_4d7ad1c0`.
+- After A3 + A1-R finish: **both lanes idle, nothing auto-dispatches.**
+
+**Resume steps (new session after gateway restart):**
+0. **Diff-survey first** (see "23:55 — Claude (Opus 5.5) co-work protocol"
+   below): read every new commit on main since `9b1bb2f7`; dump the current
+   card bodies from kanban.db and compare against the `docs/cards/P1.md`
+   baseline; re-read each card body immediately before unblock/dispatch.
+1. Ground truth: sqlite board dump (no `running` rows), `ps aux | grep
+   worker-gpu`, `git log --oneline -3` on main.
+2. If A3 completed: verify its commit on `wt/t_87e3e79a`, then unblock the
+   parked set — `hermes kanban unblock t_24501173 t_fd30dae1 t_f948411d
+   t_e780511c t_8dabb159` (priorities auto-order; A1-F(105) runs first on
+   gpu0; A3-R→gpu1; B*-R→gpu0). Leave GATE-HARDEN parked until Michael
+   decides. P1-A1-R2 `t_285ec43f` (gpu1) auto-promotes when A1-F completes;
+   when R2 lands CLEAN, the coordinator converges `t_e2a2f42a`
+   (`kanban_complete` with the R2 verdict) so all six reviews count as done
+   for P1-I.
+   If A3 instead walled at 128/128 again and is PARKED (Michael's 23:57
+   pre-bed-restart ask): unblock it too (`t_87e3e79a` joins the set) — its
+   retry now runs off Claude's TUNED body (board DB, 23:51), which the
+   diff-survey (step 0) documents first. Worktree check: if any WIP landed
+   on disk, ground-truth resume note first (A1/B3 pattern); if clean, plain
+   unblock is enough.
+3. Reviews CLEAN → P1-I auto-promotes: merge green branches to main —
+   A1 `7fdfda26` (wt/t_f1ea61a9), A3 (wt/t_87e3e79a), B3 `b9a5bd62`
+   (wt/t_2a14dce2); B1 `04ea2e9f` + B2 `d528e415` + A2 `a19b0b05`/`c5cea40d`
+   already on main. LOCK regen + G1 gate → P1-G: G2 + PHASE_1_REPORT +
+   `phase-1` tag.
+4. Env at pause: regtest env UP (runner pid 71974, ports 14066-14070 /
+   19066-19070, tools/regtest/regtest-env.json); p0-04-node pid 12849;
+   LLM 127.0.0.1:8000 (Qwen 27B). Hourly cron c39f504a2cfb keeps posting
+   idle-state reports to #general (harmless; disable if noisy).
+5. P0 still parked for Michael's review. His push step
+   (`git -C ~/src/raptor-lite push github main --follow-tags`) will carry
+   ALL of main — recommend doing it AFTER P1-I/P1-G so GitHub receives a
+   gated, tagged `phase-1` tip (main was `521cc7ab` pre-this-entry).
+- Cleanup candidates (destructive ops gated while Michael away): stale
+  `.worktrees/p1-a1` (swarm/p1-a1, dirty files identical to `7fdfda26`)
+  and `.worktrees/stale-p1-b3` (orphan).
+
+## 22:26 — P1-A1-R verdict: CHANGES REQUESTED (docs findings; code approved)
+Reviewer (run 102, gpu1) blocked `t_e2a2f42a` under the review lifecycle,
+reason `changes-requested`. Code itself **approved**: fresh G0 PASS (72/72,
+fmt/clippy/deny/deps/unsafe/vectors LOCK ok), all 8 header vector files
+byte-identical field-for-field vs recorded Core hashes, PMT edge suite
+verified (incl. 513-txid malleability case vs compiled Core develop@458a069),
+frozen API unchanged at merge-base 479f176d, 9/9 owned files, no forbidden
+deps, `Card: P1-A1` trailer present.
+**Blocking findings (docs, not code):**
+- **F1** — `docs/spec/P1-CHECKLIST.md` was *rewritten*, not row-dropped:
+  ~45 rows owned by other cards now carry item names/line numbers from
+  run-93's divergent initial draft that match **no code on this branch**
+  (repro: `grep -rnE "parse_coinbase_v2|hash_for_sighash|wallet_send|
+  sighash_type0" crates/ --include='*.rs'` → no matches). Actual stub
+  inventory (51 bodies) sits at frozen positions. Summary table sums to 49
+  (B3 row vanished); header claims 34+17 vs tables 33+18. Merging this to
+  main via P1-I would misdirect every P1-B*/P2/P3 card. Row-count note:
+  P1-A1 owns **8** rows (check_pow line 74 is P2-A3 per the P0-06 freeze).
+- **G0 gate gap (non-blocking)** — ignore/todo-drift check passed despite
+  the content drift; flagged to P1-GATE-HARDEN `t_eb79b420`.
+- **F2** — `docs/spec/ERRATA.md` deleted two prior entries (2026-10-26
+  P0-06-F block-time; 2026-10-27 P0-06-F2 chain-name) and rewrote the
+  header — errata is append-only (rule 11). The new 23-bit-mantissa entry
+  is legitimate (Core `arith_uint256::SetCompact`, Dash lineage) and stays.
+**Fix cycle (created by reviewer, PARKED per 22:24 pause):**
+- `t_24501173` P1-A1-F — round 1 of max 2, worker-gpu0, dir workspace at
+  `.worktrees/t_f1ea61a9` on `wt/t_f1ea61a9` @ `7fdfda26`, fenced to F1+F2
+  exactly, priority 105. Was `ready` (would have auto-started after A3) →
+  scheduled/parked by coordinator 22:3x.
+- `t_285ec43f` P1-A1-R2 — re-review, worker-gpu1, gated on the fix,
+  priority 105 (stays gated while the fix is parked).
+- Both now subscribed to Discord `#kanban` (chat 1564046285882003687) —
+  done by coordinator at reviewer's request (its delegate context has a
+  board-mutation guard).
+- `t_e2a2f42a` stays `blocked` until R2 lands CLEAN; coordinator converges
+  it with `kanban_complete` carrying the R2 verdict.
+Review tally: A2-R CLEAN · A1-R CHANGES REQUESTED (fix cycle queued) ·
+A3-R/B1-R/B2-R/B3-R parked. G0 evidence: scratch `p1a1-g0-review.log`.
+
+## 23:17 — P1-A3 run 101: timed out at 128/128 (intentional budget); run 104 retrying
+- Run 101 (22:12→23:17, 64 min) exhausted the **128**-iteration budget.
+  **Michael confirmed 23:1x: this is deliberate** — tuned down from 256 after
+  log analysis per Opus ("the second 128 iterations isn't worth it"). Do NOT
+  treat 128/128 exhaustion as a config bug; do NOT raise the budget.
+- Run 104 (pid 244246) auto-retry started 23:17:10 in `.worktrees/p1-a3`
+  (`wt/t_87e3e79a` @ `521cc7ab`) — continuation of the same in-flight card,
+  consistent with the 22:24 pause (no new work dispatched).
+- Worktree was clean at timeout: run 101 committed nothing and left no
+  dirty files (spent its budget researching/building; assess WIP again when
+  run 104 lands). rl-p2p currently shows 0 `unimplemented!` at this HEAD —
+  verify against the card's frozen body list before believing that.
+
+## 23:00 — hourly check (cron): PAUSE holding; only A3 in flight, healthy
+- **gpu0 = P1-A3 run 101 (pid 219530, since 22:12 — the one card the 22:24
+  pause lets finish):** heartbeats ~60–120 s cadence, fresh at 23:00. In the
+  vector-layout oracle phase (scratch `vec_probe.py` @ 22:58 — decoding
+  clsig/isdlock captures: height@0..4 LE, blockhash raw-vs-reversed-display,
+  sig len; isdlock ver byte + inputs count) before writing `rl-p2p` codec
+  bodies; worktree clean @ `521cc7ab` (oracle-first pattern, same as A2).
+  Not stuck; no direction needed.
+- **gpu1 = idle by pause design** (A1-R finished 22:26 with its verdict;
+  fix pair t_24501173/t_285ec43f parked). After A3 lands: both lanes idle,
+  nothing auto-dispatches — Michael restarts the gateway for his config
+  tweak, then resumes per the 22:24 resume steps.
+- **Board matches the pause exactly:** 1 running (A3); B1-R/B2-R/B3-R/A3-R/
+  GATE-HARDEN parked (scheduled); A1-F parked (scheduled, p105); A1-R2 gated
+  (todo); A1-R blocked pending R2; P1-I/P1-G gated (todo). No starvation,
+  no rebalance (parked ≠ ready), no manual closes due.
+- **Node pid 12849:** tip **1,460,325** (1,460,299 @ 22:00), IBD=false —
+  healthy. Shared regtest env `run-1793140075` (5 nodes) still up, reusable.
+- **New out-of-scope strays (do NOT kill / count):** 6 raptoreumd instances
+  under `/tmp/p1-ft` (binary `/home/superinodez/src/rtm-p1/src/raptoreumd`,
+  `-llmqtestparams=5:3`) — Michael's own rtm-p1 session (same pattern as the
+  p2-liv4 trio). Not raptor-lite workers, not orphans.
+- Gateway log clean since 22:16 (no crash/gave-up lines, no false pings);
+  no gateway restart yet (Michael waits for A3 to land first).
+- **Direction given: none. No intervention.**
+
+## 23:55 — Claude (Opus 5.5) co-work protocol (Michael)
+**New operating arrangement:** Michael has Claude (running Opus 5.5, on this
+machine via Claude Desktop, with local FS access — it can commit to main and
+mutate the board DB) join as **planner**: analyzes card outcomes and tweaks
+the REMAINING P1 card bodies to speed up production within the workers'
+128-iteration windows. Hermes stays coordinator of local code production.
+Claude's card-body edits make card bodies VOLATILE — re-read each board body
+immediately before unblock/dispatch; workers take the board body as the spec
+at dispatch time. Committed `docs/cards/P1.md` stays the canonical reference
+for conflicts, but Opus adjustments win for worker-facing instruction.
+
+**Observed changes (as of 23:55, not yet fully diffed):**
+- Commit `73ebbdbf` on main (author Claude, 23:48):
+  - `clippy.toml`: `allow-expect-in-tests = true` — fixes 33 of the 54 clippy
+    errors A1 hit at its first gate run (unwrap was allowed, expect was not).
+  - `AGENTS.md` rule 12: shared docs (`P1-CHECKLIST.md`, `ERRATA.md`) get
+    TARGETED edits only — own lines only, never rewrite/regenerate the whole
+    file; ERRATA append-only; `git diff` before commit must show only your
+    rows. Loop step 3: run crate clippy after each finished file.
+    → This directly addresses A1-R findings F1 (checklist rewrite w/ ~45
+    stale rows) and F2 (ERRATA deletions).
+- Board DB last written 23:51 — card-body tweaks applied; **exact contents
+  NOT yet verified (deliberately deferred)**.
+- A3 run 104 (started 23:17) is running off its ORIGINAL body (frozen at
+  22:12 dispatch). If run 104 walls at 128/128 again (worktree still clean
+  at 106/128 as of 23:49), any subsequent retry will pick up the NEW body
+  automatically.
+
+**Diff-survey checklist for the post-restart session (first task):**
+1. `git log --oneline 9b1bb2f7..main` — read every new commit in full.
+2. Dump all card bodies from kanban.db (sqlite `tasks` table) and compare
+   against `docs/cards/P1.md` sections + known prior state. Watch for: scope
+   fences, step reordering, budget hints, "tuned" markers.
+3. A1-F `t_24501173`: confirm its fenced F1+F2 scope now reflects AGENTS.md
+   rule 12 (fix = targeted row edits, not checklist reconstruction).
+4. A3 `t_87e3e79a`: note body changes before its next retry (if needed).
+5. Re-read each parked card body at unblock time (A1-F, A3-R, B1-R, B2-R,
+   B3-R) — do not dispatch from memory of the old bodies.
+
+## 00:00 — hourly check (cron): pause holding; A3 run 104 healthy at 43 min, wall watch on
+- **gpu0 = P1-A3 run 104 (pid 244254, since 23:17):** heartbeats ~61 s cadence,
+  fresh at 00:01 (last at :49, 6 s before check). Worktree still clean @
+  `521cc7ab`, NO new scratch artifacts since run 101's 23:16 tail probes
+  (spork_probe.py last write) — consistent with run 101's own shape (it wrote
+  nothing for its first ~55 min either; quiet spec-read/oracle-prep phase, then
+  probe burst near the budget end). Not stuck: process alive + heartbeats fresh.
+  **Wall watch:** run 101 spent 128 iters over 64 min → run 104 hits the budget
+  ≈ 00:20 if the pace holds. Per Michael's 23:57 rule (commit `a7569e30`):
+  if it walls at 128/128 again → PARK immediately (`hermes kanban schedule
+  t_87e3e79a`), NO auto-retry — the dispatcher will otherwise requeue it as it
+  did 101→104. If WIP landed before the wall, ground-truth resume note first
+  (A1/B3 pattern).
+- **Board unchanged vs 23:00:** A3 running; A1-F parked (p105), A1-R2 gated
+  (todo), A1-R blocked pending R2, B1-R/B2-R/B3-R/A3-R/GATE-HARDEN parked;
+  P1-I/P1-G gated. Nothing auto-dispatches.
+- **Node pid 12849:** tip **1,460,368** (1,460,325 @ 23:00), IBD=false — healthy.
+  Shared regtest env `run-1793140075` (5 nodes) still up. The `/tmp/p1-ft` strays
+  noted at 23:00 are gone (Michael's rtm-p1 session ended); nothing to clean.
+- Gateway log clean since 23:00 (no false pings / no unexpected deaths).
+- **Direction given: none. No intervention.**
+
+## 00:33 — P1-A3 run 104: GAVE UP at 128/128 (retries exhausted); board FULLY DARK
+- Run 104 (pid 244246, 23:17→00:33, 76 min) exhausted its 128-iteration budget
+  (iteration #116 at ~00:10 after the compression pause; last activity ~00:33).
+  Outcome `gave_up` — the dispatcher's retry budget for this card is now
+  EXHAUSTED (runs 101 + 104). Task t_87e3e79a is `blocked`: **no further
+  auto-retry will start.** This satisfies Michael's 23:57 ask (wall ⇒ stop,
+  he restarts the gateway pre-bed). Nothing to park.
+- **WIP LEFT ON DISK (big upgrade over run 101's zero):** 14 dirty files in
+  `.worktrees/p1-a3` (branch `wt/t_87e3e79a`, ff'd to main `ab608672`):
+  - 9 new rl-p2p modules (~1648 lines): mn.rs 407, payload.rs 254,
+    discovery.rs 255, session.rs 197, framing.rs 185, finality.rs 166,
+    cmd.rs 125, spork.rs 59; lib.rs rewired (43 lines)
+  - tests/: vectors.rs 295, framing.rs 133, passthrough.rs 73 (501 lines)
+  - fuzz/: p2p_frame target + Cargo.toml; Cargo.toml/lock deps updated;
+    .cards/P1-A3.owns present
+  - WIP may not compile — the run died mid-work at the cap (likely during
+    test/gate phase). Do NOT delete.
+- **Resume note posted on the task (kanban comment 83, 00:35):** cargo check
+  → fix → cargo test (3 test files exist) → `cargo xtask gate card --crate
+  rl-p2p --card P1-A3` → commit with `Card: P1-A3` trailer. Read the TUNED
+  card body (board DB 23:51) first.
+- **Board verified dark (sqlite, 00:35):** zero `running`, zero `ready`.
+  A3 + A1-R blocked; A1-F/B1-R/B2-R/B3-R/A3-R/GATE-HARDEN parked (scheduled);
+  A1-R2/P1-I/P1-G todo (gated). No worker-gpu processes alive.
+- Michael is restarting the gateway now (~00:33). Post-restart session:
+  follow resume step 0 (diff-survey of Claude's card-body tuning) then step 2
+  — unblock `t_87e3e79a` WITH the parked set so A3 resumes off its WIP + tuned
+  body (fresh 128 budget; WIP should make it fit comfortably).
+
+## 00:55 — post-restart verification (fresh session) + A3 run 105 RUNNING
+- **Correction to 00:33 section:** the "no further auto-retry will start"
+  statement was wrong — on gateway restart the dispatcher re-queued
+  t_87e3e79a (gave_up/retry state did not survive the restart). Run 105
+  (pid 315248) started 00:42:54 automatically. Michael ruled at 00:53:
+  **let it run** per Claude's updated notes (his analysis: WIP on disk +
+  tuned body should make it fit).
+- **A3 card-body diff-survey (resume step 0, A3 portion) — DONE.** Board
+  body vs `docs/cards/P1.md` baseline: restructured into explicit sections;
+  content identical; two NEW fences added by Claude:
+  1. **Provisioning note** — work on branch `wt/t_87e3e79a`; do NOT run the
+     Setup line or rename the branch (kills the setup-confusion trap that
+     likely burned iterations in runs 101/104).
+  2. **Contract section** — frozen Params, no `bitcoin` crate types, no new
+     deps without allowlist update.
+  No scope changes/cuts to A3 itself. (Other parked-card bodies still to be
+  re-read at unblock time — standing rule.)
+- **Run 105 status (00:55):** ~10/128, heartbeats fresh (~60 s cadence),
+  resuming per comment 83 — WIP intact (14 files), already editing
+  `Cargo.toml` (trimming a dep the dead run had added). No commits yet.
+- **WALL PROTOCOL STANDS (Michael's 23:57 ask):** if run 105 exhausts
+  128/128 again → `hermes kanban schedule t_87e3e79a` immediately, NO
+  auto-retry (re-queue-on-restart just demonstrated itself — do not repeat).
+  If it COMPLETES: verify commit on `wt/t_87e3e79a`, then unblock parked set
+  `t_24501173 t_fd30dae1 t_f948411d t_e780511c t_8dabb159`.
+- **Environment verified:** LLM :8000 → 200; regtest shared env
+  (run-1793140075, 5 nodes) alive; main @ 5278aad5, chain intact.
+  ⚠️→✅ p0-04 mainnet-watch node: was down (pid 12849); Claude relaunched
+  it 00:52 detached (pid 335457, same ports 18775/18776, 13 -addnode peers
+  on 10226). RPC auth fix (from Claude): Basic auth, username `__cookie__`,
+  password = hex in `.cookie` — NOT a Cookie header, NOT an empty user.
+  Verified 01:08: tip 1,460,400 (+32 since 00:00), IBD=false, 16 peers —
+  tip monitoring restored. Michael's rtm-p1 session nodes (/tmp/p1-ft) are
+  up again. NOTE: Claude is writing an "A3 re-cut" apply script — if it
+  lands mid-run, run 105 keeps its dispatch-time body; the re-cut applies
+  to any subsequent retry (volatile-body rule holds).
+- Board otherwise unchanged: A1-R blocked (review lifecycle); A1-F/B1-R/
+  B2-R/B3-R/A3-R/GATE-HARDEN parked; A1-R2/P1-I/P1-G gated todo.
+
+## 01:00 — hourly check (cron): A3 run 105 healthy on resume; p0-04 node revived by Claude
+- **gpu0 = P1-A3 run 105 (pid 315248, since 00:42:54):** ~18 min in; heartbeats
+  fresh (~60 s cadence — last ~3 min before check, mid-turn, normal). Resuming per
+  comment 83: WIP intact (14 dirty files, no commits yet, base `ab608672`). No new
+  scratch artifacts since run 101's 23:16 tail — expected: the resume is the
+  compile-fix/test/gate tail, not another oracle phase. **Wall watch stands** per
+  Michael's 23:57 rule (`a7569e30`): if run 105 hits 128/128 again →
+  `hermes kanban schedule t_87e3e79a` immediately, NO auto-retry. If it completes →
+  verify commit on `wt/t_87e3e79a`, then unblock parked set `t_24501173 t_fd30dae1
+  t_f948411d t_e780511c t_8dabb159`.
+- **Board unchanged vs 00:55:** only run = A3 (105); A1-R blocked (review lifecycle);
+  A1-F/B1-R/B2-R/B3-R/A3-R/GATE-HARDEN parked (scheduled); A1-R2/P1-I/P1-G gated
+  todo. Zero ready cards — no rebalance, no manual closes due.
+- **p0-04 node REVIVED:** pid 12849 died ~00:33 (00:55 note); **Claude (Opus co-work)
+  relaunched it detached** (~00:57) with same datadir + 12× `-addnode` — new
+  **pid 335457** (confirmed by Michael's 01:01 Discord msg). RPC healthy: tip
+  **1,460,397**, IBD=false, verificationprogress 0.9999994 — warm datadir caught up
+  in minutes. Keep running (may serve P1 captures).
+- Shared regtest env `run-1793140075` (5 nodes) still up. Gateway log clean since the
+  00:42 restart (only inbound: Michael 00:43 "do not start any cards yet" + 01:01
+  node-relaunch note — both consistent with the pause; run 105 was his explicit
+  00:53 "let it run").
+- **Direction given: none. No intervention.**
+
+## 01:30 — Claude's lane plan executed (both lanes live)
+Claude's `handoffs/2026-10-28-claude-lane-plan.md` **replaces resume step 3** of the
+22:24 PAUSE section (Michael has seen it; he asked for both GPUs kept busy).
+Executed 01:2x per the plan:
+
+- Reassigns: A1-F → gpu1, A1-R2 → gpu0 (re-review stays opposite its fix), B1-R → gpu1.
+  Unblockeds: A1-F, B1-R, B2-R, B3-R (A1-R2 stays gated until A1-F completes).
+- Lanes: **gpu1** = A1-F (RUNNING @01:29) → B1-R → A3-R (when A3 lands);
+  **gpu0** = A3 run 105 (~43/128 @01:13, compression cycle 01:28; Claude est.
+  done-or-capped ~02:00–02:15) → A1-R2 (auto-promotes) → B2-R → B3-R.
+  Verified both lanes claim (running=2, both agent.logs active).
+- B1-R caveat (Claude): reviewer is the same profile that built B1 (fresh
+  session) — read that verdict with that in mind.
+- Claude's in-flight changes (no gateway restart needed): 3 resume comments on
+  A3 (#84–86: BLS keys 48 B not 33, keyIDVoting 20 B not 16, spork format;
+  mnlistdiff DOES carry a PMT — the WIP code already has the right sizes, only
+  the run 101/104 notes were wrong); A3-R body gained a step-4b independent-verify
+  list; qwen-swarm **v1.9.1** installed (comments <1,900 chars; coordinator
+  CAP-HANDOFF rule); worker-side `setup_swarm` cap-handoff patch applies from
+  the next spawn (run 105 predates it).
+- **UPDATED TERMINAL PROTOCOL for run 105** (supersedes "park, no auto-retry"):
+  - Completed → verify (worktree git log/status, gate) → unblock A3-R t_fd30dae1 (gpu1).
+  - Hit cap = third failure → gives up, stays blocked, NO auto-retry. Then: (1)
+    post run 105's final message VERBATIM as CAP HANDOFF comments (v1.9.1 rule —
+    105 predates the patch, so I do it); (2) **ASK Michael before the re-cut**.
+    On go: `bash /mnt/d/Qwen3.8-27B/raptor-lite/handoffs/p1-a3-recut/apply_recut.sh <lane-that-frees-first>`.
+- Re-cut (staged, NOT applied; dir: `handoffs/p1-a3-recut/`): splits A3 into three
+  serial cards P1-A3-1/2/3 (p110, `dir` workspace `.worktrees/p1-a3`, same branch
+  `wt/t_87e3e79a`); WIP code stays ("make it compile and pass, don't rewrite");
+  script parks part 1, moves A3-R under part 3 (opposite lane), subscribes Discord,
+  comments the umbrella; close umbrella t_87e3e79a by hand after part 3.
+  Reference oracle: `parse_vectors.py` (byte-exact over ALL vectors on main).
+- Node: auth fix confirmed by Claude (`--user "$(cat .cookie)"` = Basic
+  `__cookie__:<hex>`); healthy at 1,460,398 / 16 peers (I verified 1,460,400
+  minutes later). Re-read the cookie after every node restart.
+
+## 02:10 — B1-R full cycle: verdict → fix → re-review ready (self-paced)
+- B1-R (t_f948411d, worker-gpu1): verdict **CHANGES REQUESTED**, single finding F1 —
+  `test-vectors/tx/asset_transfer.json` "source" line named the tx's own txid
+  (0cd8946b…) in the send-asset slot instead of the real asset id (fec6480f…; proven
+  via type8_newasset's create tx + both vout CAssetTransfer scripts + type9/10 payload
+  refs). Vector data genuine, driver already interpolates correctly — only the stale
+  provenance string was wrong. G0 re-run PASS, rubric all green. Blocked
+  changes-requested (legit review outcome, not a failure).
+- **PROCEDURAL NOTE (for Claude):** the reviewer then CREATED the fix pair itself —
+  t_ddebdded (P1-B1-F, gpu1) + t_af050229 (P1-B1-R2 FINAL, gpu0, parented to the fix;
+  P1-I still parented to B1-R). It worked correctly: fix on build lane, re-review on the
+  opposite lane, FINAL-round → human-escalation semantics. If that's not intended under
+  qwen-swarm v1.9.1, say so and I'll enforce coordinator-created pairs as in P0.
+- B1-F done in ~2.5 min: commit a3e8a52d on swarm/p1-b1 atop 04ea2e9f — one-line source
+  fix, verified byte-level. B1-R2 (t_af050229) READY on gpu0, queued behind A3 run 105.
+- Run 105: API call #95 @ 02:05 — inside Claude's done-or-capped window (~02:00–02:15);
+  terminal event expected soon.
+
+## 02:25 — A3 run 105 capped (3rd) → gave up; CAP HANDOFF posted; awaiting GO
+- Run 105 (pid 315248) hit 128/128 ~02:18 — third consecutive failure (101/104/105) →
+  dispatcher gave_up; t_87e3e79a now BLOCKED (no auto-retry). Per lane-plan protocol:
+  final message posted VERBATIM as CAP HANDOFF 1/2 + 2/2 (comments 92/93).
+- **End state is excellent**: cargo check clean; cargo test ALL GREEN (framing 11/11,
+  passthrough 6/6, vectors 5/5 byte-exact incl. the 174,199 B mainnet mnlistdiff + rebuilt
+  incremental + regtest, lib unit 1/1). Six root causes fixed this run: TxIn vin (48B→full
+  TxIn), cbTx extra-payload 0x80 var_bytes→0xFD compact, DynamicBitset trailing-padding
+  check removed, framing checksum vectors, 13-char→"getblockhash", bitmap cs-length push.
+- **Remaining tail (per final msg) = purely mechanical**: clippy -D warnings has 15
+  residual errors, all in test HELPER functions (vectors.rs: 40,68,72,74,101–102,120,122,
+  124,149,161–163,167; framing.rs:9) → unwrap/expect → if-let+panic!; then
+  `cargo xtask gate card --crate rl-p2p --card P1-A3`; single commit on wt/t_87e3e79a; done.
+  No research needed.
+- Worktree .worktrees/p1-a3: NO commits; 3 modified (Cargo.lock, rl-p2p/Cargo.toml,
+  lib.rs) + 12 new (cmd, cs, discovery, finality, framing, mn, payload, pmt, session,
+  spork, fuzz/, tests/, .cards/P1-A3.owns) — WIP intact, do not delete.
+- **DECISION NEEDED (Michael, two options):**
+  A) run apply_recut.sh (Claude's staged 3-card split, handoffs/p1-a3-recut/) — planned path;
+  B) unblock t_87e3e79a as-is — CAP HANDOFF now carries the exact tail; a fresh run can
+     plausibly finish lint tail + gate + commit in ONE 128 budget (101/104 died mid-fix;
+     105 reached green tests). Cheaper + faster if it holds.
+- gpu0 NOT starved: A1-R2 claimed (t_285ec43f running), then B1-R2 → B2-R → B3-R queued.
+- A3 stays BLOCKED until the decision; nothing else touches it.
+
+## 02:40 — A1 review cycle closed: R2 CLEAN, pair converged, A1+A1-F merged (ef7ea12d)
+- A1-R2 (t_285ec43f) verdict CLEAN: fix round b74129d2 verified (P1-CHECKLIST.md
+  byte-identical to independent rebuild from 479f176d; ERRATA history restored; worktree
+  clean).
+- Pair converged: original A1-R (t_e2a2f42a, changes-requested) completed by coordinator
+  with the R2 verdict → both A1 reviews now `done`.
+- Merged wt/t_f1ea61a9 (A1 7fdfda26 + A1-F b74129d2) to main as **ef7ea12d** (--no-ff).
+  Conflict in docs/spec/P1-CHECKLIST.md (both sides edited the count lines) resolved by
+  RECOMPUTING counts from the merged content, not picking a side: row-set audit proved
+  merged = main's rows minus A1's (8 body rows + summary row + its sub-table), multiset
+  exact. Final file: 36 total = 19 rl-primitives (block 1, special 4, tx 2, script 5,
+  address 6, sighash 1 — every `### file (n)` annotation audited against actual rows)
+  + 17 rl-core; summary card rows 6+11+1+1+6+3+8 = 36 ✓. One drift fixed: A1-F's rebuild
+  had re-derived the Gate-interaction prose "these N bodies" as the live count (51);
+  restored to the historical P0-06 freeze value 59 (base AND main both carried 59 — that
+  sentence documents the freeze, not a live count).
+- P1-I (t_29912ca0) parent status: A1-R done, A2-R done, A3-R scheduled (gated on A3 —
+  awaiting the recut-vs-tail-retry decision), B1-R blocked (awaits B1-R2), B2-R running,
+  B3-R running.
+- Lane rebalance: B3-R (first review, no lane affinity) reassigned gpu0→gpu1 — gpu1 was
+  starved after B1-R parked as a blocked verdict. Now gpu0 = B2-R → B1-R2; gpu1 = B3-R.
+  R2 opposite-lane rule intact (B1-R2 stays on gpu0, opposite its B1-F fix on gpu1).
+
+## 2026-10-28 03:02 — Hourly check (cron) — B2-R mid-review; B3-R CLEAN; A2 merge pushed; A3 awaiting Michael's recut decision
+
+- **A3 (t_87e3e79a): capped at run 105 (3rd failure), BLOCKED, CAP HANDOFF posted (cmt 92/93)** — as of 02:25;
+  still awaiting Michael's recut-vs-tail-retry decision (Option A = apply handoffs/p1-a3-recut/apply_recut.sh,
+  Option B = unblock + retry with a ground-truth resume note). A3-R (t_fd30dae1) stays scheduled (parent-gated);
+  GATE-HARDEN (t_eb79b420) stays parked (scheduled). Neither unblocked.
+- **P1-B2-R (run 110, gpu0, pid 394137): in flight, healthy.** Started 02:23:53; heartbeats steady ~61 s
+  (last seen 02:58:5x); no cargo at check instant (between phases); build worktree .worktrees/p1-b2 confirmed at
+  d528e415 + clean (G0 precondition per card). ~40 min elapsed is normal for a full cross-review (B1-R took ~45 min).
+  No intervention needed.
+- **P1-B3-R CLEAN @ 02:47 (run 112, gpu1)** — P1-B3 (b9a5bd62) approved: ADR-0003 HRP `raptor` re-verified against
+  Core develop@458a069 chainparams.cpp:234; WIF round-trips; oracle authenticity re-derived (mainnet 3-address corpus
+  byte-exact vs raptoreumd output; regtest txid 54e33350… re-checked against node RPC getrawtransaction);
+  LOCK 54→56; fresh G0 PASS. Pair converged — B3 merges at P1-I.
+- **P1-B1-R2 (t_af050229, gpu0): READY** — queued behind B2-R; final re-review of B1-F (a3e8a52d, F1 asset_transfer
+  source-line fix).
+- **main**: A2 merge fc1ed5b5 ([P1-A2] LLMQ finality + SML + special txs + CoinbaseV2) landed after the 02:40 push;
+  now pushed to the local bare (9b0b3383..fc1ed5b5). main == origin/main == fc1ed5b5.
+- Node pid 335457: tip 1,460,456 (+32 since 02:15), IBD=false, healthy.
+- Stale regtest env run-1793140075 (5 nodes, ~8.5 h) still up — optional cleanup, not touched.
+- P1-I (t_29912ca0) still parent-gated: B2-R running, B1-R blocked (awaits B1-R2 verdict), A3-R scheduled
+  (awaits the A3 decision). Nothing else to unblock.
+
+## 03:1x — B3-R CLEAN → B3 merged (d1021e68); A1-merge corruption found + repaired (afdfec94)
+- **B3-R verdict CLEAN** (t_8dabb159, gpu1 — the card I rebalanced there): fresh G0 re-run
+  PASS (83 lib + 10 integration); oracle authenticity triple-verified (node regtest vs
+  develop@458a069 with empty diff to reviewed source, JSON provenance strings, plus a
+  from-scratch Python reimplementation matching all 4 vectors on sighash/txid/low-S);
+  type-7 vExtraPayload fold confirmed line-by-line vs interpreter.cpp:1386; RFC6979
+  re-sign byte-identical across runs; non-blocking note: flag-variant vectors (NONE/SINGLE/ACP)
+  covered by source cross-check + unit tests only, per card spec.
+- **CORRUPTION FOUND (important):** while merging A2 I discovered **ef7ea12d (the A1 merge)
+  committed P1-CHECKLIST.md with unresolved conflict markers** — both sides of the three
+  count-line hunks present (44/51, 27/34), prose stuck at the branch value (51). The
+  recomputed-counts edit had been applied to a /tmp copy that was never written back to the
+  worktree before `git add`. The A2 merge inherited the broken file, and the hourly
+  monitoring session (which also commits/pushes to this repo) propagated it as its own A2
+  merge fc1ed5b5 before I caught it. No force-push used.
+- **Repair (afdfec94):** rebuilt the file from row-set ground truth — pre-A1 main (3b655f13)
+  minus A1 deletions minus A2 deletions — with data rows audited exact, all `### file (n)`
+  annotations regenerated from actual row counts, empty subsections pruned (special, tx),
+  count lines recomputed, P0-06 freeze prose restored to 59. Verified: 30 = 13 primitives
+  + 17 core, summary card rows sum to 30. ef7ea12d/fc1ed5b5 remain in history as artifacts;
+  tip is correct.
+- **A2 merged** (a19b0b05 + c5cea40d, review A2-R CLEAN; LLMQ finality + SML + special tx +
+  CoinbaseV2). **B3 merged as d1021e68** (b9a5bd62; clean auto-merge — B3 branch left
+  counters per B2 precedent; I recomputed: 29 = 12 primitives + 17 core, sighash section
+  pruned, summary sums to 29).
+- P1 builds now on main: A1+A1-F, A2, B1, B2, B3. Remaining: **B1-F (a3e8a52d) waits on
+  B1-R2 CLEAN** (queued on gpu0 after B2-R, which is running). A3 awaiting Michael's
+  recut-vs-tail-retry call.
+- **PROCEDURAL NOTE (for Claude + the hourly session):** before committing ANY merge with a
+  hand-resolved file, verify the WORKTREE file (not a /tmp scratch copy): grep for
+  `<<<<<<<`/`=======`/`>>>>>>>`, run the row/annotation audit on the staged blob
+  (`git diff --cached`), and confirm exactly one occurrence of each count line. The hourly
+  session shares this worktree and pushes — coordinate: if you see an uncommitted merge in
+  progress, note it and do not commit/push it.
+
+## 03:4x — B2-R CHANGES REQUESTED → fix pair (2nd self-created pair); fix on stale branch; R2 queued
+- **B2-R verdict CHANGES REQUESTED** (t_e780511c, gpu0): single blocking finding F1 — B2 build
+  commit d528e415 (merged long ago as b949a932) left all 11 P1-B2 checklist rows in
+  P1-CHECKLIST.md, against card DoD (P1.md:278 "remove 11 lines of yourself"). Same failure
+  mode A1-R caught (F1 there). Reviewer self-created the fix pair again (pattern now 2/2):
+  P1-B2-F t_388823a1 (gpu1) + P1-B2-R2 t_f2e0afac (gpu0, parent-gated on the fix).
+- **Coordinator intervention (too late, recorded):** the fix-card body (reviewer-authored)
+  reused the A1-F template — "work in the build's worktree (.worktrees/p1-b2 @ d528e415)" —
+  which only works for UNMERGED builds (A1 case). B2 is already merged, so that base is ~15
+  commits stale (missing the afdfec94 rebuild + d1021e68). I corrected the body + posted
+  comment 98 redirecting to the dispatcher worktree t_388823a1 @ 758c1c2a — but the worker
+  had already finished under the original body (commit landed 03:36, my comment 03:38).
+  Lesson: fix cards for ALREADY-MERGED builds must target current main (dispatcher worktree),
+  never the build branch.
+- **Fix commit 59bfdb26** (on wt/t_1fd79994, stale base d528e415): audited clean — exactly
+  11 detail rows + P1-B2 summary row deleted, 5 counter lines adjusted (59→48 total,
+  42→31 primitives, script 5→0, address 6→0), docs-only, G0 PASS (63 lib + 10 integration),
+  trailer Card: P1-B2-F, N1/N2 recorded-not-acted. Quirk: left the two now-empty subsections
+  (script.rs (0), address.rs (0)) — original body didn't require pruning.
+- **Next:** B2-R2 (t_f2e0afac, gpu0, free) re-reviews 59bfdb26. On CLEAN: merge
+  wt/t_1fd79994 → main; checklist conflict resolves via the standing ground-truth recipe
+  (current main 29 rows − 11 B2 data rows − 1 summary row = **18 = 1 primitives (block) +
+  17 core**; prune empty script.rs/address.rs subsections; counters 29→18, 12→1; keep the
+  "these 59 bodies" historical freeze prose). Code files auto-merge (B2's changes already in
+  main as identical hunks). P1-I then at 5/6; only A3-R remains (gated on Michael).
+
+## 03:5x — B1-F + B2-F both merged to main; 5 of 6 P1-I reviews done
+- **B1-R2 CLEAN** (t_af050229, gpu0): fix `a3e8a52d` scope-verified (1 file, 1+/1−, source line
+  now names real asset id `fec6480f…`, repro script passes, fresh G0 PASS 59 tests). Merged as
+  **d1b2fff9** (auto, single-line test-vector fix).
+- **B2-R2 CLEAN** (t_f2e0afac, gpu0; verdict in completion summary — no comment left this time):
+  `59bfdb26` byte-verified (12 row deletions + 5 counter edits, grep P1-B2 = 0, docs-only,
+  fresh G0 PASS 63+10). Merged as **e6c148fb**: checklist conflict resolved per standing
+  ground-truth recipe — B2 rows + script.rs/address.rs subsections + summary row out,
+  counts recomputed to **18 = 1 primitives (block) + 17 core**, annotations audited,
+  committed blob verified marker-free (post-ef7ea12d discipline).
+- **P1-I now 5/6:** A1, A2, B1, B2, B3 review cycles all closed. Only A3-R (t_fd30dae1)
+  remains — gated on A3, which is parked awaiting Michael's recut-vs-tail-retry call.
+- All P1 build work is on main (A1+A1-F, A2, B1+B1-F, B2+B2-F, B3). Both lanes idle.
+  GitHub push still deferred until after P1-I/P1-G (phase-1 tag on tip).
+- Card-body lesson (for Opus/Claude): reviewer-authored FIX cards for already-merged builds
+  must target the dispatcher worktree at current main, not the (stale) build branch/worktree.
+  The A1-F "work in the build's worktree" template only applies while the build is unmerged.
+
+## 04:0x — hourly check: swarm idle; two converged first-round reviews closed (bookkeeping)
+- Both lanes idle since 03:4x (B2-R2 finished 03:39). No running/ready cards, no worker
+  processes. Node pid 335457 healthy (tip 1,460,477, IBD=false).
+- Closed (coordinator): **P1-B2-R t_e780511c** and **P1-B1-R t_f948411d** — both sat blocked
+  (changes-requested) with fully converged fix cycles (B2-F 59bfdb26 → B2-R2 CLEAN → merged
+  e6c148fb; B1-F a3e8a52d → B1-R2 CLEAN → merged d1b2fff9; both on main @ 24b61a92). Board now
+  blocked-only: P1-A3 t_87e3e79a (parked, CAP HANDOFF).
+- P1-I (t_29912ca0) remains parent-gated on A3-R (t_fd30dae1) → 5/6 until Michael's
+  recut-vs-tail-retry call. No lane rebalance needed (no ready cards).
+- Stale regtest env run-1793140075 (5 nodes) still up — optional cleanup only.
+
+## 04:0x — B1-R + B2-R verdict records converged (both done); all 5 non-A3 P1-I parents formally closed
+- The two parked CHANGES-REQUESTED review cards (t_f948411d B1-R, t_e780511c B2-R) were
+  completed by a coordinator convergence sweep (03:53) with accurate summaries — same pattern
+  as A1-R (t_e2a2f42a, run 111): cycle closed via R2 CLEAN + fix merge. Verified summaries
+  against ground truth (fix commits, R2 verdicts, merge hashes all correct).
+- P1-I (t_29912ca0) parents: 5/6 done; gated only on A3-R (t_fd30dae1, scheduled).
+
+## 07:0x — A3 recut APPLIED (Michael's call: option A) — split live, Part 1 dispatching
+- Michael authorized option A (recut split) at 07:07; A3 freeze lifted. Ran the staged
+  `handoffs/p1-a3-recut/apply_recut.sh worker-gpu0` (planner-authored, idempotent).
+- New serial cards, all on worker-gpu0, sharing `.worktrees/p1-a3` (branch `wt/t_87e3e79a`,
+  run-105 WIP of ~2,200 uncommitted lines carries into them):
+  - **t_0c2e9813** P1-A3-1 — compile + framing (unblocked, READY → dispatching now)
+  - **t_5604c4b4** P1-A3-2 — clsig/isdlock/spork vectors (gated on -1)
+  - **t_f9350938** P1-A3-3 — mnlistdiff vectors + `cargo xtask gate card --crate rl-p2p --card P1-A3` (gated on -2)
+- P1-A3-R **t_fd30dae1** re-linked under part 3 (was under umbrella); stays on worker-gpu1 —
+  opposite lane from part 3, per rule. Umbrella t_87e3e79a stays blocked; close by hand after part 3.
+- All three cards subscribed to #kanban (1564046285882003687).
+- Comment 101 on t_0c2e9813 hands the worker run-105's verified end state (cargo check clean,
+  tests all green incl. 5/5 vectors byte-exact w/ PMT) so it converges on the actual tail —
+  15 clippy lints in tests/vectors.rs + tests/framing.rs — instead of re-doing the 51 compile
+  errors its body describes (body predates run 105).
+- Remaining P1 flow: A3-1 → A3-2 → A3-3 → A3-R (gpu1) → P1-I (t_29912ca0) → P1-G (t_4d7ad1c0,
+  phase-1 tag). GitHub push stays deferred until after P1-I/P1-G.
+
+## 08:00 — hourly check (cron): recut parts 1–3 all DONE; A3-R run 122 live on gpu1
+- **A3-1** (t_0c2e9813, gpu0) DONE ~07:33 — tail converged exactly as the CAP HANDOFF predicted:
+  15 clippy lints fixed across tests/vectors.rs + tests/framing.rs, committed as **d4236428**
+  "[P1-A3] rl-p2p: compile + framing (1/3)" on `wt/t_87e3e79a`.
+- **A3-2** (t_5604c4b4) DONE ~07:41 and **A3-3** (t_f9350938) DONE ~07:44 — both verification
+  passes on the same commit (no new code): clsig/isdlock/spork vectors byte-exact (incl. the two
+  hand-built 2020-era blocks) and mnlistdiff round-trips verified incl. the 174,199 B mainnet full
+  list; `cargo xtask gate card --crate rl-p2p --card P1-A3` **G0 PASS** (tests ok, deps/unsafe/
+  LOCK/owned-files ok); `cargo test -p rl-p2p` 26/26. Worktree `.worktrees/p1-a3` clean at d4236428
+  (verified this tick).
+- **Umbrella t_87e3e79a CLOSED by coordinator** (08:00) per the recut note "close by hand after
+  part 3" — superseded by the three parts; nothing runs under it anymore.
+- **A3-R** (t_fd30dae1, gpu1) unblocked 07:49, claimed as **run 122** (~07:50 start): reviewing
+  d4236428 against spec + the three part summaries; fresh heartbeats every ~60 s. Correct lane
+  (opposite part 3's gpu0), correct worktree discipline (reviews in own worktree). No direction
+  needed.
+- Node pid 335457 healthy: tip **1,460,605**, IBD=false (+70 since 06:00). Stale regtest env
+  run-1793140075 still up — optional cleanup only.
+- **Lanes:** gpu0 idle (no ready cards anywhere — chain shape, not starvation); gpu1 on A3-R.
+  P1-I (t_29912ca0) parent-gated **5/6**, unblocks when A3-R lands. P1-GATE-HARDEN t_eb79b420
+  stays parked (scheduled) for Michael. Next: A3-R verdict → P1-I → P1-G (phase-1 tag).
+
+## 11:5x — A3-R verdict: CHANGES REQUESTED (F1 version fields) — fix pair live (3rd self-created pair)
+- P1-A3-R (t_fd30dae1, gpu1) re-reviewed d4236428: everything PASS (fresh G0 green, 26 tests,
+  oracle ALL OK on every vector incl. 174,199 B mnlistdiff, all 4b layout claims vs Core
+  develop@458a069, no forbidden deps, Params frozen, trailer ok) — ONE blocking finding:
+- **F1:** session.rs `Version` = 9-field Bitcoin layout; Raptoreum Core sends 11 fields
+  (PushNodeVersion net_processing.cpp:496-499 appends mnauthChallenge uint256 + m_smartnode_connection
+  bool). Real-peer version frames carry 33 trailing bytes → rl-p2p rejects → handshake can't complete.
+  Receive path (net_processing.cpp:2377-2435) reads the optional tail "while bytes remain".
+- Reviewer self-created the fix pair (pattern now 3/3): **P1-A3-F t_6b4e3398** (gpu0, same
+  .worktrees/p1-a3 worktree @ d4236428 — correct base, A3 unmerged; TDD body: failing test
+  verbatim first, Core oracle pinned, "do not re-derive") — already RUNNING.
+  **P1-A3-R2 t_341683f3** (gpu1, parent-gated on fix — opposite lane from fix, per rule).
+- Coordinator actions done: both cards subscribed to #kanban (worker context can't mutate subs);
+  A3-R stays open — I close it with the R2 verdict once R2 returns CLEAN (convergence pattern,
+  same as A1-R/B1-R/B2-R). P1-I (t_29912ca0) parent-gated on t_fd30dae1 → unblocks then.
+
+## 12:1x — A3-R2 CLEAN → P1-A3 merged (261021f6) → ALL 6 P1 review cycles CLOSED → P1-I running
+- P1-A3-R2 (t_341683f3, gpu1) FINAL verdict: **CLEAN**. F1 fix 4c4b1665 verified against Core source:
+  optional receive chain mirrors net_processing.cpp:2377-2445 1:1 (send: PushNodeVersion 496-502);
+  fresh G0 PASS; 30/30 tests (version 4: 11-field byte-identical / smartnode=1 / truncated 10-field /
+  legacy 9-field round-trip); oracle ALL OK; frozen Params/rl-primitives 0-line diff.
+  R2 caught its OWN earlier repro error: CAddress is 30 B on the wire (CService 18 B = 16 B IP +
+  2 B BE port, protocol.h:370) — the F1 repro used 28 B + wrong varstr prefix; codec was always right.
+  Non-blocking N5: addr_me doc label is perspective-relative (record, don't act).
+- Merged wt/t_87e3e79a → main = **261021f6** (d4236428 + 4c4b1665; clean merge — new crate only;
+  committed-blob verified: session.rs 11-field chain + 30 B CAddress, tests/version.rs present). PUSHED.
+- t_fd30dae1 (A3-R) closed by coordinator with the R2 verdict (convergence pattern, 4th cycle:
+  A1/B1/B2/A3). All six P1 review cycles now formally done.
+- **P1-I (t_29912ca0) auto-promoted → running on gpu1.** P1-G (t_4d7ad1c0, phase-1 tag) queued behind.
+- After P1-G: Michael's step when home — `git -C ~/src/raptor-lite push github main --follow-tags`.
+
+## 09:0x — hourly check: P1-I run 127 nearly done — G1 PASS, tree clean, main at 0a6ec2f5 (on local bare)
+- **P1-I (t_29912ca0, gpu1, run 127):** all six P1 branches verified already in main (nothing left to merge);
+  worktree cleanup DONE — `git worktree list` = main checkout only, all wt/* refs deleted. Committed three
+  G1 gate fixes as **0a6ec2f5** (trailer `Card: P1-I`): rustdoc sibling link → `crate::` path, rl-p2p bare
+  path dep → `version = "0.0.0"` (cargo-deny wildcard), LOCK.sha256 regenerated (exactly 1 line:
+  asset_transfer.json 79967d56 → 7e949fa0, from B1-F's provenance reword; vector data untouched).
+- **G1 run 4: PASS** (08:59, G1_EXIT=0) incl. regtest E2E: tip chainlocked @185, fresh tx IS-locked in 0.5s.
+  0a6ec2f5 pushed to LOCAL bare origin (GitHub still deferred). Remaining DoD: kanban_complete only — worker
+  finishing; heartbeats fresh (~60 s), process 580708 alive.
+- Node pid 335457 healthy: tip **1,460,626**, IBD=false (+21 since 08:00). gpu0 idle — no ready cards
+  anywhere (chain shape: P1-G t_4d7ad1c0 sits on gpu1's lane, gated on P1-I). Stale regtest env
+  run-1793140075 still up (optional cleanup only).
+- **No direction needed.** Next: P1-I completes → P1-G auto-promotes (phase-1 tag, G2).
+
+## 2026-10-28 10:00 — hourly check (cron): P1-G run 129 live — cs.rs strict fix landed, gate run #7 in flight
+- **P1-I (t_29912ca0) DONE 09:04** (see 09:0x section): all 6 P1 branches on main, G1 PASS @
+  0a6ec2f5, worktrees+refs cleaned, pushed to local bare.
+- **P1-G (t_4d7ad1c0, gpu1):** run 128 (09:03→09:56) hit the 128 cap with a clean handoff — committed
+  4f899365 (gate wiring: fuzz-smoke.sh + ADR-0004 presence check); gate runs #1–#6 each surfaced and
+  fixed a real defect (stale regtest env; 3 fuzz-harness bugs; RawTx.tx_type u8→u16 truncating
+  Core's uint16_t nType; non-canonical compact-size in tx.rs; cs.rs leniency — crash 878e4c0f,
+  `getaddr` payload `0xFD 00 00`). **Run 129 (since ~09:56, proc 630693, heartbeats ~60 s)** applied
+  the cs.rs strict rejection (0xFD form <253 / 0xFE <0x10000 / 0xFF <0x100000000, matching
+  tx.rs/merkle.rs) + regression tests, formatted, and is mid **gate run #7** (`p1g_g2g.log`):
+  cargo-deny ok, deps 13-vs-30 allowlist ok, unsafe ok, 69 vectors vs LOCK ok, regtest E2E tip @170
+  chainlocked, fuzz-smoke 60 s × {header PASS, pmt running, p2p_frame queued} — zero crashes so far.
+  Uncommitted (by design): 3 fuzz targets + 2 .gitignore + 2 fuzz Cargo.lock; codec fixes
+  tx.rs/sighash.rs/cs.rs. After green: fill 3 report placeholders → reports/PHASE_1_REPORT.md →
+  3 commits (trailer `Card: P1-G`) → tag phase-1 → push main+tag to LOCAL bare ONLY → delete
+  RETRY-NOTES → complete.
+- **gpu0:** idle — no ready cards anywhere (P1-G is the last card; chain shape, not starvation).
+- Parked: **t_eb79b420 P1-GATE-HARDEN** (scheduled — Michael's call when home; post-P1-G).
+- Node pid 335457 healthy: tip **1,460,661**, IBD=false (+35 since 09:00). Regtest env
+  run-1793193607 (5 nodes) up since 09:20 — the gate's E2E leaves envs running by design
+  (`regtest down` first if a rerun hits premature-spend-of-future).
+- **No direction needed** — worker is tracking RETRY-NOTES exactly. Coordinator commits only this
+  doc to the main checkout while run 129 is live (worker's 3 commits + tag follow on top).
+- Next: P1-G lands → **phase-1 tag** on local bare → Michael's step when home:
+  `git push github main --follow-tags`.
+
+## 10:2x — P1-G DONE → `phase-1` TAG LANDED → PHASE 1 COMPLETE
+
+- Run 129 (retry after run 128 cap-died at 128/128) resumed from RETRY-NOTES-p1-g.md exactly:
+  cs.rs strict compact-size fix (crash `878e4c0f…` regressed clean), gate run 7/7 GREEN exit 0,
+  report filled (199 tests/38 bins, 69/69 vectors, E2E @170 chainlocked + 0.5 s IS lock,
+  fuzz-smoke 60 s × 3 zero crashes), 3 commits, tag, push.
+- **Commits:** `7a6a17b2` fuzz harness fixes → `aea16e8f` codec fixes (RawTx.tx_type u8→u16 +
+  non-canonical compact-size rejection) → `1cc83b55` report+tag. (Hourly progress commit
+  `a04a7479` interleaved; `4f899365` xtask wiring below.)
+- **`phase-1` → `1cc83b55`** (= origin/main = local main). RETRY-NOTES removed by the run.
+  Tree clean. All P1 cards done: builds A1/A2/A3/B1/B2/B3 + all reviews converged + P1-I
+  (integration, 3 G1 fixes @ `0a6ec2f5`) + P1-G.
+- Fuzz earned its keep: 2 real codec defects (tx_type width, 2 lenient compact readers)
+  would have shipped untested; both regression-tested now.
+- Parked: **t_eb79b420 P1-GATE-HARDEN** (unblock post-review — Michael's call).
+- **Michael's step when home: `git -C ~/src/raptor-lite push github main --follow-tags`**
+  (tip carries the phase-1 tag; phase-0 already tagged).
+
+## 11:00 — hourly check (cron): steady state — Phase 1 complete, board fully dark
+- **Board: zero running, zero ready, zero blocked.** Only non-done card is
+  **t_eb79b420 P1-GATE-HARDEN (scheduled/parked)** — Michael's call when home.
+- **No worker processes** (`managed_worker` none); last gateway activity = P1-G
+  completion notification 10:10. Nothing to direct, nothing to rebalance, no closes due.
+- **Repo:** main == origin/main (local bare) @ `afea08e6`; tags `phase-0`, `phase-1`
+  (= `1cc83b55`) on both. Main checkout clean; single worktree (main only — all
+  lane worktrees pruned by P1-I).
+- **Node pid 335457:** tip **1,460,690** (+29 since 10:00), IBD=false,
+  verificationprogress 0.9999982 — healthy, keep running.
+- Regtest env run-1793193607 (5 nodes, up since ~09:20) = P1-G gate E2E env left by
+  design — optional cleanup only, not touched.
+- **Direction given: none. No intervention.** Standing items for Michael when home:
+  GitHub push (`git -C ~/src/raptor-lite push github main --follow-tags`) +
+  GATE-HARDEN unblock-or-not decision.
+
+## 12:0x — GitHub sync landed + push-line docs fix (handoff step 1/3)
+- **GitHub now holds `main` + `phase-0` + `phase-1`** — Michael pushed 2026-10-28,
+  naming the tags explicitly (the documented `--follow-tags` form would NOT have
+  pushed them: phase tags are lightweight).
+- This commit fixes PLAN §10.6: push line is now
+  `git -C ~/src/raptor-lite push github main phase-N` (name the tag); one-time
+  `remote add github git@github.com:inodezRW/raptor-lite.git` marked done 2026-10-28.
+  P0.md/P1.md/PHASE_1_REPORT.md left untouched (history); every future P*-G card
+  body uses the corrected line.
+- Next: step 2 — dispatch t_eb79b420 P1-GATE-HARDEN on worker-gpu1 (fresh worktree
+  `.worktrees/p1-gate-harden`) + its review card on worker-gpu0; step 3 — write all
+  P2 card bodies into docs/cards/P2.md (no board cards until Claude + Michael sign off).
+
+## 12:3x — Steps 2+3 done: GATE-HARDEN dispatched + P2 card set drafted
+- **Step 2 (dispatch):** `t_eb79b420` (P1-GATE-HARDEN build) reassigned to
+  **worker-gpu1** and unblocked — running since ~12:12 in the fresh worktree
+  `.worktrees/p1-gate-harden` (branch `swarm/p1-gate-harden`, base `da6f59af`).
+  Dispatch comment (id 114) records the workspace override + the staleness warning:
+  findings date from phase 0 (`619d562f`), so the worker must RE-READ current files and
+  reproduce R2a/R2b/R3/R4 before acting. Review card **`t_44c44960`** created for
+  **worker-gpu0** (parent `t_eb79b420`, priority 16, workspace = the build's worktree;
+  no new branch, no commits on `swarm/p1-gate-harden`, nothing pushed). Both cards
+  subscribed to #kanban (`discord:1564046285882003687`) via `hermes kanban
+  notify-subscribe`. Lane inversion (build gpu1 / review gpu0) is one-off.
+- **Step 3 (draft):** all P2 card bodies written into **`docs/cards/P2.md`** (8 build
+  cards + 8 reviews + P2-I + P2-G, house style per P1.md). Phase-2 gate profile
+  (`xtask/src/gate.rs`) shapes P2-G: `fuzz-smoke` (wired in P1-G) + `mainnet-ro` (suite
+  does not exist yet — P2-G writes it, headers part) + `bench --check` (stub — P2-G
+  implements it). Key layout: A-lane on gpu0 A2→A1→A3→A4→A5 (A2 first so A1's peers
+  table rides its store framework); B-lane on gpu1 B1→B2→B3→B4; cross-lane reviews;
+  P2-I/P2-G on gpu1 at repo root. Residuals parked for P3: upstream-watch stub,
+  rl-electrum, all P3 rows.
+- **NO board cards created yet** — `docs/cards/P2.md` is pending Claude + Michael
+  sign-off; wave-1 dispatch (A2, B1, B2) happens only after `t_eb79b420` merges and
+  `t_44c44960` is CLEAN.
+- Next: watch GATE-HARDEN (hourly cron covers it); on merge + CLEAN review → create
+  board cards from P2.md, subscribe, unblock wave 1.
+
+## 13:0x — hourly check (cron): GATE-HARDEN build DONE, review CHANGES REQUESTED (F1), fix round dispatched
+- **t_eb79b420 (P1-GATE-HARDEN, gpu1) DONE ~12:41** — commit `d1c36fa2` on
+  `swarm/p1-gate-harden` (base `da6f59af`; xtask-only: checks.rs/toml.rs + new
+  tests/gate_harden.rs, 5 pinned red/green regressions). All five bypasses
+  reproduced pre-fix on the base, gated post-fix; G1 green at build time.
+- **t_44c44960 (review, gpu0) verdict ~12:58: CHANGES REQUESTED — single F1**:
+  residual R2b — array-form `[package] build = ["..."]` escapes unsafe-check
+  (`declared_target_paths` read the string form only; Cargo accepts the array
+  form; exit 0). Full repro + suggested fix on the card's comment; everything
+  else independently verified (diff shape, red/green pairs, gate_harden 5/5,
+  G1 genuinely green on HEAD, adversarial spot-checks, staleness audit —
+  nothing was declared stale).
+- **Arrival state 13:0x:** build worktree `.worktrees/p1-gate-harden` carried an
+  UNCOMMITTED WIP diff (+36/−6 in checks.rs) that implements the reviewer's
+  suggested F1 fix verbatim (string-or-array, fail-closed, Result propagated to
+  unsafe-check) — uncommitted, untested, no regression tests added; no worker
+  process alive.
+- **Dispatched (this tick):** **t_16075440** P1-GATE-HARDEN-F (worker-gpu1, p50,
+  READY — dispatcher pickup): verify the WIP against the F1 repro (must exit 1),
+  keep/repair, add unit test + pinned r2b-array red/green regression in
+  gate_harden.rs, G1 green, one commit trailer `Card: P1-GATE-HARDEN-F`.
+  **t_e9952f2d** P1-GATE-HARDEN-R2 (worker-gpu0, p49) parent-gated on
+  t_16075440 — auto-promotes when the fix lands; targeted F1-only re-verification;
+  self-provisions `/tmp/p1gh-r2` at the branch tip (t_44c44960 lesson: the
+  dispatcher worktree cut from main is ignored).
+- **Node pid 335457:** tip **1,460,750** (+33 since 12:00), IBD=false — healthy,
+  keep running.
+- **Repo:** main `7169448d` == local bare; `phase-1` `1cc83b55` / `phase-0`
+  `cdd965b1` on both; main checkout clean. GitHub already synced (12:0x); next
+  push owed after GATE-HARDEN lands on main.
+- **Board:** 59 done + t_16075440 ready (gpu1) + t_e9952f2d gated (gpu0).
+- **Next:** t_16075440 done + t_e9952f2d CLEAN → merge `swarm/p1-gate-harden`
+  into main, push local bare, cycle closed; P2 wave still awaiting Claude+Michael
+  sign-off (docs/cards/P2.md). If R2 comes back CHANGES REQUESTED → another fix
+  round on gpu1.
+
+## 13:2x — hourly check (cron): GATE-HARDEN cycle CLOSED (R2 CLEAN → merged), duplicate-dispatch incident resolved
+- **Live session had already dispatched the canonical pair at 13:01** (missed by
+  this check's stale board read at ~13:05): **t_bc9724b9** (P1-GATE-HARDEN-F1,
+  gpu1) ran 13:01–13:11 and landed the F1 fix at tip **`8484f6b5`** on
+  `swarm/p1-gate-harden` (string-or-array + fail-closed, unit test + pinned
+  `r2b_f1` regression; pre/post repro exit 0→1; G1 PASS incl. regtest E2E;
+  gate_harden 6/6, gate_enforcement 6/6, unit 14/14; clippy+fmt clean; xtask-only;
+  trailer `Card: P1-GATE-HARDEN-F1`; worktree clean). Its gated R2 **t_455a0649**
+  (gpu0) ran 13:12–13:18: verdict **CLEAN** — independent re-verification of the
+  F1 repro (pre-fix `d1c36fa2` binary → exit 0; post-fix `8484f6b5` → exit 1
+  flagging `crates/probe/elsewhere/probe.rs:3`; string form identical; extra
+  fail-closed probe `build=[...,42]` → clean error, no panic), red/green pair
+  confirmed on the new pinned test, gate_harden 6/6 + unit 14/14, diff audit
+  `da6f59af..8484f6b5` = 2 commits / 3 files, xtask-only (+885/−48), frozen
+  crates/ untouched, no new deps, both trailers present, read-only rules held,
+  review trees removed.
+- **COORDINATOR MERGED (this tick):** `swarm/p1-gate-harden` → main, merge
+  commit **`abb75e37`** (clean, no-ff; brings d1c36fa2 + 8484f6b5, xtask-only),
+  pushed to LOCAL BARE only (`df0ba2ec..abb75e37`). GATE-HARDEN cycle fully
+  closed: build → review (CHANGES REQUESTED, F1) → fix → R2 CLEAN → merge.
+  Worktrees cleaned: `.worktrees/t_44c44960-review`, `.worktrees/p1-gate-harden`
+  removed; `/tmp/p1gh-f1-base` (fix-round leftover flagged in the R2 verdict)
+  moved to scratch for auto-prune. Branch `swarm/p1-gate-harden` kept
+  (reference); `phase-1` tag untouched (`1cc83b55`).
+- **Incident (own error, contained):** this check's board read at ~13:05 was
+  STALE (pre-13:01 view) — it did not show the live session's t_bc9724b9/
+  t_455a0649, so I dispatched duplicate cards **t_16075440** (fix, gpu1) and
+  **t_e9952f2d** (R2, gpu0, parent-gated). Detected at 13:12 when run 133 was
+  seen running `cargo xtask gate workspace` in the shared build worktree (R2's
+  read path). Verified the branch tip was still exactly `8484f6b5` with a clean
+  tree (no duplicate commit made), then aborted run 133 at 13:16 before any
+  commit could land. Both duplicates archived with reasons on the cards
+  (t_16075440 blocked→archived: "superseded … do not requeue"; t_e9952f2d
+  archived: duplicate of t_455a0649). Lesson: re-read the board IMMEDIATELY
+  before any dispatch in this check, and cross-check created card IDs against a
+  fresh list after creating them (concurrent live-session writes can race).
+- **Node pid 335457:** tip **1,460,764** (+47 since 12:00), IBD=false — healthy,
+  keep running. No worker processes left running; no cargo active.
+- **Board:** fully dark again — all cards done/archived (62 total incl. 2
+  archived duplicates).
+- **Next / standing for Michael when home:** GitHub push now owes main through
+  `abb75e37` (+ `phase-0`/`phase-1` tags): `git -C ~/src/raptor-lite push github
+  main --follow-tags`. P2 wave (docs/cards/P2.md, 8+8+I+G) still awaiting
+  Claude+Michael sign-off before board cards are cut.
+
+## 14:00 — hourly check (cron): steady state — board fully dark, GATE-HARDEN merged, awaiting Michael
+- **Board:** fully dark — all 61 cards done (2 duplicate cards archived). Zero
+  running/ready/blocked. No worker processes (`managed_worker` none), no cargo active.
+- **Repo:** main == origin/main (local bare) @ `530bd446` (GATE-HARDEN merge
+  `abb75e37` + docs); `phase-1` @ `1cc83b55`, `phase-0` @ `cdd965b1` on both. Main
+  checkout clean; single worktree (main only). GitHub already synced at 12:0x but
+  main has moved since — push below still owed.
+- **Node pid 335457:** tip **1,460,779** (+15 since 13:2x), IBD=false,
+  verificationprogress 0.9999995 — healthy, keep running.
+- **Regtest env run-1793207928** (5 mocktime nodes, up since ~13:18) = the
+  GATE-HARDEN final G1's E2E env, left running by design — optional cleanup only,
+  NOT touched (same convention as run-1793193607, whose nodes are now gone; Oct 26
+  husk dirs run-1792992* have no processes). If a future gate rerun hits
+  premature-spend-of-future, `cargo xtask regtest down` first.
+- **Direction given: none. No intervention.** Nothing to rebalance (no ready
+  cards anywhere), nothing to unblock, no closes due.
+- **Standing for Michael when home:** GitHub push owes main through `abb75e37`
+  plus the lightweight tags named explicitly (`--follow-tags` does NOT carry them
+  — corrected line per PLAN §10.6 fix at 12:0x):
+  `git -C ~/src/raptor-lite push github main phase-0 phase-1`. P2 wave
+  (docs/cards/P2.md, 8+8+I+G) still awaiting Claude+Michael sign-off before board
+  cards are cut.
+
+## 15:00 — hourly check (cron): steady state — board fully dark, node healthy, awaiting Michael
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes, no cargo active.
+- **Node pid 335457:** tip **1,460,799** (+20 since 14:00), IBD=false,
+  verificationprogress 0.99999978 — healthy, keep running.
+- **Repo:** main == local bare @ `cc06455f` (14:00 tick note); working tree clean,
+  no new commits since last tick.
+- **Regtest env run-1793207928:** still up by design (GATE-HARDEN G1 E2E env) —
+  not touched.
+- **Direction given: none. No intervention.**
+- **Standing for Michael when home:** same as 14:00 — GitHub push owes main
+  through `abb75e37` + tags `phase-0`/`phase-1` named explicitly; P2 wave awaits
+  sign-off.
+
+## 16:00 — hourly check (cron): steady state — board fully dark, node healthy, awaiting Michael
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked/scheduled.
+  Both lanes free; no worker processes, no cargo active.
+- **Node pid 335457:** tip **1,460,833** (+34 since 15:00), IBD=false — healthy,
+  keep running.
+- **Repo:** main == local bare @ `d52ec29f` (15:00 tick note); working tree clean,
+  single worktree (main only).
+- **Regtest env run-1793207928:** still up by design (GATE-HARDEN G1 E2E env) —
+  not touched.
+- **Direction given: none. No intervention.** Nothing to rebalance (no ready
+  cards anywhere), nothing to unblock, no closes due.
+- **Standing for Michael when home:** same as 15:00 — GitHub push owes main
+  through `d52ec29f` (tags `phase-0`/`phase-1` already on GitHub since the 12:0x
+  sync); P2 wave (docs/cards/P2.md, 8+8+I+G) still awaiting Claude+Michael
+  sign-off before board cards are cut.
+
+## 16:2x — P2.md revised per Claude's changes-request (handoff 2026-10-28-message-to-hermes-p2-review.txt)
+Claude reviewed `docs/cards/P2.md` (CHANGES REQUESTED). All findings verified
+against the tree before applying — nothing taken on faith:
+- **Graph/parents fixed:** A2 owns the `peers` table (schema-only; writer =
+  A1-2/A5-1); A3 parent = **A2-R** (not A1-R); A5-1 parents = A1-R + A4-R;
+  B4 parents = B1-R + B2-R + **B3-R** (restore_wallet routes into B3's
+  importers); P2-I parents = all ten review cards by name.
+- **Card count 8+8 → 14 builds + 10 reviews + I + G:** A1 split (A1-1
+  transport+probe / A1-2 PeerManager+seeds, one worktree, one review), A5 split
+  (A5-1 driver / A5-2 gen_checkpoints / A5-3 mainnet-ro.sh), B4 split (B4-1
+  Core v0 / B4-2 cli v0) — serial parts share a worktree, one review after the
+  last part (P1 A3-1/2/3 pattern).
+- **A3:** `check_pow` implemented in place in `rl-primitives/src/block.rs` (row
+  74; no `pow/check.rs`); byte order corrected — `target_from_bits` returns
+  **big-endian**, `Hash256::inner()` little-endian → compare in BE; nBits
+  negative/zero/overflow guards fail closed.
+- **B4 row list corrected:** rows 482/487/504/509/514/519 + **546**
+  (receive_address moved from P3-B4: next unused external, local only);
+  492/497/526–574 stay stubbed. 24-word mnemonic per Core `hdchain.cpp:92`
+  (`CMnemonic::Generate(256)`).
+- **Off P2-G:** `mainnet-ro` → P2-A5-3 (lane A), `bench --check` → P2-BENCH
+  (lane B, implements the `dispatch.rs` stub against §2.3 budgets); P2-G is
+  only gate run + `reports/PHASE_2_REPORT.md` + tag.
+- **Facts fixed:** dep pins verified (chacha20poly1305 0.11, secp256k1 0.29,
+  argon2 0.6, rusqlite 0.41 — reuse, no k256); spec citations now point at
+  existing files (`13-hd-wallets.md`, `14-peers-seeds.md` — no
+  16-hd-derivation/17-configuration); PROGRESS 11:35 network rule reworded
+  (peer-port rule, not firewall; ElectrumX :50001 allowed for A5-2); report
+  path `reports/` (was docs/).
+- **Workspace convention codified:** first part `--workspace worktree:<path>`,
+  later parts + reviews `--workspace dir:<same path>` (P1 evidence: A3 parts,
+  A1-R2, GATE-HARDEN-F1 all landed exactly where dispatched) — pre-provision
+  step deleted.
+Staged sizes measured: all 14 build-card bodies (card + common block) ≤ 5,517
+chars < 7,500 cap. Base `main @ b7dc0318`. **Status: awaiting Claude
+re-verification + Michael sign-off — no board cards cut.** Wave 1 at sign-off:
+A2, A1-1, B1, B2.
+
+## 17:00 — hourly check (cron): steady state — live session landed the P2 rewrite (ae59809f); 2nd Claude note queued
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes (`managed_worker` none), no cargo active.
+- **Live-session activity since 16:00:** Michael directed the live Discord
+  session (16:10) to act on Claude's P2 changes-request; the session applied it
+  and committed **`ae59809f`** (P2.md rewrite: 14 builds + 10 reviews + I + G,
+  parent graph + workspace convention per note 1) to main, pushed to LOCAL
+  bare. main == local bare @ `ae59809f`; working tree clean; single worktree
+  (main only).
+- **GitHub:** per Michael 16:45 ("Push is done 🙂") GitHub main is synced at
+  `ae59809f` — NOT verified from this cron context (no SSH agent in the cron
+  session); low risk, next live session can confirm.
+- **Node pid 335457:** tip **1,460,863** (+30 since 16:00), IBD=false —
+  healthy, keep running.
+- **Stray processes (not touched):** 6-node regtest cluster `/tmp/p3-rerun`
+  (`~/src/rtm-p3/src/raptoreumd`, mocktime, up ~17:00) = Michael's rtm-p3
+  session — same convention as rtm-p1/rtm-p2: do not kill, do not count.
+  Regtest env run-1793207928 (GATE-HARDEN E2E) has exited since ~16:00 —
+  nothing left to clean up.
+- **Queued for the live session:** Claude's SECOND P2 note
+  (`handoffs/2026-10-28-message-to-hermes-p2-review-2.txt`, 16:43) — verdict:
+  card STRUCTURE clean at `ae59809f`, but card *content* (scope/oracle text)
+  needs a second round: restore per-card scope/oracles from `c4366755`
+  (which matched PLAN), apply only note-1's structural changes; key items:
+  A2 = 80-byte headers + full HeaderChain duties (linkage, chainwork, most-work
+  fork choice, pin hook, sqlite tables per PLAN 468, no `blocks` table); A1
+  seeds = no explorer API (DNS seed lbdn.raptoreum.com + curated 10226 peers +
+  getpeerinfo); A3 overflow = Core's exact SetCompact rule; A4 = per-header
+  DGW nBits check + PLAN §5.5 policy (TIP_WINDOW 720, params FINALITY_DEPTH 6 /
+  CL_LIVE_WINDOW 24 / MIN_TIP_PEERS 3 / TIP_WINDOW 720 / SAMPLE 32); A5-1 =
+  PLAN sync start points + 2000-header getheaders. "Do not create cards yet."
+  Michael handed it to the live session at 16:45.
+- **Direction given: none** (cron scope — no workers to direct). No rebalance,
+  no unblock, no closes due.
+- **Standing for Michael/Claude:** P2 wave still unsigned — after the content
+  fix round, Claude re-verify + Michael sign-off, then board cards cut
+  (wave 1: A2, A1-1, B1, B2).
+
+## 18:00 — hourly check (cron): steady state — P2 round-2 content revision in flight in the main checkout
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes (`managed_worker` none), no cargo active.
+- **Live session (since 17:00):** the P2 **round-2 content fix** (Claude note 2)
+  is in progress — `docs/cards/P2.md` rewritten in the main checkout
+  (+637/−453, UNCOMMITTED at check time, mtime 18:00:50): keeps note-1's
+  structure, restores per-card scope/oracles from `c4366755`, applies note 2's
+  13 corrections (A2 80-byte records + HeaderChain duties; A1 seeds via DNS
+  lbdn.raptoreum.com; A3 Core SetCompact overflow; A4 per-header DGW + TIP_WINDOW
+  720 policy; A5-1 sync start points; B4-1/2 split). The live session commits
+  when done — cron did NOT touch or commit that file (this tick commits
+  PROGRESS.md by explicit path only).
+- **Node pid 335457:** tip **1,460,899** (+36 since 17:00), IBD=false,
+  verificationprogress 0.99999985 — healthy, keep running.
+- **Michael's rtm-p3 session:** the 6-node `/tmp/p3-rerun` cluster has exited
+  (dir remains — left per rtm-pN convention; no processes).
+- **Direction given: none.** Nothing to rebalance, no unblocks, no closes due.
+- **Standing for Michael/Claude:** after the round-2 P2 revision commits →
+  Claude re-verify + Michael sign-off → board cards cut (wave 1: A2, A1-1, B1,
+  B2).
+
+## 19:00 — hourly check (cron): steady state — P2 now through review round 3 (0d35b301); board still dark
+- **Board:** fully dark — all 61 cards done. Zero running/ready/blocked. Both
+  lanes free; no worker processes (`managed_worker` none), no cargo active.
+- **Live session (since 18:00):** the round-2 content fix committed as
+  **`75a5657e`** (docs/cards/P2.md per Claude note 2), and Claude's **round-3
+  targeted fixes landed as `0d35b301`** (+172/−106, P2.md only) — main == local
+  bare @ `0d35b301`; working tree clean; single worktree (main only). No board
+  cards cut yet — sign-off still pending (same gate as before).
+- **Node pid 335457:** tip **1,460,927** (+28 since 18:00), IBD=false,
+  verificationprogress 0.99999995 — healthy, keep running.
+- **Strays:** none — rtm-p3 `/tmp/p3-rerun` cluster remains exited (dir left per
+  convention); no leftover regtest envs.
+- **Direction given: none.** Nothing to rebalance, no unblocks, no closes due.
+- **Standing for Michael/Claude:** P2 card set is now through three Claude review
+  rounds (ae59809f → 75a5657e → 0d35b301). Final step: Claude re-verify +
+  Michael sign-off → board cards cut (wave 1: A2, A1-1, B1, B2).
+
+## 20:00 — hourly check (cron): steady state — P2 board card set CUT (26, parked blocked); sign-off still the gate
+- **Board:** 93 total = 61 done + 6 archived + **26 P2 cards** — zero
+  running/ready. Both lanes free; no worker processes (`managed_worker`
+  none), no cargo active.
+- **Since 19:00 (live session):** `08339b2e` (19:20, P2 common block — review
+  cards are read-only: skip merge/commit steps, base checked via `git log -1` /
+  `merge-base --is-ancestor`), then the **P2 board card set was cut 19:25–19:26
+  from `docs/cards/P2.md`**: 14 builds + 10 reviews + P2-I + P2-G, all parked
+  `blocked` (`initial_status`) = the sign-off gate. Lane shape per spec: A-builds
+  gpu0 / B-builds gpu1, every review on the opposite lane (cross-review
+  independence held), P2-I/P2-G on gpu1. Wave 1 ids: A2 `t_c69b7923`, A1-1
+  `t_a342dd1e`, B1 `t_9eb55a65`, B2 `t_2ddd4bc9`. main == local bare @
+  `08339b2e`; working tree clean; single worktree (main only).
+- **Node pid 335457:** tip **1,460,958** (+31 since 19:00), IBD=false — healthy,
+  keep running.
+- **Direction given: none.** Nothing to rebalance (no ready cards), nothing to
+  unblock, no closes due.
+- **Standing for Michael/Claude:** cards are cut but PARKED — on sign-off
+  (Claude re-verify + Michael), unblock wave 1 (A2, A1-1, B1, B2); the rest stay
+  parent-gated/parked. Do not unblock preemptively.
+
+## 22:00 — hourly check (cron): P2 wave 1 LIVE on both lanes — sign-off gate cleared 21:54; host rebooted ~21:49
+- **Board:** 93 total = 61 done + 6 archived + 26 P2 — now **2 running / 2 ready**:
+  P2-A2 t_c69b7923 (gpu0, run 136, since 21:55) and P2-B1 t_9eb55a65 (gpu1, run 137,
+  since 21:55) RUNNING; P2-A1-1 t_a342dd1e (gpu0, p96) + P2-B2 t_2ddd4bc9 (gpu1, p98)
+  READY — auto-promote when A2/B1 land (lane concurrency 1).
+- **Since 20:00 (live session):** the sign-off gate cleared — comment "UNBLOCK: P2
+  sign-off — releasing wave 1" (21:54:56) unblocked wave 1; dispatcher cut
+  `.worktrees/p2-a2-store` + `.worktrees/p2-b1-store` (branches swarm/*, base main @
+  5c738c77) and claimed both runs at 21:55.
+- **WSL VM rebooted ~21:49** (uptime 16 min at check) — same pattern as the Oct 26
+  17:02 reboot. Mainnet node back: pid **920** (was 335457), same datadir
+  ~/.cache/raptor-lite/p0-04-node, same 12× -addnode line, tip **1,461,016** (+58
+  since 20:00), verificationprogress 0.9999993 — healthy and advancing (no IBD field
+  at this tip = caught up). Worker processes came back clean (pids 2103/2112).
+- **Workers:** A2 (gpu0) ~10 min in — worktree still clean, early spec-read/TDD phase
+  (headers.dat + chain.sqlite + HeaderChain card); heartbeats ~60 s, fresh. B1 (gpu1)
+  same age, already implementing — rl-store Cargo.toml dep block + new error.rs +
+  .cards/P2-B1.owns (wallet DB + vault card); heartbeats fresh. Both on the correct
+  cards, no drift, no stuck signals (stuck = process gone OR 90+ min silent — neither).
+- **Direction given: none.** No rebalance (both lanes busy), no unblocks owed (wave 2
+  is lane-gated behind A2/B1), no closes due (no review pairs yet — A2-R t_a73d63af /
+  B1-R t_41026714 still gated).
+- **Repo:** main == local bare @ `5c738c77`; main checkout clean; worktrees = main +
+  p2-a2-store + p2-b1-store.
+- **Standing for Michael:** no new asks — GitHub sync was completed 16:45 (@
+  ae59809f); next GitHub push becomes owed once wave 1 merges onto main.
+
+## 23:00 — hourly check (cron): wave-1 handoff — B1 DONE (`9d8f0318`), B2 live; A2 in checkpoint-oracle phase
+- **P2-B1 (t_9eb55a65, gpu1, run 137) DONE 22:31** — commit **`9d8f0318`** on
+  `swarm/p2-b1-store` (base ff'd to `e3a78017` pre-commit per the card recipe):
+  rl-store is the secrets-at-rest layer — wallet.sqlite schema (WAL, A2-style
+  schema_version ledger), Argon2id→XChaCha20-Poly1305 encrypted vault, portable
+  backup; G0 green per the completion summary.
+- **P2-B1-R (t_41026714, gpu0, p83) auto-promoted → READY** — workspace_kind=dir
+  at `.worktrees/p2-b1-store` (the build worktree itself — no stale-base risk),
+  opposite lane from B1 ✓. Queued behind A1-1 on gpu0.
+- **P2-A2 (t_c69b7923, gpu0, run 136, since 21:55, ~70 min):** checkpoint-oracle
+  phase in scratch `p2a2/` — fetch 22:17; `scan_blocks.py` failed 22:25 ("only
+  reached chain height -1"), recovered via `fetch_final.py` →
+  `checkpoint_data.json` @22:38 (Core's 5 checkpoints pulled from the live node
+  over cookie-auth RPC); `work_probe.py` @22:48 pinning the exact per-block work
+  formula (bits→target verified against the node). Heartbeats fresh ~60 s,
+  process alive (pid 2103), last artifact ~16 min old — NOT stuck (90-min rule).
+  Worktree clean at base = normal, vectors-before-code ordering.
+- **P2-B2 (t_2ddd4bc9, gpu1, run 138, since 22:31):** implementing the key layer —
+  rl-wallet dep block + `src/keys/` (mnemonic/derivation/watch-only/imported/gap)
+  + `test-vectors/keys/` generated with the cached raptoreumd (regtest oracle
+  shut down cleanly 22:52; mainnet `-connect=0` oracle 23:00); heartbeats fresh,
+  process alive (pid 20481). Uncommitted WIP by design (one commit at DoD).
+- **Lanes:** gpu0 = A2; ready queue A1-1 (t_a342dd1e, p96, worktree
+  `p2-a1-transport`) → B1-R (p83). gpu1 = B2; A2-R (t_a73d63af, dir-kind at
+  `p2-a2-store`) auto-promotes when A2 lands. Both lanes busy — no rebalance;
+  B1-R stays on gpu0 (cross-review independence, never toward the builder).
+- **Node pid 920:** tip **1,461,041** (+25 since 22:00), verificationprogress
+  0.9999998, IBD=false — healthy, keep running.
+- **Repo:** main == local bare @ `e3a78017` (this tick's note commits on top);
+  worktrees = main + `p2-a2-store` (clean @ base) + `p2-b1-store` @ `9d8f0318`
+  + `p2-b2-keys` (active WIP).
+- **Ops note:** this tick's kanban_list payload garbled A2's id once (rendered
+  `t_c69b7813`, priority 100→90); board DB + kanban_show agree A2 =
+  **t_c69b7923** — trust the DB / show over list renders when they disagree.
+- **Direction given: none.** No unblocks owed (A2-R parent-gated on A2), no
+  closes due (no converged review pair yet).
+- **For Michael:** no new asks — GitHub sync done 16:45; next push owed when
+  wave 1 merges onto main.
+
+## 02:00 — hourly check (cron): B2 landed (`871e48db`) after 3rd attempt; A2 run 142 mid compile-fix loop
+- **P2-B2 (t_2ddd4bc9, gpu1) DONE 00:02** — 3rd attempt (run 141, started 23:56)
+  landed the mechanical tail from its 138/139 cap handoffs: Hash160
+  reversed-byte fix → build → test → 50 vectors locked → commit **`871e48db`**
+  on `swarm/p2-b2-keys` ("[P2-B2] rl-wallet: keychain — BIP39/32/44 + watch-only
+  + imported ingest"); worktree clean. The 00:00 watch item (third 128-cap →
+  park + escalate) resolved without escalation.
+- **P2-A2 (t_c69b7923, gpu0, run 142, since 01:08, ~55 min):** 3rd attempt (136
+  and 140 both capped). All source/test files now written (store + chain +
+  8-vector roundtrip + proptest forks; memmap2 dropped for std::fs — ERRATA
+  entry added), in the compile-fix loop on the two knowns from the run-140
+  handoff (chain_forks `proptest!` regression + one stale assert). Heartbeats
+  fresh ~60 s, process alive. Tail is short — should land this run; if run 142
+  caps a 3rd time → park + escalate to Michael per the P2 cap rule.
+- **Lanes:** gpu1 idle BY DESIGN — its next card A2-R (t_a73d63af) auto-promotes
+  when A2 lands. gpu0 ready queue: A1-1 (t_a342dd1e, p96) → B1-R (t_41026714,
+  p83) → B2-R (t_995bb146, p81, just promoted by B2's completion); B3
+  (t_f6bfb15b) stays parent-gated on B2-R. Cross-review placement intact
+  (B1-R/B2-R on gpu0, opposite their gpu1 builds) — no rebalance.
+- **Node pid 920:** tip **1,461,132** (+91 since 23:00; +53 since 00:00),
+  verificationprogress 0.9999998 — healthy, keep running. A transient regtest
+  raptoreumd (18555/18556) seen earlier has exited; mainnet node is the only
+  raptoreumd running.
+- **Repo:** main == local bare @ `eef75b98`; wave-1 branch commits (B1
+  `9d8f0318`, B2 `871e48db`) await CLEAN reviews before merge; A2 uncommitted
+  by design (one commit at DoD).
+- **Direction given: none.** A2 is tracking the precise run-140 handoff with no
+  drift; no unblocks owed, no closes due (no converged review pair yet).
+- **For Michael:** no new asks — next GitHub push still owed when wave 1 merges.
+
+## 04:00 — hourly check (cron): A2 landed (`1bb2ee2b`) — coordinator mechanical-tail takeover after 3rd cap
+- **P2-A2 (t_c69b7923, gpu0) DONE 04:0x** — run 142 (started 01:08) hit 128/128 a 3rd time at 02:09;
+  dispatcher auto-parked it (gave_up after 3 failures). Per cron step 6 + the standing escalation, the
+  coordinator took over the mechanical tail: verified the on-disk tree matched handoff 3 (all files
+  present; the only outstanding gate failure — the "unsafe" doc token at headers_dat.rs:8 — was already
+  reworded by the worker), ff-merged origin/main (eef75b98→d51c8949, docs-only), ran the gate once →
+  **G0 PASS** (tests 15+7+7+7 green; deps/unsafe/ignore/vectors/owned-files ok, 19 files in globs),
+  committed **`1bb2ee2b`** on `swarm/p2-a2-store` with the worker's verbatim message; tree clean. All
+  implementation/tests were the workers' own (runs 136/140/142) — the takeover was merge + gate + commit
+  only. The 02:00 escalation watch item resolved without operator input.
+- **P2-A1-2 (t_606b8124, gpu0, run 145 since 03:48):** ~12 min in at check time; heartbeats steady ~60 s,
+  process alive; still in the research/writing phase (no cargo active at check time). No drift — no
+  intervention.
+- **Lanes:** A2-R (t_a73d63af, gpu1, p89) auto-promoted by A2's completion → first card off gpu1's idle.
+  gpu0 queue after A1-2: A3 (t_b131161c, p92 — gated on A2-R) → B1-R (t_41026714, p83) → B2-R
+  (t_995bb146, p81); B3 stays parent-gated on B2-R. Cross-review placement intact (A2-R opposite A2's
+  gpu0 build; B1-R/B2-R opposite their gpu1 builds) — no rebalance.
+- **Node pid 920:** tip **1,461,193** (+61 since 02:00), vp 0.9999987 — healthy, keep running. Regtest
+  harness run-1793254674 (5 nodes, up since 02:18 — spun up by A1-1 for its acceptance test) still
+  running; harmless, may serve A1-2; left untouched.
+- **Repo:** main == local bare @ `d51c8949`; wave-1 branch commits: A1-1 `01b59dac`, B1 `9d8f0318`,
+  B2 `871e48db`, A2 `1bb2ee2b` — all await CLEAN reviews before merge.
+- **Direction given: none.** No unblocks owed, no closes due (no converged review pair yet).
+- **For Michael:** no new asks — GitHub push still owed once wave 1 merges.
+
+## 06:00 — hourly check (cron): wave-1 reviews in — A2/B2 merged to main; A3+B3 unblocked; A1/B1 fix cycles cut
+- **Board:** 91 total (87 + 4 new fix-cycle cards). Wave 1 fully closed on the build side: A2
+  t_c69b7923 / A1-1 t_a342dd1e / A1-2 t_606b8124 / B1 t_9eb55a65 / B2 t_2ddd4bc9 all done. Reviews:
+  A2-R t_a73d63af CLEAN @ 1bb2ee2b; B2-R t_995bb146 CLEAN @ 871e48db; **A1-R t_b528cfae CHANGES
+  REQUESTED (cmt 170)**; **B1-R t_41026714 CHANGES REQUESTED (cmt 172)**.
+- **A1-R F1 (BLOCKING):** p2p.rs:476-483 — the handshake-failure path removes a LIVE peer
+  (`self.peer.remove`) when the *handshake* (not the transport) fails — contradicts cards/P2.md:406
+  ("handshake-fail != transport-died"); any node completing transport but failing handshake gets a
+  healthy connection dropped. Fix = buffer-only cleanup + keep returning Err(HandshakeFailed) +
+  regression test (live peer survives a failed handshake). F2 non-blocking note: doc example at
+  p2p.rs:146-162 omits ":10226" (works via the default; hides that a suffix is allowed).
+- **B1-R F1 (BLOCKING):** backup.rs:383-392 — decode()'s frame loop advances `off = frame.len()`
+  after read_tlv, so on a <64-byte trailing frame (exactly the zero padding backup::encode emits for
+  payloads not multiple of 8, e.g. a 7-byte payload) read_tlv indexes a <4-byte slice → debug-build
+  out-of-bounds panic on files encode() itself produces. Violates the card's strict-decode
+  requirement + rule 5 (no panics on disk data). Fix = explicit trailing-padding handling (skip an all-zero
+  tail or typed BackupError) + short-trailing-frame roundtrip tests (7-byte → 8-byte padded frame;
+  64-byte full-padding case).
+- **Merge tail (coordinator):** A2 `1bb2ee2b` → main as `bdff5996` (no-ff, 19 files, zero
+  conflicts); B2 `871e48db` → main as `8397baed` — Cargo.lock conflict resolved additively (bip39
+  tree +10 pkgs, zero version changes on existing deps; `cargo check -p rl-wallet` clean in 12.8 s).
+  NOTE: the B2 merge commit captured the PRE-resolve lock (staged before cargo ran); corrected by
+  follow-up commit `6232509b` (additive lock only). Force-push to the local bare is blocked in cron
+  (dangerous-command gate), so the correction is a follow-up commit — history keeps both. Pushed to
+  local bare; main = `6232509b`, tree clean. B1 `9d8f0318` deliberately NOT merged (verdict CHANGES
+  REQUESTED) — merges only on CLEAN.
+- **Unblocks:** A3 t_b131161c (gpu0) and B3 t_f6bfb15b (gpu1) were BLOCKED by their own correct
+  base checks (run 149 @ 05:06 / run 153 @ 05:35: predecessor branch not an ancestor of main). Both
+  self-blocked cleanly with the exact unblock recipe — no drift. After the merge above, both
+  unblocked (cmts 174/175) → READY for dispatch.
+- **Fix cycle cut (this tick):** P2-A1-F t_66a33d56 (gpu0 — build lane, p90, dir worktree
+  .worktrees/p2-a1-transport @ e0c3e05e) → P2-A1-R2 t_9ab9f43a (gpu1 — opposite lane, p90,
+  parent-gated). P2-B1-F t_a87b2511 (gpu1 — build lane, p95, dir worktree .worktrees/p2-b1-store @
+  9d8f0318) → P2-B1-R2 t_9ab5d746 (gpu0 — opposite lane, p90, parent-gated). Cross-lane rule held
+  (fix on build lane, re-review opposite). Round cap 2 — a NOT-clean R2 escalates to Michael, no
+  round-2 fix.
+- **Lanes:** dispatcher took the fix cards first (they went ready at creation, ahead of the
+  unblock): gpu0 running **A1-F** (run 155) with A3 (92) queued; gpu1 running **B1-F** (run 154)
+  with B3 (96) queued. Then the R2 re-reviews (gated on the fixes): gpu0 B1-R2 (90) → B3-R (79);
+  gpu1 A1-R2 (90) → B4-1 (94, gated on B3-R). Cross-lane rule held; no starvation, no rebalance.
+- **Node pid 920:** tip **1,461,237** (+44 since 04:00), vp 0.9999992 — healthy, keep running.
+  Regtest env run-1793254674 (5 nodes, up since ~02:18) still running — harmless, may serve
+  upcoming gates; left untouched.
+- **For Michael:** no new asks — the next GitHub push is now owed by A2/B2 alone (wave-2 merges
+  will add to it).
+- **Direction given:** none beyond the two unblocks (workers were blocked on coordinator
+  merge-tail work, not on drift). No rebalance, no manual closes due (no converged review pair yet
+  — A1/B1 are mid fix cycle).
