@@ -34,10 +34,11 @@ pub mod verify;
 pub use difficulty::next_work_required;
 pub use pool::{
     AuditItem, AuditPool, AuditedItem, BatchOutcome, ItemResult, PoolBuildError, pool_size,
+    tip_window_threads,
 };
 pub use verify::{
     AuditFailure, AuditOutcome, HeaderClass, PeerBanHook, PolicyEngine, PolicyError, PowHasher,
-    PowPolicy, SyncContext, header_bytes, pow_within_target,
+    PowPolicy, SyncBatchItem, SyncContext, header_bytes, pow_within_target,
 };
 
 use rl_primitives::block::target_from_bits;

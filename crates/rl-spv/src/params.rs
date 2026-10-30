@@ -9,9 +9,10 @@
 //! PLAN §5.13 requires these constants to live in `rl-spv::params`;
 //! P2-A5-1 reads [`NetworkParams::min_tip_peers`] from here.
 //!
-//! Only mainnet ships both embedded checkpoints and difficulty params
-//! (P2-A3), so only [`MAINNET`] is defined here; the testnet/regtest
-//! tables follow the same shape once their `PowParams` land.
+//! [`MAINNET`] ships the embedded checkpoints and mainnet difficulty params
+//! (P2-A2/P2-A3); [`REGTEST`] (P2-A5-1) carries the regtest consensus
+//! constants from `CRegTestParams` (chainparams.cpp @ 458a069) so the sync
+//! driver and `sync_probe` can verify a live regtest chain end-to-end.
 
 use crate::pow::PowParams;
 use crate::store::checkpoints::{self, Checkpoint};
@@ -78,6 +79,46 @@ pub const MAINNET: NetworkParams = NetworkParams {
     newest_checkpoint_height: NetworkParams::newest_checkpoint(checkpoints::MAINNET),
 };
 
+/// Regtest parameters (P2-A5-1).
+///
+/// Consensus constants mirror `CRegTestParams` (chainparams.cpp @ 458a069):
+/// `powLimit = ~uint256(0) >> 1` — compact form `0x207fffff`, the exact bits
+/// every live regtest header carries (verified against the running node; the
+/// card body's `0x1d7fffff` was a typo — see `docs/spec/ERRATA.md`).
+/// `nMinimumDifficultyBlocks = 2000` with `fPowNoRetargeting = true`: below
+/// height 2000 the required work is the pow limit (Core rule 1), and the
+/// Bitcoin-style retarget is disabled entirely. No embedded checkpoints
+/// exist for regtest (`newest_checkpoint_height = 0`) — the driver starts
+/// from genesis via [`crate::sync::SyncMode::Base`].
+pub const REGTEST: NetworkParams = NetworkParams {
+    name: "regtest",
+    pow: PowParams {
+        pow_limit: 0x207f_ffff,
+        // chainparams.cpp @ 458a069:
+        //   "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        //   // ~uint256(0) >> 1
+        pow_limit_target: [
+            0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff,
+        ],
+        n_minimum_difficulty_blocks: 2000,
+        n_pow_dgw_height: 60,
+        dgw_blocks_avg: 60,
+        n_pow_target_spacing: 120,
+        n_pow_target_timespan: 24 * 60 * 60,
+        f_pow_allow_min_difficulty_blocks: true,
+        f_pow_no_retargeting: true,
+    },
+    // PLAN §5.13's policy constants are network-independent.
+    finality_depth: 6,
+    cl_live_window: 24,
+    min_tip_peers: 3,
+    tip_window: 720,
+    sample: 32,
+    newest_checkpoint_height: 0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +137,32 @@ mod tests {
             "newest embedded checkpoint"
         );
         assert_eq!(p.pow, PowParams::MAINNET);
+    }
+
+    #[test]
+    fn regtest_table_matches_c_reg_test_params() {
+        let p = REGTEST;
+        assert_eq!(p.name, "regtest");
+        assert_eq!(
+            p.newest_checkpoint_height, 0,
+            "no embedded regtest checkpoints"
+        );
+        // CRegTestParams (chainparams.cpp @ 458a069)
+        assert_eq!(
+            p.pow.pow_limit, 0x207f_ffff,
+            "compact of ~uint256(0)>>1 (live regtest bits)"
+        );
+        assert_eq!(p.pow.pow_limit_target[0], 0x7f);
+        assert!(p.pow.pow_limit_target[1..].iter().all(|&b| b == 0xff));
+        assert_eq!(p.pow.n_minimum_difficulty_blocks, 2000);
+        assert_eq!(p.pow.n_pow_dgw_height, 60);
+        assert_eq!(p.pow.dgw_blocks_avg, 60);
+        assert_eq!(p.pow.n_pow_target_spacing, 120);
+        assert_eq!(p.pow.n_pow_target_timespan, 24 * 60 * 60);
+        assert!(p.pow.f_pow_allow_min_difficulty_blocks);
+        assert!(p.pow.f_pow_no_retargeting);
+        // PLAN §5.13 policy constants
+        assert_eq!(p.min_tip_peers, 3);
+        assert_eq!(p.tip_window, 720);
     }
 }

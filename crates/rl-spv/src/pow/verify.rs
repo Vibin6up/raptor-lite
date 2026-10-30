@@ -29,13 +29,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rl_primitives::block::{BlockHeader, target_from_bits};
 use rl_primitives::encoding::{Encodable, Encoder};
 use ruint::Uint;
 
 use crate::params::NetworkParams;
 use crate::pow::difficulty::next_work_required;
-use crate::pow::pool::{AuditItem, AuditPool, ItemResult};
+use crate::pow::pool::{AuditItem, AuditPool, ItemResult, PoolBuildError};
 use crate::pow::{CompactTarget, HeaderMeta};
 
 type U256 = Uint<256, 4>;
@@ -93,6 +94,18 @@ pub enum PolicyError {
     /// Serializing the header to its 80-byte PoW preimage failed.
     #[error("header serialization failed: {0}")]
     Serialize(String),
+}
+
+impl PolicyError {
+    /// The failed header's height when the error carries one (the
+    /// `Serialize` arm reports a serialization failure of a fixed-width
+    /// header — structurally unreachable — and carries no height).
+    pub fn height(&self) -> Option<u64> {
+        match self {
+            Self::BadNBits { height, .. } | Self::BadPoW { height } => Some(*height),
+            Self::Serialize(_) => None,
+        }
+    }
 }
 
 /// §5.5 classification of one header.
@@ -267,33 +280,182 @@ pub struct AuditOutcome {
     pub failures: Vec<AuditFailure>,
 }
 
+/// One header of a [`PowPolicy::verify_batch_sync`] batch: the header
+/// plus the gate context the sequential [`PowPolicy::verify_sync`] would
+/// have been called with for it.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncBatchItem<'a> {
+    /// The header being verified (its height is
+    /// [`SyncContext::header_height`]).
+    pub header: &'a BlockHeader,
+    /// Gate inputs (network params, difficulty window, tip height).
+    pub ctx: SyncContext<'a>,
+}
+
 /// The full §5.5 policy: the synchronous gate + the background audit
 /// pool + the ban hook. The sync driver (P2-A5) consumes this object.
+///
+/// The tip-window gate runs on a **dedicated** rayon pool of at most
+/// four threads (the `tip` field, sized by
+/// `pow::pool::tip_window_threads`), separate from the [`AuditPool`]:
+/// the synchronous gate must not wait behind audit work (ADR-0002), so
+/// the two pools never contend. The audit pool keeps its `max(1,
+/// cores − 2)` sizing for the background pass.
 #[derive(Clone)]
 pub struct PowPolicy {
     engine: PolicyEngine,
     pool: Arc<AuditPool>,
     ban: Arc<dyn PeerBanHook>,
+    /// Dedicated tip-window gate pool (see the type docs).
+    tip: Arc<rayon::ThreadPool>,
 }
 
 impl PowPolicy {
-    /// Assemble the policy from its three seams.
-    pub fn new(engine: PolicyEngine, pool: AuditPool, ban: Arc<dyn PeerBanHook>) -> Self {
-        Self {
+    /// Assemble the policy from its three seams; the tip-window gate
+    /// pool is built with `pow::pool::tip_window_threads` threads.
+    pub fn new(
+        engine: PolicyEngine,
+        pool: AuditPool,
+        ban: Arc<dyn PeerBanHook>,
+    ) -> Result<Self, PoolBuildError> {
+        Self::with_tip_threads(engine, pool, ban, super::pool::tip_window_threads())
+    }
+
+    /// [`Self::new`] with an explicit tip-window gate thread count
+    /// (tests pin it; minimum 1).
+    pub fn with_tip_threads(
+        engine: PolicyEngine,
+        pool: AuditPool,
+        ban: Arc<dyn PeerBanHook>,
+        tip_threads: usize,
+    ) -> Result<Self, PoolBuildError> {
+        let tip = rayon::ThreadPoolBuilder::new()
+            .num_threads(tip_threads.max(1))
+            .build()
+            .map_err(|e| PoolBuildError(e.to_string()))?;
+        Ok(Self {
             engine,
             pool: Arc::new(pool),
             ban,
-        }
+            tip: Arc::new(tip),
+        })
     }
 
     /// Synchronous gate for an arriving header (rows 1–2). An error means
-    /// reject: before "synced", before the store.
+    /// reject: before "synced", before the store. A whole received batch
+    /// is gated through [`Self::verify_batch_sync`] instead (the cheap
+    /// checks stay sequential; the tip-window PoW runs parallel).
     pub fn verify_sync(
         &self,
         header: &BlockHeader,
         ctx: &SyncContext,
     ) -> Result<HeaderClass, PolicyError> {
         self.engine.verify_sync(self.pool.hasher(), header, ctx)
+    }
+
+    /// Synchronous gate for a whole received batch (rows 1–2, ADR-0002).
+    ///
+    /// The cheap per-header checks — bad-diffbits nBits, classification,
+    /// the 80-byte serialization — run **in order**, exactly as calling
+    /// [`Self::verify_sync`] per header would; then the full GhostRider
+    /// PoW of every [`HeaderClass::TipWindow`] header runs **in parallel**
+    /// on the dedicated tip-window pool (never more than four threads —
+    /// the wallet stays light).
+    ///
+    /// The outcome is identical to the sequential per-header gate: no
+    /// header counts toward "synced" until its PoW is verified, and on a
+    /// failure the **lowest** failing height is reported with the same
+    /// error the sequential path would have returned (within one header,
+    /// the nBits check precedes its PoW check, as in
+    /// [`Self::verify_sync`]).
+    ///
+    /// Returns the per-header classification in batch order so the
+    /// caller can enqueue [`HeaderClass::Audit`] headers onto the
+    /// background pool.
+    pub fn verify_batch_sync(
+        &self,
+        batch: &[SyncBatchItem],
+    ) -> Result<Vec<HeaderClass>, PolicyError> {
+        // Phase 1 — cheap, in order: bad-diffbits on every header (before
+        // any GhostRider gate), classification, tip-window preimages.
+        // Per-header errors are recorded, not returned, so phase 3 can
+        // report the lowest failing height — the sequential gate's
+        // first-failure behaviour.
+        let mut classes: Vec<HeaderClass> = Vec::with_capacity(batch.len());
+        let mut phase_err: Vec<Option<PolicyError>> = vec![None; batch.len()];
+        let mut pw_jobs: Vec<Option<(u64, [u8; 80], u32)>> = Vec::with_capacity(batch.len());
+        for (i, item) in batch.iter().enumerate() {
+            let height = item.ctx.header_height();
+            let expected = next_work_required(item.ctx.prior, &item.ctx.params.pow);
+            if item.header.bits != expected.0 {
+                // The sequential gate stops at this header: no class use,
+                // no PoW job for it.
+                phase_err[i] = Some(PolicyError::BadNBits {
+                    height,
+                    actual: item.header.bits,
+                    expected,
+                });
+                classes.push(self.engine.classify(&item.ctx));
+                pw_jobs.push(None);
+                continue;
+            }
+            let class = self.engine.classify(&item.ctx);
+            classes.push(class);
+            if class == HeaderClass::TipWindow {
+                match header_bytes(item.header) {
+                    Ok(preimage) => pw_jobs.push(Some((height, preimage, item.header.bits))),
+                    Err(e) => {
+                        phase_err[i] = Some(e);
+                        pw_jobs.push(None);
+                    }
+                }
+            } else {
+                pw_jobs.push(None);
+            }
+        }
+
+        // Phase 2 — expensive, parallel: the full GhostRider PoW for the
+        // tip-window subset on the dedicated gate pool (ADR-0002: the
+        // 720-header window goes from ≈ 24 s on one thread to ≈ 5–8 s on
+        // four).
+        let pw_ok: Vec<Option<bool>> = self.tip.install(|| {
+            pw_jobs
+                .par_iter()
+                .map(|job| {
+                    job.map(|(_, preimage, bits)| {
+                        pow_within_target(&self.pool.hasher().pow_hash(&preimage), bits)
+                    })
+                })
+                .collect()
+        });
+
+        // Phase 3 — in order: the first (lowest-height) failure wins,
+        // with the same error the sequential gate would have returned.
+        for (i, ok) in pw_ok.iter().enumerate() {
+            if let Some(e) = &phase_err[i] {
+                return Err(e.clone());
+            }
+            if *ok == Some(false) {
+                // Only tip-window headers have PoW jobs (phase 1), so a
+                // false verdict always carries a height; the guard is
+                // defensive, not reachable.
+                let Some((height, _, _)) = pw_jobs[i] else {
+                    continue;
+                };
+                return Err(PolicyError::BadPoW { height });
+            }
+        }
+        Ok(classes)
+    }
+
+    /// The first batch id [`Self::audit`] would accept on this policy's
+    /// pool — one past the highest id submitted so far (live or settled).
+    /// A driver starting a new run against the same pool must start its
+    /// audit sequence here: a reused id is dropped by the pool's
+    /// idempotent re-enqueue guard, and the second pass's batch would
+    /// otherwise never be background-verified.
+    pub fn next_audit_id(&self) -> u64 {
+        self.pool.next_audit_id()
     }
 
     /// Enqueue a batch of headers for background verification (row 3 /

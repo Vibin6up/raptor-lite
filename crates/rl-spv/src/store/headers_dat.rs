@@ -263,6 +263,45 @@ impl HeadersDat {
         Some(out)
     }
 
+    /// Deliberate truncate (A5-1-ER F3): drop every record at or above
+    /// `drop_from` — the lowest height that failed background PoW audit —
+    /// so the tip sits just below the failed height. A failed header is
+    /// Audit class (below the tip window), so it cleared the synchronous
+    /// gate and is already stored; without this rollback the next run
+    /// resumes from the stored tip and the bad-PoW prefix poisons the
+    /// store for good (the ban stops the peer, not the data). The base
+    /// record (`base_height`) is never dropped — a roll-back below it
+    /// clamps to it.
+    ///
+    /// Crash-safe under the existing flush/close rules: the tip is
+    /// recorded only by the file length (the record count), and
+    /// [`HeadersDat::flush`] always truncates the on-disk file back to
+    /// `count` records — so the truncation lands on the next flush (the
+    /// driver's `close`, which `SyncDriver::run` performs on every exit).
+    /// A crash before the flush recovers the pre-truncate state: the
+    /// failed headers are simply audited and truncated again. Never
+    /// corrupt.
+    ///
+    /// Returns the new tip height (`None` when the store is empty).
+    pub fn truncate_below(&mut self, drop_from: u64) -> Option<u64> {
+        if self.count == 0 {
+            return None;
+        }
+        let keep = (drop_from.saturating_sub(self.base_height))
+            .min(self.count)
+            .max(1);
+        if keep < self.count {
+            self.count = keep;
+            // Defensive hygiene: zero the dropped region so stale bytes can
+            // never be mistaken for data (appends overwrite whole records
+            // and `flush` truncates the file anyway; a zeroed tail also
+            // keeps any buffer-level debugging honest).
+            let end = (keep as usize) * (RECORD_SIZE as usize);
+            self.buf[end..].fill(0);
+        }
+        self.tip_height()
+    }
+
     /// Write the dirty tail of the buffer back to the file and sync it.
     pub fn flush(&mut self) -> Result<(), StoreError> {
         let end = self.count as usize * RECORD_SIZE as usize;

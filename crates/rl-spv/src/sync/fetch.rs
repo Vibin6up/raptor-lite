@@ -1,0 +1,363 @@
+//! Segment fetching over A1's transport (P2-A5-1).
+//!
+//! [`TcpSegmentFetcher`] implements the driver's [`SegmentFetcher`](crate::sync::driver::SegmentFetcher)
+//! seam on top of A1's `connect` + `Handshake` + framing:
+//!
+//! * **`getheaders`** — the locator is the single cursor hash (the parent
+//!   hash of the next header to fetch, per PLAN §4.6: "getheaders locator =
+//!   segment start"); a reply carries up to [`MAX_HEADERS_RESULTS`] (2000)
+//!   headers — Core's `MAX_HEADERS_RESULTS`, spec 10.
+//! * **`getdata`** — one block by hash; the first 80 bytes of the `block`
+//!   reply are the header (used for the cold-start base checkpoint header).
+//!
+//! Every wire byte is counted (sent frames + received frames) so
+//! `sync_probe` can report `bytes`.
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use rl_p2p::cmd::Command;
+use rl_p2p::discovery::{GetHeaders, Inv, InvType};
+use rl_p2p::framing::Frame;
+use rl_p2p::payload::Payload;
+use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
+use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect};
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
+
+use crate::chain::hashes::wire_to_display;
+use crate::sync::driver::{SegmentFetcher, SyncError};
+
+/// Core's `MAX_HEADERS_RESULTS` — max headers in one `getheaders` reply
+/// (spec 10).
+pub const MAX_HEADERS_RESULTS: usize = 2000;
+
+/// TCP implementation of [`SegmentFetcher`]: one fresh connection +
+/// handshake per fetch call (keeps the driver's rotation simple: a peer that
+/// dies mid-segment costs one reconnect, not a wedged session).
+pub struct TcpSegmentFetcher {
+    magic: [u8; 4],
+    /// Optional SOCKS5 proxy (`None` = direct).
+    socks5: Option<std::net::SocketAddr>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    bytes: AtomicU64,
+}
+
+impl fmt::Debug for TcpSegmentFetcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TcpSegmentFetcher")
+            .field("magic", &format!("{:02x?}", self.magic))
+            .field("socks5", &self.socks5)
+            .finish()
+    }
+}
+
+impl TcpSegmentFetcher {
+    /// Direct-connection fetcher for `magic` (10 s connect / 30 s read
+    /// timeouts).
+    pub fn new(magic: [u8; 4]) -> Self {
+        Self {
+            magic,
+            socks5: None,
+            connect_timeout: Duration::from_secs(10),
+            read_timeout: Duration::from_secs(30),
+            bytes: AtomicU64::new(0),
+        }
+    }
+
+    /// Route connections through a SOCKS5 proxy.
+    pub fn with_proxy(mut self, proxy: std::net::SocketAddr) -> Self {
+        self.socks5 = Some(proxy);
+        self
+    }
+
+    /// Set the read timeout (per frame read).
+    pub fn with_read_timeout(mut self, t: Duration) -> Self {
+        self.read_timeout = t;
+        self
+    }
+
+    /// Total wire bytes seen so far (sent frames + received frames).
+    pub fn bytes_fetched(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    fn note(&self, n: usize) {
+        self.bytes.fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    fn ep_str(ep: &Endpoint) -> String {
+        format!("{}:{}", ep.host, ep.port)
+    }
+
+    /// Connect + handshake one peer.
+    async fn open(&self, ep: &Endpoint) -> Result<Transport, SyncError> {
+        let proxy = self.socks5.map(Proxy::Socks5).unwrap_or(Proxy::None);
+        let t = connect(ep, proxy, self.connect_timeout)
+            .await
+            .map_err(|e| SyncError::Connect {
+                endpoint: Self::ep_str(ep),
+                reason: e.to_string(),
+            })?;
+        let mut hs = Handshake::new(t, HandshakeConfig::new(self.magic));
+        let _info = hs
+            .start(self.read_timeout)
+            .await
+            .map_err(|e| SyncError::Handshake {
+                endpoint: Self::ep_str(ep),
+                reason: e.to_string(),
+            })?;
+        Ok(hs.into_inner())
+    }
+
+    /// Connect + handshake one peer and return its announced starting
+    /// height — the input to tip agreement (a `PeerTip`'s `height`).
+    /// `None` when the peer did not announce a height.
+    pub async fn probe_tip(&self, ep: &Endpoint) -> Result<Option<u64>, SyncError> {
+        let proxy = self.socks5.map(Proxy::Socks5).unwrap_or(Proxy::None);
+        let t = connect(ep, proxy, self.connect_timeout)
+            .await
+            .map_err(|e| SyncError::Connect {
+                endpoint: Self::ep_str(ep),
+                reason: e.to_string(),
+            })?;
+        let mut hs = Handshake::new(t, HandshakeConfig::new(self.magic));
+        let info = hs
+            .start(self.read_timeout)
+            .await
+            .map_err(|e| SyncError::Handshake {
+                endpoint: Self::ep_str(ep),
+                reason: e.to_string(),
+            })?;
+        Ok(info.starting_height.map(|h| h.max(0) as u64))
+    }
+
+    /// One `getheaders` round-trip: send (locator = `cursor`, stop =
+    /// `hash_stop`), read frames until the `headers` reply arrives, and
+    /// decode its payload. Other traffic (pings, rejects) is handled: a
+    /// `reject` is an error, anything else is skipped.
+    async fn headers_roundtrip(
+        &self,
+        ep: &Endpoint,
+        cursor: BlockHash,
+        start_height: u64,
+        hash_stop: BlockHash,
+    ) -> Result<Vec<BlockHeader>, SyncError> {
+        let mut t = self.open(ep).await?;
+
+        // The cursor (and segment stop) are display-order hashes; Core's
+        // locator/stop fields are computation-order (wire) bytes, i.e. the
+        // reversal. `wire_to_display` is its own inverse and fixes the zero
+        // stop hash at the point, so one call normalizes both.
+        let req = GetHeaders {
+            start_height: start_height as u32,
+            block_locator: vec![wire_to_display(&cursor)],
+            hash_stop: wire_to_display(&hash_stop),
+        };
+        let mut enc = Encoder::new();
+        req.encode(&mut enc).map_err(|e| SyncError::GetHeaders {
+            endpoint: Self::ep_str(ep),
+            reason: format!("encode getheaders: {e}"),
+        })?;
+        let payload = enc.finish();
+        let cmd = Command::new("getheaders").map_err(|e| SyncError::GetHeaders {
+            endpoint: Self::ep_str(ep),
+            reason: format!("command: {e}"),
+        })?;
+        let frame = Frame::new(self.magic, cmd, payload.clone())?;
+        self.note(4 + cmd.as_str().len() + payload.len());
+        tokio::time::timeout(self.read_timeout, t.write_frame(&frame))
+            .await
+            .map_err(|_| SyncError::GetHeaders {
+                endpoint: Self::ep_str(ep),
+                reason: "write timeout".to_string(),
+            })?
+            .map_err(|e| SyncError::GetHeaders {
+                endpoint: Self::ep_str(ep),
+                reason: format!("write: {e}"),
+            })?;
+
+        let hdrs_cmd = Command::new("headers").map_err(|e| SyncError::GetHeaders {
+            endpoint: Self::ep_str(ep),
+            reason: format!("command: {e}"),
+        })?;
+        let reject_cmd = Command::new("reject").map_err(|e| SyncError::GetHeaders {
+            endpoint: Self::ep_str(ep),
+            reason: format!("command: {e}"),
+        })?;
+        loop {
+            let raw = tokio::time::timeout(self.read_timeout, t.read_frame())
+                .await
+                .map_err(|_| SyncError::GetHeaders {
+                    endpoint: Self::ep_str(ep),
+                    reason: "read timeout".to_string(),
+                })?
+                .map_err(|e| SyncError::GetHeaders {
+                    endpoint: Self::ep_str(ep),
+                    reason: format!("read: {e}"),
+                })?;
+            self.note(raw.len());
+            let f = Frame::decode(&raw).map_err(|e| SyncError::GetHeaders {
+                endpoint: Self::ep_str(ep),
+                reason: format!("frame decode: {e}"),
+            })?;
+            if f.command == hdrs_cmd {
+                let p =
+                    Payload::decode(&f.command, &f.payload).map_err(|e| SyncError::GetHeaders {
+                        endpoint: Self::ep_str(ep),
+                        reason: format!("headers payload: {e}"),
+                    })?;
+                return match p {
+                    Payload::Headers(hs) => Ok(hs),
+                    _ => Err(SyncError::GetHeaders {
+                        endpoint: Self::ep_str(ep),
+                        reason: "non-headers payload".to_string(),
+                    }),
+                };
+            }
+            if f.command == reject_cmd {
+                return Err(SyncError::GetHeaders {
+                    endpoint: Self::ep_str(ep),
+                    reason: "peer sent reject".to_string(),
+                });
+            }
+            // Ping / version / whatever: keep reading for the reply.
+        }
+    }
+
+    /// One `getdata` round-trip for a single block; returns the first 80
+    /// bytes parsed as a [`BlockHeader`].
+    async fn fetch_block(&self, ep: &Endpoint, hash: BlockHash) -> Result<BlockHeader, SyncError> {
+        let mut t = self.open(ep).await?;
+
+        // Wire boundary (A5-1-ER F1): the driver keeps display-order hashes
+        // internally; the wire carries computation order. `wire_to_display`
+        // is its own inverse, so one flip lands the bytes in wire order.
+        let invs = vec![Inv {
+            inv_type: InvType::Block,
+            hash: wire_to_display(&hash),
+        }];
+        let mut enc = Encoder::new();
+        Payload::GetData(invs)
+            .encode(&mut enc)
+            .map_err(|e| SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: format!("encode getdata: {e}"),
+            })?;
+        let payload = enc.finish();
+        let cmd = Command::new("getdata").map_err(|e| SyncError::FetchBlock {
+            hash: format!("{hash}"),
+            reason: format!("command: {e}"),
+        })?;
+        let frame = Frame::new(self.magic, cmd, payload.clone())?;
+        self.note(4 + cmd.as_str().len() + payload.len());
+        tokio::time::timeout(self.read_timeout, t.write_frame(&frame))
+            .await
+            .map_err(|_| SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: "write timeout".to_string(),
+            })?
+            .map_err(|e| SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: format!("write: {e}"),
+            })?;
+
+        let block_cmd = Command::new("block").map_err(|e| SyncError::FetchBlock {
+            hash: format!("{hash}"),
+            reason: format!("command: {e}"),
+        })?;
+        let reject_cmd = Command::new("reject").map_err(|e| SyncError::FetchBlock {
+            hash: format!("{hash}"),
+            reason: format!("command: {e}"),
+        })?;
+        loop {
+            let raw = tokio::time::timeout(self.read_timeout, t.read_frame())
+                .await
+                .map_err(|_| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: "read timeout".to_string(),
+                })?
+                .map_err(|e| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: format!("read: {e}"),
+                })?;
+            self.note(raw.len());
+            let f = Frame::decode(&raw).map_err(|e| SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: format!("frame decode: {e}"),
+            })?;
+            if f.command == block_cmd {
+                if f.payload.len() < 80 {
+                    return Err(SyncError::FetchBlock {
+                        hash: format!("{hash}"),
+                        reason: format!("block reply too short ({} bytes)", f.payload.len()),
+                    });
+                }
+                let mut dec = Decoder::new(&f.payload);
+                return BlockHeader::decode(&mut dec).map_err(|e| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: format!("header decode: {e}"),
+                });
+            }
+            if f.command == reject_cmd {
+                return Err(SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: "peer sent reject".to_string(),
+                });
+            }
+        }
+    }
+}
+
+impl SegmentFetcher for TcpSegmentFetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        locator: BlockHash,
+        start_height: u64,
+        max: usize,
+        stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let mut out: Vec<BlockHeader> = Vec::new();
+            let mut cursor = locator;
+            let mut height = start_height;
+            while out.len() < max {
+                let batch = self
+                    .headers_roundtrip(endpoint, cursor, height, stop)
+                    .await?;
+                let Some(last) = batch.last() else {
+                    // Peer has nothing beyond our cursor (or ignored the
+                    // locator): it is behind, try the next peer.
+                    break;
+                };
+                cursor = last.hash();
+                height += batch.len() as u64;
+                out.extend(batch);
+            }
+            Ok(out)
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move { self.fetch_block(endpoint, hash).await })
+    }
+
+    fn bytes_fetched(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+}

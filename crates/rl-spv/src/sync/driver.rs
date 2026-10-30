@@ -1,0 +1,931 @@
+//! The sync driver (P2-A5-1) — PLAN §5.2 step 3, §5.4, §5.13.
+//!
+//! The driver takes an A2 [`Store`] (header persistence), network parameters
+//! (A3), an A4 [`PowPolicy`] (tip-window gate + background audit pool), and a
+//! [`SegmentFetcher`] (production: [`super::fetch::TcpSegmentFetcher`] over A1's
+//! transport; tests: stubs).
+//!
+//! Run flow ([`SyncDriver::run`]):
+//!
+//! 1. **Cold start** — resolve the base checkpoint (mode-dependent: newest
+//!    embedded checkpoint for a new wallet, checkpoint ≤ B−1 day for a
+//!    birthday restore, explicit base otherwise) and fetch its header via
+//!    `getdata`; it becomes record 0 at `base_height`. A non-empty store
+//!    resumes from `resume_from`.
+//! 2. **Segmented download** — each segment runs from the current local tip
+//!    to the next embedded checkpoint (or the agreed target). Batches of
+//!    ≤ [`super::fetch::MAX_HEADERS_RESULTS`] (2000) headers per `getheaders`
+//!    reply come from rotating peers (`getheaders` locator = segment start /
+//!    current cursor hash). Every batch verifies in full **before** anything
+//!    is appended — linkage, then the A4 gate (pre-checkpoint: linkage+DGW;
+//!    post-checkpoint per policy; the batch's TipWindow headers get full
+//!    GhostRider PoW synchronously — parallel on at most four threads,
+//!    ADR-0002 — others are queued to the background pool) — so a corrupt
+//!    segment never lands in the store. A segment that completes must end
+//!    exactly at the next checkpoint hash; otherwise the batch is discarded,
+//!    the serving peer is banned, and the segment is refetched from a
+//!    different peer.
+//! 3. **Audit drain** — `wait_idle` on the background pool, collect failures
+//!    (the policy's ban hook fires for each). A failure means the store's tip
+//!    sits over a bad-PoW header: roll it back below the lowest failed
+//!    height (`Store::truncate_below`; the base record survives) and end the
+//!    pass not-synced, so the next pass refetches the range from a peer that
+//!    was not banned (A5-1-ER F3).
+//! 4. **Tip agreement** (§5.13) — re-decide with the announced tips; a
+//!    disagreement raises warnings and fetches headers from 2 more peers.
+//! 5. **Flush** — `Store::close()` (flush + WAL checkpoint); report a
+//!    [`SyncReport`].
+//!
+//! **Tip-height semantics** (operator note 2026-10-29): `SyncContext.tip_height`
+//! is the best-known *network* height — the consensus height once tip
+//! agreement reaches consensus, otherwise the *lowest* announced height.
+//! Erring low only costs speed; erring high would let the real last 720
+//! headers skip the synchronous check before "synced". The local store's tip
+//! is never passed to the policy.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use rl_p2p::peer::manager::BadData;
+use rl_p2p::peer::transport::Endpoint;
+use rl_primitives::block::{BlockHash, BlockHeader};
+
+use crate::chain::hashes::wire_to_display;
+use crate::params::NetworkParams;
+use crate::pow::HeaderMeta;
+use crate::pow::pool::AuditItem;
+use crate::pow::verify::{
+    HeaderClass, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes,
+};
+use crate::store::checkpoints::{Checkpoint, CheckpointTable};
+use crate::store::store::Store;
+
+use super::fetch::{MAX_HEADERS_RESULTS, TcpSegmentFetcher};
+use super::progress::{SyncPhase, SyncProgress};
+use super::tip_agreement::{MIN_TIP_PEERS, PeerTip, TipAgreement, TipDecision};
+
+/// Real GhostRider hasher wrapping `rl_ghostrider::pow_hash`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GhostRiderHasher;
+
+impl PowHasher for GhostRiderHasher {
+    fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32] {
+        *rl_ghostrider::pow_hash(header).inner()
+    }
+}
+
+/// A ban request produced when a serving peer fails the sync gate
+/// (nBits in order, the tip-window PoW on up to four threads —
+/// `verify_batch_sync`). The policy's own ban hook already fires
+/// for background-pool failures; these are collected here so the probe (or a
+/// wallet) can apply them to the `PeerManager` after the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingBan {
+    /// The offending peer.
+    pub endpoint: Endpoint,
+    /// The reason in [`BadData`]'s stable string form.
+    pub reason: BadData,
+}
+
+/// Collected bans (deduplicated by endpoint).
+#[derive(Debug, Clone, Default)]
+pub struct PendingBans {
+    entries: Vec<PendingBan>,
+}
+
+impl PendingBans {
+    pub fn add(&mut self, b: PendingBan) {
+        if !self.entries.iter().any(|e| e.endpoint == b.endpoint) {
+            self.entries.push(b);
+        }
+    }
+
+    /// All bans recorded so far.
+    pub fn entries(&self) -> &[PendingBan] {
+        &self.entries
+    }
+
+    /// True when nothing was recorded.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// How sync should start (PLAN §5.2 step 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    /// New wallet: the newest embedded checkpoint (typically < 50k headers to
+    /// tip).
+    Newest,
+    /// Restore-with-birthday: the newest embedded checkpoint whose timestamp
+    /// is ≤ `birthday_unix` − 1 day (falls back to genesis if none).
+    Birthday(u64),
+    /// An explicit base height; 0 starts from genesis. (Regtest, tests.)
+    Base(u64),
+}
+
+/// A typed sync failure (library code: no panics on peer data).
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error("no peers available")]
+    NoPeers,
+    #[error("cannot resolve sync base: {0}")]
+    Base(String),
+    #[error("resume height {0} is below the sync base")]
+    ResumeBelowBase(u64),
+    #[error("connect {endpoint}: {reason}")]
+    Connect { endpoint: String, reason: String },
+    #[error("handshake with {endpoint}: {reason}")]
+    Handshake { endpoint: String, reason: String },
+    #[error("getheaders from {endpoint}: {reason}")]
+    GetHeaders { endpoint: String, reason: String },
+    #[error("fetch block {hash}: {reason}")]
+    FetchBlock { hash: String, reason: String },
+    #[error(
+        "linkage broken at height {height} (peer {endpoint}): expected parent {expected}, got {actual}"
+    )]
+    Linkage {
+        endpoint: String,
+        height: u64,
+        expected: String,
+        actual: String,
+    },
+    #[error("gate rejected the peer's header at height {height}: {reason}")]
+    Gate { height: u64, reason: String },
+    #[error("segment completed but ended at {actual}, expected checkpoint {expected}")]
+    SegmentMismatch { expected: String, actual: String },
+    #[error("no peer could produce a segment ending at {expected}")]
+    NoSegment { expected: String },
+    /// A frame could not be constructed or decoded.
+    #[error("framing: {0}")]
+    Frame(#[from] rl_p2p::framing::FrameError),
+    #[error("store: {0}")]
+    Store(String),
+    #[error("deadline exceeded before sync completed")]
+    Deadline,
+}
+
+/// Peer-side header fetching. Implemented by [`super::fetch::TcpSegmentFetcher`]
+/// over A1's transport and by test stubs.
+pub trait SegmentFetcher: Send + Sync {
+    /// Fetch up to `max` headers whose parent chain starts at `locator`
+    /// (the cursor: parent hash of the header at `start_height`). `stop` is
+    /// the hash the peer should stop at (a segment's next checkpoint), or
+    /// [`BlockHash::ZERO`] for "no stop" (the peer sends up to its tip).
+    ///
+    /// Returns fewer than `max` when the peer has nothing more (it is behind
+    /// our cursor).
+    fn fetch_headers<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        locator: BlockHash,
+        start_height: u64,
+        max: usize,
+        stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a;
+
+    /// Fetch one block by hash and return its header (cold-start base).
+    fn fetch_block_header<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a;
+
+    /// Total wire bytes seen so far (0 for test stubs).
+    fn bytes_fetched(&self) -> u64 {
+        0
+    }
+}
+
+/// Outcome of one [`SyncDriver::run`].
+#[derive(Debug, Clone)]
+pub struct SyncReport {
+    /// Progress snapshot at the end of the run (phase/height/target/peers/
+    /// eta + cumulative `phase_events`).
+    pub progress: SyncProgress,
+    /// Final tip-agreement decision (§5.13).
+    pub decision: TipDecision,
+    /// Bans collected during the run (sync-gate failures; pool failures go
+    /// through the policy's ban hook instead).
+    pub bans: PendingBans,
+    /// Wall-clock duration of the run.
+    pub duration: Duration,
+}
+
+fn ep_str(ep: &Endpoint) -> String {
+    format!("{}:{}", ep.host, ep.port)
+}
+
+fn pick<'p>(rr: &mut usize, peers: &'p [Endpoint]) -> &'p Endpoint {
+    let e = &peers[*rr % peers.len()];
+    *rr += 1;
+    e
+}
+
+/// The sync driver. `F` defaults to [`TcpSegmentFetcher`]; tests substitute a
+/// stub implementing [`SegmentFetcher`].
+pub struct SyncDriver<F: SegmentFetcher = TcpSegmentFetcher> {
+    params: NetworkParams,
+    policy: PowPolicy,
+    fetcher: F,
+    agreement: TipAgreement,
+    /// The network's genesis hash (base-0 verification).
+    genesis: BlockHash,
+    /// Bans collected across runs (the probe re-applies them).
+    bans: PendingBans,
+}
+
+impl<F: SegmentFetcher> std::fmt::Debug for SyncDriver<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `PowPolicy` wraps an FFI hasher (no `Debug`); the rest prints.
+        f.debug_struct("SyncDriver")
+            .field("params", &self.params)
+            .field("agreement", &self.agreement)
+            .field("genesis", &self.genesis)
+            .field("bans", &self.bans)
+            .finish()
+    }
+}
+
+impl SyncDriver<TcpSegmentFetcher> {
+    /// Production constructor.
+    #[must_use]
+    pub fn new(
+        params: NetworkParams,
+        policy: PowPolicy,
+        fetcher: TcpSegmentFetcher,
+        genesis: BlockHash,
+    ) -> Self {
+        Self::with_fetcher(params, policy, fetcher, genesis)
+    }
+}
+
+/// Per-segment verification inputs for [`SyncDriver::validate_batch`].
+struct BatchContext {
+    /// Display-order hash of the last stored header (linkage cursor).
+    cursor: BlockHash,
+    /// Anchor hash of the checkpoint this segment ends at (ZERO when
+    /// the segment runs to the plain target — no anchor to check).
+    end_hash: BlockHash,
+    /// Whether this batch completes the segment at that checkpoint.
+    completes: bool,
+    /// Best-known network height for policy classification.
+    tip_height: u64,
+}
+
+/// Per-run parameters for [`SyncDriver::run`].
+#[derive(Debug)]
+pub struct RunRequest<'a> {
+    /// Checkpoint-table override (tests use a synthetic table); `None` uses
+    /// the store's embedded table.
+    pub cps_override: Option<&'a CheckpointTable>,
+    /// Base resolution mode (newest checkpoint / birthday / explicit base).
+    pub mode: SyncMode,
+    /// For a non-empty store: the local tip to continue from (must be ≥ the
+    /// base height; its record must exist).
+    pub resume_from: Option<u64>,
+    /// Wall-clock deadline for the whole run.
+    pub deadline: Option<Instant>,
+}
+
+impl<F: SegmentFetcher> SyncDriver<F> {
+    /// Build a driver over any [`SegmentFetcher`].
+    #[must_use]
+    pub fn with_fetcher(
+        params: NetworkParams,
+        policy: PowPolicy,
+        fetcher: F,
+        genesis: BlockHash,
+    ) -> Self {
+        Self {
+            params,
+            policy,
+            fetcher,
+            agreement: TipAgreement::new(MIN_TIP_PEERS),
+            genesis,
+            bans: PendingBans::default(),
+        }
+    }
+
+    /// Override the minimum agreeing-peer count (tests).
+    #[must_use]
+    pub fn with_min_tip_peers(mut self, n: usize) -> Self {
+        self.agreement = TipAgreement::new(n.max(1));
+        self
+    }
+
+    /// The tip-agreement policy in use.
+    #[must_use]
+    pub fn agreement(&self) -> &TipAgreement {
+        &self.agreement
+    }
+
+    /// The PoW policy (gate + background audit pool) this driver runs.
+    /// The pool outlives individual `run` passes, so a caller that
+    /// re-runs the driver observes its audit state through this seam.
+    #[must_use]
+    pub fn policy(&self) -> &PowPolicy {
+        &self.policy
+    }
+
+    /// Total wire bytes read by the fetcher so far (probe reporting).
+    #[must_use]
+    pub fn bytes_fetched(&self) -> u64 {
+        self.fetcher.bytes_fetched()
+    }
+
+    /// Bans recorded across runs so far.
+    #[must_use]
+    pub fn bans(&self) -> &PendingBans {
+        &self.bans
+    }
+
+    fn check_deadline(&self, deadline: Option<Instant>) -> Result<(), SyncError> {
+        if let Some(d) = deadline
+            && Instant::now() > d
+        {
+            return Err(SyncError::Deadline);
+        }
+        Ok(())
+    }
+
+    /// Resolve the base (height, hash) for the run. The returned hash is
+    /// always **display order** — the checkpoint rows (A2 table) already are;
+    /// the genesis constant (`Params::genesis_hash`) is computation/wire
+    /// ordered and is normalized here so every caller sees one convention
+    /// (A5-1-ER F1).
+    fn resolve_base(
+        &self,
+        mode: SyncMode,
+        cps: &[Checkpoint],
+    ) -> Result<(u64, BlockHash), SyncError> {
+        Ok(match mode {
+            SyncMode::Base(0) => (0, wire_to_display(&self.genesis)),
+            SyncMode::Base(h) => {
+                let cp = cps
+                    .iter()
+                    .find(|c| c.height == h)
+                    .ok_or_else(|| SyncError::Base(format!("no checkpoint at height {h}")))?;
+                (cp.height, cp.hash)
+            }
+            SyncMode::Newest => {
+                let cp = cps
+                    .iter()
+                    .max_by_key(|c| c.height)
+                    .ok_or_else(|| SyncError::Base("no embedded checkpoints".to_string()))?;
+                (cp.height, cp.hash)
+            }
+            SyncMode::Birthday(birthday) => {
+                let cutoff = birthday.saturating_sub(86_400); // B − 1 day
+                let mut best: Option<&Checkpoint> = None;
+                for cp in cps {
+                    if u64::from(cp.time) <= cutoff && best.is_none_or(|b2| cp.height > b2.height) {
+                        best = Some(cp);
+                    }
+                }
+                match best {
+                    Some(cp) => (cp.height, cp.hash),
+                    None => (0, wire_to_display(&self.genesis)),
+                }
+            }
+        })
+    }
+
+    /// Best-known network height (operator note 2026-10-29): the consensus
+    /// height if tip agreement reached one, otherwise the lowest announced
+    /// height. Never the local store tip.
+    fn net_tip(decision: &TipDecision, tips: &[PeerTip], fallback: u64) -> u64 {
+        if let Some(c) = decision.consensus {
+            return c;
+        }
+        tips.iter().map(|t| t.height).min().unwrap_or(fallback)
+    }
+
+    /// The display-order hash of the top stored header (the `getheaders`
+    /// cursor).
+    fn tip_hash(store: &mut Store, height: u64) -> Result<BlockHash, SyncError> {
+        store
+            .read_header(height)
+            .map(|h| h.hash())
+            .ok_or_else(|| SyncError::Store(format!("no stored header at height {height}")))
+    }
+
+    /// Verify one batch in full **before** anything is appended.
+    ///
+    /// `window` holds the recent [`HeaderMeta`]s (last 61 before the batch);
+    /// `prefix` accumulates the verified prefix of this batch so each header's
+    /// difficulty window is exactly "the 61 headers before it".
+    ///
+    /// The cheap per-header checks stay sequential (linkage, then the
+    /// gate's nBits); the gate's tip-window GhostRider PoW runs in
+    /// parallel on at most four threads (`verify_batch_sync`, ADR-0002 —
+    /// the outcome is identical to the sequential per-header gate).
+    /// Audit-class headers are enqueued (collected in `audit_queue`), the
+    /// serving peer's string is stamped on each item.
+    fn validate_batch(
+        &self,
+        batch: &[BlockHeader],
+        local: u64,
+        ctx: &BatchContext,
+        peer: &str,
+        window: &mut Vec<HeaderMeta>,
+        audit_queue: &mut Vec<AuditItem>,
+    ) -> Result<(), SyncError> {
+        let mut prefix: Vec<HeaderMeta> = Vec::with_capacity(batch.len());
+        let mut priors: Vec<Vec<HeaderMeta>> = Vec::with_capacity(batch.len());
+        for (i, hdr) in batch.iter().enumerate() {
+            let height = local + 1 + i as u64;
+            let expected_prev = if i == 0 {
+                ctx.cursor
+            } else {
+                batch[i - 1].hash()
+            };
+            if wire_to_display(&hdr.prev_block) != expected_prev {
+                return Err(SyncError::Linkage {
+                    endpoint: peer.to_string(),
+                    height,
+                    expected: format!("{expected_prev}"),
+                    actual: format!("{}", wire_to_display(&hdr.prev_block)),
+                });
+            }
+            let mut prior: Vec<HeaderMeta> =
+                Vec::with_capacity(window.len().min(61) + prefix.len());
+            let wstart = window.len().saturating_sub(61);
+            prior.extend_from_slice(&window[wstart..]);
+            prior.extend_from_slice(&prefix);
+            if prior.len() > 61 {
+                let off = prior.len() - 61;
+                prior.drain(0..off);
+            }
+            priors.push(prior);
+            prefix.push(HeaderMeta {
+                height,
+                time: hdr.time,
+                bits: hdr.bits,
+            });
+        }
+        // Gate the whole batch at once: the cheap checks in order, the
+        // tip-window PoW parallel (ADR-0002); lowest failing height is
+        // reported with the same error as the sequential gate.
+        let items: Vec<SyncBatchItem> = batch
+            .iter()
+            .zip(priors.iter())
+            .map(|(hdr, prior)| SyncBatchItem {
+                header: hdr,
+                ctx: SyncContext {
+                    params: &self.params,
+                    prior,
+                    tip_height: ctx.tip_height,
+                },
+            })
+            .collect();
+        let classes = self
+            .policy
+            .verify_batch_sync(&items)
+            .map_err(|e| SyncError::Gate {
+                height: e.height().unwrap_or(local + 1),
+                reason: format!("{e}"),
+            })?;
+        for (i, (hdr, class)) in batch.iter().zip(classes.iter()).enumerate() {
+            if *class == HeaderClass::Audit {
+                let height = local + 1 + i as u64;
+                let bytes = header_bytes(hdr).map_err(|e| SyncError::Gate {
+                    height,
+                    reason: e.to_string(),
+                })?;
+                audit_queue.push(AuditItem {
+                    height,
+                    header: bytes,
+                    bits: hdr.bits,
+                    peer: peer.to_string(),
+                });
+            }
+        }
+        if ctx.completes {
+            // The batch that completes a segment must end exactly at the
+            // checkpoint anchor. (A `completes` batch is never empty — the
+            // guard is defensive, not reachable on network data.)
+            if let Some(last) = batch.last() {
+                let actual = last.hash();
+                if actual != ctx.end_hash {
+                    return Err(SyncError::SegmentMismatch {
+                        expected: format!("{}", ctx.end_hash),
+                        actual: format!("{actual}"),
+                    });
+                }
+            }
+        }
+        // All verified: commit the metas to the window and enqueue audits.
+        window.extend_from_slice(&prefix);
+        if audit_queue.len() > 61 * 4 {
+            audit_queue.drain(0..audit_queue.len() - 61);
+        }
+        Ok(())
+    }
+
+    /// One full run (see module docs for the flow).
+    ///
+    /// * `peers` — handshaked peer endpoints (rotation pool).
+    /// * `tips` — their announced tips (tip agreement input).
+    ///
+    /// Execute one sync pass (see [`run_inner`]).
+    ///
+    /// The store is closed (flush + truncate) on **every** exit — including
+    /// errors — so a crashed run never leaves `headers.dat` with its
+    /// pre-grown zero tail, which `HeadersDat::open` would otherwise recover
+    /// as spurious records on the next open (A2's on-disk contract: file
+    /// size == valid record count, enforced by `flush`'s truncation).
+    pub async fn run(
+        &mut self,
+        store: &mut Store,
+        peers: &[Endpoint],
+        tips: &[PeerTip],
+        req: &RunRequest<'_>,
+    ) -> Result<SyncReport, SyncError> {
+        let out = self.run_inner(store, peers, tips, req).await;
+        let close = store.close().map_err(|e| SyncError::Store(e.to_string()));
+        match (out, close) {
+            (Ok(r), Ok(())) => Ok(r),
+            (Err(e), _) => Err(e),
+            (Ok(_), Err(e)) => Err(e),
+        }
+    }
+
+    /// One full sync pass, without the closing `store.close()` (the public
+    /// [`run`] guarantees it on all paths): resolve the base, cold-start the
+    /// base header, tip-agree, segment-download to the agreed target, drain
+    /// the audit pool, re-decide, and return the report.
+    async fn run_inner(
+        &mut self,
+        store: &mut Store,
+        peers: &[Endpoint],
+        tips: &[PeerTip],
+        req: &RunRequest<'_>,
+    ) -> Result<SyncReport, SyncError> {
+        let RunRequest {
+            cps_override,
+            mode,
+            resume_from,
+            deadline,
+        } = req;
+        let started = Instant::now();
+        if peers.is_empty() {
+            return Err(SyncError::NoPeers);
+        }
+        let cps: Vec<Checkpoint> = match cps_override {
+            Some(t) => t.as_slice().to_vec(),
+            None => store.checkpoint_table().as_slice().to_vec(),
+        };
+
+        // ---- 1. base ---------------------------------------------------
+        let (base_height, base_hash) = self.resolve_base(*mode, &cps)?;
+        let local_resume = resume_from.unwrap_or(base_height);
+        if local_resume < base_height {
+            return Err(SyncError::ResumeBelowBase(local_resume));
+        }
+        let cold = store.read_header(base_height).is_none();
+        if !cold && local_resume != base_height {
+            // Resuming: the resumed record must exist.
+            if store.read_header(local_resume).is_none() {
+                return Err(SyncError::Store(format!(
+                    "resume height {local_resume} has no stored record"
+                )));
+            }
+        }
+        let mut local = if cold { base_height } else { local_resume };
+
+        let mut progress = SyncProgress::new(local, local, peers.len());
+        progress.transition_to(SyncPhase::ColdStart);
+
+        // ---- 2. cold start: fetch the base header (record 0) -----------
+        // One rotation counter shared by the base fetch and the segmented
+        // download: the first segment goes to the peer *after* the one that
+        // served the base header (no peer is asked for both in a row).
+        let mut rr = 0;
+        if cold {
+            let mut last_err: Option<SyncError> = None;
+            let mut got: Option<BlockHeader> = None;
+            while got.is_none() {
+                let ep = pick(&mut rr, peers);
+                match self.fetcher.fetch_block_header(ep, base_hash).await {
+                    Ok(h) => {
+                        if base_height == 0 && h.hash() != wire_to_display(&self.genesis) {
+                            return Err(SyncError::FetchBlock {
+                                hash: format!("{}", self.genesis),
+                                reason: "returned header is not the genesis header".to_string(),
+                            });
+                        }
+                        if base_height > 0
+                            && cp_row_hash(&cps, base_height).is_some_and(|cp_h| cp_h != h.hash())
+                        {
+                            return Err(SyncError::FetchBlock {
+                                hash: format!("{base_hash}"),
+                                reason: "returned header does not match the checkpoint row"
+                                    .to_string(),
+                            });
+                        }
+                        got = Some(h);
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+                if rr > peers.len().saturating_mul(2) {
+                    break;
+                }
+            }
+            let base_hdr = got.ok_or_else(|| {
+                last_err.unwrap_or(SyncError::FetchBlock {
+                    hash: format!("{base_hash}"),
+                    reason: "no peer served the base header".to_string(),
+                })
+            })?;
+            store
+                .append(&base_hdr)
+                .map_err(|e| SyncError::Store(e.to_string()))?;
+            local = base_height;
+        }
+
+        // ---- 3. first agreement pass (target + ctx tip height) ---------
+        let decision0 = self.agreement.decide(tips, local);
+        let target = decision0.target.max(local);
+        progress.set_target(target);
+        let ctx_tip = Self::net_tip(&decision0, tips, local);
+
+        // Difficulty window: the up-to-61 stored headers ending at the local
+        // tip. Heights at or above the run base must exist (hard error).
+        // Below the base a missing record simply ends the walk: the consumer
+        // may have pre-seeded the 60 pre-headers preceding the checkpoint
+        // into the dat (PLAN §5.4 — `sync_probe` seeds them from the
+        // committed mainnet table when the dat's base is 60 below the run
+        // base), and then the window is full 61 on a mainnet cold start.
+        // With nothing stored before the base the window degenerates to
+        // [base..=local] and A3 fails closed to powLimit on the incomplete
+        // window (its documented contract — docs/spec/ERRATA.md;
+        // regtest/fixture chains sit inside the min-difficulty range and
+        // are unaffected).
+        let mut window: Vec<HeaderMeta> = Vec::with_capacity(61);
+        let wlo = local.saturating_sub(60);
+        for h in (wlo..=local).rev() {
+            match store.read_header(h) {
+                Some(hdr) => window.push(HeaderMeta {
+                    height: h,
+                    time: hdr.time,
+                    bits: hdr.bits,
+                }),
+                None if h >= base_height => {
+                    return Err(SyncError::Store(format!("missing header at {h}")));
+                }
+                None => break, // nothing stored before the run base
+            }
+        }
+        window.reverse();
+
+        // ---- 4. segmented download --------------------------------------
+        let mut served: BTreeSet<String> = BTreeSet::new();
+        // Audit batch ids are unique per **pool**, not per run: the pool
+        // outlives `run_inner` (the driver's policy persists across
+        // passes), so restarting at 0 would make this pass's first batch
+        // collide with settled ids and be silently dropped by the pool's
+        // idempotent re-enqueue guard (P2-A4-F).
+        let mut audit_seq = self.policy.next_audit_id();
+        if local < target {
+            progress.transition_to(SyncPhase::HeaderSync);
+            let dl_started = Instant::now();
+            let mut downloaded = 0u64;
+            let mut stalls = 0u32;
+            let stall_cap = peers.len() as u32 * 2;
+
+            while local < target {
+                self.check_deadline(*deadline)?;
+                let boundary = cps.iter().find(|c| c.height > local && c.height <= target);
+                let seg_end = boundary.map(|c| c.height).unwrap_or(target);
+                let seg_end_hash = boundary.map(|c| c.hash).unwrap_or(BlockHash::ZERO);
+
+                while local < seg_end {
+                    let remaining = seg_end - local;
+                    let max = (remaining as usize).min(MAX_HEADERS_RESULTS);
+                    let cursor = Self::tip_hash(store, local)?;
+                    let ep = pick(&mut rr, peers);
+                    match self
+                        .fetcher
+                        .fetch_headers(ep, cursor, local + 1, max, seg_end_hash)
+                        .await
+                    {
+                        Ok(batch) if batch.is_empty() => {
+                            // Peer is behind our cursor (or silent): rotate.
+                            stalls += 1;
+                            if stalls >= stall_cap {
+                                return Err(SyncError::NoSegment {
+                                    expected: target.to_string(),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            // Fetch failure: rotate to the next peer.
+                            stalls += 1;
+                            if stalls >= stall_cap {
+                                return Err(e);
+                            }
+                        }
+                        Ok(mut batch) => {
+                            // A peer may overshoot the segment boundary
+                            // (it stops at its own tip); truncate to the
+                            // segment so the end-hash check still applies.
+                            let take = batch.len().min(remaining as usize);
+                            batch.truncate(take);
+                            // The end-hash check only has an anchor when the
+                            // segment ends at a real checkpoint; a batch
+                            // reaching the plain target has no expected hash
+                            // (linkage + policy + tip agreement cover it).
+                            let mut audit_queue: Vec<AuditItem> = Vec::new();
+                            let vctx = BatchContext {
+                                cursor,
+                                end_hash: seg_end_hash,
+                                completes: local + batch.len() as u64 == seg_end
+                                    && seg_end_hash != BlockHash::ZERO,
+                                tip_height: ctx_tip,
+                            };
+                            match self.validate_batch(
+                                &batch,
+                                local,
+                                &vctx,
+                                &ep_str(ep),
+                                &mut window,
+                                &mut audit_queue,
+                            ) {
+                                Ok(()) => {
+                                    // Enqueue post-checkpoint audits, append,
+                                    // advance. A verified batch resets the
+                                    // stall count (bad batches accumulate
+                                    // against the cap instead — a peer that
+                                    // keeps serving corrupt data cannot hold
+                                    // the run hostage in a refetch loop).
+                                    stalls = 0;
+                                    for chunk in audit_queue.chunks(64) {
+                                        let _ = self.policy.audit(audit_seq, chunk.to_vec());
+                                        audit_seq += 1;
+                                    }
+                                    for h in &batch {
+                                        store
+                                            .append(h)
+                                            .map_err(|e| SyncError::Store(e.to_string()))?;
+                                    }
+                                    served.insert(ep_str(ep));
+                                    local += batch.len() as u64;
+                                    downloaded += batch.len() as u64;
+                                    progress.advance(local);
+                                    let secs = dl_started.elapsed().as_secs_f64().max(1e-6);
+                                    let rate = downloaded as f64 / secs;
+                                    if rate > 0.0 {
+                                        // `SyncProgress::update_eta` expects the *rate*
+                                        // (headers/second) and derives the seconds itself.
+                                        progress.update_eta(rate);
+                                    }
+                                }
+                                Err(e) => {
+                                    // Corrupt/gated batch: ban the serving
+                                    // peer and refetch from a different one.
+                                    // Nothing bad landed in the store.
+                                    let reason = if matches!(&e, SyncError::Gate { reason: r, .. } if r.contains("PoW"))
+                                    {
+                                        BadData::InvalidPowTipWindow
+                                    } else {
+                                        BadData::MalformedMessage
+                                    };
+                                    self.bans.add(PendingBan {
+                                        endpoint: ep.clone(),
+                                        reason,
+                                    });
+                                    stalls += 1;
+                                    if stalls >= stall_cap {
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 5. audit drain --------------------------------------------
+        progress.transition_to(SyncPhase::AuditDrain);
+        self.policy.wait_idle(Some(Duration::from_secs(30)));
+        let mut audit_failures = 0u64;
+        let mut lowest_failed: Option<u64> = None;
+        for outcome in self.policy.collect() {
+            // The policy's ban hook has already fired per failed header (the
+            // serving peer is out of the next pass' pool). A failed header is
+            // Audit class — below the tip window — so it cleared the
+            // synchronous gate and is already stored: counting it here would
+            // leave the bad-PoW prefix in `headers.dat`, and the next run
+            // would resume from the stored tip (the ban stops the peer, not
+            // the data — A5-1-ER F3).
+            for f in &outcome.failures {
+                audit_failures += 1;
+                lowest_failed = Some(lowest_failed.map_or(f.height, |m| m.min(f.height)));
+            }
+        }
+        if let Some(low) = lowest_failed {
+            // Drop the branch: roll the store back below the lowest failed
+            // height (the base record is never dropped), so the failed
+            // height becomes unreadable. The pass then ends not-synced
+            // (`local` now sits below the agreed target), and the next pass
+            // refetches the range from a peer that was not banned — the
+            // production loop resumes every pass from the stored tip.
+            let new_tip = store
+                .truncate_below(low)
+                .unwrap_or_else(|| store.dat.base_height());
+            local = new_tip;
+            eprintln!(
+                "sync: {audit_failures} header(s) failed background PoW audit (serving peers banned); \
+                 dropped the branch below height {low} (tip now {new_tip}) — the next pass \
+                 refetches from a different peer"
+            );
+        }
+
+        // ---- 6. re-decide + disagreement extras --------------------------
+        let decision = self.agreement.decide(tips, local);
+        for w in &decision.warnings {
+            eprintln!("sync: warning: {w}");
+        }
+        if decision.extra_fetch_peers > 0 {
+            // §5.13: fetch headers from 2 more peers (unused ones first).
+            let mut extras: Vec<&Endpoint> = peers
+                .iter()
+                .filter(|p| !served.contains(&ep_str(p)))
+                .take(2)
+                .collect();
+            if extras.len() < 2 {
+                extras = peers.iter().take(2).collect();
+            }
+            for ep in extras {
+                let cursor = Self::tip_hash(store, local)?;
+                let batch = match self
+                    .fetcher
+                    .fetch_headers(ep, cursor, local + 1, MAX_HEADERS_RESULTS, BlockHash::ZERO)
+                    .await
+                {
+                    Ok(b) => b,
+                    Err(_) => continue, // best effort
+                };
+                if batch.is_empty() {
+                    continue;
+                }
+                let mut audit_queue: Vec<AuditItem> = Vec::new();
+                if self
+                    .validate_batch(
+                        &batch,
+                        local,
+                        &BatchContext {
+                            cursor,
+                            end_hash: BlockHash::ZERO,
+                            completes: false,
+                            tip_height: ctx_tip,
+                        },
+                        &ep_str(ep),
+                        &mut window,
+                        &mut audit_queue,
+                    )
+                    .is_ok()
+                {
+                    for chunk in audit_queue.chunks(64) {
+                        let _ = self.policy.audit(audit_seq, chunk.to_vec());
+                        audit_seq += 1;
+                    }
+                    for h in &batch {
+                        store
+                            .append(h)
+                            .map_err(|e| SyncError::Store(e.to_string()))?;
+                    }
+                    local += batch.len() as u64;
+                    progress.advance(local);
+                }
+            }
+        }
+
+        // ---- 7. finish ----------------------------------------------------
+        if decision.synced && local >= target {
+            progress.transition_to(SyncPhase::Synced);
+            progress.update_eta(0.0);
+        }
+
+        Ok(SyncReport {
+            progress,
+            decision,
+            bans: std::mem::take(&mut self.bans),
+            duration: started.elapsed(),
+        })
+    }
+}
+
+/// The hash recorded in the checkpoint row at `height` (for cold-start
+/// cross-checks).
+fn cp_row_hash(cps: &[Checkpoint], height: u64) -> Option<BlockHash> {
+    cps.iter().find(|c| c.height == height).map(|c| c.hash)
+}
