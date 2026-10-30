@@ -20,6 +20,8 @@ Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
 8. Secrets (words, seeds, keys, passwords) never go to logs, errors, Debug output, or test snapshots.
 9. Never run mainnet spend tests (they need RL_ALLOW_MAINNET_SPEND, which only the phase gate sets).
 10. Work only in your worktree. Never commit to main, never push, never touch another worktree.
+    Sole exception: a review card whose verdict is CLEAN merges its branch into main and pushes
+    main to local origin, exactly as its body says.
 11. If the spec and Raptoreum Core (develop@458a069) disagree, Core wins: implement Core's behaviour and add
     an entry to docs/spec/ERRATA.md in your commit.
 12. Shared tracking docs (docs/spec/P1-CHECKLIST.md and later phase checklists, docs/spec/ERRATA.md):

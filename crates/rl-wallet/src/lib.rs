@@ -18,5 +18,8 @@
 //! Storage is out of scope here (B4-1 owns persistence); this module is the
 //! in-memory key layer that reads/writes it.
 
+pub mod builder;
+pub mod coinselect;
 pub mod import;
 pub mod keys;
+pub mod ledger;

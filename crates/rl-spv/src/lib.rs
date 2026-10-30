@@ -28,11 +28,17 @@
 //! must always be safe — re-sync rebuilds it from peers + checkpoints. No
 //! `blocks` table exists by design (PLAN 467–468).
 
+pub mod bloom;
 pub mod chain;
+pub mod chainlock;
 pub mod electrumx;
+pub mod mempool;
 pub mod params;
 pub mod peers;
 pub mod pow;
+pub mod scan;
+pub mod sml;
+pub mod sporks;
 pub mod store;
 pub mod sync;
 

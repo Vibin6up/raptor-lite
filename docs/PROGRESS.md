@@ -23,6 +23,9 @@ file (those are Phase 0/1 history, not current procedure).
 - **Hermes** (the live session AND the hourly cron) runs the board: dispatch, lane
   rebalancing, monitoring, merging a branch into main on a CLEAN verdict, local-bare
   pushes, PROGRESS.md, Discord reports.
+  - **P3 (Michael, 2026-10-30):** a CLEAN review card merges its own branch into main and
+    pushes it; the coordinator handles the merge conflicts such a review blocks on, and
+    CHANGES REQUESTED as before.
 - **On CHANGES REQUESTED, Hermes does NOT** create fix or re-review cards, does NOT run
   `kanban create` or `kanban edit --title/--body` for them, and does NOT merge that
   branch. It posts one Discord line for Michael — `P2-X-R: CHANGES REQUESTED, verdict =

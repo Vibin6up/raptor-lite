@@ -29,6 +29,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// The `chain.sqlite` connection, so each P3 module (SML, ChainLocks, sporks) keeps its
+    /// own SQL in its own files instead of growing this one (P3 S0).
+    pub fn db(&self) -> &Connection {
+        &self.conn
+    }
+
     /// Open an existing store directory.
     ///
     /// - migrates `chain.sqlite` forward if needed;
