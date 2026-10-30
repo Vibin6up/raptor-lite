@@ -1,0 +1,1062 @@
+//! assert_cmd suite for rl-cli (card P2-B4-2).
+//!
+//! End-to-end in temp data dirs; `--json` output is asserted **strict**
+//! with serde_json (`predicates` is not on the allowlist): exactly one
+//! JSON object on a single line, nothing before or after.
+//!
+//! Coverage (card scope): all six subcommands; the e2e chain create →
+//! address → restore (from a generated dump) → address sequence
+//! continues; the word-once rule counted at the process level (stdout);
+//! each exit code (1 usage, 2 vault/wrong-password, 3 store, 4 import
+//! parse) asserted against a forced-failure case.
+//!
+//! The "generated dump" is assembled in code from the M12 fixed BIP39/
+//! BIP32 vector (published mnemonic, seed hex, xprv and xpub — the same
+//! values, including the 1003/1001 counters, as the node-generated
+//! `test-vectors/dumpwallet/hd_counter.txt`). PLAN §4.3 layering keeps
+//! this test crate on `rl-cli`'s own deps only (no `rl-wallet`), so the
+//! public vector is the way to keep the dump's HD cross-check
+//! (mnemonic → seed → xprv → xpub) self-consistent. The vector's xprv is
+//! mainnet-tagged, so the restore half runs on `--network mainnet`.
+
+// Clippy's `allow-unwrap-in-tests` (clippy.toml) only recognises
+// `#[cfg(test)]` code, not this integration-test crate. The file-level
+// allow restores that policy (same as rl-spv/tests/dgw_vectors.rs).
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use assert_cmd::Command;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------------------
+// public fixed vector (test-vectors/dumpwallet/hd_counter.txt — no secrets)
+
+/// BIP39 published vector "abandon … about" (12 words = 11×abandon + about).
+const M12_WORDS: &str = "abandon abandon abandon abandon abandon \
+ abandon abandon abandon abandon abandon \
+ abandon about";
+/// M12 seed (passphrase "") — published BIP39 vector.
+const M12_SEED: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70\
+811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
+/// M12 master/account xprv — published BIP32 vector (mainnet-tagged).
+const M12_XPRV: &str = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubm\
+SFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
+/// M12 xpub — published BIP32 vector (the xprv's public half).
+const M12_XPUB: &str = "xpub661MyMwAqRbcFkPHucMnrGNzDwb6teAX1RbKQmqtEF8k\
+K3Z7LZ59qafCjB9eCRLiTVG3uxBxgKvRgbubRhqSKXnGGb1aoaqLrpMBDrVxga8";
+/// The account-level xpub `m/44'/200'/0'` of the M12 seed — what the v0
+/// runtime reports/stores (`xpub_for_account(DEFAULT_ACCOUNT)`; a
+/// master-level xpub cannot be derived further). Deterministic public
+/// material: derived once from the published M12 vector and pinned here.
+const M12_ACCOUNT_XPUB: &str = "xpub6ByAYSDxTGNYMr6J7JPE3WUhRMRBLJoYXfdMPi\
+qqve61qCfJQT6bTC57Luq82ZEnicWD5dDc7Fjm1ynhTYeJMv3WDXxDMK8886T64wWPf9N";
+/// A mainnet WIF line from the node-generated vector (public value).
+const VECTOR_WIF: &str = "KxkugHKyK15j8TbbhYnpresmFocUvrZ2gzyHXnqbdLeZtEYLrEn9";
+
+fn bin() -> Command {
+    let mut c = Command::cargo_bin("rl-cli").expect("rl-cli binary is built by cargo test");
+    // Hermetic: data-dir and password resolution must not leak from the
+    // ambient environment (every test passes --data-dir explicitly).
+    c.env_remove("RL_DATA_DIR");
+    c.env_remove("RL_VAULT_PASSWORD");
+    c
+}
+
+/// A unique temp data dir, removed on drop.
+struct TmpDir(PathBuf);
+
+impl TmpDir {
+    fn new(tag: &str) -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("rl-cli-test-{}-{n}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        TmpDir(p)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run the binary with `args`, unwrapping the spawn.
+fn run(args: &[&str]) -> std::process::Output {
+    bin().args(args).output().unwrap()
+}
+
+/// Strict-JSON assertion: stdout is exactly one JSON object on one line.
+fn json_stdout(out: &std::process::Output) -> Value {
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(s.starts_with('{'), "stdout must start with '{{': {s:?}");
+    assert_eq!(s.lines().count(), 1, "strict JSON is a single line: {s:?}");
+    assert!(
+        s.ends_with('\n'),
+        "strict JSON ends with a single newline: {s:?}"
+    );
+    serde_json::from_str::<Value>(&s)
+        .unwrap_or_else(|e| panic!("stdout is not strict JSON ({e}): {s:?}"))
+}
+
+/// Count how many times `needle` occurs in `haystack` (the word-once check
+/// counts the mnemonic in the process stdout this way).
+fn count_occurrences(haystack: &str, needle: &str) -> usize {
+    haystack.match_indices(needle).count()
+}
+
+/// The generated dumpwallet file (HD section only, no legacy keys) for the
+/// M12 vector — mirrors the node-generated hd_counter.txt: same header
+/// shape, same HD values, same 1003/1001 counters.
+fn generated_dump() -> String {
+    format!(
+        "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
+         # * Created on 2026-10-29T00:00:00Z\n\
+         # * Best block at time of backup was 0 (missing block hash),\n\
+         #   mined on 2026-10-29T00:00:00Z\n\
+         \n\
+         # mnemonic: {M12_WORDS}\n\
+         # mnemonic passphrase: \n\
+         \n\
+         # HD seed: {M12_SEED}\n\
+         \n\
+         # extended private masterkey: {M12_XPRV}\n\
+         # extended public masterkey: {M12_XPUB}\n\
+         \n\
+         # external chain counter: 1003\n\
+         # internal chain counter: 1001\n\
+         \n\
+         # End of dump\n"
+    )
+}
+
+/// `address` in `dir` (mainnet, human mode) — returns the single printed
+/// line.
+fn address_of(dir: &Path) -> String {
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.to_str().unwrap(),
+        "--network",
+        "mainnet",
+    ]);
+    assert!(
+        out.status.success(),
+        "address failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines = s.lines();
+    let only = lines.next().unwrap_or_default().to_string();
+    assert!(
+        lines.next().is_none(),
+        "address prints exactly one line: {s:?}"
+    );
+    assert!(!only.is_empty(), "address printed nothing: {s:?}");
+    only
+}
+
+// ---------------------------------------------------------------------------
+// version (no runtime — the BENCH cold-start line)
+
+#[test]
+fn version_human() {
+    let out = run(&["version"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(s, format!("rl-cli {VERSION}\n"));
+    assert!(
+        !s.contains('\u{1b}'),
+        "human output must be plain text (no ANSI)"
+    );
+}
+
+#[test]
+fn version_json_strict() {
+    let out = run(&["version", "--json"]);
+    assert!(out.status.success());
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(v.get("name"), Some(&Value::String("rl-cli".into())));
+    assert_eq!(v.get("version"), Some(&Value::String(VERSION.into())));
+}
+
+// ---------------------------------------------------------------------------
+// usage errors (exit 1 — clap and the CLI's own input checks)
+
+#[test]
+fn usage_errors_exit_1() {
+    let cases: &[(&[&str], &str)] = &[
+        (&[], "no subcommand"),
+        (&["frobnicate"], "unknown subcommand"),
+        (
+            &["create", "--data-dir", "/tmp/x", "--network", "regtest"],
+            "create without --password",
+        ),
+        (
+            &[
+                "restore",
+                "--data-dir",
+                "/tmp/x",
+                "--name",
+                "m",
+                "--password",
+                "pw",
+            ],
+            "restore without a source",
+        ),
+        (
+            &[
+                "restore",
+                "--data-dir",
+                "/tmp/x",
+                "--name",
+                "m",
+                "--password",
+                "pw",
+                "--file",
+                "a.txt",
+                "--xpub",
+                "tpub",
+            ],
+            "restore with two sources",
+        ),
+        (
+            &[
+                "create",
+                "--data-dir",
+                "/tmp/x",
+                "--network",
+                "regtest",
+                "--name",
+                "a/b",
+                "--password",
+                "pw",
+            ],
+            "invalid wallet name (slash)",
+        ),
+        (
+            &[
+                "create",
+                "--data-dir",
+                "/tmp/x",
+                "--network",
+                "regtest",
+                "--name",
+                ".hidden",
+                "--password",
+                "pw",
+            ],
+            "invalid wallet name (leading dot)",
+        ),
+        (
+            &["xpub", "--data-dir", "/tmp/x", "--network", "testnet"],
+            "invalid network value",
+        ),
+    ];
+    for (args, why) in cases {
+        let out = run(args);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected exit 1 ({why}): got {:?}; stderr: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.stderr.is_empty(),
+            "usage errors report on stderr ({why})"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// create — the one-time mnemonic (word-once at the process level)
+
+#[test]
+fn create_human_shows_mnemonic_exactly_once() {
+    let dir = TmpDir::new("create-human");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--password",
+        "pw",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).is_empty(),
+        "human-mode create must not write stderr"
+    );
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!s.contains('\u{1b}'), "plain text only (no ANSI): {s:?}");
+    let lines: Vec<&str> = s.lines().collect();
+    assert_eq!(
+        lines.len(),
+        4,
+        "create prints exactly four lines (name, shown-once, words, xpub): {s:?}"
+    );
+    assert_eq!(lines[0], "wallet created: main");
+    assert!(
+        lines[1].contains("shown once"),
+        "explicit shown-once line required: {s:?}"
+    );
+    let words: Vec<&str> = lines[2].split_whitespace().collect();
+    assert_eq!(words.len(), 24, "BIP39-256 mnemonic is 24 words: {s:?}");
+    assert!(
+        words
+            .iter()
+            .all(|w| w.bytes().all(|b| b.is_ascii_lowercase())),
+        "words are lowercase BIP39 alphabet: {s:?}"
+    );
+    // The process-level word-once assertion: the full mnemonic line
+    // appears exactly once in the whole stdout (complements B4-1's
+    // in-crate unit test).
+    assert_eq!(
+        count_occurrences(&s, lines[2]),
+        1,
+        "the one-time secret appears exactly once in stdout: {s:?}"
+    );
+    assert!(
+        lines[3].starts_with("xpub: ") && lines[3].len() > "xpub: ".len(),
+        "public xpub line: {s:?}"
+    );
+}
+
+#[test]
+fn create_json_strict_mnemonic_field_once() {
+    let dir = TmpDir::new("create-json");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(v.get("name"), Some(&Value::String("main".into())));
+    assert!(v.get("created_at").and_then(Value::as_i64).is_some());
+    let mnemonic = v
+        .get("mnemonic")
+        .and_then(Value::as_str)
+        .expect("mnemonic field present");
+    assert_eq!(
+        mnemonic.split_whitespace().count(),
+        24,
+        "24 words in the mnemonic field: {mnemonic}"
+    );
+    let xpub = v.get("xpub").and_then(Value::as_str).unwrap_or_default();
+    assert!(!xpub.is_empty(), "create reports the public xpub");
+    // The `mnemonic` field appears exactly once in the single JSON object,
+    // and the words themselves nowhere else in the output.
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(
+        count_occurrences(&raw, "\"mnemonic\""),
+        1,
+        "the mnemonic field appears exactly once: {raw:?}"
+    );
+    assert_eq!(
+        count_occurrences(&raw, mnemonic),
+        1,
+        "the words appear exactly once in the output: {raw:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// e2e: create -> address -> restore (from the generated dump) ->
+//       address sequence continues
+
+#[test]
+fn e2e_create_address_restore_generated_dump_address_continues() {
+    let a = TmpDir::new("e2e-create");
+    let b = TmpDir::new("e2e-restore-dump");
+    let c = TmpDir::new("e2e-restore-words");
+    let scratch = TmpDir::new("e2e-scratch");
+    let (a_s, b_s, c_s) = (
+        a.path().to_str().unwrap(),
+        b.path().to_str().unwrap(),
+        c.path().to_str().unwrap(),
+    );
+
+    // 1) create (mainnet)
+    let out = run(&[
+        "create",
+        "--data-dir",
+        a_s,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert!(v.get("mnemonic").and_then(Value::as_str).is_some());
+    assert!(v.get("xpub").and_then(Value::as_str).is_some());
+
+    // 2) address — the sequence advances on the fresh wallet (0, 1, …)
+    let a0 = address_of(a.path());
+    let a1 = address_of(a.path());
+    assert_ne!(a0, a1, "fresh wallet: addresses advance (got {a0} twice?)");
+
+    // 3) generate the dump (M12 vector, external counter 1003)
+    let dump = scratch.path().join("dump.txt");
+    std::fs::write(&dump, generated_dump()).unwrap();
+
+    // 4) restore from the dump (DumpFile variant)
+    let out = run(&[
+        "restore",
+        "--data-dir",
+        b_s,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--file",
+        dump.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(
+        v.get("mnemonic"),
+        Some(&Value::Null),
+        "words are never re-shown on restore"
+    );
+    assert_eq!(
+        v.get("xpub"),
+        Some(&Value::String(M12_ACCOUNT_XPUB.to_string())),
+        "the restored wallet's xpub is the dump's seed's account xpub"
+    );
+
+    // 5) the restored wallet's sequence continues from the dump's counter
+    //    (external 1003): first address at index 1003, next at 1004.
+    let b0 = address_of(b.path());
+    let b1 = address_of(b.path());
+    assert_ne!(
+        b0, b1,
+        "restored wallet: addresses advance (got {b0} twice?)"
+    );
+
+    // 6) the same wallet restored from its words (Mnemonic variant) starts
+    //    at index 0 — the baseline the dump wallet must NOT match.
+    let out = run(&[
+        "restore",
+        "--data-dir",
+        c_s,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--words",
+        M12_WORDS,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(
+        v.get("xpub"),
+        Some(&Value::String(M12_ACCOUNT_XPUB.to_string())),
+        "same wallet: restoring the words yields the same account xpub"
+    );
+    let c0 = address_of(c.path());
+
+    // 7) continuation, not restart: the dump's counter is honoured.
+    assert_ne!(
+        b0, c0,
+        "the dump's external counter (1003) must be honoured — the restored \
+         sequence continues, it does not restart (b0={b0}, c0={c0})"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// restore — the remaining RestoreSource variants reach B4-1's restore_wallet
+
+#[test]
+fn restore_xpub_variant_reaches_runtime_and_stores_row() {
+    let dir = TmpDir::new("restore-xpub");
+    let out = run(&[
+        "restore",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--xpub",
+        M12_XPUB,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(v.get("mnemonic"), Some(&Value::Null));
+    assert_eq!(v.get("xpub"), Some(&Value::String(M12_XPUB.to_string())));
+    // The stored xpub row is readable through the v0 shortcut.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("xpub"), Some(&Value::String(M12_XPUB.to_string())));
+}
+
+#[test]
+fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
+    let dir = TmpDir::new("import-wif");
+    let wif_file = dir.path().join("wif.txt");
+    std::fs::write(
+        &wif_file,
+        format!("# imported key\n{VECTOR_WIF} 2026-10-29T00:00:00Z reserve=1 # addr=R9HWWVuXwDpvHCz83teSGaFpDb3g2q2VRP\n"),
+    )
+    .unwrap();
+    let out = run(&[
+        "import",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        wif_file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(v.get("mnemonic"), Some(&Value::Null));
+    assert_eq!(
+        v.get("xpub"),
+        Some(&Value::Null),
+        "a WIF wallet has no HD xpub"
+    );
+
+    // Locked: no address source — the frozen loud-fail translates to exit 3
+    // (store) with the typed message and an unlock hint.
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("no address source"), "stderr: {err}");
+    assert!(
+        err.contains("pass --password"),
+        "hint points at the fix: {err}"
+    );
+
+    // Unlocked: the imported key provides the address (stable — one key).
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    let addr = v.get("address").and_then(Value::as_str).unwrap_or_default();
+    assert!(!addr.is_empty(), "imported-key address: {v}");
+    // v0: a WIF (imported-key) wallet serves exactly ONE receive address.
+    // The first call records the address row; the second hits the frozen
+    // B4-1 `receive_address` loud-fail (UNIQUE constraint → typed error,
+    // exit 3). Single-use until a later phase adds per-key allocation;
+    // asserted here so the regression is visible, not fixed in this card.
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "v0 WIF wallet is single-address; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err = json_stdout(&out);
+    assert_eq!(err.get("ok"), Some(&Value::Bool(false)));
+    let msg = err.get("error").and_then(Value::as_str).unwrap_or_default();
+    assert!(
+        msg.contains("UNIQUE constraint"),
+        "the frozen loud-fail is surfaced as a typed store error: {msg}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// exit codes against forced failures
+
+#[test]
+fn address_wrong_password_exit_2() {
+    let dir = TmpDir::new("wrong-pw");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+    ]);
+    assert!(out.status.success(), "create first: {:?}", out.status);
+
+    // Wrong password (human): exit 2, typed message on stderr.
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "wrong",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("wrong password"), "stderr: {err}");
+    assert!(out.stdout.is_empty(), "no stdout on failure (human mode)");
+
+    // Wrong password (--json): strict object, code 2.
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "wrong",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(2)));
+    assert!(v.get("error").and_then(Value::as_str).is_some());
+
+    // The vault is intact: the right password unlocks and serves an address.
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert!(
+        !v.get("address")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
+
+#[test]
+fn create_twice_exit_3_wallet_exists() {
+    let dir = TmpDir::new("dup");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+    ]);
+    assert!(out.status.success(), "first create: {:?}", out.status);
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("a wallet already exists"), "stderr: {err}");
+}
+
+#[test]
+fn address_empty_dir_exit_3_no_wallet() {
+    let dir = TmpDir::new("addr-empty");
+    let out = run(&[
+        "address",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("no wallet"), "stderr: {err}");
+}
+
+#[test]
+fn restore_bad_words_exit_4_import_parse() {
+    let dir = TmpDir::new("badwords");
+    let out = run(&[
+        "restore",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--words",
+        "definitely not twelve words at all",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(4)));
+    assert!(
+        !v.get("error")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
+
+#[test]
+fn import_garbage_wif_exit_4_import_parse() {
+    let dir = TmpDir::new("badwif");
+    let wif_file = dir.path().join("bad.txt");
+    std::fs::write(&wif_file, "not-a-valid-wif\n").unwrap();
+    let out = run(&[
+        "import",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        wif_file.to_str().unwrap(),
+        "--json",
+    ]);
+    // The file yields a token (no parse error at extraction), so this
+    // reaches the runtime: the B3 WIF importer rejects it -> exit 4.
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("code"), Some(&Value::from(4)));
+}
+
+// ---------------------------------------------------------------------------
+// xpub (v0 shortcut) — success path against a real wallet
+
+#[test]
+fn xpub_no_wallet_exit_3_human() {
+    let dir = TmpDir::new("xpub-none");
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "regtest",
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(err.contains("no wallet"), "stderr: {err}");
+    assert!(out.stdout.is_empty(), "no stdout on failure (human mode)");
+}
+
+#[test]
+fn xpub_no_wallet_exit_3_json_strict() {
+    let dir = TmpDir::new("xpub-none-json");
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(3)));
+    assert!(v.get("error").and_then(|e| e.as_str()).is_some());
+}
+
+#[test]
+fn import_missing_file_exit_3() {
+    let dir = TmpDir::new("import-missing");
+    let out = run(&[
+        "import",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "/nonexistent/wif-file-that-does-not-exist.txt",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn import_file_without_wif_line_exit_4() {
+    let dir = TmpDir::new("import-nowif");
+    let wif_file = dir.path().join("empty.txt");
+    std::fs::write(&wif_file, "# only comments here\n\n# more comments\n").unwrap();
+    let out = run(&[
+        "import",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        wif_file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("code"), Some(&Value::from(4)));
+}
+
+#[test]
+fn xpub_success_matches_create() {
+    let dir = TmpDir::new("xpub-ok");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    let created_xpub = v
+        .get("xpub")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(!created_xpub.is_empty());
+
+    // JSON: strict object, same value as create reported.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(
+        v.get("xpub"),
+        Some(&Value::String(created_xpub.to_string()))
+    );
+
+    // Human: the bare xpub line, nothing else.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+    ]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("{created_xpub}\n")
+    );
+}
+
+#[test]
+fn xpub_truncated_store_exit_3_fail_closed() {
+    // B4-R F1: a partially copied / crashed store (main file truncated to
+    // one page) must fail closed — exit 3 in both modes, no xpub printed.
+    // The P2-B4-2 byte scanner returned exit 0 with the xpub for exactly
+    // this state; the v0 helper reads through B1's WAL-aware store open,
+    // which SQLite rejects as malformed.
+    let dir = TmpDir::new("xpub-trunc");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Truncate the store to one page (a copy interrupted mid-file).
+    // `--network mainnet` lays out under `<data-dir>/main` (Chain::name).
+    let db = dir.path().join("main").join("wallets").join("main.sqlite");
+    let raw = std::fs::read(&db).unwrap();
+    assert!(raw.len() > 4096, "the created store is multi-page");
+    std::fs::write(&db, &raw[..4096]).unwrap();
+
+    // Human mode: exit 3, error on stderr, nothing on stdout.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "no xpub from a corrupt store: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with("error:"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // --json: strict object, ok:false, code:3.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::from(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(3)));
+}

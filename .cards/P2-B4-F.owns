@@ -1,0 +1,11 @@
+# P2-B4-F — rl-cli xpub through an rl-core v0 helper; delete the store-file
+# scanner (card body "Owns"). The owned-files check diffs against
+# merge-base(main, HEAD); B4-2 is not in main yet, so this repeats B4-2's
+# globs for its in-diff files.
+.cards/P2-B4-2.owns
+.cards/P2-B4-F.owns
+crates/rl-cli/**
+crates/rl-core/src/**
+crates/rl-core/tests/**
+docs/spec/ERRATA.md
+Cargo.lock
