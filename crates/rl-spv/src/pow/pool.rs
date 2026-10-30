@@ -34,6 +34,18 @@ pub fn pool_size(cores: usize) -> usize {
     cores.saturating_sub(2).max(1)
 }
 
+/// Thread count for the **dedicated** tip-window gate pool
+/// (`verify_batch_sync`'s parallel PoW pass): `min(4,
+/// available_parallelism)` — ADR-0002 budgets the 720-header window at
+/// ≈ 24 s on one thread and ≈ 5–8 s on four; the wallet stays light, so
+/// never all cores.
+pub fn tip_window_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(4)
+}
+
 /// A header queued for background verification.
 #[derive(Debug, Clone)]
 pub struct AuditItem {
@@ -150,6 +162,22 @@ impl AuditPool {
     /// synchronous gate and the background pass.
     pub fn hasher(&self) -> &dyn PowHasher {
         self.hasher.as_ref()
+    }
+
+    /// The first batch id [`AuditPool::audit`] would accept: one past the
+    /// highest id submitted so far (live or settled). Callers that run
+    /// repeatedly against one pool (the sync driver's passes) must start
+    /// each sequence here — a reused id is dropped by the idempotent
+    /// re-enqueue guard, silently.
+    pub fn next_audit_id(&self) -> u64 {
+        let inner = lock(&self.state);
+        inner
+            .settled
+            .keys()
+            .chain(inner.live.keys())
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0)
     }
 
     /// Enqueue a batch of headers for background verification (verified

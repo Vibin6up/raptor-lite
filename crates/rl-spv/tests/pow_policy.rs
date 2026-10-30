@@ -26,10 +26,10 @@ use std::time::{Duration, Instant};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::hash::Hash256;
 use rl_spv::params::{MAINNET, NetworkParams};
-use rl_spv::pow::pool::{AuditItem, AuditPool, pool_size};
+use rl_spv::pow::pool::{AuditItem, AuditPool, pool_size, tip_window_threads};
 use rl_spv::pow::verify::{
-    HeaderClass, PeerBanHook, PolicyEngine, PolicyError, PowHasher, PowPolicy, SyncContext,
-    header_bytes, pow_within_target,
+    HeaderClass, PeerBanHook, PolicyEngine, PolicyError, PowHasher, PowPolicy, SyncBatchItem,
+    SyncContext, header_bytes, pow_within_target,
 };
 use rl_spv::pow::{HeaderMeta, ItemResult, PowParams, next_work_required};
 
@@ -310,7 +310,7 @@ fn out_of_window_bad_pow_bans_peer_and_flags_branch_drop() {
     let bad = Arc::new(FakeHasher::new(vec![0xBAAD]));
     let pool = AuditPool::with_threads(2, bad).unwrap();
     let ban = RecordingBan::default();
-    let policy = PowPolicy::new(PolicyEngine::new(false), pool, Arc::new(ban.clone()));
+    let policy = PowPolicy::new(PolicyEngine::new(false), pool, Arc::new(ban.clone())).unwrap();
 
     // The synchronous gate accepts the header (nBits good; PoW deferred
     // — it goes to the store and the audit queue, not to "synced").
@@ -603,4 +603,207 @@ fn smoke_real_pow_hash_matches_core_vectors() {
             "real mainnet header must satisfy its PoW target (height {height})"
         );
     }
+}
+
+// --------------------------------------------------------------------------
+// P2-A4-F — the batch gate: tip-window PoW on up to 4 threads (ADR-0002)
+// --------------------------------------------------------------------------
+
+/// Sequential reference gate: per-header `verify_sync` in batch order —
+/// the pre-P2-A4-F driver behaviour, the correctness oracle for the
+/// parallel batch.
+fn sequential_gate(
+    policy: &PowPolicy,
+    items: &[SyncBatchItem],
+) -> Result<Vec<HeaderClass>, PolicyError> {
+    let mut classes = Vec::with_capacity(items.len());
+    for item in items {
+        classes.push(policy.verify_sync(item.header, &item.ctx)?);
+    }
+    Ok(classes)
+}
+
+/// A run of consecutive headers ending at `TIP` (oldest first); every
+/// header carries its own good nBits unless `bad_bits_at` flips one, and
+/// the nonce list decides which headers the fake hasher fails.
+struct HeaderRun {
+    /// The headers in batch order (index 0 = `TIP − count + 1`).
+    headers: Vec<BlockHeader>,
+    /// Each header's difficulty window (the 61 headers before it).
+    priors: Vec<Vec<HeaderMeta>>,
+}
+
+impl HeaderRun {
+    /// `count` consecutive headers ending at `TIP`. Heights ≤ `TIP −
+    /// TIP_WINDOW` classify Audit; the rest TipWindow.
+    fn new(count: u64, nonces: &[u32], bad_bits_at: Option<usize>) -> Self {
+        assert_eq!(nonces.len(), count as usize);
+        let start = TIP - count + 1;
+        let mut headers = Vec::with_capacity(count as usize);
+        let mut priors = Vec::with_capacity(count as usize);
+        for (i, h) in (start..=TIP).enumerate() {
+            let good = expected_bits(h, BIT_MAINNET);
+            let bits = if Some(i) == bad_bits_at {
+                good ^ 0x01 // fail bad-diffbits exactly here
+            } else {
+                good
+            };
+            headers.push(header(h, bits, nonces[i]));
+            priors.push(window(h, BIT_MAINNET));
+        }
+        Self { headers, priors }
+    }
+
+    /// The batch items, borrowing the run's headers and windows.
+    fn items<'a>(&'a self) -> Vec<SyncBatchItem<'a>> {
+        self.headers
+            .iter()
+            .zip(self.priors.iter())
+            .map(|(h, p)| SyncBatchItem { header: h, ctx: ctx(p) })
+            .collect()
+    }
+}
+
+fn policy_with(bad_nonces: Vec<u32>) -> PowPolicy {
+    let bad = FakeHasher::new(bad_nonces);
+    let pool = AuditPool::with_threads(2, Arc::new(bad)).unwrap();
+    PowPolicy::with_tip_threads(
+        PolicyEngine::new(false),
+        pool,
+        Arc::new(RecordingBan::default()),
+        4,
+    )
+    .expect("tip pool builds")
+}
+
+/// Parallel and sequential gates give identical outcomes — same classes,
+/// same error, same lowest failing height — across the failure shapes:
+/// one bad PoW, two (lowest wins), an nBits failure, and an nBits failure
+/// *higher* than a PoW failure (the PoW at the lower height still reports
+/// first, exactly as the sequential gate does).
+#[test]
+fn batch_gate_matches_sequential_including_bad_headers() {
+    let cases: [(&str, Vec<u32>, Option<usize>); 5] = [
+        ("clean run", vec![], None),
+        ("one bad PoW", vec![0xBAD1], None),
+        ("two bad PoWs: lowest height wins", vec![0xBAD1, 0xBAD2], None),
+        ("nBits failure precedes its own PoW", vec![0xBAD1], Some(5)),
+        ("lower PoW failure reports before a higher nBits failure", vec![0xBAD1], Some(15)),
+    ];
+    for (name, bad_nonces, bad_bits_at) in cases {
+        // Nonces 0..N, with the bad ones where the case names them.
+        let count = 32u64;
+        let mut nonces = (0..count).map(|i| i as u32).collect::<Vec<_>>();
+        if let Some(n) = bad_nonces.first() {
+            nonces[10] = *n;
+        }
+        if let Some(n) = bad_nonces.get(1) {
+            nonces[20] = *n;
+        }
+        let run = HeaderRun::new(count, &nonces, bad_bits_at);
+        let items = run.items();
+        let policy = policy_with(bad_nonces.clone());
+
+        let seq = sequential_gate(&policy, &items);
+        let par = policy.verify_batch_sync(&items);
+        assert_eq!(par, seq, "{name}: parallel and sequential gates agree");
+
+        match &par {
+            Err(PolicyError::BadPoW { height }) => {
+                assert!(*height > TIP - count, "{name}: failing header is inside the run");
+            }
+            Err(PolicyError::BadNBits { height, .. }) => {
+                assert!(*height == TIP - count + 1 + bad_bits_at.expect("case has an index") as u64);
+            }
+            Err(PolicyError::Serialize(_)) => panic!("{name}: serialization cannot fail here"),
+            Ok(classes) => assert!(classes.iter().all(|c| *c == HeaderClass::TipWindow)),
+        }
+    }
+}
+
+/// The batch gate hashes only tip-window headers: audit-class headers
+/// pass the gate (nBits only) and are left to the background pool — the
+/// sequential gate makes the same call.
+#[test]
+fn batch_gate_hashes_only_tip_window_headers() {
+    // 722 consecutive headers: the two oldest (≤ TIP − 720) classify
+    // Audit; the remaining 720 sit inside the window.
+    let count = 722u64;
+    let nonces = (0..count).map(|i| i as u32).collect::<Vec<_>>();
+    let run = HeaderRun::new(count, &nonces, None);
+    let items = run.items();
+
+    let bad = FakeHasher::new(vec![]);
+    let pool = AuditPool::with_threads(2, Arc::new(bad.clone())).unwrap();
+    let policy = PowPolicy::with_tip_threads(
+        PolicyEngine::new(false),
+        pool,
+        Arc::new(RecordingBan::default()),
+        4,
+    )
+    .expect("tip pool builds");
+
+    let classes = policy.verify_batch_sync(&items).expect("mixed batch passes");
+    let tip_count = classes.iter().filter(|c| **c == HeaderClass::TipWindow).count();
+    let audit_count = classes.iter().filter(|c| **c == HeaderClass::Audit).count();
+    assert_eq!(tip_count, (count as usize) - 2, "window math");
+    assert_eq!(audit_count, 2, "the two oldest headers are Audit class");
+    assert_eq!(
+        bad.call_count(),
+        tip_count,
+        "only tip-window headers run the synchronous PoW"
+    );
+
+    // The sequential gate makes the identical classification decision.
+    let seq = sequential_gate(&policy, &items).expect("sequential gate passes");
+    assert_eq!(seq, classes);
+}
+
+/// Timing (sleep-based, so CPU load can't make it flaky): the 720-header
+/// tip window on 4 threads finishes well under the ADR-0002 budget —
+/// under 0.6× the sequential time. 10 ms/hash scales the ADR's measured
+/// 30 ms/hash (≈ 24 s single-thread, ≈ 5–8 s on four).
+#[test]
+fn batch_gate_beats_sequential_on_the_720_header_window() {
+    let count = 720u64;
+    let nonces = (0..count).map(|i| i as u32).collect::<Vec<_>>();
+    let run = HeaderRun::new(count, &nonces, None);
+    let items = run.items();
+    let slow = SlowHasher::new(Duration::from_millis(10));
+    let pool = AuditPool::with_threads(2, Arc::new(slow)).unwrap();
+    let policy = PowPolicy::with_tip_threads(
+        PolicyEngine::new(false),
+        pool,
+        Arc::new(RecordingBan::default()),
+        4,
+    )
+    .expect("tip pool builds");
+
+    // Sequential: 720 × 10 ms ≈ 7.2 s (the pre-P2-A4-F cost shape).
+    let t0 = Instant::now();
+    let seq = sequential_gate(&policy, &items).expect("sequential gate passes");
+    let seq_time = t0.elapsed();
+
+    // Parallel: the ADR-0002 budget (≈ 1.8 s here at 10 ms / 4 threads).
+    let t0 = Instant::now();
+    let par = policy.verify_batch_sync(&items).expect("parallel gate passes");
+    let par_time = t0.elapsed();
+
+    assert_eq!(par, seq, "outcomes must not change with the thread count");
+    assert!(par.iter().all(|c| *c == HeaderClass::TipWindow));
+    assert!(
+        par_time < seq_time * 3 / 5,
+        "4-thread batch gate ({par_time:?}) must finish under 0.6× the sequential time ({seq_time:?})"
+    );
+}
+
+/// The gate pool sizing formula: at most four threads, never all cores —
+/// the wallet stays light (ADR-0002).
+#[test]
+fn tip_window_pool_is_capped_at_four_threads() {
+    let n = tip_window_threads();
+    assert!(
+        (1..=4).contains(&n),
+        "tip-window pool must use min(4, available_parallelism), got {n}"
+    );
 }

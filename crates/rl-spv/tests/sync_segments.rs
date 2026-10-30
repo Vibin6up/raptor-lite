@@ -281,7 +281,7 @@ fn run_sync(poison: Poison) -> (rl_spv::sync::SyncReport, StubFetcher, std::path
         PolicyEngine::new(false),
         AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
         Arc::new(NoopHook),
-    );
+    ).unwrap();
     let fetcher = StubFetcher::new(chain, poison);
     let mut driver =
         SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), build_chain(0)[0].hash());
@@ -563,7 +563,7 @@ fn expired_deadline_stops_the_run_typed() {
         PolicyEngine::new(false),
         AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
         Arc::new(NoopHook),
-    );
+    ).unwrap();
     let fetcher = StubFetcher::new(chain, Poison::default());
     let mut driver =
         SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), build_chain(0)[0].hash());
@@ -704,7 +704,7 @@ fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
         AuditPool::with_threads(pool_size(2), Arc::new(ForkFailHasher { fail: fail_bytes }))
             .expect("audit pool builds"),
         hook.clone(),
-    );
+    ).unwrap();
     let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
     let genesis = good[0].hash();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -821,7 +821,7 @@ fn audit_without_failures_never_truncates() {
         PolicyEngine::new(false),
         AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
         hook.clone(),
-    );
+    ).unwrap();
     let fetcher = StubFetcher::new(good.clone(), Poison::default());
     let mut store = Store::open_cold(&dir, 4).unwrap();
     let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
@@ -904,4 +904,114 @@ fn truncate_below_never_drops_the_base_record() {
     let mut empty = Store::open_cold(&dir2, 100).unwrap();
     assert_eq!(empty.truncate_below(50), None);
     assert_eq!(empty.dat.tip_height(), None);
+}
+
+// --------------------------------------------------------------------------
+// P2-A4-F (operator follow-up to A5-1-F cmt 307): audit id monotonicity
+// across driver runs
+// --------------------------------------------------------------------------
+
+/// The AuditPool lives as long as the driver, but `run_inner` used to
+/// restart its audit id sequence at 0 on every pass. The pool's
+/// idempotent re-enqueue guard then silently dropped the second pass's
+/// first batch (its id 0 collides with a settled id), so that batch's
+/// audit-class headers were never background-verified. The sequence must
+/// be monotone across runs: each pass starts at the pool's next free id,
+/// and this test proves the second pass's first audit batch really
+/// reaches the pool.
+#[test]
+fn second_pass_first_audit_batch_reaches_the_pool() {
+    let good = build_chain(TIP);
+    let fork = fork_after(&good, 6);
+    let fail_bytes = header_bytes(&fork[6]).expect("fork header serializes");
+    let dir = tmp_dir("audit-seq");
+    let table = cps4(&good);
+    let params = audit_params();
+
+    let hook = Arc::new(RecordingHook::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ForkFailHasher { fail: fail_bytes }))
+            .expect("audit pool builds"),
+        hook.clone(),
+    )
+    .expect("tip pool builds");
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving(
+        "10.2.0.1:10226",
+        fork,
+    );
+    let genesis = good[0].hash();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Pass 1 (fresh store): the fork clears the gate, the fork header
+    // (6) is audit-class and fails in the pool; the store rolls back to
+    // 5 and the pass ends not-synced.
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis);
+    let report = rt.block_on(driver.run(
+        &mut store,
+        &endpoints_of(&PEERS_AUDIT),
+        &tips_of(&PEERS_AUDIT),
+        &RunRequest {
+            cps_override: Some(&table),
+            mode: SyncMode::Base(4),
+            resume_from: None,
+            deadline: None,
+        },
+    ))
+    .expect("pass 1 completes");
+    assert!(
+        !report.decision.synced,
+        "the pass ends not-synced so the next pass refetches"
+    );
+
+    // Pass 1's audit batches settled — the next id sits one past them.
+    let next_after_pass1 = driver.policy().next_audit_id();
+    assert!(
+        next_after_pass1 > 0,
+        "pass 1 enqueued audit batches (ids 0..{})",
+        next_after_pass1 - 1
+    );
+
+    let mut store = reopened(&dir);
+    assert_eq!(
+        store.dat.tip_height(),
+        Some(5),
+        "tip sits just below the failed height"
+    );
+
+    // Pass 2 (wallet re-run): resumes from the stored tip and refetches
+    // the dropped range from a good peer.
+    let good_peers = ["10.1.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
+    let report = rt.block_on(driver.run(
+        &mut store,
+        &endpoints_of(&good_peers),
+        &tips_of(&good_peers),
+        &RunRequest {
+            cps_override: Some(&table),
+            mode: SyncMode::Base(4),
+            resume_from: Some(5),
+            deadline: None,
+        },
+    ))
+    .expect("pass 2 completes");
+    assert!(
+        report.decision.synced,
+        "pass 2 reaches agreement at the tip"
+    );
+
+    // The observation: the pool's next free id moved past pass 1's — the
+    // second pass's batch was accepted. Pre-fix it reused id 0 and was
+    // dropped by the settled-id guard, leaving the next id unchanged and
+    // the audit-class headers unverified.
+    let next_after_pass2 = driver.policy().next_audit_id();
+    assert!(
+        next_after_pass2 > next_after_pass1,
+        "pass 2's first audit batch reached the pool (next id {} -> {}; pre-fix the reuse of id 0 was silently dropped)",
+        next_after_pass1,
+        next_after_pass2
+    );
 }

@@ -419,7 +419,8 @@ async fn main() -> Result<(), ProbeError> {
     )
     .map_err(|e| ProbeError::Sync(format!("audit pool: {e}")))?;
     let ban_hook = Arc::new(ProbeBanHook::default());
-    let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban_hook.clone());
+    let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban_hook.clone())
+        .map_err(|e| ProbeError::Sync(format!("tip-window gate pool: {e}")))?;
     let mut driver = SyncDriver::new(np, policy, fetcher, params.genesis_hash);
 
     // Resolve the base: mainnet uses the generated checkpoint table

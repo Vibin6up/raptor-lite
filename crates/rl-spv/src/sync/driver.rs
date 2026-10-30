@@ -18,8 +18,9 @@
 //!    reply come from rotating peers (`getheaders` locator = segment start /
 //!    current cursor hash). Every batch verifies in full **before** anything
 //!    is appended — linkage, then the A4 gate (pre-checkpoint: linkage+DGW;
-//!    post-checkpoint per policy; TipWindow headers get full GhostRider PoW
-//!    synchronously, others are queued to the background pool) — so a corrupt
+//!    post-checkpoint per policy; the batch's TipWindow headers get full
+//!    GhostRider PoW synchronously — parallel on at most four threads,
+//!    ADR-0002 — others are queued to the background pool) — so a corrupt
 //!    segment never lands in the store. A segment that completes must end
 //!    exactly at the next checkpoint hash; otherwise the batch is discarded,
 //!    the serving peer is banned, and the segment is refetched from a
@@ -55,7 +56,9 @@ use crate::chain::hashes::wire_to_display;
 use crate::params::NetworkParams;
 use crate::pow::HeaderMeta;
 use crate::pow::pool::AuditItem;
-use crate::pow::verify::{HeaderClass, PowHasher, PowPolicy, SyncContext, header_bytes};
+use crate::pow::verify::{
+    HeaderClass, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes,
+};
 use crate::store::checkpoints::{Checkpoint, CheckpointTable};
 use crate::store::store::Store;
 
@@ -74,7 +77,8 @@ impl PowHasher for GhostRiderHasher {
 }
 
 /// A ban request produced when a serving peer fails the sync gate
-/// (nBits/PoW inside `verify_sync`). The policy's own ban hook already fires
+/// (nBits in order, the tip-window PoW on up to four threads —
+/// `verify_batch_sync`). The policy's own ban hook already fires
 /// for background-pool failures; these are collected here so the probe (or a
 /// wallet) can apply them to the `PeerManager` after the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,6 +326,14 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         &self.agreement
     }
 
+    /// The PoW policy (gate + background audit pool) this driver runs.
+    /// The pool outlives individual `run` passes, so a caller that
+    /// re-runs the driver observes its audit state through this seam.
+    #[must_use]
+    pub fn policy(&self) -> &PowPolicy {
+        &self.policy
+    }
+
     /// Total wire bytes read by the fetcher so far (probe reporting).
     #[must_use]
     pub fn bytes_fetched(&self) -> u64 {
@@ -410,6 +422,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
     /// `prefix` accumulates the verified prefix of this batch so each header's
     /// difficulty window is exactly "the 61 headers before it".
     ///
+    /// The cheap per-header checks stay sequential (linkage, then the
+    /// gate's nBits); the gate's tip-window GhostRider PoW runs in
+    /// parallel on at most four threads (`verify_batch_sync`, ADR-0002 —
+    /// the outcome is identical to the sequential per-header gate).
     /// Audit-class headers are enqueued (collected in `audit_queue`), the
     /// serving peer's string is stamped on each item.
     fn validate_batch(
@@ -422,6 +438,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         audit_queue: &mut Vec<AuditItem>,
     ) -> Result<(), SyncError> {
         let mut prefix: Vec<HeaderMeta> = Vec::with_capacity(batch.len());
+        let mut priors: Vec<Vec<HeaderMeta>> = Vec::with_capacity(batch.len());
         for (i, hdr) in batch.iter().enumerate() {
             let height = local + 1 + i as u64;
             let expected_prev = if i == 0 {
@@ -446,37 +463,48 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 let off = prior.len() - 61;
                 prior.drain(0..off);
             }
-            let sctx = SyncContext {
-                params: &self.params,
-                prior: &prior,
-                tip_height: ctx.tip_height,
-            };
-            match self.policy.verify_sync(hdr, &sctx) {
-                Ok(class) => {
-                    if class == HeaderClass::Audit {
-                        let bytes = header_bytes(hdr).map_err(|e| SyncError::Gate {
-                            height,
-                            reason: e.to_string(),
-                        })?;
-                        audit_queue.push(AuditItem {
-                            height,
-                            header: bytes,
-                            bits: hdr.bits,
-                            peer: peer.to_string(),
-                        });
-                    }
-                    prefix.push(HeaderMeta {
-                        height,
-                        time: hdr.time,
-                        bits: hdr.bits,
-                    });
-                }
-                Err(e) => {
-                    return Err(SyncError::Gate {
-                        height,
-                        reason: format!("{e}"),
-                    });
-                }
+            priors.push(prior);
+            prefix.push(HeaderMeta {
+                height,
+                time: hdr.time,
+                bits: hdr.bits,
+            });
+        }
+        // Gate the whole batch at once: the cheap checks in order, the
+        // tip-window PoW parallel (ADR-0002); lowest failing height is
+        // reported with the same error as the sequential gate.
+        let items: Vec<SyncBatchItem> = batch
+            .iter()
+            .zip(priors.iter())
+            .map(|(hdr, prior)| SyncBatchItem {
+                header: hdr,
+                ctx: SyncContext {
+                    params: &self.params,
+                    prior,
+                    tip_height: ctx.tip_height,
+                },
+            })
+            .collect();
+        let classes = self
+            .policy
+            .verify_batch_sync(&items)
+            .map_err(|e| SyncError::Gate {
+                height: e.height().unwrap_or(local + 1),
+                reason: format!("{e}"),
+            })?;
+        for (i, (hdr, class)) in batch.iter().zip(classes.iter()).enumerate() {
+            if *class == HeaderClass::Audit {
+                let height = local + 1 + i as u64;
+                let bytes = header_bytes(hdr).map_err(|e| SyncError::Gate {
+                    height,
+                    reason: e.to_string(),
+                })?;
+                audit_queue.push(AuditItem {
+                    height,
+                    header: bytes,
+                    bits: hdr.bits,
+                    peer: peer.to_string(),
+                });
             }
         }
         if ctx.completes {
@@ -659,7 +687,12 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 4. segmented download --------------------------------------
         let mut served: BTreeSet<String> = BTreeSet::new();
-        let mut audit_seq = 0u64;
+        // Audit batch ids are unique per **pool**, not per run: the pool
+        // outlives `run_inner` (the driver's policy persists across
+        // passes), so restarting at 0 would make this pass's first batch
+        // collide with settled ids and be silently dropped by the pool's
+        // idempotent re-enqueue guard (P2-A4-F).
+        let mut audit_seq = self.policy.next_audit_id();
         if local < target {
             progress.transition_to(SyncPhase::HeaderSync);
             let dl_started = Instant::now();
