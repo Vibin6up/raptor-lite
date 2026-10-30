@@ -12,6 +12,15 @@ use crate::toml;
 const VECTORS_DIR: &str = "test-vectors";
 const VECTORS_LOCK: &str = "test-vectors/LOCK.sha256";
 
+/// The single path at which the P0-05 regtest harness writes its env file
+/// whenever a cluster is up (`tools/regtest/rl_env.py:58`): it exists in any
+/// worktree where a card runs a cluster, so `changed_files()` skips this one
+/// entry from the ignored-untracked listing (P2-GATE-F). Exact path match
+/// only — the same file name anywhere else, any other ignored file, and this
+/// same path once it is tracked (a force-add shows up in the `git diff`
+/// listing, which this exemption does not touch) all count as before.
+const REGTEST_ENV_FILE: &str = "tools/regtest/regtest-env.json";
+
 // ---------------------------------------------------------------------------
 // changed files
 
@@ -46,7 +55,11 @@ pub fn merge_base(root: &Path) -> String {
 /// `crates/<crate>/src/target/*.inc` + `include!` used to sail through a fully
 /// green G0). A nested git repository in the changed set is an error: it
 /// collapses to a single entry and hides every file inside it from all gate
-/// checks (P1-GATE-HARDEN R4).
+/// checks (P1-GATE-HARDEN R4). The one exemption (P2-GATE-F): `REGTEST_ENV_FILE`
+/// is skipped from the ignored-untracked listing only — the P0-05 regtest
+/// harness writes that fixed path (`tools/regtest/rl_env.py:58`) whenever a
+/// cluster is up, so a card that runs a cluster must not fail owned-check on
+/// a file it never wrote.
 pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut set = BTreeSet::new();
     let base = merge_base(root);
@@ -102,6 +115,13 @@ pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
             let l = l.replace('\\', "/");
             if is_root_build_dir(&l) {
                 continue; // build output (repo root only — see R3 above)
+            }
+            if ignored && l == REGTEST_ENV_FILE {
+                // P2-GATE-F: the regtest harness's own env file
+                // (tools/regtest/rl_env.py:58). Exempted from the
+                // ignored-untracked listing only — it still counts when not
+                // ignored, at any other path, or once tracked (git diff).
+                continue;
             }
             if !ignored {
                 let p = root.join(&l);
