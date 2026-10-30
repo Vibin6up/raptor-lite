@@ -161,3 +161,20 @@ Action: CONTRACT CHANGE (additive, card P2-B4-F): `crates/rl-core/src/lib.rs`
         truncated store with a committed `-wal` frame fails closed
         (rl-core) and exits 3 in both modes (rl-cli assert_cmd).
         Superseded by the P3-B4 snapshot, which exposes the xpub properly.
+
+### 2026-10-29 — `headers` wire form: Core replies with `vector<CBlock>`, so each entry carries an `nTx` trailer that must be zero (card: P2-A5-1)
+Spec:  docs/spec/10-p2p.md prescribes no wire form for the `headers` reply.
+Core:  Raptoreum Core serializes a `getheaders` reply as `vector<CBlock>`
+        (`src/net_processing.cpp`, develop@458a069: "we must use CBlocks, as
+        CBlockHeaders won't include the 0x00 nTx count at the end"), so each
+        entry on the wire is the 80-byte block header plus a compact-size
+        `nTx` — always zero for header-only blocks (81 bytes per entry).
+        The live regtest cluster confirms it: the first sync run against
+        `raptoreumd` failed with "170 trailing byte(s) after headers payload"
+        (170 headers × 1 trailer byte each).
+Action: `crates/rl-p2p/src/payload.rs` decodes each entry as `BlockHeader`
+        + `read_compact_size` and rejects a non-zero `nTx` (naming the entry
+        index); encode writes `write_compact_size(e, 0)` after each header,
+        keeping round-trips byte-exact against Core's form. Pinned by
+        `crates/rl-p2p/tests/headers.rs` (81-byte round-trip, nTx=1 rejected,
+        bare 80-byte entries rejected).

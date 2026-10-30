@@ -12,14 +12,17 @@ rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }
+# P2-A5-1: async sync driver + sync_probe bin.
+tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
+# P2-A5-1: production `PowHasher` for the sync driver and `sync_probe`
+# (real GhostRider hashing). Also used by the dev smoke test in
+# tests/pow_policy.rs.
+rl-ghostrider = { path = "../rl-ghostrider" }
 
 [dev-dependencies]
 proptest = { workspace = true }
 serde_json = { workspace = true }
-# Smoke test only: run the real GhostRider `pow_hash` on real headers to
-# prove the `PowHasher` seam is honest (see tests/pow_policy.rs). Not used
-# by library code — the policy engine takes a `PowHasher` trait object.
-rl-ghostrider = { path = "../rl-ghostrider" }
+
 
 [lints]
 workspace = true

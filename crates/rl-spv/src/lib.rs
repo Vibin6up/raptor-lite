@@ -23,5 +23,7 @@
 
 pub mod chain;
 pub mod params;
+pub mod peers;
 pub mod pow;
 pub mod store;
+pub mod sync;
