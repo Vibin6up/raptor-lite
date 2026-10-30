@@ -14,6 +14,5 @@
 #![forbid(unsafe_code)]
 
 mod cli;
-mod storefile;
 
 pub use cli::run;

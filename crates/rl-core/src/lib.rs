@@ -19,3 +19,11 @@ pub use rl_primitives::address::Address;
 pub use rl_primitives::block::BlockHash;
 pub use rl_primitives::network::{Chain, Params};
 pub use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
+
+/// v0 xpub read (the `rl-cli xpub` path): one additive free function outside
+/// the frozen `Core` impl — it finds the wallet in `data_dir`, opens it
+/// through B1's WAL-aware store (a corrupt store fails closed, P2-B4-R F1)
+/// and returns the stored account xpub (`Ok(None)` for WIF-only wallets,
+/// `Err` for a missing or unreadable store). v0 — superseded by the P3-B4
+/// snapshot (contract change, card P2-B4-F; see ERRATA).
+pub use crate::wallet_runtime::stored_account_xpub;
