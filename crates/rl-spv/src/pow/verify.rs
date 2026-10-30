@@ -122,7 +122,7 @@ pub enum HeaderClass {
     TipWindow,
     /// Post-checkpoint and outside the tip window: full GhostRider PoW in
     /// the **background** (audit mode, newest first) via
-    /// [`pool::AuditPool`].
+    /// [`crate::pow::pool::AuditPool`].
     Audit,
 }
 
@@ -197,7 +197,7 @@ impl PolicyEngine {
     ///    [`HeaderClass::TipWindow`] (row 2).
     ///
     /// Returns the classification so the caller can enqueue
-    /// [`HeaderClass::Audit`] headers onto [`pool::AuditPool`].
+    /// [`HeaderClass::Audit`] headers onto [`crate::pow::pool::AuditPool`].
     pub fn verify_sync(
         &self,
         hasher: &dyn PowHasher,
@@ -229,7 +229,7 @@ impl PolicyEngine {
     }
 
     /// Background verification of one header (row 3 / paranoid row) —
-    /// what [`pool::AuditPool`] runs per item: the full GhostRider PoW.
+    /// what [`crate::pow::pool::AuditPool`] runs per item: the full GhostRider PoW.
     pub fn verify_background(
         &self,
         hasher: &dyn PowHasher,

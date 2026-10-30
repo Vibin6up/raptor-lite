@@ -534,7 +534,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
     /// * `peers` — handshaked peer endpoints (rotation pool).
     /// * `tips` — their announced tips (tip agreement input).
     ///
-    /// Execute one sync pass (see [`run_inner`]).
+    /// Execute one sync pass (see `run_inner`).
     ///
     /// The store is closed (flush + truncate) on **every** exit — including
     /// errors — so a crashed run never leaves `headers.dat` with its

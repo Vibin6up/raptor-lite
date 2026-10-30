@@ -70,7 +70,7 @@ impl KdfParams {
     /// Reject parameters that would over-allocate or that the `argon2`
     /// crate refuses to build. Call before any KDF run on untrusted
     /// (blob-supplied) input: on success the parameters are safe to hand
-    /// to [`derive_key_with`].
+    /// to `derive_key_with`.
     pub fn validate(&self) -> Result<(), VaultError> {
         if self.m_kib > MAX_MEMORY_KIB || self.t > MAX_TIME || self.p > MAX_PARALLELISM {
             return Err(VaultError::KdfParams);

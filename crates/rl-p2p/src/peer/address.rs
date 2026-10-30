@@ -79,7 +79,7 @@ pub trait AddressStore {
 
     /// A clone of the record for `ep`, if present.
     ///
-    /// Default: linear scan over [`load`]. Implementations with random
+    /// Default: linear scan over [`Self::load`]. Implementations with random
     /// access (in-memory map, sqlite index) override it.
     fn get(&self, ep: &Endpoint) -> Option<PeerRecord> {
         self.load().into_iter().find(|r| r.endpoint == *ep)

@@ -511,7 +511,7 @@ impl CoreRuntime {
 /// Read the stored account xpub of the wallet in `data_dir` without starting
 /// the runtime (the `rl-cli xpub` shortcut).
 ///
-/// Finds the wallet the same way [`crate::core::start`]'s single-wallet scan
+/// Finds the wallet the same way `crate::core::start`'s single-wallet scan
 /// does (`<data_dir>/<chain>/wallets/<name>.sqlite`, at most one), opens it
 /// through B1's WAL-aware [`WalletDb::open`] (typed errors — a store SQLite
 /// itself rejects as malformed fails closed, P2-B4-R F1), and returns the

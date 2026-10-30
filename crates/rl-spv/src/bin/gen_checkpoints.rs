@@ -26,7 +26,7 @@
 //!    third check, not a firehose), embed the 60 headers preceding the newest
 //!    checkpoint (DGW window warm at sync start, PLAN §5.4), write the table +
 //!    provenance to `--out`, and round-trip it through
-//!    [`rl_spv::gen_checkpoints::MainnetTable::from_json`].
+//!    [`rl_spv::gen_checkpoints::from_json`].
 //!
 //! Exit codes: 0 = wrote `--out`; 1 = general failure; 2 = step 0 found all
 //! ElectrumX servers down; 3 = a header failed full PoW verification.

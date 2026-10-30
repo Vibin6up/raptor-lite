@@ -16,7 +16,7 @@
 //! never accepted (no zombie results).
 //!
 //! Each [`AuditItem`] carries the peer that served the header: on a
-//! failed verification, [`pow::verify::PowPolicy`] fires that peer's ban
+//! failed verification, [`crate::pow::verify::PowPolicy`] fires that peer's ban
 //! hook (the P2-A1 seam — this crate only depends on the trait).
 
 use std::collections::BTreeMap;
@@ -158,7 +158,7 @@ impl AuditPool {
     }
 
     /// The hasher this pool runs verifications with, so a
-    /// [`pow::verify::PowPolicy`] facade can share one hasher between the
+    /// [`crate::pow::verify::PowPolicy`] facade can share one hasher between the
     /// synchronous gate and the background pass.
     pub fn hasher(&self) -> &dyn PowHasher {
         self.hasher.as_ref()

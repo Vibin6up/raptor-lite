@@ -34,8 +34,8 @@
 //! payload is **26 bytes** — `nServices` (8) + `CService` (18), *no leading
 //! `nTime`* — while post-handshake messages (e.g. `addr`) run on the
 //! negotiated 70220 stream and carry the 30-byte form. This module
-//! therefore has its own version-form codec ([`build_version`](Handshake::build_version),
-//! [`decode_version`]); [`crate::session::Address`]`s 30-byte codec stays
+//! therefore has its own version-form codec (`build_version`,
+//! `decode_version`); [`crate::session::Address`]`s 30-byte codec stays
 //! the right shape for those other messages.
 //!
 //! `addrFrom` carries the peer's address when the transport knows it
@@ -218,7 +218,7 @@ impl HandshakeConfig {
 /// in practice (two connections from one process cannot start within the
 /// same nanosecond tick). Not a CSPRNG; raptor-lite never needs to *hide*
 /// the nonce, only to distinguish itself. A wallet that later holds a CSPRNG
-/// can supply its own nonce through the [`Version`] it builds.
+/// can supply its own nonce through the [`crate::session::Version`] it builds.
 pub fn new_nonce() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
