@@ -6,20 +6,28 @@ license.workspace = true
 description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLock/IS verification, sporks, bloom scanning (PLAN §4.2)."
 
 [dependencies]
-rl-primitives = { path = "../rl-primitives" }
-rl-p2p = { path = "../rl-p2p" }
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
+rl-p2p = { path = "../rl-p2p", version = "0.0.0" }
 rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }
+# P2-A5-2: `gen_checkpoints` writes/parses the embedded table + its state, and
+# the lib wiring parses the committed checkpoints_mainnet.json. serde_json was
+# a dev-dep before; bins cannot see dev-deps, so it is promoted to a real
+# dependency (already allowlisted, already in Cargo.lock — no new dep).
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+# P2-A5-1: async sync driver + sync_probe bin.
+tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
+# P2-A5-1: production `PowHasher` for the sync driver and `sync_probe`
+# (real GhostRider hashing). Also used by the dev smoke test in
+# tests/pow_policy.rs.
+rl-ghostrider = { path = "../rl-ghostrider", version = "0.0.0" }
 
 [dev-dependencies]
 proptest = { workspace = true }
-serde_json = { workspace = true }
-# Smoke test only: run the real GhostRider `pow_hash` on real headers to
-# prove the `PowHasher` seam is honest (see tests/pow_policy.rs). Not used
-# by library code — the policy engine takes a `PowHasher` trait object.
-rl-ghostrider = { path = "../rl-ghostrider" }
+
 
 [lints]
 workspace = true

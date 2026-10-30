@@ -112,7 +112,7 @@ pub fn import_wif(
     })
 }
 
-/// Convenience for the "I created it around <date>" picker: parse the user
+/// Convenience for the "I created it around `<date>`" picker: parse the user
 /// date as Core's ISO shape and run [`import_wif`].
 pub fn import_wif_on_date(
     wif: &str,

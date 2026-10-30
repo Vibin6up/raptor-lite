@@ -1,0 +1,29 @@
+# P2-A5-3 owns: the mainnet-ro suite itself + this card's .accept, plus every
+# file already changed on swarm/p2-a5-sync since origin/main by the lane's
+# earlier cards (A5-1, A5-2, A5-1-F, A4-F) — G0's owned-check diffs against
+# the merge-base with origin/main, so those files are part of this card's
+# changed set too (same pattern as .cards/P2-A4-F.owns / P2-A5-2.owns).
+tools/suites/mainnet-ro.sh
+.cards/P2-A5-3.accept
+# --- shared-branch changes from predecessor cards (lane A) ---
+.cards/P2-A5-1.owns
+.cards/P2-A5-1-F.owns
+.cards/P2-A5-2.owns
+.cards/P2-A4-F.owns
+Cargo.lock
+docs/spec/ERRATA.md
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/tests/headers.rs
+crates/rl-spv/Cargo.toml
+crates/rl-spv/checkpoints_mainnet.json
+crates/rl-spv/src/bin/gen_checkpoints.rs
+crates/rl-spv/src/bin/sync_probe.rs
+crates/rl-spv/src/electrumx.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/params.rs
+crates/rl-spv/src/peers.rs
+crates/rl-spv/src/pow/**
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/store/store.rs
+crates/rl-spv/src/sync/**
+crates/rl-spv/tests/**

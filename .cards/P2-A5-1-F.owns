@@ -1,0 +1,29 @@
+# P2-A5-1-F owns (stacked on P2-A5-1 + P2-A5-2, neither in main yet):
+# every non-comment line of .cards/P2-A5-1.owns and .cards/P2-A5-2.owns, plus
+# the deliberate store truncate primitive this card adds (A5-1-ER F3).
+crates/rl-spv/src/sync/**
+crates/rl-spv/src/peers.rs
+crates/rl-spv/src/bin/sync_probe.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/params.rs
+crates/rl-spv/tests/**
+crates/rl-spv/Cargo.toml
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/tests/headers.rs
+docs/spec/ERRATA.md
+Cargo.lock
+crates/rl-spv/src/electrumx.rs
+crates/rl-spv/src/bin/gen_checkpoints.rs
+crates/rl-spv/checkpoints_mainnet.json
+crates/rl-spv/tests/gen_checkpoints.rs
+.cards/P2-A5-2.owns
+crates/rl-spv/src/store/address.rs
+crates/rl-p2p/src/frame.rs
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/lib.rs
+xtask/src/main.rs
+crates/rl-primitives/Cargo.toml
+crates/rl-primitives/src/lib.rs
+.cards/P2-A5-1.owns
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/store/store.rs

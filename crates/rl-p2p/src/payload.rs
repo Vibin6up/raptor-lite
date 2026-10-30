@@ -44,6 +44,13 @@ pub enum Payload {
     /// `getheaders`.
     GetHeaders(GetHeaders),
     /// `headers` batch.
+    ///
+    /// Wire form: a compact-size count, then one 81-byte entry per header —
+    /// the 80-byte block header plus a compact-size `nTx` that must always
+    /// be zero. Core replies to `getheaders` with `vector<CBlock>` ("we must
+    /// use CBlocks, as CBlockHeaders won't include the 0x00 nTx count at the
+    /// end", `net_processing.cpp`), so header-only blocks carry an `nTx = 0`
+    /// trailer. A non-zero `nTx` is rejected at decode (see ERRATA).
     Headers(Vec<rl_primitives::block::BlockHeader>),
     /// `sendheaders` (empty payload).
     SendHeaders,
@@ -104,11 +111,7 @@ impl Payload {
             names::NOTFOUND => Payload::Notfound(read_vec(&mut d, Inv::decode, "notfound")?),
             names::GETBLOCKS => Payload::GetBlocks(GetBlocks::decode(&mut d)?),
             names::GETHEADERS => Payload::GetHeaders(GetHeaders::decode(&mut d)?),
-            names::HEADERS => Payload::Headers(read_vec(
-                &mut d,
-                rl_primitives::block::BlockHeader::decode,
-                "headers",
-            )?),
+            names::HEADERS => Payload::Headers(read_headers(&mut d)?),
             names::SENDHEADERS => {
                 check_empty(&mut d, "sendheaders")?;
                 Payload::SendHeaders
@@ -198,6 +201,10 @@ impl Encodable for Payload {
                 write_compact_size(e, h.len() as u64)?;
                 for x in h {
                     x.encode(e)?;
+                    // Core serializes `headers` replies as `vector<CBlock>`:
+                    // every entry carries the header plus an `nTx` count that
+                    // is always zero (header-only blocks).
+                    write_compact_size(e, 0)?;
                 }
                 Ok(())
             }
@@ -234,6 +241,36 @@ fn read_vec<T: Decodable>(
         )));
     }
     (0..n).map(|_| decode_one(d)).collect()
+}
+
+/// Read a `headers` payload.
+///
+/// Wire form (Raptoreum Core, `net_processing.cpp`): the reply is a
+/// `vector<CBlock>` — a compact-size count, then one 81-byte entry per
+/// header (the 80-byte block header plus a compact-size `nTx`, always zero
+/// for header-only blocks; "we must use CBlocks, as CBlockHeaders won't
+/// include the 0x00 nTx count at the end"). A non-zero `nTx` names the
+/// offending entry and fails the whole payload: Core only ever sends
+/// header-only blocks here (see ERRATA).
+fn read_headers(d: &mut Decoder) -> Result<Vec<rl_primitives::block::BlockHeader>, DecodeError> {
+    let n = read_compact_size(d)?;
+    if n > 1_000_000 {
+        return Err(DecodeError::Invalid(format!(
+            "unreasonably many headers ({n}); max is 1000000"
+        )));
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let h = rl_primitives::block::BlockHeader::decode(d)?;
+        let ntx = read_compact_size(d)?;
+        if ntx != 0 {
+            return Err(DecodeError::Invalid(format!(
+                "headers entry {i}: nTx = {ntx} (Core sends header-only blocks, nTx must be 0)"
+            )));
+        }
+        out.push(h);
+    }
+    Ok(out)
 }
 
 /// Check that an empty-payload command carried no bytes.

@@ -1,0 +1,19 @@
+crates/rl-spv/src/sync/**
+crates/rl-spv/src/peers.rs
+crates/rl-spv/src/bin/sync_probe.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/params.rs
+crates/rl-spv/tests/**
+crates/rl-spv/Cargo.toml
+# Added 2026-10-29 22:30 (resume plan): the `headers` wire form lives in
+# rl-p2p's codec (every consumer decodes through it), so this card owns the
+# headers arm of payload.rs, the new headers tests, and one ERRATA entry.
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/tests/headers.rs
+docs/spec/ERRATA.md
+# Deps declared by this card (deps-allowlist.toml already closed & allowlisted):
+#   tokio (workspace 1.x) — async driver runtime + sync_probe bin
+#   rl-ghostrider (path) — moved dev→dependency: production GhostRiderHasher
+#     (PLAN §4.3 allows rl-spv -> rl-ghostrider; policy engine still takes a
+#      PowHasher trait object)
+Cargo.lock
