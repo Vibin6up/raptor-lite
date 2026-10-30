@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
-use rl_spv::chain::wire_to_display;
 use rl_spv::store::{Store, StoreError, U256, checkpoints};
 
 const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/headers");
@@ -88,19 +87,10 @@ fn decode(v: &V) -> BlockHeader {
         .unwrap_or_else(|e| panic!("decode @{}: {e}", v.height))
 }
 
-/// Decode a recorded display-hash string into the display byte order
-/// `BlockHeader::hash()` stores (wire → display; see
-/// `rl_spv::chain::hashes`).
+/// Decode a recorded display-hash string into a hash whose stored bytes
+/// are the byte reversal of the string (internal/wire order, P2-BO-2).
 fn hash_of_record(s: &str) -> Result<BlockHash, String> {
-    BlockHash::from_display_hex(s)
-        .map(|h| wire_to_display(&h))
-        .map_err(|e| e.to_string())
-}
-
-/// Hex of the stored bytes verbatim (no reversal) — the byte string exactly
-/// as recorded in the vector files (display order).
-fn hex_of(b: &[u8; 32]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    BlockHash::from_display_hex(s).map_err(|e| e.to_string())
 }
 
 fn encode(h: &BlockHeader) -> Result<Vec<u8>, rl_primitives::encoding::EncodeError> {
@@ -178,7 +168,7 @@ fn checkpoint_files_match_embedded_constants() {
             .unwrap_or_else(|| panic!("{name}: height {} not in file", cp.height));
         assert_eq!(entry.bits, cp.nbits, "{name}: nBits");
         assert_eq!(entry.time, cp.time, "{name}: time");
-        assert_eq!(entry.hash, hex_of(cp.hash.as_bytes()), "{name}: hash");
+        assert_eq!(entry.hash, cp.hash.to_string(), "{name}: hash");
         assert_eq!(decode(entry).hash(), cp.hash, "{name}: decoded");
     }
 }

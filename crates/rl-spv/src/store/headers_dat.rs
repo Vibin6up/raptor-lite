@@ -24,7 +24,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::chain::hashes::wire_to_display;
 use crate::store::checkpoints::Checkpoint;
 use crate::store::error::StoreError;
 use crate::store::{RECORD_SIZE, U256};
@@ -175,7 +174,7 @@ impl HeadersDat {
         // Normalize the wire-ordered `prev_block` to display byte order
         // (see `crate::chain::hashes`) before comparing: `last_hash` below is
         // the display-order `BlockHeader::hash()` value.
-        let prev = wire_to_display(&header.prev_block);
+        let prev = header.prev_block;
         if self.count == 0 {
             if self.base_height == 0 && prev != BlockHash::ZERO {
                 return Err(StoreError::BrokenLink {
@@ -220,7 +219,7 @@ impl HeadersDat {
                 }
             })?;
             let h = rec.hash();
-            let prev = wire_to_display(&rec.prev_block);
+            let prev = rec.prev_block;
             match prev_hash {
                 Some(p) if p != prev => {
                     return Err(StoreError::BrokenLink {

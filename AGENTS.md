@@ -14,7 +14,9 @@ Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
 5. Library code: no unwrap/expect/panic on data from network or disk; return typed errors (thiserror).
 6. Do not use bitcoin::{Transaction, Block, Address, Network, ScriptBuf, …}. Raptoreum has its own types in
    rl-primitives. Allowed from the bitcoin crate: bip32, secp256k1, hashes, base58.
-7. Hashes print reversed (like Core RPC) but serialize as stored. When unsure about byte order, find a vector.
+7. A `Hash256`/`Hash160` always holds Core's internal (wire) bytes; `Hash256::of` is the natural sha256d
+   digest. Only `Display`/`FromStr`/`to_display_hex`/`from_display_hex` reverse. Never reverse a hash
+   anywhere else. When unsure about byte order, find a vector.
 8. Secrets (words, seeds, keys, passwords) never go to logs, errors, Debug output, or test snapshots.
 9. Never run mainnet spend tests (they need RL_ALLOW_MAINNET_SPEND, which only the phase gate sets).
 10. Work only in your worktree. Never commit to main, never push, never touch another worktree.

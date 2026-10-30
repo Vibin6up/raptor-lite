@@ -51,7 +51,6 @@ pub mod gen_checkpoints {
     use serde::{Deserialize, Serialize};
     use thiserror::Error;
 
-    use crate::chain::hashes::wire_to_display;
     use crate::chain::work::block_work;
     use crate::pow::{HeaderMeta, PowParams, next_work_required};
     use crate::store::checkpoints::Checkpoint;
@@ -227,33 +226,33 @@ pub mod gen_checkpoints {
     ///
     /// The chain stays in **wire** order: `prev_block` holds raw wire bytes,
     /// and the parent hash — computed over the un-mutated wire serialization —
-    /// is flipped to wire order before the compare, so both sides of the
+    /// is stored in the same wire bytes (P2-BO-2), so both sides of the
     /// equality are the same byte order. Reversing `prev` before hashing
     /// would corrupt every hash from block 1 onward (its non-zero prev field
     /// is part of the serialized bytes).
     pub fn verify_linkage(chain: &[BlockHeader], genesis_hash: Hash256) -> Result<(), GenError> {
         let Some(first) = chain.first() else {
             return Err(GenError::GenesisMismatch {
-                expected: hash_display(&genesis_hash),
+                expected: genesis_hash.to_string(),
                 actual: "<empty>".into(),
             });
         };
         if first.hash() != genesis_hash {
             return Err(GenError::GenesisMismatch {
-                expected: hash_display(&genesis_hash),
-                actual: hash_display(&first.hash()),
+                expected: genesis_hash.to_string(),
+                actual: first.hash().to_string(),
             });
         }
         for (i, h) in chain.iter().enumerate().skip(1) {
-            // Wire bytes on both sides: the parent hash is stored in display
-            // order and flipped back to wire for the compare; no header is
-            // ever mutated, so `hash()` always sees the fetched serialization.
-            let expected = wire_to_display(&chain[i - 1].hash());
+            // Wire bytes on both sides (P2-BO-2: hashes hold the internal/wire
+            // bytes as-is); no header is ever mutated, so `hash()` always sees
+            // the fetched serialization.
+            let expected = chain[i - 1].hash();
             if h.prev_block != expected {
                 return Err(GenError::LinkageBroken {
                     height: i as u64,
-                    expected: hash_display(&expected),
-                    actual: hash_display(&h.prev_block),
+                    expected: expected.to_string(),
+                    actual: h.prev_block.to_string(),
                 });
             }
         }
@@ -365,24 +364,24 @@ pub mod gen_checkpoints {
             .collect()
     }
 
-    /// The wire-order (internal) digest bytes of a header hash — the byte
-    /// reversal of its display-order stored bytes. These are the Merkle
-    /// leaves in the ElectrumX `cp_height` convention (the server folds
-    /// digests exactly as it receives them on the wire).
+    /// The wire-order (internal) digest bytes of a header hash — the stored
+    /// bytes as-is (since P2-BO-1, `Hash256` holds Core's internal order).
+    /// These are the Merkle leaves in the ElectrumX `cp_height` convention
+    /// (the server folds digests exactly as it receives them on the wire).
     #[must_use]
     pub fn leaf_wire_digest(h: &BlockHeader) -> [u8; 32] {
-        *wire_to_display(&h.hash()).as_bytes()
+        *h.hash().as_bytes()
     }
 
     /// Merkle root over the first `count` leaf digests in the ElectrumX
     /// `cp_height` convention (the 06:45 decision): a standard tree — when a
     /// level holds an odd number of nodes the last one is duplicated, and a
     /// parent is double-SHA256 of its two children concatenated in raw
-    /// (internal/wire) byte order; the root is reversed once to display
-    /// order. `count == 1` is the identity: a lone leaf is its own root, so
-    /// a genesis-only root equals the genesis hash. The result is returned
-    /// in display order — the same order as the table's `hash` column and
-    /// the `root` ElectrumX reports.
+    /// (internal/wire) byte order; no byte is reversed anywhere, so the
+    /// root stays in stored (internal) order. `count == 1` is the identity:
+    /// a lone leaf is its own root, so a genesis-only root equals the
+    /// genesis hash. The result's `Display` form is what the table's `hash`
+    /// column and the `root` ElectrumX reports print.
     ///
     /// Single implementation (A2-F-R F1): this is a thin front end over
     /// [`crate::store::checkpoints::checkpoint_prefix_root`] — the store
@@ -391,20 +390,12 @@ pub mod gen_checkpoints {
     #[must_use]
     pub fn prefix_root(leaves: &[[u8; 32]], count: usize) -> Hash256 {
         let n = count.min(leaves.len());
-        if n == 0 {
-            // No headers at all. No table row ever takes this branch (a row
-            // covers 0..=h); the zero hash keeps the function total.
-            return Hash256::from_stored([0u8; 32]);
-        }
-        // Raw wire digests → stored-order hashes (the exact inverse of the
-        // store function's leaf transform).
+        // Leaves are the stored bytes as-is (internal/wire digests since
+        // P2-BO-1); `n == 0` yields the zero hash and `n == 1` the lone leaf
+        // through the delegate, so no branch is needed here.
         let hashes: Vec<Hash256> = leaves[..n]
             .iter()
-            .map(|d| {
-                let mut s = *d;
-                s.reverse();
-                Hash256::from_stored(s)
-            })
+            .map(|d| Hash256::from_stored(*d))
             .collect();
         crate::store::checkpoints::checkpoint_prefix_root(&hashes)
     }
@@ -436,8 +427,8 @@ pub mod gen_checkpoints {
                 return Err(GenError::CoreCheckpointMismatch {
                     height: c.height,
                     field: "hash",
-                    core: hash_display(&c.hash),
-                    table: hash_display(&t.hash),
+                    core: c.hash.to_string(),
+                    table: t.hash.to_string(),
                 });
             }
             if t.nbits != c.nbits {
@@ -492,13 +483,14 @@ pub mod gen_checkpoints {
     // The committed file shape (`checkpoints_mainnet.json`)
     // ------------------------------------------------------------------
 
-    /// One table row, in JSON form (hashes display-ordered, like Core RPC).
+    /// One table row, in JSON form (hashes in display form — the byte
+    /// reversal of the stored internal order — like Core RPC).
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct Row {
         /// Block height (ascending in the file).
         pub height: u64,
-        /// Block hash, display-order hex (64 chars).
+        /// Block hash, display-form hex (64 chars).
         pub hash: String,
         /// Compact target, `0x` + 8 hex digits.
         #[serde(rename = "nBits")]
@@ -508,8 +500,8 @@ pub mod gen_checkpoints {
         /// Cumulative chain work, `0x` + hex.
         pub chainwork: String,
         /// Merkle root over ALL header hashes `0..=height` (the ElectrumX
-        /// `cp_height` convention: wire-order leaves, standard tree,
-        /// double-SHA256) — display order, like the `hash` column.
+        /// `cp_height` convention: stored leaves as-is, standard tree,
+        /// double-SHA256) — display form, like the `hash` column.
         pub merkle_root: String,
     }
 
@@ -525,7 +517,7 @@ pub mod gen_checkpoints {
         pub fetched_at: i64,
         /// Tip height the fetch targeted (frozen at run start).
         pub tip_height: u64,
-        /// Tip hash, display-order hex (from Core RPC).
+        /// Tip hash, display-form hex (from Core RPC).
         pub tip_hash: String,
         /// Core node subversion the RPC cross-check ran against.
         pub core_node: String,
@@ -569,7 +561,8 @@ pub mod gen_checkpoints {
                 .map(|r| {
                     Ok(Checkpoint {
                         height: r.height,
-                        hash: hash_from_display(&r.hash)?,
+                        hash: Hash256::from_display_hex(&r.hash)
+                            .map_err(|e| GenError::Json(e.to_string()))?,
                         nbits: u32::from_str_radix(
                             r.nbits
                                 .strip_prefix("0x")
@@ -580,7 +573,8 @@ pub mod gen_checkpoints {
                         time: u32::try_from(r.time)
                             .map_err(|_| GenError::Json("row time does not fit in u32".into()))?,
                         chainwork: u256_from_hex(&r.chainwork)?,
-                        merkle_root: hash_from_display(&r.merkle_root)?,
+                        merkle_root: Hash256::from_display_hex(&r.merkle_root)
+                            .map_err(|e| GenError::Json(e.to_string()))?,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -660,11 +654,11 @@ pub mod gen_checkpoints {
         cps.iter()
             .map(|c| Row {
                 height: c.height,
-                hash: hash_display(&c.hash),
+                hash: c.hash.to_string(),
                 nbits: format!("0x{:08x}", c.nbits),
                 time: c.time as u64,
                 chainwork: u256_hex(&c.chainwork),
-                merkle_root: hash_display(&c.merkle_root),
+                merkle_root: c.merkle_root.to_string(),
             })
             .collect()
     }
@@ -680,27 +674,6 @@ pub mod gen_checkpoints {
             s.push_str(&format!("{x:02x}"));
         }
         s
-    }
-
-    /// Display hex (Core RPC / `watch.json` convention) of a stored hash:
-    /// the stored bytes ARE the display-order digest, so this is plain
-    /// lowercase hex — no reversal (inverse of [`hash_from_display`]).
-    pub fn hash_display(h: &Hash256) -> String {
-        hex(h.as_bytes())
-    }
-
-    /// Parse 64 display-order hex chars into a stored-order hash (plain hex
-    /// decode into `from_stored`; inverse of [`hash_display`]).
-    pub fn hash_from_display(s: &str) -> Result<Hash256, GenError> {
-        if s.len() != 64 || !is_hex(s, 64) {
-            return Err(GenError::Json(format!("hash {s:?} is not 64 hex chars")));
-        }
-        let mut disp = [0u8; 32];
-        for i in 0..32 {
-            disp[i] = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
-                .map_err(|e| GenError::Json(e.to_string()))?;
-        }
-        Ok(Hash256::from_stored(disp))
     }
 
     /// `0x`-prefixed hex of a chain-work value (no leading zeros; zero →

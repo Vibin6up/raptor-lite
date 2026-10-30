@@ -10,19 +10,18 @@ use proptest::prelude::*;
 use rl_primitives::Hash256;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder};
-use rl_spv::chain::{ChainError, HeaderChain, block_work, wire_to_display};
+use rl_spv::chain::{ChainError, HeaderChain, block_work};
 use rl_spv::store::checkpoints::MAINNET;
 use rl_spv::store::{Store, StoreError, U256};
 
 const BITS: u32 = 0x2000_1fff; // per-block work 0x800 = 2048
 
 fn synth(prev: BlockHash, nonce: u64) -> BlockHeader {
-    // `prev` arrives in display byte order (what `hash()` returns); the wire
-    // field carries the reversal, which `HeaderChain`/`Store` normalize back
-    // on ingest.
+    // `prev` carries the parent hash in wire (internal) byte order — the
+    // same bytes `hash()` stores (P2-BO-2); nothing is normalized.
     BlockHeader {
         version: 4,
-        prev_block: wire_to_display(&prev),
+        prev_block: prev,
         merkle_root: Hash256::of(&nonce.to_le_bytes()),
         time: 1_700_000_000,
         bits: BITS,

@@ -8,16 +8,16 @@
 //! convention), consumed by P3's Electrum checkpoint proofs (§5.11 / PLAN 650).
 //!
 //! That construction has exactly **one implementation** in the crate —
-//! [`checkpoint_prefix_root`] (A2-F-R F1): leaves are the raw wire digests
-//! (the byte-reversal of the stored hashes), interior nodes are plain
+//! [`checkpoint_prefix_root`] (A2-F-R F1): leaves are the stored bytes as-is
+//! (the internal/wire digests since P2-BO-1), interior nodes are plain
 //! double-SHA256 of `left ‖ right` in raw byte order, an odd level
-//! duplicates its last node, and the final root is byte-reversed once, back
-//! to stored/display order. [`header_window_root`] is the store-level
-//! entry point that delegates to it, and P2-A5-2's
+//! duplicates its last node, and no byte is reversed anywhere — the root
+//! stays in stored (internal) order, exactly the digest the wire carries.
+//! It is a one-line delegate to `rl_primitives::merkle::merkle_root`
+//! (P2-BO-2). [`header_window_root`] is the store-level entry point that
+//! delegates to it, and P2-A5-2's
 //! [`crate::gen_checkpoints::prefix_root`] delegates to it as well — the
-//! two front ends can never diverge. (`rl_primitives::merkle_root` is NOT
-//! usable here: its `Hash256::of` pair reverses the digest at every level,
-//! the wrong tree for any 2+-leaf prefix.)
+//! two front ends can never diverge.
 //!
 //! Hash / nBits / time / chain work were captured from the Raptoreum Core
 //! node (develop@458a069) and cross-checked against
@@ -26,12 +26,12 @@
 //! generated against live ElectrumX and cross-checked there; its 5145 and
 //! 1352257 roots match ElectrumX as recorded on the P2-A5-2 thread, and its
 //! ERRATA entry covers this convention). Hash and Merkle-root byte arrays
-//! are **stored (wire) order** — the same byte order as the `hash` fields in
-//! the vector files; the A5-2 table stores the identical display-order
-//! strings (its genesis row equals `H_GENESIS`), hence
+//! are **stored (internal/wire) order** — the byte reversal of the display
+//! hex the vector files' `hash` fields and the A5-2 table's strings print
+//! (the table's genesis row is the display form of `H_GENESIS`), hence
 //! [`Hash256::from_stored`].
 
-use rl_primitives::hash::{Hash256, sha256d};
+use rl_primitives::hash::Hash256;
 
 use crate::store::error::{StoreError, U256};
 
@@ -122,11 +122,10 @@ pub const MINIMUM_CHAIN_WORK: U256 = U256::from_limbs([0x1995158ec834f2, 0, 0, 0
 
 /// Header Merkle root over the given block ids — the **single** ElectrumX
 /// `cp_height` construction in the crate (A2-F-R F1): each leaf is the
-/// byte-reversal of its stored (display-order) hash, i.e. the **raw wire
-/// digest**; interior nodes are plain double-SHA256 of `left ‖ right` in
-/// raw byte order (no per-level reversal); an odd level duplicates its last
-/// node; and the final root is byte-reversed once, back to stored/display
-/// order. `n == 1` is the identity (a lone leaf is its own root, so the
+/// stored (internal/wire) hash as-is (since P2-BO-1); interior nodes are
+/// plain double-SHA256 of `left ‖ right` in raw byte order, an odd level
+/// duplicates its last node, and no byte is reversed anywhere — the root
+/// stays in stored (internal) order. `n == 1` is the identity (a lone leaf is its own root, so the
 /// genesis-only checkpoint's Merkle root is the genesis hash itself);
 /// `n == 0` returns the zero hash, keeping the function total.
 ///
@@ -137,53 +136,18 @@ pub const MINIMUM_CHAIN_WORK: U256 = U256::from_limbs([0x1995158ec834f2, 0, 0, 0
 /// [`crate::gen_checkpoints::prefix_root`] (live-verified against ElectrumX,
 /// e.g. the 5145/1352257 rows pinned in
 /// `checkpoint_roots_match_electrumx`) delegates to it — one
-/// implementation, two front ends. Do **not** route this through
-/// `rl_primitives::merkle_root`: its `Hash256::of` pair reverses the digest
-/// at every level, which disagrees with ElectrumX for every 2+-leaf prefix.
+/// implementation, two front ends. This **is**
+/// `rl_primitives::merkle::merkle_root` — a one-line delegate (P2-BO-2):
+/// since P2-BO-1, `Hash256::of` holds Core's internal byte order, so that
+/// pairing rule is exactly ElectrumX's.
 #[must_use]
 pub fn checkpoint_prefix_root(hashes: &[Hash256]) -> Hash256 {
-    let n = hashes.len();
-    if n == 0 {
-        // No hashes. No checkpoint row ever takes this branch (a row covers
-        // 0..=h, at least the genesis); the zero hash keeps the function
-        // total.
-        return Hash256::from_stored([0u8; 32]);
-    }
-    if n == 1 {
-        // A lone leaf is its own root.
-        return hashes[0];
-    }
-    // Leaf: stored (display-order) bytes → raw wire digest.
-    let mut level: Vec<[u8; 32]> = hashes
-        .iter()
-        .map(|h| {
-            let mut d = *h.as_bytes();
-            d.reverse();
-            d
-        })
-        .collect();
-    while level.len() > 1 {
-        let last = level[level.len() - 1];
-        let mut next = Vec::with_capacity(level.len().div_ceil(2));
-        let mut i = 0usize;
-        while i < level.len() {
-            let a = level[i];
-            let b = if i + 1 < level.len() {
-                level[i + 1]
-            } else {
-                last
-            };
-            let mut buf = [0u8; 64];
-            buf[..32].copy_from_slice(&a);
-            buf[32..].copy_from_slice(&b);
-            next.push(sha256d(&buf)); // raw digest bytes; no per-level reversal
-            i += 2;
-        }
-        level = next;
-    }
-    let mut root = level[0];
-    root.reverse(); // the single final reversal: raw digest → stored/display order
-    Hash256::from_stored(root)
+    // One-line delegate (P2-BO-2): `merkle_root` is Core's `ComputeMerkleRoot`
+    // pairing rule over the stored bytes as-is (internal/wire digests since
+    // P2-BO-1), with no reversal at any level. `n == 0` yields the zero hash
+    // and `n == 1` the lone leaf through the delegate, so the function stays
+    // total.
+    rl_primitives::merkle::merkle_root(hashes)
 }
 
 /// Header Merkle root over the given block ids — store-level entry point
@@ -283,54 +247,55 @@ impl CheckpointTable {
 
 /// Stored (wire) order byte arrays for the embedded constants above.
 const H_5145: [u8; 32] = [
-    0x64, 0xc9, 0xcc, 0x82, 0xf0, 0x5f, 0x43, 0x26, 0xe4, 0x9f, 0xd4, 0xb2, 0x1a, 0x48, 0x49, 0x4b,
-    0x02, 0xb1, 0x2a, 0x70, 0x7d, 0xe6, 0x7a, 0x47, 0xc7, 0xe8, 0xe1, 0x10, 0x2b, 0x0f, 0x1d, 0x9b,
+    0x9b, 0x1d, 0x0f, 0x2b, 0x10, 0xe1, 0xe8, 0xc7, 0x47, 0x7a, 0xe6, 0x7d, 0x70, 0x2a, 0xb1, 0x02,
+    0x4b, 0x49, 0x48, 0x1a, 0xb2, 0xd4, 0x9f, 0xe4, 0x26, 0x43, 0x5f, 0xf0, 0x82, 0xcc, 0xc9, 0x64,
 ];
 const M_5145: [u8; 32] = [
-    0x42, 0xe6, 0xd1, 0x60, 0x17, 0x1e, 0x36, 0x0e, 0x7b, 0xf1, 0x0c, 0x13, 0x84, 0xb7, 0x31, 0x0a,
-    0x13, 0xff, 0x1f, 0x67, 0x9d, 0xc3, 0x88, 0x20, 0x6f, 0xcf, 0x0a, 0x61, 0x87, 0xa7, 0x34, 0x13,
+    0x13, 0x34, 0xa7, 0x87, 0x61, 0x0a, 0xcf, 0x6f, 0x20, 0x88, 0xc3, 0x9d, 0x67, 0x1f, 0xff, 0x13,
+    0x0a, 0x31, 0xb7, 0x84, 0x13, 0x0c, 0xf1, 0x7b, 0x0e, 0x36, 0x1e, 0x17, 0x60, 0xd1, 0xe6, 0x42,
 ];
 const H_35000: [u8; 32] = [
-    0xb4, 0xfb, 0x19, 0x1f, 0x3e, 0xf4, 0x14, 0x15, 0x57, 0xae, 0xf8, 0xaa, 0xfa, 0x70, 0x0d, 0x31,
-    0x2e, 0x54, 0x99, 0xcb, 0xde, 0x4a, 0x30, 0x79, 0xfa, 0xa7, 0x8c, 0xf5, 0x8c, 0x0c, 0x41, 0x4f,
+    0x4f, 0x41, 0x0c, 0x8c, 0xf5, 0x8c, 0xa7, 0xfa, 0x79, 0x30, 0x4a, 0xde, 0xcb, 0x99, 0x54, 0x2e,
+    0x31, 0x0d, 0x70, 0xfa, 0xaa, 0xf8, 0xae, 0x57, 0x15, 0x14, 0xf4, 0x3e, 0x1f, 0x19, 0xfb, 0xb4,
 ];
 const M_35000: [u8; 32] = [
-    0x1c, 0x70, 0x56, 0x1b, 0x5f, 0x3f, 0xb3, 0x13, 0x88, 0xbf, 0xe9, 0x99, 0x09, 0xa4, 0xe2, 0x79,
-    0xc4, 0x98, 0x79, 0x37, 0x0d, 0xcd, 0x0b, 0x63, 0xc7, 0xff, 0x5c, 0xfa, 0x8c, 0x51, 0x0b, 0x52,
+    0x52, 0x0b, 0x51, 0x8c, 0xfa, 0x5c, 0xff, 0xc7, 0x63, 0x0b, 0xcd, 0x0d, 0x37, 0x79, 0x98, 0xc4,
+    0x79, 0xe2, 0xa4, 0x09, 0x99, 0xe9, 0xbf, 0x88, 0x13, 0xb3, 0x3f, 0x5f, 0x1b, 0x56, 0x70, 0x1c,
 ];
 const H_61900: [u8; 32] = [
-    0xc1, 0x46, 0xfc, 0x62, 0x44, 0xfe, 0x4d, 0x71, 0x55, 0x9f, 0x4f, 0xef, 0x16, 0xa3, 0x86, 0xf1,
-    0xfc, 0xed, 0xa6, 0xe5, 0xef, 0xa3, 0xda, 0x3c, 0xa1, 0xeb, 0xe9, 0x80, 0x6c, 0xc8, 0xf2, 0x5c,
+    0x5c, 0xf2, 0xc8, 0x6c, 0x80, 0xe9, 0xeb, 0xa1, 0x3c, 0xda, 0xa3, 0xef, 0xe5, 0xa6, 0xed, 0xfc,
+    0xf1, 0x86, 0xa3, 0x16, 0xef, 0x4f, 0x9f, 0x55, 0x71, 0x4d, 0xfe, 0x44, 0x62, 0xfc, 0x46, 0xc1,
 ];
 const M_61900: [u8; 32] = [
-    0x15, 0x15, 0x79, 0x77, 0xda, 0xaa, 0x37, 0x3e, 0xee, 0x3b, 0x82, 0xfa, 0x88, 0x07, 0x9d, 0xe8,
-    0xbd, 0xf0, 0xb4, 0xe2, 0xe1, 0x13, 0x8b, 0xd6, 0xa4, 0x4e, 0x7d, 0x55, 0x66, 0xf0, 0x25, 0xad,
+    0xad, 0x25, 0xf0, 0x66, 0x55, 0x7d, 0x4e, 0xa4, 0xd6, 0x8b, 0x13, 0xe1, 0xe2, 0xb4, 0xf0, 0xbd,
+    0xe8, 0x9d, 0x07, 0x88, 0xfa, 0x82, 0x3b, 0xee, 0x3e, 0x37, 0xaa, 0xda, 0x77, 0x79, 0x15, 0x15,
 ];
 const H_394273: [u8; 32] = [
-    0x0d, 0xc2, 0x74, 0xa2, 0x88, 0x64, 0xa0, 0x1a, 0x95, 0x39, 0xe6, 0x0a, 0xfd, 0xbc, 0x38, 0xfc,
-    0xdb, 0x0f, 0x00, 0x0f, 0xbc, 0x52, 0x55, 0x3c, 0xd3, 0x16, 0x51, 0xc9, 0x75, 0x57, 0xdc, 0x04,
+    0x04, 0xdc, 0x57, 0x75, 0xc9, 0x51, 0x16, 0xd3, 0x3c, 0x55, 0x52, 0xbc, 0x0f, 0x00, 0x0f, 0xdb,
+    0xfc, 0x38, 0xbc, 0xfd, 0x0a, 0xe6, 0x39, 0x95, 0x1a, 0xa0, 0x64, 0x88, 0xa2, 0x74, 0xc2, 0x0d,
 ];
 const M_394273: [u8; 32] = [
-    0x87, 0x52, 0x3f, 0x6e, 0x78, 0xbb, 0x37, 0xa5, 0x81, 0x7d, 0x52, 0x43, 0x3f, 0xe8, 0x9c, 0x85,
-    0x7a, 0xbe, 0xd6, 0x20, 0x5a, 0x4d, 0x76, 0x29, 0x4b, 0x50, 0x68, 0x0d, 0x93, 0x76, 0xcf, 0x74,
+    0x74, 0xcf, 0x76, 0x93, 0x0d, 0x68, 0x50, 0x4b, 0x29, 0x76, 0x4d, 0x5a, 0x20, 0xd6, 0xbe, 0x7a,
+    0x85, 0x9c, 0xe8, 0x3f, 0x43, 0x52, 0x7d, 0x81, 0xa5, 0x37, 0xbb, 0x78, 0x6e, 0x3f, 0x52, 0x87,
 ];
 const H_1352257: [u8; 32] = [
-    0x4c, 0xd8, 0xad, 0x75, 0xb5, 0xe0, 0x3c, 0xf1, 0xf0, 0xbe, 0x24, 0x50, 0x42, 0x33, 0x1d, 0x1b,
-    0xec, 0x64, 0xc3, 0x5b, 0x6f, 0xcd, 0x44, 0xd6, 0xd3, 0xeb, 0xe2, 0x9c, 0xc2, 0x3c, 0x6c, 0x97,
+    0x97, 0x6c, 0x3c, 0xc2, 0x9c, 0xe2, 0xeb, 0xd3, 0xd6, 0x44, 0xcd, 0x6f, 0x5b, 0xc3, 0x64, 0xec,
+    0x1b, 0x1d, 0x33, 0x42, 0x50, 0x24, 0xbe, 0xf0, 0xf1, 0x3c, 0xe0, 0xb5, 0x75, 0xad, 0xd8, 0x4c,
 ];
 const M_1352257: [u8; 32] = [
-    0x57, 0x5f, 0x86, 0xaf, 0x7f, 0xec, 0x21, 0xdc, 0xa6, 0x1a, 0xfd, 0x80, 0x26, 0xaa, 0x27, 0x59,
-    0x28, 0x1e, 0x01, 0x58, 0x4b, 0x0b, 0x89, 0xcf, 0x70, 0xfc, 0xf9, 0x63, 0xbb, 0xf2, 0x68, 0x47,
+    0x47, 0x68, 0xf2, 0xbb, 0x63, 0xf9, 0xfc, 0x70, 0xcf, 0x89, 0x0b, 0x4b, 0x58, 0x01, 0x1e, 0x28,
+    0x59, 0x27, 0xaa, 0x26, 0x80, 0xfd, 0x1a, 0xa6, 0xdc, 0x21, 0xec, 0x7f, 0xaf, 0x86, 0x5f, 0x57,
 ];
 const H_GENESIS: [u8; 32] = [
-    0xb7, 0x9e, 0x5d, 0xf0, 0x72, 0x78, 0xb9, 0x56, 0x7a, 0xda, 0x8f, 0xc6, 0x55, 0xff, 0xbf, 0xa9,
-    0xd3, 0xf5, 0x86, 0xdc, 0x38, 0xda, 0x3d, 0xd9, 0x30, 0x53, 0x68, 0x6f, 0x41, 0xca, 0xee, 0xa0,
+    0xa0, 0xee, 0xca, 0x41, 0x6f, 0x68, 0x53, 0x30, 0xd9, 0x3d, 0xda, 0x38, 0xdc, 0x86, 0xf5, 0xd3,
+    0xa9, 0xbf, 0xff, 0x55, 0xc6, 0x8f, 0xda, 0x7a, 0x56, 0xb9, 0x78, 0x72, 0xf0, 0x5d, 0x9e, 0xb7,
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rl_primitives::encoding::{Decodable, Decoder};
+    use rl_primitives::hash::sha256d;
 
     #[test]
     fn mainnet_table_loads() {
@@ -441,22 +406,17 @@ mod tests {
     #[test]
     fn prefix_root_semantics() {
         // The ElectrumX `cp_height` construction (single implementation:
-        // [`checkpoint_prefix_root`]): leaves are the **raw wire digests**
-        // (byte-reversal of the stored hashes), interior nodes are plain
-        // sha256d of left‖right in raw order, an odd level duplicates its
-        // last node, and the root is reversed **once** back to
-        // stored/display order. Hand-built expectations below, so any
-        // regression to a per-level-reversal tree (the old
-        // `rl_primitives::merkle_root` path) fails this test.
+        // [`checkpoint_prefix_root`], a delegate to `rl_primitives::merkle::
+        // merkle_root` since P2-BO-2): leaves are the stored bytes as-is
+        // (internal/wire digests), interior nodes are plain sha256d of
+        // left‖right in raw order, an odd level duplicates its last node,
+        // and no byte is reversed anywhere. Hand-built expectations below,
+        // so any regression to a per-level-reversal tree fails this test.
         let a = Hash256::of(b"a");
         let b = Hash256::of(b"b");
         let c = Hash256::of(b"c");
-        // Raw wire digest = byte-reversal of the stored (display) bytes.
-        let raw = |h: &Hash256| {
-            let mut d = *h.as_bytes();
-            d.reverse();
-            d
-        };
+        // Leaf bytes = the stored bytes as-is (internal/wire digests).
+        let raw = |h: &Hash256| *h.as_bytes();
         // Plain double-SHA256, raw digest bytes (no reversal).
         let pair = |x: &[u8; 32], y: &[u8; 32]| -> [u8; 32] {
             let mut buf = [0u8; 64];
@@ -464,12 +424,8 @@ mod tests {
             buf[32..].copy_from_slice(y);
             sha256d(&buf)
         };
-        // Stored form of a raw-digest tree top: the single final reversal.
-        let stored_top = |top: [u8; 32]| -> Hash256 {
-            let mut s = top;
-            s.reverse();
-            Hash256::from_stored(s)
-        };
+        // Tree top = the stored root, no reversal (P2-BO-1 onward).
+        let stored_top = |top: [u8; 32]| Hash256::from_stored(top);
         // Prefix [0..=0] (one leaf): the root is the leaf itself.
         assert_eq!(header_window_root(&[a]), a);
         // Empty input: total function, zero hash.
@@ -480,7 +436,7 @@ mod tests {
             stored_top(pair(&raw(&a), &raw(&b)))
         );
         // Prefix [0..=2] (three leaves): odd node duplicated — pair(ab) with
-        // pair(cc), then the single final reversal.
+        // pair(cc), no reversal.
         assert_eq!(
             checkpoint_prefix_root(&[a, b, c]),
             stored_top(pair(&pair(&raw(&a), &raw(&b)), &pair(&raw(&c), &raw(&c))))
@@ -501,11 +457,11 @@ mod tests {
         // Construction-biting (A2-F-R F1): recompute prefix roots from
         // `test-vectors/headers/genesis_2100.json` (heights 0..=2100) at
         // n = 2, 3, 4 and 2101 leaves, pinned against values computed
-        // independently with Python `hashlib` (sha256d tree over the raw
-        // wire digests, odd-node duplication, single final reversal). The
-        // n = 2..4 pins equal the reviewer's ElectrumX counterexample
-        // values; the per-level-reversal tree (old `merkle_root` path)
-        // disagrees with all of them for n ≥ 2.
+        // independently with Python `hashlib` (sha256d tree over the stored
+        // bytes as-is, odd-node duplication, no reversal — display-form
+        // strings). The n = 2..4 pins equal the reviewer's ElectrumX
+        // counterexample values; the per-level-reversal tree disagrees with
+        // all of them for n ≥ 2.
         let raw = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../test-vectors/headers/genesis_2100.json"
@@ -529,8 +485,6 @@ mod tests {
             })
             .collect();
         assert_eq!(leaves.len(), 2101);
-        let hex_of =
-            |h: Hash256| -> String { h.as_bytes().iter().map(|x| format!("{x:02x}")).collect() };
         let pins: [(usize, &str); 4] = [
             (
                 2,
@@ -551,7 +505,7 @@ mod tests {
         ];
         for (n, pin) in pins {
             assert_eq!(
-                hex_of(checkpoint_prefix_root(&leaves[..n])),
+                checkpoint_prefix_root(&leaves[..n]).to_string(),
                 pin,
                 "prefix root at n={n}"
             );
@@ -562,18 +516,16 @@ mod tests {
     fn checkpoint_roots_match_electrumx() {
         // The two values recorded against live ElectrumX by P2-A5-2 (comment
         // 298; also its committed checkpoints_mainnet.json and ERRATA entry),
-        // display order — which for this network is the stored byte array's
-        // array order.
-        let hex_of =
-            |h: Hash256| -> String { h.as_bytes().iter().map(|x| format!("{x:02x}")).collect() };
+        // display form — the `Display` hex of the stored (internal-order)
+        // roots (P2-BO-2).
         let c5145 = MAINNET.iter().find(|c| c.height == 5145).unwrap();
         let c1352257 = MAINNET.iter().find(|c| c.height == 1_352_257).unwrap();
         assert_eq!(
-            hex_of(c5145.merkle_root),
+            c5145.merkle_root.to_string(),
             "42e6d160171e360e7bf10c1384b7310a13ff1f679dc388206fcf0a6187a73413"
         );
         assert_eq!(
-            hex_of(c1352257.merkle_root),
+            c1352257.merkle_root.to_string(),
             "575f86af7fec21dca61afd8026aa2759281e01584b0b89cf70fcf963bbf26847"
         );
     }

@@ -52,7 +52,6 @@ use rl_p2p::peer::manager::BadData;
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 
-use crate::chain::hashes::wire_to_display;
 use crate::params::NetworkParams;
 use crate::pow::HeaderMeta;
 use crate::pow::pool::AuditItem;
@@ -366,7 +365,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         cps: &[Checkpoint],
     ) -> Result<(u64, BlockHash), SyncError> {
         Ok(match mode {
-            SyncMode::Base(0) => (0, wire_to_display(&self.genesis)),
+            SyncMode::Base(0) => (0, self.genesis),
             SyncMode::Base(h) => {
                 let cp = cps
                     .iter()
@@ -391,7 +390,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 }
                 match best {
                     Some(cp) => (cp.height, cp.hash),
-                    None => (0, wire_to_display(&self.genesis)),
+                    None => (0, self.genesis),
                 }
             }
         })
@@ -446,12 +445,12 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             } else {
                 batch[i - 1].hash()
             };
-            if wire_to_display(&hdr.prev_block) != expected_prev {
+            if hdr.prev_block != expected_prev {
                 return Err(SyncError::Linkage {
                     endpoint: peer.to_string(),
                     height,
                     expected: format!("{expected_prev}"),
-                    actual: format!("{}", wire_to_display(&hdr.prev_block)),
+                    actual: format!("{}", hdr.prev_block),
                 });
             }
             let mut prior: Vec<HeaderMeta> =
@@ -615,7 +614,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 let ep = pick(&mut rr, peers);
                 match self.fetcher.fetch_block_header(ep, base_hash).await {
                     Ok(h) => {
-                        if base_height == 0 && h.hash() != wire_to_display(&self.genesis) {
+                        if base_height == 0 && h.hash() != self.genesis {
                             return Err(SyncError::FetchBlock {
                                 hash: format!("{}", self.genesis),
                                 reason: "returned header is not the genesis header".to_string(),

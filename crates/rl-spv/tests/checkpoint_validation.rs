@@ -104,13 +104,6 @@ fn extra_non_core_checkpoint_is_allowed() {
     assert!(t.get(100_000).is_some());
 }
 
-/// Hex of the stored bytes verbatim (no reversal) — the byte string exactly
-/// as recorded in the vector files (display order; see
-/// `rl_spv::chain::hashes` for the two hash byte orders).
-fn hex_of(b: &[u8; 32]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 /// Embedded constants (nBits / time / hash) vs the recorded vector files.
 #[test]
 fn embedded_constants_match_vector_files() {
@@ -148,7 +141,7 @@ fn embedded_constants_match_vector_files() {
         );
         assert_eq!(
             entry["hash"].as_str().expect("hash"),
-            hex_of(cp.hash.as_bytes()),
+            cp.hash.to_string(),
             "{name}: hash"
         );
     }

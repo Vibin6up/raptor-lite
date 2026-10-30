@@ -28,7 +28,6 @@ use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect};
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 
-use crate::chain::hashes::wire_to_display;
 use crate::sync::driver::{SegmentFetcher, SyncError};
 
 /// Core's `MAX_HEADERS_RESULTS` — max headers in one `getheaders` reply
@@ -149,14 +148,14 @@ impl TcpSegmentFetcher {
     ) -> Result<Vec<BlockHeader>, SyncError> {
         let mut t = self.open(ep).await?;
 
-        // The cursor (and segment stop) are display-order hashes; Core's
-        // locator/stop fields are computation-order (wire) bytes, i.e. the
-        // reversal. `wire_to_display` is its own inverse and fixes the zero
-        // stop hash at the point, so one call normalizes both.
+        // The cursor (and segment stop) are stored (internal/wire-order)
+        // hashes — exactly the bytes Core's locator/stop fields carry, so
+        // the encoder passes them through as-is (no reversal at this
+        // boundary since P2-BO-2).
         let req = GetHeaders {
             start_height: start_height as u32,
-            block_locator: vec![wire_to_display(&cursor)],
-            hash_stop: wire_to_display(&hash_stop),
+            block_locator: vec![cursor],
+            hash_stop,
         };
         let mut enc = Encoder::new();
         req.encode(&mut enc).map_err(|e| SyncError::GetHeaders {
@@ -234,12 +233,12 @@ impl TcpSegmentFetcher {
     async fn fetch_block(&self, ep: &Endpoint, hash: BlockHash) -> Result<BlockHeader, SyncError> {
         let mut t = self.open(ep).await?;
 
-        // Wire boundary (A5-1-ER F1): the driver keeps display-order hashes
-        // internally; the wire carries computation order. `wire_to_display`
-        // is its own inverse, so one flip lands the bytes in wire order.
+        // Wire boundary (A5-1-ER F1): since P2-BO-2 the driver keeps stored
+        // (internal/wire-order) hashes, so the encoder passes the bytes
+        // through as-is — the wire already carries what we hold.
         let invs = vec![Inv {
             inv_type: InvType::Block,
-            hash: wire_to_display(&hash),
+            hash,
         }];
         let mut enc = Encoder::new();
         Payload::GetData(invs)

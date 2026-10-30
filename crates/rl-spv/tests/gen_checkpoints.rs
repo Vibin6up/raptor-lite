@@ -14,7 +14,6 @@ use rl_primitives::{
     hash::Hash256,
 };
 use rl_spv::{
-    chain::hashes::wire_to_display,
     electrumx::{build_header_batch, decode_header, parse_version_result},
     gen_checkpoints as gencheck,
     pow::{HeaderMeta, PowParams, next_work_required},
@@ -62,7 +61,7 @@ fn synthetic_chain(n: usize) -> Vec<BlockHeader> {
         let prev = if i == 0 {
             Hash256::ZERO
         } else {
-            wire_to_display(&chain[i - 1].hash())
+            chain[i - 1].hash()
         };
         chain.push(hdr(
             prev,
@@ -361,11 +360,11 @@ fn u256_hex_roundtrips_known_values() {
 }
 
 #[test]
-fn hash_display_codes_roundtrip() {
+fn display_form_roundtrips_through_hex() {
     let h = Hash256::of(b"some-bytes");
-    let s = gencheck::hash_display(&h);
+    let s = h.to_string();
     assert_eq!(s.len(), 64);
-    assert_eq!(gencheck::hash_from_display(&s).unwrap(), h);
+    assert_eq!(Hash256::from_display_hex(&s).unwrap(), h);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,8 +421,8 @@ fn electrum_server_version_parses_both_shapes() {
 // A5-1-ER F4 (cmt 283): pin the getheaders/getdata wire bytes
 // ---------------------------------------------------------------------------
 
-/// A fixed 32-byte value treated as a **display-order** hash (the bytes as
-/// Core prints them). The wire (computation) order is its byte reversal.
+/// A fixed 32-byte value: a `Hash256` holding the given bytes in stored
+/// (internal/wire) order — exactly what the wire carries (P2-BO-2).
 fn disp(tag: u8) -> Hash256 {
     let mut b = [0u8; 32];
     b[0] = tag;
@@ -432,26 +431,23 @@ fn disp(tag: u8) -> Hash256 {
     Hash256::from_stored(b)
 }
 
-fn rev(b: &[u8]) -> Vec<u8> {
-    b.iter().rev().copied().collect()
-}
-
-/// GetHeaders wire form: `locator[0]` and `stop` are the byte reversal of
-/// the display-order inputs the sync layer produces; a zero stop stays zero.
+/// GetHeaders wire form: `locator[0]` and `stop` are the stored bytes of
+/// the (internal/wire-order) inputs the sync layer produces, as-is; a zero
+/// stop stays zero.
 #[test]
-fn getheaders_wire_bytes_are_reversal_of_display_inputs() {
+fn getheaders_wire_bytes_are_the_stored_inputs_as_is() {
     use rl_p2p::discovery::GetHeaders;
     use rl_primitives::block::BlockHash;
-    use rl_spv::chain::hashes::wire_to_display;
 
-    let cursor = disp(0x42); // display order
-    let stop = disp(0x77); // display order
+    let cursor = disp(0x42); // stored (wire) order
+    let stop = disp(0x77); // stored (wire) order
 
-    // The consumer-side boundary (sync::fetch) flips display -> wire.
+    // The consumer-side boundary (sync::fetch) passes the stored (wire)
+    // hash through as-is.
     let req = GetHeaders {
         start_height: 123,
-        block_locator: vec![wire_to_display(&cursor)],
-        hash_stop: wire_to_display(&stop),
+        block_locator: vec![cursor],
+        hash_stop: stop,
     };
     let mut enc = Encoder::new();
     req.encode(&mut enc).unwrap();
@@ -465,20 +461,16 @@ fn getheaders_wire_bytes_are_reversal_of_display_inputs() {
     assert_eq!(b[4], 1, "one locator entry");
     assert_eq!(
         &b[5..37],
-        &rev(cursor.as_bytes())[..],
-        "locator[0] = reversal of display input"
+        cursor.as_bytes(),
+        "locator[0] = stored bytes as-is"
     );
-    assert_eq!(
-        &b[37..69],
-        &rev(stop.as_bytes())[..],
-        "stop = reversal of display input"
-    );
+    assert_eq!(&b[37..69], stop.as_bytes(), "stop = stored bytes as-is");
 
     // Zero stop is a fixed point: still 32 zero bytes on the wire.
     let req0 = GetHeaders {
         start_height: 0,
-        block_locator: vec![wire_to_display(&cursor)],
-        hash_stop: wire_to_display(&BlockHash::ZERO),
+        block_locator: vec![cursor],
+        hash_stop: BlockHash::ZERO,
     };
     let mut enc = Encoder::new();
     req0.encode(&mut enc).unwrap();
@@ -486,47 +478,42 @@ fn getheaders_wire_bytes_are_reversal_of_display_inputs() {
     assert!(b0[37..69].iter().all(|&x| x == 0), "zero stop stays zero");
 }
 
-/// GetData wire form: the inv bytes are the reversal of the display-order
-/// base hash for both base kinds — regtest genesis (whose `Params` constant
-/// is computation-ordered) and a mainnet checkpoint (A2 table: display) —
-/// and a zero hash stays zero.
+/// GetData wire form: the inv bytes are the stored (internal/wire) bytes of
+/// the base hash, as-is, for both base kinds — regtest genesis (whose
+/// `Params` constant is already wire-ordered) and a mainnet checkpoint (A2
+/// table: stored in internal order, P2-BO-2) — and a zero hash stays zero.
 #[test]
 fn getdata_inv_wire_bytes_for_both_base_kinds() {
     use rl_p2p::Payload;
     use rl_p2p::discovery::{Inv, InvType};
     use rl_primitives::block::BlockHash;
     use rl_primitives::network::Params;
-    use rl_spv::chain::hashes::wire_to_display;
     use rl_spv::store::checkpoints;
 
-    // Regtest genesis: `Params` constants are computation (wire) order, so
-    // the driver's internal display form is one flip away.
-    let regtest_genesis_display = wire_to_display(&Params::REGTEST.genesis_hash);
-    // Mainnet checkpoint: A2's embedded table is display order.
-    let mainnet_cp_display = checkpoints::MAINNET[0].hash; // height 5145
+    // Regtest genesis: the `Params` constant is stored (wire) order.
+    let regtest_genesis = Params::REGTEST.genesis_hash;
+    // Mainnet checkpoint: A2's embedded table is stored in internal
+    // (wire) order (P2-BO-2).
+    let mainnet_cp = checkpoints::MAINNET[0].hash; // height 5145
 
-    for disp in [regtest_genesis_display, mainnet_cp_display] {
-        // The fetch boundary (A5-1-ER F1) flips display -> wire before
-        // encoding the Inv.
+    for h in [regtest_genesis, mainnet_cp] {
+        // The fetch boundary (A5-1-ER F1) passes the base hash through:
+        // the wire carries the stored bytes as-is.
         let inv = Inv {
             inv_type: InvType::Block,
-            hash: wire_to_display(&disp),
+            hash: h,
         };
         let bytes = Payload::GetData(vec![inv]).to_vec().unwrap();
         assert_eq!(bytes.len(), 1 + 4 + 32, "count | inv type | hash");
         assert_eq!(bytes[0], 1, "one inv");
         assert_eq!(&bytes[1..5], &2u32.to_le_bytes(), "InvType::Block = 2");
-        assert_eq!(
-            &bytes[5..37],
-            &rev(disp.as_bytes())[..],
-            "inv hash = wire (reversed display)"
-        );
+        assert_eq!(&bytes[5..37], h.as_bytes(), "inv hash = stored bytes as-is");
     }
 
     // Zero base (a missing checkpoint hash) stays zero on the wire.
     let inv = Inv {
         inv_type: InvType::Block,
-        hash: wire_to_display(&BlockHash::ZERO),
+        hash: BlockHash::ZERO,
     };
     let bytes = Payload::GetData(vec![inv]).to_vec().unwrap();
     assert!(bytes[5..37].iter().all(|&x| x == 0), "zero hash stays zero");
@@ -549,25 +536,23 @@ fn hex_bytes(s: &str) -> Vec<u8> {
 }
 
 #[test]
-fn hash_display_is_plain_hex_of_the_stored_digest() {
-    // The stored bytes ARE the display-order digest: display hex is the
-    // plain hex of them (no reversal), pinned against the real mainnet
+fn display_form_is_byte_reversal_of_the_stored_digest() {
+    // Stored bytes ARE the internal (wire) digest (P2-BO-1): the Display
+    // form is their byte reversal, pinned against the real mainnet
     // genesis (Core RPC `getblockhash 0`).
     let g: [u8; 80] = hex_bytes(GENESIS_RAW_HEX).try_into().unwrap();
     let display = "b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0";
-    assert_eq!(gencheck::hash_display(&Hash256::of(&g)), display);
-    // Round-trip: parsing back yields the identical stored hash.
-    assert_eq!(
-        gencheck::hash_from_display(display).unwrap(),
-        Hash256::of(&g)
-    );
-    // And there is no hidden flip: parsing a REVERSED string gives a
+    assert_eq!(Hash256::of(&g).to_string(), display);
+    // Round-trip: parsing the display form back yields the identical
+    // stored hash.
+    assert_eq!(Hash256::from_display_hex(display).unwrap(), Hash256::of(&g));
+    // And the flip is real: parsing a REVERSED string gives a
     // different hash (for a non-palindromic one).
     let h = Hash256::of(b"non-palindrome");
-    let d = gencheck::hash_display(&h);
+    let d = h.to_string();
     let reversed: String = d.chars().rev().collect();
     assert_ne!(reversed, d);
-    assert_ne!(gencheck::hash_from_display(&reversed).unwrap(), h);
+    assert_ne!(Hash256::from_display_hex(&reversed).unwrap(), h);
 }
 
 /// Three real 80-byte WIRE headers chained by raw prev pointers.
@@ -582,12 +567,10 @@ fn raw_header(prev: &[u8; 32], nonce: u32) -> [u8; 80] {
     h
 }
 
-/// The WIRE bytes of a header's digest: the stored (display-order) bytes
-/// reversed.
+/// The WIRE bytes of a header's digest — the stored bytes as-is (the
+/// internal/wire order since P2-BO-1).
 fn wire_of(raw: &[u8; 80]) -> [u8; 32] {
-    let mut w = Hash256::of(raw).as_bytes().to_vec();
-    w.reverse();
-    w.try_into().unwrap()
+    *Hash256::of(raw).as_bytes()
 }
 
 #[test]
@@ -614,12 +597,12 @@ fn linkage_walks_raw_wire_headers_end_to_end() {
 
 #[test]
 fn table_json_holds_display_hex() {
-    // A row's hash string is the display hex of the checkpoint's stored
-    // digest — the same convention as Core RPC and the test-vectors
-    // watch.json (genesis `b79e5df0…`), never its wire reversal.
+    // A row's hash string is the Display form of the checkpoint's stored
+    // (internal-order) digest — the same convention as Core RPC and the
+    // test-vectors watch.json (genesis `b79e5df0…`).
     let cps = vec![cp(5145)];
     let rows = gencheck::rows_from_checkpoints(&cps);
-    let disp = gencheck::hash_display(&cps[0].hash);
+    let disp = cps[0].hash.to_string();
     assert_eq!(rows[0].hash, disp);
     let reversed: String = disp.chars().rev().collect();
     assert_ne!(disp, reversed);
@@ -655,11 +638,12 @@ fn table_json_holds_display_hex() {
 // Header-Merkle roots — ElectrumX `cp_height` convention (06:45 decision)
 //
 // Root for checkpoint H = standard sha256d Merkle tree over ALL header
-// digests 0..=H, leaves in wire (internal) byte order, last leaf duplicated
-// when the count is odd; stored in display order (same order as the hash
-// column, equals ElectrumX's reported `root`). The hand-computed reference
-// values below were produced by an independent double-SHA256 reference
-// implementation of exactly that construction.
+// digests 0..=H, leaves the stored (internal/wire) bytes as-is (P2-BO-2),
+// last leaf duplicated when the count is odd; the root stays in stored
+// (internal) order — its Display form is what the hash column and
+// ElectrumX's reported `root` print. The hand-computed reference values
+// below were produced by an independent double-SHA256 reference
+// implementation of exactly that construction (display-form strings).
 // ---------------------------------------------------------------------------
 
 fn leaf(i: u8) -> [u8; 32] {
@@ -672,7 +656,7 @@ fn prefix_root_3_leaf_matches_hand_computed_reference() {
     let leaves = [leaf(0), leaf(1), leaf(2)];
     assert_eq!(
         gencheck::prefix_root(&leaves, 3),
-        gencheck::hash_from_display(
+        Hash256::from_display_hex(
             "2d55f41d3301f78960cc329980722245f9229283137f7ede7e792f76404638d6"
         )
         .unwrap()
@@ -691,7 +675,7 @@ fn prefix_root_4_leaf_matches_hand_computed_reference() {
     let leaves = [leaf(0), leaf(1), leaf(2), leaf(3)];
     assert_eq!(
         gencheck::prefix_root(&leaves, 4),
-        gencheck::hash_from_display(
+        Hash256::from_display_hex(
             "6c8159313d053c0fb261111f525b2af4c3f6d85f15e1540026b15149caef41ac"
         )
         .unwrap()
@@ -704,7 +688,7 @@ fn prefix_root_odd_count_5_dups_last_leaf() {
     let leaves = [leaf(0), leaf(1), leaf(2), leaf(3), leaf(4)];
     assert_eq!(
         gencheck::prefix_root(&leaves, 5),
-        gencheck::hash_from_display(
+        Hash256::from_display_hex(
             "dee20992e5ae99880f9df11056667216bac72cd38de048ba84da4d6d7c1555c8"
         )
         .unwrap()
@@ -718,7 +702,7 @@ fn prefix_root_single_leaf_is_identity() {
 }
 
 /// Decision item 3: a genesis-only root equals the genesis hash (and the
-/// leaf digest is the wire order of the stored display-order digest).
+/// leaf digest is the stored digest as-is — internal/wire order, P2-BO-2).
 #[test]
 fn prefix_merkle_root_genesis_only_equals_genesis_hash() {
     let g: [u8; 80] = hex_bytes(GENESIS_RAW_HEX).try_into().unwrap();
@@ -726,10 +710,7 @@ fn prefix_merkle_root_genesis_only_equals_genesis_hash() {
     raw.extend_from_slice(&g);
     let chain = gencheck::decode_chain(&raw).unwrap();
     let h = chain[0].hash();
-    assert_eq!(
-        gencheck::leaf_wire_digest(&chain[0]),
-        *wire_to_display(&h).as_bytes()
-    );
+    assert_eq!(gencheck::leaf_wire_digest(&chain[0]), *h.as_bytes());
     assert_eq!(gencheck::prefix_merkle_root(&chain, 0), h);
 }
 
