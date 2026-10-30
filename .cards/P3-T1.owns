@@ -1,0 +1,12 @@
+# P3-T1 — regtest harness: spork toggle, reorg, RPC passthrough
+tools/regtest/rl_env.py
+tools/regtest/README.md
+tools/regtest/test_rl_env_review.py
+xtask/src/regtest.rs
+# Card's own acceptance command (the gate runs .cards/P3-T1.accept verbatim;
+# it executes the no-node parser/refusal suite of test_rl_env_review.py).
+.cards/P3-T1.accept
+# Python bytecode emitted when the gate runs py-syntax + the accept suite.
+# Gitignored, but the gate's changed_files enumerates ignored untracked files
+# too — declare it so owned_check passes (P0-05 anticipated the pyc noise).
+tools/regtest/__pycache__/**

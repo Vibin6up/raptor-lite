@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""test_rl_env_review.py — P0-05-R review findings (failing tests).
+"""test_rl_env_review.py — review findings as executable tests (rl_env.py).
 
-Encodes the four findings from review card P0-05-R as executable tests.
-They are EXPECTED TO FAIL against commit 8fa620b1; they must pass once the
-fix card lands. This file is test-only: it does not modify rl_env.py.
+Two suites:
+- LIVE (default; P0-05-R findings F1..F4 + P0-05-F2 e2e): needs the running
+  env (`cargo xtask regtest up`), re-runs the original regressions.
+- `--parse` (P3-T1; no node needed; run by the G0 gate via .cards/P3-T1.accept):
+  argument parsing and `rpc` refusals for the spork/mode/invalidate/reconsider/
+  rpc verbs, against a fake env json (rl_env.die patched to raise _Die).
 
-Driver (run from the worktree root, one live env covers all tests):
+Driver (run from the worktree root, one live env covers all live tests):
 
     cargo xtask regtest up \
       && python3 tools/regtest/test_rl_env_review.py; rc=$? \
@@ -51,8 +54,10 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, NoReturn
 
@@ -185,6 +190,9 @@ def test_create_asset_pipeline(envj):
 
 
 def main():
+    if "--parse" in sys.argv[1:]:
+        run_parse_suite()
+        return
     if not os.path.isfile(ENV_JSON):
         die("no %s — start the env first: cargo xtask regtest up" % ENV_JSON)
     envj = load_env()
@@ -196,6 +204,228 @@ def main():
     test_e2e_fresh_tx_is_locks(envj)         # F3
     test_create_asset_pipeline(envj)         # F4
     print("ALL PASS in %.0fs" % (time.monotonic() - t0))
+
+
+# ---------------------------------------------------------------- P3-T1: parser/refusal suite (no node needed)
+#
+# The G0 gate runs `--parse` (see .cards/P3-T1.accept): it exercises argument
+# parsing, the `rpc` refusals, and the exact node-RPC call sequence of
+# rl_env.py WITHOUT a live env. rl_env.die() is patched to raise _Die and
+# rl_env.rpc() is stubbed with a recorder: verbs that finish parsing must
+# issue the expected RPC calls (method + params) and their convergence poll
+# against the stubbed responses, all in-process — this host's loopback drops
+# connects to closed ports instead of refusing them, so the suite never
+# touches the network.
+
+class _Die(Exception):
+    """Sentinel standing in for rl_env.die() while parsing is tested."""
+
+
+class _RpcRecorder:
+    """Stands in for rl_env.rpc: records calls, answers every method with {}.
+
+    `getblock` gets a block-time answer so mock_bump (which reads
+    tip["time"]) runs deterministically: its base is older than the fake env
+    json's stored mocktime, so every bump is exactly stored+1.
+    """
+
+    def __init__(self):
+        self.calls = []  # (port, method, params)
+
+    def __call__(self, port, user, pw, method, *params, **kw):
+        self.calls.append((port, method, list(params)))
+        return {"time": 1699999990} if method == "getblock" else {}
+
+
+def _expect_die(fn, fragment="") -> str:
+    try:
+        fn()
+    except _Die as e:
+        msg = str(e)
+        if fragment and fragment not in msg:
+            raise AssertionError("die message %r lacks %r" % (msg, fragment))
+        return msg
+    raise AssertionError("expected rl_env.die from %s" % getattr(fn, "__name__", repr(fn)))
+
+
+def run_parse_suite():
+    tmp = tempfile.mkdtemp(prefix="p3t1-parse-")
+    env_json = os.path.join(tmp, "regtest-env.json")
+    # Point rl_env (imported below, AFTER this) at the fake env json.
+    os.environ["RAPTOR_LITE_ENV_JSON"] = env_json
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import rl_env
+
+    fake = {
+        "version": 1,
+        "ready": True,
+        "mocktime": 1700000000,
+        "runner_pid": 1,
+        "faucet": {"idx": 0, "rpc_port": 1, "rpc_user": "u", "rpc_password": "p"},
+        "nodes": [
+            {"idx": 0, "role": "controller", "rpc_port": 1, "rpc_user": "u", "rpc_password": "p"},
+            {"idx": 1, "role": "smartnode", "rpc_port": 2, "rpc_user": "u", "rpc_password": "p"},
+        ],
+    }
+    with open(env_json, "w") as f:
+        json.dump(fake, f)
+
+    original_die, original_rpc = rl_env.die, rl_env.rpc
+    rec = _RpcRecorder()
+
+    def patched_die(msg, code=1) -> NoReturn:
+        raise _Die(msg)
+
+    rl_env.die = patched_die
+    rl_env.rpc = rec
+    try:
+        _run_parse_tests(rl_env, rec, env_json, fake)
+    finally:
+        rl_env.die, rl_env.rpc = original_die, original_rpc
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run_parse_tests(rl_env, rec, env_json, fake):
+    def fresh_env():
+        """Reset the fake env json (stored clock back to baseline) + recorder."""
+        with open(env_json, "w") as f:
+            json.dump(fake, f)
+        rec.calls.clear()
+
+    def t_resolve_spork():
+        assert rl_env.resolve_spork("SPORK_2_INSTANTSEND_ENABLED") == "SPORK_2_INSTANTSEND_ENABLED"
+        assert rl_env.resolve_spork("SPORK_19_CHAINLOCKS_ENABLED") == "SPORK_19_CHAINLOCKS_ENABLED"
+        assert rl_env.resolve_spork("10001") == "SPORK_2_INSTANTSEND_ENABLED"
+        assert rl_env.resolve_spork("10018") == "SPORK_19_CHAINLOCKS_ENABLED"
+        for bad in ("SPORK_17_QUORUM_DKG_ENABLED", "10016", "10002", "0", "banana"):
+            _expect_die(lambda b=bad: rl_env.resolve_spork(b), "unsupported spork")
+
+    def t_spork_target_value():
+        assert rl_env.spork_target_value("on") == 0
+        assert rl_env.spork_target_value("off") == 4070908800
+        _expect_die(lambda: rl_env.spork_target_value("enabled"), "on' or 'off")
+
+    def t_parse_rpc_json_args():
+        assert rl_env.parse_rpc_json_args(["1", '"abc"', "[1, 2]", "true", "null"]) == [1, "abc", [1, 2], True, None]
+        assert rl_env.parse_rpc_json_args([]) == []
+
+    def t_cmd_spork():
+        _expect_die(lambda: rl_env.cmd_spork([]), "usage: spork")
+        _expect_die(lambda: rl_env.cmd_spork(["10001"]), "usage: spork")
+        _expect_die(lambda: rl_env.cmd_spork(["10001", "on", "extra"]), "usage: spork")
+        _expect_die(lambda: rl_env.cmd_spork(["nope", "on"]), "unsupported spork")
+        _expect_die(lambda: rl_env.cmd_spork(["10001", "maybe"]), "on' or 'off")
+        # name form: first advances the mocked clock (+1 s, stored 1700000000
+        # dominates the older fake tip time -> target 1700000001) so the
+        # re-signed spork is strictly newer on every peer, then sets 0 on
+        # node0 (port 1) and polls `spork show` on both nodes until they
+        # agree (one round: the stub always agrees)
+        fresh_env()
+        assert rl_env.cmd_spork(["SPORK_2_INSTANTSEND_ENABLED", "on"]) == 0
+        assert rec.calls == [
+            (1, "getbestblockhash", []),
+            (1, "getblock", [{}]),
+            (1, "setmocktime", [1700000001]),
+            (2, "setmocktime", [1700000001]),
+            (1, "spork", ["SPORK_2_INSTANTSEND_ENABLED", 0]),
+            (1, "spork", ["show"]),
+            (2, "spork", ["show"]),
+            (1, "spork", ["show"]),  # env-json refresh after convergence
+        ]
+        # id form: 10018 off -> SPORK_19_CHAINLOCKS_ENABLED, value 4070908800
+        fresh_env()
+        assert rl_env.cmd_spork(["10018", "off"]) == 0
+        assert rec.calls[4] == (1, "spork", ["SPORK_19_CHAINLOCKS_ENABLED", 4070908800])
+
+    def t_cmd_mode():
+        _expect_die(lambda: rl_env.cmd_mode([]), "usage: mode")
+        _expect_die(lambda: rl_env.cmd_mode(["weird"]), "must be 'mainnet' or 'full'")
+        _expect_die(lambda: rl_env.cmd_mode(["mainnet", "extra"]), "usage: mode")
+        fresh_env()
+        assert rl_env.cmd_mode(["mainnet"]) == 0
+        assert [c for c in rec.calls if c[1] == "spork" and len(c[2]) == 2] == [
+            (1, "spork", ["SPORK_2_INSTANTSEND_ENABLED", 4070908800]),
+            (1, "spork", ["SPORK_19_CHAINLOCKS_ENABLED", 4070908800]),
+        ]
+        # each toggle bumps the clock again (second bump target +1 more)
+        setm = [c for c in rec.calls if c[1] == "setmocktime"]
+        assert setm == [(1, "setmocktime", [1700000001]), (2, "setmocktime", [1700000001]),
+                        (1, "setmocktime", [1700000002]), (2, "setmocktime", [1700000002])]
+        fresh_env()
+        assert rl_env.cmd_mode(["full"]) == 0
+        assert [c for c in rec.calls if c[1] == "spork" and len(c[2]) == 2] == [
+            (1, "spork", ["SPORK_2_INSTANTSEND_ENABLED", 0]),
+            (1, "spork", ["SPORK_19_CHAINLOCKS_ENABLED", 0]),
+        ]
+
+    def t_cmd_invalidate():
+        _expect_die(lambda: rl_env.cmd_invalidate([]), "usage: invalidate")
+        _expect_die(lambda: rl_env.cmd_invalidate(["deadbeef"]), "64 hex chars")
+        _expect_die(lambda: rl_env.cmd_invalidate(["ab" * 31 + "zz"]), "64 hex chars")
+        rec.calls.clear()
+        assert rl_env.cmd_invalidate(["ab" * 32]) == 0
+        assert rec.calls == [
+            (1, "invalidateblock", ["ab" * 32]),
+            (1, "getbestblockhash", []),
+            (2, "getbestblockhash", []),
+        ]
+
+    def t_cmd_reconsider():
+        _expect_die(lambda: rl_env.cmd_reconsider([]), "usage: reconsider")
+        _expect_die(lambda: rl_env.cmd_reconsider(["zz"]), "64 hex chars")
+        rec.calls.clear()
+        assert rl_env.cmd_reconsider(["cd" * 32]) == 0
+        assert rec.calls[0] == (1, "reconsiderblock", ["cd" * 32])
+        assert [c for c in rec.calls if c[1] == "getbestblockhash"] == [(1, "getbestblockhash", []), (2, "getbestblockhash", [])]
+
+    def t_cmd_rpc_refusals():
+        for m in ("stop", "spork", "invalidateblock", "reconsiderblock", "STOP", "Spork", "InvalidateBlock"):
+            _expect_die(lambda m=m: rl_env.cmd_rpc(["0", m]), "refusing")
+        # refusals fire even with garbage extra args (checked before env/RPC)
+        _expect_die(lambda: rl_env.cmd_rpc(["0", "stop", "now"]), "refusing")
+        rec.calls.clear()
+
+    def t_cmd_rpc_index_validation():
+        _expect_die(lambda: rl_env.cmd_rpc([]), "usage: rpc")
+        _expect_die(lambda: rl_env.cmd_rpc(["getblockcount"]), "usage: rpc")
+        _expect_die(lambda: rl_env.cmd_rpc(["x", "getblockcount"]), "integer")
+        _expect_die(lambda: rl_env.cmd_rpc(["7", "getblockcount"]), "not in")
+
+    def t_cmd_rpc_read_passthrough():
+        # reads pass parsing/refusal and hit the named node (idx 1 = port 2);
+        # JSON-typed args are parsed, plain strings stay strings
+        rec.calls.clear()
+        assert rl_env.cmd_rpc(["1", "getblockcount"]) == 0
+        assert rec.calls == [(2, "getblockcount", [])]
+        assert rl_env.cmd_rpc(["0", "getbestchainlock"]) == 0
+        assert rec.calls[1] == (1, "getbestchainlock", [])
+        assert rl_env.cmd_rpc(["0", "getblock", "ab" * 32, "2"]) == 0
+        assert rec.calls[2] == (1, "getblock", ["ab" * 32, 2])
+
+    tests = [
+        t_resolve_spork,
+        t_spork_target_value,
+        t_parse_rpc_json_args,
+        t_cmd_spork,
+        t_cmd_mode,
+        t_cmd_invalidate,
+        t_cmd_reconsider,
+        t_cmd_rpc_refusals,
+        t_cmd_rpc_index_validation,
+        t_cmd_rpc_read_passthrough,
+    ]
+    failures = 0
+    for t in tests:
+        try:
+            t()
+            print("ok: %s" % t.__name__)
+        except Exception as e:
+            failures += 1
+            print("FAIL: %s: %s" % (t.__name__, e), flush=True)
+    if failures:
+        print("PARSE SUITE: %d/%d failed" % (failures, len(tests)), flush=True)
+        sys.exit(1)
+    print("PARSE SUITE: all %d pass (no node needed)" % len(tests))
 
 
 if __name__ == "__main__":
