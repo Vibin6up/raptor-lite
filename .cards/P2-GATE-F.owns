@@ -1,0 +1,3 @@
+# P2-GATE-F — xtask owned-check exempts the regtest harness env file (card "Owns")
+xtask/src/checks.rs
+xtask/tests/gate_regtest_env.rs
