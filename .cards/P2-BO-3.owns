@@ -1,0 +1,7 @@
+crates/rl-primitives/**
+AGENTS.md
+docs/spec/ERRATA.md
+.cards/P2-BO-1.owns
+tools/vectors/merkle_mainnet.py
+test-vectors/merkle/**
+test-vectors/LOCK.sha256
