@@ -984,3 +984,79 @@ fn xpub_success_matches_create() {
         format!("{created_xpub}\n")
     );
 }
+
+#[test]
+fn xpub_truncated_store_exit_3_fail_closed() {
+    // B4-R F1: a partially copied / crashed store (main file truncated to
+    // one page) must fail closed — exit 3 in both modes, no xpub printed.
+    // The P2-B4-2 byte scanner returned exit 0 with the xpub for exactly
+    // this state; the v0 helper reads through B1's WAL-aware store open,
+    // which SQLite rejects as malformed.
+    let dir = TmpDir::new("xpub-trunc");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Truncate the store to one page (a copy interrupted mid-file).
+    // `--network mainnet` lays out under `<data-dir>/main` (Chain::name).
+    let db = dir.path().join("main").join("wallets").join("main.sqlite");
+    let raw = std::fs::read(&db).unwrap();
+    assert!(raw.len() > 4096, "the created store is multi-page");
+    std::fs::write(&db, &raw[..4096]).unwrap();
+
+    // Human mode: exit 3, error on stderr, nothing on stdout.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "no xpub from a corrupt store: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with("error:"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // --json: strict object, ok:false, code:3.
+    let out = run(&[
+        "xpub",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::from(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(3)));
+}

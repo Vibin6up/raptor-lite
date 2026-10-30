@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::{Address, wif_encode};
-use rl_primitives::network::Params;
+use rl_primitives::network::{Chain, Params};
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly};
@@ -502,6 +502,72 @@ impl CoreRuntime {
             xpub,
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// v0 xpub read (the `rl-cli xpub` path) — one additive free function outside
+// the frozen `Core` impl; superseded by the P3-B4 snapshot.
+
+/// Read the stored account xpub of the wallet in `data_dir` without starting
+/// the runtime (the `rl-cli xpub` shortcut).
+///
+/// Finds the wallet the same way [`crate::core::start`]'s single-wallet scan
+/// does (`<data_dir>/<chain>/wallets/<name>.sqlite`, at most one), opens it
+/// through B1's WAL-aware [`WalletDb::open`] (typed errors — a store SQLite
+/// itself rejects as malformed fails closed, P2-B4-R F1), and returns the
+/// stored xpub row:
+///
+/// - `Ok(Some(xpub))` — the stored account-xpub string;
+/// - `Ok(None)` — no xpub row (WIF-only wallet; an empty table is not an
+///   error);
+/// - `Err(CoreError)` — no wallet in the data dir, or the store will not
+///   open or read (corrupt file, I/O).
+///
+/// No vault password: the xpub row is public material (ADR-0005). v0 —
+/// superseded by the P3-B4 snapshot, which exposes the xpub properly.
+pub fn stored_account_xpub(data_dir: &Path, network: Chain) -> Result<Option<String>, CoreError> {
+    let wallets_dir = data_dir.join(network.name()).join("wallets");
+
+    // The single-wallet scan (same rule as `start`): `.sqlite` files only —
+    // `-wal`/`-shm` sidecars never match the extension — sorted for
+    // determinism.
+    let mut found: Vec<PathBuf> = Vec::new();
+    let entries = match std::fs::read_dir(&wallets_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(CoreError::NoWallet),
+        Err(e) => {
+            return Err(CoreError::Io(format!(
+                "failed to read {}: {e}",
+                wallets_dir.display()
+            )));
+        }
+    };
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| CoreError::Io(format!("failed to read directory entry: {e}")))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".sqlite") {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+
+    let path = match found.len() {
+        0 => return Err(CoreError::NoWallet),
+        1 => found[0].clone(),
+        n => {
+            return Err(CoreError::Other(format!(
+                "{n} wallet databases under {} (v0 runs one wallet per data dir)",
+                wallets_dir.display()
+            )));
+        }
+    };
+
+    // B1's WAL-aware open (migrations on open): a corrupt store fails here
+    // or on the first read with a typed error — the xpub is never served
+    // from a store SQLite rejects (B4-R F1).
+    let db = WalletDb::open(&path).map_err(map_store)?;
+    CoreRuntime::read_xpub_row(&db)
 }
 
 /// Write the vault + keys rows for a brand-new wallet (create / words /
@@ -1302,6 +1368,112 @@ mod tests {
             }),
             Err(CoreError::NotStarted)
         ));
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // stored_account_xpub — the v0 free function (card P2-B4-F; B4-R F1)
+
+    #[test]
+    fn stored_account_xpub_returns_stored_row() {
+        let _g = guard();
+        let dir = new_dir("z9k2-xpubfn");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let info = with_runtime(|rt| rt.create_wallet(&create_req("w1"))).expect("create");
+        let xpub = info.xpub.expect("create stores an xpub");
+        shutdown();
+
+        assert_eq!(stored_account_xpub(&dir, Chain::Regtest), Ok(Some(xpub)));
+        test_reset();
+    }
+
+    #[test]
+    fn stored_account_xpub_no_wallet_is_typed_error() {
+        let _g = guard();
+        let dir = new_dir("z9k2-xpubfn-nowallet");
+        assert!(
+            matches!(
+                stored_account_xpub(&dir, Chain::Regtest),
+                Err(CoreError::NoWallet)
+            ),
+            "an absent data dir has no wallet"
+        );
+        test_reset();
+    }
+
+    #[test]
+    fn stored_account_xpub_wif_only_wallet_has_no_xpub() {
+        let _g = guard();
+        let dir = new_dir("z9k2-xpubfn-wif");
+        let wif = wif_encode(&[1u8; 32], true, &Params::REGTEST);
+
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "wif".to_string(),
+            password: pw("pw"),
+            source: RestoreSource::Wif(wif),
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        shutdown();
+
+        // No xpub row (WIF-only) — an empty table is not an error.
+        assert_eq!(stored_account_xpub(&dir, Chain::Regtest), Ok(None));
+        test_reset();
+    }
+
+    #[test]
+    fn stored_account_xpub_fails_closed_on_truncated_store_with_wal() {
+        // Card P2-B4-R F1 repro (t_b97f5dea comment 245): a committed
+        // change sits in the `-wal` while the main file is truncated to
+        // one page — the partial-copy / crash state SQLite itself
+        // rejects ("database disk image is malformed"). The helper must
+        // return `Err`, never `Ok(Some(_))`.
+        let _g = guard();
+        let dir = new_dir("z9k2-xpubfn-trunc");
+        start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("w1"))).expect("create");
+        shutdown();
+
+        // Leave a committed change in the -wal: open the store, disable
+        // auto-checkpoint, commit an UPDATE to `keys`, keep the
+        // connection open (the frame stays unapplied).
+        let db_path = dir
+            .join(Chain::Mainnet.name())
+            .join("wallets")
+            .join("w1.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).expect("open");
+        conn.execute_batch("PRAGMA wal_autocheckpoint = 0;")
+            .expect("disable auto-checkpoint");
+        conn.execute("UPDATE keys SET xpub = xpub || 'A'", [])
+            .expect("commit the UPDATE to the WAL");
+        let wal = db_path.with_extension("sqlite-wal");
+        assert!(wal.is_file(), "the committed change must sit in the -wal");
+
+        // Second data dir, same layout: the main file truncated to one
+        // page + the -wal sidecar as-is. The store is multi-page, so the
+        // truncation drops referenced pages (the F1 state).
+        assert!(
+            std::fs::metadata(&db_path).expect("stat").len() > 4096,
+            "the created store is multi-page before truncation"
+        );
+        let copy_dir = new_dir("z9k2-xpubfn-trunc-copy");
+        let wallets = copy_dir.join(Chain::Mainnet.name()).join("wallets");
+        std::fs::create_dir_all(&wallets).expect("mkdir");
+        let raw = std::fs::read(&db_path).expect("read the main file");
+        std::fs::write(wallets.join("w1.sqlite"), &raw[..4096]).expect("truncated copy");
+        std::fs::copy(&wal, wallets.join("w1.sqlite-wal")).expect("wal copy");
+
+        match stored_account_xpub(&copy_dir, Chain::Mainnet) {
+            Ok(Some(_)) => panic!("a corrupt store must never serve an xpub"),
+            Ok(None) => panic!("a corrupt store must not pass for a valid wallet"),
+            Err(e) => assert!(
+                matches!(e, CoreError::Io(_) | CoreError::Other(_)),
+                "a typed store error, got {e:?}"
+            ),
+        }
+
+        drop(conn); // the original store is not used any more
+        let _ = std::fs::remove_dir_all(&copy_dir);
         test_reset();
     }
 }

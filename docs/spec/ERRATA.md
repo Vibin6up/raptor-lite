@@ -130,3 +130,34 @@ Action: RESOLVED (2026-10-29): option (a) + tokio rt, per Claude's
         `Core::start` is called outside any `block_on`. The assert_cmd
         e2e suite enforces the create → address → restore (generated
         dump) → address-sequence-continues chain plus all exit codes.
+
+### 2026-10-29 — `rl-cli xpub` reads the store through the new `rl_core::stored_account_xpub` v0 helper; the store-file scanner is deleted (card: P2-B4-F)
+Spec:  PLAN §4.3 layering keeps `rl-cli` on `rl-core` only; ADR-0005 — the
+        account xpub row is stored unencrypted (public material); PLAN §4.7
+        freezes the `Core` impl (an additive free function is a card
+        contract change, not a signature change).
+Code:  P2-B4-2's `rl-cli xpub` shortcut (crates/rl-cli/src/storefile.rs)
+        byte-scanned `<wallet>.sqlite` + `-wal` for Base58 runs and verified
+        candidates with a hand-written SHA-256/Base58Check — it validated
+        the candidate string, not the store: a main file truncated to one
+        page with a committed change left in the `-wal` (partial copy /
+        crash state) still yielded the xpub with exit 0, while `WalletDb`
+        open (and sqlite3) rejects the same store as "database disk image
+        is malformed" (P2-B4-R F1, t_b97f5dea comment 245). A wallet tool
+        must fail closed on a corrupt store, like every other command.
+Action: CONTRACT CHANGE (additive, card P2-B4-F): `crates/rl-core/src/lib.rs`
+        re-exports one new v0 free function outside the frozen `Core`
+        impl — `stored_account_xpub(data_dir: &Path, network: Chain) ->
+        Result<Option<String>, CoreError>` (wallet_runtime.rs): B4-1's
+        single-wallet scan + B1's WAL-aware `WalletDb::open` (typed
+        errors) + the existing `read_xpub_row` — `Ok(Some(xpub))`,
+        `Ok(None)` (no xpub row, e.g. WIF-only), `Err` (no wallet / store
+        won't open or read). No vault password (public material,
+        ADR-0005); `api.rs` byte-identical. `rl-cli` calls it: store
+        errors → exit 3, both modes. storefile.rs (scanner + hand-written
+        SHA-256 + Base58 decoder + their tests) is deleted; the plain
+        `.sqlite` listing for the "wallet already exists" precheck moved
+        into cli.rs (filesystem code, not crypto). Regression: a
+        truncated store with a committed `-wal` frame fails closed
+        (rl-core) and exits 3 in both modes (rl-cli assert_cmd).
+        Superseded by the P3-B4 snapshot, which exposes the xpub properly.

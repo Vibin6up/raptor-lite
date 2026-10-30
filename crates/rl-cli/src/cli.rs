@@ -34,11 +34,10 @@ use rl_core::{
         Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
         WalletInfo,
     },
+    stored_account_xpub,
 };
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
-
-use crate::storefile;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
@@ -317,11 +316,34 @@ enum WalletState {
 }
 
 fn wallet_state(data_dir: &Path, chain: &str) -> WalletState {
-    match storefile::wallet_files(data_dir, chain).len() {
+    match wallet_files(data_dir, chain).len() {
         0 => WalletState::None,
         1 => WalletState::One,
         _ => WalletState::Many,
     }
+}
+
+/// Wallet `.sqlite` files in the data dir (sidecar `-wal`/`-shm` files are
+/// excluded by the extension filter), sorted for determinism. A missing or
+/// unreadable directory yields an empty list — callers report "no wallet".
+///
+/// Plain filesystem listing for the "wallet already exists" precheck
+/// (moved out of the deleted store-file scanner, card P2-B4-F — it is
+/// filesystem code, not crypto).
+fn wallet_files(data_dir: &Path, chain: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(data_dir.join(chain).join("wallets")) {
+        Ok(e) => e,
+        Err(_) => return out,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".sqlite") {
+            out.push(entry.path());
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Start a `Core` runtime for `data_dir`/`network` (frozen
@@ -476,8 +498,13 @@ fn cmd_xpub(cli: &Cli, a: &XpubArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    match storefile::read_xpub(&data_dir, cli.network.chain_name()) {
-        Ok(x) => {
+    // v0 read through the rl-core helper (B4-1's single-wallet scan + WAL
+    // aware `WalletDb::open`, typed errors): a store SQLite rejects as
+    // malformed fails closed with exit 3, like every other command (B4-R
+    // F1 — the P2-B4-2 byte scanner served an xpub from such a store with
+    // exit 0).
+    match stored_account_xpub(&data_dir, cli.network.chain()) {
+        Ok(Some(x)) => {
             if a.json {
                 print_json_line(&json!({ "ok": true, "xpub": x }));
             } else {
@@ -485,6 +512,12 @@ fn cmd_xpub(cli: &Cli, a: &XpubArgs) -> i32 {
             }
             EXIT_OK
         }
+        // No xpub row (WIF-only wallet) — same message and exit as before.
+        Ok(None) => report_error(
+            "no xpub stored (WIF-imported wallets have no HD xpub)",
+            a.json,
+            EXIT_STORE,
+        ),
         Err(e) => report_error(&e.to_string(), a.json, EXIT_STORE),
     }
 }
