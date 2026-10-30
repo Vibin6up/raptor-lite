@@ -4,3 +4,4 @@
 *.ico binary
 *.ttf binary
 *.otf binary
+docs/spec/ERRATA.md merge=union
