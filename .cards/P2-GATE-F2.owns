@@ -1,0 +1,5 @@
+# P2-GATE-F2 — xtask: env-file exemption moves into owned-check (GATE-F-R F1; card "Owns")
+xtask/src/checks.rs
+xtask/tests/gate_regtest_env.rs
+.cards/P2-GATE-F.owns
+.cards/P2-GATE-F2.owns

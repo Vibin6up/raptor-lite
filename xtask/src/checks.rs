@@ -13,12 +13,11 @@ const VECTORS_DIR: &str = "test-vectors";
 const VECTORS_LOCK: &str = "test-vectors/LOCK.sha256";
 
 /// The single path at which the P0-05 regtest harness writes its env file
-/// whenever a cluster is up (`tools/regtest/rl_env.py:58`): it exists in any
-/// worktree where a card runs a cluster, so `changed_files()` skips this one
-/// entry from the ignored-untracked listing (P2-GATE-F). Exact path match
-/// only — the same file name anywhere else, any other ignored file, and this
-/// same path once it is tracked (a force-add shows up in the `git diff`
-/// listing, which this exemption does not touch) all count as before.
+/// whenever a cluster is up (`tools/regtest/rl_env.py:58`). It exists in any
+/// worktree where a card runs a cluster, so `owned_check` must not fail a card
+/// on a file it never wrote (P2-GATE-F; P2-GATE-F2 moved the exemption out of
+/// `changed_files()` after GATE-F-R F1 — see `regtest_env_excluded`, where the
+/// skip now lives).
 const REGTEST_ENV_FILE: &str = "tools/regtest/regtest-env.json";
 
 // ---------------------------------------------------------------------------
@@ -55,11 +54,7 @@ pub fn merge_base(root: &Path) -> String {
 /// `crates/<crate>/src/target/*.inc` + `include!` used to sail through a fully
 /// green G0). A nested git repository in the changed set is an error: it
 /// collapses to a single entry and hides every file inside it from all gate
-/// checks (P1-GATE-HARDEN R4). The one exemption (P2-GATE-F): `REGTEST_ENV_FILE`
-/// is skipped from the ignored-untracked listing only — the P0-05 regtest
-/// harness writes that fixed path (`tools/regtest/rl_env.py:58`) whenever a
-/// cluster is up, so a card that runs a cluster must not fail owned-check on
-/// a file it never wrote.
+/// checks (P1-GATE-HARDEN R4).
 pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
     let mut set = BTreeSet::new();
     let base = merge_base(root);
@@ -116,13 +111,6 @@ pub fn changed_files(root: &Path) -> Result<BTreeSet<String>, String> {
             if is_root_build_dir(&l) {
                 continue; // build output (repo root only — see R3 above)
             }
-            if ignored && l == REGTEST_ENV_FILE {
-                // P2-GATE-F: the regtest harness's own env file
-                // (tools/regtest/rl_env.py:58). Exempted from the
-                // ignored-untracked listing only — it still counts when not
-                // ignored, at any other path, or once tracked (git diff).
-                continue;
-            }
             if !ignored {
                 let p = root.join(&l);
                 if p.is_dir() && p.join(".git").exists() {
@@ -172,6 +160,43 @@ fn read(p: &Path) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 // owned-check
 
+/// The P2-GATE-F exemption, scoped to `owned_check` only (P2-GATE-F2, after
+/// GATE-F-R F1): the P0-05 regtest harness writes its env file at
+/// `REGTEST_ENV_FILE` in every worktree where a cluster is up
+/// (`tools/regtest/rl_env.py:58`), so a card that runs a cluster must not
+/// fail owned-check on a file it never wrote. The exemption moved OUT of
+/// `changed_files()` because that set also feeds `ignore_diff` (the P0-01-R
+/// F4 include!-smuggling drift scan) and the gate's owned_files — skipping
+/// there hid the file from the drift scan too. Narrow on purpose: the entry
+/// is skipped only when the path equals `REGTEST_ENV_FILE` AND git confirms
+/// it is untracked AND ignored — one call settles both, since
+/// `git ls-files --others --ignored --exclude-standard -- <path>` lists the
+/// path only in that case (a force-added copy is tracked, an un-ignored copy
+/// is not in the ignored listing; both stay violations, as does the same
+/// name at any other path).
+fn regtest_env_excluded(root: &Path, f: &str) -> bool {
+    if f != REGTEST_ENV_FILE {
+        return false;
+    }
+    let out = match paths::git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            REGTEST_ENV_FILE,
+        ],
+    ) {
+        Ok(out) => out,
+        // Fail closed: if git cannot answer, the file counts as a violation
+        // rather than being exempted.
+        Err(_) => return false,
+    };
+    out.lines().any(|l| l.trim() == REGTEST_ENV_FILE)
+}
+
 fn owns_patterns(root: &Path, card: &str) -> Result<Vec<String>, String> {
     let p = root.join(".cards").join(format!("{card}.owns"));
     let text = read(&p).map_err(|_| {
@@ -193,7 +218,9 @@ fn owns_patterns(root: &Path, card: &str) -> Result<Vec<String>, String> {
 
 /// Changed files ⊆ `.cards/<card>.owns` globs.
 /// `.cards/<card>.owns` itself is exempt — it cannot list itself (chicken and
-/// egg); every other file must match a declared glob.
+/// egg). The regtest harness's env file (`REGTEST_ENV_FILE`) is exempt too,
+/// narrowly — see `regtest_env_excluded`. Every other file must match a
+/// declared glob.
 pub fn owned_check(card: &str) -> Result<(), String> {
     let root = paths::repo_root()?;
     let pats = owns_patterns(&root, card)?;
@@ -202,6 +229,11 @@ pub fn owned_check(card: &str) -> Result<(), String> {
     let mut violations = Vec::new();
     for f in &changed {
         if f == &exempt {
+            continue;
+        }
+        if regtest_env_excluded(&root, f) {
+            // P2-GATE-F (scoped here by P2-GATE-F2): the regtest harness's
+            // own env file — see `regtest_env_excluded`.
             continue;
         }
         if !pats.iter().any(|p| glob::match_(p, f)) {
