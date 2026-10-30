@@ -423,10 +423,7 @@ impl PowPolicy {
                 .par_iter()
                 .map(|job| {
                     job.map(|(_, preimage, bits)| {
-                        pow_within_target(
-                            &self.pool.hasher().pow_hash(&preimage),
-                            bits,
-                        )
+                        pow_within_target(&self.pool.hasher().pow_hash(&preimage), bits)
                     })
                 })
                 .collect()

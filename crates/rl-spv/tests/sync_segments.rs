@@ -281,7 +281,8 @@ fn run_sync(poison: Poison) -> (rl_spv::sync::SyncReport, StubFetcher, std::path
         PolicyEngine::new(false),
         AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
         Arc::new(NoopHook),
-    ).unwrap();
+    )
+    .unwrap();
     let fetcher = StubFetcher::new(chain, poison);
     let mut driver =
         SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), build_chain(0)[0].hash());
@@ -563,7 +564,8 @@ fn expired_deadline_stops_the_run_typed() {
         PolicyEngine::new(false),
         AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
         Arc::new(NoopHook),
-    ).unwrap();
+    )
+    .unwrap();
     let fetcher = StubFetcher::new(chain, Poison::default());
     let mut driver =
         SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), build_chain(0)[0].hash());
@@ -704,7 +706,8 @@ fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
         AuditPool::with_threads(pool_size(2), Arc::new(ForkFailHasher { fail: fail_bytes }))
             .expect("audit pool builds"),
         hook.clone(),
-    ).unwrap();
+    )
+    .unwrap();
     let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
     let genesis = good[0].hash();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -821,7 +824,8 @@ fn audit_without_failures_never_truncates() {
         PolicyEngine::new(false),
         AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
         hook.clone(),
-    ).unwrap();
+    )
+    .unwrap();
     let fetcher = StubFetcher::new(good.clone(), Poison::default());
     let mut store = Store::open_cold(&dir, 4).unwrap();
     let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
@@ -936,10 +940,7 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
         hook.clone(),
     )
     .expect("tip pool builds");
-    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving(
-        "10.2.0.1:10226",
-        fork,
-    );
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
     let genesis = good[0].hash();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -951,18 +952,19 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
     // 5 and the pass ends not-synced.
     let mut store = Store::open_cold(&dir, 4).unwrap();
     let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis);
-    let report = rt.block_on(driver.run(
-        &mut store,
-        &endpoints_of(&PEERS_AUDIT),
-        &tips_of(&PEERS_AUDIT),
-        &RunRequest {
-            cps_override: Some(&table),
-            mode: SyncMode::Base(4),
-            resume_from: None,
-            deadline: None,
-        },
-    ))
-    .expect("pass 1 completes");
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips_of(&PEERS_AUDIT),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("pass 1 completes");
     assert!(
         !report.decision.synced,
         "the pass ends not-synced so the next pass refetches"
@@ -986,18 +988,19 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
     // Pass 2 (wallet re-run): resumes from the stored tip and refetches
     // the dropped range from a good peer.
     let good_peers = ["10.1.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
-    let report = rt.block_on(driver.run(
-        &mut store,
-        &endpoints_of(&good_peers),
-        &tips_of(&good_peers),
-        &RunRequest {
-            cps_override: Some(&table),
-            mode: SyncMode::Base(4),
-            resume_from: Some(5),
-            deadline: None,
-        },
-    ))
-    .expect("pass 2 completes");
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&good_peers),
+            &tips_of(&good_peers),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: Some(5),
+                deadline: None,
+            },
+        ))
+        .expect("pass 2 completes");
     assert!(
         report.decision.synced,
         "pass 2 reaches agreement at the tip"

@@ -659,7 +659,10 @@ impl HeaderRun {
         self.headers
             .iter()
             .zip(self.priors.iter())
-            .map(|(h, p)| SyncBatchItem { header: h, ctx: ctx(p) })
+            .map(|(h, p)| SyncBatchItem {
+                header: h,
+                ctx: ctx(p),
+            })
             .collect()
     }
 }
@@ -686,9 +689,17 @@ fn batch_gate_matches_sequential_including_bad_headers() {
     let cases: [(&str, Vec<u32>, Option<usize>); 5] = [
         ("clean run", vec![], None),
         ("one bad PoW", vec![0xBAD1], None),
-        ("two bad PoWs: lowest height wins", vec![0xBAD1, 0xBAD2], None),
+        (
+            "two bad PoWs: lowest height wins",
+            vec![0xBAD1, 0xBAD2],
+            None,
+        ),
         ("nBits failure precedes its own PoW", vec![0xBAD1], Some(5)),
-        ("lower PoW failure reports before a higher nBits failure", vec![0xBAD1], Some(15)),
+        (
+            "lower PoW failure reports before a higher nBits failure",
+            vec![0xBAD1],
+            Some(15),
+        ),
     ];
     for (name, bad_nonces, bad_bits_at) in cases {
         // Nonces 0..N, with the bad ones where the case names them.
@@ -710,10 +721,15 @@ fn batch_gate_matches_sequential_including_bad_headers() {
 
         match &par {
             Err(PolicyError::BadPoW { height }) => {
-                assert!(*height > TIP - count, "{name}: failing header is inside the run");
+                assert!(
+                    *height > TIP - count,
+                    "{name}: failing header is inside the run"
+                );
             }
             Err(PolicyError::BadNBits { height, .. }) => {
-                assert!(*height == TIP - count + 1 + bad_bits_at.expect("case has an index") as u64);
+                assert!(
+                    *height == TIP - count + 1 + bad_bits_at.expect("case has an index") as u64
+                );
             }
             Err(PolicyError::Serialize(_)) => panic!("{name}: serialization cannot fail here"),
             Ok(classes) => assert!(classes.iter().all(|c| *c == HeaderClass::TipWindow)),
@@ -743,8 +759,13 @@ fn batch_gate_hashes_only_tip_window_headers() {
     )
     .expect("tip pool builds");
 
-    let classes = policy.verify_batch_sync(&items).expect("mixed batch passes");
-    let tip_count = classes.iter().filter(|c| **c == HeaderClass::TipWindow).count();
+    let classes = policy
+        .verify_batch_sync(&items)
+        .expect("mixed batch passes");
+    let tip_count = classes
+        .iter()
+        .filter(|c| **c == HeaderClass::TipWindow)
+        .count();
     let audit_count = classes.iter().filter(|c| **c == HeaderClass::Audit).count();
     assert_eq!(tip_count, (count as usize) - 2, "window math");
     assert_eq!(audit_count, 2, "the two oldest headers are Audit class");
@@ -786,7 +807,9 @@ fn batch_gate_beats_sequential_on_the_720_header_window() {
 
     // Parallel: the ADR-0002 budget (≈ 1.8 s here at 10 ms / 4 threads).
     let t0 = Instant::now();
-    let par = policy.verify_batch_sync(&items).expect("parallel gate passes");
+    let par = policy
+        .verify_batch_sync(&items)
+        .expect("parallel gate passes");
     let par_time = t0.elapsed();
 
     assert_eq!(par, seq, "outcomes must not change with the thread count");
