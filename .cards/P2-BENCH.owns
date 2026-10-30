@@ -1,0 +1,5 @@
+# P2-BENCH — xtask `bench --check` (PLAN §2.3 budgets, card body "Owns")
+xtask/src/bench.rs
+xtask/src/dispatch.rs
+xtask/src/main.rs
+Cargo.lock

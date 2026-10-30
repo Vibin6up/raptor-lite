@@ -22,6 +22,7 @@
 //!   upstream-watch                      Appendix D watchlist (P2)
 //!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
 
+mod bench;
 mod checks;
 mod dispatch;
 mod gate;
