@@ -6,8 +6,8 @@ license.workspace = true
 description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLock/IS verification, sporks, bloom scanning (PLAN §4.2)."
 
 [dependencies]
-rl-primitives = { path = "../rl-primitives" }
-rl-p2p = { path = "../rl-p2p" }
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
+rl-p2p = { path = "../rl-p2p", version = "0.0.0" }
 rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
@@ -23,7 +23,7 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread
 # P2-A5-1: production `PowHasher` for the sync driver and `sync_probe`
 # (real GhostRider hashing). Also used by the dev smoke test in
 # tests/pow_policy.rs.
-rl-ghostrider = { path = "../rl-ghostrider" }
+rl-ghostrider = { path = "../rl-ghostrider", version = "0.0.0" }
 
 [dev-dependencies]
 proptest = { workspace = true }
