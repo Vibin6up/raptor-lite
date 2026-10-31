@@ -274,12 +274,16 @@ impl Decodable for GetBlocks {
     }
 }
 
-/// `filterload` (BIP36) payload: `data cs-bytes | nHashFuncs u32 | nTweak u32`.
+/// `filterload` (BIP36) payload, byte-exact with Core's `CBloomFilter`
+/// `SERIALIZE_METHODS` (src/bloom.h @458a069): `data cs-bytes | nHashFuncs
+/// u32 | nTweak u32 | nFlags u8`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterLoad {
     pub data: Vec<u8>,
     pub n_hash_funcs: u32,
     pub n_tweak: u32,
+    /// The trailing `nFlags` byte (Core `CBloomFilter::nFlags`).
+    pub n_flags: u8,
 }
 
 impl Encodable for FilterLoad {
@@ -287,6 +291,7 @@ impl Encodable for FilterLoad {
         e.var_bytes(&self.data);
         e.u32(self.n_hash_funcs);
         e.u32(self.n_tweak);
+        e.u8(self.n_flags);
         Ok(())
     }
 }
@@ -296,10 +301,12 @@ impl Decodable for FilterLoad {
         let data = d.var_bytes()?;
         let n_hash_funcs = d.u32()?;
         let n_tweak = d.u32()?;
+        let n_flags = d.u8()?;
         Ok(Self {
             data,
             n_hash_funcs,
             n_tweak,
+            n_flags,
         })
     }
 }
@@ -354,20 +361,18 @@ impl Decodable for FilterClear {
     }
 }
 
-/// `merkleblock` (BIP37) payload (Core `CMerkleBlock`):
-/// `blockHeader 80 | totalTransactions u32 | partial merkle tree |
-/// matchedTxIds (cs * 32)`. The PMT uses the crate-local bytes-only codec
-/// (see [`crate::pmt`]).
+/// `merkleblock` (BIP37) payload, byte-exact with Core's `CMerkleBlock`
+/// `SERIALIZE_METHODS` (src/merkleblock.h:153 @458a069): `header 80 |
+/// partial merkle tree` — nothing else. The matched txids are *not*
+/// serialized; the peer derives them from the tree. The PMT uses the
+/// crate-local bytes-only codec (see [`crate::pmt`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MerkleBlock {
     /// 80-byte block header (version 4 | prevHash 32 | merkleRoot 32 | time 4
     /// | bits 4 | nonce 4).
     pub header: [u8; 80],
-    pub total_transactions: u32,
-    /// Partial merkle tree between the header and the matched tx ids.
+    /// Partial merkle tree (Core `CPartialMerkleTree`), after the header.
     pub mtree: PartialMerkleTree,
-    /// Transactions matched by the peer's bloom filter, in traversal order.
-    pub matched_txids: Vec<Hash256>,
 }
 
 impl Encodable for MerkleBlock {
@@ -375,38 +380,14 @@ impl Encodable for MerkleBlock {
         for &b in &self.header {
             e.u8(b);
         }
-        e.u32(self.total_transactions);
-        self.mtree.encode(e)?;
-        write_compact_size(e, self.matched_txids.len() as u64)?;
-        for h in &self.matched_txids {
-            for &b in h.as_bytes() {
-                e.u8(b);
-            }
-        }
-        Ok(())
+        self.mtree.encode(e)
     }
 }
 
 impl Decodable for MerkleBlock {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let header = d.fixed::<80>()?;
-        let total_transactions = d.u32()?;
         let mtree = PartialMerkleTree::decode(d)?;
-        let n = read_compact_size(d)?;
-        if n > MAX_COUNT {
-            return Err(DecodeError::Invalid(format!(
-                "matched txid count {n} exceeds bound"
-            )));
-        }
-        let mut matched_txids = Vec::with_capacity(n as usize);
-        for _ in 0..n {
-            matched_txids.push(Hash256::from_stored(d.fixed::<32>()?));
-        }
-        Ok(Self {
-            header,
-            total_transactions,
-            mtree,
-            matched_txids,
-        })
+        Ok(Self { header, mtree })
     }
 }

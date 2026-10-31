@@ -145,10 +145,14 @@ pub enum ScanError {
     /// Every poll round was silent while heights stay unconfirmed: the
     /// peers will not deliver the remaining proofs (e.g. a withheld
     /// `merkleblock`). The driver should reconnect/re-pick peers.
-    #[error("all peers exhausted with {unconfirmed} unconfirmed heights")]
+    #[error("all peers exhausted with {unconfirmed} unconfirmed heights{reasons}")]
     Stalled {
         /// Heights still unconfirmed.
         unconfirmed: u64,
+        /// Suffix naming each peer's last session-error text, or empty
+        /// when no peer reported one — e.g. ` (0: payload: …; 1: read
+        /// timeout)`. Keeps the real failure visible.
+        reasons: String,
     },
 }
 
@@ -373,7 +377,24 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 self.done = true;
                 return Ok(true);
             }
-            return Err(ScanError::Stalled { unconfirmed });
+            // Surface each peer's last session error so the real reason
+            // (a misparsed payload, a reset, a timeout) is visible instead
+            // of the bare "all peers exhausted".
+            let reasons: Vec<String> = self
+                .peers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.failure_reason().map(|r| format!("{i}: {r}")))
+                .collect();
+            let suffix = if reasons.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", reasons.join("; "))
+            };
+            return Err(ScanError::Stalled {
+                unconfirmed,
+                reasons: suffix,
+            });
         }
         Ok(self.done)
     }
@@ -538,11 +559,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         let Some(stored) = self.headers.header_at(height) else {
             return self.ban(p, sink);
         };
-        // 3. The PMT's transaction count must agree with the block's.
-        if mb.total_transactions != mb.mtree.total_transactions {
-            return self.ban(p, sink);
-        }
-        // 4. The PMT must extract cleanly and reproduce the stored
+        // 3. The PMT must extract cleanly and reproduce the stored
         //    merkle root (the proof the txids ride on).
         let Ok(prim) = decode_pmt(&mb.mtree) else {
             return self.ban(p, sink);
@@ -554,11 +571,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             return self.ban(p, sink);
         }
 
-        // 5. Record the confirmation under the current load.
+        // 4. Record the confirmation under the current load.
         let bit = 1u8 << p;
         *self.confirmed.entry(height).or_insert(0) |= bit;
 
-        // 6. Register the matched txids we are owed.
+        // 5. Register the matched txids we are owed.
         for txid in &matches.txids {
             match self.expected.get(txid) {
                 Some(e) if e.height == height && !e.delivered => {

@@ -72,4 +72,14 @@ pub trait ScanPeer {
 
     /// The next message pending from this peer, if any.
     fn next_message(&mut self) -> Option<ScanMessage>;
+
+    /// The last session-error text this peer reported, if any (the real
+    /// reason the session died: a misparsed payload, a reset, a read
+    /// timeout). The scanner folds these into [`super::scanner::ScanError::Stalled`]
+    /// so "all peers exhausted" names the cause instead of hiding it.
+    ///
+    /// In-memory peers have no session; they report `None`.
+    fn failure_reason(&self) -> Option<String> {
+        None
+    }
 }

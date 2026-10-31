@@ -104,7 +104,7 @@ fn to_wire(p: &PartialMerkleTree) -> WirePmt {
 }
 
 /// A BIP37 merkleblock for `block` whose PMT matches exactly the tx
-/// indexes in `matched`.
+/// indexes in `matched` (wire: header + PMT only, per Core `CMerkleBlock`).
 fn merkleblock(block: &Block, matched: &[usize]) -> MerkleBlock {
     let mask: Vec<bool> = block
         .ids
@@ -115,9 +115,7 @@ fn merkleblock(block: &Block, matched: &[usize]) -> MerkleBlock {
     let pmt = PartialMerkleTree::build(&block.ids, &mask);
     MerkleBlock {
         header: header_bytes(&block.header),
-        total_transactions: block.ids.len() as u32,
         mtree: to_wire(&pmt),
-        matched_txids: matched.iter().map(|&i| block.ids[i]).collect(),
     }
 }
 

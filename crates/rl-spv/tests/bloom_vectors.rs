@@ -17,6 +17,7 @@
 
 use std::path::PathBuf;
 
+use rl_primitives::encoding::{Encodable, Encoder};
 use rl_spv::bloom::{BloomFilter, murmur3_x86_32};
 
 fn vector_file(rel: &str) -> serde_json::Value {
@@ -122,11 +123,23 @@ fn run_filter_test(t: &serde_json::Value) {
                 );
             }
             "serialize" => {
-                let got = to_hex(&filter.to_bytes());
+                let got = filter.to_bytes();
                 assert_eq!(
-                    got,
+                    to_hex(&got),
                     s["expected_hex"].as_str().expect("expected_hex"),
                     "{name}: Core line {line}"
+                );
+                // P3-A4-4F: the rl-p2p `filterload` payload must be the
+                // identical byte sequence (trailing `nFlags` included) —
+                // a node rejects the old 8-byte-shorter form and drops
+                // the connection.
+                let load = filter.to_filter_load();
+                let mut enc = Encoder::new();
+                load.encode(&mut enc).expect("FilterLoad encodes");
+                assert_eq!(
+                    enc.finish(),
+                    got,
+                    "{name}: Core line {line}: FilterLoad != CBloomFilter bytes"
                 );
             }
             "clear" => filter.clear(),

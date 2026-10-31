@@ -86,6 +86,9 @@ pub struct TcpScanPeer {
     worker: Option<std::thread::JoinHandle<()>>,
     /// Set once the session is known dead.
     dead: bool,
+    /// The worker's last error text (`Inbound::Error`) — surfaced through
+    /// [`ScanPeer::failure_reason`] so a stalled scan names the cause.
+    last_error: Option<String>,
 }
 
 impl Drop for TcpScanPeer {
@@ -147,6 +150,7 @@ impl TcpScanPeer {
             inbound,
             worker: Some(worker),
             dead: false,
+            last_error: None,
         };
         // Wait for the handshake result (or a failure reason).
         match peer.inbound.recv_timeout(HANDSHAKE_WAIT) {
@@ -336,14 +340,15 @@ impl ScanPeer for TcpScanPeer {
         if self.dead {
             return Err(self.dead_error());
         }
-        // Wire the byte-exact `CBloomFilter` serialization directly
-        // (var_bytes vData | nHashFuncs u32 LE | nTweak u32 LE | nFlags u8,
-        // Core src/bloom.h @458a069 `SERIALIZE_METHODS`). NOT via
-        // `rl_p2p::FilterLoad`: that payload type predates the port and
-        // omits the trailing `nFlags` byte — a node rejects such a
-        // message as "shorter than its stated length" and disconnects
-        // (caught live by the regtest acceptance; P3-A4-4 card comment).
-        self.send_frame("filterload", filter.to_bytes())
+        // `rl_p2p::FilterLoad` is byte-exact with Core's `CBloomFilter`
+        // serialization (var_bytes vData | nHashFuncs u32 LE | nTweak u32
+        // LE | nFlags u8, src/bloom.h @458a069) since P3-A4-4F added the
+        // trailing `nFlags` byte — send it through the payload codec.
+        let load = filter.to_filter_load();
+        let mut enc = Encoder::new();
+        load.encode(&mut enc)
+            .map_err(|e| PeerError::Failed(format!("{}: filterload encode: {e}", self.name)))?;
+        self.send_frame("filterload", enc.finish())
     }
 
     fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
@@ -396,9 +401,16 @@ impl ScanPeer for TcpScanPeer {
     fn next_message(&mut self) -> Option<ScanMessage> {
         match self.inbound.try_recv() {
             Ok(Inbound::Msg(msg)) => Some(msg),
-            Ok(Inbound::Ready(_) | Inbound::Error(_)) => {
-                // Handshake result was consumed by `connect`; an error
-                // here means the session died — mark it and go quiet.
+            Ok(Inbound::Ready(_)) => {
+                // Handshake result was consumed by `connect`; a second
+                // `Ready` cannot happen — mark the peer dead and go
+                // quiet.
+                self.dead = true;
+                None
+            }
+            Ok(Inbound::Error(reason)) => {
+                // The session died — remember why, mark it, go quiet.
+                self.last_error = Some(reason);
                 self.dead = true;
                 None
             }
@@ -409,12 +421,21 @@ impl ScanPeer for TcpScanPeer {
             }
         }
     }
+
+    fn failure_reason(&self) -> Option<String> {
+        self.last_error.clone()
+    }
 }
 
 impl TcpScanPeer {
-    /// A `PeerError` naming the dead session.
+    /// A `PeerError` naming the dead session and, when the worker
+    /// reported one, its last error text (the real reason).
     fn dead_error(&self) -> PeerError {
-        PeerError::Failed(format!("{}: peer disconnected", self.name))
+        let detail = match &self.last_error {
+            Some(r) => format!(", last error: {r}"),
+            None => String::new(),
+        };
+        PeerError::Failed(format!("{}: peer disconnected{detail}", self.name))
     }
 
     /// Encode a `getdata` for these invs and queue it for the worker.
