@@ -6,5 +6,5 @@
 
 pub mod islock;
 pub use islock::{
-    check_isdlock, preverify_isdlock, IsdLockCheck, IsdLockError, IsdLockPreVerifyError,
+    IsdLockCheck, IsdLockError, IsdLockPreVerifyError, check_isdlock, preverify_isdlock,
 };

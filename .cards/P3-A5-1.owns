@@ -1,0 +1,11 @@
+# P3-A5-1 — isdlock verification core
+#
+# InstantSend lock verification: rl-bls request id + quorum search,
+# rl-spv sign-height rule + two-pass async check, 11-vector test suite,
+# ERRATA note on the isdlock signOffset (0 then dkgInterval, not 8).
+crates/rl-spv/src/mempool/**
+crates/rl-spv/src/params.rs
+crates/rl-bls/src/lib.rs
+crates/rl-spv/tests/isdlock.rs
+docs/spec/ERRATA.md
+.cards/P3-A5-1.owns

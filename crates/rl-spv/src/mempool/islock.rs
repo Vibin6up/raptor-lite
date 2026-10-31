@@ -124,7 +124,13 @@ pub async fn check_isdlock<F: MnListFetcher, H: SmlHeaderSource>(
     // Pass 1: quorum from the last DKG (offset 0 — Core's first
     // SelectQuorumForSigning call in ProcessNewISDLock).
     let quorums = sml
-        .quorums_at(db, headers, is_llmq.llmq_type, u64::from(sign_height), peers)
+        .quorums_at(
+            db,
+            headers,
+            is_llmq.llmq_type,
+            u64::from(sign_height),
+            peers,
+        )
         .await
         .map_err(|source| IsdLockError::QuorumHistory {
             height: u64::from(sign_height),
@@ -149,7 +155,13 @@ pub async fn check_isdlock<F: MnListFetcher, H: SmlHeaderSource>(
     if sign_height >= is_llmq.dkg_interval {
         let prev_height = sign_height - is_llmq.dkg_interval;
         let prev = sml
-            .quorums_at(db, headers, is_llmq.llmq_type, u64::from(prev_height), peers)
+            .quorums_at(
+                db,
+                headers,
+                is_llmq.llmq_type,
+                u64::from(prev_height),
+                peers,
+            )
             .await
             .map_err(|source| IsdLockError::QuorumHistory {
                 height: u64::from(prev_height),

@@ -13,10 +13,10 @@
 //! 4. the §3.9 sign-height rule and the structural preverify.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use rl_bls::{isdlock_sign_height, verify_isdlock_quorum, IsdLockInput, Quorum};
+use rl_bls::{IsdLockInput, Quorum, isdlock_sign_height, verify_isdlock_quorum};
 use rl_p2p::finality::IsdLock;
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
-use rl_spv::mempool::islock::{preverify_isdlock, IsdLockCheck, IsdLockPreVerifyError};
+use rl_spv::mempool::islock::{IsdLockCheck, IsdLockPreVerifyError, preverify_isdlock};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -42,7 +42,12 @@ fn vector_files() -> Vec<String> {
     let dir = Path::new(VECTORS_DIR);
     std::fs::read_dir(dir)
         .expect("isdlock vector dir exists")
-        .map(|e| e.expect("vector entry").file_name().to_string_lossy().into_owned())
+        .map(|e| {
+            e.expect("vector entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .filter(|n| n.starts_with("isdlock_") && n.ends_with(".json"))
         .collect()
 }
@@ -125,7 +130,11 @@ fn all_vectors_decode_and_roundtrip() {
     for name in &files {
         let v = load_vector(name);
         let isd = decode_isdlock(v["raw_payload_hex"].as_str().expect("payload hex"));
-        assert_eq!(isd.version, v["n_version"].as_u64().expect("n_version") as u8, "{name}: version");
+        assert_eq!(
+            isd.version,
+            v["n_version"].as_u64().expect("n_version") as u8,
+            "{name}: version"
+        );
         let txid = *rl_primitives::hash::Hash256::from_display_hex(v["txid"].as_str().unwrap())
             .expect("txid")
             .as_bytes();
@@ -136,14 +145,22 @@ fn all_vectors_decode_and_roundtrip() {
         .expect("cycle hash")
         .as_bytes();
         assert_eq!(*isd.cycle_hash.as_bytes(), cycle, "{name}: cycle hash");
-        assert_eq!(isd.inputs.len(), v["inputs"].as_array().unwrap().len(), "{name}: n inputs");
+        assert_eq!(
+            isd.inputs.len(),
+            v["inputs"].as_array().unwrap().len(),
+            "{name}: n inputs"
+        );
         for (i, op) in isd.inputs.iter().enumerate() {
             let j = &v["inputs"][i];
             let jtx = *rl_primitives::hash::Hash256::from_display_hex(j["txid"].as_str().unwrap())
                 .expect("input txid")
                 .as_bytes();
             assert_eq!(*op.txid.as_bytes(), jtx, "{name}: input {i} txid");
-            assert_eq!(op.vout, j["out_index"].as_u64().expect("out_index") as u32, "{name}: input {i} vout");
+            assert_eq!(
+                op.vout,
+                j["out_index"].as_u64().expect("out_index") as u32,
+                "{name}: input {i} vout"
+            );
         }
         let sig = hex_bytes(v["signature"].as_str().expect("signature hex"));
         assert_eq!(
