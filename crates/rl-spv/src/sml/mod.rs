@@ -127,7 +127,51 @@ pub enum SmlError {
     /// `newQuorums` adds a quorum whose `quorumHash` is already present.
     #[error("duplicate quorum in diff (llmq {llmq_type}, hash {quorum_hash})")]
     DuplicateQuorum { llmq_type: u8, quorum_hash: String },
+
+    /// An SQLite operation against the SML tables failed.
+    #[error("sml store: {0}")]
+    Db(#[source] rusqlite::Error),
+
+    /// A persisted snapshot blob could not be decoded (corruption/truncation).
+    #[error("corrupt SML state blob: {0}")]
+    CorruptState(String),
+
+    /// A persisted snapshot blob uses an unsupported serialization version.
+    #[error("unsupported SML state format version {0}")]
+    UnsupportedStateVersion(u32),
+
+    /// No stored header at the requested height (header sync is behind).
+    #[error("no stored header at height {0}")]
+    MissingHeader(u64),
+
+    /// No peers available to fetch from.
+    #[error("no peers to fetch the mnlistdiff from")]
+    NoPeers,
+
+    /// The TCP connection to a peer failed.
+    #[error("connect {endpoint}: {reason}")]
+    Connect { endpoint: String, reason: String },
+
+    /// The P2P handshake with a peer failed.
+    #[error("handshake {endpoint}: {reason}")]
+    Handshake { endpoint: String, reason: String },
+
+    /// A frame-level wire failure (encode/write/read/decode/timeout).
+    #[error("wire {endpoint}: {reason}")]
+    Wire { endpoint: String, reason: String },
+
+    /// The peer's reply was not a decodable `mnlistdiff` (e.g. `reject`).
+    #[error("bad mnlistdiff reply {endpoint}: {reason}")]
+    BadReply { endpoint: String, reason: String },
 }
+
+pub mod fetch;
+pub mod store;
+pub mod sync;
+
+pub use fetch::{MnListFetcher, TcpMnListFetcher};
+pub use store::{LATEST_SNAPSHOT_HEIGHT, SNAPSHOT_PERIOD, SmlStore};
+pub use sync::{FINALITY_DELAY, SliceHeaders, SmlHeaderSource, SmlSync};
 
 /// One stored quorum commitment plus the fields [`SmlState::quorums`] needs
 /// without re-parsing `raw` on every call.
