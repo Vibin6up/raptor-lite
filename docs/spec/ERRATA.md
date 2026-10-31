@@ -262,3 +262,11 @@ Action: `rl-spv::sml::wire_commitment_to_special` builds the commitment as
         whitelist stays in the frozen validator for P1-A2's own tests.
         Future cards needing mainnet commitments must construct via
         `QuorumCommitment { raw }`, not `decode`.
+Update (2026-10-31, card P3-Q1): the whitelist was removed from
+        `validate_commitment` (the version check 1|2 is kept);
+        `QuorumCommitment::decode` accepts every llmqType and round-trips all
+        56 commitments of `full_base0_tip.json` (types 1–4; pinned by
+        `crates/rl-spv/tests/commitment_decode.rs`). The `{ raw }`
+        construction workaround is no longer needed.
+        `rl-spv::sml::wire_commitment_to_special` keeps its own structural
+        parser (left unchanged, per P3-Q1 scope).
