@@ -311,13 +311,16 @@ impl BloomFilter {
 
     /// Build the rl-p2p `filterload` payload for this filter: `data` is the
     /// raw filter bits (compact-size prefixed on the wire) plus the
-    /// `nHashFuncs`/`nTweak` wire fields of [`rl_p2p::FilterLoad`].
+    /// `nHashFuncs`/`nTweak`/`nFlags` wire fields of [`rl_p2p::FilterLoad`]
+    /// — byte-exact with Core's `CBloomFilter` serialization (the
+    /// trailing `nFlags` byte included).
     #[must_use]
     pub fn to_filter_load(&self) -> rl_p2p::FilterLoad {
         rl_p2p::FilterLoad {
             data: self.data.clone(),
             n_hash_funcs: self.n_hash_funcs,
             n_tweak: self.n_tweak,
+            n_flags: self.flags,
         }
     }
 }

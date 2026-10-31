@@ -1,0 +1,1029 @@
+//! The hardened BIP37 scan pipeline (P3-A4-3; PLAN §5.8) — scanner core
+//! over an abstract [`super::peer::ScanPeer`], no sockets yet.
+//!
+//! [`Scanner`] drives 2–4 scan peers across a verified header range
+//! `[start ..= tip]`:
+//!
+//! - each peer carries its own share of the [`super::super::bloom::policy`]
+//!   partition (decoys included) — no peer ever sees the full element set;
+//! - batches of [`BATCH_SIZE`] (500) `MSG_FILTERED_BLOCK`s, at most
+//!   [`MAX_INFLIGHT_BATCHES`] (4) batches in flight per peer, at most
+//!   [`MAX_SCAN_PEERS`] (4) peers;
+//! - every `merkleblock` is verified before its txs are accepted: the
+//!   80-byte header must decode to the wallet's stored header at a height
+//!   that peer was actually asked for, and its PMT
+//!   (`rl_primitives::merkle::PartialMerkleTree::extract_matches`) must
+//!   reproduce the stored `merkle_root` (P2-BO-3 vectors cover this path);
+//! - a bad proof **bans the peer for 24 h** ([`BAN_DURATION_SECS`]) and the
+//!   peer's ranges move to the survivors: everything not yet confirmed is
+//!   re-requested from them under a **fresh load** (re-partitioned with a
+//!   fresh random `nTweak`), so the banned peer's element share is covered
+//!   again;
+//! - a matched txid a peer never delivers is re-requested from another
+//!   peer; if the second peer also withholds it, the tx is recorded in
+//!   [`Scanner::withheld`] (the deeper missing-tx defence — the 2,000-block
+//!   cross-peer re-scan — is a later card);
+//! - progress flows to a [`ScanSink`]: [`ScanEvent::Tx`],
+//!   [`ScanEvent::Progress`] per fully-scanned height, then
+//!   [`ScanEvent::Done`]; a new [`Scanner`] at a higher `start` resumes.
+//!
+//! Filters are reloaded on every ban-triggered reload and at every 500
+//! scanned blocks (PLAN §5.8, via [`super::super::bloom::policy::reload_due`]).
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::Duration;
+
+use thiserror::Error;
+
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::merkle::PartialMerkleTree as PrimPmt;
+use rl_primitives::tx::RawTx;
+use rl_primitives::{Decodable, Encodable};
+
+use crate::bloom::policy::{self, RandomSource, WatchSet};
+
+use super::headers::HeaderProvider;
+use super::peer::{PeerError, ScanMessage, ScanPeer};
+
+/// Heights requested in one `getdata` batch (PLAN §5.8).
+pub const BATCH_SIZE: u64 = 500;
+/// At most this many batches in flight per peer (PLAN §5.8).
+pub const MAX_INFLIGHT_BATCHES: usize = 4;
+/// At most this many scan peers (PLAN §5.8).
+pub const MAX_SCAN_PEERS: usize = 4;
+/// How long a bad-data peer is banned (PLAN §5.8; Core's 24 h misbehavior
+/// ban).
+pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
+
+/// Scanner output, delivered to a [`ScanSink`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanEvent {
+    /// A wallet-relevant transaction found at `height` (block `block_hash`).
+    Tx {
+        /// The full transaction.
+        tx: RawTx,
+        /// The height it was found in.
+        height: u64,
+        /// The stored block hash of that height (wire-order internal bytes).
+        block_hash: Hash256,
+    },
+    /// Every scan peer has confirmed `height` and all its matched txs were
+    /// delivered (or recorded withheld).
+    Progress {
+        /// The fully-scanned height.
+        height: u64,
+    },
+    /// The whole range is scanned.
+    Done,
+}
+
+/// Where [`Scanner`] events go.
+pub trait ScanSink {
+    /// Deliver one event.
+    fn event(&mut self, ev: ScanEvent);
+}
+
+/// A [`ScanSink`] that collects events in memory (tests, small drivers).
+#[derive(Clone, Debug, Default)]
+pub struct VecSink(pub Vec<ScanEvent>);
+
+impl ScanSink for VecSink {
+    fn event(&mut self, ev: ScanEvent) {
+        self.0.push(ev);
+    }
+}
+
+/// Why the scanner refused to build, or must stop.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum ScanError {
+    /// Fewer than [`policy::MIN_SCAN_PEERS`] peers given.
+    #[error("scan needs at least {min} peers, got {have}")]
+    TooFewPeers {
+        /// Peers given.
+        have: usize,
+        /// [`policy::MIN_SCAN_PEERS`].
+        min: usize,
+    },
+    /// More than [`MAX_SCAN_PEERS`] peers given.
+    #[error("scan supports at most {max} peers, got {have}")]
+    TooManyPeers {
+        /// Peers given.
+        have: usize,
+        /// [`MAX_SCAN_PEERS`].
+        max: usize,
+    },
+    /// Nothing to scan: the watch set has no elements.
+    #[error("the watch set is empty — nothing to scan")]
+    EmptyWatchSet,
+    /// No stored headers at or above `start`.
+    #[error("no stored headers at or above height {start}")]
+    NoHeaders {
+        /// The requested start height.
+        start: u64,
+    },
+    /// The header store is missing a height inside the scan range.
+    #[error("header store missing height {height}")]
+    MissingHeader {
+        /// The missing height.
+        height: u64,
+    },
+    /// Banning a bad peer left fewer than [`policy::MIN_SCAN_PEERS`] scan
+    /// peers; the scan cannot continue safely and must reconnect first.
+    #[error("banning peer {peer} leaves {have} scan peers (need {min})")]
+    TooFewPeersAfterBan {
+        /// The banned peer index.
+        peer: usize,
+        /// Survivors left.
+        have: usize,
+        /// [`policy::MIN_SCAN_PEERS`].
+        min: usize,
+    },
+    /// A scan peer's session died (not misbehaviour — it is not banned)
+    /// and fewer than [`policy::MIN_SCAN_PEERS`] live peers remain to
+    /// carry the filter partition: one survivor would hold the wallet's
+    /// whole element set, which the split exists to prevent. Progress is
+    /// intact — the caller reconnects and resumes.
+    #[error("peer {peer} died{reason}; {have} scan peers remain (need {min})")]
+    TooFewPeersAfterDeath {
+        /// The dead peer index.
+        peer: usize,
+        /// Live peers left.
+        have: usize,
+        /// [`policy::MIN_SCAN_PEERS`].
+        min: usize,
+        /// The dead peer's last session-error text, pre-formatted with
+        /// surrounding parens (e.g. ` (read: peer closed connection)`)
+        /// — names the cause; empty when the peer reported none.
+        reason: String,
+    },
+    /// A peer operation failed (mapped from [`PeerError`]).
+    #[error(transparent)]
+    Peer(#[from] PeerError),
+    /// Every poll round was silent while heights stay unconfirmed: no
+    /// peer can deliver the remaining proofs (e.g. a withheld
+    /// `merkleblock`) and there is no dead peer to retire into two or
+    /// more live survivors. The driver should reconnect/re-pick peers.
+    #[error("all peers exhausted with {unconfirmed} unconfirmed heights{reasons}")]
+    Stalled {
+        /// Heights still unconfirmed.
+        unconfirmed: u64,
+        /// Suffix naming each peer's last session-error text, or empty
+        /// when no peer reported one — e.g. ` (0: payload: …; 1: read
+        /// timeout)`. Keeps the real failure visible.
+        reasons: String,
+    },
+}
+
+/// One requested batch: a contiguous height chunk plus its stored-header
+/// hash → height index (so an arriving `merkleblock` is matched to the
+/// height it was requested for).
+#[derive(Debug)]
+struct Batch {
+    /// Batch index within the scan (sequential from 0).
+    idx: usize,
+    /// Heights in this batch (ascending).
+    heights: Vec<u64>,
+    /// Stored header hash → height, for this batch's heights.
+    by_hash: HashMap<Hash256, u64>,
+}
+
+/// A matched txid still owed to us: which height it belongs to, which peer
+/// owes it delivery, and whether it was already re-requested once.
+#[derive(Debug)]
+struct Expectation {
+    /// The height the txid was matched in.
+    height: u64,
+    /// That height's stored block hash (for [`ScanEvent::Tx`]).
+    block_hash: Hash256,
+    /// A full `tx` for it has been delivered.
+    delivered: bool,
+    /// It was already re-requested from a second peer (one re-request;
+    /// after that a miss lands in `withheld`).
+    requeued: bool,
+}
+
+/// The hardened scan pipeline (P3-A4-3). See the module docs for the
+/// behaviour contract.
+///
+/// `H` is the verified header store; `R` is the caller-supplied RNG the
+/// privacy policy (fresh `nTweak`, decoys, re-partitions) draws from.
+pub struct Scanner<H: HeaderProvider, R: RandomSource> {
+    /// The verified header store (read-only for the scanner).
+    headers: H,
+    /// The scan peers (index == peer id).
+    peers: Vec<Box<dyn ScanPeer>>,
+    /// The wallet's watch set (re-partitioned on every load).
+    watch: WatchSet,
+    /// Policy randomness source (caller-supplied, seeded by the driver).
+    rng: R,
+    /// Unix-time source for ban expiry.
+    clock: Box<dyn Fn() -> u32>,
+    /// First height scanned (inclusive).
+    start: u64,
+    /// Last height scanned (inclusive) — the store tip at construction.
+    tip: u64,
+    /// Total batches in the range.
+    nbatches: usize,
+    /// Per peer: `Some(unix)` while banned.
+    banned: Vec<Option<u32>>,
+    /// Per peer: in-flight batches (front == oldest).
+    inflight: Vec<VecDeque<Batch>>,
+    /// Per peer: next batch index to request (one past the highest
+    /// already requested for that peer).
+    next_batch: Vec<usize>,
+    /// Per height: the peers that must confirm it (bit per peer index)
+    /// under the current load.
+    mask: HashMap<u64, u8>,
+    /// Per height: peers that confirmed it (bit per peer index).
+    confirmed: HashMap<u64, u8>,
+    /// Matched txids we are owed: txid → expectation.
+    expected: HashMap<Hash256, Expectation>,
+    /// Per peer: txids it still owes delivery of.
+    pending_from: HashMap<usize, Vec<Hash256>>,
+    /// Txids delivered at least once (dedupes a second peer's copy).
+    delivered: HashSet<Hash256>,
+    /// Matched txids no peer delivered even on re-request
+    /// (`txid, height`) — input for the missing-tx defence (later card).
+    withheld: Vec<(Hash256, u64)>,
+    /// Unsolicited relayed `tx`s dropped (no verified PMT match) —
+    /// counted for the scan report, never delivered.
+    unsolicited_tx: u64,
+    /// Per height: matched txids still undelivered/unwithheld.
+    remaining: HashMap<u64, usize>,
+    /// Heights whose [`ScanEvent::Progress`] was emitted.
+    progress: BTreeSet<u64>,
+    /// Heights scanned since the last filter load (reload counter).
+    blocks_since_load: u64,
+    /// Whether the whole range is scanned.
+    done: bool,
+}
+
+impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
+    /// Build a scanner over `headers`, scanning `[start ..= tip]` (the
+    /// store's tip) with `peers` (2–4), the wallet's `watch` set, the
+    /// policy `rng`, and `clock` (unix seconds; ban expiry).
+    ///
+    /// Loads the initial filter partition onto every peer (fresh random
+    /// `nTweak`, decoys per [`policy::load`]) and requests the first
+    /// [`MAX_INFLIGHT_BATCHES`] batches from each.
+    pub fn new(
+        headers: H,
+        peers: Vec<Box<dyn ScanPeer>>,
+        watch: WatchSet,
+        rng: R,
+        clock: Box<dyn Fn() -> u32>,
+        start: u64,
+    ) -> Result<Self, ScanError> {
+        let n = peers.len();
+        if n < policy::MIN_SCAN_PEERS {
+            return Err(ScanError::TooFewPeers {
+                have: n,
+                min: policy::MIN_SCAN_PEERS,
+            });
+        }
+        if n > MAX_SCAN_PEERS {
+            return Err(ScanError::TooManyPeers {
+                have: n,
+                max: MAX_SCAN_PEERS,
+            });
+        }
+        if watch.is_empty() {
+            return Err(ScanError::EmptyWatchSet);
+        }
+        let Some(tip) = headers.tip() else {
+            return Err(ScanError::NoHeaders { start });
+        };
+        if start > tip {
+            return Err(ScanError::NoHeaders { start });
+        }
+        let total = tip - start + 1;
+        let nbatches = total.div_ceil(BATCH_SIZE) as usize;
+
+        let mut s = Self {
+            headers,
+            peers,
+            watch,
+            rng,
+            clock,
+            start,
+            tip,
+            nbatches,
+            banned: vec![None; n],
+            inflight: (0..n).map(|_| VecDeque::new()).collect(),
+            next_batch: vec![0; n],
+            mask: HashMap::new(),
+            confirmed: HashMap::new(),
+            expected: HashMap::new(),
+            pending_from: HashMap::new(),
+            delivered: HashSet::new(),
+            withheld: Vec::new(),
+            unsolicited_tx: 0,
+            remaining: HashMap::new(),
+            progress: BTreeSet::new(),
+            blocks_since_load: 0,
+            done: false,
+        };
+
+        // Initial load: partition across all peers + fresh nTweak.
+        s.reload(&(0..n).collect::<Vec<_>>())?;
+
+        // First batches to every peer.
+        let first = MAX_INFLIGHT_BATCHES.min(nbatches);
+        for i in 0..n {
+            for b in 0..first {
+                s.request_batch(i, b)?;
+            }
+            s.next_batch[i] = first;
+        }
+        Ok(s)
+    }
+
+    /// Unix expiry of peer `p`'s ban, if it is currently banned.
+    #[must_use]
+    pub fn banned_until(&self, p: usize) -> Option<u32> {
+        self.banned.get(p).copied().flatten()
+    }
+
+    /// Matched txids no peer delivered even after one re-request.
+    #[must_use]
+    pub fn withheld(&self) -> &[(Hash256, u64)] {
+        &self.withheld
+    }
+
+    /// Unsolicited relayed `tx`s dropped (counted, never delivered).
+    #[must_use]
+    pub fn unsolicited_txs(&self) -> u64 {
+        self.unsolicited_tx
+    }
+
+    /// Heights whose [`ScanEvent::Progress`] was emitted (sorted).
+    #[must_use]
+    pub fn progress(&self) -> &BTreeSet<u64> {
+        &self.progress
+    }
+
+    /// Whether the whole range is scanned.
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Drive one poll round: ask each non-banned peer for its next message
+    /// and process it (verify, ban, re-request, emit events). Returns
+    /// `true` when the range is fully scanned. A dead peer that still
+    /// owes confirmations is retired (no 24 h ban) and its unfinished
+    /// range re-partitioned across the live survivors, or
+    /// [`ScanError::TooFewPeersAfterDeath`] when fewer than
+    /// [`policy::MIN_SCAN_PEERS`] live peers remain. A round in which no
+    /// non-banned peer can deliver any more ([`ScanPeer::exhausted`])
+    /// while heights stay unconfirmed is [`ScanError::Stalled`]; a round
+    /// that is merely quiet — a live peer mid round-trip — waits one beat
+    /// (10 ms) and returns `false`.
+    pub fn step(&mut self, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
+        let mut acted = false;
+        for i in 0..self.peers.len() {
+            if self.banned[i].is_some() {
+                continue;
+            }
+            match self.peers[i].next_message() {
+                Some(msg) => {
+                    acted = true;
+                    match msg {
+                        ScanMessage::MerkleBlock(mb) => self.handle_merkle_block(i, mb, sink)?,
+                        ScanMessage::Tx(tx) => self.handle_tx(i, tx, sink)?,
+                        ScanMessage::NotFound(txid) => {
+                            acted |= self.resolve_lost(i, txid, false, sink)?;
+                        }
+                    }
+                }
+                None => acted |= self.flush_dry_peer(i, sink)?,
+            }
+        }
+        if self.done {
+            return Ok(true);
+        }
+        self.retire_dead(sink)?;
+        if !acted {
+            let unconfirmed = self
+                .mask
+                .keys()
+                .filter(|h| !self.progress.contains(h))
+                .count() as u64;
+            if unconfirmed == 0 {
+                self.done = true;
+                return Ok(true);
+            }
+            // A quiet round is not a stall while any non-banned peer can
+            // still deliver: a live TCP peer is simply mid round-trip
+            // (PLAN §5.3 measures stalls in seconds of non-advancement,
+            // not single polls). Wait one beat and keep polling; the
+            // peer's own read timeout bounds how long "live but silent"
+            // can last before it reports dead and the check below fires.
+            let waiting = self
+                .peers
+                .iter()
+                .enumerate()
+                .any(|(i, p)| self.banned[i].is_none() && !p.exhausted());
+            if waiting {
+                std::thread::sleep(Duration::from_millis(10));
+                return Ok(false);
+            }
+            // Surface each peer's last session error so the real reason
+            // (a misparsed payload, a reset, a timeout) is visible instead
+            // of the bare "all peers exhausted".
+            let reasons: Vec<String> = self
+                .peers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.failure_reason().map(|r| format!("{i}: {r}")))
+                .collect();
+            let suffix = if reasons.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", reasons.join("; "))
+            };
+            return Err(ScanError::Stalled {
+                unconfirmed,
+                reasons: suffix,
+            });
+        }
+        Ok(self.done)
+    }
+
+    /// Run until the range is fully scanned, emitting
+    /// [`ScanError::Stalled`] if every remaining peer goes quiet at once
+    /// while heights stay unconfirmed, or
+    /// [`ScanError::TooFewPeersAfterDeath`] when a dead peer leaves
+    /// fewer than [`policy::MIN_SCAN_PEERS`] live peers. Live peers are
+    /// polled through network round-trips instead. Emits
+    /// [`ScanEvent::Done`] exactly once at the end.
+    pub fn run(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        while !self.done {
+            self.step(sink)?;
+        }
+        sink.event(ScanEvent::Done);
+        Ok(())
+    }
+
+    // -------------------------------------------------------------
+    // Internals
+    // -------------------------------------------------------------
+
+    /// Live peer indices, ascending: non-banned and still able to
+    /// deliver ([`ScanPeer::exhausted`] is false). A dead or drained
+    /// peer can no longer confirm new heights, so it carries no mask
+    /// bit for future requests and receives none.
+    fn live_peers(&self) -> Vec<usize> {
+        (0..self.peers.len())
+            .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
+            .collect()
+    }
+
+    /// Bitmask of the live peers.
+    fn live_mask(&self) -> u8 {
+        self.live_peers().iter().fold(0u8, |m, &i| m | (1 << i))
+    }
+
+    /// The height range of batch `b` (clamped at `tip + 1`).
+    fn batch_range(&self, b: usize) -> std::ops::Range<u64> {
+        let lo = self.start + (b as u64) * BATCH_SIZE;
+        let hi = (lo + BATCH_SIZE).min(self.tip + 1);
+        lo..hi
+    }
+
+    /// Build batch `b` (heights + stored-hash index).
+    fn build_batch(&self, b: usize) -> Result<Batch, ScanError> {
+        let range = self.batch_range(b);
+        let heights: Vec<u64> = range.collect();
+        let mut by_hash = HashMap::with_capacity(heights.len());
+        for h in &heights {
+            let hdr = self
+                .headers
+                .header_at(*h)
+                .ok_or(ScanError::MissingHeader { height: *h })?;
+            by_hash.insert(hdr.hash(), *h);
+        }
+        Ok(Batch {
+            idx: b,
+            heights,
+            by_hash,
+        })
+    }
+
+    /// Request batch `b` from peer `p`, registering it as in flight and
+    /// recording the confirmation requirement for its heights.
+    fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
+        let batch = self.build_batch(b)?;
+        let mask = self.live_mask();
+        for h in &batch.heights {
+            self.mask.entry(*h).or_insert(mask);
+        }
+        match self.peers[p].request_filtered_blocks(&batch.heights) {
+            Ok(()) => {}
+            // The session died on the send — the peer has marked itself
+            // dead; `retire_dead` retires it and re-partitions across the
+            // survivors (or stops below MIN_SCAN_PEERS). Not a scan
+            // failure: the batch is simply not registered for a dead
+            // peer, whose share the survivors take over.
+            Err(PeerError::Dead(_)) => return Ok(()),
+            Err(e) => return Err(ScanError::from(e)),
+        }
+        self.inflight[p].push_back(batch);
+        Ok(())
+    }
+
+    /// Build a fresh load (re-partition + fresh random `nTweak`) and send
+    /// each share's filter to `ids`. Resets the reload counter.
+    fn reload(&mut self, ids: &[usize]) -> Result<(), ScanError> {
+        let load = policy::load(&self.watch, ids, &mut self.rng).map_err(|e| match e {
+            policy::PolicyError::TooFewPeers { have, min } => ScanError::TooFewPeers { have, min },
+        })?;
+        let filters = load.filters();
+        for (k, &i) in ids.iter().enumerate() {
+            match self.peers[i].load_filter(&filters[k]) {
+                Ok(()) => {}
+                // A peer that dies mid-load cannot confirm new heights
+                // anyway — skip its share; `retire_dead` re-partitions
+                // across what remains (a fresh load replaces this one).
+                Err(PeerError::Dead(_)) => {}
+                Err(e) => return Err(ScanError::from(e)),
+            }
+        }
+        self.blocks_since_load = 0;
+        Ok(())
+    }
+
+    /// Ban peer `p` for 24 h (bad data) and move its ranges to the
+    /// survivors: a fresh load across them (the banned peer's element
+    /// share is re-partitioned into survivors, and the banned peer never
+    /// sees the elements again), everything not yet confirmed loses its
+    /// old confirmations (the old load no longer applies), and the
+    /// survivors' in-flight window already covers those heights. Only
+    /// live peers can survive: a dead session cannot confirm and is
+    /// retired separately (without a ban) by [`Self::retire_dead`].
+    fn ban(&mut self, p: usize, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        let now = (self.clock)();
+        self.banned[p] = Some(now.saturating_add(BAN_DURATION_SECS));
+
+        let survivors = self.live_peers();
+        if survivors.len() < policy::MIN_SCAN_PEERS {
+            return Err(ScanError::TooFewPeersAfterBan {
+                peer: p,
+                have: survivors.len(),
+                min: policy::MIN_SCAN_PEERS,
+            });
+        }
+
+        self.reassign(&[p], &survivors, sink)
+    }
+
+    /// Move the unfinished work of `deads` (peers whose sessions died or
+    /// drained) onto `survivors`: a fresh filter partition across the
+    /// survivors only (each dead peer's element share is re-partitioned
+    /// into them), every not-yet-confirmed height loses its old
+    /// confirmations (the old load no longer applies), and the dead
+    /// peers' in-flight windows and owed txids are void (the
+    /// survivors' window already covers those heights, and the re-fetch
+    /// re-establishes tx delivery).
+    fn reassign(
+        &mut self,
+        deads: &[usize],
+        survivors: &[usize],
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
+        // Fresh partition across the survivors only.
+        self.reload(survivors)?;
+
+        // The dead peers' confirmation bits are void for every
+        // unfinished height: their shares were re-partitioned into the
+        // survivors. The survivors' own confirmations stand (PMT
+        // verification does not depend on the filter load), and their
+        // queues may already have consumed those blocks — there is no
+        // way to make them re-verify, so those bits are kept.
+        let survivor_mask: u8 = survivors.iter().fold(0, |m, &j| m | (1 << j));
+        let unfinished: Vec<u64> = self
+            .mask
+            .keys()
+            .copied()
+            .filter(|h| !self.progress.contains(h))
+            .collect();
+        for h in &unfinished {
+            let conf = self.confirmed.get(h).copied().unwrap_or(0) & survivor_mask;
+            self.confirmed.insert(*h, conf);
+            self.mask.insert(*h, survivor_mask);
+        }
+
+        // The dead peers' in-flight work and owed txids are void.
+        for &p in deads {
+            self.inflight[p] = VecDeque::new();
+            self.pending_from.remove(&p);
+        }
+
+        // Unfinished heights may complete immediately if the survivors
+        // had already confirmed them under the new load (no-op check,
+        // cheap for the few heights involved).
+        for h in unfinished {
+            self.complete_if_done(h, sink);
+        }
+        Ok(())
+    }
+
+    /// Retire peers whose sessions died mid-scan. Death is not
+    /// misbehaviour — no 24 h ban — but a dead peer cannot confirm the
+    /// heights it was asked for, so its unfinished range moves to the
+    /// live peers under a fresh partition. PLAN §5.8 keeps filters split
+    /// across at least [`policy::MIN_SCAN_PEERS`] peers: with fewer live
+    /// peers one would hold the wallet's whole element set, which the
+    /// split exists to prevent, so the scan stops with
+    /// [`ScanError::TooFewPeersAfterDeath`] (progress intact — the
+    /// caller reconnects and resumes). A peer that confirmed everything
+    /// it was asked for and only owes tx deliveries is not retired: the
+    /// tx re-request path handles it.
+    fn retire_dead(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        let deads: Vec<usize> = (0..self.peers.len())
+            .filter(|&i| self.banned[i].is_none() && self.peers[i].exhausted())
+            .filter(|&i| self.owes_confirmation(i))
+            .collect();
+        if deads.is_empty() {
+            return Ok(());
+        }
+        let survivors = self.live_peers();
+        if survivors.len() < policy::MIN_SCAN_PEERS {
+            // Every dead peer's reported cause (deduped) names what
+            // actually killed the session — a bare "peer died" buries it.
+            let mut reasons: Vec<String> = Vec::new();
+            for &d in &deads {
+                if let Some(r) = self.peers[d].failure_reason()
+                    && !reasons.contains(&r)
+                {
+                    reasons.push(r);
+                }
+            }
+            let reason = if reasons.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", reasons.join("; "))
+            };
+            return Err(ScanError::TooFewPeersAfterDeath {
+                peer: deads[0],
+                have: survivors.len(),
+                min: policy::MIN_SCAN_PEERS,
+                reason,
+            });
+        }
+        self.reassign(&deads, &survivors, sink)
+    }
+
+    /// Whether peer `i` still owes a confirmation: some not-yet-scanned
+    /// height carries its mask bit without its confirmation bit.
+    fn owes_confirmation(&self, i: usize) -> bool {
+        let bit = 1u8 << i;
+        self.mask.iter().any(|(h, mask)| {
+            !self.progress.contains(h)
+                && (mask & bit) != 0
+                && self.confirmed.get(h).is_none_or(|c| (c & bit) == 0)
+        })
+    }
+
+    /// Process one `merkleblock` from peer `p`: verify header + PMT,
+    /// record the confirmation, register matched txids.
+    fn handle_merkle_block(
+        &mut self,
+        p: usize,
+        mb: rl_p2p::MerkleBlock,
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
+        // 1. The payload header must decode.
+        let mut d = Decoder::new(&mb.header);
+        let Ok(hdr) = BlockHeader::decode(&mut d) else {
+            return self.ban(p, sink);
+        };
+        // 2. It must be one of the heights we asked this peer for (its
+        //    hash equals our stored header at that height).
+        let Some(height) = self.inflight[p]
+            .iter()
+            .find_map(|b| b.by_hash.get(&hdr.hash()).copied())
+        else {
+            return self.ban(p, sink);
+        };
+        let Some(stored) = self.headers.header_at(height) else {
+            return self.ban(p, sink);
+        };
+        // 3. The PMT must extract cleanly and reproduce the stored
+        //    merkle root (the proof the txids ride on).
+        let Ok(prim) = decode_pmt(&mb.mtree) else {
+            return self.ban(p, sink);
+        };
+        let Ok(matches) = prim.extract_matches() else {
+            return self.ban(p, sink);
+        };
+        if matches.root != stored.merkle_root {
+            return self.ban(p, sink);
+        }
+
+        // 4. Record the confirmation under the current load.
+        let bit = 1u8 << p;
+        *self.confirmed.entry(height).or_insert(0) |= bit;
+
+        // 5. Register the matched txids we are owed.
+        for txid in &matches.txids {
+            match self.expected.get(txid) {
+                Some(e) if e.height == height && !e.delivered => {
+                    // Already owed (a decoy false positive in a second
+                    // peer's share): this peer owes a copy too.
+                    if !self.pending_from.get(&p).is_some_and(|v| v.contains(txid)) {
+                        self.pending_from.entry(p).or_default().push(*txid);
+                    }
+                }
+                Some(_) => {} // already delivered, or listed at another height — ignore
+                None => {
+                    self.expected.insert(
+                        *txid,
+                        Expectation {
+                            height,
+                            block_hash: stored.hash(),
+                            delivered: false,
+                            requeued: false,
+                        },
+                    );
+                    *self.remaining.entry(height).or_insert(0) += 1;
+                    self.pending_from.entry(p).or_default().push(*txid);
+                }
+            }
+        }
+
+        self.complete_if_done(height, sink);
+        self.maybe_release()
+    }
+
+    /// Process one full `tx` from peer `p`.
+    fn handle_tx(
+        &mut self,
+        p: usize,
+        tx: RawTx,
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
+        let txid = tx.txid();
+        let (height, block_hash, delivered) = match self.expected.get(&txid) {
+            Some(e) => (e.height, e.block_hash, e.delivered),
+            // An unsolicited tx (no verified PMT match) is relay noise,
+            // not bad data: a fresh peer gets an initial broadcast burst.
+            // Drop it — it is never delivered, so it cannot hurt the
+            // wallet, and it proves nothing we can verify. "Bad data →
+            // ban" stays for what we can check (forged proofs, …).
+            None => {
+                self.unsolicited_tx += 1;
+                return Ok(());
+            }
+        };
+        if delivered {
+            return Ok(()); // duplicate from a second peer — first delivery wins
+        }
+        if let Some(e) = self.expected.get_mut(&txid) {
+            e.delivered = true;
+        }
+        self.delivered.insert(txid);
+        if let Some(c) = self.remaining.get_mut(&height) {
+            *c = c.saturating_sub(1);
+        }
+        if let Some(v) = self.pending_from.get_mut(&p) {
+            v.retain(|t| t != &txid);
+        }
+        // A delivered tx that pays a watched hash160 mints a new outpoint
+        // (PLAN §5.8): `filteradd` its 36 wire bytes to every non-banned
+        // peer so later spends of it are caught by their filters.
+        let adds = watched_outpoints(&tx, &self.watch);
+        if !adds.is_empty() {
+            for i in self.live_peers() {
+                match self.peers[i].add_elements(&adds) {
+                    Ok(()) => {}
+                    // Session died between the liveness check and the
+                    // send — `retire_dead` retires it; the remaining
+                    // peers still receive the element.
+                    Err(PeerError::Dead(_)) => {}
+                    Err(e) => return Err(ScanError::from(e)),
+                }
+            }
+        }
+        sink.event(ScanEvent::Tx {
+            tx,
+            height,
+            block_hash,
+        });
+        self.complete_if_done(height, sink);
+        Ok(())
+    }
+
+    /// Resolve a matched txid peer `from` will not deliver: `notfound`
+    /// (explicit) or the peer going dry (implicit). One re-request from
+    /// another peer; a second miss records the tx as withheld.
+    fn resolve_lost(
+        &mut self,
+        from: usize,
+        txid: Hash256,
+        assume_pending: bool,
+        sink: &mut impl ScanSink,
+    ) -> Result<bool, ScanError> {
+        let mine = if assume_pending {
+            true
+        } else {
+            self.pending_from
+                .get(&from)
+                .is_some_and(|v| v.contains(&txid))
+        };
+        if !mine {
+            return Ok(false); // unsolicited notfound — ignore
+        }
+        if let Some(v) = self.pending_from.get_mut(&from) {
+            v.retain(|t| t != &txid);
+        }
+        let (height, delivered, requeued) = match self.expected.get(&txid) {
+            Some(e) => (e.height, e.delivered, e.requeued),
+            None => return Ok(false),
+        };
+        if delivered || self.withheld.iter().any(|(t, _)| *t == txid) {
+            return Ok(false);
+        }
+        if requeued {
+            // Second peer also withheld it: record for the missing-tx
+            // defence (re-scan on a third peer — later card).
+            self.mark_withheld(txid, height, sink);
+        } else {
+            // Re-request from another live peer. A candidate that turns
+            // out dead on the send is skipped (it will be retired) and
+            // the walk continues; only a successful hand-off moves the
+            // obligation. No live peer left → withhold.
+            let mut exclude = from;
+            let mut asked = false;
+            while let Some(to) = self.pick_peer(exclude) {
+                match self.peers[to].request_txs(std::slice::from_ref(&txid)) {
+                    Ok(()) => {
+                        if let Some(e) = self.expected.get_mut(&txid) {
+                            e.requeued = true;
+                        }
+                        self.pending_from.entry(to).or_default().push(txid);
+                        asked = true;
+                        break;
+                    }
+                    Err(PeerError::Dead(_)) => {
+                        exclude = to;
+                    }
+                    Err(e) => return Err(ScanError::from(e)),
+                }
+            }
+            if !asked {
+                self.mark_withheld(txid, height, sink);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Pick the first non-banned, non-DEAD peer other than `exclude`.
+    /// A drained (but live) peer is fine to ask: the request is a
+    /// no-op and its staying dry records the miss. A dead session must
+    /// not be asked at all — the send would hard-fail and abort the
+    /// scan.
+    fn pick_peer(&self, exclude: usize) -> Option<usize> {
+        (0..self.peers.len())
+            .find(|&j| j != exclude && self.banned[j].is_none() && !self.peers[j].dead())
+    }
+
+    /// Peer `i` has no pending message: whatever it still owes is lost —
+    /// re-request (or withhold) each of those txids.
+    fn flush_dry_peer(&mut self, i: usize, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
+        let pending = self.pending_from.remove(&i).unwrap_or_default();
+        let mut acted = false;
+        for txid in pending {
+            acted |= self.resolve_lost(i, txid, true, sink)?;
+        }
+        Ok(acted)
+    }
+
+    /// Record a tx no peer delivered; it may complete its height.
+    fn mark_withheld(&mut self, txid: Hash256, height: u64, sink: &mut impl ScanSink) {
+        if let Some(c) = self.remaining.get_mut(&height) {
+            *c = c.saturating_sub(1);
+        }
+        self.withheld.push((txid, height));
+        self.complete_if_done(height, sink);
+    }
+
+    /// Emit [`ScanEvent::Progress`] for `height` once every required peer
+    /// has confirmed it and all its matched txs are delivered/withheld.
+    fn complete_if_done(&mut self, height: u64, sink: &mut impl ScanSink) {
+        if self.progress.contains(&height) {
+            return;
+        }
+        let mask = self.mask.get(&height).copied().unwrap_or(0);
+        let conf = self.confirmed.get(&height).copied().unwrap_or(0);
+        if (conf & mask) != mask {
+            return;
+        }
+        if self.remaining.get(&height).copied().unwrap_or(0) != 0 {
+            return;
+        }
+        self.progress.insert(height);
+        sink.event(ScanEvent::Progress { height });
+        self.blocks_since_load += 1;
+        if self.progress.len() == (self.tip - self.start + 1) as usize {
+            self.done = true;
+        }
+    }
+
+    /// Advance every active peer's sliding window: drop front batches
+    /// that are globally complete, then top the window up to
+    /// [`MAX_INFLIGHT_BATCHES`] by requesting only batches the peer does
+    /// not already hold in flight. Reload the filters when due (every
+    /// 500 scanned blocks — a batch boundary, since a batch is 500
+    /// heights).
+    fn maybe_release(&mut self) -> Result<(), ScanError> {
+        let active = self.live_peers();
+        for &p in &active {
+            while let Some(front) = self.inflight[p].front() {
+                if !self.batch_complete(front.idx) {
+                    break;
+                }
+                self.inflight[p].pop_front();
+            }
+            while self.inflight[p].len() < MAX_INFLIGHT_BATCHES
+                && self.next_batch[p] < self.nbatches
+            {
+                let b = self.next_batch[p];
+                self.request_batch(p, b)?;
+                self.next_batch[p] = b + 1;
+            }
+        }
+        if policy::reload_due(self.blocks_since_load, false) {
+            self.reload(&active)?;
+        }
+        Ok(())
+    }
+
+    /// Whether every height of batch `b` is confirmed by all peers that
+    /// must confirm it under the current load.
+    fn batch_complete(&self, b: usize) -> bool {
+        (self.batch_range(b)).all(|h| {
+            let mask = self.mask.get(&h).copied().unwrap_or(0);
+            let conf = self.confirmed.get(&h).copied().unwrap_or(0);
+            (conf & mask) == mask
+        })
+    }
+}
+
+/// Re-encode the wire-level PMT (rl-p2p's bytes-only codec) and decode it
+/// with the primitives-layer PMT, which carries the traversal/validation
+/// (`extract_matches`). Both use Core's `CPartialMerkleTree` wire layout,
+/// so the round trip is lossless.
+fn decode_pmt(wire: &rl_p2p::pmt::PartialMerkleTree) -> Result<PrimPmt, DecodeError> {
+    let mut e = Encoder::new();
+    wire.encode(&mut e)
+        .map_err(|e| DecodeError::Invalid(e.to_string()))?;
+    let raw = e.finish();
+    PrimPmt::decode(&mut Decoder::new(&raw))
+}
+
+/// The `scriptPubKey` bytes a P2PKH output carries before its 20-byte
+/// hash160 (`OP_DUP OP_HASH160 0x14 …`), and the length of that hash160.
+const P2PKH_PREFIX: [u8; 3] = [0x76, 0xa9, 0x14];
+const HASH160_LEN: usize = 20;
+
+/// The hash160 a `scriptPubKey` pays, if it is a bare P2PKH
+/// (`OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG`, 25 bytes).
+#[must_use]
+pub fn p2pkh_hash160(script: &[u8]) -> Option<Hash160> {
+    let rest = script.strip_prefix(&P2PKH_PREFIX)?;
+    let (hash, trailer) = rest.split_at(HASH160_LEN);
+    if trailer != [0x88, 0xac] {
+        return None;
+    }
+    let bytes: [u8; HASH160_LEN] = hash.try_into().ok()?;
+    Some(Hash160::from_stored(bytes))
+}
+
+/// The new outpoints `tx` mints for the wallet: every P2PKH output whose
+/// hash160 is in `watch`'s set, as 36 wire bytes (`txid ‖ vout`) ready for
+/// a `filteradd`.
+#[must_use]
+pub fn watched_outpoints(tx: &RawTx, watch: &WatchSet) -> Vec<Vec<u8>> {
+    let txid = tx.txid();
+    let mut out = Vec::new();
+    for (i, o) in tx.outputs.iter().enumerate() {
+        let Some(h) = p2pkh_hash160(&o.script) else {
+            continue;
+        };
+        if !watch.hash160s.contains(&h) {
+            continue;
+        }
+        let op = rl_primitives::tx::OutPoint {
+            txid,
+            vout: i as u32,
+        };
+        let mut e = Encoder::new();
+        if op.encode(&mut e).is_ok() {
+            out.push(e.finish());
+        }
+    }
+    out
+}
