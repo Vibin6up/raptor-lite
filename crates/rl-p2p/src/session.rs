@@ -225,20 +225,26 @@ impl Decodable for Version {
     }
 }
 
-/// `reject` payload (Core `CRejectMessage`):
-/// varstr message, varstr reason, 32-byte hash, varstr subReason, u32 data.
+/// A `reject` message (BIP61). Wire form is the 3-argument
+/// `Make(NetMsgType::REJECT, strCommand, code, reason)` used by every Core
+/// send site (`net_processing.cpp` @458a069): the rejected command name, an
+/// `int32` rejection code, and a human-readable reason. Raptoreum's reject
+/// carries **no** object hash and **no** sub-reason — a wider codec misparses
+/// every real frame (P3-W1 wire audit, real-bytes evidence in
+/// `test-vectors/wire/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reject {
-    /// The rejected command name.
+    /// The rejected command name (e.g. `"version"`, `"tx"`).
     pub message: String,
-    /// Top-level rejection reason (`reject_…`).
+    /// Rejection code (Core `REJECT_*` in consensus/validation.h: 0x01 malformed,
+    /// 0x10 invalid, 0x12 duplicate, …) — one byte on the wire.
+    pub code: u8,
+    /// Human-readable reason (Core truncates to MAX_REJECT_MESSAGE_LENGTH = 111).
     pub reason: String,
-    /// Hash of the rejected object (all zeros when not applicable).
-    pub hash: Hash256,
-    /// Human-readable detail line.
-    pub sub_reason: String,
-    /// Rejection code.
-    pub data: u32,
+    /// Hash of the rejected tx/block — present exactly when `message` is
+    /// `"tx"` or `"block"` (Core send sites net_processing.cpp:3264 / :3902
+    /// append it; the reader at :2336 reads it in those two cases only).
+    pub hash: Option<Hash256>,
 }
 
 fn read_utf8(d: &mut Decoder) -> Result<String, DecodeError> {
@@ -249,12 +255,11 @@ fn read_utf8(d: &mut Decoder) -> Result<String, DecodeError> {
 impl Encodable for Reject {
     fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
         e.var_bytes(self.message.as_bytes());
+        e.u8(self.code);
         e.var_bytes(self.reason.as_bytes());
-        for &b in self.hash.as_bytes() {
-            e.u8(b);
+        if let Some(h) = &self.hash {
+            h.encode(e)?;
         }
-        e.var_bytes(self.sub_reason.as_bytes());
-        e.u32(self.data);
         Ok(())
     }
 }
@@ -262,16 +267,17 @@ impl Encodable for Reject {
 impl Decodable for Reject {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let message = read_utf8(d)?;
+        let code = d.u8()?;
         let reason = read_utf8(d)?;
-        let hash = Hash256::from_stored(d.fixed::<32>()?);
-        let sub_reason = read_utf8(d)?;
-        let data = d.u32()?;
+        let hash = match message.as_str() {
+            "tx" | "block" => Some(Hash256::decode(d)?),
+            _ => None,
+        };
         Ok(Self {
             message,
+            code,
             reason,
             hash,
-            sub_reason,
-            data,
         })
     }
 }

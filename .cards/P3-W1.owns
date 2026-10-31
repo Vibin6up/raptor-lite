@@ -1,0 +1,29 @@
+crates/rl-p2p/src/**
+crates/rl-p2p/tests/**
+crates/rl-p2p/Cargo.toml
+test-vectors/wire/**
+test-vectors/LOCK.sha256
+docs/spec/WIRE-AUDIT.md
+docs/spec/ERRATA.md
+Cargo.lock
+# P3-A4-4B scope folded in (operator-approved 2026-10-31 14:55): this branch
+# carries A4-4B's work (merged pre-R2) until P3-A4-R2 lands; the gate counts
+# its unmerged files against this card. Every line of .cards/P3-A4-4B.owns is
+# copied below; the rl-p2p lines are subsumed by the globs above.
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/peer/transport.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/tests/**
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/mod.rs
+crates/rl-spv/tests/**
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+docs/spec/ERRATA.md
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns
+.cards/P3-A4-4A.owns
+.cards/P3-A4-4B.owns
+.cards/P3-W1.accept
