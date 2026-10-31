@@ -28,4 +28,20 @@ pub enum LedgerError {
     /// hash, unparseable status, …).
     #[error("corrupt ledger row: {0}")]
     Corrupt(String),
+
+    /// The event named a txid the ledger has never recorded (display hex).
+    #[error("unknown tx: {0}")]
+    UnknownTx(String),
+
+    /// The event would move a tx between states PLAN §6.3 does not allow.
+    #[error("invalid transition {from:?} → {to:?} via {via}")]
+    InvalidTransition {
+        from: super::TxStatus,
+        to: super::TxStatus,
+        via: &'static str,
+    },
+
+    /// freeze/unfreeze named a coin the ledger does not track.
+    #[error("unknown coin: {0}")]
+    UnknownCoin(String),
 }

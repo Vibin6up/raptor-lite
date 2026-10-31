@@ -17,10 +17,11 @@ rand = { workspace = true }
 
 # Vector tests parse test-vectors/keys/*.json (see tests/keys_vectors.rs);
 # ledger tests reach through Ledger::db() to seed addresses (see
-# tests/ledger_core.rs).
+# tests/ledger_core.rs); ledger property tests use proptest (tests/ledger_props.rs).
 [dev-dependencies]
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

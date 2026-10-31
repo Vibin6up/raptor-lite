@@ -173,7 +173,9 @@ fn single_peer_is_unverified() {
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 5000
+            pending: 5000,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -200,7 +202,9 @@ fn second_peer_promotes_to_pending() {
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 5000
+            pending: 5000,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -235,7 +239,9 @@ fn own_broadcast_fresh_is_pending() {
         balances_of(&ledger),
         Balances {
             available: 6900,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -259,7 +265,9 @@ fn mined_moves_to_confirmed() {
         balances_of(&ledger),
         Balances {
             available: 5000,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -293,7 +301,9 @@ fn unconfirmed_conflicting_spend_does_not_mark_spent() {
         balances_of(&ledger),
         Balances {
             available: 6900,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -323,7 +333,9 @@ fn mined_spend_marks_coin_spent() {
         balances_of(&ledger),
         Balances {
             available: 1900,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -432,7 +444,9 @@ fn balance_combination() {
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 5000
+            pending: 5000,
+            instant: 0,
+            locked: 0
         }
     );
 
@@ -444,7 +458,9 @@ fn balance_combination() {
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 7500
+            pending: 7500,
+            instant: 0,
+            locked: 0
         }
     );
 
@@ -456,7 +472,9 @@ fn balance_combination() {
         balances_of(&ledger),
         Balances {
             available: 7500,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 
@@ -468,7 +486,9 @@ fn balance_combination() {
         balances_of(&ledger),
         Balances {
             available: 7500,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -498,7 +518,9 @@ fn coinbase_maturity_gates_available() {
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 10000
         },
         "immature coinbase is Locked (B1-2), not Available"
     );
@@ -510,7 +532,9 @@ fn coinbase_maturity_gates_available() {
         balances_of(&ledger),
         Balances {
             available: 10000,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }
@@ -550,7 +574,9 @@ fn irrelevant_tx_is_ignored() {
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 0
+            pending: 0,
+            instant: 0,
+            locked: 0
         }
     );
 }

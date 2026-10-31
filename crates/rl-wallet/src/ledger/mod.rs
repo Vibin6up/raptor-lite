@@ -1,8 +1,9 @@
-//! Ledger: the wallet's transaction and coin state machine (P3-B1-1, PLAN §6.3/§6.4).
+//! Ledger: the wallet's transaction and coin state machine (P3-B1-1 +
+//! P3-B1-2, PLAN §6.3/§6.4).
 //!
-//! The [`Ledger`] is the single owner of wallet transaction state. It persists
-//! to `wallet.sqlite` (the `rl-store` database) and is fed by a ledger-owned
-//! [`LedgerEvent`] enum — rl-wallet never sees rl-spv types:
+//! The [`Ledger`] is the single owner of wallet transaction state. It
+//! persists to `wallet.sqlite` (the `rl-store` database) and is fed by a
+//! ledger-owned [`LedgerEvent`] enum — rl-wallet never sees rl-spv types:
 //!
 //! - [`LedgerEvent::SeenUnconfirmed`] — a peer relayed an unconfirmed tx. A
 //!   tx is `Unverified` until a second peer or our own broadcast confirms it
@@ -10,28 +11,37 @@
 //! - [`LedgerEvent::OwnBroadcast`] — we broadcast the tx ourselves; it counts
 //!   as the second confirmation source immediately.
 //! - [`LedgerEvent::Mined`] — the tx was seen in a block; it becomes
-//!   `Confirmed(height)`.
+//!   `Confirmed(height)` (an `Instant` tx joins it there, §6.3).
 //! - [`LedgerEvent::Tip`] — new chain tip with the PoW-verified frontier and
 //!   ChainLock height. Drives the Final rule (below) and chain context, which
 //!   is persisted so close/reopen keeps everything.
+//! - [`LedgerEvent::InstantLocked`] — a verified IS lock: Pending → Instant
+//!   (only while InstantSend is live — rl-spv owns live-mode detection and
+//!   emits this only then, §5.9).
+//! - [`LedgerEvent::Reorg`] — everything mined above the fork point rolls
+//!   back to Pending; coins those txs spent are un-spent; coinbase/future
+//!   maturity recomputes from the new tip (§5.10).
+//! - [`LedgerEvent::Conflict`] — an unconfirmed tx lost a conflict to `by`
+//!   → Conflicted (the loser stays terminal).
+//! - [`LedgerEvent::Dropped`] — an unconfirmed tx went 48 h unseen (the 48 h
+//!   clock is owned by the Broadcaster, P3-B3-2) → Dropped.
 //!
 //! **Final rule (PLAN §5.13):** a confirmed tx at height `h` is `Final` when
 //! it has at least [`FINALITY_DEPTH`] (6) confirmations and every header
 //! through the 6th confirmation is PoW-verified (`pow_verified_through ≥ h+5`),
 //! or a ChainLock sits at or above `h`.
 //!
-//! **Balances (PLAN §6.4, this card's scope):**
+//! **Balances (PLAN §6.4):**
 //!
-//! - Available = Confirmed + Final incoming, plus our own unconfirmed change
-//!   (internal-chain outputs of txs that spend one of our coins);
-//! - Pending = Unverified + Pending incoming (not our own change).
+//! - Available = Confirmed + Final incoming + Instant incoming, plus our own
+//!   unconfirmed change (internal-chain outputs of txs that spend one of our
+//!   coins);
+//! - Pending = Unverified + Pending incoming (not our own change);
+//! - Locked = Immature coinbase (fewer than 100 confirmations) +
+//!   FutureLocked coins whose triggers have not fired yet.
 //!
-//! Coinbase/smartnode rewards stay out of Available until 100 confirmations
-//! (maturity, PLAN §5.13) — the Locked balance for them lands in P3-B1-2.
-//! Instant and Locked arrive with P3-B1-2 as well.
-//!
-//! Reorg handling (conflict, re-mine, status rollback) is P3-B1-2; this module
-//! only ever moves state forward within its own scope.
+//! Assets are 0 RTM by consensus and are listed per asset id (see
+//! [`UtxoView::asset_id`]), never in these RTM balances.
 
 mod error;
 
@@ -44,7 +54,7 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{RawTx, Txid};
+use rl_primitives::tx::{FutureTx, RawTx, TxOut, Txid};
 use rl_store::WalletDb;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -57,14 +67,26 @@ pub const COINBASE_MATURITY: u64 = 100;
 /// Tx type of a coinbase transaction (`TxType::Coinbase` on the wire).
 const TX_TYPE_COINBASE: u16 = 5;
 
+/// Tx type of a future transaction (`TxType::Future`, PLAN §3.5).
+const TX_TYPE_FUTURE: u16 = 7;
+
+/// Coin-flag bits in `utxos.flags` (PLAN §6.3, independent of tx state).
+/// `Immature` is maintained by the ledger (see [`refresh_coinbase_flags`]);
+/// `FutureLocked` is intrinsic (a type-7 payload's lock output); `Asset`
+/// marks an asset-transfer output; `Frozen` is user coin control.
+pub const FLAG_IMMATURE: u32 = 1;
+pub const FLAG_FUTURE_LOCKED: u32 = 2;
+pub const FLAG_ASSET: u32 = 4;
+pub const FLAG_FROZEN: u32 = 8;
+
 /// P2PKH: `OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG`.
 const P2PKH_LEN: usize = 25;
 /// P2SH: `OP_HASH160 <20> OP_EQUAL`.
 const P2SH_LEN: usize = 23;
 
-/// Transaction states (PLAN §6.3). The first five are reached in this card;
-/// `Instant` is written by P3-B1-2 (InstantSend) and `Conflicted`/`Dropped`
-/// by P3-B1-2's reorg handling.
+/// Transaction states (PLAN §6.3). All seven are reached in this module:
+/// `Instant` on a verified IS lock, `Conflicted`/`Dropped` on conflict and
+/// the 48 h drop, with reorg rolling mined txs back to `Pending`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxStatus {
     /// Seen from exactly one peer; not trusted yet.
@@ -112,8 +134,7 @@ impl TxStatus {
 }
 
 /// Ledger-owned input events (PLAN §6.3). rl-wallet defines them itself;
-/// rl-spv translates its own event stream into these. P3-B1-2 adds the reorg
-/// events.
+/// rl-spv translates its own event stream into these.
 #[derive(Clone, Debug)]
 pub enum LedgerEvent {
     /// A peer relayed `tx` unconfirmed. `peers` is how many distinct peers
@@ -135,6 +156,28 @@ pub enum LedgerEvent {
         pow_verified_through: u64,
         chainlocked_height: Option<u64>,
     },
+    /// A verified InstantSend lock arrived for `txid`: Pending → Instant
+    /// (PLAN §6.3). Only while InstantSend is live: rl-spv owns live-mode
+    /// detection (§5.9/§3.9) and emits this only when a verified lock
+    /// actually arrives, so a lock here is always a live-lock fact.
+    /// `InvalidTransition` when the tx is not `Pending`; `UnknownTx` if the
+    /// ledger never saw it.
+    InstantLocked { txid: Txid },
+    /// A reorg (PLAN §5.10): everything mined above `fork_height` (the fork
+    /// point) rolls back to `Pending`, including `Final` (a reorg never goes
+    /// past a ChainLock). Coins those txs spent are un-spent again, coinbase
+    /// and future maturity recompute from the new tip, and the chain context
+    /// drops to the fork point until the next [`LedgerEvent::Tip`].
+    Reorg { fork_height: u64 },
+    /// An unconfirmed tx (`txid`) lost a conflict: `by` (typically a mined
+    /// tx) spends one of its inputs. The loser moves
+    /// Unverified/Pending/Instant → `Conflicted` and stays terminal —
+    /// only a reorg can resurrect anything (PLAN §6.3 "conflict seen").
+    Conflict { txid: Txid, by: Txid },
+    /// An unconfirmed tx went 48 h unseen (PLAN §5.9): Unverified/Pending/
+    /// Instant → `Dropped`, terminal. The 48 h clock itself is owned by the
+    /// Broadcaster (P3-B3-2), which emits this event when it fires.
+    Dropped { txid: Txid },
 }
 
 /// Chain context the Final rule needs; persisted in `settings` so
@@ -156,13 +199,22 @@ impl ChainContext {
     }
 }
 
-/// Balances (PLAN §6.4, P3-B1-1 scope). P3-B1-2 adds `instant` and `locked`.
+/// Balances (PLAN §6.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Balances {
-    /// Confirmed + Final incoming, plus our own unconfirmed change.
+    /// Confirmed + Final incoming + Instant incoming, plus our own
+    /// unconfirmed change. `instant` is included in this total.
     pub available: u64,
     /// Unverified + Pending incoming that is not our own change.
     pub pending: u64,
+    /// Instant incoming, a subtotal of `available` (PLAN §6.4 lists it
+    /// inside Available so the UI can show it separately).
+    pub instant: u64,
+    /// Locked: Immature coinbase (fewer than [`COINBASE_MATURITY`]
+    /// confirmations) plus FutureLocked coins whose triggers have not fired
+    /// yet. The next unlock time per coin comes from [`Ledger::utxos`]
+    /// (height/time + the type-7 payload).
+    pub locked: u64,
 }
 
 /// One row of the `utxos` table — a coin the ledger tracks (ours or not).
@@ -179,6 +231,40 @@ pub struct UtxoView {
     pub is_coinbase: bool,
     /// Set once the spending tx is mined (who spent it).
     pub spent_by: Option<(Txid, u32)>,
+    /// Coin-flag bitmask (PLAN §6.3): [`FLAG_IMMATURE`] |
+    /// [`FLAG_FUTURE_LOCKED`] | [`FLAG_ASSET`] | [`FLAG_FROZEN`].
+    pub flags: u32,
+    /// Present when the coin is an asset-transfer output: the asset id
+    /// (txid hex, display order, of the creating NewAsset tx).
+    pub asset_id: Option<String>,
+}
+
+impl UtxoView {
+    /// Coinbase/smartnode coin with fewer than [`COINBASE_MATURITY`]
+    /// confirmations at `tip` (PLAN §5.13). Mirrors the maintained
+    /// [`FLAG_IMMATURE`] bit, computed live so close/reopen never shows a
+    /// stale value.
+    pub fn is_immature(&self, tip: Option<u64>) -> bool {
+        !is_mature(self, tip)
+    }
+
+    /// The coin is a type-7 payload's lock output (PLAN §3.5). Whether it is
+    /// spendable *now* depends on the triggers — see the Locked balance.
+    pub fn is_future_locked(&self) -> bool {
+        self.flags & FLAG_FUTURE_LOCKED != 0
+    }
+
+    /// The coin is an asset-transfer output (0 RTM; never an RTM input,
+    /// PLAN §3.6).
+    pub fn is_asset(&self) -> bool {
+        self.flags & FLAG_ASSET != 0
+    }
+
+    /// User-frozen coin (coin control, PLAN §6.3): never selected for
+    /// spends until unfrozen.
+    pub fn is_frozen(&self) -> bool {
+        self.flags & FLAG_FROZEN != 0
+    }
 }
 
 /// The wallet ledger: tx + coin state machine over `wallet.sqlite`.
@@ -200,8 +286,26 @@ fn now_secs() -> i64 {
 }
 
 /// Map a P2PKH/P2SH output script to its address string, if decodable.
+/// Asset-transfer outputs (spec 06 §3.6) are represented by the payee of
+/// their 25-byte P2PKH prefix.
 fn output_address(script: &[u8], params: &Params) -> Option<String> {
     let s = Script::new(script.to_vec());
+    if s.is_asset_script() {
+        // The trailing payload makes no payee by itself; the prefix must
+        // be a full P2PKH frame. is_p2pkh() requires len == 25 and so can
+        // not see past the payload — re-check the frame bytes here.
+        if !(script.len() >= P2PKH_LEN
+            && script[0] == 0x76
+            && script[1] == 0xA9
+            && script[2] == 0x14
+            && script[23] == 0x88
+            && script[24] == 0xAC)
+        {
+            return None;
+        }
+        let h: [u8; 20] = script[3..23].try_into().ok()?;
+        return Some(Address::p2pkh(Hash160::from_stored(h)).display(params));
+    }
     if s.is_p2pkh() && script.len() == P2PKH_LEN {
         let h: [u8; 20] = script[3..23].try_into().ok()?;
         Some(Address::p2pkh(Hash160::from_stored(h)).display(params))
@@ -211,6 +315,28 @@ fn output_address(script: &[u8], params: &Params) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Coin flags for output `vout` of `tx` (PLAN §6.3 coin flags):
+/// [`FLAG_ASSET`] on asset-transfer outputs (with the asset id recorded)
+/// and [`FLAG_FUTURE_LOCKED`] on a type-7 payload's designated lock output
+/// (spec 05 §3.5). A malformed type-7 payload marks nothing — it cannot
+/// lock anything, so no output is FutureLocked.
+fn output_flags(tx: &RawTx, vout: usize, out: &TxOut) -> (u32, Option<String>) {
+    let s = Script::new(out.script.clone());
+    let mut flags = 0u32;
+    let mut asset_id = None;
+    if s.is_asset_script() {
+        flags |= FLAG_ASSET;
+        asset_id = s.asset_transfer().ok().map(|t| t.asset_id);
+    }
+    if tx.tx_type == TX_TYPE_FUTURE
+        && let Ok(f) = FutureTx::decode(&mut Decoder::new(&tx.extra_payload))
+        && f.lock_output_index as usize == vout
+    {
+        flags |= FLAG_FUTURE_LOCKED;
+    }
+    (flags, asset_id)
 }
 
 fn decode_tx(raw: &[u8]) -> Result<RawTx, LedgerError> {
@@ -226,7 +352,7 @@ fn encode_tx(tx: &RawTx) -> Result<Vec<u8>, LedgerError> {
 
 /// Raw `utxos` columns as read by [`Ledger::balances`] (before the
 /// `UtxoView` decode).
-type BalanceRow = (Vec<u8>, i64, String, i64, String, Option<i64>, i64);
+type BalanceRow = (Vec<u8>, i64, String, i64, String, Option<i64>, i64, u32);
 /// Raw `utxos` columns as read by [`Ledger::utxos`] (before the `UtxoView`
 /// decode).
 type UtxoListRow = (
@@ -239,6 +365,8 @@ type UtxoListRow = (
     i64,
     Option<Vec<u8>>,
     Option<i64>,
+    u32,
+    Option<String>,
 );
 
 /// A stored `transactions` row, as read before an update.
@@ -312,33 +440,31 @@ impl Ledger {
     pub fn apply(&mut self, ev: &LedgerEvent) -> Result<(), LedgerError> {
         let conn = self.db.conn();
         conn.execute("BEGIN", [])?;
+        // Every arm must return its Result into `outcome` — never `?` out of
+        // the arm itself: a mid-handler error must fall through to the
+        // ROLLBACK below (an early `?` would leave the transaction open on
+        // the shared connection and poison every later event).
         let outcome: Result<Option<ChainContext>, LedgerError> = match ev {
             LedgerEvent::SeenUnconfirmed { tx, peers } => {
-                self.on_seen(tx, *peers, conn)?;
-                Ok(None)
+                self.on_seen(tx, *peers, conn).map(|_| None)
             }
-            LedgerEvent::OwnBroadcast { tx } => {
-                self.on_own_broadcast(tx, conn)?;
-                Ok(None)
-            }
+            LedgerEvent::OwnBroadcast { tx } => self.on_own_broadcast(tx, conn).map(|_| None),
             LedgerEvent::Mined {
                 tx,
                 height,
                 block_hash,
-            } => {
-                self.on_mined(tx, *height, *block_hash, conn)?;
-                Ok(None)
-            }
+            } => self.on_mined(tx, *height, *block_hash, conn).map(|_| None),
             LedgerEvent::Tip {
                 height,
                 pow_verified_through,
                 chainlocked_height,
-            } => Ok(Some(self.on_tip(
-                *height,
-                *pow_verified_through,
-                *chainlocked_height,
-                conn,
-            )?)),
+            } => self
+                .on_tip(*height, *pow_verified_through, *chainlocked_height, conn)
+                .map(Some),
+            LedgerEvent::InstantLocked { txid } => self.on_instant_lock(txid, conn).map(|_| None),
+            LedgerEvent::Reorg { fork_height } => self.on_reorg(*fork_height, conn).map(Some),
+            LedgerEvent::Conflict { txid, by } => self.on_conflict(txid, by, conn).map(|_| None),
+            LedgerEvent::Dropped { txid } => self.on_drop(txid, conn).map(|_| None),
         };
         match outcome {
             Ok(new_chain) => {
@@ -362,13 +488,19 @@ impl Ledger {
         relevant_on(self.db.conn(), &self.params, tx)
     }
 
-    /// Current balances (PLAN §6.4, this card's scope).
+    /// Current balances (PLAN §6.4): Available (Confirmed + Final + Instant
+    /// incoming + own unconfirmed change), Pending (Unverified + Pending
+    /// incoming), Locked (Immature coinbase + still-locked FutureLocked).
+    /// Assets are 0 RTM by consensus — they never contribute here.
     pub fn balances(&self) -> Result<Balances, LedgerError> {
         let conn = self.db.conn();
         let mut available = 0u64;
         let mut pending = 0u64;
+        let mut instant = 0u64;
+        let mut locked = 0u64;
         let mut stmt = conn.prepare(
-            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase FROM utxos WHERE spent_by_txid IS NULL",
+            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, flags
+             FROM utxos WHERE spent_by_txid IS NULL",
         )?;
         let raw: Vec<BalanceRow> = stmt
             .query_map([], |r| {
@@ -380,10 +512,11 @@ impl Ledger {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        for (txid_bytes, vout, address, amount, status, height, coinbase) in raw {
+        for (txid_bytes, vout, address, amount, status, height, coinbase, flags) in raw {
             let row = UtxoView {
                 txid: hash_from_bytes(txid_bytes, "utxos.txid")?,
                 vout: vout as u32,
@@ -394,14 +527,56 @@ impl Ledger {
                 height: height.map(|h| h as u64),
                 is_coinbase: coinbase == 1,
                 spent_by: None,
+                flags,
+                asset_id: None,
             };
-            if !is_mature(&row, self.chain.tip_height) {
-                // Immature coinbase: out of Available (Locked in P3-B1-2).
+            let tip = self.chain.tip_height;
+            // Unmined coins settle by tx state; mined coins first check the
+            // two Locked conditions (maturity, future lock).
+            if row.height.is_none() {
+                match row.status {
+                    // InstantSend-locked: usable now (§6.4). Incoming counts
+                    // in Available plus its own `instant` subtotal; own
+                    // change is just available (the subtotal tracks incoming
+                    // only).
+                    TxStatus::Instant => {
+                        available = available.saturating_add(row.amount_sat);
+                        if !self.is_own_change(&row, conn)? {
+                            instant = instant.saturating_add(row.amount_sat);
+                        }
+                    }
+                    TxStatus::Unverified | TxStatus::Pending => {
+                        if self.is_own_change(&row, conn)? {
+                            available = available.saturating_add(row.amount_sat);
+                        } else {
+                            pending = pending.saturating_add(row.amount_sat);
+                        }
+                    }
+                    // Conflicted/Dropped (and a stray mined-state row with no
+                    // height) count nowhere.
+                    _ => {}
+                }
+                continue;
+            }
+            if !is_mature(&row, tip) {
+                // Immature coinbase/smartnode reward (PLAN §5.13).
+                locked = locked.saturating_add(row.amount_sat);
+                continue;
+            }
+            if row.is_future_locked() && !self.future_unlocked(&row, conn)? {
+                // A type-7 lock output whose triggers have not fired (§3.5).
+                locked = locked.saturating_add(row.amount_sat);
                 continue;
             }
             match row.status {
                 TxStatus::Confirmed | TxStatus::Final => {
                     available = available.saturating_add(row.amount_sat);
+                }
+                TxStatus::Instant => {
+                    // InstantSend is live and the lock is verified: count it
+                    // in Available now (§6.4), tracked as its own subtotal.
+                    available = available.saturating_add(row.amount_sat);
+                    instant = instant.saturating_add(row.amount_sat);
                 }
                 TxStatus::Unverified | TxStatus::Pending => {
                     if self.is_own_change(&row, conn)? {
@@ -410,11 +585,66 @@ impl Ledger {
                         pending = pending.saturating_add(row.amount_sat);
                     }
                 }
-                // Instant (B1-2), Conflicted/Dropped: not counted here.
+                // Conflicted/Dropped: not counted.
                 _ => {}
             }
         }
-        Ok(Balances { available, pending })
+        Ok(Balances {
+            available,
+            pending,
+            instant,
+            locked,
+        })
+    }
+
+    /// Has a type-7 lock output (`row`) become spendable yet? A trigger
+    /// fires when EITHER passes (Core `validateFutureCoin`, PLAN §3.5):
+    /// `maturity >= 0 && tip - confirmedHeight >= maturity`, or
+    /// `lock_time >= 0 && now - confirmedBlockTime >= lock_time` (seconds);
+    /// `-1` disables a trigger. Unknown/unparseable payload stays locked
+    /// (conservative: Locked is a safe side).
+    fn future_unlocked(&self, row: &UtxoView, conn: &Connection) -> Result<bool, LedgerError> {
+        let Some(height) = row.height else {
+            return Ok(false);
+        };
+        let raw: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT raw FROM transactions WHERE txid = ?1",
+                params![row.txid.as_bytes().to_vec()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(false);
+        };
+        let tx = decode_tx(&raw)?;
+        let Some(payload) = (tx.tx_type == TX_TYPE_FUTURE)
+            .then(|| FutureTx::decode(&mut Decoder::new(&tx.extra_payload)))
+            .transpose()
+            .map_err(|e| LedgerError::Decode(e.to_string()))?
+        else {
+            return Ok(false);
+        };
+        let mut unlocked = false;
+        if payload.maturity >= 0
+            && let Some(tip) = self.chain.tip_height
+        {
+            unlocked = tip.saturating_sub(height) >= payload.maturity as u64;
+        }
+        if !unlocked && payload.lock_time >= 0 {
+            let confirmed_at: Option<i64> = conn
+                .query_row(
+                    "SELECT time FROM transactions WHERE txid = ?1",
+                    params![row.txid.as_bytes().to_vec()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(at) = confirmed_at {
+                let elapsed = now_secs().saturating_sub(at);
+                unlocked = elapsed >= payload.lock_time as i64;
+            }
+        }
+        Ok(unlocked)
     }
 
     /// The status of a tracked tx, if any.
@@ -460,7 +690,7 @@ impl Ledger {
     pub fn utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         let conn = self.db.conn();
         let mut stmt = conn.prepare(
-            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin
+            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id
              FROM utxos ORDER BY txid, vout",
         )?;
         let raw: Vec<UtxoListRow> = stmt
@@ -475,12 +705,25 @@ impl Ledger {
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let mut rows = Vec::with_capacity(raw.len());
-        for (txid_bytes, vout, address, amount, status, height, coinbase, spent_txid, spent_vin) in
-            raw
+        for (
+            txid_bytes,
+            vout,
+            address,
+            amount,
+            status,
+            height,
+            coinbase,
+            spent_txid,
+            spent_vin,
+            flags,
+            asset_id,
+        ) in raw
         {
             let spent_by = match (spent_txid, spent_vin) {
                 (Some(b), Some(v)) => Some((hash_from_bytes(b, "utxos.spent_by_txid")?, v as u32)),
@@ -496,9 +739,52 @@ impl Ledger {
                 height: height.map(|h| h as u64),
                 is_coinbase: coinbase == 1,
                 spent_by,
+                flags,
+                asset_id,
             });
         }
         Ok(rows)
+    }
+
+    /// Freeze a coin (user coin control, PLAN §6.3): it may no longer be
+    /// selected for spends. A coin the ledger does not track is an error
+    /// (freezing an already-spent coin is a harmless no-op).
+    pub fn freeze_coin(&self, txid: &Txid, vout: u32) -> Result<(), LedgerError> {
+        self.set_frozen(txid, vout, true)
+    }
+
+    /// Undo [`Ledger::freeze_coin`].
+    pub fn unfreeze_coin(&self, txid: &Txid, vout: u32) -> Result<(), LedgerError> {
+        self.set_frozen(txid, vout, false)
+    }
+
+    fn set_frozen(&self, txid: &Txid, vout: u32, on: bool) -> Result<(), LedgerError> {
+        let conn = self.db.conn();
+        conn.execute("BEGIN", [])?;
+        let sql = if on {
+            "UPDATE utxos SET flags = flags | ?2 WHERE txid = ?1 AND vout = ?3"
+        } else {
+            "UPDATE utxos SET flags = flags & ?2 WHERE txid = ?1 AND vout = ?3"
+        };
+        let mask = if on {
+            FLAG_FROZEN as i64
+        } else {
+            (!FLAG_FROZEN) as i64
+        };
+        let n = conn
+            .execute(sql, params![txid.as_bytes().to_vec(), mask, vout as i64])
+            .map_err(LedgerError::Sql)?;
+        if n == 1 {
+            conn.execute("COMMIT", [])?;
+            Ok(())
+        } else {
+            let _ = conn.execute("ROLLBACK", []);
+            Err(LedgerError::UnknownCoin(format!(
+                "{}:{}",
+                txid.to_display_hex(),
+                vout
+            )))
+        }
     }
 
     // ── event handlers ────────────────────────────────────────────────────
@@ -517,6 +803,21 @@ impl Ledger {
                     TxStatus::Unverified
                 };
                 (status, peers as i64)
+            }
+            Some(row)
+                if matches!(
+                    row.status,
+                    TxStatus::Confirmed
+                        | TxStatus::Final
+                        | TxStatus::Instant
+                        | TxStatus::Conflicted
+                        | TxStatus::Dropped
+                ) =>
+            {
+                // Already mined or terminal: a re-relay is noise and must
+                // neither demote the state nor clear the height (PLAN §6.3
+                // has no such edge). Only Unverified→Pending is possible.
+                return Ok(());
             }
             Some(row) => {
                 let promote = matches!(row.status, TxStatus::Unverified) && peers >= 2;
@@ -662,7 +963,14 @@ impl Ledger {
                     },
                 )?;
             }
-            Some(row) if matches!(row.status, TxStatus::Unverified | TxStatus::Pending) => {
+            Some(row)
+                if matches!(
+                    row.status,
+                    TxStatus::Unverified | TxStatus::Pending | TxStatus::Instant
+                ) =>
+            {
+                // Mined beats any unconfirmed state; an Instant tx joins
+                // Confirmed here too (PLAN §6.3 "Instant ─(in block)─┘").
                 update_tx_row(
                     conn,
                     &txid,
@@ -678,7 +986,7 @@ impl Ledger {
                 )?;
             }
             Some(row) if row.status == TxStatus::Confirmed => {
-                // Re-placed by a reorg (B1-2 owns the rollback side).
+                // Re-placed by a reorg (on_reorg owns the rollback side).
                 update_tx_row(
                     conn,
                     &txid,
@@ -693,7 +1001,10 @@ impl Ledger {
                     },
                 )?;
             }
-            // Final (and B1-2 states): untouched by a re-announcement.
+            // Final, Conflicted and Dropped: untouched by a re-announcement.
+            // A mined tx we already called conflicted/dropped is anomalous
+            // (its inputs were taken by a mined tx / it aged out) — leaving
+            // it alone is the §6.3-conservative choice.
             Some(_) => {}
         }
 
@@ -714,6 +1025,7 @@ impl Ledger {
             )?;
         }
         upsert_mined_utxos(conn, &self.params, tx, height)?;
+        refresh_coinbase_flags(conn, self.chain.tip_height)?;
         Ok(())
     }
 
@@ -730,6 +1042,11 @@ impl Ledger {
             chainlocked_height,
         };
         save_chain(conn, &chain)?;
+
+        // Coinbase/smartnode rewards may have matured (or lost confirmations
+        // relative to a reorg'd tip): recompute the Immature flags (§5.10
+        // "maturity is recomputed from the new heights").
+        refresh_coinbase_flags(conn, Some(height))?;
 
         // Final rule (PLAN §5.13): depth ≥ 6 with the PoW frontier covering
         // the 6th confirmation, or a ChainLock at/above the tx's height.
@@ -757,6 +1074,133 @@ impl Ledger {
             }
         }
         Ok(chain)
+    }
+
+    fn on_instant_lock(&self, txid: &Txid, conn: &Connection) -> Result<(), LedgerError> {
+        let row = load_tx_row(conn, txid)?
+            .ok_or_else(|| LedgerError::UnknownTx(txid.to_display_hex()))?;
+        if row.status != TxStatus::Pending {
+            return Err(LedgerError::InvalidTransition {
+                from: row.status,
+                to: TxStatus::Instant,
+                via: "InstantLocked",
+            });
+        }
+        set_tx_status(conn, txid, TxStatus::Instant)?;
+        sync_utxo_status(conn, txid, TxStatus::Pending, TxStatus::Instant)?;
+        Ok(())
+    }
+
+    fn on_reorg(&self, fork_height: u64, conn: &Connection) -> Result<ChainContext, LedgerError> {
+        // 1. Every mined tx above the fork point, whatever its state
+        //    (Confirmed, Final, Instant — a reorg never goes past a
+        //    ChainLock, so a ChainLock'd Final tx is never above the fork).
+        let mut stmt = conn.prepare(
+            "SELECT txid, raw FROM transactions WHERE height IS NOT NULL AND height > ?1",
+        )?;
+        let rolled: Vec<(Vec<u8>, Option<Vec<u8>>)> = stmt
+            .query_map([fork_height as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // 2. Un-spend the coins those txs consumed — their spends lived in
+        //    the dropped branch and must not outlive it (the coin is usable
+        //    again once the re-mined branch settles it one way or the other).
+        for (txid_bytes, raw) in &rolled {
+            let raw = raw
+                .clone()
+                .ok_or_else(|| LedgerError::Corrupt("reorg tx row has no raw".into()))?;
+            let tx = decode_tx(&raw)?;
+            for (vin, _input) in tx.inputs.iter().enumerate() {
+                conn.execute(
+                    "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
+                     WHERE spent_by_txid = ?1 AND spent_by_vin = ?2",
+                    params![txid_bytes, vin as i64],
+                )?;
+            }
+        }
+
+        // 3. Roll the txs back to Pending (height/block_hash cleared).
+        conn.execute(
+            "UPDATE transactions SET status = 'Pending', height = NULL, block_hash = NULL
+             WHERE height IS NOT NULL AND height > ?1",
+            [fork_height as i64],
+        )?;
+        // 4. Roll back the coins those txs created.
+        for (txid_bytes, _raw) in &rolled {
+            conn.execute(
+                "UPDATE utxos SET status = 'Pending', height = NULL
+                 WHERE txid = ?1 AND status IN ('Confirmed', 'Final', 'Instant')",
+                params![txid_bytes],
+            )?;
+        }
+
+        // 5. Chain context: the new chain extends from the fork point, so
+        //    until the next Tip the tip is at best the fork point itself
+        //    and every header above it is unverified again.
+        let cur = self.chain;
+        let new = ChainContext {
+            tip_height: match cur.tip_height {
+                Some(t) => Some(t.min(fork_height)),
+                None => Some(fork_height),
+            },
+            pow_verified_through: cur.pow_verified_through.min(fork_height),
+            chainlocked_height: cur.chainlocked_height,
+        };
+        save_chain(conn, &new)?;
+
+        // 6. Maturity recomputes from the new heights (§5.10): the tip may
+        //    now sit below a coinbase coin's 100th confirmation.
+        refresh_coinbase_flags(conn, new.tip_height)?;
+        Ok(new)
+    }
+
+    fn on_conflict(&self, txid: &Txid, by: &Txid, conn: &Connection) -> Result<(), LedgerError> {
+        let row = load_tx_row(conn, txid)?
+            .ok_or_else(|| LedgerError::UnknownTx(txid.to_display_hex()))?;
+        let allowed = matches!(
+            row.status,
+            TxStatus::Unverified | TxStatus::Pending | TxStatus::Instant
+        );
+        if !allowed {
+            return Err(LedgerError::InvalidTransition {
+                from: row.status,
+                to: TxStatus::Conflicted,
+                via: "Conflict",
+            });
+        }
+        set_tx_status(conn, txid, TxStatus::Conflicted)?;
+        conn.execute(
+            "UPDATE transactions SET memo = ?2 WHERE txid = ?1",
+            params![
+                txid.as_bytes().to_vec(),
+                format!("conflicted-by:{}", by.to_display_hex())
+            ],
+        )?;
+        sync_utxo_status(conn, txid, row.status, TxStatus::Conflicted)?;
+        Ok(())
+    }
+
+    fn on_drop(&self, txid: &Txid, conn: &Connection) -> Result<(), LedgerError> {
+        let row = load_tx_row(conn, txid)?
+            .ok_or_else(|| LedgerError::UnknownTx(txid.to_display_hex()))?;
+        let allowed = matches!(
+            row.status,
+            TxStatus::Unverified | TxStatus::Pending | TxStatus::Instant
+        );
+        if !allowed {
+            return Err(LedgerError::InvalidTransition {
+                from: row.status,
+                to: TxStatus::Dropped,
+                via: "Dropped",
+            });
+        }
+        set_tx_status(conn, txid, TxStatus::Dropped)?;
+        conn.execute(
+            "UPDATE transactions SET memo = ?2 WHERE txid = ?1",
+            params![txid.as_bytes().to_vec(), "dropped: 48 h unseen"],
+        )?;
+        sync_utxo_status(conn, txid, row.status, TxStatus::Dropped)?;
+        Ok(())
     }
 
     // ── balance helpers ───────────────────────────────────────────────────
@@ -804,7 +1248,7 @@ impl Ledger {
 /// May this coin count toward Available? Non-coinbase coins always can;
 /// coinbase/smartnode rewards only after [`COINBASE_MATURITY`] confirmations
 /// (PLAN §5.13). An unmined coinbase row (a fake) never matures.
-fn is_mature(row: &UtxoView, tip: Option<u64>) -> bool {
+pub fn is_mature(row: &UtxoView, tip: Option<u64>) -> bool {
     if !row.is_coinbase {
         return true;
     }
@@ -951,6 +1395,7 @@ fn upsert_incoming_utxos(
         let Some(addr) = output_address(&out.script, params) else {
             continue;
         };
+        let (flags, asset_id) = output_flags(tx, vout, out);
         let known: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
@@ -958,15 +1403,17 @@ fn upsert_incoming_utxos(
         )?;
         if known {
             conn.execute(
-                "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase)
-                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, 0, ?6)",
+                "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id)
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
                 params![
                     tx.txid().as_bytes().to_vec(),
                     vout as i64,
                     addr,
                     out.value as i64,
                     status.db(),
-                    is_coinbase
+                    flags as i64,
+                    is_coinbase,
+                    asset_id
                 ],
             )?;
         }
@@ -975,8 +1422,8 @@ fn upsert_incoming_utxos(
 }
 
 /// Record the outputs of a mined tx as Confirmed at `height`; an existing
-/// unconfirmed row moves forward, a row already Confirmed/Final is left
-/// alone (no demotion).
+/// unconfirmed row (incl. Instant) moves forward, a row already
+/// Confirmed/Final is left alone (no demotion).
 fn upsert_mined_utxos(
     conn: &Connection,
     params: &Params,
@@ -988,6 +1435,7 @@ fn upsert_mined_utxos(
         let Some(addr) = output_address(&out.script, params) else {
             continue;
         };
+        let (flags, asset_id) = output_flags(tx, vout, out);
         let known: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
@@ -995,17 +1443,19 @@ fn upsert_mined_utxos(
         )?;
         if known {
             conn.execute(
-                "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', 0, ?6)
+                "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', ?6, ?7, ?8)
                  ON CONFLICT(txid, vout) DO UPDATE SET status = 'Confirmed', height = excluded.height
-                 WHERE utxos.status IN ('Unverified', 'Pending')",
+                 WHERE utxos.status IN ('Unverified', 'Pending', 'Instant')",
                 params![
                     tx.txid().as_bytes().to_vec(),
                     vout as i64,
                     addr,
                     out.value as i64,
                     height as i64,
-                    is_coinbase
+                    flags as i64,
+                    is_coinbase,
+                    asset_id
                 ],
             )?;
         }
@@ -1023,6 +1473,43 @@ fn sync_utxo_status(
         "UPDATE utxos SET status = ?2 WHERE txid = ?1 AND status = ?3",
         params![txid.as_bytes().to_vec(), to.db(), from.db()],
     )?;
+    Ok(())
+}
+
+/// A pure status flip of the tx row — the lock/conflict/drop events change
+/// nothing but the state (no height, no amounts).
+fn set_tx_status(conn: &Connection, txid: &Txid, status: TxStatus) -> Result<(), LedgerError> {
+    conn.execute(
+        "UPDATE transactions SET status = ?2 WHERE txid = ?1",
+        params![txid.as_bytes().to_vec(), status.db()],
+    )?;
+    Ok(())
+}
+
+/// Recompute the [`FLAG_IMMATURE`] bit on every mined coinbase coin against
+/// `tip`: fewer than [`COINBASE_MATURITY`] confirmations → bit set. Called
+/// from `on_mined`, `on_tip` and `on_reorg`, so stored flags never drift
+/// from the persisted chain context (close/reopen safe).
+fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), LedgerError> {
+    let mut stmt = conn.prepare(
+        "SELECT txid, vout, height, flags FROM utxos WHERE is_coinbase = 1 AND height IS NOT NULL",
+    )?;
+    let rows: Vec<(Vec<u8>, i64, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (txid, vout, height, flags) in rows {
+        let mature = match tip {
+            Some(t) => t.saturating_sub(height as u64) + 1 >= COINBASE_MATURITY,
+            None => false,
+        };
+        let new_flags = (flags as u32 & !FLAG_IMMATURE) | u32::from(!mature);
+        if new_flags != flags as u32 {
+            conn.execute(
+                "UPDATE utxos SET flags = ?1 WHERE txid = ?2 AND vout = ?3",
+                params![new_flags as i64, txid, vout],
+            )?;
+        }
+    }
     Ok(())
 }
 
