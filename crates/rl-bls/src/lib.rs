@@ -251,65 +251,77 @@ pub fn isdlock_sign_height(cycle_height: u64, dkg_interval: u32, tip: u64) -> u3
     u32::try_from(sign_height).unwrap_or(u32::MAX)
 }
 
+/// isdlock signing context — the four §3.9 inputs (spec 09 §3.9; card
+/// P3-A5-1) bundled so [`verify_isdlock`] / [`verify_isdlock_quorum`] stay
+/// inside clippy's argument budget: the InstantSend llmq's type and signing
+/// pool, the sign height from [`isdlock_sign_height`], and the pass's
+/// `signOffset` (Core passes `0` first, then `dkgInterval`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsdLockSignContext {
+    /// `LLMQType` of the InstantSend quorum (mainnet 1, regtest 100).
+    pub llmq_type: u8,
+    /// The llmq's `signingActiveQuorumCount`: the newest `pool_size`
+    /// commitments mined at or below the search height form the pool.
+    pub pool_size: usize,
+    /// Sign height from the §3.9 rule ([`isdlock_sign_height`]).
+    pub sign_height: u32,
+    /// The pass's `signOffset`: pass 1 is `0`, pass 2 is `dkgInterval`.
+    pub sign_offset: u32,
+}
+
 /// isdlock signature check (Core two-pass quorum search,
 /// quorums_instantsend.cpp @ 458a069): select the signing quorum from
-/// `quorums` with `sign_offset` (pass 1: `0` = quorum from the last DKG, pass
-/// 2: `dkgInterval` = quorum from the DKG before last; callers run both and
-/// accept on the first hit), then verify the 96-byte signature over
-/// `signHash = BuildSignHash(llmq_type, quorumHash, requestId, msgHash)` where
-/// `requestId = islock_request_id(inputs)` and `msgHash = msg_txid` (the
-/// locked transaction's txid).
+/// `quorums` at `sign_height − sign_offset` (pass 1: `0` = quorum from the
+/// last DKG, pass 2: `dkgInterval` = quorum from the DKG before last; callers
+/// run both and accept on the first hit), then verify the 96-byte signature
+/// over `signHash = BuildSignHash(llmq_type, quorumHash, requestId, msgHash)`
+/// where `requestId = islock_request_id(inputs)` and `msgHash = msg_txid`
+/// (the locked transaction's txid).
 pub fn verify_isdlock(
-    llmq_type: u8,
-    pool_size: usize,
-    sign_height: u32,
-    sign_offset: u32,
+    ctx: &IsdLockSignContext,
     inputs: &[IsdLockInput],
     msg_txid: &[u8; 32],
     sig96: &[u8; 96],
     quorums: &[Quorum],
 ) -> bool {
-    if pool_size == 0 || sign_height < sign_offset {
+    if ctx.pool_size == 0 || ctx.sign_height < ctx.sign_offset {
         return false;
     }
     let request_id = islock_request_id(inputs);
     let Some(quorum) = select_signing_quorum_start(
-        llmq_type,
-        sign_height - sign_offset,
+        ctx.llmq_type,
+        ctx.sign_height - ctx.sign_offset,
         &request_id,
         quorums,
-        pool_size,
+        ctx.pool_size,
     ) else {
         return false;
     };
-    let sign_hash = build_sign_hash(llmq_type, &quorum.quorum_hash, &request_id, msg_txid);
+    let sign_hash = build_sign_hash(ctx.llmq_type, &quorum.quorum_hash, &request_id, msg_txid);
     verify_legacy(&quorum.public_key, &sign_hash, sig96)
 }
 
 /// [`verify_isdlock`] returning the selected quorum's `quorum_hash` when its
 /// signature verifies (and `None` otherwise).
 pub fn verify_isdlock_quorum(
-    llmq_type: u8,
-    pool_size: usize,
-    sign_height: u32,
-    sign_offset: u32,
+    ctx: &IsdLockSignContext,
     inputs: &[IsdLockInput],
     msg_txid: &[u8; 32],
     sig96: &[u8; 96],
     quorums: &[Quorum],
 ) -> Option<[u8; 32]> {
-    if pool_size == 0 || sign_height < sign_offset {
+    if ctx.pool_size == 0 || ctx.sign_height < ctx.sign_offset {
         return None;
     }
     let request_id = islock_request_id(inputs);
     let quorum = select_signing_quorum_start(
-        llmq_type,
-        sign_height - sign_offset,
+        ctx.llmq_type,
+        ctx.sign_height - ctx.sign_offset,
         &request_id,
         quorums,
-        pool_size,
+        ctx.pool_size,
     )?;
-    let sign_hash = build_sign_hash(llmq_type, &quorum.quorum_hash, &request_id, msg_txid);
+    let sign_hash = build_sign_hash(ctx.llmq_type, &quorum.quorum_hash, &request_id, msg_txid);
     if verify_legacy(&quorum.public_key, &sign_hash, sig96) {
         Some(quorum.quorum_hash)
     } else {

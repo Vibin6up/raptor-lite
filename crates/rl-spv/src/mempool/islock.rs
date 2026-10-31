@@ -88,98 +88,118 @@ pub enum IsdLockError {
     },
 }
 
-/// Full §3.9 isdlock check (the verification half of Core
-/// `ProcessNewISDLock`).
-///
-/// `cycle_height` is the height of `isd.cycle_hash` in our chain — the caller
-/// resolves it (header lookup; unknown → fetch headers, P3-A5-2) and `tip` is
-/// our current chain tip. The caller must also enforce Core's
-/// `ProcessMessageInstantSendLock` gate on the same lookup: a cycle block whose
-/// `height % dkgInterval != 0` is an invalid lock (peer misbehaviour, not a
-/// `Rejected` here — the peer-scoring surface is P3-A5-2's). Returns
-/// [`IsdLockCheck::Rejected`] when no quorum in either pass verifies the
-/// signature; errors only on preverify failures and SML history failures.
-pub async fn check_isdlock<F: MnListFetcher, H: SmlHeaderSource>(
-    isd: &IsdLock,
-    is_llmq: InstantSendLlmq,
-    cycle_height: u64,
-    tip: u64,
-    sml: &SmlSync<F>,
-    db: &Connection,
-    headers: &H,
-    peers: &[Endpoint],
-) -> Result<IsdLockCheck, IsdLockError> {
-    preverify_isdlock(isd)?;
-    let sign_height = rl_bls::isdlock_sign_height(cycle_height, is_llmq.dkg_interval, tip);
-    let inputs: Vec<rl_bls::IsdLockInput> = isd
-        .inputs
-        .iter()
-        .map(|op| rl_bls::IsdLockInput {
-            txid: *op.txid.as_bytes(),
-            index: op.vout,
-        })
-        .collect();
-    let txid = isd.txid.as_bytes();
+/// §3.9 isdlock checker bound to one network's InstantSend llmq and one SML
+/// store / header chain / peer set — mirrors the [`crate::chainlock`] guard
+/// shape; P3-A5-2's mempool watcher owns one per peer connection and calls
+/// [`IsdLockChecker::check`] per lock.
+pub struct IsdLockChecker<'a, F: MnListFetcher, H: SmlHeaderSource> {
+    /// The network's InstantSend LLMQ params (type, signing pool, dkgInterval).
+    pub is_llmq: InstantSendLlmq,
+    /// The SML sync engine serving the quorum history.
+    pub sml: &'a SmlSync<F>,
+    /// The store connection the SML history reads through.
+    pub db: &'a Connection,
+    /// Header source for the quorum state heights.
+    pub headers: &'a H,
+    /// The SML fetch peer list.
+    pub peers: &'a [Endpoint],
+}
 
-    // Pass 1: quorum from the last DKG (offset 0 — Core's first
-    // SelectQuorumForSigning call in ProcessNewISDLock).
-    let quorums = sml
-        .quorums_at(
-            db,
-            headers,
-            is_llmq.llmq_type,
-            u64::from(sign_height),
-            peers,
-        )
-        .await
-        .map_err(|source| IsdLockError::QuorumHistory {
-            height: u64::from(sign_height),
-            source,
-        })?;
-    if let Some(quorum_hash) = rl_bls::verify_isdlock_quorum(
-        is_llmq.llmq_type,
-        is_llmq.signing_pool,
-        sign_height,
-        0,
-        &inputs,
-        txid,
-        &isd.signature,
-        &quorums,
-    ) {
-        return Ok(IsdLockCheck::Verified { quorum_hash });
-    }
+impl<'a, F: MnListFetcher, H: SmlHeaderSource> IsdLockChecker<'a, F, H> {
+    /// Full §3.9 isdlock check (the verification half of Core
+    /// `ProcessNewISDLock`).
+    ///
+    /// `cycle_height` is the height of `isd.cycle_hash` in our chain — the
+    /// caller resolves it (header lookup; unknown → fetch headers, P3-A5-2)
+    /// and `tip` is our current chain tip. The caller must also enforce
+    /// Core's `ProcessMessageInstantSendLock` gate on the same lookup: a
+    /// cycle block whose `height % dkgInterval != 0` is an invalid lock
+    /// (peer misbehaviour, not a `Rejected` here — the peer-scoring surface
+    /// is P3-A5-2's). Returns [`IsdLockCheck::Rejected`] when no quorum in
+    /// either pass verifies the signature; errors only on preverify failures
+    /// and SML history failures.
+    pub async fn check(
+        &self,
+        isd: &IsdLock,
+        cycle_height: u64,
+        tip: u64,
+    ) -> Result<IsdLockCheck, IsdLockError> {
+        let is_llmq = self.is_llmq;
+        preverify_isdlock(isd)?;
+        let sign_height = rl_bls::isdlock_sign_height(cycle_height, is_llmq.dkg_interval, tip);
+        let inputs: Vec<rl_bls::IsdLockInput> = isd
+            .inputs
+            .iter()
+            .map(|op| rl_bls::IsdLockInput {
+                txid: *op.txid.as_bytes(),
+                index: op.vout,
+            })
+            .collect();
+        let txid = isd.txid.as_bytes();
 
-    // Pass 2: quorum from the DKG before last (offset dkgInterval — Core's
-    // second SelectQuorumForSigning call). Skipped below the offset (Core:
-    // startBlockHeight < 0 → no quorum).
-    if sign_height >= is_llmq.dkg_interval {
-        let prev_height = sign_height - is_llmq.dkg_interval;
-        let prev = sml
+        // Pass 1: quorum from the last DKG (offset 0 — Core's first
+        // SelectQuorumForSigning call in ProcessNewISDLock).
+        let quorums = self
+            .sml
             .quorums_at(
-                db,
-                headers,
+                self.db,
+                self.headers,
                 is_llmq.llmq_type,
-                u64::from(prev_height),
-                peers,
+                u64::from(sign_height),
+                self.peers,
             )
             .await
             .map_err(|source| IsdLockError::QuorumHistory {
-                height: u64::from(prev_height),
+                height: u64::from(sign_height),
                 source,
             })?;
-        if let Some(quorum_hash) = rl_bls::verify_isdlock_quorum(
-            is_llmq.llmq_type,
-            is_llmq.signing_pool,
+        let pass1 = rl_bls::IsdLockSignContext {
+            llmq_type: is_llmq.llmq_type,
+            pool_size: is_llmq.signing_pool,
             sign_height,
-            is_llmq.dkg_interval,
-            &inputs,
-            txid,
-            &isd.signature,
-            &prev,
-        ) {
+            sign_offset: 0,
+        };
+        if let Some(quorum_hash) =
+            rl_bls::verify_isdlock_quorum(&pass1, &inputs, txid, &isd.signature, &quorums)
+        {
             return Ok(IsdLockCheck::Verified { quorum_hash });
         }
-    }
 
-    Ok(IsdLockCheck::Rejected)
+        // Pass 2: quorum from the DKG before last (offset dkgInterval — Core's
+        // second SelectQuorumForSigning call). Skipped below the offset (Core:
+        // startBlockHeight < 0 → no quorum).
+        if sign_height >= is_llmq.dkg_interval {
+            let prev_height = sign_height - is_llmq.dkg_interval;
+            let prev = self
+                .sml
+                .quorums_at(
+                    self.db,
+                    self.headers,
+                    is_llmq.llmq_type,
+                    u64::from(prev_height),
+                    self.peers,
+                )
+                .await
+                .map_err(|source| IsdLockError::QuorumHistory {
+                    height: u64::from(prev_height),
+                    source,
+                })?;
+            if let Some(quorum_hash) = rl_bls::verify_isdlock_quorum(
+                &rl_bls::IsdLockSignContext {
+                    llmq_type: is_llmq.llmq_type,
+                    pool_size: is_llmq.signing_pool,
+                    sign_height,
+                    sign_offset: is_llmq.dkg_interval,
+                },
+                &inputs,
+                txid,
+                &isd.signature,
+                &prev,
+            ) {
+                return Ok(IsdLockCheck::Verified { quorum_hash });
+            }
+        }
+
+        Ok(IsdLockCheck::Rejected)
+    }
 }

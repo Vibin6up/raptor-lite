@@ -13,7 +13,9 @@
 //! 4. the §3.9 sign-height rule and the structural preverify.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use rl_bls::{IsdLockInput, Quorum, isdlock_sign_height, verify_isdlock_quorum};
+use rl_bls::{
+    IsdLockInput, IsdLockSignContext, Quorum, isdlock_sign_height, verify_isdlock_quorum,
+};
 use rl_p2p::finality::IsdLock;
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_spv::mempool::islock::{IsdLockCheck, IsdLockPreVerifyError, preverify_isdlock};
@@ -179,6 +181,18 @@ fn all_vectors_decode_and_roundtrip() {
     }
 }
 
+/// A pass-1 [`IsdLockSignContext`] (offset 0) for the regtest InstantSend
+/// llmq with a pool of `pool_size` quorums — every offline verification in
+/// this file runs the production selection + verify path with it.
+fn ctx(pool_size: usize, sign_height: u32) -> IsdLockSignContext {
+    IsdLockSignContext {
+        llmq_type: REGTEST_IS_TYPE,
+        pool_size,
+        sign_height,
+        sign_offset: 0,
+    }
+}
+
 /// Which of `quorums` signed `isd`? Verifies against each quorum
 /// individually (single-candidate pool ⇒ direct pk check through the
 /// production selection + verify path).
@@ -192,10 +206,7 @@ fn find_signer<'a>(
         .iter()
         .find(|q| {
             verify_isdlock_quorum(
-                REGTEST_IS_TYPE,
-                1,
-                sign_height,
-                0,
+                &ctx(1, sign_height),
                 inputs,
                 isd.txid.as_bytes(),
                 &isd.signature,
@@ -262,10 +273,7 @@ fn offline_verification_of_all_vectors() {
         let inputs = to_inputs(&isd);
         assert!(
             verify_isdlock_quorum(
-                REGTEST_IS_TYPE,
-                REGTEST_IS_POOL,
-                sign_height,
-                0,
+                &ctx(REGTEST_IS_POOL, sign_height),
                 &inputs,
                 isd.txid.as_bytes(),
                 &isd.signature,
@@ -288,10 +296,7 @@ fn flipped_bytes_are_rejected() {
     let signer = find_signer(&quorums, &isd, &inputs, sign_height);
     assert!(
         verify_isdlock_quorum(
-            REGTEST_IS_TYPE,
-            1,
-            sign_height,
-            0,
+            &ctx(1, sign_height),
             &inputs,
             isd.txid.as_bytes(),
             &isd.signature,
@@ -306,10 +311,7 @@ fn flipped_bytes_are_rejected() {
     bad_sig[0] ^= 0x01;
     assert!(
         verify_isdlock_quorum(
-            REGTEST_IS_TYPE,
-            1,
-            sign_height,
-            0,
+            &ctx(1, sign_height),
             &inputs,
             isd.txid.as_bytes(),
             &bad_sig,
@@ -324,10 +326,7 @@ fn flipped_bytes_are_rejected() {
     txid[16] ^= 0x01;
     assert!(
         verify_isdlock_quorum(
-            REGTEST_IS_TYPE,
-            1,
-            sign_height,
-            0,
+            &ctx(1, sign_height),
             &inputs,
             &txid,
             &isd.signature,
@@ -342,10 +341,7 @@ fn flipped_bytes_are_rejected() {
     flipped_inputs[0].txid[0] ^= 0x01;
     assert!(
         verify_isdlock_quorum(
-            REGTEST_IS_TYPE,
-            1,
-            sign_height,
-            0,
+            &ctx(1, sign_height),
             &flipped_inputs,
             isd.txid.as_bytes(),
             &isd.signature,
@@ -395,15 +391,15 @@ fn sign_height_rule() {
 fn preverify_rejects_malformed_locks() {
     let good = IsdLock {
         version: 1,
-        inputs: vec![OutPoint1()],
-        txid: Hash256_ones(),
-        cycle_hash: Hash256_ones(),
+        inputs: vec![out_point1()],
+        txid: hash256_ones(),
+        cycle_hash: hash256_ones(),
         signature: [0u8; 96],
     };
     assert_eq!(preverify_isdlock(&good), Ok(()));
 
     let null_txid = IsdLock {
-        txid: Hash256_zeros(),
+        txid: hash256_zeros(),
         ..good
     };
     assert_eq!(
@@ -421,7 +417,7 @@ fn preverify_rejects_malformed_locks() {
     );
 
     let dup_inputs = IsdLock {
-        inputs: vec![OutPoint1(), OutPoint1()],
+        inputs: vec![out_point1(), out_point1()],
         ..good
     };
     assert_eq!(
@@ -430,18 +426,18 @@ fn preverify_rejects_malformed_locks() {
     );
 }
 
-fn OutPoint1() -> rl_primitives::tx::OutPoint {
+fn out_point1() -> rl_primitives::tx::OutPoint {
     rl_primitives::tx::OutPoint {
-        txid: Hash256_ones(),
+        txid: hash256_ones(),
         vout: 0,
     }
 }
 
-fn Hash256_ones() -> rl_primitives::hash::Hash256 {
+fn hash256_ones() -> rl_primitives::hash::Hash256 {
     rl_primitives::hash::Hash256::from_stored([0x01u8; 32])
 }
 
-fn Hash256_zeros() -> rl_primitives::hash::Hash256 {
+fn hash256_zeros() -> rl_primitives::hash::Hash256 {
     rl_primitives::hash::Hash256::from_stored([0x00u8; 32])
 }
 
