@@ -1,0 +1,7 @@
+# P3-T2 — regtest harness: one run root per worktree
+tools/regtest/rl_env.py
+.cards/P3-T2.owns
+# Python bytecode emitted when the gate runs py-syntax on rl_env.py.
+# Gitignored, but the gate's changed_files enumerates ignored untracked files
+# too — declare it so owned_check passes (same as P3-T1.owns).
+tools/regtest/__pycache__/**
