@@ -1,0 +1,10 @@
+# P3-B1-2 — ledger: locks, conflicts, drops, reorg, coin flags
+crates/rl-wallet/src/ledger/**
+crates/rl-wallet/Cargo.toml
+crates/rl-store/src/migrations/**
+crates/rl-store/tests/migrations.rs
+crates/rl-wallet/tests/ledger_core.rs
+crates/rl-wallet/tests/ledger_props.rs
+crates/rl-wallet/tests/ledger_props.proptest-regressions
+.cards/P3-B1-1.owns
+Cargo.lock
