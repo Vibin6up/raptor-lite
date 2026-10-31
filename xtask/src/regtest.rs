@@ -20,21 +20,27 @@ const VERBS: &[&str] = &[
     "mine",
     "fund",
     "mocktime",
+    "spork",
+    "mode",
+    "invalidate",
+    "reconsider",
+    "rpc",
     "create-asset",
     "mint-asset",
     "send-asset",
     "e2e",
 ];
 
+const VERB_LIST: &str = "up|down|status|mine|fund|mocktime|spork|mode|invalidate|reconsider|\
+rpc|create-asset|mint-asset|send-asset|e2e";
+
 pub fn run(rest: &[String]) -> Result<(), String> {
-    let verb = rest.first().map(String::as_str).ok_or_else(|| {
-        "regtest: missing verb (up|down|status|mine|fund|mocktime|create-asset|send-asset|e2e)"
-            .to_string()
-    })?;
+    let verb = rest
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| format!("regtest: missing verb ({VERB_LIST})"))?;
     if !VERBS.contains(&verb) {
-        return Err(format!(
-            "regtest: unknown verb `{verb}` (up|down|status|mine|fund|mocktime|create-asset|send-asset|e2e)"
-        ));
+        return Err(format!("regtest: unknown verb `{verb}` ({VERB_LIST})"));
     }
     let root = paths::repo_root()?;
     let script = root.join("tools").join("regtest").join("rl_env.py");

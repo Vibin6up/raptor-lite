@@ -18,6 +18,22 @@ Verbs (dispatched by `cargo xtask regtest <verb>` — xtask/src/regtest.rs):
   mine N              mine N blocks on the faucet
   fund ADDR AMT       faucet sends AMT RTM to ADDR (reports IS lock if it gets one)
   mocktime SECS       advance chain time by SECS from the tip on all nodes (0 = real time)
+  spork NAME|ID on|off
+                      toggle a supported spork on node0 (which holds the
+                      regtest spork key): SPORK_2_INSTANTSEND_ENABLED (10001)
+                      or SPORK_19_CHAINLOCKS_ENABLED (10018); on=0,
+                      off=4070908800; wait until every node's `spork show`
+                      agrees (fail after 60 s)
+  mode mainnet|full   mainnet = sporks 2+19 off (mainnet today); full = both
+                      on (the default)
+  invalidate HASH     invalidateblock on node0, then wait until every node
+                      agrees on the tip (fail after 60 s)
+  reconsider HASH     reconsiderblock on node0, then wait until every node
+                      agrees on the tip (fail after 60 s)
+  rpc IDX METHOD [JSON...]
+                      print the JSON result of a (read-mostly) RPC on node
+                      IDX; stop/spork/invalidateblock/reconsiderblock are
+                      refused here (use the dedicated verbs)
   create-asset NAME   create a root asset owned by the faucet (opts below)
   mint-asset ASSETID  mint the asset's `amount` to its target — the
                       prerequisite for send-asset (create only writes metadata)
@@ -46,6 +62,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from typing import NoReturn
 
 PINNED_COMMIT = "458a069327298fa10e4d5058369f935624e9ff6f"  # develop @ 458a069 (protocol 70220)
 COMMIT_SHORT = PINNED_COMMIT[:7]
@@ -74,6 +91,23 @@ ASSET_CHAIN_HEIGHT = 830
 # dkgInterval blocks, and the quorum commitment is mined inside the window
 # (dkgMiningWindowStart/End = stages 10..18).
 LLMQ_TEST_DKG_INTERVAL = 30
+# `spork` verb: the two sporks the harness may toggle, by name and by SporkId
+# (src/spork.h). Node0 (the controller) holds the regtest spork key, so only
+# it can sign spork updates (CSporkManager::UpdateSpork signs + relays).
+SPORK_OFF_TS = 4070908800  # "off" = year 2100: IsSporkActive is value < AdjustedTime
+SUPPORTED_SPORKS = {
+    "SPORK_2_INSTANTSEND_ENABLED": 10001,
+    "SPORK_19_CHAINLOCKS_ENABLED": 10018,
+}
+# `rpc` verb is a read-mostly passthrough; env-mutating methods stay on their
+# dedicated verbs, which own the convergence waits (and `stop` on `down`).
+REFUSED_RPC_METHODS = {
+    "stop": "use `xtask regtest down`",
+    "spork": "use the `spork`/`mode` verbs",
+    "invalidateblock": "use the `invalidate` verb",
+    "reconsiderblock": "use the `reconsider` verb",
+}
+CONVERGE_TIMEOUT_S = 60
 
 SHUTDOWN = [False]
 
@@ -84,7 +118,7 @@ def log(msg):
     print("[%s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
 
 
-def die(msg, code=1):
+def die(msg, code=1) -> NoReturn:
     log("ERROR: " + msg)
     sys.exit(code)
 
@@ -718,6 +752,13 @@ def cmd_status():
             tip = faucet_rpc(envj, "getbestblockhash", timeout=10)
             blk = faucet_rpc(envj, "getblock", tip, timeout=10)
             qlist = faucet_rpc(envj, "quorum", "list", timeout=10)
+            # Live spork state, not the `up`-time snapshot: the spork/mode
+            # verbs change values after the env json is written. Same active
+            # rule as write_env_json (IsSporkActive: value < AdjustedTime;
+            # under mocktime that is the mocked clock stored in the json).
+            sp = faucet_rpc(envj, "spork", "show", timeout=10)
+            mt = envj.get("mocktime")
+            adj = int(mt) if mt else int(time.time())
             info.update(
                 {
                     "height": height,
@@ -725,7 +766,7 @@ def cmd_status():
                     "tip_chainlock": bool(blk.get("chainlock")),
                     "quorums_llmq_test": qlist.get("llmq_test"),
                     "faucet_balance": f.get("balance"),
-                    "sporks_enabled": envj.get("sporks_enabled"),
+                    "sporks_enabled": sorted(k for k, v in sp.items() if v < adj),
                 }
             )
         except Exception as e:  # node answering slowly / RPC hiccup
@@ -797,6 +838,197 @@ def cmd_mocktime(args):
     atomic_write_json(ENV_JSON, fresh)
     log("mocktime set to %s on %d node(s)" % (target, len(envj["nodes"])))
     print("mocktime=%d" % target, flush=True)
+    return 0
+
+
+# ------------------------------------------ P3-T1: spork / mode / reorg / rpc
+
+def resolve_spork(name_or_id):
+    """Accept a supported spork by name or by SporkId; die on anything else.
+
+    Argument parsing only (no env access), so it is testable without nodes.
+    """
+    s = str(name_or_id).strip()
+    if s in SUPPORTED_SPORKS:
+        return s
+    if s.isdigit():
+        for name, spid in SUPPORTED_SPORKS.items():
+            if spid == int(s):
+                return name
+    die(
+        "unsupported spork %r (supported: %s)"
+        % (
+            s,
+            ", ".join(
+                "%s (%d)" % (n, i)
+                for n, i in sorted(SUPPORTED_SPORKS.items(), key=lambda kv: kv[1])
+            ),
+        )
+    )
+
+
+def spork_target_value(state):
+    """on -> 0 (always active); off -> SPORK_OFF_TS (year 2100, never active)."""
+    if state == "on":
+        return 0
+    if state == "off":
+        return SPORK_OFF_TS
+    die("spork state must be 'on' or 'off' (got %r)" % state)
+
+
+def parse_rpc_json_args(strings):
+    """`rpc` arguments: try JSON first (numbers/bools/objects/arrays), else string."""
+    out = []
+    for a in strings:
+        try:
+            out.append(json.loads(a))
+        except ValueError:
+            out.append(a)
+    return out
+
+
+def node_rpc(envj, idx, method, *params, **kw):
+    for n in envj["nodes"]:
+        if n["idx"] == idx:
+            return rpc(n["rpc_port"], n["rpc_user"], n["rpc_password"], method, *params, **kw)
+    die(
+        "node %d not in %s (have nodes %s)"
+        % (idx, ENV_JSON, ", ".join(str(n["idx"]) for n in envj["nodes"]))
+    )
+
+
+def all_nodes_agree(envj, method, params=(), deadline=CONVERGE_TIMEOUT_S, label=""):
+    """Poll `method` on every node until all results agree (or die after deadline).
+
+    Port of the framework's wait_for_sporks_same pattern: the signed spork
+    broadcast (CSporkMessage::Relay) and block relay take a couple of seconds
+    to reach every peer in the mesh, so poll until the whole mesh reports the
+    same value instead of trusting node0's first answer.
+    """
+    t0 = time.monotonic()
+    last = None
+    while time.monotonic() - t0 < deadline:
+        try:
+            vals = [
+                json.dumps(
+                    rpc(n["rpc_port"], n["rpc_user"], n["rpc_password"], method, *params, timeout=10),
+                    sort_keys=True,
+                    default=str,
+                )
+                for n in envj["nodes"]
+            ]
+            if len(set(vals)) == 1:
+                return json.loads(vals[0])
+            last = vals
+        except Exception:
+            last = None  # slow answer / node mid-processing: keep polling
+        time.sleep(1)
+    die("%s: nodes did not agree within %ds (last reads: %s)" % (label or method, deadline, last))
+
+
+def refresh_sporks_json():
+    """Recompute the env json's sporks_enabled from node0's live `spork show`.
+
+    Same active rule as write_env_json: Core's IsSporkActive is value <
+    AdjustedTime, and under mocktime the adjusted time IS the mocked clock
+    stored in the env json (reloaded from disk: a verb just above may have
+    advanced it).
+    """
+    fresh = load_env_json()
+    if fresh is None:
+        return
+    sp = faucet_rpc(fresh, "spork", "show")
+    mt = fresh.get("mocktime")
+    adj = int(mt) if mt else int(time.time())
+    fresh["sporks_enabled"] = sorted(k for k, v in sp.items() if v < adj)
+    atomic_write_json(ENV_JSON, fresh)
+    return fresh["sporks_enabled"]
+
+
+def cmd_spork(args):
+    if len(args) != 2:
+        die("usage: spork <name|id> on|off")
+    name = resolve_spork(args[0])
+    value = spork_target_value(args[1])
+    envj = require_env_json()
+    # Advance the mocked clock BEFORE signing: a spork message is only
+    # accepted by peers if its nTimeSigned is STRICTLY newer than the one
+    # stored for the same id+signer (CSporkManager::ProcessSpork, spork.cpp —
+    # equal timestamps log "seen" and drop the message). The env's clock
+    # stays put after `up`, so without this bump every re-toggle after the
+    # first one dies on the peers. +1 s is monotonic and matches the
+    # per-block clock creep the rest of the harness runs on.
+    mock_bump(envj, 1)
+    faucet_rpc(envj, "spork", name, value)
+    log(
+        "spork %s -> %d on node0; waiting for all %d nodes to agree"
+        % (name, value, len(envj["nodes"]))
+    )
+    all_nodes_agree(envj, "spork", ("show",), label="spork %s" % name)
+    refresh_sporks_json()
+    log("spork %s %s — agreed on all nodes" % (name, args[1]))
+    print("spork %s %s — all %d nodes agree" % (name, args[1], len(envj["nodes"])), flush=True)
+    return 0
+
+
+def cmd_mode(args):
+    if len(args) != 1:
+        die("usage: mode mainnet|full")
+    mode = args[0]
+    if mode == "mainnet":
+        # mainnet today: InstantSend and ChainLocks are both off
+        plan = (("SPORK_2_INSTANTSEND_ENABLED", "off"), ("SPORK_19_CHAINLOCKS_ENABLED", "off"))
+    elif mode == "full":
+        plan = (("SPORK_2_INSTANTSEND_ENABLED", "on"), ("SPORK_19_CHAINLOCKS_ENABLED", "on"))
+    else:
+        die("mode must be 'mainnet' or 'full' (got %r)" % mode)
+    for name, state in plan:
+        cmd_spork([name, state])
+    on = mode == "full"
+    log("mode %s: sporks 2 and 19 %s" % (mode, "on" if on else "off"))
+    print("mode %s — sporks 2 and 19 %s" % (mode, "on" if on else "off"), flush=True)
+    return 0
+
+
+def _reorg_verb(args, verb, rpc_method):
+    if len(args) != 1:
+        die("usage: %s <blockhash>" % verb)
+    h = args[0].strip()
+    if len(h) != 64 or any(c not in "0123456789abcdefABCDEF" for c in h):
+        die("%s: blockhash must be 64 hex chars (got %r)" % (verb, args[0]))
+    envj = require_env_json()
+    log(
+        "%s %s on node0; waiting for all %d nodes to agree on the tip"
+        % (rpc_method, h[:16], len(envj["nodes"]))
+    )
+    faucet_rpc(envj, rpc_method, h)
+    tip = all_nodes_agree(envj, "getbestblockhash", label="%s %s" % (verb, h[:16]))
+    print("%s %s — all %d nodes agree on tip %s" % (verb, h, len(envj["nodes"]), tip), flush=True)
+    return 0
+
+
+def cmd_invalidate(args):
+    return _reorg_verb(args, "invalidate", "invalidateblock")
+
+
+def cmd_reconsider(args):
+    return _reorg_verb(args, "reconsider", "reconsiderblock")
+
+
+def cmd_rpc(args):
+    if len(args) < 2:
+        die("usage: rpc <node-index> <method> [json-args...]")
+    idx_s, method = args[0], args[1]
+    try:
+        idx = int(idx_s)
+    except ValueError:
+        die("rpc: node-index must be an integer (got %r)" % idx_s)
+    if method.lower() in REFUSED_RPC_METHODS:
+        die("rpc: refusing %r — %s" % (method, REFUSED_RPC_METHODS[method.lower()]))
+    envj = require_env_json()
+    params = parse_rpc_json_args(args[2:])
+    res = node_rpc(envj, idx, method, *params)
+    print(json.dumps(res, indent=2, default=str), flush=True)
     return 0
 
 
@@ -999,6 +1231,11 @@ def main():
         "mine": cmd_mine,
         "fund": cmd_fund,
         "mocktime": cmd_mocktime,
+        "spork": cmd_spork,
+        "mode": cmd_mode,
+        "invalidate": cmd_invalidate,
+        "reconsider": cmd_reconsider,
+        "rpc": cmd_rpc,
         "create-asset": cmd_create_asset,
         "mint-asset": cmd_mint_asset,
         "send-asset": cmd_send_asset,
@@ -1006,7 +1243,10 @@ def main():
     }
     fn = table.get(verb)
     if fn is None:
-        die("unknown verb %r (up|down|status|mine|fund|mocktime|create-asset|send-asset|e2e)" % verb)
+        die(
+            "unknown verb %r (up|down|status|mine|fund|mocktime|spork|mode|invalidate|"
+            "reconsider|rpc|create-asset|mint-asset|send-asset|e2e)" % verb
+        )
     return fn(rest)
 
 
