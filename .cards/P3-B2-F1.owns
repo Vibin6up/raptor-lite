@@ -1,0 +1,5 @@
+# P3-B2-F1 — rl-wallet: coin selection no-change fallback + required fix
+crates/rl-wallet/src/coinselect/**
+crates/rl-wallet/tests/coinselect.rs
+.cards/P3-B2.owns
+.cards/P3-B2-F1.owns

@@ -1,0 +1,28 @@
+# P3-A1-F1 — fix: quorum order docs and pool-size pin (A1-R F1, t_66d5f926)
+#
+# P3-A1-R verdict F1 (blocking): the SML docs promise "newest first", but
+# Core's BuildQuorumsDiff (evo/simplifiedmns.cpp) walks a
+# std::set<(llmqType, quorumHash)>, so wire order is (type, stored hash
+# bytes) ascending and carries no recency — on mainnet the newest type-1
+# quorum sits at index 16 of 24. This card corrects the docs (sml/mod.rs +
+# sml/sync.rs), drops the false .reverse()+insert(0) pair (they cancelled
+# to wire order anyway), and pins wire order + the type-2 pool size (4 =
+# signingActiveQuorumCount, the §3.9 pool) in sml_vectors.rs.
+#
+# Inherited scope: the full A1-1..A1-3 stacked tree (this branch carries
+# those commits; the globs below cover every file it changes vs main).
+# This card edits only crates/rl-spv/src/sml/{mod,sync}.rs,
+# crates/rl-spv/tests/sml_vectors.rs, and this file.
+crates/rl-spv/src/bin/sml_probe.rs
+crates/rl-spv/src/sml/**
+crates/rl-spv/src/store/migrations.rs
+crates/rl-spv/tests/sml_history.rs
+crates/rl-spv/tests/sml_sync.rs
+crates/rl-spv/tests/sml_vectors.rs
+crates/rl-spv/Cargo.toml
+Cargo.lock
+docs/spec/ERRATA.md
+.cards/P3-A1-1.owns
+.cards/P3-A1-2.owns
+.cards/P3-A1-3.owns
+.cards/P3-A1-F1.owns

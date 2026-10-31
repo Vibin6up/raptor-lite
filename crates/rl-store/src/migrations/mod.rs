@@ -6,6 +6,7 @@
 //! good version.
 
 pub mod v1_initial;
+pub mod v2_ledger;
 
 use rusqlite::Connection;
 
@@ -21,7 +22,7 @@ pub struct Migration {
 }
 
 /// All migrations, in ascending version order.
-pub const MIGRATIONS: &[Migration] = &[v1_initial::MIGRATION];
+pub const MIGRATIONS: &[Migration] = &[v1_initial::MIGRATION, v2_ledger::MIGRATION];
 
 const SCHEMA_VERSION_DDL: &str = "
 CREATE TABLE IF NOT EXISTS schema_version (

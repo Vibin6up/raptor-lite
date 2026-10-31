@@ -8,6 +8,7 @@ description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLo
 [dependencies]
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 rl-p2p = { path = "../rl-p2p", version = "0.0.0" }
+rl-bls = { path = "../rl-bls", version = "0.0.0" } # P3-A1-1: SML quorum history (rl_bls::Quorum)
 rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
@@ -24,6 +25,10 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "rt-multi-thread
 # (real GhostRider hashing). Also used by the dev smoke test in
 # tests/pow_policy.rs.
 rl-ghostrider = { path = "../rl-ghostrider", version = "0.0.0" }
+# P3-A4-2: caller-supplied RNG for the scan privacy policy (bloom::policy) —
+# random nTweak per load + decoy hash160s. Already allowlisted
+# (deps-allowlist.toml) and already in Cargo.lock via rl-wallet; no new dep.
+rand = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -8,14 +8,20 @@ description = "Keychain (BIP39/32/44), ledger, balances, coin selection, tx buil
 [dependencies]
 thiserror = { workspace = true }
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
+rl-store = { path = "../rl-store", version = "0.0.0" }
+rusqlite = { workspace = true }
 bip39 = { workspace = true }
 secp256k1 = { workspace = true }
 bitcoin = { workspace = true }
 rand = { workspace = true }
 
-# Vector tests parse test-vectors/keys/*.json (see tests/keys_vectors.rs).
+# Vector tests parse test-vectors/keys/*.json (see tests/keys_vectors.rs);
+# ledger tests reach through Ledger::db() to seed addresses (see
+# tests/ledger_core.rs); ledger property tests use proptest (tests/ledger_props.rs).
 [dev-dependencies]
 serde_json = { workspace = true }
+rusqlite = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

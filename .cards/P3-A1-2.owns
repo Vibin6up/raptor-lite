@@ -1,0 +1,9 @@
+# P3-A1-2 — SML fetcher, sync and persistence (A1-1's lines plus the store/test rows)
+crates/rl-spv/src/sml/**
+crates/rl-spv/tests/sml_vectors.rs
+crates/rl-spv/Cargo.toml
+Cargo.lock
+.cards/P3-A1-1.owns
+docs/spec/ERRATA.md
+crates/rl-spv/src/store/migrations.rs
+crates/rl-spv/tests/sml_sync.rs

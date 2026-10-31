@@ -1,0 +1,7 @@
+# P3-A1-1 — rl-spv SML: verify and apply mnlistdiff (pure functions)
+crates/rl-spv/src/sml/**
+crates/rl-spv/Cargo.toml
+crates/rl-spv/tests/sml_vectors.rs
+Cargo.lock
+.cards/P3-A1-1.owns
+docs/spec/ERRATA.md
