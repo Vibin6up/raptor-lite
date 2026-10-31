@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use rl_p2p::cmd::Command as P2PCommand;
 use rl_p2p::discovery::{FilterLoad, InvType};
@@ -33,7 +33,7 @@ use rl_p2p::framing::{Frame, HEADER_SIZE};
 use rl_p2p::mn::GetMnListD;
 use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{
-    decode_version, mn_auth_challenge, new_nonce, version_payload, PeerInfo,
+    PeerInfo, decode_version, mn_auth_challenge, new_nonce, version_payload,
 };
 use rl_p2p::session::{Address, CService};
 use rl_primitives::address::Address as LAddress;
@@ -256,9 +256,14 @@ fn pre_scan(dir: &Path) -> BTreeMap<String, usize> {
                 continue;
             }
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            let Some((cmd, n)) = stem.rsplit_once('-') else { continue };
-            let Some(n) = n.parse::<usize>().ok() else { continue };
-            *m.entry(cmd.to_string()).or_insert(0) = (*m.entry(cmd.to_string()).or_insert(0)).max(n);
+            let Some((cmd, n)) = stem.rsplit_once('-') else {
+                continue;
+            };
+            let Some(n) = n.parse::<usize>().ok() else {
+                continue;
+            };
+            *m.entry(cmd.to_string()).or_insert(0) =
+                (*m.entry(cmd.to_string()).or_insert(0)).max(n);
         }
     }
     for v in m.values_mut() {
@@ -387,7 +392,8 @@ fn getdata_payload(items: &[(u32, &Hash256)]) -> Vec<u8> {
 /// sequentially per connection, so a pong after a command is a clean sync point
 /// (the node has processed everything queued before it).
 fn sync_pong(conn: &mut Conn, magic: [u8; 4], nonce: u64) {
-    conn.send(magic, "ping", &nonce.to_le_bytes()).expect("sync ping");
+    conn.send(magic, "ping", &nonce.to_le_bytes())
+        .expect("sync ping");
     let p = conn
         .wait_for(&["pong"], Duration::from_secs(15))
         .expect("sync pong wait")
@@ -502,7 +508,17 @@ fn pmt_extract(total: u32, hashes: &[Hash256], bits: &[u8]) -> Vec<(u32, Hash256
     let mut n_hash_used = 0usize;
     let mut v_match: Vec<Hash256> = Vec::new();
     let mut v_index: Vec<u32> = Vec::new();
-    traverse(n_height, 0, &mut n_bits_used, &mut n_hash_used, total, hashes, bits, &mut v_match, &mut v_index);
+    traverse(
+        n_height,
+        0,
+        &mut n_bits_used,
+        &mut n_hash_used,
+        total,
+        hashes,
+        bits,
+        &mut v_match,
+        &mut v_index,
+    );
     v_index.into_iter().zip(v_match).collect()
 }
 
@@ -565,14 +581,19 @@ fn traverse(
 
 /// Decode a merkleblock payload and extract the txids its PMT marks matched.
 fn mbt_matches(payload: &[u8]) -> Vec<Hash256> {
-    let p = Payload::decode(&P2PCommand::new("merkleblock").expect("mb"), payload).expect("mb decode");
+    let p =
+        Payload::decode(&P2PCommand::new("merkleblock").expect("mb"), payload).expect("mb decode");
     let Payload::MerkleBlock(mb) = p else {
         panic!("merkleblock payload decoded to non-MerkleBlock");
     };
-    pmt_extract(mb.mtree.total_transactions, &mb.mtree.hashes, &mb.mtree.node_flags)
-        .into_iter()
-        .map(|(_, h)| h)
-        .collect()
+    pmt_extract(
+        mb.mtree.total_transactions,
+        &mb.mtree.hashes,
+        &mb.mtree.node_flags,
+    )
+    .into_iter()
+    .map(|(_, h)| h)
+    .collect()
 }
 
 /// Walk the block's txs (non-coinbase first) for a P2PKH output; return
@@ -589,8 +610,12 @@ fn find_p2pkh_output(node: &Node, txids: &[String]) -> Option<(String, [u8; 20])
     };
     for i in order {
         let txid = &txids[i];
-        let tx = node_rpc(node, "getrawtransaction", &[serde_json::json!(txid), serde_json::json!(true)])
-            .ok()?;
+        let tx = node_rpc(
+            node,
+            "getrawtransaction",
+            &[serde_json::json!(txid), serde_json::json!(true)],
+        )
+        .ok()?;
         for vout in tx["vout"].as_array()? {
             let hex = vout["scriptPubKey"]["hex"].as_str()?;
             // P2PKH: OP_DUP OP_HASH160 PUSH20 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
@@ -634,14 +659,16 @@ fn regtest_wire_effect() {
         eprintln!("SKIP regtest_wire_effect: env has no role:smartnode node");
         return;
     };
-    let tip_h: u64 =
-        match node_rpc(&smart, "getblockcount", &[]).ok().and_then(|v| v.as_u64()) {
-            Some(h) if h > 0 => h,
-            _ => {
-                eprintln!("SKIP regtest_wire_effect: smartnode unreachable");
-                return;
-            }
-        };
+    let tip_h: u64 = match node_rpc(&smart, "getblockcount", &[])
+        .ok()
+        .and_then(|v| v.as_u64())
+    {
+        Some(h) if h > 0 => h,
+        _ => {
+            eprintln!("SKIP regtest_wire_effect: smartnode unreachable");
+            return;
+        }
+    };
     let magic = Params::REGTEST.magic;
     let genesis = Params::REGTEST.genesis_hash;
     let dir = regtest_wire_dir();
@@ -654,7 +681,8 @@ fn regtest_wire_effect() {
     // ---------- connect + handshake ----------
     let mut stream = connect("127.0.0.1", smart.p2p_port).expect("connect smartnode");
     let peer_endpoint = parse_endpoint("127.0.0.1", smart.p2p_port);
-    let (peer_raw, _info, _nonce) = handshake(&mut stream, magic, peer_endpoint).expect("handshake");
+    let (peer_raw, _info, _nonce) =
+        handshake(&mut stream, magic, peer_endpoint).expect("handshake");
     let mut conn = Conn {
         stream,
         counters: pre_scan(&dir),
@@ -662,12 +690,7 @@ fn regtest_wire_effect() {
         seen: BTreeMap::new(),
         lock_inv_items: 0,
     };
-    let vf = Frame::new(
-        magic,
-        P2PCommand::new("version").expect("v"),
-        peer_raw,
-    )
-    .expect("v frame");
+    let vf = Frame::new(magic, P2PCommand::new("version").expect("v"), peer_raw).expect("v frame");
     conn.save(&vf);
 
     // ---------- 1. version: getpeerinfo shows our subversion, protocol, relay ----------
@@ -676,7 +699,12 @@ fn regtest_wire_effect() {
         .as_array()
         .expect("peers array")
         .iter()
-        .find(|p| p["subver"].as_str().map(|s| s.contains(UA)).unwrap_or(false))
+        .find(|p| {
+            p["subver"]
+                .as_str()
+                .map(|s| s.contains(UA))
+                .unwrap_or(false)
+        })
         .expect("our peer not in getpeerinfo");
     // Fork (Dash-era) getpeerinfo field names: `subver`, `relaytxes` —
     // NOT Bitcoin's `subversion`/`relay`.
@@ -700,12 +728,17 @@ fn regtest_wire_effect() {
     );
 
     // ---------- 2. ping: the pong carries our nonce ----------
-    conn.send(magic, "ping", &PING_EFFECT.to_le_bytes()).expect("ping");
+    conn.send(magic, "ping", &PING_EFFECT.to_le_bytes())
+        .expect("ping");
     let pong = conn
         .wait_for(&["pong"], Duration::from_secs(15))
         .expect("pong wait")
         .expect("no pong to our ping");
-    assert_eq!(pong.payload, PING_EFFECT.to_le_bytes(), "pong must carry our nonce");
+    assert_eq!(
+        pong.payload,
+        PING_EFFECT.to_le_bytes(),
+        "pong must carry our nonce"
+    );
     println!("  ping: pong carries our nonce {PING_EFFECT:#x}");
 
     // ---------- 3. getheaders: locator returns the next headers; stop honoured ----------
@@ -725,9 +758,16 @@ fn regtest_wire_effect() {
     {
         let d = Payload::decode(&P2PCommand::new("headers").expect("h"), &hdrs.payload)
             .expect("decode headers");
-        let Payload::Headers(hs) = d else { panic!("headers payload type") };
+        let Payload::Headers(hs) = d else {
+            panic!("headers payload type")
+        };
         let want = (tip_h as usize).min(2000);
-        assert_eq!(hs.len(), want, "full getheaders: {} headers, chain {tip_h}", hs.len());
+        assert_eq!(
+            hs.len(),
+            want,
+            "full getheaders: {} headers, chain {tip_h}",
+            hs.len()
+        );
         let h1 = node_rpc(&smart, "getblockhash", &[json!(1)])
             .expect("getblockhash 1")
             .as_str()
@@ -748,7 +788,10 @@ fn regtest_wire_effect() {
             htip,
             "last header is not the tip"
         );
-        println!("  getheaders: {} headers returned, first=block1 last=tip", want);
+        println!(
+            "  getheaders: {} headers returned, first=block1 last=tip",
+            want
+        );
     }
     // 3b: stop hash — Core's loop pushes until pindex->GetBlockHash()==hashStop
     // and then breaks: the stop hash is INCLUSIVE (net_processing.cpp:3045-3050).
@@ -774,14 +817,19 @@ fn regtest_wire_effect() {
     {
         let d = Payload::decode(&P2PCommand::new("headers").expect("h"), &hdrs2.payload)
             .expect("decode headers2");
-        let Payload::Headers(hs2) = d else { panic!("headers payload type2") };
+        let Payload::Headers(hs2) = d else {
+            panic!("headers payload type2")
+        };
         assert_eq!(hs2.len(), stop_h as usize, "stopped getheaders length");
         assert_eq!(
             hs2[hs2.len() - 1].hash().to_display_hex(),
             stop_hash_disp,
             "stop hash not the last header (stop is inclusive)"
         );
-        println!("  getheaders: stop hash honoured — {} headers, last == block {stop_h} (inclusive)", hs2.len());
+        println!(
+            "  getheaders: stop hash honoured — {} headers, last == block {stop_h} (inclusive)",
+            hs2.len()
+        );
     }
 
     // ---------- 4. filterload / filterclear: filter holding a known element matches ----------
@@ -800,12 +848,14 @@ fn regtest_wire_effect() {
         .iter()
         .map(|t| t.as_str().expect("txid string").to_string())
         .collect();
-    let (known_txid, h160) = find_p2pkh_output(&smart, &txids)
-        .expect("no P2PKH output in the chosen block");
+    let (known_txid, h160) =
+        find_p2pkh_output(&smart, &txids).expect("no P2PKH output in the chosen block");
     let (fdata, n_keys) = bloom_filter(4, 0xcafe_babe, 32, &[h160]);
     println!(
         "  filter: block {blk_h} ({blk_hash_disp}): tx {known_txid}, hash160 {:?}, {}-byte filter ({} bits, k=4)",
-        h160, fdata.len(), n_keys
+        h160,
+        fdata.len(),
+        n_keys
     );
     let bh = Hash256::from_display_hex(&blk_hash_disp).expect("block hash");
 
@@ -818,11 +868,17 @@ fn regtest_wire_effect() {
     };
     let mut e = Encoder::new();
     fl.encode(&mut e).expect("filterload encode");
-    conn.send(magic, "filterload", &e.finish()).expect("filterload");
+    conn.send(magic, "filterload", &e.finish())
+        .expect("filterload");
     sync_pong(&mut conn, magic, PING_SYNC);
     std::thread::sleep(Duration::from_secs(2)); // grace for the peer-state update
 
-    conn.send(magic, "getdata", &getdata_payload(&[(INV_FILTERED_BLOCK, &bh)])).expect("getdata fb");
+    conn.send(
+        magic,
+        "getdata",
+        &getdata_payload(&[(INV_FILTERED_BLOCK, &bh)]),
+    )
+    .expect("getdata fb");
     let mb = conn
         .wait_for(&["merkleblock"], Duration::from_secs(20))
         .expect("mb wait")
@@ -831,7 +887,10 @@ fn regtest_wire_effect() {
     assert!(
         matched.iter().any(|h| h.to_display_hex() == known_txid),
         "filterload: block {blk_h} PMT did not mark {known_txid} matched (got {:?})",
-        matched.iter().map(|h| h.to_display_hex()).collect::<Vec<_>>()
+        matched
+            .iter()
+            .map(|h| h.to_display_hex())
+            .collect::<Vec<_>>()
     );
     println!("  filterload(nFlags=0): filtered getdata block {blk_h} — PMT matched {known_txid}");
 
@@ -839,8 +898,15 @@ fn regtest_wire_effect() {
     conn.send(magic, "filterclear", &[]).expect("filterclear");
     sync_pong(&mut conn, magic, PING_SYNC);
     std::thread::sleep(Duration::from_secs(2));
-    conn.send(magic, "getdata", &getdata_payload(&[(INV_FILTERED_BLOCK, &bh)])).expect("getdata fb2");
-    let mb2 = conn.wait_for(&["merkleblock"], Duration::from_secs(15)).expect("mb2 wait");
+    conn.send(
+        magic,
+        "getdata",
+        &getdata_payload(&[(INV_FILTERED_BLOCK, &bh)]),
+    )
+    .expect("getdata fb2");
+    let mb2 = conn
+        .wait_for(&["merkleblock"], Duration::from_secs(15))
+        .expect("mb2 wait");
     let cleared = match &mb2 {
         Some(f) => mbt_matches(&f.payload),
         None => Vec::new(), // Core serves no filtered block without a loaded filter (pfilter null)
@@ -865,10 +931,16 @@ fn regtest_wire_effect() {
     };
     let mut e2 = Encoder::new();
     fl2.encode(&mut e2).expect("filterload2 encode");
-    conn.send(magic, "filterload", &e2.finish()).expect("filterload2");
+    conn.send(magic, "filterload", &e2.finish())
+        .expect("filterload2");
     sync_pong(&mut conn, magic, PING_SYNC);
     std::thread::sleep(Duration::from_secs(2));
-    conn.send(magic, "getdata", &getdata_payload(&[(INV_FILTERED_BLOCK, &bh)])).expect("getdata fb3");
+    conn.send(
+        magic,
+        "getdata",
+        &getdata_payload(&[(INV_FILTERED_BLOCK, &bh)]),
+    )
+    .expect("getdata fb3");
     let mb3 = conn
         .wait_for(&["merkleblock"], Duration::from_secs(20))
         .expect("mb3 wait")
@@ -878,14 +950,19 @@ fn regtest_wire_effect() {
         matched3.iter().any(|h| h.to_display_hex() == known_txid),
         "filterload(nFlags=1): PMT did not mark {known_txid} matched"
     );
-    println!("  filterload(nFlags=1): accepted; filtered getdata block {blk_h} — PMT matched {known_txid}");
+    println!(
+        "  filterload(nFlags=1): accepted; filtered getdata block {blk_h} — PMT matched {known_txid}"
+    );
 
     // ---------- 5. mempool: with a filter loaded, a matching mempool tx is announced ----------
     let dest = LAddress::p2pkh(Hash160::from_stored(h160)).display(&Params::REGTEST);
     let out = xtask(&["regtest", "fund", &dest, "0.01"]).expect("xtask fund");
     let (funded_txid, is_locked) = parse_fund(&out);
     println!("  fund: {dest} 0.01 RTM → txid={funded_txid} instantlock={is_locked}");
-    assert!(!funded_txid.is_empty(), "could not parse funded txid from: {out}");
+    assert!(
+        !funded_txid.is_empty(),
+        "could not parse funded txid from: {out}"
+    );
     let _ = xtask(&["regtest", "mocktime", "300"]); // release the trickle gate for the announce
 
     conn.send(magic, "mempool", &[]).expect("mempool");
@@ -902,10 +979,7 @@ fn regtest_wire_effect() {
                     conn.save(&f);
                     // Decode every frame as an inv (fails fast on non-invs) so the
                     // match arm stays flat.
-                    match Payload::decode(
-                        &P2PCommand::new("inv").expect("inv"),
-                        &f.payload,
-                    ) {
+                    match Payload::decode(&P2PCommand::new("inv").expect("inv"), &f.payload) {
                         Ok(Payload::Inv(list)) if f.command.as_str() == "inv" => {
                             for i in &list {
                                 match i.inv_type {
@@ -956,14 +1030,22 @@ fn regtest_wire_effect() {
     // ---------- 6. getdata: each inv type we use returns the right object ----------
     // 6a: the funded tx → a `tx` frame with that txid
     let funded_hash = Hash256::from_display_hex(&funded_txid).expect("funded hash");
-    conn.send(magic, "getdata", &getdata_payload(&[(INV_TX, &funded_hash)])).expect("getdata tx");
+    conn.send(
+        magic,
+        "getdata",
+        &getdata_payload(&[(INV_TX, &funded_hash)]),
+    )
+    .expect("getdata tx");
     let txf = conn
         .wait_for(&["tx"], Duration::from_secs(20))
         .expect("tx wait")
         .expect("no tx frame for getdata(MSG_TX)");
     {
-        let d = Payload::decode(&P2PCommand::new("tx").expect("tx"), &txf.payload).expect("tx decode");
-        let Payload::Tx(tx) = d else { panic!("tx payload type") };
+        let d =
+            Payload::decode(&P2PCommand::new("tx").expect("tx"), &txf.payload).expect("tx decode");
+        let Payload::Tx(tx) = d else {
+            panic!("tx payload type")
+        };
         assert_eq!(
             tx.txid().to_display_hex(),
             funded_txid,
@@ -978,7 +1060,8 @@ fn regtest_wire_effect() {
     // round trip is the proof the frames exist to be verified.
     let mut fetched_locks: Vec<(u32, Hash256, String)> = Vec::new();
     for (t, h) in lock_items.iter().take(4) {
-        conn.send(magic, "getdata", &getdata_payload(&[(*t, h)])).expect("getdata lock");
+        conn.send(magic, "getdata", &getdata_payload(&[(*t, h)]))
+            .expect("getdata lock");
         let lf = conn
             .wait_for(&["islock", "isdlock"], Duration::from_secs(20))
             .expect("lock frame wait")
@@ -988,18 +1071,16 @@ fn regtest_wire_effect() {
                      net_processing.cpp:1870 should serve it (protocol.cpp:284-286)"
                 )
             });
-        let lock_txid = match Payload::decode(
-            &lf.command,
-            &lf.payload,
-        )
-        .expect("lock decode")
-        {
+        let lock_txid = match Payload::decode(&lf.command, &lf.payload).expect("lock decode") {
             Payload::IsLock(rl_p2p::finality::IsLockPayload::IsdLock(l)) => l.txid.to_display_hex(),
             Payload::IsLock(rl_p2p::finality::IsLockPayload::IsLock(l)) => l.txid.to_display_hex(),
             other => panic!("lock command {:?} decoded to {other:?}", lf.command),
         };
         fetched_locks.push((*t, *h, lock_txid.clone()));
-        println!("  getdata(inv type {t}) {h:?} → {} frame (lock txid {lock_txid})", lf.command.as_str());
+        println!(
+            "  getdata(inv type {t}) {h:?} → {} frame (lock txid {lock_txid})",
+            lf.command.as_str()
+        );
     }
     assert!(
         !fetched_locks.is_empty(),
@@ -1010,7 +1091,8 @@ fn regtest_wire_effect() {
         "none of the fetched lock frames covers the funded tx {funded_txid}"
     );
     let clsig_result = if let Some(h) = clsig_items.first() {
-        conn.send(magic, "getdata", &getdata_payload(&[(INV_CLSIG, h)])).expect("getdata clsig");
+        conn.send(magic, "getdata", &getdata_payload(&[(INV_CLSIG, h)]))
+            .expect("getdata clsig");
         let cf = conn
             .wait_for(&["clsig"], Duration::from_secs(20))
             .expect("clsig wait")
@@ -1025,8 +1107,9 @@ fn regtest_wire_effect() {
         };
         let cl = env["chainlock"].clone();
         let cl_h = cl["height"].as_i64().expect("env chainlock height");
-        let cl_bh = Hash256::from_display_hex(cl["block_hash"].as_str().expect("env chainlock hash"))
-            .expect("env chainlock hash parse");
+        let cl_bh =
+            Hash256::from_display_hex(cl["block_hash"].as_str().expect("env chainlock hash"))
+                .expect("env chainlock hash parse");
         assert_eq!(c.height as i64, cl_h, "clsig height vs env chainlock");
         assert_eq!(c.block_hash, cl_bh, "clsig block hash vs env chainlock");
         println!(
@@ -1045,7 +1128,9 @@ fn regtest_wire_effect() {
         // Soft: the best chainlock is pushed to mempool-requesters
         // (net_processing.cpp:4580-4585); if none arrived in the inv batch we
         // recorded, record why and move on.
-        eprintln!("  NOTE: no CLSIG inv item in the mempool batch — clsig round trip not exercised this run");
+        eprintln!(
+            "  NOTE: no CLSIG inv item in the mempool batch — clsig round trip not exercised this run"
+        );
         None
     };
 
@@ -1062,7 +1147,8 @@ fn regtest_wire_effect() {
     };
     let mut ge = Encoder::new();
     g.encode(&mut ge).expect("getmnlistd encode");
-    conn.send(magic, "getmnlistd", &ge.finish()).expect("getmnlistd");
+    conn.send(magic, "getmnlistd", &ge.finish())
+        .expect("getmnlistd");
     let md = conn
         .wait_for(&["mnlistdiff"], Duration::from_secs(20))
         .expect("mnlistdiff wait")
@@ -1076,9 +1162,7 @@ fn regtest_wire_effect() {
         };
         assert_eq!(m.base_block_hash, Hash256::ZERO, "mnlistdiff base echo");
         assert_eq!(m.block_hash, tip_hash, "mnlistdiff target echo");
-        println!(
-            "  getmnlistd: mnlistdiff echoes base=0 (full list) and target={tip_hash_disp}"
-        );
+        println!("  getmnlistd: mnlistdiff echoes base=0 (full list) and target={tip_hash_disp}");
     }
 
     // ---------- 8. getsporks: spork messages come back ----------
@@ -1089,10 +1173,7 @@ fn regtest_wire_effect() {
         match conn.read_frame().expect("read spork frame") {
             Some(f) => {
                 conn.save(&f);
-                match Payload::decode(
-                    &P2PCommand::new("spork").expect("sp"),
-                    &f.payload,
-                ) {
+                match Payload::decode(&P2PCommand::new("spork").expect("sp"), &f.payload) {
                     Ok(Payload::Spork(s)) if f.command.as_str() == "spork" => {
                         spork_frames.push((s.spork_id, s.value));
                     }
@@ -1139,7 +1220,9 @@ fn regtest_wire_effect() {
     // ---------- 9. getaddr: an addr reply, or Core's rule for why not ----------
     conn.send(magic, "getaddr", &[]).expect("getaddr");
     let _ = xtask(&["regtest", "mocktime", "300"]); // release the trickle gate if closed
-    let addr_f = conn.wait_for(&["addr"], Duration::from_secs(25)).expect("addr wait");
+    let addr_f = conn
+        .wait_for(&["addr"], Duration::from_secs(25))
+        .expect("addr wait");
     let (addr_elicited, addr_n) = match &addr_f {
         Some(f) => {
             let d = Payload::decode(&P2PCommand::new("addr").expect("addr"), &f.payload)
@@ -1219,8 +1302,11 @@ fn regtest_wire_effect() {
         }
     });
     let mp = dir.join("wire_effect_manifest.json");
-    std::fs::write(&mp, serde_json::to_string_pretty(&manifest).expect("manifest json"))
-        .expect("write manifest");
+    std::fs::write(
+        &mp,
+        serde_json::to_string_pretty(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
     println!("  manifest -> {}", mp.display());
     println!("regtest_wire_effect: all outbound effects proven");
 }
