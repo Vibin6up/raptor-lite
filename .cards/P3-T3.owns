@@ -1,0 +1,9 @@
+# P3-T3 — agent-cli: live lookups for workers
+bin/agent-cli
+tools/test_agent_cli.py
+AGENTS.md
+.cards/P3-T3.owns
+.cards/P3-T3.accept
+# Python bytecode emitted when the gate runs py-syntax. Gitignored, but changed_files lists ignored
+# untracked files too, so declare it (same as P3-T2.owns).
+tools/__pycache__/**
