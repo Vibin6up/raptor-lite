@@ -421,7 +421,13 @@ async fn regtest_sporks_verify_then_mode_mainnet() {
         let st = parse_json(&String::from_utf8_lossy(
             &xtask_regtest("status", &[]).stdout,
         ));
-        if st.get("chainlock").map(|v| !v.is_null()).unwrap_or(false) {
+        // `status` reports the tip's chainlock as `tip_chainlock` (bool);
+        // the raw `getblock` "chainlock" field never appears in this JSON.
+        if st
+            .get("tip_chainlock")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             break;
         }
         assert!(
