@@ -5350,6 +5350,7 @@ version = "0.0.0"
 name = "rl-spv"
 version = "0.0.0"
 dependencies = [
+ "dash-pkc",
  "proptest",
  "rand 0.10.3",
  "rayon",

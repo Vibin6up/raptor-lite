@@ -32,6 +32,10 @@ rand = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# P3-A2-1: ChainLock acceptance tests sign with a synthetic quorum key.
+# dash-pkc is already allowlisted (deps-allowlist.toml) and in Cargo.lock via
+# rl-bls; dev-only use, no new dep.
+dash-pkc = { workspace = true }
 
 
 [lints]
