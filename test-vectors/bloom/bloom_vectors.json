@@ -1,0 +1,178 @@
+{
+ "source": "transcribed verbatim from Raptoreum Core develop@458a069 src/test/bloom_tests.cpp: BOOST_AUTO_TEST_CASE(bloom_create_insert_serialize) line 27, bloom_create_insert_serialize_with_tweak line 58, bloom_create_insert_key line 86",
+ "provenance": {
+  "ref": "develop@458a069",
+  "file": "src/test/bloom_tests.cpp",
+  "test_cases": [
+   "bloom_create_insert_serialize",
+   "bloom_create_insert_serialize_with_tweak",
+   "bloom_create_insert_key"
+  ]
+ },
+ "serialization_format": "CBloomFilter SERIALIZE_METHODS (src/bloom.h): vData as var_bytes, then nHashFuncs u32 LE, nTweak u32 LE, nFlags u8. Each expected hex below is 13 bytes for these vectors.",
+ "note": "steps run in listed order, exactly as the Core test. 'insert'/'contains' take 20-byte hex objects (insert also takes any byte length). 'serialize' compares the full wire serialization byte-for-byte. 'clear' zero-fills keeping size. Constructor fields mirror CBloomFilter(nElements, nFPRate, nTweak, nFlags); flags 1 = BLOOM_UPDATE_ALL (Core test value; Raptor Lite itself uses BLOOM_UPDATE_NONE per spec 3.11).",
+ "tests": [
+  {
+   "name": "bloom_create_insert_serialize",
+   "case_line": 27,
+   "constructor": {
+    "n_elements": 3,
+    "fp_rate": 0.01,
+    "tweak": "0x00000000",
+    "flags": 1,
+    "flags_name": "BLOOM_UPDATE_ALL",
+    "line": 29
+   },
+   "steps": [
+    {
+     "op": "insert",
+     "data": "99108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "line": 31
+    },
+    {
+     "op": "contains",
+     "data": "99108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "expect": true,
+     "line": 32
+    },
+    {
+     "op": "contains",
+     "data": "19108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "expect": false,
+     "line": 34
+    },
+    {
+     "op": "insert",
+     "data": "b5a2c786d9ef4658287ced5914b37a1b4aa32eee",
+     "line": 36
+    },
+    {
+     "op": "contains",
+     "data": "b5a2c786d9ef4658287ced5914b37a1b4aa32eee",
+     "expect": true,
+     "line": 37
+    },
+    {
+     "op": "insert",
+     "data": "b9300670b4c5366e95b2699e8b18bc75e5f729c5",
+     "line": 39
+    },
+    {
+     "op": "contains",
+     "data": "b9300670b4c5366e95b2699e8b18bc75e5f729c5",
+     "expect": true,
+     "line": 40
+    },
+    {
+     "op": "serialize",
+     "expected_hex": "03614e9b050000000000000001",
+     "line": 45
+    },
+    {
+     "op": "contains",
+     "data": "99108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "expect": true,
+     "line": 53
+    },
+    {
+     "op": "clear",
+     "line": 54
+    },
+    {
+     "op": "contains",
+     "data": "99108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "expect": false,
+     "line": 55
+    }
+   ]
+  },
+  {
+   "name": "bloom_create_insert_serialize_with_tweak",
+   "case_line": 58,
+   "constructor": {
+    "n_elements": 3,
+    "fp_rate": 0.01,
+    "tweak": "0x80000001",
+    "flags": 1,
+    "flags_name": "BLOOM_UPDATE_ALL",
+    "line": 61
+   },
+   "steps": [
+    {
+     "op": "insert",
+     "data": "99108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "line": 63
+    },
+    {
+     "op": "contains",
+     "data": "99108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "expect": true,
+     "line": 64
+    },
+    {
+     "op": "contains",
+     "data": "19108ad8ed9bb6274d3980bab5a85c048f0950c8",
+     "expect": false,
+     "line": 66
+    },
+    {
+     "op": "insert",
+     "data": "b5a2c786d9ef4658287ced5914b37a1b4aa32eee",
+     "line": 68
+    },
+    {
+     "op": "contains",
+     "data": "b5a2c786d9ef4658287ced5914b37a1b4aa32eee",
+     "expect": true,
+     "line": 69
+    },
+    {
+     "op": "insert",
+     "data": "b9300670b4c5366e95b2699e8b18bc75e5f729c5",
+     "line": 71
+    },
+    {
+     "op": "contains",
+     "data": "b9300670b4c5366e95b2699e8b18bc75e5f729c5",
+     "expect": true,
+     "line": 72
+    },
+    {
+     "op": "serialize",
+     "expected_hex": "03ce4299050000000100008001",
+     "line": 77
+    }
+   ]
+  },
+  {
+   "name": "bloom_create_insert_key",
+   "case_line": 86,
+   "key": {
+    "wif": "L3qYZBKqTfZPmd4ieN5gPkRYnKr1iBZZ3gfxiefYC223eZaGwWPe",
+    "line": 88,
+    "note": "Core derives the compressed pubkey via DecodeSecret + GetPubKey (lines 89-90) and inserts it plus pubkey.GetID() (lines 94-96). GetID is a uint160 = Raptoreum CHash160 of the pubkey bytes, which is RIPEMD160(SHA256(x)) with a SINGLE SHA-256 pass (src/hash.h CHash160 @458a069 \u2014 unlike Bitcoin's double SHA-256). The recorded 33-byte pubkey and 20-byte GetID are transcribed from the WIF at line 88 (independent secp256k1 point multiply + RIPEMD160(SHA256), cross-checked against rl-primitives' single-SHA256 hash160); a wrong recording fails the byte-exact serialize assertion against Core's expected hex.",
+    "pubkey_compressed_hex": "03482d39404dfef37f14e826a37719035cad42c8c95c86d9eded3dabd50f139565",
+    "hash160_hex": "d98ca472746cb9b87c87c27ae86bb71bb500e978"
+   },
+   "constructor": {
+    "n_elements": 2,
+    "fp_rate": 0.001,
+    "tweak": "0x00000000",
+    "flags": 1,
+    "flags_name": "BLOOM_UPDATE_ALL",
+    "line": 93
+   },
+   "steps": [
+    {
+     "op": "insert_key",
+     "line": 94
+    },
+    {
+     "op": "serialize",
+     "expected_hex": "03a80eea080000000000000001",
+     "line": 101
+    }
+   ]
+  }
+ ]
+}

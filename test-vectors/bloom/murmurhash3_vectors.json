@@ -1,0 +1,27 @@
+{
+ "source": "transcribed verbatim from Raptoreum Core develop@458a069 src/test/hash_tests.cpp, BOOST_AUTO_TEST_CASE(murmurhash3), the T(expected, seed, data) table",
+ "provenance": {
+  "ref": "develop@458a069",
+  "file": "src/test/hash_tests.cpp",
+  "test_case": "murmurhash3",
+  "case_line": 16,
+  "entry_lines": "29-44"
+ },
+ "note": "MurmurHash3 x86_32 as implemented in src/hash.cpp (MurmurHash3, ported to rl-spv::bloom::murmur3_x86_32). Seed 0xFBA4C795 is the magic constant of CBloomFilter::Hash() (src/bloom.cpp). 'expected' is the 32-bit output; 'seed' is the hash seed; 'data' is hex of the hashed bytes (empty string = no bytes). All 14 rows are asserted.",
+ "entries": [
+  {"expected": "0x00000000", "seed": "0x00000000", "data": "", "line": 29},
+  {"expected": "0x6a396f08", "seed": "0xfba4c795", "data": "", "line": 30},
+  {"expected": "0x81f16f39", "seed": "0xffffffff", "data": "", "line": 31},
+  {"expected": "0x514e28b7", "seed": "0x00000000", "data": "00", "line": 33},
+  {"expected": "0xea3f0b17", "seed": "0xfba4c795", "data": "00", "line": 34},
+  {"expected": "0xfd6cf10d", "seed": "0x00000000", "data": "ff", "line": 35},
+  {"expected": "0x16c6b7ab", "seed": "0x00000000", "data": "0011", "line": 37},
+  {"expected": "0x8eb51c3d", "seed": "0x00000000", "data": "001122", "line": 38},
+  {"expected": "0xb4471bf8", "seed": "0x00000000", "data": "00112233", "line": 39},
+  {"expected": "0xe2301fa8", "seed": "0x00000000", "data": "0011223344", "line": 40},
+  {"expected": "0xfc2e4a15", "seed": "0x00000000", "data": "001122334455", "line": 41},
+  {"expected": "0xb074502c", "seed": "0x00000000", "data": "00112233445566", "line": 42},
+  {"expected": "0x8034d2a0", "seed": "0x00000000", "data": "0011223344556677", "line": 43},
+  {"expected": "0xb4698def", "seed": "0x00000000", "data": "001122334455667788", "line": 44}
+ ]
+}
