@@ -581,11 +581,7 @@ impl Core {
     /// before the draft is consumed), B3-1 build + `verify_signed`, then
     /// the wired [`crate::broadcast::Broadcaster`]. The runtime guard is
     /// dropped before the `.await` (never held across it).
-    pub async fn confirm(
-        &self,
-        draft: DraftId,
-        password: SecretString,
-    ) -> Result<Txid, CoreError> {
+    pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
         let (tx, b) = crate::core::with_runtime(|rt| {
             let pw = password.to_string().into_bytes();
             let tx = crate::send::prepare_confirm(rt, draft, &pw)?;

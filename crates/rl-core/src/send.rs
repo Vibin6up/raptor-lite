@@ -23,16 +23,16 @@ use std::sync::Arc;
 
 use rl_primitives::hash::Hash160;
 use rl_primitives::tx::{RawTx, TxOut};
+use rl_store::WalletDb;
 use rl_wallet::builder::{self, BuildError, PrevOut, SpendInput};
 use rl_wallet::coinselect::{self, Coin, FeeRate};
-use rl_wallet::ledger::{Ledger, LedgerError};
 use rl_wallet::keys::Keychain;
-use rl_store::WalletDb;
+use rl_wallet::ledger::{Ledger, LedgerError};
 
+use crate::Address;
 use crate::api::{CoreError, Draft, DraftId, SendRequest};
 use crate::broadcast::Broadcaster;
 use crate::wallet_runtime::CoreRuntime;
-use crate::Address;
 
 /// Default BIP44 account (wallet 0).
 const ACCOUNT: u32 = 0;
@@ -67,10 +67,11 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // 1. Coins: the ledger's spendable utxos (read-only open on the same
     //    WAL file; the handle is dropped before any write path).
     let db_path = db.path();
-    let ledger = Ledger::open(db_path, rt.params).map_err(|e: LedgerError| {
-        CoreError::Other(format!("ledger open: {e}"))
-    })?;
-    let views = ledger.utxos().map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?;
+    let ledger = Ledger::open(db_path, rt.params)
+        .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+    let views = ledger
+        .utxos()
+        .map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?;
     drop(ledger);
     let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
 
@@ -83,7 +84,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         Some(0) => {
             return Err(CoreError::Other(
                 "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
-            ))
+            ));
         }
         Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
             .map_err(|e| CoreError::Other(e.to_string()))?,
@@ -117,15 +118,12 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         let addr = Address::parse(&view.address, &rt.params)
             .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
         let script = p2pkh_script(&addr)?;
-        let key_path = keymap
-            .get(&view.address)
-            .copied()
-            .ok_or_else(|| {
-                CoreError::Other(format!(
-                    "utxo {}:{} not owned by any derived key in the scan window",
-                    c.outpoint.txid, c.outpoint.vout
-                ))
-            })?;
+        let key_path = keymap.get(&view.address).copied().ok_or_else(|| {
+            CoreError::Other(format!(
+                "utxo {}:{} not owned by any derived key in the scan window",
+                c.outpoint.txid, c.outpoint.vout
+            ))
+        })?;
         inputs.push(SpendInput {
             outpoint: c.outpoint,
             value: c.amount_sat,
@@ -256,12 +254,13 @@ fn core_err(e: rl_store::StoreError) -> CoreError {
 /// the dedicated variant; everything else is user-safe text).
 fn map_select(e: coinselect::SelectError) -> CoreError {
     match e {
-        coinselect::SelectError::InsufficientFunds { required, available } => {
-            CoreError::InsufficientFunds {
-                required_sats: required,
-                available_sats: available,
-            }
-        }
+        coinselect::SelectError::InsufficientFunds {
+            required,
+            available,
+        } => CoreError::InsufficientFunds {
+            required_sats: required,
+            available_sats: available,
+        },
         other => CoreError::Other(other.to_string()),
     }
 }
@@ -343,10 +342,7 @@ pub(crate) fn prepare_confirm(
     // The unlock check: a wrong password is the frozen `WrongPassword`
     // (load_vault authenticates every time, even when already unlocked).
     rt.unlock(password)?;
-    let stored = rt
-        .drafts
-        .remove(&draft)
-        .ok_or(CoreError::UnknownDraft)?;
+    let stored = rt.drafts.remove(&draft).ok_or(CoreError::UnknownDraft)?;
     let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
 
     let prevouts: Vec<PrevOut> = stored

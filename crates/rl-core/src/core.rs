@@ -38,7 +38,9 @@ pub(crate) fn with_runtime<R>(
 /// caller supplies the implementation — e.g. [`crate::broadcast::P2pBroadcaster`]
 /// (or a test fake) — after `start`. A later `start` replaces the runtime
 /// and its broadcaster.
-pub fn set_broadcaster(b: std::sync::Arc<dyn crate::broadcast::Broadcaster>) -> Result<(), CoreError> {
+pub fn set_broadcaster(
+    b: std::sync::Arc<dyn crate::broadcast::Broadcaster>,
+) -> Result<(), CoreError> {
     let mut slot = slot();
     let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
     rt.broadcaster = Some(b);

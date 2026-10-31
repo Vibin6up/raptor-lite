@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use rl_core::api::{
-    AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams, SecretString,
-    SendRequest,
+    AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams,
+    SecretString, SendRequest,
 };
-use rl_core::broadcast::{P2pBroadcaster};
+use rl_core::broadcast::P2pBroadcaster;
 use rl_core::{Address, Chain, Params};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
@@ -28,8 +28,7 @@ use serde_json::Value;
 
 /// Serializes every test here: one `Core` runtime per process. A tokio
 /// mutex, not std: the guard is held across `.await` for the whole test.
-static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
-    std::sync::OnceLock::new();
+static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
     LIVE_LOCK
@@ -70,10 +69,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let d = std::env::temp_dir().join(format!(
-        "rl-send-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("rl-send-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -193,7 +189,9 @@ fn mempool_ids() -> Vec<String> {
 async fn future_requests_are_refused_in_p3() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("future").await;
-    core.unlock(SecretString::new("pw".to_string())).await.unwrap();
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let dest = core.receive_address(None).await;
     let e = core
         .draft_send(SendRequest {
@@ -220,7 +218,9 @@ async fn future_requests_are_refused_in_p3() {
 async fn asset_sends_are_refused_in_p3() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("asset").await;
-    core.unlock(SecretString::new("pw".to_string())).await.unwrap();
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let dest = core.receive_address(None).await;
     let e = core
         .draft_asset_send(AssetSendRequest {
@@ -243,7 +243,9 @@ async fn asset_sends_are_refused_in_p3() {
 async fn unknown_draft_is_refused() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("unknown").await;
-    core.unlock(SecretString::new("pw".to_string())).await.unwrap();
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let e = core
         .confirm(DraftId(1), SecretString::new("pw".to_string()))
         .await
@@ -259,7 +261,9 @@ async fn unknown_draft_is_refused() {
 async fn insufficient_funds_is_typed() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("poor").await;
-    core.unlock(SecretString::new("pw".to_string())).await.unwrap();
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let dest = core.receive_address(None).await;
     let e = core
         .draft_send(SendRequest {
@@ -272,7 +276,13 @@ async fn insufficient_funds_is_typed() {
         .await
         .unwrap_err();
     assert!(
-        matches!(e, CoreError::InsufficientFunds { available_sats: 0, .. }),
+        matches!(
+            e,
+            CoreError::InsufficientFunds {
+                available_sats: 0,
+                ..
+            }
+        ),
         "unexpected error: {e:?}"
     );
     core.shutdown().await;
@@ -282,7 +292,9 @@ async fn insufficient_funds_is_typed() {
 async fn confirm_requires_a_wired_broadcaster() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("nobcast").await;
-    core.unlock(SecretString::new("pw".to_string())).await.unwrap();
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let addr = core.receive_address(None).await;
     feed_ledger(
         &dir,
@@ -316,7 +328,9 @@ async fn confirm_requires_a_wired_broadcaster() {
 async fn wrong_password_keeps_the_draft() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("wrongpw").await;
-    core.unlock(SecretString::new("pw".to_string())).await.unwrap();
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let addr = core.receive_address(None).await;
     feed_ledger(
         &dir,
@@ -376,8 +390,7 @@ async fn regtest_draft_confirm_broadcast_e2e() {
     let env = regtest_env();
 
     let (core, dir) = start_wallet("e2e").await;
-    core
-        .unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("pw".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock: {e}"));
 
@@ -422,7 +435,8 @@ async fn regtest_draft_confirm_broadcast_e2e() {
     let hex = txv["hex"].as_str().expect("funding tx hex");
     let bytes = hex_decode(hex);
     let mut dec = Decoder::new(&bytes);
-    let funding: RawTx = RawTx::decode(&mut dec).unwrap_or_else(|e| panic!("decode funding tx: {e}"));
+    let funding: RawTx =
+        RawTx::decode(&mut dec).unwrap_or_else(|e| panic!("decode funding tx: {e}"));
     let bh = Hash256::from_display_hex(txv["blockhash"].as_str().expect("blockhash"))
         .unwrap_or_else(|e| panic!("blockhash: {e}"));
     // RTM names the field `height` (not `blockheight`).

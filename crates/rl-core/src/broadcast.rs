@@ -72,12 +72,14 @@ impl Broadcaster for P2pBroadcaster {
         let magic = self.magic;
         let endpoints = self.endpoints.clone();
         Box::pin(async move {
-            rl_spv::broadcast::broadcast_tx(magic, &endpoints, tx).await.map_err(|e| match e {
-                rl_spv::broadcast::BroadcastError::Rejected { reason, .. } => {
-                    CoreError::BroadcastRejected(reason)
-                }
-                other => CoreError::Io(other.to_string()),
-            })
+            rl_spv::broadcast::broadcast_tx(magic, &endpoints, tx)
+                .await
+                .map_err(|e| match e {
+                    rl_spv::broadcast::BroadcastError::Rejected { reason, .. } => {
+                        CoreError::BroadcastRejected(reason)
+                    }
+                    other => CoreError::Io(other.to_string()),
+                })
         })
     }
 }

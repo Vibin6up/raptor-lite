@@ -84,11 +84,7 @@ pub enum BroadcastError {
 /// (`net_processing.cpp:4540`: `if (!pto->fRelayTxes)
 /// pto->setInventoryTxToSend.clear();`), so a non-relaying listener never
 /// receives the `inv` echo.
-async fn open(
-    magic: [u8; 4],
-    ep: &Endpoint,
-    relay: bool,
-) -> Result<Transport, BroadcastError> {
+async fn open(magic: [u8; 4], ep: &Endpoint, relay: bool) -> Result<Transport, BroadcastError> {
     let t = connect(ep, Proxy::None, CONNECT_TIMEOUT)
         .await
         .map_err(|e| BroadcastError::Connect {
@@ -121,9 +117,7 @@ pub async fn broadcast_tx(
     tx: &RawTx,
 ) -> Result<Hash256, BroadcastError> {
     if endpoints.len() < 3 {
-        return Err(BroadcastError::TooFewEndpoints {
-            n: endpoints.len(),
-        });
+        return Err(BroadcastError::TooFewEndpoints { n: endpoints.len() });
     }
     let eps: Vec<Endpoint> = endpoints
         .iter()
@@ -133,15 +127,16 @@ pub async fn broadcast_tx(
 
     // The `tx` command payload: the raw tx's wire bytes (spec 10).
     let mut enc = Encoder::new();
-    tx.encode(&mut enc)
-        .map_err(|e| BroadcastError::Encode {
-            reason: e.to_string(),
-        })?;
+    tx.encode(&mut enc).map_err(|e| BroadcastError::Encode {
+        reason: e.to_string(),
+    })?;
     let payload = enc.finish();
-    let tx_cmd =
-        Command::new("tx").map_err(|e| BroadcastError::Frame { reason: e.to_string() })?;
-    let frame = Frame::new(magic, tx_cmd, payload)
-        .map_err(|e| BroadcastError::Frame { reason: e.to_string() })?;
+    let tx_cmd = Command::new("tx").map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
+    let frame = Frame::new(magic, tx_cmd, payload).map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
     let txid = tx.txid();
 
     let mut peers = Vec::with_capacity(3);
@@ -160,7 +155,7 @@ pub async fn broadcast_tx(
                 return Err(BroadcastError::Send {
                     endpoint: ep.to_string(),
                     reason: "write timeout".into(),
-                })
+                });
             }
         };
         res.map_err(|e| BroadcastError::Send {
@@ -171,12 +166,15 @@ pub async fn broadcast_tx(
 
     // Listen on the third peer for the echo (or a lock / reject).
     let listener_ep = eps[2].clone();
-    let inv_cmd =
-        Command::new("inv").map_err(|e| BroadcastError::Frame { reason: e.to_string() })?;
-    let reject_cmd =
-        Command::new("reject").map_err(|e| BroadcastError::Frame { reason: e.to_string() })?;
-    let islock_cmd =
-        Command::new("islock").map_err(|e| BroadcastError::Frame { reason: e.to_string() })?;
+    let inv_cmd = Command::new("inv").map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
+    let reject_cmd = Command::new("reject").map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
+    let islock_cmd = Command::new("islock").map_err(|e| BroadcastError::Frame {
+        reason: e.to_string(),
+    })?;
     let deadline = tokio::time::Instant::now() + BROADCAST_TIMEOUT;
     loop {
         let raw = tokio::time::timeout_at(deadline, peers[2].read_frame())
@@ -192,13 +190,14 @@ pub async fn broadcast_tx(
             reason: e.to_string(),
         })?;
         if f.command == reject_cmd {
-            let reason =
-                match Payload::decode(&f.command, &f.payload).map_err(|e| BroadcastError::Frame {
+            let reason = match Payload::decode(&f.command, &f.payload).map_err(|e| {
+                BroadcastError::Frame {
                     reason: e.to_string(),
-                })? {
-                    Payload::Reject(r) => format!("{} ({})", r.reason, r.sub_reason),
-                    _ => "reject payload".to_string(),
-                };
+                }
+            })? {
+                Payload::Reject(r) => format!("{} ({})", r.reason, r.sub_reason),
+                _ => "reject payload".to_string(),
+            };
             return Err(BroadcastError::Rejected {
                 endpoint: listener_ep.to_string(),
                 reason,
@@ -217,7 +216,10 @@ pub async fn broadcast_tx(
         else {
             continue;
         };
-        if invs.iter().any(|i| i.inv_type == InvType::Tx && i.hash == txid) {
+        if invs
+            .iter()
+            .any(|i| i.inv_type == InvType::Tx && i.hash == txid)
+        {
             return Ok(txid);
         }
         // Anything else (ping, addr, …) is skipped: the deadline bounds the loop.
@@ -239,7 +241,9 @@ mod tests {
             nlocktime: 0,
             extra_payload: vec![],
         };
-        let e = broadcast_tx(Params::REGTEST.magic, &[], &tx).await.unwrap_err();
+        let e = broadcast_tx(Params::REGTEST.magic, &[], &tx)
+            .await
+            .unwrap_err();
         assert_eq!(e, BroadcastError::TooFewEndpoints { n: 0 });
     }
 
