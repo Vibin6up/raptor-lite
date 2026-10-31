@@ -469,7 +469,7 @@ impl ScanPeer for TcpScanPeer {
             return Err(self.dead_error());
         }
         // `rl_p2p::FilterLoad` is byte-exact with Core's `CBloomFilter`
-        // serialization (var_bytes vData | nHashFuncs u32 LE | nTweak u32
+        // serialization (cs-bytes vData | nHashFuncs u32 LE | nTweak u32
         // LE | nFlags u8, src/bloom.h @458a069) since P3-A4-4F added the
         // trailing `nFlags` byte — send it through the payload codec.
         let load = filter.to_filter_load();

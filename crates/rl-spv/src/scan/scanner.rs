@@ -25,7 +25,18 @@
 //!   cross-peer re-scan — is a later card);
 //! - progress flows to a [`ScanSink`]: [`ScanEvent::Tx`],
 //!   [`ScanEvent::Progress`] per fully-scanned height, then
-//!   [`ScanEvent::Done`]; a new [`Scanner`] at a higher `start` resumes.
+//!   [`ScanEvent::Done`]; a new [`Scanner`] at a higher `start` resumes;
+//! - a delivered tx that pays a watched hash160 mints a wallet outpoint:
+//!   its 36 wire bytes are `filteradd`ed to the live peers, and the
+//!   outpoint is recorded. If pass 1 minted anything, a **second pass**
+//!   then rescans from the lowest mint height to the tip with fresh
+//!   filters (a new `nTweak`) holding the hash160s plus every minted
+//!   outpoint, so spends of coins that arrived while their batches were
+//!   already requested are still found (P3-A4-4C). Pass 2 cannot mint
+//!   anything pass 1 missed, so there is no pass 3; each tx is delivered
+//!   once across both passes, [`ScanEvent::Progress`] heights never
+//!   repeat or go backwards, and [`ScanEvent::Done`] fires once, after
+//!   the last pass.
 //!
 //! Filters are reloaded on every ban-triggered reload and at every 500
 //! scanned blocks (PLAN §5.8, via [`super::super::bloom::policy::reload_due`]).
@@ -39,7 +50,7 @@ use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::PartialMerkleTree as PrimPmt;
-use rl_primitives::tx::RawTx;
+use rl_primitives::tx::{OutPoint, RawTx};
 use rl_primitives::{Decodable, Encodable};
 
 use crate::bloom::policy::{self, RandomSource, WatchSet};
@@ -258,6 +269,21 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     blocks_since_load: u64,
     /// Whether the whole range is scanned.
     done: bool,
+    /// Which pass is in flight: `0` = pass 1 (hash160s only), `1` = the
+    /// minted-outpoint rescan of [`Self::mint_height`]..=`tip`.
+    phase: u8,
+    /// Lowest height at which a delivered tx minted a wallet outpoint —
+    /// the pass-2 start; `None` until pass 1 finishes with mints.
+    mint_height: Option<u64>,
+    /// Outpoints minted by delivered txs so far; they join the watch set
+    /// before the pass-2 filter load so
+    /// [`super::super::bloom::policy::load`] sizes and partitions them
+    /// like any other element.
+    minted: Vec<OutPoint>,
+    /// Heights fully confirmed under the CURRENT pass's loads. Reset when
+    /// pass 2 begins; [`Self::progress`] stays global so no height is
+    /// reported twice and progress never goes backwards.
+    pass_done: BTreeSet<u64>,
 }
 
 impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
@@ -324,6 +350,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             progress: BTreeSet::new(),
             blocks_since_load: 0,
             done: false,
+            phase: 0,
+            mint_height: None,
+            minted: Vec::new(),
+            pass_done: BTreeSet::new(),
         };
 
         // Initial load: partition across all peers + fresh nTweak.
@@ -381,6 +411,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// while heights stay unconfirmed is [`ScanError::Stalled`]; a round
     /// that is merely quiet — a live peer mid round-trip — waits one beat
     /// (10 ms) and returns `false`.
+    ///
+    /// When pass 1 completes, the minted-outpoint rescan (pass 2) begins
+    /// within the same step if anything was minted; `done` then refers
+    /// to pass 2, so a finished pass 1 returns `false`.
     pub fn step(&mut self, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
         let mut acted = false;
         for i in 0..self.peers.len() {
@@ -402,18 +436,24 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             }
         }
         if self.done {
-            return Ok(true);
+            // The current pass just finished: if pass 1 minted any
+            // outpoints, begin pass 2 (fresh filters, minted outpoints
+            // in the filter) — `done` drops back to false for the
+            // rescan, so `run` keeps polling.
+            self.begin_second_pass()?;
+            return Ok(self.done);
         }
         self.retire_dead(sink)?;
         if !acted {
             let unconfirmed = self
                 .mask
                 .keys()
-                .filter(|h| !self.progress.contains(h))
+                .filter(|h| !self.pass_done.contains(h))
                 .count() as u64;
             if unconfirmed == 0 {
                 self.done = true;
-                return Ok(true);
+                self.begin_second_pass()?;
+                return Ok(self.done);
             }
             // A quiet round is not a stall while any non-banned peer can
             // still deliver: a live TCP peer is simply mid round-trip
@@ -457,13 +497,93 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// while heights stay unconfirmed, or
     /// [`ScanError::TooFewPeersAfterDeath`] when a dead peer leaves
     /// fewer than [`policy::MIN_SCAN_PEERS`] live peers. Live peers are
-    /// polled through network round-trips instead. Emits
-    /// [`ScanEvent::Done`] exactly once at the end.
+    /// polled through network round-trips instead. If pass 1 minted any
+    /// outpoints, the minted-outpoint rescan (pass 2) runs before the
+    /// scan ends. Emits [`ScanEvent::Done`] exactly once, after the last
+    /// pass.
     pub fn run(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         while !self.done {
             self.step(sink)?;
         }
         sink.event(ScanEvent::Done);
+        Ok(())
+    }
+
+    /// If pass 1 minted any outpoints, begin pass 2 (PLAN §5.8): a rescan
+    /// of [`Self::mint_height`]..=`tip` with fresh filters across the live
+    /// peers — a new `nTweak` — holding the hash160s plus every minted
+    /// outpoint, which join the watch set so
+    /// [`super::super::bloom::policy::load`] sizes and partitions them
+    /// like any other element. Pass 2 gets its own confirmation state
+    /// (fresh `mask`/`confirmed`/`remaining`/`inflight`); the global
+    /// `progress` and `delivered` sets survive, so no height is reported
+    /// twice and no tx is delivered twice. Pass 2 cannot mint anything
+    /// pass 1 missed, so this runs at most once. Pass 1's `filteradd`s
+    /// stay in place (live mode uses them later); nothing depends on
+    /// their timing.
+    fn begin_second_pass(&mut self) -> Result<(), ScanError> {
+        if self.phase != 0 {
+            return Ok(());
+        }
+        let Some(lo) = self.mint_height else {
+            return Ok(()); // pass 1 minted nothing: no rescan
+        };
+        let live = self.live_peers();
+        if live.len() < policy::MIN_SCAN_PEERS {
+            // Same dead-peer rule as pass 1: with fewer than
+            // MIN_SCAN_PEERS live peers the split no longer hides the
+            // full element set, so the scan stops (progress is intact —
+            // the caller reconnects and resumes).
+            let drained = (0..self.peers.len())
+                .find(|&i| self.banned[i].is_none() && self.peers[i].exhausted())
+                .unwrap_or_else(|| live.first().copied().unwrap_or(0));
+            let reason = self.peers[drained]
+                .failure_reason()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            return Err(ScanError::TooFewPeersAfterDeath {
+                peer: drained,
+                have: live.len(),
+                min: policy::MIN_SCAN_PEERS,
+                reason,
+            });
+        }
+        self.phase = 1;
+        // Pass 1's done-exit reached us with `done` true; drop it so
+        // `run` keeps polling while pass 2 drains.
+        self.done = false;
+        // The rescan range: from the lowest mint height to the tip.
+        self.start = lo;
+        self.nbatches = (self.tip - lo + 1).div_ceil(BATCH_SIZE) as usize;
+        // Fresh confirmation state for the pass-2 range: the filters were
+        // just reloaded, so pass 1's confirmations no longer apply to the
+        // new loads (the same rule `reassign` applies after a ban).
+        self.mask.clear();
+        self.confirmed.clear();
+        self.remaining.clear();
+        self.pending_from.clear();
+        for q in self.inflight.iter_mut() {
+            q.clear();
+        }
+        self.next_batch = vec![0; self.peers.len()];
+        self.pass_done.clear();
+        self.blocks_since_load = 0;
+        // The minted outpoints join the watch set before the filter load.
+        let mut watch = self.watch.clone();
+        watch.outpoints = self.minted.clone();
+        self.watch = watch;
+        self.reload(&live)?;
+        // First batches to every live peer (banned peers keep pass 1's
+        // filter share and get nothing new).
+        let first = MAX_INFLIGHT_BATCHES.min(self.nbatches);
+        for i in 0..self.peers.len() {
+            if live.contains(&i) {
+                for b in 0..first {
+                    self.request_batch(i, b)?;
+                }
+                self.next_batch[i] = first;
+            }
+        }
         Ok(())
     }
 
@@ -607,7 +727,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .mask
             .keys()
             .copied()
-            .filter(|h| !self.progress.contains(h))
+            .filter(|h| !self.pass_done.contains(h))
             .collect();
         for h in &unfinished {
             let conf = self.confirmed.get(h).copied().unwrap_or(0) & survivor_mask;
@@ -681,7 +801,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     fn owes_confirmation(&self, i: usize) -> bool {
         let bit = 1u8 << i;
         self.mask.iter().any(|(h, mask)| {
-            !self.progress.contains(h)
+            !self.pass_done.contains(h)
                 && (mask & bit) != 0
                 && self.confirmed.get(h).is_none_or(|c| (c & bit) == 0)
         })
@@ -792,10 +912,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             v.retain(|t| t != &txid);
         }
         // A delivered tx that pays a watched hash160 mints a new outpoint
-        // (PLAN §5.8): `filteradd` its 36 wire bytes to every non-banned
-        // peer so later spends of it are caught by their filters.
-        let adds = watched_outpoints(&tx, &self.watch);
-        if !adds.is_empty() {
+        // (PLAN §5.8): `filteradd` its 36 wire bytes to every live peer so
+        // later spends of it are caught by their filters, and record the
+        // outpoint — if pass 1 minted anything, pass 2 rescans from the
+        // lowest mint height with them in the filter (P3-A4-4C).
+        let mints = watched_outpoint_values(&tx, &self.watch);
+        if !mints.is_empty() {
+            self.mint_height = Some(self.mint_height.map_or(height, |m| m.min(height)));
+            for m in &mints {
+                if !self.minted.contains(m) {
+                    self.minted.push(*m);
+                }
+            }
+            let adds = watched_outpoints(&tx, &self.watch);
             for i in self.live_peers() {
                 match self.peers[i].add_elements(&adds) {
                     Ok(()) => {}
@@ -913,7 +1042,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Emit [`ScanEvent::Progress`] for `height` once every required peer
     /// has confirmed it and all its matched txs are delivered/withheld.
     fn complete_if_done(&mut self, height: u64, sink: &mut impl ScanSink) {
-        if self.progress.contains(&height) {
+        if self.pass_done.contains(&height) {
             return;
         }
         let mask = self.mask.get(&height).copied().unwrap_or(0);
@@ -924,10 +1053,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if self.remaining.get(&height).copied().unwrap_or(0) != 0 {
             return;
         }
-        self.progress.insert(height);
-        sink.event(ScanEvent::Progress { height });
+        self.pass_done.insert(height);
+        // `progress` is global across passes: a height already reported by
+        // pass 1 is re-confirmed silently in pass 2 — no repeat event, no
+        // backwards motion.
+        if !self.progress.contains(&height) {
+            self.progress.insert(height);
+            sink.event(ScanEvent::Progress { height });
+        }
         self.blocks_since_load += 1;
-        if self.progress.len() == (self.tip - self.start + 1) as usize {
+        // All heights of the CURRENT pass's range are scanned.
+        if self.pass_done.len() == (self.tip - self.start + 1) as usize {
             self.done = true;
         }
     }
@@ -1002,28 +1138,35 @@ pub fn p2pkh_hash160(script: &[u8]) -> Option<Hash160> {
     Some(Hash160::from_stored(bytes))
 }
 
-/// The new outpoints `tx` mints for the wallet: every P2PKH output whose
-/// hash160 is in `watch`'s set, as 36 wire bytes (`txid ‖ vout`) ready for
-/// a `filteradd`.
+/// The outpoints (txid, vout) `tx` mints for the wallet: every P2PKH
+/// output whose hash160 is in `watch`'s set.
 #[must_use]
-pub fn watched_outpoints(tx: &RawTx, watch: &WatchSet) -> Vec<Vec<u8>> {
+pub fn watched_outpoint_values(tx: &RawTx, watch: &WatchSet) -> Vec<OutPoint> {
     let txid = tx.txid();
     let mut out = Vec::new();
     for (i, o) in tx.outputs.iter().enumerate() {
         let Some(h) = p2pkh_hash160(&o.script) else {
             continue;
         };
-        if !watch.hash160s.contains(&h) {
-            continue;
-        }
-        let op = rl_primitives::tx::OutPoint {
-            txid,
-            vout: i as u32,
-        };
-        let mut e = Encoder::new();
-        if op.encode(&mut e).is_ok() {
-            out.push(e.finish());
+        if watch.hash160s.contains(&h) {
+            out.push(OutPoint {
+                txid,
+                vout: i as u32,
+            });
         }
     }
     out
+}
+
+/// The 36 wire-byte `filteradd` elements for every outpoint
+/// [`watched_outpoint_values`] finds in `tx` (`txid ‖ vout`).
+#[must_use]
+pub fn watched_outpoints(tx: &RawTx, watch: &WatchSet) -> Vec<Vec<u8>> {
+    watched_outpoint_values(tx, watch)
+        .iter()
+        .filter_map(|op| {
+            let mut e = Encoder::new();
+            op.encode(&mut e).ok().map(|_| e.finish())
+        })
+        .collect()
 }

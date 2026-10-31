@@ -3,7 +3,7 @@
 use rl_primitives::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder};
 use rl_primitives::hash::Hash256;
 
-use crate::cs::{read_compact_size, write_compact_size};
+use crate::cs::{read_compact_size, read_cs_bytes, write_compact_size, write_cs_bytes};
 use crate::pmt::PartialMerkleTree;
 
 /// Upper bound on per-message list counts (bounds memory against a hostile
@@ -288,7 +288,7 @@ pub struct FilterLoad {
 
 impl Encodable for FilterLoad {
     fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
-        e.var_bytes(&self.data);
+        write_cs_bytes(e, &self.data);
         e.u32(self.n_hash_funcs);
         e.u32(self.n_tweak);
         e.u8(self.n_flags);
@@ -298,7 +298,7 @@ impl Encodable for FilterLoad {
 
 impl Decodable for FilterLoad {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
-        let data = d.var_bytes()?;
+        let data = read_cs_bytes(d)?;
         let n_hash_funcs = d.u32()?;
         let n_tweak = d.u32()?;
         let n_flags = d.u8()?;

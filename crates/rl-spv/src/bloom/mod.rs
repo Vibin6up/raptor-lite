@@ -9,7 +9,7 @@
 //!   size and hash count from (elements, fp rate) under the protocol caps
 //!   (36,000 bytes / 50 functions, spec 3.11), `insert`/`contains`/`clear`/
 //!   `reset`, and byte-exact wire serialization
-//!   (`var_bytes vData | nHashFuncs u32 LE | nTweak u32 LE | nFlags u8`)
+//!   (cs-bytes vData | nHashFuncs u32 LE | nTweak u32 LE | nFlags u8)
 //!   that builds the rl-p2p [`rl_p2p::FilterLoad`] payload.
 //!
 //! Raptor Lite uses [`BLOOM_UPDATE_NONE`] and inserts its own outpoints
@@ -20,6 +20,7 @@
 //! cases from `src/test/bloom_tests.cpp` and `src/test/hash_tests.cpp`,
 //! asserted in `tests/bloom_vectors.rs`).
 
+use rl_p2p::cs::{read_cs_bytes, write_cs_bytes};
 use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
 
 /// Scan privacy policy (P3-A4-2; PLAN §5.8): [`policy::WatchSet`],
@@ -280,12 +281,12 @@ impl BloomFilter {
     }
 
     /// Wire serialization, byte-exact with Core's `CBloomFilter`
-    /// `SERIALIZE_METHODS` (src/bloom.h): `var_bytes vData | nHashFuncs u32
-    /// LE | nTweak u32 LE | nFlags u8`.
+    /// `SERIALIZE_METHODS` (src/bloom.h): cs-bytes vData | nHashFuncs u32
+    /// LE | nTweak u32 LE | nFlags u8.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut e = Encoder::new();
-        e.var_bytes(&self.data);
+        write_cs_bytes(&mut e, &self.data);
         e.u32(self.n_hash_funcs);
         e.u32(self.n_tweak);
         e.u8(self.flags);
@@ -295,7 +296,7 @@ impl BloomFilter {
     /// Inverse of [`to_bytes`] — the peer-side `vRecv >> filter`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes);
-        let data = d.var_bytes()?;
+        let data = read_cs_bytes(&mut d)?;
         let n_hash_funcs = d.u32()?;
         let n_tweak = d.u32()?;
         let flags = d.u8()?;
