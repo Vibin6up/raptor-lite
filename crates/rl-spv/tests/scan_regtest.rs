@@ -131,7 +131,9 @@ fn rpc(port: u16, user: &str, pass: &str, method: &str, params: &[Json]) -> Resu
             String::from_utf8_lossy(&out.stdout)
         )
     })?;
-    if let Some(err) = v.get("error") && !err.is_null() {
+    if let Some(err) = v.get("error")
+        && !err.is_null()
+    {
         return Err(format!("{method} rpc error: {err}"));
     }
     Ok(v["result"].clone())
@@ -590,8 +592,11 @@ fn scan_regtest_acceptance() {
             missing.push((txid.clone(), addr.clone()));
         }
     }
-    let self_spend_set: BTreeSet<&str> =
-        scenario.self_spends.iter().map(|(_, t)| t.as_str()).collect();
+    let self_spend_set: BTreeSet<&str> = scenario
+        .self_spends
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .collect();
     let self_spend_hits = scenario
         .self_spends
         .iter()
