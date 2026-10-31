@@ -127,9 +127,10 @@ struct Conn {
     dir: PathBuf,
     /// Every frame seen, by command (for the manifest).
     seen: BTreeMap<String, usize>,
-    /// CLSIG/ISLOCK/ISDLOCK inv items seen inside `inv` frames. Core relays
-    /// quorum finality announcements as inv items and has no GETDATA handler
-    /// for these types (net_processing.cpp), so the inv item IS the signal.
+    /// CLSIG/ISLOCK/ISDLOCK inv items seen inside `inv` frames. Core announces
+    /// quorum finality as inv items AND serves the lock frames on GETDATA
+    /// (net_processing.cpp:1862/:1870; protocol.cpp:282-286) — an inv item is an
+    /// unverified hash; a wallet must getdata + verify the BLS signature.
     lock_inv_items: usize,
 }
 

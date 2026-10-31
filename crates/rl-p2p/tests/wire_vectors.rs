@@ -12,7 +12,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use rl_p2p::InvType;
@@ -21,9 +21,6 @@ use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::decode_version;
 use rl_primitives::encoding::{Encodable, Encoder};
 
-/// Nonce the capture test pings the regtest peer with; the peer's `pong`
-/// must echo it (loopback-detection handshake).
-const PING_NONCE: u64 = 0xdead_beef_cafe_0001;
 /// Core truncates reject reasons to MAX_REJECT_MESSAGE_LENGTH.
 const MAX_REJECT_REASON: usize = 111;
 
@@ -100,6 +97,38 @@ fn wire_corpus_decodes_and_roundtrips() {
         .and_then(|v| v.get("bogus_hash").and_then(|b| b.as_str()).map(from_hex))
         .unwrap_or_default();
 
+    // Pre-pass: the nonces our sessions pinged with, per source — recorded
+    // in each session's manifest (`ping_nonce` single value from
+    // wire_capture, `ping_nonces` list from wire_effect). Our outbound pings
+    // are not corpus files (the capture stores inbound node bytes only).
+    let mut sent_nonces: BTreeMap<&String, BTreeSet<u64>> = BTreeMap::new();
+    for (source, _, _) in &files {
+        let src_dir = repo_root().join("test-vectors/wire").join(source);
+        if let Ok(rd) = std::fs::read_dir(&src_dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                let set = sent_nonces.entry(source).or_default();
+                if let Some(h) = v.get("ping_nonce").and_then(|x| x.as_str()) {
+                    set.insert(u64::from_str_radix(h, 16).expect("manifest ping_nonce hex"));
+                }
+                if let Some(list) = v.get("ping_nonces").and_then(|x| x.as_array()) {
+                    for h in list.iter().filter_map(|x| x.as_str()) {
+                        set.insert(u64::from_str_radix(h, 16).expect("manifest ping_nonces hex"));
+                    }
+                }
+            }
+        }
+    }
+
     for (source, cmd, path) in &files {
         if source == "regtest" {
             regtest_cmds.insert(cmd.clone());
@@ -147,9 +176,16 @@ fn wire_corpus_decodes_and_roundtrips() {
             "pong" => {
                 assert_eq!(bytes.len(), 8, "pong must be 8 bytes");
                 let n = u64::from_le_bytes(bytes.try_into().expect("pong len"));
-                // Only OUR ping gets a pong (the capture never receives a
-                // pong for a node-initiated ping on a raw socket).
-                assert_eq!(n, PING_NONCE, "pong nonce mismatch");
+                // Every captured pong echoes a nonce WE pinged with (the
+                // session's manifest records it); a pong for a
+                // node-originated ping would carry a nonce we never sent.
+                assert!(
+                    sent_nonces
+                        .get(source)
+                        .map(|s| s.contains(&n))
+                        .unwrap_or(false),
+                    "pong nonce {n:#x} matches no sent nonce in the {source} corpus"
+                );
             }
             "addr" => {
                 let Payload::Addr(addrs) = Payload::decode(&pcmd, &bytes).expect("addr decode")
