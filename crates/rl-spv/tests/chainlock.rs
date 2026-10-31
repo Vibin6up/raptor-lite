@@ -495,6 +495,34 @@ async fn reject_wrong_pool_size() {
 }
 
 #[tokio::test]
+async fn accept_undersized_pool() {
+    // Core signs with fewer than signingActiveQuorumCount when fewer quorums
+    // exist — the regtest harness forms exactly one, and Core accepts its
+    // ChainLocks. An undersized pool must therefore verify, not error.
+    let (sk, pk) = test_keypair();
+    let q1 = Hash256::of(b"p3-a2-synthetic-q1");
+    let mut fixture = load_full();
+    synthetic_quorums(&mut fixture, pk, &[q1]);
+    let (h1, fixture) = fixture_header(&fixture);
+    let h12 = arbitrary_header(12);
+    let (mut guard, _fetcher, _dir) = make_guard(
+        "p3-a2-chainlock-smallpool",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
+    let ps = peers();
+    let pairs = vec![(4u64, h1), (12u64, h12)];
+    let source = SliceHeaders::new(&pairs);
+    // One type-100 quorum vs regtest pool 2: Core-faithful acceptance.
+    let sel = selected(&fixture, 12);
+    let sig = sign_clsig(&sk, 12, &h12.hash(), &sel);
+    let c = clsig(12, h12.hash(), sig);
+    let accepted = guard.check(&c, &source, &ps).await.unwrap();
+    assert_eq!(accepted.height, 12);
+    assert_eq!(guard.last_accepted(), 12);
+}
+
+#[tokio::test]
 async fn reject_lower_height() {
     let (sk, pk) = test_keypair();
     let q1 = Hash256::of(b"p3-a2-synthetic-q1");

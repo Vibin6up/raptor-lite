@@ -6,9 +6,12 @@
 //!    (raptor-lite checks the header BEFORE the height; Core's
 //!    quorums_chainlocks.cpp:105 checks height, then signature, then header);
 //! 2. `nHeight >= SIGN_HEIGHT_OFFSET` (8) — Core rejects `startBlockHeight < 0`;
-//! 3. the §3.9 pool — `quorums_at(llmq_type, nHeight − 8)` — has exactly
-//!    `signingActiveQuorumCount` entries (Core silently takes the newest
-//!    `maxCount`; raptor-lite returns an error instead — P3-A1-R contract);
+//! 3. the §3.9 pool — `quorums_at(llmq_type, nHeight − 8)` — holds at most
+//!    `signingActiveQuorumCount` quorums. Core scores the newest `maxCount`
+//!    of whatever exists and signs with fewer when fewer were mined (the
+//!    regtest harness forms exactly one quorum and its ChainLocks verify
+//!    there); raptor-lite errors only when MORE quorums are available than
+//!    Core would score (the A2-1 pinned direction);
 //! 4. the scored selected quorum (`select_signing_quorum`) verifies the BLS
 //!    signature over `BuildSignHash(llmqType, quorumHash, requestId, blockHash)`;
 //! 5. `nHeight` is at least the last accepted ChainLock height.
@@ -36,6 +39,10 @@ use crate::params::{ChainlockLlmq, NetworkParams};
 use crate::sml::{MnListFetcher, SmlError, SmlHeaderSource, SmlSync, TcpMnListFetcher};
 use crate::store::{Store, StoreError};
 
+/// Best-ChainLock fetch over a live peer (PLAN §5.2 step 6).
+pub mod fetch;
+pub use fetch::{ClsigFetchError, fetch_best_clsig};
+
 /// Errors from ChainLock acceptance.
 #[derive(Debug, Error)]
 pub enum ChainLockError {
@@ -48,8 +55,10 @@ pub enum ChainLockError {
     /// clsig height below the sign-height offset (8) or negative.
     #[error("clsig height {n_height} is below the sign-height offset 8")]
     HeightTooLow { n_height: i32 },
-    /// The §3.9 pool size did not match `signingActiveQuorumCount`.
-    #[error("active llmq-{llmq_type} pool is {got}, expected {want} (signingActiveQuorumCount)")]
+    /// The §3.9 pool holds more quorums than Core would score
+    /// (`signingActiveQuorumCount`); undersized pools verify as-is, matching
+    /// Core, which signs with whatever exists.
+    #[error("active llmq-{llmq_type} pool is {got}, max {want} (signingActiveQuorumCount)")]
     PoolSize {
         llmq_type: u8,
         got: usize,
@@ -238,7 +247,11 @@ impl<F: MnListFetcher> ChainLockGuard<F> {
         if n_height < rl_bls::SIGN_HEIGHT_OFFSET as i32 {
             return Err(ChainLockError::HeightTooLow { n_height });
         }
-        // 3. §3.9 pool: quorums_at(type, nHeight - 8); pool-size guard.
+        // 3. §3.9 pool: quorums_at(type, nHeight - 8). An undersized pool is
+        // fine — Core scores the newest maxCount of whatever exists and signs
+        // with fewer when fewer were mined (the regtest harness forms exactly
+        // one quorum, and its ChainLocks verify against Core); only an
+        // oversized pool exceeds what Core would ever score.
         let start = height - u64::from(rl_bls::SIGN_HEIGHT_OFFSET);
         let db = self.store.db();
         let quorums = self
@@ -249,7 +262,7 @@ impl<F: MnListFetcher> ChainLockGuard<F> {
                 height: start,
                 source,
             })?;
-        if quorums.len() != self.llmq.signing_pool {
+        if quorums.len() > self.llmq.signing_pool {
             return Err(ChainLockError::PoolSize {
                 llmq_type: self.llmq.llmq_type,
                 got: quorums.len(),
