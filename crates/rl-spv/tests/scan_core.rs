@@ -1166,28 +1166,57 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
             .count(),
         1
     );
-    // Fresh filter on the live peers in pass 2: two loads per peer, the
-    // second one different (new nTweak), and the pass-2 range starts at
-    // the mint height (3), not the scan start.
-    for (name, log) in [("a", &alog), ("b", &blog)] {
-        // One guard for the whole body: two `log.lock()`s in a single
-        // expression would self-deadlock (temporaries live to end of
-        // statement; std::sync::Mutex is not reentrant).
-        let g = log.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "{name}: 2 filterloads");
-        assert_ne!(
-            g.filters[0], g.filters[1],
-            "{name}: pass 2 uses a fresh tweak"
-        );
+    // Fresh filter on the live peers in pass 2 and again in the missing-tx
+    // defence (which reloads the whole live set with a fresh partition):
+    // three loads per peer, each with a new nTweak; the pass-2 range
+    // starts at the mint height (3), and only the defence's second peer
+    // (b) re-requests batches.
+    {
+        // One guard per block: two `log.lock()`s in a single expression
+        // would self-deadlock (temporaries live to end of statement;
+        // std::sync::Mutex is not reentrant).
+        let g = alog.lock().unwrap();
+        assert_eq!(g.filters.len(), 3, "a: pass 1 + pass 2 + defence");
+        for w in g.filters.windows(2) {
+            assert_ne!(w[0], w[1], "a: every load uses a fresh tweak");
+        }
         assert_eq!(
             g.requested[0],
             (0..8).collect::<Vec<_>>(),
-            "{name}: pass 1 covers the whole range"
+            "a: pass 1 covers the whole range"
         );
         assert_eq!(
             g.requested[1],
             (3..8).collect::<Vec<_>>(),
-            "{name}: pass 2 rescans from the mint height"
+            "a: pass 2 rescans from the mint height"
+        );
+        assert_eq!(
+            g.requested.len(),
+            2,
+            "a: b is the defence's second peer, a stays idle"
+        );
+    }
+    {
+        let g = blog.lock().unwrap();
+        assert_eq!(g.filters.len(), 3, "b: pass 1 + pass 2 + defence");
+        for w in g.filters.windows(2) {
+            assert_ne!(w[0], w[1], "b: every load uses a fresh tweak");
+        }
+        assert_eq!(
+            g.requested[0],
+            (0..8).collect::<Vec<_>>(),
+            "b: pass 1 covers the whole range"
+        );
+        assert_eq!(
+            g.requested[1],
+            (3..8).collect::<Vec<_>>(),
+            "b: pass 2 rescans from the mint height"
+        );
+        assert_eq!(g.requested.len(), 3, "b: pass 1 + pass 2 + defence batches");
+        assert_eq!(
+            g.requested[2],
+            (0..8).collect::<Vec<_>>(),
+            "b: the defence re-scans the last 2000 blocks (whole chain)"
         );
     }
     // Pass 1's filteradd stays: the minted outpoint (36-byte wire form)
@@ -1235,14 +1264,37 @@ fn no_minted_outpoints_no_second_pass() {
     let mut sink = VecSink::default();
     scanner.run(&mut sink).unwrap();
 
-    for (name, log) in [("a", &alog), ("b", &blog)] {
-        assert_eq!(log.lock().unwrap().filters.len(), 1, "{name}: single load");
-        assert_eq!(
-            log.lock().unwrap().requested.len(),
-            1,
-            "{name}: single batch, no rescan"
+    // Pass 1 ends with one load per peer; the missing-tx defence then
+    // reloads both (fresh partition) and its second peer (b) re-scans the
+    // last 2000 blocks — the whole chain here. a stays idle in the defence.
+    {
+        let g = alog.lock().unwrap();
+        assert_eq!(g.filters.len(), 2, "a: pass 1 + defence reload");
+        assert_ne!(
+            g.filters[0], g.filters[1],
+            "a: the defence uses a fresh tweak"
         );
-        assert_eq!(log.lock().unwrap().requested[0], (0..8).collect::<Vec<_>>());
+        assert_eq!(
+            g.requested.len(),
+            1,
+            "a: single batch, b is the defence's second peer"
+        );
+        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
+    }
+    {
+        let g = blog.lock().unwrap();
+        assert_eq!(g.filters.len(), 2, "b: pass 1 + defence reload");
+        assert_ne!(
+            g.filters[0], g.filters[1],
+            "b: the defence uses a fresh tweak"
+        );
+        assert_eq!(g.requested.len(), 2, "b: pass 1 batch + defence batch");
+        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
+        assert_eq!(
+            g.requested[1],
+            (0..8).collect::<Vec<_>>(),
+            "b: the defence re-scans the last 2000 blocks (whole chain)"
+        );
     }
     assert!(
         sink.0.iter().all(|ev| !matches!(ev, ScanEvent::Tx { .. })),

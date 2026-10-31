@@ -18,8 +18,16 @@
 //! over rl-p2p's TCP transport (`filterload`, `getdata`, `filteradd`,
 //! `merkleblock` / `tx` / `notfound`; NODE_BLOOM-only peers) — and
 //! [`tcp::fetch_headers`], the header-chain fetch the scan runs against
-//! a node first. `A4-5..A4-6` continue here: mempool/tx handling and the
-//! missing-tx defence (the 2,000-block cross-peer re-scan of PLAN §5.8).
+//! a node first.
+//!
+//! P3-A4-5 delivers the scan hardening (PLAN §5.8): the missing-tx
+//! defence — after a full scan, a second peer re-scans the last 2,000
+//! blocks with a different filter partition, and a txid the main scan
+//! never delivered warns ([`scanner::ScanEvent::Warning`]) and triggers
+//! a re-scan on a third peer — plus mid-scan watch-set growth
+//! ([`scanner::Scanner::extend_watch`]): new elements go out by
+//! `filteradd` and the affected range is re-scanned as its own pass.
+//! `A4-6` continues here: mempool/tx handling.
 
 pub mod headers;
 pub mod peer;
@@ -29,7 +37,7 @@ pub mod tcp;
 pub use headers::{HeaderProvider, MemoryHeaders};
 pub use peer::{PeerError, ScanMessage, ScanPeer};
 pub use scanner::{
-    BAN_DURATION_SECS, BATCH_SIZE, MAX_INFLIGHT_BATCHES, MAX_SCAN_PEERS, ScanError, ScanEvent,
-    ScanSink, Scanner, VecSink,
+    BAN_DURATION_SECS, BATCH_SIZE, DEFENSE_WINDOW, MAX_INFLIGHT_BATCHES, MAX_SCAN_PEERS, ScanError,
+    ScanEvent, ScanSink, Scanner, VecSink,
 };
 pub use tcp::TcpScanPeer;
