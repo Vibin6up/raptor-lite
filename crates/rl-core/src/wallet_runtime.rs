@@ -17,8 +17,10 @@
 //! P3-B4 snapshot flow supersedes. Peers, chain DBs and spend land in the
 //! later P3 cards.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::{Address, wif_encode};
@@ -29,7 +31,7 @@ use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly}
 use tokio::sync::broadcast;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, Event, RestoreSource, RestoreWallet, WalletInfo,
+    CoreConfig, CoreError, CreateWallet, DraftId, Event, RestoreSource, RestoreWallet, WalletInfo,
 };
 use crate::core::{map_import, map_key, map_store};
 
@@ -57,6 +59,15 @@ pub(crate) struct CoreRuntime {
     imported: Option<ImportedAccount>,
     /// Gap policy for the default account; feeds the scan window P3 wires.
     gap: GapPolicy,
+    /// Drafts awaiting `confirm` (api.rs row 553 → 567): id → inputs +
+    /// outputs the B3-1 builder signs.
+    drafts: HashMap<DraftId, crate::send::StoredDraft>,
+    /// Next draft id handed out (monotonic within the process).
+    next_draft_id: u64,
+    /// The broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9);
+    /// wired at runtime via [`crate::core::set_broadcaster`] (the frozen
+    /// `CoreConfig` carries no p2p peer list).
+    broadcaster: Option<Arc<dyn crate::broadcast::Broadcaster>>,
     // Public material (survives lock — rebuildable from the xpub row).
     /// Account-xpub derived addresses (valid while locked).
     watch_only: Option<WatchOnly>,
@@ -91,6 +102,8 @@ impl fmt::Debug for CoreRuntime {
                     .unwrap_or(0),
             )
             .field("watch_only", &self.watch_only.is_some())
+            .field("drafts", &self.drafts.len())
+            .field("broadcaster", &self.broadcaster.is_some())
             .finish()
     }
 }
@@ -123,6 +136,9 @@ impl CoreRuntime {
             keychain: None,
             imported: None,
             gap: GapPolicy::new(),
+            drafts: HashMap::new(),
+            next_draft_id: 1,
+            broadcaster: None,
             watch_only,
             db,
             wallet_name,

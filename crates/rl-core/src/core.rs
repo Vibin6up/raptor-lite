@@ -33,6 +33,18 @@ pub(crate) fn with_runtime<R>(
     f(rt)
 }
 
+/// Wire the broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9;
+/// api.rs row 567). The frozen `CoreConfig` carries no p2p peer list, so the
+/// caller supplies the implementation — e.g. [`crate::broadcast::P2pBroadcaster`]
+/// (or a test fake) — after `start`. A later `start` replaces the runtime
+/// and its broadcaster.
+pub fn set_broadcaster(b: std::sync::Arc<dyn crate::broadcast::Broadcaster>) -> Result<(), CoreError> {
+    let mut slot = slot();
+    let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
+    rt.broadcaster = Some(b);
+    Ok(())
+}
+
 /// Start the runtime (api.rs row 482): derive the chain params and data
 /// dir (PLAN §4.6), open exactly the one existing wallet database (B1,
 /// WAL-migrated on open), and publish the first sync state. A fresh data

@@ -1,0 +1,365 @@
+//! Draft → confirm (PLAN §6.6; api.rs rows 553/558/567) — P3-B3-2.
+//!
+//! [`draft_send`] runs B2 coin selection over the ledger's spendable coins
+//! and shapes the draft per the frozen `Draft` contract: fee from the
+//! request or the wallet settings (both sat/vB; default
+//! [`rl_wallet::coinselect::FeeRate::NORMAL`]), P2PKH payment (+ change),
+//! and the builder's inputs with their key paths. A future request is a
+//! typed refusal (futures arrive in P4).
+//!
+//! [`prepare_confirm`] unlocks with the supplied password (the "unlock
+//! check" — a wrong password is the frozen `WrongPassword`), removes the
+//! draft, signs through the B3-1 builder, re-verifies with
+//! `verify_signed`, and hands the signed tx to the caller, which then
+//! broadcasts it through the runtime's [`crate::broadcast::Broadcaster`].
+//!
+//! v0 key-path mapping: inputs are matched against addresses derived from
+//! the unlocked keychain (scan window = stored `addresses` rows + gap). A
+//! coin whose address is outside the window is a typed error. The SPV
+//! scan lane (P3-B4) refines this with ledger derivation rows.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rl_primitives::hash::Hash160;
+use rl_primitives::tx::{RawTx, TxOut};
+use rl_wallet::builder::{self, BuildError, PrevOut, SpendInput};
+use rl_wallet::coinselect::{self, Coin, FeeRate};
+use rl_wallet::ledger::{Ledger, LedgerError};
+use rl_wallet::keys::Keychain;
+use rl_store::WalletDb;
+
+use crate::api::{Address, CoreError, Draft, DraftId, SendRequest};
+use crate::broadcast::Broadcaster;
+use crate::wallet_runtime::CoreRuntime;
+
+/// Default BIP44 account (wallet 0).
+const ACCOUNT: u32 = 0;
+/// Scan window beyond the highest stored address index (spec 13 gap).
+const SCAN_GAP: u32 = 20;
+/// Wallet-settings key carrying the default fee rate in sat/vB (shared
+/// with the frozen `set_settings` row; `None`/absent = preset default).
+pub(crate) const FEE_RATE_KEY: &str = "settings/fee_rate";
+
+/// A stored draft awaiting `confirm`: exactly what the B3-1 builder needs.
+#[derive(Debug)]
+pub(crate) struct StoredDraft {
+    /// The inputs (outpoint, value, prev script, key path) in spend order.
+    pub inputs: Vec<SpendInput>,
+    /// The outputs (payment first, change last when present).
+    pub outputs: Vec<TxOut>,
+}
+
+// ---------------------------------------------------------------------------
+// 553 — draft_send
+
+/// Build a spend draft (api.rs row 553). Requires an unlocked wallet (the
+/// key paths are derived from the keychain — see the module doc).
+pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
+    // Futures are a P4 surface (card body): refuse before touching state.
+    if req.future.is_some() {
+        return Err(CoreError::Other("futures arrive in P4".into()));
+    }
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
+
+    // 1. Coins: the ledger's spendable utxos (read-only open on the same
+    //    WAL file; the handle is dropped before any write path).
+    let db_path = db.path();
+    let ledger = Ledger::open(&db_path, rt.params).map_err(|e: LedgerError| {
+        CoreError::Other(format!("ledger open: {e}"))
+    })?;
+    let views = ledger.utxos().map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?;
+    drop(ledger);
+    let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
+
+    // 2. Fee rate (sat/vB): request > settings > NORMAL preset.
+    let sat_vb = req.fee_rate_sats_per_vb.or_else(|| settings_fee(db)?);
+    let rate = match sat_vb {
+        Some(0) => {
+            return Err(CoreError::Other(
+                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
+            ))
+        }
+        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
+            .map_err(|e| CoreError::Other(e.to_string()))?,
+        None => FeeRate::NORMAL,
+    };
+
+    // 3. Selection (B2): the caller's next internal index becomes the
+    //    change index when a change output is warranted.
+    let change_index = rt.gap.next_address_index(true);
+    let sel = coinselect::select(&coins, req.amount_sats, rate, Some(change_index))
+        .map_err(map_select)?;
+
+    // 4. Key-path map for the scan window (unlocked keychain derivation).
+    let keymap = keymap(keychain, rt)?;
+
+    // 5. Inputs: match each selected coin to its derived key.
+    let mut warnings: Vec<String> = Vec::new();
+    if req.amount_sats < coinselect::DUST_P2PKH {
+        warnings.push(format!(
+            "output below the P2PKH dust threshold ({dust} sats)",
+            dust = coinselect::DUST_P2PKH
+        ));
+    }
+    let mut inputs = Vec::with_capacity(sel.coins.len());
+    let mut input_views = Vec::with_capacity(sel.coins.len());
+    for c in &sel.coins {
+        let view = views
+            .iter()
+            .find(|v| v.txid == c.outpoint.txid && v.vout == c.outpoint.vout)
+            .ok_or_else(|| CoreError::Other("selected coin missing from the ledger".into()))?;
+        let addr = Address::parse(&view.address, &rt.params)
+            .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
+        let script = p2pkh_script(&addr)?;
+        let key_path = keymap
+            .get(&view.address)
+            .copied()
+            .ok_or_else(|| {
+                CoreError::Other(format!(
+                    "utxo {}:{} not owned by any derived key in the scan window",
+                    c.outpoint.txid, c.outpoint.vout
+                ))
+            })?;
+        inputs.push(SpendInput {
+            outpoint: c.outpoint.clone(),
+            value: c.amount_sat,
+            prev_script: script.clone(),
+            key_path,
+        });
+        input_views.push(ScriptViewLike {
+            script,
+            address: addr,
+            value: c.amount_sat,
+        });
+    }
+    if sel.dropped_change_sat > 0 {
+        warnings.push(format!(
+            "sub-dust change {} sats absorbed into the fee",
+            sel.dropped_change_sat
+        ));
+    }
+
+    // 6. Outputs: payment first, change last (internal chain index from
+    //    the selection).
+    let to_script = p2pkh_script(&req.to)?;
+    let to_ours = keymap.contains_key(&req.to.display(&rt.params));
+    let mut outputs: Vec<TxOut> = vec![TxOut {
+        value: req.amount_sats,
+        script: to_script.clone(),
+    }];
+    let mut output_views: Vec<(ScriptViewLike, bool)> = vec![(
+        ScriptViewLike {
+            script: to_script,
+            address: req.to.clone(),
+            value: req.amount_sats,
+        },
+        to_ours,
+    )];
+    if sel.change_sat > 0 {
+        let idx = sel
+            .change_index
+            .ok_or_else(|| CoreError::Other("selection lost its change index".into()))?;
+        let pk = keychain
+            .pubkey_at(ACCOUNT, true, idx)
+            .map_err(|e| CoreError::Other(e.to_string()))?;
+        let h = Hash160::of(&pk.serialize());
+        let change_addr = Address::p2pkh(h);
+        outputs.push(TxOut {
+            value: sel.change_sat,
+            script: p2pkh_script(&change_addr)?,
+        });
+        output_views.push((
+            ScriptViewLike {
+                script: p2pkh_script(&change_addr)?,
+                address: change_addr,
+                value: sel.change_sat,
+            },
+            true, // the change output sits on our internal chain
+        ));
+    }
+
+    // 7. Store the draft and shape the frozen `Draft`.
+    let id = DraftId(rt.next_draft_id);
+    rt.next_draft_id += 1;
+    rt.drafts.insert(
+        id,
+        StoredDraft {
+            inputs: inputs.clone(),
+            outputs: outputs.clone(),
+        },
+    );
+
+    Ok(Draft {
+        id,
+        inputs: input_views
+            .into_iter()
+            .map(|v| crate::api::ScriptView {
+                script: v.script,
+                address: Some(v.address),
+                value_sats: Some(v.value),
+                is_ours: true,
+                asset: None,
+            })
+            .collect(),
+        outputs: output_views
+            .into_iter()
+            .map(|(v, ours)| crate::api::ScriptView {
+                script: v.script,
+                address: Some(v.address),
+                value_sats: Some(v.value),
+                is_ours: ours,
+                asset: None,
+            })
+            .collect(),
+        miner_fee_sats: sel.actual_fee(req.amount_sats),
+        special_fee_sats: None,
+        size_bytes: sel.size_bytes as u32,
+        warnings,
+    })
+}
+
+/// A scratch output/input view assembled before lifting to `ScriptView`
+/// (keeps the map closures above short).
+struct ScriptViewLike {
+    script: Vec<u8>,
+    address: Address,
+    value: u64,
+}
+
+/// The wallet's persisted default fee rate (sat/vB) — read through the
+/// shared settings table. Absent = `None` (preset default); a corrupt
+/// value fails closed (v0 has no writer besides the settings row).
+fn settings_fee(db: &WalletDb) -> Result<Option<u32>, CoreError> {
+    match db.settings_get(FEE_RATE_KEY).map_err(core_err)? {
+        None => Ok(None),
+        Some(v) if v.is_empty() => Ok(None),
+        Some(v) => v
+            .parse::<u32>()
+            .ok()
+            .map(Some)
+            .ok_or_else(|| CoreError::Other(format!("corrupt {FEE_RATE_KEY} setting"))),
+    }
+}
+
+fn core_err(e: rl_store::StoreError) -> CoreError {
+    use crate::core::map_store;
+    map_store(e)
+}
+
+/// B2 selection error → frozen `CoreError` (the insufficient-funds pair is
+/// the dedicated variant; everything else is user-safe text).
+fn map_select(e: coinselect::SelectError) -> CoreError {
+    match e {
+        coinselect::SelectError::InsufficientFunds { required, available } => {
+            CoreError::InsufficientFunds {
+                required_sats: required,
+                available_sats: available,
+            }
+        }
+        other => CoreError::Other(other.to_string()),
+    }
+}
+
+/// B3-1 build error → frozen `CoreError` (no key material crosses, rule 8).
+fn map_build(e: BuildError) -> CoreError {
+    CoreError::Other(e.to_string())
+}
+
+/// The P2PKH `scriptPubKey` for an address (25 bytes). v0 builds P2PKH
+/// payments only (RTM is No-SegWit, ADR-0004).
+fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
+    match addr {
+        Address::P2pkh(h) => {
+            let h = h.as_bytes();
+            let mut s = Vec::with_capacity(25);
+            s.extend_from_slice(&[0x76, 0xa9, 0x14]);
+            s.extend_from_slice(h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            Ok(s)
+        }
+        Address::P2sh(_) | Address::Bech32 { .. } => Err(CoreError::Other(
+            "v0 builds P2PKH payments only (RTM is No-SegWit, ADR-0004)".into(),
+        )),
+    }
+}
+
+/// Derived-address → key-path map over the scan window: external
+/// `0..=(stored_max + gap)` and internal likewise (the stored max comes
+/// from the `addresses` rows; an empty table scans `0..gap`).
+fn keymap(
+    keychain: &Keychain,
+    rt: &CoreRuntime,
+) -> Result<HashMap<String, rl_wallet::builder::KeyPath>, CoreError> {
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    let max_idx = |chain: i64| -> Result<i64, CoreError> {
+        // `MAX` aggregate: one row; NULL (empty table) → -1 (scan 0..gap).
+        let row: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT MAX(derivation_index) FROM addresses WHERE account = ?1 AND chain = ?2",
+                rusqlite::params![ACCOUNT as i64, chain],
+                |r| r.get(0),
+            )
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        Ok(row.unwrap_or(-1))
+    };
+    let mut map: HashMap<String, rl_wallet::builder::KeyPath> = HashMap::new();
+    for internal in [false, true] {
+        let chain: i64 = if internal { 1 } else { 0 };
+        let top = max_idx(chain)? as u64 + 1 + SCAN_GAP as u64;
+        for idx in 0..top {
+            let addr = keychain
+                .address(ACCOUNT, internal, idx as u32, &rt.params)
+                .map_err(|e| CoreError::Other(e.to_string()))?;
+            let kp = rl_wallet::builder::KeyPath {
+                account: ACCOUNT,
+                internal,
+                index: idx as u32,
+            };
+            map.insert(addr, kp);
+        }
+    }
+    Ok(map)
+}
+
+// ---------------------------------------------------------------------------
+// 567 — confirm (the sign half; the broadcast half lives in api.rs)
+
+/// Unlock with `password`, remove the draft, sign and re-verify it.
+/// Leaves the runtime unlocked (the caller broadcasts next).
+pub(crate) fn prepare_confirm(
+    rt: &mut CoreRuntime,
+    draft: DraftId,
+    password: &[u8],
+) -> Result<RawTx, CoreError> {
+    // The unlock check: a wrong password is the frozen `WrongPassword`
+    // (load_vault authenticates every time, even when already unlocked).
+    rt.unlock(password)?;
+    let stored = rt
+        .drafts
+        .remove(&draft)
+        .ok_or(CoreError::UnknownDraft)?;
+    let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
+
+    let prevouts: Vec<PrevOut> = stored
+        .inputs
+        .iter()
+        .map(|i| PrevOut {
+            value: i.value,
+            script: i.prev_script.clone(),
+        })
+        .collect();
+    let signed = builder::build(&stored.inputs, &stored.outputs, keychain).map_err(map_build)?;
+    // Re-parse + re-verify guard (B3-1): a tx that does not round-trip or
+    // whose signatures do not check fails here, before broadcast.
+    builder::verify_signed(&signed.tx, &prevouts).map_err(map_build)?;
+    Ok(signed.tx)
+}
+
+/// The broadcaster `Core::confirm` hands the signed tx to (`None` when
+/// nothing was wired via [`crate::core::set_broadcaster`]).
+pub(crate) fn broadcaster_of(rt: &CoreRuntime) -> Option<Arc<dyn Broadcaster>> {
+    rt.broadcaster.clone()
+}
