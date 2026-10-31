@@ -13,11 +13,6 @@
 use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder, read_varint};
 use crate::hash::Hash256;
 
-/// LLMQ type `LLMQ_100_60` (Raptoreum quorums_parameters.h).
-pub const LLMQ_100_60: u8 = 100;
-/// LLMQ type `LLMQ_50_60`.
-pub const LLMQ_50_60: u8 = 101;
-
 /// Decode-only envelope for ProTx payload bytes. The wallet never builds
 /// these; it parses them for display and for matching its own entries
 /// against the smartnode list (spec 08 §3.8).
@@ -231,7 +226,8 @@ impl Encodable for QuorumCommitment {
 
 impl Decodable for QuorumCommitment {
     /// Validate the `CFinalCommitment` layout (Core `quorums_commitment.h`):
-    /// u16 version (1 or 2), u8 llmqType (100/101), 32-byte quorum hash,
+    /// u16 version (1 or 2), u8 llmqType (any value — Core imposes no
+    /// constraint; mainnet uses 1–4), 32-byte quorum hash,
     /// two `DYNBITSET`s (varint bit count + `ceil(n/8)` bytes, LSB-first)
     /// for signers and valid members, then — only when version > 1 —
     /// `(u8 bit, u16 votes)` records up to and including the `{0, 0}`
@@ -259,12 +255,11 @@ fn validate_commitment(raw: &[u8]) -> Result<(), DecodeError> {
             )));
         }
     }
-    let llmq = d.u8()?;
-    if llmq != LLMQ_100_60 && llmq != LLMQ_50_60 {
-        return Err(DecodeError::Invalid(format!(
-            "CFinalCommitment llmqType {llmq} (expected 100 or 101)"
-        )));
-    }
+    // llmqType: Core's `CFinalCommitment` has no value check (validity is
+    // enforced where the commitment is used, not in serialization); mainnet
+    // uses types 1–4, regtest 100/101 (ERRATA P3-A1-1, whitelist removed
+    // by P3-Q1).
+    d.u8()?; // llmqType
     d.fixed::<32>()?; // quorumHash
     dyn_bitset(&mut d)?; // signers
     dyn_bitset(&mut d)?; // valid_members
@@ -526,11 +521,17 @@ mod tests {
             ProTxPayload::parse(4, &badreason),
             Err(DecodeError::Invalid(_))
         ));
-        // commitment with impossible llmq type
-        let mut badllmq = hex(QC0);
-        badllmq[2] = 7;
+        // llmqType is no longer whitelisted (Core has no such check;
+        // mainnet uses 1–4): type 7 decodes and round-trips.
+        let mut anyllmq = hex(QC0);
+        anyllmq[2] = 7;
+        let qc = QuorumCommitment::decode(&mut Decoder::new(&anyllmq)).unwrap();
+        assert_eq!(qc.raw, anyllmq);
+        // an unsupported commitment version is still rejected
+        let mut badver = hex(QC1);
+        badver[0] = 3;
         assert!(matches!(
-            QuorumCommitment::decode(&mut Decoder::new(&badllmq)),
+            QuorumCommitment::decode(&mut Decoder::new(&badver)),
             Err(DecodeError::Invalid(_))
         ));
         // commitment missing the vote sentinel
