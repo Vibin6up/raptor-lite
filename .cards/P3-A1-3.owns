@@ -1,0 +1,13 @@
+# P3-A1-3 — quorum history and sml_probe (A1-1's and A1-2's lines plus the probe/history rows)
+crates/rl-spv/src/sml/**
+crates/rl-spv/src/store/migrations.rs
+crates/rl-spv/tests/sml_sync.rs
+crates/rl-spv/tests/sml_vectors.rs
+crates/rl-spv/Cargo.toml
+Cargo.lock
+docs/spec/ERRATA.md
+.cards/P3-A1-2.owns
+.cards/P3-A1-1.owns
+crates/rl-spv/src/bin/sml_probe.rs
+crates/rl-spv/tests/sml_history.rs
+.cards/P3-A1-3.owns

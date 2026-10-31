@@ -5353,6 +5353,7 @@ dependencies = [
  "proptest",
  "rand 0.10.3",
  "rayon",
+ "rl-bls",
  "rl-ghostrider",
  "rl-p2p",
  "rl-primitives",

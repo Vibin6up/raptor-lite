@@ -8,6 +8,7 @@ description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLo
 [dependencies]
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 rl-p2p = { path = "../rl-p2p", version = "0.0.0" }
+rl-bls = { path = "../rl-bls", version = "0.0.0" } # P3-A1-1: SML quorum history (rl_bls::Quorum)
 rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
