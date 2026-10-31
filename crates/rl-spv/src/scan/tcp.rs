@@ -13,24 +13,28 @@
 //! (and never answers `filterload` for) any peer without it, and the
 //! card's network rule forbids sending `filterload` to such peers.
 //!
-//! A peer that advertises NODE_BLOOM but later drops the connection is
-//! reported by the request methods (`PeerError`) once the dead channel is
-//! observed, and as a silent (stalled) peer until then.
+//! A peer that advertises NODE_BLOOM but later drops the connection
+//! reports its death through the request methods (`PeerError`) —
+//! including the last reported error text — and the scanner retires
+//! it (re-partitioning its unfinished range across the live peers)
+//! instead of stalling on it.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use rl_p2p::cmd::Command;
+use rl_p2p::cmd::{Command, names};
 use rl_p2p::discovery::{FilterAdd, GetHeaders, Inv, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
-use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect};
+use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect, take_frame};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::{Decodable, Encodable};
+use tokio::io::AsyncReadExt;
+use tokio::sync::mpsc::error::TrySendError;
 
 use super::headers::HeaderProvider;
 use super::peer::{PeerError, ScanMessage, ScanPeer};
@@ -47,6 +51,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// How long `connect` waits for the handshake result.
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(15);
+/// How long `send_frame` retries a full command channel before
+/// declaring the session dead: a full queue means the worker is busy,
+/// not gone — but one that stays this far behind cannot keep up with
+/// the scan.
+const SEND_FULL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Sleep between full-queue retries in `send_frame`.
+const SEND_FULL_RETRY: Duration = Duration::from_millis(1);
 
 /// One message the worker thread reports to the owning peer.
 enum Inbound {
@@ -241,7 +252,95 @@ fn run_worker(
         ping.tick().await; // first tick completes immediately
         let mut ping_nonce = 0u64;
 
+        // Inbound bytes accumulate in this caller-owned buffer. A
+        // `read_buf` into it is cancel-safe (tokio keeps whatever bytes
+        // it already filled when the read is cancelled inside the
+        // select! below), and `take_frame` reassembles a frame split
+        // across reads — the pre-fix worker read with a non-cancel-safe
+        // `read_frame` (two `read_exact` calls), so a read cancelled by
+        // a winning outbound/ping branch lost its half-frame and the
+        // next decode failed mid-burst. `read_buf` only fills up to the
+        // buffer's spare capacity (it does not extend an empty Vec), so
+        // start with room for a whole merkleblock frame; take_frame
+        // drains completed frames and frees the room.
+        let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+
         loop {
+            // Drain every complete frame already buffered before
+            // touching the network again, so a burst queued behind a
+            // busy outbound branch is still processed this round. An
+            // oversize length declaration ends the session.
+            loop {
+                match take_frame(&mut buf) {
+                    Ok(Some(raw)) => {
+                        let frame = match Frame::decode(&raw) {
+                            Ok(frame) => frame,
+                            Err(e) => return report(&in_tx, Inbound::Error(format!("frame: {e}"))),
+                        };
+                        // A scan peer must not die on a frame it does not
+                        // consume. Core broadcasts every lock under
+                        // `islock` (including deterministic locks) and
+                        // other LLMQ traffic on the same session: check
+                        // the command first and decode ONLY merkleblock,
+                        // tx, notfound and ping. A failure on those four
+                        // stays fatal; every other frame is skipped whole.
+                        let decoded = if matches!(
+                            frame.command.as_str(),
+                            names::MERKLEBLOCK | names::TX | names::NOTFOUND | names::PING
+                        ) {
+                            match Payload::decode(&frame.command, &frame.payload) {
+                                Ok(payload) => payload,
+                                Err(e) => {
+                                    return report(&in_tx, Inbound::Error(format!("payload: {e}")));
+                                }
+                            }
+                        } else {
+                            continue; // not ours — keep draining
+                        };
+                        match decoded {
+                            Payload::MerkleBlock(mb) => {
+                                report(&in_tx, Inbound::Msg(ScanMessage::MerkleBlock(mb)));
+                            }
+                            Payload::Tx(tx) => {
+                                report(&in_tx, Inbound::Msg(ScanMessage::Tx(tx)));
+                            }
+                            Payload::Notfound(invs) => {
+                                for inv in invs {
+                                    report(&in_tx, Inbound::Msg(ScanMessage::NotFound(inv.hash)));
+                                }
+                            }
+                            Payload::Ping(nonce) => {
+                                let mut enc = Encoder::new();
+                                if Payload::Pong(nonce).encode(&mut enc).is_err() {
+                                    continue; // malformed — ignore
+                                }
+                                let Some(frame) = build_frame(magic, "pong", enc.finish()) else {
+                                    continue;
+                                };
+                                if !write_or_die(&mut t, frame, &in_tx, "pong").await {
+                                    return;
+                                }
+                            }
+                            // inv / addr / spork / whatever: a scan peer only
+                            // consumes merkleblock, tx and notfound.
+                            _ => {}
+                        }
+                    }
+                    Ok(None) => break, // no more complete frames — fall to select!
+                    Err(e) => return report(&in_tx, Inbound::Error(format!("frame: {e}"))),
+                }
+            }
+
+            // True when a partial frame already waits in `buf`: if the
+            // peer closes before completing it, that frame is truncated.
+            let had_partial = !buf.is_empty();
+            // A full Vec exposes no spare capacity to read_buf (it would
+            // report 0 bytes on a live peer — a false EOF), so guarantee
+            // headroom before every read round.
+            if buf.len() >= buf.capacity() {
+                buf.reserve(8 * 1024);
+            }
+
             tokio::select! {
                 cmd = out_rx.recv() => match cmd {
                     Some(OutCmd::Frame(frame)) => {
@@ -249,49 +348,52 @@ fn run_worker(
                             return report(&in_tx, Inbound::Error("write failed".to_string()));
                         }
                     }
-                    Some(OutCmd::Close) | None => break,
+                    Some(OutCmd::Close) | None => {
+                        // Name this exit: it is a silent path (no
+                        // Inbound::Error), so without it the receiver
+                        // would only see a bare channel disconnect.
+                        report(
+                            &in_tx,
+                            Inbound::Error(
+                                "outbound channel closed (close requested or peer dropped)"
+                                    .to_string(),
+                            ),
+                        );
+                        break
+                    }
                 },
-                read = tokio::time::timeout(READ_TIMEOUT, t.read_frame()) => {
-                    let raw = match read {
-                        Ok(Ok(raw)) => raw,
-                        Ok(Err(e)) => return report(&in_tx, Inbound::Error(format!("read: {e}"))),
-                        Err(_) => return report(&in_tx, Inbound::Error("read timeout".to_string())),
-                    };
-                    let frame = match Frame::decode(&raw) {
-                        Ok(frame) => frame,
-                        Err(e) => return report(&in_tx, Inbound::Error(format!("frame: {e}"))),
-                    };
-                    let payload = match Payload::decode(&frame.command, &frame.payload) {
-                        Ok(payload) => payload,
-                        Err(e) => return report(&in_tx, Inbound::Error(format!("payload: {e}"))),
-                    };
-                    match payload {
-                        Payload::MerkleBlock(mb) => {
-                            report(&in_tx, Inbound::Msg(ScanMessage::MerkleBlock(mb)));
+                read = tokio::time::timeout(READ_TIMEOUT, t.read_buf(&mut buf)) => {
+                    match read {
+                        Err(_) => {
+                            return report(&in_tx, Inbound::Error("read timeout".to_string()))
                         }
-                        Payload::Tx(tx) => {
-                            report(&in_tx, Inbound::Msg(ScanMessage::Tx(tx)));
-                        }
-                        Payload::Notfound(invs) => {
-                            for inv in invs {
-                                report(&in_tx, Inbound::Msg(ScanMessage::NotFound(inv.hash)));
-                            }
-                        }
-                        Payload::Ping(nonce) => {
-                            let mut enc = Encoder::new();
-                            if Payload::Pong(nonce).encode(&mut enc).is_err() {
-                                continue; // malformed — ignore
-                            }
-                            let Some(frame) = build_frame(magic, "pong", enc.finish()) else {
-                                continue;
+                        Ok(Err(e)) => {
+                            // A read I/O error ends the session. Report
+                            // it like any other session death so the
+                            // scanner sees the reason and retires the
+                            // peer instead of a silently vanishing
+                            // worker.
+                            let msg = if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                                "peer closed connection (I/O error)".to_string()
+                            } else {
+                                format!("read: {e}")
                             };
-                            if !write_or_die(&mut t, frame, &in_tx, "pong").await {
-                                return;
-                            }
+                            return report(&in_tx, Inbound::Error(msg));
                         }
-                        // inv / addr / spork / whatever: a scan peer only
-                        // consumes merkleblock, tx and notfound.
-                        _ => {}
+                        Ok(Ok(0)) => {
+                            // EOF. The drain above left no complete
+                            // frame in `buf`; if a partial frame was
+                            // waiting, the peer closed before finishing
+                            // it.
+                            let msg = if had_partial {
+                                "peer closed connection mid-frame (truncated)"
+                                    .to_string()
+                            } else {
+                                "peer closed connection (clean EOF)".to_string()
+                            };
+                            return report(&in_tx, Inbound::Error(msg));
+                        }
+                        Ok(Ok(_)) => { /* bytes appended — loop and drain */ }
                     }
                 }
                 _ = ping.tick() => {
@@ -331,6 +433,32 @@ async fn write_or_die(
         Err(_) => {
             let _ = in_tx.send(Inbound::Error(format!("{what} write failed")));
             false
+        }
+    }
+}
+
+/// Queue `frame` on the worker command channel. A full queue is NOT
+/// death — the worker is busy, not gone — so the send is retried with
+/// `SEND_FULL_RETRY` sleeps until `full_timeout` elapses; a closed
+/// channel (the worker's sender dropped) is returned at once.
+fn try_send_with_retry(
+    out: &tokio::sync::mpsc::Sender<OutCmd>,
+    frame: Frame,
+    full_timeout: Duration,
+) -> Result<(), TrySendError<OutCmd>> {
+    let deadline = std::time::Instant::now() + full_timeout;
+    let mut cmd = OutCmd::Frame(frame);
+    loop {
+        match out.try_send(cmd) {
+            Ok(()) => return Ok(()),
+            Err(e @ TrySendError::Closed(_)) => return Err(e),
+            Err(TrySendError::Full(f)) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(TrySendError::Full(f));
+                }
+                cmd = f;
+                std::thread::sleep(SEND_FULL_RETRY);
+            }
         }
     }
 }
@@ -404,7 +532,9 @@ impl ScanPeer for TcpScanPeer {
             Ok(Inbound::Ready(_)) => {
                 // Handshake result was consumed by `connect`; a second
                 // `Ready` cannot happen — mark the peer dead and go
-                // quiet.
+                // quiet, naming the anomaly.
+                self.last_error =
+                    Some("duplicate handshake ready from the session worker".to_string());
                 self.dead = true;
                 None
             }
@@ -416,6 +546,14 @@ impl ScanPeer for TcpScanPeer {
             }
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
+                // The worker's channel closed without an error report —
+                // it exited a silent path (a clean close, or something
+                // dropped its sender). Name that: it is the one death
+                // class with no reported reason.
+                self.last_error = Some(
+                    "session channel closed without a reported error (worker exited a silent path)"
+                        .to_string(),
+                );
                 self.dead = true;
                 None
             }
@@ -425,17 +563,30 @@ impl ScanPeer for TcpScanPeer {
     fn failure_reason(&self) -> Option<String> {
         self.last_error.clone()
     }
+
+    /// A live session can still deliver (the worker's read timeout and
+    /// ping keep it honest); only a dead one is exhausted.
+    fn exhausted(&self) -> bool {
+        self.dead
+    }
+
+    /// A dead session's requests hard-fail; it must not be asked for
+    /// anything (a drained-but-live scripted peer may still be asked —
+    /// see [`ScanPeer::dead`]).
+    fn dead(&self) -> bool {
+        self.dead
+    }
 }
 
 impl TcpScanPeer {
-    /// A `PeerError` naming the dead session and, when the worker
+    /// A `PeerError::Dead` naming the dead session and, when the worker
     /// reported one, its last error text (the real reason).
     fn dead_error(&self) -> PeerError {
         let detail = match &self.last_error {
             Some(r) => format!(", last error: {r}"),
             None => String::new(),
         };
-        PeerError::Failed(format!("{}: peer disconnected{detail}", self.name))
+        PeerError::Dead(format!("{}: peer disconnected{detail}", self.name))
     }
 
     /// Encode a `getdata` for these invs and queue it for the worker.
@@ -448,6 +599,13 @@ impl TcpScanPeer {
     }
 
     /// Queue one outbound frame on the worker command channel.
+    ///
+    /// The death reason is never empty: when the send fails, a pending
+    /// [`Inbound::Error`] is drained from `inbound` into `last_error`
+    /// (the worker's report sits there behind unread messages), falling
+    /// back to the send error's own text. Only `Closed` means the
+    /// worker has gone; a full queue is retried for `SEND_FULL_TIMEOUT`
+    /// and then dies with the reason `send queue full`.
     fn send_frame(&mut self, command: &str, payload: Vec<u8>) -> Result<(), PeerError> {
         let Some(frame) = build_frame(self.magic, command, payload) else {
             return Err(PeerError::Failed(format!(
@@ -455,15 +613,53 @@ impl TcpScanPeer {
                 self.name
             )));
         };
-        self.out
-            .as_ref()
-            .map(|out| out.try_send(OutCmd::Frame(frame)))
-            .transpose()
-            .map_err(|e: tokio::sync::mpsc::error::TrySendError<OutCmd>| {
+        let Some(out) = self.out.as_ref() else {
+            // No command channel left: the worker is gone (reaped).
+            self.dead = true;
+            self.drain_last_error("worker gone: no command channel");
+            return Err(self.dead_error());
+        };
+        match try_send_with_retry(out, frame, SEND_FULL_TIMEOUT) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Closed(_)) => {
+                // Only Closed means the worker has gone: its sender was
+                // dropped, so a reported reason may still be queued in
+                // `inbound` behind unread messages — drain it before
+                // building the error.
                 self.dead = true;
-                PeerError::Failed(format!("{}: worker gone: {e}", self.name))
-            })?;
-        Ok(())
+                self.drain_last_error("worker gone: send channel closed");
+                Err(self.dead_error())
+            }
+            Err(TrySendError::Full(_)) => {
+                // The queue stayed full for the whole retry window: the
+                // worker is alive but too slow to keep up with the scan.
+                self.dead = true;
+                self.drain_last_error("send queue full");
+                Err(self.dead_error())
+            }
+        }
+    }
+
+    /// Pull a pending [`Inbound::Error`] out of `inbound` into
+    /// `last_error` so a failure reason is never empty. The worker's
+    /// error report sits behind unread messages; if no error is queued,
+    /// `fallback` (the send error's text) names the reason instead. An
+    /// already-known reason is kept as-is.
+    fn drain_last_error(&mut self, fallback: &str) {
+        if self.last_error.is_some() {
+            return;
+        }
+        loop {
+            match self.inbound.try_recv() {
+                Ok(Inbound::Error(reason)) => {
+                    self.last_error = Some(reason);
+                    return;
+                }
+                Ok(_) => {}      // skip messages queued ahead of the error
+                Err(_) => break, // empty or disconnected
+            }
+        }
+        self.last_error = Some(fallback.to_string());
     }
 }
 
@@ -622,5 +818,96 @@ async fn fetch_genesis_header(
             )));
         }
         // pong / inv / anything else: keep reading.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_peer(rx: Receiver<Inbound>) -> TcpScanPeer {
+        TcpScanPeer {
+            name: "127.0.0.1:1".to_string(),
+            magic: [0u8; 4],
+            heights: BTreeMap::new(),
+            out: None,
+            inbound: rx,
+            worker: None,
+            dead: false,
+            last_error: None,
+        }
+    }
+
+    /// A pending `Inbound::Error` queued BEHIND unread messages becomes
+    /// the death reason (the send error must never be reasonless); with
+    /// nothing queued the fallback names it; an already-known reason is
+    /// kept.
+    #[test]
+    fn drain_last_error_pulls_queued_error() {
+        let (tx, rx) = mpsc::channel::<Inbound>();
+        let mut peer = test_peer(rx);
+        tx.send(Inbound::Msg(ScanMessage::NotFound(Hash256::ZERO)))
+            .unwrap();
+        tx.send(Inbound::Error("payload: trailing byte(s)".to_string()))
+            .unwrap();
+        peer.drain_last_error("worker gone: send channel closed");
+        assert_eq!(
+            peer.last_error.as_deref(),
+            Some("payload: trailing byte(s)")
+        );
+
+        // Nothing queued: the send error's text is the reason.
+        let (_tx, rx) = mpsc::channel::<Inbound>();
+        let mut peer = test_peer(rx);
+        peer.drain_last_error("send queue full");
+        assert_eq!(peer.last_error.as_deref(), Some("send queue full"));
+
+        // An existing reason is never overwritten by the fallback.
+        let (tx, rx) = mpsc::channel::<Inbound>();
+        let mut peer = test_peer(rx);
+        peer.last_error = Some("real reason".to_string());
+        tx.send(Inbound::Error("stale".to_string())).unwrap();
+        peer.drain_last_error("fallback again");
+        assert_eq!(peer.last_error.as_deref(), Some("real reason"));
+    }
+
+    /// `try_send_with_retry`: a live receiver takes the frame; a closed
+    /// channel comes back as `Closed` immediately (no retry window); a
+    /// full channel with a live receiver exhausts the window and comes
+    /// back as `Full` (the worker is busy, not gone).
+    #[test]
+    fn send_retry_full_vs_closed() {
+        let frame = Frame::new([0u8; 4], Command::new("getdata").unwrap(), vec![]).unwrap();
+
+        // Live (drained) receiver: accepted at once.
+        let (out, mut rx) = tokio::sync::mpsc::channel::<OutCmd>(1);
+        assert!(matches!(
+            try_send_with_retry(&out, frame.clone(), SEND_FULL_TIMEOUT),
+            Ok(())
+        ));
+        assert!(rx.try_recv().is_ok());
+
+        // Closed channel: `Closed` straight away, no window burned.
+        let (out, rx) = tokio::sync::mpsc::channel::<OutCmd>(1);
+        drop(rx);
+        let t0 = std::time::Instant::now();
+        let err = match try_send_with_retry(&out, frame.clone(), SEND_FULL_TIMEOUT) {
+            Ok(()) => panic!("expected a closed-channel error"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, TrySendError::Closed(_)));
+        assert!(t0.elapsed() < Duration::from_millis(500));
+
+        // Full channel, live receiver: retries until the (short) window
+        // expires, then hands the frame back as `Full`.
+        let (out, _rx) = tokio::sync::mpsc::channel::<OutCmd>(1);
+        out.try_send(OutCmd::Close).unwrap();
+        let t0 = std::time::Instant::now();
+        let err = match try_send_with_retry(&out, frame, Duration::from_millis(30)) {
+            Ok(()) => panic!("expected a full-channel error"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, TrySendError::Full(_)));
+        assert!(t0.elapsed() >= Duration::from_millis(30));
     }
 }

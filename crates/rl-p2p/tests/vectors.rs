@@ -294,6 +294,72 @@ fn isdlock_round_trip() {
     }
 }
 
+/// Core broadcasts deterministic locks under `islock` too
+/// (`net_processing.cpp:1679`), so the `islock` command accepts BOTH wire
+/// forms: every captured deterministic lock decodes under `islock` as an
+/// `IsdLock`, field-equal to its `isdlock` decode, and re-encodes
+/// byte-identically; a synthetic 165-byte legacy lock still decodes as
+/// `IsLock`; garbage errors.
+#[test]
+fn islock_accepts_both_lock_forms() {
+    let dir = format!("{VEC_ROOT}/isdlock");
+    let mut files: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no isdlock captures in {dir}");
+    let islock = Command::new("islock").unwrap();
+    let isdlock = Command::new("isdlock").unwrap();
+    for name in files {
+        let json = fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let raw = hex_of(&json, "raw_payload_hex", 0);
+        let under_islock = Payload::decode(&islock, &raw)
+            .unwrap_or_else(|e| panic!("islock {name} decode failed: {e}"));
+        let under_isdlock = Payload::decode(&isdlock, &raw)
+            .unwrap_or_else(|e| panic!("isdlock {name} decode failed: {e}"));
+        match (&under_islock, &under_isdlock) {
+            (
+                Payload::IsLock(rl_p2p::IsLockPayload::IsdLock(a)),
+                Payload::IsLock(rl_p2p::IsLockPayload::IsdLock(b)),
+            ) => {
+                assert_eq!(a, b, "islock {name}: field-equal to its isdlock decode");
+            }
+            (l, d) => panic!("islock {name}: expected both decodes as IsdLock, got {l:?} / {d:?}"),
+        }
+        assert_eq!(
+            under_islock.to_vec().unwrap(),
+            raw,
+            "islock {name} must round-trip byte-identically"
+        );
+    }
+
+    // A synthetic 165-byte legacy lock (count 1: 1 + 36 + 32 + 96) still
+    // decodes under `islock` as the legacy form.
+    let mut legacy = vec![1u8];
+    legacy.extend_from_slice(&[0u8; 36]); // one OutPoint: hash 32 | index 4
+    legacy.extend_from_slice(&[0u8; 32]); // txid
+    legacy.extend_from_slice(&[0u8; 96]); // signature
+    assert_eq!(legacy.len(), 165);
+    let p = Payload::decode(&islock, &legacy).unwrap();
+    match &p {
+        Payload::IsLock(rl_p2p::IsLockPayload::IsLock(l)) => {
+            assert_eq!(l.inputs.len(), 1);
+        }
+        other => panic!("synthetic legacy lock: expected IsLock, got {other:?}"),
+    }
+    assert_eq!(p.to_vec().unwrap(), legacy, "legacy islock must round-trip");
+
+    // Garbage: neither form consumes it, so the decode errors.
+    let garbage = [0xABu8; 165];
+    assert!(
+        Payload::decode(&islock, &garbage).is_err(),
+        "garbage must not decode as either lock form"
+    );
+}
+
 /// Every captured spork reconstructs through our encoder and decodes back
 /// to the captured values (captures store parsed fields, not raw frames).
 #[test]

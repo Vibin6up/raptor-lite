@@ -25,6 +25,14 @@ pub enum PeerError {
     /// peer rejected the request).
     #[error("peer operation failed: {0}")]
     Failed(String),
+    /// The session is dead (the worker is gone, or a send hit a closed
+    /// channel). Expected during a scan — the peer marks itself dead and
+    /// the scanner retires it (re-partitioning across the survivors)
+    /// instead of aborting; a scan with fewer than
+    /// [`crate::bloom::policy::MIN_SCAN_PEERS`] peers left stops with
+    /// [`crate::scan::ScanError::TooFewPeersAfterDeath`].
+    #[error("{0}")]
+    Dead(String),
 }
 
 /// One message the scanner can receive from a scan peer. The variants
@@ -81,5 +89,26 @@ pub trait ScanPeer {
     /// In-memory peers have no session; they report `None`.
     fn failure_reason(&self) -> Option<String> {
         None
+    }
+
+    /// Whether this peer's session is dead and further requests to it
+    /// would hard-fail (a dead socket's send errors out and aborts the
+    /// scan). A scripted peer whose queue is merely drained is NOT dead:
+    /// asking it for a re-requested tx is a harmless no-op whose miss is
+    /// recorded when it stays dry (the two-strike withhold path).
+    /// In-memory peers report `false`.
+    fn dead(&self) -> bool {
+        false
+    }
+
+    /// Whether this peer will ever send another message: its session is
+    /// dead, or its scripted queue is drained. When `false`, a silent
+    /// round from this peer is an in-flight network round-trip, not a
+    /// stall (PLAN §5.3 measures peer stalls in seconds, not polls), so
+    /// the scanner keeps polling instead of giving up on the first quiet
+    /// round. Synchronous scripted peers default to `true`: their message
+    /// queue is their whole future, so a silent round is terminal.
+    fn exhausted(&self) -> bool {
+        true
     }
 }

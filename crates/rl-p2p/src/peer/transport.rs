@@ -230,6 +230,38 @@ pub async fn read_frame_from<R: AsyncReadExt + Unpin>(
     Ok(frame)
 }
 
+/// Take one complete frame's bytes out of `buf` — or report that more
+/// bytes are needed, or reject a declared payload above the protocol
+/// maximum.
+///
+/// The buffer keeps any trailing partial frame for the next call, so a
+/// caller pairs this with a cancel-safe read: tokio documents `read_buf`
+/// into a caller-owned buffer as cancel-safe (bytes already read stay in
+/// the buffer when the read is cancelled). Feed every read into the same
+/// buffer and pull frames out between reads, and a frame split across a
+/// cancelled read is reassembled — the pairing a `tokio::select!` worker
+/// needs, where [`read_frame_from`] (two `read_exact` calls) loses a
+/// half-read frame to a losing race. [`Transport::read_frame`] stays the
+/// sequential single-frame path.
+pub fn take_frame(buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>, TransportError> {
+    if buf.len() < crate::framing::HEADER_SIZE {
+        return Ok(None); // header not complete yet
+    }
+    // magic[0..4] | command[4..16] | length[16..20 LE] | checksum[20..24]
+    let len = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
+    if len > MAX_PAYLOAD {
+        return Err(TransportError::PayloadTooLarge {
+            len,
+            max: MAX_PAYLOAD,
+        });
+    }
+    let total = crate::framing::HEADER_SIZE + len as usize;
+    if buf.len() < total {
+        return Ok(None); // payload not complete yet
+    }
+    Ok(Some(buf.drain(..total).collect()))
+}
+
 impl Transport {
     /// Read exactly one complete frame from the peer.
     pub async fn read_frame(&mut self) -> Result<Vec<u8>, TransportError> {

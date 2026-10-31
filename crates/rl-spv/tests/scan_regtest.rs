@@ -12,11 +12,10 @@
 //!    non-watched address (those spends are only findable via the
 //!    `filteradd` the scanner issues for each received coin);
 //! 3. the scanner runs over the whole chain from height 0 through the
-//!    tip on two real [`rl_spv::scan::tcp::TcpScanPeer`] connections
-//!    (node 0 plus node 1's P2P — it serves PMT fine without a wallet;
-//!    if its handshake does not advertise NODE_BLOOM the second peer
-//!    dials a second connection to node 0 instead), watching exactly
-//!    those 60 hash160s;
+//!    tip on three real [`rl_spv::scan::tcp::TcpScanPeer`] connections
+//!    (nodes 0–2 — 1 and 2 serve PMT fine without a wallet; if a
+//!    handshake does not advertise NODE_BLOOM that peer dials another
+//!    connection to node 0 instead), watching exactly those 60 hash160s;
 //! 4. every receive the node's own wallet lists
 //!    (`listreceivedbyaddress 0 true` — this fork's signature is
 //!    `(minconf addlocked include_empty include_watchonly
@@ -189,7 +188,7 @@ const PARAMS: Params = Params::REGTEST;
 /// One receive to a watched address: (address, amount in sats).
 type Receive = (String, u64);
 /// `run_scan`'s result: (found txids, receives per txid, tip height).
-type ScanOutcome = (BTreeSet<String>, HashMap<String, Vec<Receive>>, u64);
+type ScanOutcome = (BTreeSet<String>, HashMap<String, Vec<Receive>>, u64, u64);
 
 // ---------------------------------------------------------------------------
 // Phase 1: addresses, mining, payments
@@ -462,11 +461,12 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
         store.push(*h);
     }
 
-    // Two real scan peers. Node 0 always; node 1 serves PMT fine without
-    // a wallet — unless its handshake does not advertise NODE_BLOOM, in
-    // which case the scanner correctly refuses it and we dial a second
-    // connection to node 0 instead (the scan just runs on fewer
-    // bloom-capable peers).
+    // Three real scan peers (PLAN §5.8 keeps the filter split across at
+    // least two; three means losing one still leaves the floor). Node 0
+    // always; nodes 1 and 2 serve PMT fine without a wallet — unless a
+    // handshake does not advertise NODE_BLOOM, in which case the
+    // scanner correctly refuses it and we dial another connection to
+    // node 0 instead (the scan just runs on fewer bloom-capable peers).
     let p0 = TcpScanPeer::connect(PARAMS.magic, ep0.clone(), &store, 0)
         .map_err(|e| format!("peer 0 connect: {e}"))?;
     let ep1 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n1.p2p_port);
@@ -483,7 +483,26 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
             )
         }
     };
-    eprintln!("scan peers connected (node 0 and {peer1_note})");
+    let n2 = nodes
+        .iter()
+        .find(|n| n.idx == 2)
+        .cloned()
+        .ok_or("no node 2")?;
+    let ep2 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n2.p2p_port);
+    let (p2, peer2_note) = match TcpScanPeer::connect(PARAMS.magic, ep2, &store, 0) {
+        Ok(p2) => (p2, "node 2"),
+        Err(e) => {
+            eprintln!(
+                "node 2 refused the scan connection ({e}); using a third connection to node 0"
+            );
+            (
+                TcpScanPeer::connect(PARAMS.magic, ep0.clone(), &store, 0)
+                    .map_err(|e| format!("peer 2 (node 0) connect: {e}"))?,
+                "node 0 (third connection)",
+            )
+        }
+    };
+    eprintln!("scan peers connected (node 0, {peer1_note}, {peer2_note})");
 
     let watch = WatchSet {
         hash160s: scenario
@@ -497,7 +516,7 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
     let n_headers = headers_vec.len() as u64;
     let mut scanner = Scanner::new(
         store,
-        vec![Box::new(p0), Box::new(p1)],
+        vec![Box::new(p0), Box::new(p1), Box::new(p2)],
         watch,
         StdRng::seed_from_u64(7),
         Box::new(unix_secs),
@@ -536,12 +555,14 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
             }
         }
     }
+    let unsolicited = scanner.unsolicited_txs();
     eprintln!(
-        "scan done: {} distinct txs, {} receives to watched addresses",
+        "scan done: {} distinct txs, {} receives to watched addresses, {} unsolicited tx dropped",
         found.len(),
-        receives.values().map(Vec::len).sum::<usize>()
+        receives.values().map(Vec::len).sum::<usize>(),
+        unsolicited
     );
-    Ok((found, receives, n_headers))
+    Ok((found, receives, n_headers, unsolicited))
 }
 
 // ---------------------------------------------------------------------------
@@ -575,7 +596,7 @@ fn scan_regtest_acceptance() {
         scenario.oracle.len()
     );
 
-    let (found, receives, tip) = match run_scan(&nodes, &scenario) {
+    let (found, receives, tip, unsolicited) = match run_scan(&nodes, &scenario) {
         Ok(x) => x,
         Err(e) => panic!("scan phase failed: {e}"),
     };
@@ -618,7 +639,8 @@ fn scan_regtest_acceptance() {
         .sum();
 
     let result = serde_json::json!({
-        "card": "P3-A4-4",
+        "card": "P3-A4-4B",
+        "scan_peers": 3,
         "addresses": scenario.addresses.len(),
         "blocks_mined": scenario.end_height - scenario.start_height,
         "height_range": [scenario.start_height, scenario.end_height],
@@ -630,6 +652,7 @@ fn scan_regtest_acceptance() {
         "distinct_txs_found": found.len(),
         "receives_to_watched": receives.values().map(Vec::len).sum::<usize>(),
         "rtm_received": rtm_received,
+        "unsolicited_txs": unsolicited,
         "missing": missing,
         "fp_noise": fp_noise,
         "verdict": if missing.is_empty() { "PASS" } else { "FAIL" },

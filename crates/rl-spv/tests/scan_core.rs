@@ -216,6 +216,13 @@ impl ScanPeer for MemPeer {
     fn next_message(&mut self) -> Option<ScanMessage> {
         self.queue.pop_front()
     }
+
+    /// The scripted queue IS the peer's whole future: drained means it
+    /// will never send again (a scripted death mid-range retires it into
+    /// the survivors exactly like a dead session).
+    fn exhausted(&self) -> bool {
+        self.queue.is_empty()
+    }
 }
 
 fn heights(range: std::ops::Range<u64>) -> Vec<u64> {
@@ -626,6 +633,197 @@ fn scan_resumes_from_height() {
     assert_eq!(second.progress(), &(5..10).collect::<BTreeSet<_>>());
     assert_eq!(a2log.lock().unwrap().requested, vec![heights(5..10)]);
     assert!(matches!(sink2.0.last(), Some(ScanEvent::Done)));
+}
+
+/// A dead peer that still owes confirmations is retired WITHOUT the 24 h
+/// ban: its unfinished range is re-partitioned across the two survivors,
+/// and the scan completes. A session death is not misbehaviour.
+#[test]
+fn dead_peer_repartitions_across_two_survivors() {
+    let blocks = build_chain(7);
+
+    let (a, alog) = MemPeer::new();
+    let (b, blog) = MemPeer::new();
+    let (c, clog) = MemPeer::new();
+    let (mut a, mut b, mut c) = (a, b, c);
+
+    // A "dies" after its first two merkleblocks: the queue simply ends
+    // mid-range (exhausted while heights are still unconfirmed).
+    for h in 0..2u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    // B and C cover the whole range.
+    for h in 0..7u64 {
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        c.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch_set(),
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    // The scan still covered everything.
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, (0..7).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+
+    // Death is not misbehaviour: no ban.
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.withheld().is_empty());
+
+    // The dead peer got no reload; each survivor got the retire's fresh
+    // load (a new partition, fresh nTweak) on top of the initial one.
+    assert_eq!(alog.lock().unwrap().filters.len(), 1);
+    assert_eq!(blog.lock().unwrap().filters.len(), 2);
+    assert_eq!(clog.lock().unwrap().filters.len(), 2);
+    let blog_filters = blog.lock().unwrap().filters.clone();
+    assert_ne!(
+        blog_filters[0], blog_filters[1],
+        "the retire re-partitions with a fresh nTweak"
+    );
+    assert!(scanner.is_done());
+}
+
+/// Of two peers, one dies mid-range: only one live peer remains, which
+/// would hold the wallet's whole element set, so the scan stops with the
+/// typed too-few-peers error (progress intact — the caller reconnects).
+#[test]
+fn dead_peer_of_two_returns_typed_error() {
+    let blocks = build_chain(7);
+
+    let (a, _) = MemPeer::new();
+    let (b, _) = MemPeer::new();
+    let (mut a, mut b) = (a, b);
+
+    // A "dies" after its first three merkleblocks.
+    for h in 0..3u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    for h in 0..7u64 {
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        StdRng::seed_from_u64(8),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    let err = scanner.run(&mut sink).unwrap_err();
+
+    // The typed error, naming the dead peer and the survivors left.
+    assert_eq!(
+        err,
+        rl_spv::scan::ScanError::TooFewPeersAfterDeath {
+            peer: 0,
+            have: 1,
+            min: 2,
+            reason: String::new()
+        }
+    );
+
+    // Progress intact: the heights both peers confirmed before the death
+    // are done; nothing is banned; no Done event.
+    assert_eq!(scanner.progress(), &(0..3).collect::<BTreeSet<_>>());
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    assert!(!sink.0.iter().any(|e| matches!(e, ScanEvent::Done)));
+}
+
+/// An unsolicited tx (no verified PMT match) is relay noise: it is
+/// dropped and counted — never delivered, and it does not ban the peer.
+#[test]
+fn unsolicited_tx_is_dropped_not_banned() {
+    let blocks = build_chain(5);
+
+    let (a, _) = MemPeer::new();
+    let (b, _) = MemPeer::new();
+    let (mut a, mut b) = (a, b);
+
+    // Both peers confirm every height with no matches; A also relays an
+    // unsolicited tx mid-scan (the initial-broadcast burst a fresh peer
+    // gets from the nodes) — it must arrive while the scan is still
+    // active, so it sits mid-queue, not at the tail.
+    for h in [0u64, 1, 2] {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    a.enqueue(ScanMessage::Tx(make_tx(42)));
+    for h in [3u64, 4] {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        StdRng::seed_from_u64(9),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    // Neither banned nor delivered; counted exactly once.
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    assert!(!sink.0.iter().any(|e| matches!(e, ScanEvent::Tx { .. })));
+    assert_eq!(scanner.unsolicited_txs(), 1);
+
+    // The scan itself completed.
+    assert_eq!(scanner.progress(), &(0..5).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
 }
 
 /// Constructor edges: peer-count bounds, empty watch set, no headers.

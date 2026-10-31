@@ -31,6 +31,7 @@
 //! scanned blocks (PLAN §5.8, via [`super::super::bloom::policy::reload_due`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -139,12 +140,31 @@ pub enum ScanError {
         /// [`policy::MIN_SCAN_PEERS`].
         min: usize,
     },
+    /// A scan peer's session died (not misbehaviour — it is not banned)
+    /// and fewer than [`policy::MIN_SCAN_PEERS`] live peers remain to
+    /// carry the filter partition: one survivor would hold the wallet's
+    /// whole element set, which the split exists to prevent. Progress is
+    /// intact — the caller reconnects and resumes.
+    #[error("peer {peer} died{reason}; {have} scan peers remain (need {min})")]
+    TooFewPeersAfterDeath {
+        /// The dead peer index.
+        peer: usize,
+        /// Live peers left.
+        have: usize,
+        /// [`policy::MIN_SCAN_PEERS`].
+        min: usize,
+        /// The dead peer's last session-error text, pre-formatted with
+        /// surrounding parens (e.g. ` (read: peer closed connection)`)
+        /// — names the cause; empty when the peer reported none.
+        reason: String,
+    },
     /// A peer operation failed (mapped from [`PeerError`]).
     #[error(transparent)]
     Peer(#[from] PeerError),
-    /// Every poll round was silent while heights stay unconfirmed: the
-    /// peers will not deliver the remaining proofs (e.g. a withheld
-    /// `merkleblock`). The driver should reconnect/re-pick peers.
+    /// Every poll round was silent while heights stay unconfirmed: no
+    /// peer can deliver the remaining proofs (e.g. a withheld
+    /// `merkleblock`) and there is no dead peer to retire into two or
+    /// more live survivors. The driver should reconnect/re-pick peers.
     #[error("all peers exhausted with {unconfirmed} unconfirmed heights{reasons}")]
     Stalled {
         /// Heights still unconfirmed.
@@ -227,6 +247,9 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// Matched txids no peer delivered even on re-request
     /// (`txid, height`) — input for the missing-tx defence (later card).
     withheld: Vec<(Hash256, u64)>,
+    /// Unsolicited relayed `tx`s dropped (no verified PMT match) —
+    /// counted for the scan report, never delivered.
+    unsolicited_tx: u64,
     /// Per height: matched txids still undelivered/unwithheld.
     remaining: HashMap<u64, usize>,
     /// Heights whose [`ScanEvent::Progress`] was emitted.
@@ -296,6 +319,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             pending_from: HashMap::new(),
             delivered: HashSet::new(),
             withheld: Vec::new(),
+            unsolicited_tx: 0,
             remaining: HashMap::new(),
             progress: BTreeSet::new(),
             blocks_since_load: 0,
@@ -328,6 +352,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         &self.withheld
     }
 
+    /// Unsolicited relayed `tx`s dropped (counted, never delivered).
+    #[must_use]
+    pub fn unsolicited_txs(&self) -> u64 {
+        self.unsolicited_tx
+    }
+
     /// Heights whose [`ScanEvent::Progress`] was emitted (sorted).
     #[must_use]
     pub fn progress(&self) -> &BTreeSet<u64> {
@@ -342,8 +372,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
     /// Drive one poll round: ask each non-banned peer for its next message
     /// and process it (verify, ban, re-request, emit events). Returns
-    /// `true` when the range is fully scanned. A fully silent round while
-    /// heights stay unconfirmed is [`ScanError::Stalled`].
+    /// `true` when the range is fully scanned. A dead peer that still
+    /// owes confirmations is retired (no 24 h ban) and its unfinished
+    /// range re-partitioned across the live survivors, or
+    /// [`ScanError::TooFewPeersAfterDeath`] when fewer than
+    /// [`policy::MIN_SCAN_PEERS`] live peers remain. A round in which no
+    /// non-banned peer can deliver any more ([`ScanPeer::exhausted`])
+    /// while heights stay unconfirmed is [`ScanError::Stalled`]; a round
+    /// that is merely quiet — a live peer mid round-trip — waits one beat
+    /// (10 ms) and returns `false`.
     pub fn step(&mut self, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
         let mut acted = false;
         for i in 0..self.peers.len() {
@@ -367,6 +404,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if self.done {
             return Ok(true);
         }
+        self.retire_dead(sink)?;
         if !acted {
             let unconfirmed = self
                 .mask
@@ -376,6 +414,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             if unconfirmed == 0 {
                 self.done = true;
                 return Ok(true);
+            }
+            // A quiet round is not a stall while any non-banned peer can
+            // still deliver: a live TCP peer is simply mid round-trip
+            // (PLAN §5.3 measures stalls in seconds of non-advancement,
+            // not single polls). Wait one beat and keep polling; the
+            // peer's own read timeout bounds how long "live but silent"
+            // can last before it reports dead and the check below fires.
+            let waiting = self
+                .peers
+                .iter()
+                .enumerate()
+                .any(|(i, p)| self.banned[i].is_none() && !p.exhausted());
+            if waiting {
+                std::thread::sleep(Duration::from_millis(10));
+                return Ok(false);
             }
             // Surface each peer's last session error so the real reason
             // (a misparsed payload, a reset, a timeout) is visible instead
@@ -400,7 +453,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// Run until the range is fully scanned, emitting
-    /// [`ScanError::Stalled`] if the peers go quiet mid-scan. Emits
+    /// [`ScanError::Stalled`] if every remaining peer goes quiet at once
+    /// while heights stay unconfirmed, or
+    /// [`ScanError::TooFewPeersAfterDeath`] when a dead peer leaves
+    /// fewer than [`policy::MIN_SCAN_PEERS`] live peers. Live peers are
+    /// polled through network round-trips instead. Emits
     /// [`ScanEvent::Done`] exactly once at the end.
     pub fn run(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         while !self.done {
@@ -414,16 +471,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     // Internals
     // -------------------------------------------------------------
 
-    /// Non-banned peer indices, ascending.
-    fn active_peers(&self) -> Vec<usize> {
+    /// Live peer indices, ascending: non-banned and still able to
+    /// deliver ([`ScanPeer::exhausted`] is false). A dead or drained
+    /// peer can no longer confirm new heights, so it carries no mask
+    /// bit for future requests and receives none.
+    fn live_peers(&self) -> Vec<usize> {
         (0..self.peers.len())
-            .filter(|&i| self.banned[i].is_none())
+            .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
             .collect()
     }
 
-    /// Bitmask of the active peers.
-    fn active_mask(&self) -> u8 {
-        self.active_peers().iter().fold(0u8, |m, &i| m | (1 << i))
+    /// Bitmask of the live peers.
+    fn live_mask(&self) -> u8 {
+        self.live_peers().iter().fold(0u8, |m, &i| m | (1 << i))
     }
 
     /// The height range of batch `b` (clamped at `tip + 1`).
@@ -456,13 +516,20 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
         let batch = self.build_batch(b)?;
-        let mask = self.active_mask();
+        let mask = self.live_mask();
         for h in &batch.heights {
             self.mask.entry(*h).or_insert(mask);
         }
-        self.peers[p]
-            .request_filtered_blocks(&batch.heights)
-            .map_err(ScanError::from)?;
+        match self.peers[p].request_filtered_blocks(&batch.heights) {
+            Ok(()) => {}
+            // The session died on the send — the peer has marked itself
+            // dead; `retire_dead` retires it and re-partitions across the
+            // survivors (or stops below MIN_SCAN_PEERS). Not a scan
+            // failure: the batch is simply not registered for a dead
+            // peer, whose share the survivors take over.
+            Err(PeerError::Dead(_)) => return Ok(()),
+            Err(e) => return Err(ScanError::from(e)),
+        }
         self.inflight[p].push_back(batch);
         Ok(())
     }
@@ -475,9 +542,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         })?;
         let filters = load.filters();
         for (k, &i) in ids.iter().enumerate() {
-            self.peers[i]
-                .load_filter(&filters[k])
-                .map_err(ScanError::from)?;
+            match self.peers[i].load_filter(&filters[k]) {
+                Ok(()) => {}
+                // A peer that dies mid-load cannot confirm new heights
+                // anyway — skip its share; `retire_dead` re-partitions
+                // across what remains (a fresh load replaces this one).
+                Err(PeerError::Dead(_)) => {}
+                Err(e) => return Err(ScanError::from(e)),
+            }
         }
         self.blocks_since_load = 0;
         Ok(())
@@ -488,12 +560,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// share is re-partitioned into survivors, and the banned peer never
     /// sees the elements again), everything not yet confirmed loses its
     /// old confirmations (the old load no longer applies), and the
-    /// survivors' in-flight window already covers those heights.
+    /// survivors' in-flight window already covers those heights. Only
+    /// live peers can survive: a dead session cannot confirm and is
+    /// retired separately (without a ban) by [`Self::retire_dead`].
     fn ban(&mut self, p: usize, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         let now = (self.clock)();
         self.banned[p] = Some(now.saturating_add(BAN_DURATION_SECS));
 
-        let survivors = self.active_peers();
+        let survivors = self.live_peers();
         if survivors.len() < policy::MIN_SCAN_PEERS {
             return Err(ScanError::TooFewPeersAfterBan {
                 peer: p,
@@ -502,12 +576,32 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             });
         }
 
-        // Fresh partition across the survivors only.
-        self.reload(&survivors)?;
+        self.reassign(&[p], &survivors, sink)
+    }
 
-        // Old-epoch confirmations are invalid for every unfinished height:
-        // the survivors' new filters differ, and the banned peer's share
-        // was re-partitioned into them.
+    /// Move the unfinished work of `deads` (peers whose sessions died or
+    /// drained) onto `survivors`: a fresh filter partition across the
+    /// survivors only (each dead peer's element share is re-partitioned
+    /// into them), every not-yet-confirmed height loses its old
+    /// confirmations (the old load no longer applies), and the dead
+    /// peers' in-flight windows and owed txids are void (the
+    /// survivors' window already covers those heights, and the re-fetch
+    /// re-establishes tx delivery).
+    fn reassign(
+        &mut self,
+        deads: &[usize],
+        survivors: &[usize],
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
+        // Fresh partition across the survivors only.
+        self.reload(survivors)?;
+
+        // The dead peers' confirmation bits are void for every
+        // unfinished height: their shares were re-partitioned into the
+        // survivors. The survivors' own confirmations stand (PMT
+        // verification does not depend on the filter load), and their
+        // queues may already have consumed those blocks — there is no
+        // way to make them re-verify, so those bits are kept.
         let survivor_mask: u8 = survivors.iter().fold(0, |m, &j| m | (1 << j));
         let unfinished: Vec<u64> = self
             .mask
@@ -516,15 +610,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .filter(|h| !self.progress.contains(h))
             .collect();
         for h in &unfinished {
+            let conf = self.confirmed.get(h).copied().unwrap_or(0) & survivor_mask;
+            self.confirmed.insert(*h, conf);
             self.mask.insert(*h, survivor_mask);
-            self.confirmed.remove(h);
         }
 
-        // The banned peer's in-flight work and owed txids are void: the
-        // survivors' window already covers those heights and the re-fetch
-        // re-establishes tx delivery.
-        self.inflight[p] = VecDeque::new();
-        self.pending_from.remove(&p);
+        // The dead peers' in-flight work and owed txids are void.
+        for &p in deads {
+            self.inflight[p] = VecDeque::new();
+            self.pending_from.remove(&p);
+        }
 
         // Unfinished heights may complete immediately if the survivors
         // had already confirmed them under the new load (no-op check,
@@ -533,6 +628,63 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             self.complete_if_done(h, sink);
         }
         Ok(())
+    }
+
+    /// Retire peers whose sessions died mid-scan. Death is not
+    /// misbehaviour — no 24 h ban — but a dead peer cannot confirm the
+    /// heights it was asked for, so its unfinished range moves to the
+    /// live peers under a fresh partition. PLAN §5.8 keeps filters split
+    /// across at least [`policy::MIN_SCAN_PEERS`] peers: with fewer live
+    /// peers one would hold the wallet's whole element set, which the
+    /// split exists to prevent, so the scan stops with
+    /// [`ScanError::TooFewPeersAfterDeath`] (progress intact — the
+    /// caller reconnects and resumes). A peer that confirmed everything
+    /// it was asked for and only owes tx deliveries is not retired: the
+    /// tx re-request path handles it.
+    fn retire_dead(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        let deads: Vec<usize> = (0..self.peers.len())
+            .filter(|&i| self.banned[i].is_none() && self.peers[i].exhausted())
+            .filter(|&i| self.owes_confirmation(i))
+            .collect();
+        if deads.is_empty() {
+            return Ok(());
+        }
+        let survivors = self.live_peers();
+        if survivors.len() < policy::MIN_SCAN_PEERS {
+            // Every dead peer's reported cause (deduped) names what
+            // actually killed the session — a bare "peer died" buries it.
+            let mut reasons: Vec<String> = Vec::new();
+            for &d in &deads {
+                if let Some(r) = self.peers[d].failure_reason()
+                    && !reasons.contains(&r)
+                {
+                    reasons.push(r);
+                }
+            }
+            let reason = if reasons.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", reasons.join("; "))
+            };
+            return Err(ScanError::TooFewPeersAfterDeath {
+                peer: deads[0],
+                have: survivors.len(),
+                min: policy::MIN_SCAN_PEERS,
+                reason,
+            });
+        }
+        self.reassign(&deads, &survivors, sink)
+    }
+
+    /// Whether peer `i` still owes a confirmation: some not-yet-scanned
+    /// height carries its mask bit without its confirmation bit.
+    fn owes_confirmation(&self, i: usize) -> bool {
+        let bit = 1u8 << i;
+        self.mask.iter().any(|(h, mask)| {
+            !self.progress.contains(h)
+                && (mask & bit) != 0
+                && self.confirmed.get(h).is_none_or(|c| (c & bit) == 0)
+        })
     }
 
     /// Process one `merkleblock` from peer `p`: verify header + PMT,
@@ -616,9 +768,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         let txid = tx.txid();
         let (height, block_hash, delivered) = match self.expected.get(&txid) {
             Some(e) => (e.height, e.block_hash, e.delivered),
-            // An unsolicited tx (not matched by any verified PMT) is bad
-            // data: ban the peer.
-            None => return self.ban(p, sink),
+            // An unsolicited tx (no verified PMT match) is relay noise,
+            // not bad data: a fresh peer gets an initial broadcast burst.
+            // Drop it — it is never delivered, so it cannot hurt the
+            // wallet, and it proves nothing we can verify. "Bad data →
+            // ban" stays for what we can check (forged proofs, …).
+            None => {
+                self.unsolicited_tx += 1;
+                return Ok(());
+            }
         };
         if delivered {
             return Ok(()); // duplicate from a second peer — first delivery wins
@@ -638,8 +796,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // peer so later spends of it are caught by their filters.
         let adds = watched_outpoints(&tx, &self.watch);
         if !adds.is_empty() {
-            for i in self.active_peers() {
-                self.peers[i].add_elements(&adds).map_err(ScanError::from)?;
+            for i in self.live_peers() {
+                match self.peers[i].add_elements(&adds) {
+                    Ok(()) => {}
+                    // Session died between the liveness check and the
+                    // send — `retire_dead` retires it; the remaining
+                    // peers still receive the element.
+                    Err(PeerError::Dead(_)) => {}
+                    Err(e) => return Err(ScanError::from(e)),
+                }
             }
         }
         sink.event(ScanEvent::Tx {
@@ -685,23 +850,44 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // Second peer also withheld it: record for the missing-tx
             // defence (re-scan on a third peer — later card).
             self.mark_withheld(txid, height, sink);
-        } else if let Some(to) = self.pick_peer(from) {
-            if let Some(e) = self.expected.get_mut(&txid) {
-                e.requeued = true;
-            }
-            self.pending_from.entry(to).or_default().push(txid);
-            self.peers[to]
-                .request_txs(std::slice::from_ref(&txid))
-                .map_err(ScanError::from)?;
         } else {
-            self.mark_withheld(txid, height, sink);
+            // Re-request from another live peer. A candidate that turns
+            // out dead on the send is skipped (it will be retired) and
+            // the walk continues; only a successful hand-off moves the
+            // obligation. No live peer left → withhold.
+            let mut exclude = from;
+            let mut asked = false;
+            while let Some(to) = self.pick_peer(exclude) {
+                match self.peers[to].request_txs(std::slice::from_ref(&txid)) {
+                    Ok(()) => {
+                        if let Some(e) = self.expected.get_mut(&txid) {
+                            e.requeued = true;
+                        }
+                        self.pending_from.entry(to).or_default().push(txid);
+                        asked = true;
+                        break;
+                    }
+                    Err(PeerError::Dead(_)) => {
+                        exclude = to;
+                    }
+                    Err(e) => return Err(ScanError::from(e)),
+                }
+            }
+            if !asked {
+                self.mark_withheld(txid, height, sink);
+            }
         }
         Ok(true)
     }
 
-    /// Pick the first active peer other than `exclude`.
+    /// Pick the first non-banned, non-DEAD peer other than `exclude`.
+    /// A drained (but live) peer is fine to ask: the request is a
+    /// no-op and its staying dry records the miss. A dead session must
+    /// not be asked at all — the send would hard-fail and abort the
+    /// scan.
     fn pick_peer(&self, exclude: usize) -> Option<usize> {
-        (0..self.peers.len()).find(|&j| j != exclude && self.banned[j].is_none())
+        (0..self.peers.len())
+            .find(|&j| j != exclude && self.banned[j].is_none() && !self.peers[j].dead())
     }
 
     /// Peer `i` has no pending message: whatever it still owes is lost —
@@ -753,7 +939,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// 500 scanned blocks — a batch boundary, since a batch is 500
     /// heights).
     fn maybe_release(&mut self) -> Result<(), ScanError> {
-        let active = self.active_peers();
+        let active = self.live_peers();
         for &p in &active {
             while let Some(front) = self.inflight[p].front() {
                 if !self.batch_complete(front.idx) {
