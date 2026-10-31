@@ -1,0 +1,411 @@
+//! Coin selection tests (P3-B2; PLAN §6.5, spec 12 §3.12).
+//!
+//! Directed: fee presets and the min-relay floor; the P2PKH size formula
+//! (148/34/10) and dust = 546 sat at 3,000 sat/kB; exact match (no change);
+//! largest-first ordering; change ≥ dust kept with the caller's index;
+//! sub-dust change dropped into the fee; insufficient funds reporting
+//! `{required, available}` over spendable coins only; every exclusion
+//! (`Asset`, `FutureLocked`, `Immature`, `Frozen`, `Unverified`); change
+//! disabled with an unabsorbable overshoot.
+//!
+//! Properties (proptest): excluded coins are never selected; inputs always
+//! cover `target + fee`; change is either ≥ dust or absent; branch-and-bound
+//! finds an exact match whenever one exists among ≤ 20 coins; the fee is
+//! within ±1 sat/B of the rate.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use proptest::prelude::*;
+use rl_primitives::tx::{OutPoint, Txid};
+use rl_wallet::coinselect::{
+    Coin, DUST_P2PKH, FeeRate, INPUT_SIZE_P2PKH, OUTPUT_SIZE_P2PKH, SelectError, TX_OVERHEAD,
+    fee_for_size, p2pkh_tx_size, select,
+};
+use rl_wallet::ledger::{
+    FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus, UtxoView,
+};
+
+/// One coin: distinct txid per index, vout 0.
+fn coin(i: u8, amount: u64, status: TxStatus, flags: u32) -> Coin {
+    Coin {
+        outpoint: OutPoint {
+            txid: Txid::from_stored([i; 32]),
+            vout: 0,
+        },
+        amount_sat: amount,
+        status,
+        flags,
+    }
+}
+
+const RATES: [FeeRate; 3] = [FeeRate::ECONOMY, FeeRate::NORMAL, FeeRate::PRIORITY];
+
+// ── fees and sizes ──────────────────────────────────────────────────────────
+
+#[test]
+fn fee_presets_and_min_relay_floor() {
+    assert_eq!(FeeRate::ECONOMY.sat_per_kb(), 1_000);
+    assert_eq!(FeeRate::NORMAL.sat_per_kb(), 2_000);
+    assert_eq!(FeeRate::PRIORITY.sat_per_kb(), 5_000);
+    assert_eq!(FeeRate::MIN_RELAY, 1_000);
+    assert_eq!(FeeRate::DUST_RELAY, 3_000);
+
+    assert!(matches!(
+        FeeRate::custom(999),
+        Err(SelectError::FeeBelowMinRelay {
+            sat_per_kb: 999,
+            min_relay: 1_000
+        })
+    ));
+    assert_eq!(FeeRate::custom(1_000).unwrap(), FeeRate::ECONOMY);
+    assert_eq!(FeeRate::custom(7_500).unwrap().sat_per_kb(), 7_500);
+}
+
+#[test]
+fn size_formula_and_dust_is_546() {
+    // 148 per input, 34 per output, 10 overhead (PLAN §6.5).
+    assert_eq!(p2pkh_tx_size(0, 0), TX_OVERHEAD);
+    assert_eq!(p2pkh_tx_size(1, 1), 192);
+    assert_eq!(p2pkh_tx_size(1, 2), 226);
+    assert_eq!(p2pkh_tx_size(2, 2), 374);
+    assert_eq!(p2pkh_tx_size(3, 1), 488);
+
+    // The card truth: dust for P2PKH at 3,000 sat/kB is 546 sat.
+    assert_eq!(DUST_P2PKH, 546);
+    assert_eq!(
+        DUST_P2PKH,
+        ((INPUT_SIZE_P2PKH + OUTPUT_SIZE_P2PKH) as u64) * FeeRate::DUST_RELAY / 1_000
+    );
+
+    // fee = size × rate ÷ 1,000 (truncated).
+    assert_eq!(fee_for_size(FeeRate::NORMAL, 192), 384);
+    assert_eq!(fee_for_size(FeeRate::PRIORITY, 192), 960);
+}
+
+// ── exclusions ──────────────────────────────────────────────────────────────
+
+#[test]
+fn every_exclusion_is_respected() {
+    let target = 100_000u64;
+    // Each excluded coin alone cannot fund the payment (it is smaller than
+    // target + fee), so a selection must either be impossible or use a
+    // spendable coin — never the excluded one.
+    let excluded: Vec<Coin> = vec![
+        coin(1, 90_000, TxStatus::Confirmed, FLAG_ASSET),
+        coin(2, 90_000, TxStatus::Confirmed, FLAG_FUTURE_LOCKED),
+        coin(3, 90_000, TxStatus::Confirmed, FLAG_IMMATURE),
+        coin(4, 90_000, TxStatus::Confirmed, FLAG_FROZEN),
+        coin(5, 90_000, TxStatus::Unverified, 0),
+        // Terminal states are never spendable either.
+        coin(6, 90_000, TxStatus::Conflicted, 0),
+        coin(7, 90_000, TxStatus::Dropped, 0),
+    ];
+    for c in &excluded {
+        assert!(!c.is_spendable(), "{c:?} must be excluded");
+    }
+
+    // A spendable coin funds it: the selection uses it and only it.
+    let good = coin(8, 200_000, TxStatus::Confirmed, 0);
+    let sel = select(
+        std::slice::from_ref(&good),
+        target,
+        FeeRate::NORMAL,
+        Some(0),
+    )
+    .unwrap();
+    assert_eq!(sel.coins, vec![good.clone()]);
+
+    // Excluded coins cannot fund even if they would cover the amount: the
+    // error reports only the spendable side (none here).
+    let sel = select(&excluded, target, FeeRate::NORMAL, Some(0)).unwrap_err();
+    assert_eq!(
+        sel,
+        SelectError::InsufficientFunds {
+            required: target + fee_for_size(FeeRate::NORMAL, p2pkh_tx_size(0, 2)),
+            available: 0,
+        }
+    );
+
+    // Mixed: spendable coins fund; excluded ones never appear.
+    let mut mixed: Vec<Coin> = excluded;
+    mixed.push(good.clone());
+    let sel = select(&mixed, target, FeeRate::NORMAL, Some(0)).unwrap();
+    assert_eq!(sel.coins, vec![good]);
+}
+
+// ── selection shapes ────────────────────────────────────────────────────────
+
+#[test]
+fn exact_match_selects_no_change() {
+    // target + fee(1 input, 1 output) @ NORMAL = 100_000 + 384.
+    let coin = coin(1, 100_384, TxStatus::Confirmed, 0);
+    let sel = select(&[coin], 100_000, FeeRate::NORMAL, Some(5)).unwrap();
+    assert_eq!(sel.inputs_sat, 100_384);
+    assert_eq!(sel.fee_sat, 384);
+    assert_eq!(sel.size_bytes, 192);
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.change_index, None);
+    assert_eq!(sel.dropped_change_sat, 0);
+    assert_eq!(sel.actual_fee(100_000), 384);
+    assert_eq!(sel.n_outputs(), 1);
+}
+
+#[test]
+fn change_above_dust_kept_with_caller_index() {
+    // 1 input @ NORMAL: fee(1,2) = 452. Surplus 100_500 − 100_000 − 452
+    // = 48… below dust; pick a coin that overshoots by ≥ 546: surplus
+    // = 200_000 − 100_000 − 452 = 99_548 ≥ dust.
+    let big = coin(1, 200_000, TxStatus::Confirmed, 0);
+    let sel = select(&[big], 100_000, FeeRate::NORMAL, Some(7)).unwrap();
+    assert_eq!(sel.change_sat, 99_548);
+    assert_eq!(sel.change_index, Some(7));
+    assert_eq!(sel.fee_sat, 452);
+    assert_eq!(sel.size_bytes, 226);
+    assert_eq!(sel.actual_fee(100_000), 452);
+    assert_eq!(sel.n_outputs(), 2);
+}
+
+#[test]
+fn sub_dust_change_is_dropped_into_the_fee() {
+    // 1 input @ NORMAL with a change output: req = 100_000 + fee(226 B)
+    // = 100_452. Coin 100_472 → surplus 20 < 546 → dropped into the fee.
+    let c = coin(1, 100_472, TxStatus::Confirmed, 0);
+    let sel = select(&[c], 100_000, FeeRate::NORMAL, Some(7)).unwrap();
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.change_index, None);
+    assert_eq!(sel.dropped_change_sat, 20);
+    assert_eq!(sel.fee_sat, 384); // the 1-output estimate the tx gets
+    assert_eq!(sel.size_bytes, 192);
+    // The tx actually pays the estimate plus the suppressed output slot
+    // plus the dropped surplus.
+    assert_eq!(sel.actual_fee(100_000), 472);
+    assert!(sel.actual_fee(100_000) > sel.fee_sat);
+    assert_eq!(sel.n_outputs(), 1);
+}
+
+#[test]
+fn largest_first_orders_inputs_descending() {
+    let coins = vec![
+        coin(1, 1_000, TxStatus::Confirmed, 0),
+        coin(2, 500_000, TxStatus::Confirmed, 0),
+        coin(3, 200_000, TxStatus::Confirmed, 0),
+        coin(4, 300_000, TxStatus::Confirmed, 0),
+    ];
+    // No exact match exists (checked below by the result shape): the
+    // fallback takes 500k, then 300k — the smallest covering set
+    // (800_000 ≥ 700_000 + fee(2 inputs) 748).
+    let sel = select(&coins, 700_000, FeeRate::NORMAL, Some(0)).expect("enough funds");
+    assert_eq!(
+        sel.coins.iter().map(|c| c.amount_sat).collect::<Vec<_>>(),
+        vec![500_000, 300_000]
+    );
+    // Surplus = 800_000 − 700_000 − 748.
+    assert_eq!(sel.change_sat, 99_252);
+    assert!(sel.change_sat >= DUST_P2PKH);
+}
+
+#[test]
+fn insufficient_funds_reports_required_and_available() {
+    let spendable: Vec<Coin> = vec![
+        coin(1, 10_000, TxStatus::Confirmed, 0),
+        coin(2, 20_000, TxStatus::Pending, 0),
+    ];
+    let frozen = coin(3, 100_000, TxStatus::Confirmed, FLAG_FROZEN);
+    let target = 250_000u64;
+    let err = select(
+        &[spendable[0].clone(), spendable[1].clone(), frozen],
+        target,
+        FeeRate::NORMAL,
+        Some(0),
+    )
+    .unwrap_err();
+    // required = target + fee for spending every SPENDABLE coin (2 inputs,
+    // 2 outputs); available counts the frozen coin's 100k NOT.
+    let required = target + fee_for_size(FeeRate::NORMAL, p2pkh_tx_size(2, 2));
+    assert_eq!(
+        err,
+        SelectError::InsufficientFunds {
+            required,
+            available: 30_000
+        }
+    );
+}
+
+#[test]
+fn change_disabled_overshoot_is_rejected() {
+    // Overshoot 200_000 − 100_000 − fee(1,1)=384 = 99_616 ≥ dust, and no
+    // exact subset exists → refused when change is disabled.
+    let big = coin(1, 200_000, TxStatus::Confirmed, 0);
+    let err = select(&[big], 100_000, FeeRate::NORMAL, None).unwrap_err();
+    assert_eq!(
+        err,
+        SelectError::OvershootWithoutChange { excess_sat: 99_616 }
+    );
+
+    // …but a sub-dust overshoot is fine without a change address: it is
+    // simply absorbed into the fee. req = 100_000 + fee(192 B) = 100_384;
+    // coin 100_404 → surplus 20 < 546.
+    let sub = coin(2, 100_404, TxStatus::Confirmed, 0);
+    let sel = select(&[sub], 100_000, FeeRate::NORMAL, None).unwrap();
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.dropped_change_sat, 20);
+
+    // And an exact match needs no change address at all.
+    let exact = coin(3, 100_384, TxStatus::Confirmed, 0);
+    let sel = select(&[exact], 100_000, FeeRate::NORMAL, None).unwrap();
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.dropped_change_sat, 0);
+}
+
+#[test]
+fn coin_from_utxo_view_lifts_ledger_row() {
+    let view = UtxoView {
+        txid: Txid::from_stored([9; 32]),
+        vout: 2,
+        address: "RTest".to_string(),
+        amount_sat: 12_345,
+        status: TxStatus::Confirmed,
+        height: Some(100),
+        is_coinbase: false,
+        spent_by: None,
+        flags: FLAG_FROZEN,
+        asset_id: None,
+    };
+    let c: Coin = (&view).into();
+    assert_eq!(c.outpoint.txid, Txid::from_stored([9; 32]));
+    assert_eq!(c.outpoint.vout, 2);
+    assert_eq!(c.amount_sat, 12_345);
+    assert_eq!(c.status, TxStatus::Confirmed);
+    assert_eq!(c.flags, FLAG_FROZEN);
+    assert!(!c.is_spendable());
+}
+
+#[test]
+fn selection_is_deterministic() {
+    let coins: Vec<Coin> = (0u8..10)
+        .map(|i| {
+            coin(
+                i,
+                10_000 + (i as u64).wrapping_mul(7_777),
+                TxStatus::Final,
+                0,
+            )
+        })
+        .collect();
+    let a = select(&coins, 55_000, FeeRate::PRIORITY, Some(1)).unwrap();
+    let b = select(&coins, 55_000, FeeRate::PRIORITY, Some(1)).unwrap();
+    assert_eq!(a, b);
+}
+
+// ── properties ──────────────────────────────────────────────────────────────
+
+proptest! {
+    // Properties 1–3: never an excluded coin; inputs ≥ target + fee;
+    // change either ≥ dust or absent (and the index tracks it).
+    #[test]
+    fn selection_invariants(
+        specs in prop::collection::vec((1_000u32..300_000, 0u32..16, 0u8..7), 0..12),
+        target in 10_000u64..1_000_000u64,
+        rate_ix in 0usize..3,
+    ) {
+        let statuses = [
+            TxStatus::Unverified, TxStatus::Pending, TxStatus::Instant,
+            TxStatus::Confirmed, TxStatus::Final, TxStatus::Conflicted,
+            TxStatus::Dropped,
+        ];
+        let rate = RATES[rate_ix];
+        let coins: Vec<Coin> = specs.iter().enumerate().map(|(i, (amt, fl, st))| {
+            coin(i as u8, *amt as u64, statuses[*st as usize], *fl)
+        }).collect();
+
+        match select(&coins, target, rate, Some(7)) {
+            Err(SelectError::InsufficientFunds { required, available }) => {
+                let avail: u64 = coins.iter()
+                    .filter(|c| c.is_spendable())
+                    .map(|c| c.amount_sat)
+                    .sum();
+                assert_eq!(available, avail, "available counts spendable only");
+                assert!(required >= target);
+            }
+            Err(e) => panic!("unexpected error: {e:?}"),
+            Ok(sel) => {
+                assert!(!sel.coins.is_empty());
+                // 1) never an excluded coin.
+                for c in &sel.coins {
+                    prop_assert!(c.is_spendable(), "selected an excluded coin: {c:?}");
+                }
+                // 2) inputs ≥ target + fee.
+                assert!(sel.inputs_sat >= target + sel.fee_sat);
+                // 3) change ≥ dust or absent.
+                prop_assert!(sel.change_sat == 0 || sel.change_sat >= DUST_P2PKH);
+                prop_assert_eq!(sel.change_index, (sel.change_sat > 0).then_some(7));
+                // Consistency: inputs are the sum of the selected coins,
+                // no coin twice, and the actual fee never underpays the
+                // estimate.
+                prop_assert_eq!(
+                    sel.inputs_sat,
+                    sel.coins.iter().map(|c| c.amount_sat).sum::<u64>()
+                );
+                let mut pts: Vec<_> = sel.coins.iter()
+                    .map(|c| (c.outpoint.txid, c.outpoint.vout))
+                    .collect();
+                pts.sort();
+                pts.dedup();
+                prop_assert_eq!(pts.len(), sel.coins.len());
+                prop_assert!(sel.actual_fee(target) >= sel.fee_sat);
+            }
+        }
+    }
+
+    // Property 4: branch-and-bound finds an exact match whenever one exists
+    // among ≤ 20 coins.
+    #[test]
+    fn exact_match_found_among_at_most_20_coins(
+        specs in prop::collection::vec((100_000u64..1_000_000u64, any::<bool>()), 1..=20),
+        rate_ix in 0usize..3,
+    ) {
+        let rate = RATES[rate_ix];
+        prop_assume!(specs.iter().any(|(_, picked)| *picked));
+
+        let coins: Vec<Coin> = specs.iter().enumerate()
+            .map(|(i, (amt, _))| coin(i as u8, *amt, TxStatus::Confirmed, 0))
+            .collect();
+        let k = specs.iter().filter(|(_, picked)| *picked).count();
+        let picked_sum: u64 = specs.iter()
+            .filter(|(_, picked)| *picked)
+            .map(|(amt, _)| *amt)
+            .sum();
+        let target = picked_sum - fee_for_size(rate, p2pkh_tx_size(k, 1));
+
+        let sel = select(&coins, target, rate, Some(3))
+            .unwrap_or_else(|e| panic!("an exact match exists; got {e:?}"));
+        // An exact match was found: no change, nothing dropped, inputs hit
+        // target + fee exactly.
+        prop_assert_eq!(sel.change_sat, 0);
+        prop_assert_eq!(sel.dropped_change_sat, 0);
+        prop_assert_eq!(sel.inputs_sat, target + sel.fee_sat);
+    }
+
+    // Property 5: the fee is within ±1 sat/B of the rate (it matches the
+    // size formula exactly — truncated division loses < 1 sat/B).
+    #[test]
+    fn fee_within_one_sat_per_byte(
+        specs in prop::collection::vec(1_000u64..500_000u64, 1..15),
+        target in 10_000u64..500_000u64,
+        rate_ix in 0usize..3,
+    ) {
+        let rate = RATES[rate_ix];
+        let coins: Vec<Coin> = specs.iter().enumerate()
+            .map(|(i, amt)| coin(i as u8, *amt, TxStatus::Confirmed, 0))
+            .collect();
+        if let Ok(sel) = select(&coins, target, rate, Some(0)) {
+            let ideal = (sel.size_bytes as u128) * (rate.sat_per_kb() as u128) / 1_000;
+            let fee = sel.fee_sat as u128;
+            prop_assert!(fee <= ideal);
+            prop_assert!(ideal - fee < sel.size_bytes as u128,
+                "fee {fee} off by ≥ 1 sat/B (ideal {ideal})");
+            // The stated conversion is exact for a given size.
+            prop_assert_eq!(sel.fee_sat, fee_for_size(rate, sel.size_bytes));
+        }
+    }
+}

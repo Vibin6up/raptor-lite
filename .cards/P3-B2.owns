@@ -1,0 +1,4 @@
+# P3-B2 — rl-wallet: coin selection, fees, change and dust
+crates/rl-wallet/src/coinselect/**
+crates/rl-wallet/tests/coinselect.rs
+.cards/P3-B2.owns
