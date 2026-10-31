@@ -24,7 +24,10 @@
 //! The `secp256k1` 0.29 crate is the same family that `bitcoin` 0.32 re-exports
 //! (AGENTS.md rule 6 allowance); it is allowlisted in `deps-allowlist.toml`.
 
-use secp256k1::{Message, PublicKey, Secp256k1, SecretKey, ecdsa::Signature};
+use secp256k1::{
+    Message, PublicKey, Secp256k1, SecretKey,
+    ecdsa::{RecoverableSignature, RecoveryId, Signature},
+};
 
 /// The secp256k1 group order n (big-endian), the well-known constant
 /// `FFFFFFFF…FEBAAE4D6027D2B6703DC55A8375DFE7D1`.
@@ -56,6 +59,13 @@ pub enum EcdsaError {
     InvalidSignature,
     /// A WIF string or hex public key could not be parsed.
     BadKeyEncoding,
+    /// Not a well-formed 65-byte compact (recovery) signature: wrong
+    /// length, or the 64-byte (r, s) payload is invalid (e.g. zero r/s —
+    /// Core's `parse_compact` rejects it too).
+    MalformedCompact,
+    /// The compact signature parsed, but no public key could be recovered
+    /// from it.
+    RecoveryFailed,
 }
 
 impl std::fmt::Display for EcdsaError {
@@ -65,6 +75,8 @@ impl std::fmt::Display for EcdsaError {
             EcdsaError::HighS => "high-S signature rejected (low-S policy)",
             EcdsaError::InvalidSignature => "signature does not verify",
             EcdsaError::BadKeyEncoding => "key encoding is invalid",
+            EcdsaError::MalformedCompact => "malformed compact (recovery) signature",
+            EcdsaError::RecoveryFailed => "compact signature did not recover a public key",
         };
         f.write_str(msg)
     }
@@ -190,6 +202,44 @@ pub fn verify(digest: &[u8; 32], der: &[u8], pubkey: &PublicKey) -> Result<(), E
     let secp = Secp256k1::verification_only();
     secp.verify_ecdsa(&msg, &sig, pubkey)
         .map_err(|_| EcdsaError::InvalidSignature)
+}
+
+/// Recover a public key from a 65-byte compact (recovery) signature — Core's
+/// `CPubKey::RecoverCompact` (`src/pubkey.cpp`, develop@458a069), the
+/// verification path for spork signatures (spec 07).
+///
+/// Layout: `[first: u8, r: 32 big-endian, s: 32 big-endian]`. Core derives
+/// `recid = (first - 27) & 3` and the compressed flag `(first - 27) & 4`;
+/// the compressed base is 31, so live spork signatures start at `31 + recid`
+/// (the captured mainnet and regtest vectors use 31/32). The full recid
+/// range 0..=3 is accepted, exactly like Core's parser. The recovered key is
+/// returned in the form callers serialize to the 33-byte compressed
+/// encoding — spork addresses are P2PKH of compressed keys, so the caller
+/// hashes `pubkey.serialize()` for the hash160 comparison.
+///
+/// `digest` is the 32-byte message hash — for sporks: the sha256d of
+/// `varstr("DarkCoin Signed Message:\n") ‖ varstr(message)`
+/// (`rl_spv::sporks::message_hash`).
+///
+/// Errors: [`EcdsaError::MalformedCompact`] when the blob is not exactly
+/// 65 bytes or the (r, s) payload is invalid; [`EcdsaError::RecoveryFailed`]
+/// when the curve recovery fails. No variant carries message or key material
+/// (AGENTS.md rule 8).
+pub fn recover_compact(digest: &[u8; 32], sig: &[u8]) -> Result<PublicKey, EcdsaError> {
+    if sig.len() != 65 {
+        return Err(EcdsaError::MalformedCompact);
+    }
+    // Core's arithmetic on the leading byte (unsigned char promoted to
+    // int): `recid = (first - 27) & 3`. `wrapping_sub` replicates its signed
+    // semantics for `first < 27`.
+    let off = (sig[0] as i32).wrapping_sub(27);
+    let recid = RecoveryId::from_i32(off & 3).map_err(|_| EcdsaError::MalformedCompact)?;
+    let rsig = RecoverableSignature::from_compact(&sig[1..], recid)
+        .map_err(|_| EcdsaError::MalformedCompact)?;
+    let msg = Message::from_digest_slice(digest).map_err(|_| EcdsaError::MalformedCompact)?;
+    Secp256k1::verification_only()
+        .recover_ecdsa(&msg, &rsig)
+        .map_err(|_| EcdsaError::RecoveryFailed)
 }
 
 #[cfg(test)]
@@ -369,5 +419,55 @@ mod tests {
         assert_eq!(pubkey_from_hex("00"), Err(EcdsaError::BadKeyEncoding));
         let der = sign(&digest(8), &key).unwrap();
         assert!(verify(&digest(8), &der, &pubkey_from_hex(&hex).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn recover_compact_roundtrip_and_rejects() {
+        let key = test_key();
+        let pubk = key.public_key(&Secp256k1::signing_only());
+        let d = digest(7);
+        // Sign via the direct recovery API (test-only usage) and wrap it in
+        // Core's 65-byte form: compressed base 31 + recid, then r ‖ s.
+        let msg = Message::from_digest_slice(&d).unwrap();
+        let rs = Secp256k1::signing_only().sign_ecdsa_recoverable(&msg, &key);
+        let (recid, compact) = rs.serialize_compact();
+        let mut blob = Vec::with_capacity(65);
+        blob.push(31 + recid.to_i32() as u8);
+        blob.extend_from_slice(&compact);
+        assert_eq!(recover_compact(&d, &blob).unwrap(), pubk);
+
+        // A wrong digest still recovers a point — but never the signer's.
+        let other = recover_compact(&digest(8), &blob).unwrap();
+        assert_ne!(other, pubk);
+
+        // Wrong lengths are malformed.
+        assert_eq!(
+            recover_compact(&d, &blob[..64]),
+            Err(EcdsaError::MalformedCompact)
+        );
+        assert_eq!(
+            recover_compact(&d, b"short"),
+            Err(EcdsaError::MalformedCompact)
+        );
+
+        // Leading byte 33 → recid 2: accepted by Core's parser (full range
+        // 0..=3), and recovers a different point — never the signer's.
+        let mut recid2 = blob.clone();
+        recid2[0] = 33;
+        match recover_compact(&d, &recid2) {
+            Err(EcdsaError::RecoveryFailed | EcdsaError::MalformedCompact) => {}
+            Ok(pk) => assert_ne!(pk, pubk),
+            Err(other) => panic!("unexpected variant from recover_compact: {other:?}"),
+        }
+
+        // Corrupt r/s: recovery either fails or yields a different key —
+        // never the signer.
+        let mut bad = blob.clone();
+        bad[10] ^= 0x40;
+        match recover_compact(&d, &bad) {
+            Err(EcdsaError::RecoveryFailed | EcdsaError::MalformedCompact) => {}
+            Ok(pk) => assert_ne!(pk, pubk),
+            Err(other) => panic!("unexpected variant from recover_compact: {other:?}"),
+        }
     }
 }
