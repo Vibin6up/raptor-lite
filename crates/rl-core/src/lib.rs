@@ -7,8 +7,15 @@
 //! reviewed by both lanes.
 
 pub mod api;
+pub mod broadcast;
 mod core;
+mod send;
 mod wallet_runtime;
+
+/// Wire the broadcaster [`api::Core::confirm`] broadcasts through (PLAN
+/// §5.9; api.rs row 567, P3-B3-2) — e.g.
+/// [`broadcast::P2pBroadcaster`] after `start`.
+pub use crate::core::set_broadcaster;
 
 /// The `rl-primitives` types the [`api`] surface names (plus `Params`,
 /// needed for `Address::display`), re-exported so consumers depend only

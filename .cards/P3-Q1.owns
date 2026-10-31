@@ -1,0 +1,8 @@
+# P3-Q1 — QuorumCommitment accepts every llmqType
+#
+# Whitelist removal in the rl-primitives validator (ERRATA P3-A1-1),
+# plus the mainnet-vector decode test in rl-spv.
+crates/rl-primitives/src/special.rs
+crates/rl-spv/tests/commitment_decode.rs
+docs/spec/ERRATA.md
+.cards/P3-Q1.owns

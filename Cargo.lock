@@ -5296,9 +5296,11 @@ name = "rl-core"
 version = "0.0.0"
 dependencies = [
  "rl-primitives",
+ "rl-spv",
  "rl-store",
  "rl-wallet",
  "rusqlite",
+ "serde_json",
  "tokio",
  "zeroize",
 ]

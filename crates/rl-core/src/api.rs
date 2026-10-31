@@ -559,22 +559,38 @@ impl Core {
     // spending: build → review → confirm
 
     /// Build an RTM spend (optionally wrapped in a future).
-    pub async fn draft_send(&self, _req: SendRequest) -> Result<Draft, CoreError> {
-        unimplemented!()
+    ///
+    /// Row 553 (P3-B3-2): B2's selection + B3-1's builder; the fee rate is
+    /// the request's, else the wallet setting, else the NORMAL preset.
+    /// A future wrapper is a P4 surface: refused with a typed error.
+    pub async fn draft_send(&self, req: SendRequest) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::draft_send(rt, &req))
     }
 
     /// Build an asset spend (spec 06).
+    ///
+    /// Row 558 (P3-B3-2): asset sends arrive in P4 — a typed refusal,
+    /// never `unimplemented!`.
     pub async fn draft_asset_send(&self, _req: AssetSendRequest) -> Result<Draft, CoreError> {
-        unimplemented!()
+        Err(CoreError::Other("asset sends arrive in P4".into()))
     }
 
     /// Sign, finalize and broadcast the draft.
-    pub async fn confirm(
-        &self,
-        _draft: DraftId,
-        _password: SecretString,
-    ) -> Result<Txid, CoreError> {
-        unimplemented!()
+    ///
+    /// Row 567 (P3-B3-2): unlock check (wrong password → `WrongPassword`
+    /// before the draft is consumed), B3-1 build + `verify_signed`, then
+    /// the wired [`crate::broadcast::Broadcaster`]. The runtime guard is
+    /// dropped before the `.await` (never held across it).
+    pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
+        let (tx, b) = crate::core::with_runtime(|rt| {
+            let pw = password.to_string().into_bytes();
+            let tx = crate::send::prepare_confirm(rt, draft, &pw)?;
+            let b = crate::send::broadcaster_of(rt).ok_or_else(|| {
+                CoreError::Other("no broadcaster wired (call rl_core::set_broadcaster)".into())
+            })?;
+            Ok((tx, b))
+        })?;
+        b.broadcast(&tx).await
     }
 
     // settings

@@ -1,0 +1,7 @@
+# P3-A3 — sporks: fetch, verify, store, spork 22
+crates/rl-spv/src/sporks/**
+crates/rl-spv/tests/sporks.rs
+crates/rl-primitives/src/ecdsa.rs
+crates/rl-primitives/Cargo.toml
+deps-allowlist.toml
+Cargo.lock
