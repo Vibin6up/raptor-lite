@@ -400,7 +400,11 @@ impl<'a> Bb<'a> {
 /// Largest-first fallback: take coins from the largest down until the sum
 /// covers `target + fee` (fees sized with the change output when `change`
 /// is allowed); route the surplus to change, dropping sub-dust change into
-/// the fee.
+/// the fee. When change is allowed but no prefix covers the two-output
+/// requirement, fall back to the smallest prefix covering the one-output
+/// requirement (no change output, surplus in `dropped_change_sat`); a real
+/// shortfall reports `InsufficientFunds` at the one-output requirement —
+/// the minimum — in both cases.
 fn largest_first(
     spendable: &[Coin],
     target: u64,
@@ -422,10 +426,55 @@ fn largest_first(
         // Every spendable coin taken and still short: no subset can do
         // better (every prefix fell short, and a subset never exceeds its
         // prefix).
-        return Err(SelectError::InsufficientFunds {
-            required: req,
-            available: sum,
-        });
+        match change {
+            // No change address: a real shortfall at the one-output
+            // requirement — the minimum (the error doc's promise).
+            None => {
+                return Err(SelectError::InsufficientFunds {
+                    required: req,
+                    available: sum,
+                });
+            }
+            // Change allowed but the two-output requirement unreachable:
+            // fall back to the one-output requirement instead of reporting
+            // the over-reported two-output `req`.
+            Some(_) => {
+                let mut sum1: u64 = 0;
+                let mut m = 0usize;
+                while m < spendable.len()
+                    && sum1 < target.saturating_add(fee_for_size(rate, p2pkh_tx_size(m, 1)))
+                {
+                    sum1 = sum1.saturating_add(spendable[m].amount_sat);
+                    m += 1;
+                }
+                let req1 = target.saturating_add(fee_for_size(rate, p2pkh_tx_size(m, 1)));
+                if sum1 < req1 {
+                    // No prefix covers even the one-output requirement: a
+                    // real shortfall, reported at that minimum.
+                    return Err(SelectError::InsufficientFunds {
+                        required: req1,
+                        available: sum1,
+                    });
+                }
+                // The smallest largest-first prefix covering the one-output
+                // requirement, as a no-change selection: the surplus goes
+                // to `dropped_change_sat`, whatever its size — it is always
+                // smaller than the fee of a change output (else this prefix
+                // would have covered the two-output requirement), so it can
+                // never fund one. Change was allowed, not disabled, so
+                // `OvershootWithoutChange` never applies on this path.
+                let size = p2pkh_tx_size(m, 1);
+                return Ok(Selection {
+                    coins: spendable[..m].to_vec(),
+                    inputs_sat: sum1,
+                    fee_sat: fee_for_size(rate, size),
+                    size_bytes: size,
+                    change_sat: 0,
+                    change_index: None,
+                    dropped_change_sat: sum1.saturating_sub(req1),
+                });
+            }
+        }
     }
 
     let coins: Vec<Coin> = spendable[..k].to_vec();

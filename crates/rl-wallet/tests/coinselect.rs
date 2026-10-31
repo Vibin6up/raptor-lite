@@ -116,12 +116,14 @@ fn every_exclusion_is_respected() {
     assert_eq!(sel.coins, vec![good.clone()]);
 
     // Excluded coins cannot fund even if they would cover the amount: the
-    // error reports only the spendable side (none here).
+    // error reports only the spendable side (none here). With change
+    // allowed, the shortfall is reported at the one-output requirement —
+    // 100_000 + fee(44 B) @ NORMAL = 100_088.
     let sel = select(&excluded, target, FeeRate::NORMAL, Some(0)).unwrap_err();
     assert_eq!(
         sel,
         SelectError::InsufficientFunds {
-            required: target + fee_for_size(FeeRate::NORMAL, p2pkh_tx_size(0, 2)),
+            required: 100_088,
             available: 0,
         }
     );
@@ -220,8 +222,10 @@ fn insufficient_funds_reports_required_and_available() {
     )
     .unwrap_err();
     // required = target + fee for spending every SPENDABLE coin (2 inputs,
-    // 2 outputs); available counts the frozen coin's 100k NOT.
-    let required = target + fee_for_size(FeeRate::NORMAL, p2pkh_tx_size(2, 2));
+    // 1 output — the one-output requirement, the minimum); available counts
+    // the frozen coin's 100k NOT.
+    let required = target + fee_for_size(FeeRate::NORMAL, p2pkh_tx_size(2, 1));
+    assert_eq!(required, 250_680);
     assert_eq!(
         err,
         SelectError::InsufficientFunds {
@@ -255,6 +259,45 @@ fn change_disabled_overshoot_is_rejected() {
     let sel = select(&[exact], 100_000, FeeRate::NORMAL, None).unwrap();
     assert_eq!(sel.change_sat, 0);
     assert_eq!(sel.dropped_change_sat, 0);
+}
+
+#[test]
+fn change_allowed_falls_back_to_no_change() {
+    // P3-B2-R finding 1: the two-output requirement (2 inputs, 2 outputs
+    // @ NORMAL) is 100_000 + 748 = 100_748 > total 100_500, but with
+    // change allowed the wallet must still pay: the smallest largest-first
+    // prefix covering the one-output requirement (100_000 + 384 = 100_384 ≤
+    // 100_400), no change output, surplus 16 dropped into the fee.
+    let coins = [
+        coin(1, 100_400, TxStatus::Confirmed, 0),
+        coin(2, 100, TxStatus::Confirmed, 0),
+    ];
+    let sel = select(&coins, 100_000, FeeRate::NORMAL, Some(0)).unwrap();
+    assert_eq!(sel.inputs_sat, 100_400);
+    assert_eq!(sel.fee_sat, 384);
+    assert_eq!(sel.size_bytes, 192);
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.change_index, None);
+    assert_eq!(sel.dropped_change_sat, 16);
+    assert_eq!(sel.n_outputs(), 1);
+    assert_eq!(sel.coins, vec![coins[0].clone()]);
+}
+
+#[test]
+fn no_change_fallback_at_high_custom_rate() {
+    // At 20_000 sat/kB the two-output requirement (226 B → 4_520) is
+    // 104_520 > 104_440; the one-output requirement (192 B → 3_840) is
+    // 103_840 ≤ 104_440. The surplus 600 is ≥ dust, but a plain retry with
+    // `change = None` would wrongly refuse with OvershootWithoutChange —
+    // change was allowed, so the surplus simply drops into the fee.
+    let big = coin(1, 104_440, TxStatus::Confirmed, 0);
+    let sel = select(&[big], 100_000, FeeRate::custom(20_000).unwrap(), Some(0)).unwrap();
+    assert_eq!(sel.fee_sat, 3_840);
+    assert_eq!(sel.size_bytes, 192);
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.change_index, None);
+    assert_eq!(sel.dropped_change_sat, 600);
+    assert_eq!(sel.n_outputs(), 1);
 }
 
 #[test]
@@ -406,6 +449,36 @@ proptest! {
                 "fee {fee} off by ≥ 1 sat/B (ideal {ideal})");
             // The stated conversion is exact for a given size.
             prop_assert_eq!(sel.fee_sat, fee_for_size(rate, sel.size_bytes));
+        }
+    }
+
+    // Property 6: change allowed never fails what the changeless run pays.
+    // At each preset and at 20,000 sat/kB — well past the point where the
+    // no-change fallback's surplus can reach dust — whenever
+    // `select(.., None)` is Ok, `select(.., Some(0))` is Ok for the same
+    // coins and target.
+    #[test]
+    fn change_allowed_never_worse_than_changeless(
+        specs in prop::collection::vec(1_000u64..300_000u64, 0..12),
+        target in 10_000u64..1_000_000u64,
+        rate_ix in 0usize..4,
+    ) {
+        let rates = [
+            FeeRate::ECONOMY,
+            FeeRate::NORMAL,
+            FeeRate::PRIORITY,
+            FeeRate::custom(20_000).unwrap(),
+        ];
+        let rate = rates[rate_ix];
+        let coins: Vec<Coin> = specs.iter().enumerate()
+            .map(|(i, amt)| coin(i as u8, *amt, TxStatus::Confirmed, 0))
+            .collect();
+        if select(&coins, target, rate, None).is_ok() {
+            let sel = select(&coins, target, rate, Some(0))
+                .unwrap_or_else(|e| panic!("change allowed must not fail: {e:?}"));
+            // Whatever path took it, the selection still covers the bill.
+            prop_assert!(sel.inputs_sat >= target + sel.fee_sat);
+            prop_assert_eq!(sel.change_index, (sel.change_sat > 0).then_some(0));
         }
     }
 }
