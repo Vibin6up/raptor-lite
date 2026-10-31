@@ -19,7 +19,7 @@
 // the file-level allow restores that policy for them.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use rl_p2p::mn::MnListDiff;
@@ -110,7 +110,7 @@ fn mainnet_full_vector_verifies_end_to_end() {
         .expect("mainnet full diff applies to a fresh state");
     assert_eq!(state.entries().len(), n_entries);
 
-    // Every committed quorum landed in its LLMQ type (newest-first per type).
+    // Every committed quorum landed in its LLMQ type (wire order per type).
     let types: BTreeSet<u8> = v["new_quorums"]
         .as_array()
         .expect("new_quorums")
@@ -140,6 +140,62 @@ fn mainnet_full_vector_verifies_end_to_end() {
     assert_eq!(
         state_sml_root(&state),
         h256(full["sml_merkle_root_calc"].as_str().expect("calc"))
+    );
+}
+
+/// The stored per-type quorum lists carry Core's wire order — `BuildQuorumsDiff`
+/// walks a `std::set<(llmqType, quorumHash)>`, so within each type the list is
+/// ascending by stored hash bytes, with no recency implied — and the type-2
+/// list holds exactly the §3.9 pool (4 entries; Core caps the active set at
+/// `signingActiveQuorumCount`). P3-A2-1 reads these lists, so both facts are
+/// pinned here.
+#[test]
+fn quorum_lists_carry_wire_order_and_the_pool_size() {
+    let v = load("full_base0_tip.json");
+    let diff = decode_diff(&v);
+
+    // Wire order straight off the payload: within each type block the
+    // stored hash bytes are ascending.
+    let mut by_type: BTreeMap<u8, Vec<&[u8; 32]>> = BTreeMap::new();
+    for fc in &diff.new_quorums {
+        by_type
+            .entry(fc.llmq_type)
+            .or_default()
+            .push(fc.quorum_hash.as_bytes());
+    }
+    for (t, hashes) in &by_type {
+        assert!(!hashes.is_empty());
+        for w in hashes.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "type-{t} list must be ascending by stored hash bytes"
+            );
+        }
+    }
+
+    // The applied state keeps that same wire order (what callers read).
+    let state = apply_diff_with_root(
+        &SmlState::empty(),
+        &diff,
+        cbtx_proof_root(&diff).expect("coinbase PMT verifies"),
+        1,
+    )
+    .expect("mainnet full diff applies to a fresh state");
+    let t1 = state.quorums(1);
+    assert!(!t1.is_empty(), "mainnet full list carries type-1 quorums");
+    for w in t1.windows(2) {
+        assert!(
+            w[0].quorum_hash < w[1].quorum_hash,
+            "type-1 state list must be ascending by stored hash bytes"
+        );
+    }
+
+    // The type-2 list is exactly the §3.9 pool: Core caps the active set
+    // at signingActiveQuorumCount (4).
+    assert_eq!(
+        state.quorums(2).len(),
+        4,
+        "type-2 list is the §3.9 pool (signingActiveQuorumCount = 4)"
     );
 }
 

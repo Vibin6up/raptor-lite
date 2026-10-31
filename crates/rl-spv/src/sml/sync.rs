@@ -214,15 +214,19 @@ impl<F: MnListFetcher> SmlSync<F> {
     /// The active LLMQ commitments of `llmq_type` mined at or before
     /// `height` (PLAN §5.6 — A2/A5 call this): [`SmlSync::state_at`] for the
     /// state, then each commitment's mined height resolved from the
-    /// `quorums` table. Newest first; includes at least the newest
-    /// `pool` of the type (the active set is the pool window itself) —
-    /// pool filtering by mined height is the caller's job.
+    /// `quorums` table.
     ///
-    /// `mined_height` is the terminal height of the first diff that
-    /// delivered the quorum (exact per-block, upper bound for jump
-    /// diffs); a quorum recorded before P3-A1-3 (NULL row) reports 0 —
-    /// the oldest possible height, so it is included in every
-    /// `mined_height <= h` pool window.
+    /// This is Core's active set at that height, which Core caps at
+    /// `signingActiveQuorumCount` — the §3.9 pool as it stands. Callers
+    /// score every entry and never take from the front: the order is the
+    /// wire order (stored hash bytes ascending within the type) and carries
+    /// no recency.
+    ///
+    /// `mined_height` is the height of the diff that first listed the
+    /// quorum, so it is an upper bound on the quorum's true mined height —
+    /// never a sort key for the list. A quorum recorded before P3-A1-3
+    /// (NULL row) reports 0 — the oldest possible height, so it is included
+    /// in every `mined_height <= h` pool window.
     pub async fn quorums_at<H: SmlHeaderSource>(
         &self,
         db: &Connection,

@@ -191,7 +191,8 @@ pub struct StoredQuorum {
 
 /// The wallet's simplified masternode list state (PLAN §3.8): the list
 /// keyed by `proRegTxHash`, the active quorum commitments per LLMQ type
-/// (newest first), and the tip they were built from.
+/// (in wire order — no recency; see [`Self::quorums`]), and the tip they
+/// were built from.
 #[derive(Clone, Debug)]
 pub struct SmlState {
     /// Block hash the state was built from; the zero hash until the first
@@ -201,7 +202,8 @@ pub struct SmlState {
     height: u32,
     /// Entries keyed by `proRegTxHash`.
     entries: BTreeMap<Hash256, SmlEntry>,
-    /// Active quorums per LLMQ type, newest first within each type.
+    /// Active quorums per LLMQ type, in wire order within each type
+    /// (stored hash bytes ascending — no recency; see [`Self::quorums`]).
     quorums: BTreeMap<u8, Vec<StoredQuorum>>,
 }
 
@@ -234,9 +236,10 @@ impl SmlState {
         self.entries.get(pro_reg_tx_hash)
     }
 
-    /// All stored commitments (every LLMQ type, newest first within each) —
+    /// All stored commitments (every LLMQ type, in wire order within each) —
     /// what `special::quorum_merkle_root` hashes (owned, since that root
-    /// takes `&[QuorumCommitment]`).
+    /// takes `&[QuorumCommitment]`; it sorts its leaves, so the order here
+    /// is immaterial to the root).
     pub fn quorum_commitments(&self) -> Vec<QuorumCommitment> {
         self.quorums
             .values()
@@ -245,12 +248,17 @@ impl SmlState {
             .collect()
     }
 
-    /// The active quorums of one LLMQ type, newest first (PLAN §3.8: the
-    /// CL pool filter picks from the head of this list).
+    /// The active quorums of one LLMQ type (PLAN §3.8) in Core's wire
+    /// order — stored hash bytes ascending within the type. Core builds the
+    /// list by walking a `std::set<(llmqType, quorumHash)>`, so that order
+    /// carries no recency: callers score every entry and never take from
+    /// the front.
     ///
     /// `mnlistdiff` carries no mined height, so `mined_height` and
     /// `activation_height` are zero; use [`SmlSync::quorums_at`] (A1-3) for
-    /// the same view with mined heights resolved from the `quorums` table.
+    /// the same view with mined heights resolved from the `quorums` table
+    /// (there `mined_height` is the height of the diff that first listed
+    /// the quorum — an upper bound on the true mined height, not a sort key).
     pub fn quorums(&self, llmq_type: u8) -> Vec<Quorum> {
         let Some(v) = self.quorums.get(&llmq_type) else {
             return Vec::new();
@@ -550,9 +558,9 @@ pub fn apply_diff_with_root(
     for fc in &diff.new_quorums {
         fresh.push(wire_commitment_to_special(fc)?);
     }
-    // A diff lists commitments in mined order, so the last is the newest;
-    // the state keeps newest first, hence reverse before prepending.
-    fresh.reverse();
+    // Wire order is (llmqType, quorumHash) ascending — Core walks a
+    // std::set — so appending keeps each stored list in that same wire
+    // order; it carries no recency (see `Self::quorums`).
     for sq in fresh {
         let v = quorums.entry(sq.llmq_type).or_default();
         if v.iter().any(|x| x.quorum_hash == sq.quorum_hash) {
@@ -561,7 +569,7 @@ pub fn apply_diff_with_root(
                 quorum_hash: Hash256::from_stored(sq.quorum_hash).to_display_hex(),
             });
         }
-        v.insert(0, sq);
+        v.push(sq);
     }
     let commitments: Vec<QuorumCommitment> = quorums
         .values()
