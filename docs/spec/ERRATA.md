@@ -262,3 +262,17 @@ Action: `rl-spv::sml::wire_commitment_to_special` builds the commitment as
         whitelist stays in the frozen validator for P1-A2's own tests.
         Future cards needing mainnet commitments must construct via
         `QuorumCommitment { raw }`, not `decode`.
+
+### 2026-10-31 — spec 09 §3.9: isdlock quorum search uses signOffset 0 then dkgInterval, not the 8 (card: P3-A5-1)
+Spec:  spec 09 §3.9 reads as if the 8-block offset applied to every request
+        type; for isdlock it does not.
+Core:  develop@458a069 `ProcessPendingInstantSendLocks`
+        (src/llmq/quorums_instantsend.cpp:740-815) calls
+        `SelectQuorumForSigning(type, requestId, signHeight, 0)` and only on
+        failure retries with `signOffset = dkgInterval (30)`; the 8 is just
+        the function's default argument (src/llmq/quorums_signing.cpp:996),
+        used by chainlock, never passed for isdlock. A lock failing both
+        passes is rejected, not an error.
+Action: `rl-spv::mempool::islock::check_isdlock` runs the two passes with
+        offsets 0 then dkgInterval (from `NetworkParams::instant_send_llmq`),
+        mirroring Core.

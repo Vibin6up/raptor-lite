@@ -135,14 +135,42 @@ pub fn select_signing_quorum<'a>(
     // GetMinedCommitmentsUntilBlock: commitments of the type MINED at or before
     // `start`, newest-mined first (Core scans its `q_mcih` evoDb index by inverted
     // mined height and stops at the first commitment mined after `start`).
+    select_signing_quorum_start(llmq_type, start, selection_hash, candidates, pool_size)
+}
+
+/// Core of [`select_signing_quorum`] at an explicit `start_height`: among
+/// `candidates` of `llmq_type` with `mined_height <= start_height`, keep the
+/// `pool_size` newest-mined (Core's `ScanQuorums(llmqType, pindexStart,
+/// poolSize)`) and return the one whose score
+/// `SHA256d(u8 llmqType ‖ quorumHash ‖ selection_hash)` is lowest (raw byte
+/// compare; ties keep candidate-list order).
+///
+/// Callers own the `signHeight − signOffset` arithmetic and its range guards
+/// (ChainLock: offset 8 via [`select_signing_quorum`]; isdlock: offsets 0 and
+/// `dkgInterval` via [`verify_isdlock`]).
+pub fn select_signing_quorum_start<'a>(
+    llmq_type: u8,
+    start_height: u32,
+    selection_hash: &[u8; 32],
+    candidates: &'a [Quorum],
+    pool_size: usize,
+) -> Option<&'a Quorum> {
+    if pool_size == 0 {
+        return None;
+    }
+
+    // GetMinedCommitmentsUntilBlock: commitments of the type MINED at or before
+    // `start_height`, newest-mined first (Core scans its `q_mcih` evoDb index by
+    // inverted mined height and stops at the first commitment mined after
+    // `start_height`).
     let mut fresh: Vec<&Quorum> = candidates
         .iter()
-        .filter(|q| q.llmq_type == llmq_type && q.mined_height <= start)
+        .filter(|q| q.llmq_type == llmq_type && q.mined_height <= start_height)
         .collect();
-    // Newest-mined first; stable sort keeps input order for commitments mined at the
-    // same height (inexpressible in Core for one llmq type: the `q_mcih` key
-    // (DB_MINED_COMMITMENT_BY_INVERSED_HEIGHT, llmqType, inverted mined height) holds
-    // one entry per mined height).
+    // Newest-mined first; stable sort keeps input order for commitments mined at
+    // the same height (inexpressible in Core for one llmq type: the `q_mcih` key
+    // (DB_MINED_COMMITMENT_BY_INVERSED_HEIGHT, llmqType, inverted mined height)
+    // holds one entry per mined height).
     fresh.sort_by_key(|q| std::cmp::Reverse(q.mined_height));
     let pool: Vec<&Quorum> = fresh.iter().take(pool_size).copied().collect();
     if pool.is_empty() {
@@ -164,6 +192,129 @@ pub fn select_signing_quorum<'a>(
     // wins, exactly like std::sort over (uint256, size_t) pairs.
     scored.sort_by_key(|(a, _)| *a);
     Some(scored[0].1)
+}
+
+/// `ISLOCK_REQUESTID_PREFIX` (quorums_instantsend.cpp @ 458a069).
+pub const ISLOCK_REQUESTID_PREFIX: &[u8] = b"islock";
+
+/// One spent output of an [`IsdLock`]-protected transaction, in the wire/
+/// internal byte order the lock carries (txid bytes as decoded; never
+/// display-reversed here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsdLockInput {
+    /// Spent txid (internal byte order).
+    pub txid: [u8; 32],
+    /// Spent output index (`COutPoint::nIndex`, u32 little-endian on the wire).
+    pub index: u32,
+}
+
+/// `CInstantSendLock::GetRequestId` (quorums_instantsend.cpp @ 458a069):
+/// `SHA256d(SerializeString("islock") ‖ Serialize(inputs))` —
+/// `varint(len) ‖ "islock" ‖ varint(nInputs) ‖ Σ (txid 32 ‖ nIndex u32le)`.
+pub fn islock_request_id(inputs: &[IsdLockInput]) -> [u8; 32] {
+    let mut pre = Vec::with_capacity(1 + ISLOCK_REQUESTID_PREFIX.len() + 1 + inputs.len() * 36);
+    pre.push(ISLOCK_REQUESTID_PREFIX.len() as u8); // varint: len < 0xfd
+    pre.extend_from_slice(ISLOCK_REQUESTID_PREFIX);
+    push_compact_size(&mut pre, inputs.len() as u64);
+    for input in inputs {
+        pre.extend_from_slice(&input.txid);
+        pre.extend_from_slice(&input.index.to_le_bytes());
+    }
+    hash::sha256d(&pre)
+}
+
+/// Append a Bitcoin-style compact size to `out` (vector length prefix).
+fn push_compact_size(out: &mut Vec<u8>, value: u64) {
+    if value < 0xfd {
+        out.push(value as u8);
+    } else if value <= u16::MAX as u64 {
+        out.push(0xfd);
+        out.extend_from_slice(&(value as u16).to_le_bytes());
+    } else {
+        out.push(0xfe);
+        out.extend_from_slice(&(value as u32).to_le_bytes());
+    }
+}
+
+/// The §3.9 isdlock sign-height rule (Core `PreVerifyInstantSendLock`,
+/// quorums_instantsend.cpp @ 458a069): with `cycle_height` the height of the
+/// `cycleHash` block, `dkg_interval` the llmq's `dkgInterval` and `tip` the
+/// chain tip — `signHeight = h + dkg − 1` when `h + dkg < tip`, else `tip`
+/// (Core stores `-1`, meaning tip).
+pub fn isdlock_sign_height(cycle_height: u64, dkg_interval: u32, tip: u64) -> u32 {
+    let dkg = u64::from(dkg_interval);
+    let sign_height = if cycle_height + dkg < tip {
+        cycle_height + dkg - 1
+    } else {
+        tip
+    };
+    u32::try_from(sign_height).unwrap_or(u32::MAX)
+}
+
+/// isdlock signature check (Core two-pass quorum search,
+/// quorums_instantsend.cpp @ 458a069): select the signing quorum from
+/// `quorums` with `sign_offset` (pass 1: `0` = quorum from the last DKG, pass
+/// 2: `dkgInterval` = quorum from the DKG before last; callers run both and
+/// accept on the first hit), then verify the 96-byte signature over
+/// `signHash = BuildSignHash(llmq_type, quorumHash, requestId, msgHash)` where
+/// `requestId = islock_request_id(inputs)` and `msgHash = msg_txid` (the
+/// locked transaction's txid).
+pub fn verify_isdlock(
+    llmq_type: u8,
+    pool_size: usize,
+    sign_height: u32,
+    sign_offset: u32,
+    inputs: &[IsdLockInput],
+    msg_txid: &[u8; 32],
+    sig96: &[u8; 96],
+    quorums: &[Quorum],
+) -> bool {
+    if pool_size == 0 || sign_height < sign_offset {
+        return false;
+    }
+    let request_id = islock_request_id(inputs);
+    let Some(quorum) = select_signing_quorum_start(
+        llmq_type,
+        sign_height - sign_offset,
+        &request_id,
+        quorums,
+        pool_size,
+    ) else {
+        return false;
+    };
+    let sign_hash = build_sign_hash(llmq_type, &quorum.quorum_hash, &request_id, msg_txid);
+    verify_legacy(&quorum.public_key, &sign_hash, sig96)
+}
+
+/// [`verify_isdlock`] returning the selected quorum's `quorum_hash` when its
+/// signature verifies (and `None` otherwise).
+pub fn verify_isdlock_quorum(
+    llmq_type: u8,
+    pool_size: usize,
+    sign_height: u32,
+    sign_offset: u32,
+    inputs: &[IsdLockInput],
+    msg_txid: &[u8; 32],
+    sig96: &[u8; 96],
+    quorums: &[Quorum],
+) -> Option<[u8; 32]> {
+    if pool_size == 0 || sign_height < sign_offset {
+        return None;
+    }
+    let request_id = islock_request_id(inputs);
+    let quorum = select_signing_quorum_start(
+        llmq_type,
+        sign_height - sign_offset,
+        &request_id,
+        quorums,
+        pool_size,
+    )?;
+    let sign_hash = build_sign_hash(llmq_type, &quorum.quorum_hash, &request_id, msg_txid);
+    if verify_legacy(&quorum.public_key, &sign_hash, sig96) {
+        Some(quorum.quorum_hash)
+    } else {
+        None
+    }
 }
 
 /// `LLMQ_5_60` — the regtest ChainLock llmq type (chainparams.cpp
