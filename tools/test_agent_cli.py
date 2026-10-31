@@ -149,6 +149,13 @@ class Scan(unittest.TestCase):
         t = cli.Text('pub use a::{\n    B,\n    C,\n};\n', 'rust')
         self.assertEqual(cli.signature(t, 1, ';'), 'pub use a::{ B, C, }')
 
+    def test_signature_keeps_array_types(self):
+        src = 'pub fn sha256(data: &[u8]) -> [u8; 32] {\n}\npub struct Hash256([u8; 32]);\npub fn v(pk: &[u8; 48], m: [u8; 96]) -> bool { true }\n'
+        t = cli.Text(src, 'rust')
+        self.assertEqual(cli.signature(t, 1), 'pub fn sha256(data: &[u8]) -> [u8; 32]')
+        self.assertEqual(cli.signature(t, 3), 'pub struct Hash256([u8; 32])')
+        self.assertEqual(cli.signature(t, 4), 'pub fn v(pk: &[u8; 48], m: [u8; 96]) -> bool')
+
     def test_python_items(self):
         src = 'X = 1\n\n@dec\ndef f():\n    pass\n\nclass C:\n    def m(self):\n        return 1\n'
         names = {i['name']: i for i in cli.py_items(src)}
@@ -259,6 +266,11 @@ class Smoke(unittest.TestCase):
         out = self.run_cli('vector', 'bloom_vectors.json')
         self.assertIn('entry keys', out)
         self.assertIn('[0]', self.run_cli('vector', 'bloom_vectors.json', '0'))
+
+    @unittest.skipUnless(cli.CORE.joinpath('src').is_dir(), 'no Core oracle')
+    def test_core_grep_finds_a_file_directly_under_src(self):
+        self.assertIn('src/net_processing.cpp:', self.run_cli('core', 'grep', r'inv\.type == MSG_CLSIG', 'net_processing.cpp'))
+        self.assertIn('src/llmq/', self.run_cli('core', 'grep', 'SelectQuorumForSigning', 'quorums_signing.cpp'))
 
     def test_vector_output_stays_small(self):
         out = self.run_cli('vector', 'checkpoint_0061900.json', '100')
