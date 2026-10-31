@@ -1,0 +1,16 @@
+# P3-A2-2 — best ChainLock at startup, cl_probe, live acceptance
+#
+# Owns A2-1's lines (same tree, `dir:`) plus the new probe bin and its
+# live acceptance tests.
+crates/rl-spv/src/chainlock/**
+crates/rl-spv/src/params.rs
+crates/rl-bls/src/lib.rs
+crates/rl-spv/tests/chainlock.rs
+crates/rl-spv/Cargo.toml
+Cargo.lock
+crates/rl-spv/src/bin/cl_probe.rs
+crates/rl-spv/tests/chainlock_live.rs
+# A2-1 was built on this same branch (unmerged): its .owns file rides along
+# in the branch diff vs main, so A2-2 owns it transitively.
+.cards/P3-A2-1.owns
+.cards/P3-A2-2.owns

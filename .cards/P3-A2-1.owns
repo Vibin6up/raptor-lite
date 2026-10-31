@@ -1,0 +1,13 @@
+# P3-A2-1 — ChainLocks: verification core, pin, live state
+#
+# The dash-pkc dev-dependency in crates/rl-spv/Cargo.toml (and the
+# Cargo.lock row it forces) is allowlisted already via rl-bls' dependency;
+# it is used only by tests/chainlock.rs to build the synthetic quorum
+# keypair. Flagged for the reviewer.
+crates/rl-spv/src/chainlock/**
+crates/rl-spv/src/params.rs
+crates/rl-bls/src/lib.rs
+crates/rl-spv/tests/chainlock.rs
+crates/rl-spv/Cargo.toml
+Cargo.lock
+.cards/P3-A2-1.owns

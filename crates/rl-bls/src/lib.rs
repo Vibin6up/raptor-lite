@@ -166,35 +166,64 @@ pub fn select_signing_quorum<'a>(
     Some(scored[0].1)
 }
 
-/// Full §3.9 ChainLock acceptance path: select the signing quorum for a clsig at
-/// `clsig_height` from the captured quorum set and verify its aggregated public key
-/// against the captured 96-byte signature.
+/// `LLMQ_5_60` — the regtest ChainLock llmq type (chainparams.cpp
+/// `CRegTestParams` @ 458a069).
+pub const REGTEST_CHAINLOCK_LLMQ_TYPE: u8 = 100;
+
+/// `signingActiveQuorumCount` for the regtest ChainLock llmq (pool of 2).
+pub const REGTEST_CHAINLOCK_SIGNING_POOL: usize = 2;
+
+/// Generalized ChainLock signature check over an explicit llmq type and
+/// signing pool (spec 09 §3.9; card P3-A2-1).
 ///
-/// Returns `true` only when the selected quorum's key verifies
-/// `signHash = BuildSignHash(LLMQ_400_60, quorumHash, requestId, blockHash)`.
-pub fn verify_chainlock(
+/// `quorums` is the full captured set; the newest `pool_size` commitments of
+/// `llmq_type` mined at or below `clsig_height − SIGN_HEIGHT_OFFSET` form the
+/// signing pool. Returns `true` only when the selected quorum's aggregated
+/// key verifies `signHash = BuildSignHash(llmq_type, quorumHash, requestId,
+/// blockHash)` against `clsig_sig96`.
+pub fn verify_chainlock_with(
+    llmq_type: u8,
+    pool_size: usize,
     clsig_height: u32,
     clsig_block_hash: &[u8; 32],
     clsig_sig96: &[u8; 96],
     quorums: &[Quorum],
 ) -> bool {
     let request_id = chainlock_request_id(clsig_height);
-    let Some(quorum) = select_signing_quorum(
-        CHAINLOCK_LLMQ_TYPE,
-        clsig_height,
-        &request_id,
-        quorums,
-        CHAINLOCK_SIGNING_POOL,
-    ) else {
+    let Some(quorum) =
+        select_signing_quorum(llmq_type, clsig_height, &request_id, quorums, pool_size)
+    else {
         return false;
     };
     let sign_hash = build_sign_hash(
-        CHAINLOCK_LLMQ_TYPE,
+        llmq_type,
         &quorum.quorum_hash,
         &request_id,
         clsig_block_hash,
     );
     verify_legacy(&quorum.public_key, &sign_hash, clsig_sig96)
+}
+
+/// Full §3.9 ChainLock acceptance path: select the signing quorum for a clsig at
+/// `clsig_height` from the captured quorum set and verify its aggregated public key
+/// against the captured 96-byte signature.
+///
+/// Mainnet llmq (LLMQ_400_60, pool 4) wrapper over
+/// [`verify_chainlock_with`]; keep your P0-04 tests here.
+pub fn verify_chainlock(
+    clsig_height: u32,
+    clsig_block_hash: &[u8; 32],
+    clsig_sig96: &[u8; 96],
+    quorums: &[Quorum],
+) -> bool {
+    verify_chainlock_with(
+        CHAINLOCK_LLMQ_TYPE,
+        CHAINLOCK_SIGNING_POOL,
+        clsig_height,
+        clsig_block_hash,
+        clsig_sig96,
+        quorums,
+    )
 }
 
 #[cfg(test)]
@@ -232,6 +261,97 @@ mod tests {
         );
         let pk = sk.public_key().to_bytes();
         (sk, pk)
+    }
+
+    /// A type-100 (regtest ChainLock llmq) quorum mined at `mined_height`.
+    fn regtest_quorum(mined_height: u32, seed: u8, pk: [u8; 48]) -> Quorum {
+        Quorum {
+            llmq_type: REGTEST_CHAINLOCK_LLMQ_TYPE,
+            quorum_hash: core::array::from_fn(|i| (i as u8).wrapping_mul(seed.wrapping_add(1))),
+            activation_height: mined_height.saturating_sub(1),
+            mined_height,
+            public_key: pk,
+        }
+    }
+
+    #[test]
+    fn regtest_pool_selects_type_100_and_pool_two() {
+        let (_, pk) = test_keypair();
+        let qs = vec![
+            Quorum {
+                llmq_type: CHAINLOCK_LLMQ_TYPE,
+                quorum_hash: [1u8; 32],
+                activation_height: 9,
+                mined_height: 10,
+                public_key: pk,
+            },
+            regtest_quorum(5, 2, pk),
+            regtest_quorum(4, 3, [0u8; 48]),
+            regtest_quorum(3, 4, [0u8; 48]),
+        ];
+        let req = chainlock_request_id(20);
+        // regtest: type 100, pool 2 — the newest two type-100 entries mined
+        // at or below 20 - 8 = 12 (all three qualify; the pool takes two).
+        let sel = select_signing_quorum(
+            REGTEST_CHAINLOCK_LLMQ_TYPE,
+            20,
+            &req,
+            &qs,
+            REGTEST_CHAINLOCK_SIGNING_POOL,
+        );
+        let sel = must(sel, "two type-100 quorums are inside the pool window");
+        assert_eq!(sel.llmq_type, REGTEST_CHAINLOCK_LLMQ_TYPE);
+        // The mainnet wrapper still looks for type 2: the single type-2
+        // quorum is mined at 10 <= 12, so it forms a (partial) pool and is
+        // selected — Core takes up to signingActiveQuorumCount from what
+        // exists; a non-empty but undersized pool is the guard's PoolSize
+        // rejection, not the selector's (see `reject_wrong_pool_size` in
+        // `rl-spv::tests::chainlock`).
+        let sel2 =
+            select_signing_quorum(CHAINLOCK_LLMQ_TYPE, 20, &req, &qs, CHAINLOCK_SIGNING_POOL);
+        let sel2 = must(sel2, "the lone type-2 quorum is inside the pool window");
+        assert_eq!(sel2.llmq_type, CHAINLOCK_LLMQ_TYPE);
+        assert_eq!(sel2.quorum_hash, [1u8; 32]);
+    }
+
+    #[test]
+    fn verify_chainlock_with_accepts_regtest_signature_and_rejects_garbage() {
+        let (sk, pk) = test_keypair();
+        let qs = vec![regtest_quorum(1, 9, pk)];
+        let height = 20u32;
+        let block_hash = [9u8; 32];
+        let req = chainlock_request_id(height);
+        let sign_hash = build_sign_hash(
+            REGTEST_CHAINLOCK_LLMQ_TYPE,
+            &qs[0].quorum_hash,
+            &req,
+            &block_hash,
+        );
+        let sig = sk.sign_digest(&sign_hash).to_bytes();
+        assert!(
+            verify_chainlock_with(
+                REGTEST_CHAINLOCK_LLMQ_TYPE,
+                REGTEST_CHAINLOCK_SIGNING_POOL,
+                height,
+                &block_hash,
+                &sig,
+                &qs
+            ),
+            "the selected type-100 quorum verifies its own signature"
+        );
+        let mut bad = sig;
+        bad[0] ^= 0x01;
+        assert!(!verify_chainlock_with(
+            REGTEST_CHAINLOCK_LLMQ_TYPE,
+            REGTEST_CHAINLOCK_SIGNING_POOL,
+            height,
+            &block_hash,
+            &bad,
+            &qs
+        ));
+        // The mainnet wrapper must NOT accept a type-100 signature (wrong llmq
+        // type → different request/sign hash domain and no type-2 quorum).
+        assert!(!verify_chainlock(height, &block_hash, &sig, &qs));
     }
 
     #[test]
