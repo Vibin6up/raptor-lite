@@ -1,9 +1,10 @@
 //! The [`ScanPeer`] abstraction the scanner core runs over (P3-A4-3).
 //!
 //! The scanner never touches sockets: it drives any implementation of
-//! [`ScanPeer`] (PLAN §5.8 "no sockets yet"). The in-memory peers used by
-//! `tests/scan_core.rs` implement this trait directly; A4-4 wires the real
-//! rl-p2p session behind it.
+//! [`ScanPeer`]. The in-memory peers used by `tests/scan_core.rs` implement
+//! the trait directly; P3-A4-4 wires the real rl-p2p TCP session behind it
+//! ([`super::tcp::TcpScanPeer`]) and runs the live regtest acceptance
+//! (`tests/scan_regtest.rs`).
 //!
 //! A peer is a BIP37 scan peer: it accepts a `filterload`, answers
 //! `getdata` of `MSG_FILTERED_BLOCK` heights with `merkleblock` payloads,
@@ -62,6 +63,12 @@ pub trait ScanPeer {
     /// "Txs listed in the PMT but not delivered are re-requested from
     /// another peer").
     fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError>;
+
+    /// Add elements to the peer's current filter (`filteradd`). The
+    /// scanner calls this when a delivered tx pays a watched hash160:
+    /// the new outpoint (its 36 wire bytes) is added so the peer reports
+    /// later spends of it (PLAN §5.8). Called on every non-banned peer.
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError>;
 
     /// The next message pending from this peer, if any.
     fn next_message(&mut self) -> Option<ScanMessage>;

@@ -167,6 +167,8 @@ struct PeerLog {
     requested: Vec<Vec<u64>>,
     /// Every txid re-request.
     requested_txs: Vec<Vec<Hash256>>,
+    /// Every `filteradd` element (outpoint wire bytes).
+    added: Vec<Vec<u8>>,
 }
 
 /// An in-memory [`ScanPeer`] with a scripted message queue.
@@ -205,6 +207,11 @@ impl ScanPeer for MemPeer {
 
     fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
         self.log.lock().unwrap().requested_txs.push(txids.to_vec());
+        Ok(())
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().added.extend_from_slice(items);
         Ok(())
     }
 

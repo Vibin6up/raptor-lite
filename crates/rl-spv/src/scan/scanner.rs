@@ -36,7 +36,7 @@ use thiserror::Error;
 
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
-use rl_primitives::hash::Hash256;
+use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::PartialMerkleTree as PrimPmt;
 use rl_primitives::tx::RawTx;
 use rl_primitives::{Decodable, Encodable};
@@ -616,6 +616,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if let Some(v) = self.pending_from.get_mut(&p) {
             v.retain(|t| t != &txid);
         }
+        // A delivered tx that pays a watched hash160 mints a new outpoint
+        // (PLAN §5.8): `filteradd` its 36 wire bytes to every non-banned
+        // peer so later spends of it are caught by their filters.
+        let adds = watched_outpoints(&tx, &self.watch);
+        if !adds.is_empty() {
+            for i in self.active_peers() {
+                self.peers[i].add_elements(&adds).map_err(ScanError::from)?;
+            }
+        }
         sink.event(ScanEvent::Tx {
             tx,
             height,
@@ -770,4 +779,48 @@ fn decode_pmt(wire: &rl_p2p::pmt::PartialMerkleTree) -> Result<PrimPmt, DecodeEr
         .map_err(|e| DecodeError::Invalid(e.to_string()))?;
     let raw = e.finish();
     PrimPmt::decode(&mut Decoder::new(&raw))
+}
+
+/// The `scriptPubKey` bytes a P2PKH output carries before its 20-byte
+/// hash160 (`OP_DUP OP_HASH160 0x14 …`), and the length of that hash160.
+const P2PKH_PREFIX: [u8; 3] = [0x76, 0xa9, 0x14];
+const HASH160_LEN: usize = 20;
+
+/// The hash160 a `scriptPubKey` pays, if it is a bare P2PKH
+/// (`OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG`, 25 bytes).
+#[must_use]
+pub fn p2pkh_hash160(script: &[u8]) -> Option<Hash160> {
+    let rest = script.strip_prefix(&P2PKH_PREFIX)?;
+    let (hash, trailer) = rest.split_at(HASH160_LEN);
+    if trailer != [0x88, 0xac] {
+        return None;
+    }
+    let bytes: [u8; HASH160_LEN] = hash.try_into().ok()?;
+    Some(Hash160::from_stored(bytes))
+}
+
+/// The new outpoints `tx` mints for the wallet: every P2PKH output whose
+/// hash160 is in `watch`'s set, as 36 wire bytes (`txid ‖ vout`) ready for
+/// a `filteradd`.
+#[must_use]
+pub fn watched_outpoints(tx: &RawTx, watch: &WatchSet) -> Vec<Vec<u8>> {
+    let txid = tx.txid();
+    let mut out = Vec::new();
+    for (i, o) in tx.outputs.iter().enumerate() {
+        let Some(h) = p2pkh_hash160(&o.script) else {
+            continue;
+        };
+        if !watch.hash160s.contains(&h) {
+            continue;
+        }
+        let op = rl_primitives::tx::OutPoint {
+            txid,
+            vout: i as u32,
+        };
+        let mut e = Encoder::new();
+        if op.encode(&mut e).is_ok() {
+            out.push(e.finish());
+        }
+    }
+    out
 }

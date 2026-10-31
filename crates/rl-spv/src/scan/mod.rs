@@ -14,13 +14,17 @@
 //!   re-requests from another peer, events to a [`scanner::ScanSink`],
 //!   and resume-from-height via the constructor's `start`.
 //!
-//! A4-4..A4-6 continue in this module: real network peers, mempool/tx
-//! handling, and the missing-tx defence (the 2,000-block cross-peer
-//! re-scan of PLAN §5.8).
+//! P3-A4-4 delivers [`tcp::TcpScanPeer`] — the live-network `ScanPeer`
+//! over rl-p2p's TCP transport (`filterload`, `getdata`, `filteradd`,
+//! `merkleblock` / `tx` / `notfound`; NODE_BLOOM-only peers) — and
+//! [`tcp::fetch_headers`], the header-chain fetch the scan runs against
+//! a node first. `A4-5..A4-6` continue here: mempool/tx handling and the
+//! missing-tx defence (the 2,000-block cross-peer re-scan of PLAN §5.8).
 
 pub mod headers;
 pub mod peer;
 pub mod scanner;
+pub mod tcp;
 
 pub use headers::{HeaderProvider, MemoryHeaders};
 pub use peer::{PeerError, ScanMessage, ScanPeer};
@@ -28,3 +32,4 @@ pub use scanner::{
     BAN_DURATION_SECS, BATCH_SIZE, MAX_INFLIGHT_BATCHES, MAX_SCAN_PEERS, ScanError, ScanEvent,
     ScanSink, Scanner, VecSink,
 };
+pub use tcp::TcpScanPeer;
