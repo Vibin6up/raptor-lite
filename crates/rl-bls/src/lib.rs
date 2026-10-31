@@ -190,13 +190,9 @@ pub fn verify_chainlock_with(
     quorums: &[Quorum],
 ) -> bool {
     let request_id = chainlock_request_id(clsig_height);
-    let Some(quorum) = select_signing_quorum(
-        llmq_type,
-        clsig_height,
-        &request_id,
-        quorums,
-        pool_size,
-    ) else {
+    let Some(quorum) =
+        select_signing_quorum(llmq_type, clsig_height, &request_id, quorums, pool_size)
+    else {
         return false;
     };
     let sign_hash = build_sign_hash(
@@ -311,13 +307,8 @@ mod tests {
         // exists; a non-empty but undersized pool is the guard's PoolSize
         // rejection, not the selector's (see `reject_wrong_pool_size` in
         // `rl-spv::tests::chainlock`).
-        let sel2 = select_signing_quorum(
-            CHAINLOCK_LLMQ_TYPE,
-            20,
-            &req,
-            &qs,
-            CHAINLOCK_SIGNING_POOL,
-        );
+        let sel2 =
+            select_signing_quorum(CHAINLOCK_LLMQ_TYPE, 20, &req, &qs, CHAINLOCK_SIGNING_POOL);
         let sel2 = must(sel2, "the lone type-2 quorum is inside the pool window");
         assert_eq!(sel2.llmq_type, CHAINLOCK_LLMQ_TYPE);
         assert_eq!(sel2.quorum_hash, [1u8; 32]);

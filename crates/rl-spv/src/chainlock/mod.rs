@@ -23,12 +23,12 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::params;
 use rl_p2p::finality::Clsig;
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::events::ChainEvent;
 use rl_primitives::hash::Hash256;
+use rusqlite::params;
 use thiserror::Error;
 
 use crate::chain::{ChainError, HeaderChain};
@@ -49,9 +49,7 @@ pub enum ChainLockError {
     #[error("clsig height {n_height} is below the sign-height offset 8")]
     HeightTooLow { n_height: i32 },
     /// The §3.9 pool size did not match `signingActiveQuorumCount`.
-    #[error(
-        "active llmq-{llmq_type} pool is {got}, expected {want} (signingActiveQuorumCount)"
-    )]
+    #[error("active llmq-{llmq_type} pool is {got}, expected {want} (signingActiveQuorumCount)")]
     PoolSize {
         llmq_type: u8,
         got: usize,
@@ -64,9 +62,7 @@ pub enum ChainLockError {
     #[error("BLS quorum signature does not verify")]
     BadSignature,
     /// clsig height below the last accepted ChainLock height.
-    #[error(
-        "clsig height {n_height} is below the last accepted chain-lock height {last}"
-    )]
+    #[error("clsig height {n_height} is below the last accepted chain-lock height {last}")]
     LowerHeight { n_height: u32, last: u32 },
     /// Fetching/verifying the SML quorum history failed.
     #[error("SML quorum history at height {height}: {source}")]
@@ -234,13 +230,9 @@ impl<F: MnListFetcher> ChainLockGuard<F> {
         let height = n_height as u64;
         let header = headers
             .header_at(height)
-            .ok_or(ChainLockError::UnknownHeader {
-                n_height: height,
-            })?;
+            .ok_or(ChainLockError::UnknownHeader { n_height: height })?;
         if header.hash() != clsig.block_hash {
-            return Err(ChainLockError::HeaderMismatch {
-                n_height: height,
-            });
+            return Err(ChainLockError::HeaderMismatch { n_height: height });
         }
         // 2. Sign-height offset (Core: startBlockHeight = nHeight - 8 >= 0).
         if n_height < rl_bls::SIGN_HEIGHT_OFFSET as i32 {
@@ -253,7 +245,10 @@ impl<F: MnListFetcher> ChainLockGuard<F> {
             .sml
             .quorums_at(db, headers, self.llmq.llmq_type, start, peers)
             .await
-            .map_err(|source| ChainLockError::QuorumHistory { height: start, source })?;
+            .map_err(|source| ChainLockError::QuorumHistory {
+                height: start,
+                source,
+            })?;
         if quorums.len() != self.llmq.signing_pool {
             return Err(ChainLockError::PoolSize {
                 llmq_type: self.llmq.llmq_type,

@@ -20,14 +20,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_pkc::bls::{BlsScChia, BlsSecretKey};
+use rl_p2p::PartialMerkleTree as WirePmt;
 use rl_p2p::finality::Clsig;
 use rl_p2p::mn::MnListDiff;
 use rl_p2p::peer::transport::Endpoint;
-use rl_p2p::PartialMerkleTree as WirePmt;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::Hash256;
-use rl_primitives::special::{quorum_merkle_root, QuorumCommitment};
+use rl_primitives::special::{QuorumCommitment, quorum_merkle_root};
 use rl_primitives::tx::CoinbaseV2;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -36,7 +36,7 @@ use rl_spv::chain::header_chain::HeaderChain;
 use rl_spv::chainlock::{ChainLockError, ChainLockGuard, LiveStatus};
 use rl_spv::params::{MAINNET, REGTEST};
 use rl_spv::sml::fetch::MnListFetcher;
-use rl_spv::sml::{SmlError, SmlSync, SliceHeaders};
+use rl_spv::sml::{SliceHeaders, SmlError, SmlSync};
 use rl_spv::store::Store;
 
 type Guard = ChainLockGuard<StubFetcher>;
@@ -104,10 +104,7 @@ struct StubFetcher {
 
 impl StubFetcher {
     fn new(diffs: Vec<(Hash256, MnListDiff)>) -> Self {
-        let diffs = diffs
-            .into_iter()
-            .map(|(b, d)| (b, Arc::new(d)))
-            .collect();
+        let diffs = diffs.into_iter().map(|(b, d)| (b, Arc::new(d))).collect();
         Self {
             diffs: Arc::new(diffs),
             calls: Arc::new(AtomicUsize::new(0)),
@@ -269,7 +266,12 @@ fn fixture_quorums(fixture: &MnListDiff) -> Vec<rl_bls::Quorum> {
 /// Sign the §3.9 sign hash for `height` with the test key (the guard selects
 /// the same quorum deterministically — `select_signing_quorum` scores
 /// `hash(type, quorumHash, requestId)`).
-fn sign_clsig(sk: &BlsSecretKey<BlsScChia>, height: u32, block_hash: &Hash256, sel: &rl_bls::Quorum) -> [u8; 96] {
+fn sign_clsig(
+    sk: &BlsSecretKey<BlsScChia>,
+    height: u32,
+    block_hash: &Hash256,
+    sel: &rl_bls::Quorum,
+) -> [u8; 96] {
     let req = rl_bls::chainlock_request_id(height);
     let msg = rl_bls::build_sign_hash(100, &sel.quorum_hash, &req, block_hash.as_bytes());
     sk.sign_digest(&msg).to_bytes()
@@ -348,8 +350,11 @@ async fn accept_pins_stores_emits_event() {
     synthetic_quorums(&mut fixture, pk, &[q1, q2]);
     let (h1, fixture) = fixture_header(&fixture);
     let h12 = arbitrary_header(12);
-    let (mut guard, fetcher, dir) =
-        make_guard("p3-a2-chainlock-accept", vec![(Hash256::ZERO, fixture.clone())], &h12);
+    let (mut guard, fetcher, dir) = make_guard(
+        "p3-a2-chainlock-accept",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
     let ps = peers();
     // Height 4 = 12 - 8: the SML fetch verifies against our h1 there; the
     // clsig itself pins h12.
@@ -382,8 +387,11 @@ async fn reject_unknown_header() {
     synthetic_quorums(&mut fixture, pk, &[q1, q2]);
     let (h1, fixture) = fixture_header(&fixture);
     let h12 = arbitrary_header(12);
-    let (mut guard, _fetcher, _dir) =
-        make_guard("p3-a2-chainlock-unknown", vec![(Hash256::ZERO, fixture.clone())], &h12);
+    let (mut guard, _fetcher, _dir) = make_guard(
+        "p3-a2-chainlock-unknown",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
     let ps = peers();
     let pairs = vec![(4u64, h1), (12u64, h12)];
     let source = SliceHeaders::new(&pairs);
@@ -407,8 +415,11 @@ async fn reject_header_mismatch() {
     synthetic_quorums(&mut fixture, pk, &[q1, q2]);
     let (h1, fixture) = fixture_header(&fixture);
     let h12 = arbitrary_header(12);
-    let (mut guard, _fetcher, _dir) =
-        make_guard("p3-a2-chainlock-mismatch", vec![(Hash256::ZERO, fixture.clone())], &h12);
+    let (mut guard, _fetcher, _dir) = make_guard(
+        "p3-a2-chainlock-mismatch",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
     let ps = peers();
     let pairs = vec![(4u64, h1), (12u64, h12)];
     let source = SliceHeaders::new(&pairs);
@@ -431,8 +442,11 @@ async fn reject_bad_signature() {
     let fixture = load_full();
     let (h1, fixture) = fixture_header(&fixture);
     let h12 = arbitrary_header(12);
-    let (mut guard, _fetcher, _dir) =
-        make_guard("p3-a2-chainlock-badsig", vec![(Hash256::ZERO, fixture.clone())], &h12);
+    let (mut guard, _fetcher, _dir) = make_guard(
+        "p3-a2-chainlock-badsig",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
     let ps = peers();
     let pairs = vec![(4u64, h1), (12u64, h12)];
     let source = SliceHeaders::new(&pairs);
@@ -441,10 +455,7 @@ async fn reject_bad_signature() {
     let sig = sign_clsig(&sk, 12, &h12.hash(), &sel);
     let c = clsig(12, h12.hash(), sig);
     let err = guard.check(&c, &source, &ps).await.unwrap_err();
-    assert!(
-        matches!(err, ChainLockError::BadSignature),
-        "got {err:?}"
-    );
+    assert!(matches!(err, ChainLockError::BadSignature), "got {err:?}");
     assert_eq!(guard.last_accepted(), 0);
 }
 
@@ -458,8 +469,11 @@ async fn reject_wrong_pool_size() {
     synthetic_quorums(&mut fixture, pk, &[q1, q2, q3]);
     let (h1, fixture) = fixture_header(&fixture);
     let h12 = arbitrary_header(12);
-    let (mut guard, _fetcher, _dir) =
-        make_guard("p3-a2-chainlock-pool", vec![(Hash256::ZERO, fixture.clone())], &h12);
+    let (mut guard, _fetcher, _dir) = make_guard(
+        "p3-a2-chainlock-pool",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
     let ps = peers();
     let pairs = vec![(4u64, h1), (12u64, h12)];
     let source = SliceHeaders::new(&pairs);
@@ -531,7 +545,13 @@ async fn reject_lower_height() {
     let c11 = clsig(11, h11.hash(), sign_clsig(&sk, 11, &h11.hash(), &sel11));
     let err = guard.check(&c11, &source, &ps).await.unwrap_err();
     assert!(
-        matches!(err, ChainLockError::LowerHeight { n_height: 11, last: 12 }),
+        matches!(
+            err,
+            ChainLockError::LowerHeight {
+                n_height: 11,
+                last: 12
+            }
+        ),
         "got {err:?}"
     );
 }
@@ -545,15 +565,15 @@ async fn live_boundary_at_24_blocks() {
     synthetic_quorums(&mut fixture, pk, &[q1, q2]);
     let (h1, fixture) = fixture_header(&fixture);
     let h12 = arbitrary_header(12);
-    let (mut guard, _fetcher, _dir) =
-        make_guard("p3-a2-chainlock-live", vec![(Hash256::ZERO, fixture.clone())], &h12);
+    let (mut guard, _fetcher, _dir) = make_guard(
+        "p3-a2-chainlock-live",
+        vec![(Hash256::ZERO, fixture.clone())],
+        &h12,
+    );
     let ps = peers();
     let pairs = vec![(4u64, h1), (12u64, h12)];
     let source = SliceHeaders::new(&pairs);
-    assert_eq!(
-        guard.live_status(0),
-        LiveStatus::NotLive { last_height: 0 }
-    );
+    assert_eq!(guard.live_status(0), LiveStatus::NotLive { last_height: 0 });
     let sel = selected(&fixture, 12);
     let sig = sign_clsig(&sk, 12, &h12.hash(), &sel);
     let c = clsig(12, h12.hash(), sig);
