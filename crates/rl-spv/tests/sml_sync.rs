@@ -324,10 +324,12 @@ async fn driver_applies_the_regtest_chain_and_rotates_peers() {
     assert_eq!(state.quorums(100).len(), 2);
     assert_eq!(state.quorums(101).len(), 1);
 
-    // Quorums are recorded keyed by llmqType with a NULL mined height.
-    let (n, n_null, n100, n101): (i64, i64, i64, i64) = db
+    // Quorums are recorded keyed by llmqType, stamped with the terminal
+    // height of the diff that first applied them (P3-A1-3: `run` stamps
+    // per-block heights, so the full diff's 3 quorums land at height 1).
+    let (n, n_h1, n100, n101): (i64, i64, i64, i64) = db
         .query_row(
-            "SELECT COUNT(*), SUM(height IS NULL), SUM(llmq_type = 100), SUM(llmq_type = 101)
+            "SELECT COUNT(*), SUM(height = 1), SUM(llmq_type = 100), SUM(llmq_type = 101)
              FROM quorums",
             [],
             |r| -> rusqlite::Result<_> { Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)) },
@@ -337,7 +339,10 @@ async fn driver_applies_the_regtest_chain_and_rotates_peers() {
         n, 3,
         "the full vector adds 3 quorums, the incremental adds 0"
     );
-    assert_eq!(n_null, 3, "mined height stays NULL until A1-3 resolves it");
+    assert_eq!(
+        n_h1, 3,
+        "each stamped with the full diff's terminal height (1)"
+    );
     assert_eq!(
         (n100, n101),
         (2, 1),

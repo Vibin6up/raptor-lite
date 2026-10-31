@@ -16,10 +16,12 @@
 //! incremental diff from that block onward — no full list re-fetch.
 //!
 //! Quorums are appended to the `quorums` table (v2 shape: commitment raw
-//! bytes + `llmq_type` + nullable mined height). `mnlistdiff` carries no
-//! mined height (PLAN §5.6), so the column stays NULL until P3-A1-3 resolves
-//! it from the commitment transaction; lookups by mined height use the
-//! `(llmq_type, height)` index.
+//! bytes + `llmq_type` + mined height, [`SmlStore::record_quorums`]).
+//! `mnlistdiff` carries no mined height (PLAN §5.6), so the mined height is
+//! the terminal height of the first diff that delivered the quorum — exact
+//! for per-block application (`SmlSync::run`), an upper bound for jump
+//! diffs (`SmlSync::state_at`). Lookups by mined height use the
+//! `(llmq_type, height)` index. Rows recorded before P3-A1-3 stay NULL.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -93,21 +95,26 @@ impl SmlStore {
     }
 
     /// Append quorums newly added by the last applied diff to the `quorums`
-    /// table. Mined height stays NULL — the diff carries none (PLAN §5.6);
-    /// P3-A1-3 resolves it from the commitment transaction. Rows are keyed
-    /// `(quorum_hash, llmq_type)`; duplicates are ignored.
+    /// table with their resolved mined height (`mnlistdiff` carries none —
+    /// PLAN §5.6). `mined_height` is the terminal height of that diff:
+    /// exact for per-block application (`SmlSync::run`), an upper bound for
+    /// jump diffs (`SmlSync::state_at`). Rows are keyed
+    /// `(quorum_hash, llmq_type)`; duplicates are ignored (a first-seen
+    /// quorum keeps the height of the diff that first delivered it).
     pub fn record_quorums(
         db: &Connection,
         quorums: &[(u8, &StoredQuorum)],
+        mined_height: u32,
     ) -> Result<(), SmlError> {
         let now = now_secs();
         for (llmq_type, q) in quorums {
             db.execute(
                 "INSERT OR IGNORE INTO quorums (quorum_hash, llmq_type, height, commitment, public_key, received_at)
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     q.quorum_hash,
                     *llmq_type as i64,
+                    mined_height as i64,
                     q.commitment.raw,
                     q.public_key,
                     now
@@ -116,6 +123,53 @@ impl SmlStore {
             .map_err(SmlError::Db)?;
         }
         Ok(())
+    }
+
+    /// The mined height recorded for `(quorum_hash, llmq_type)`, or `None`
+    /// when the quorum is unknown or was recorded before P3-A1-3 (NULL).
+    /// Consumers treat `None` as the oldest possible height (include it in
+    /// any `mined_height <= h` pool window).
+    pub fn quorum_mined_height(
+        db: &Connection,
+        quorum_hash: &[u8],
+        llmq_type: u8,
+    ) -> Result<Option<u32>, SmlError> {
+        let h: Option<i64> = match db.query_row(
+            "SELECT height FROM quorums WHERE quorum_hash = ?1 AND llmq_type = ?2",
+            params![quorum_hash, llmq_type as i64],
+            |r| r.get(0),
+        ) {
+            Ok(h) => h,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(e) => return Err(SmlError::Db(e)),
+        };
+        Ok(h.map(|h| h.max(0) as u32))
+    }
+
+    /// The newest **periodic** snapshot row at or below `height`
+    /// (the sliding latest row at [`LATEST_SNAPSHOT_HEIGHT`] is excluded —
+    /// its true height lives inside the blob), or `None` when the stored
+    /// history doesn't reach that far down. This is the base a jump diff to
+    /// a height above the latest snapshot starts from.
+    pub fn load_newest_at_or_below(
+        db: &Connection,
+        height: i64,
+    ) -> Result<Option<SmlState>, SmlError> {
+        let blob: Option<Vec<u8>> = match db.query_row(
+            "SELECT state FROM sml_snapshots
+             WHERE height >= 0 AND height <= ?1
+             ORDER BY height DESC LIMIT 1",
+            params![height],
+            |r| r.get::<_, Option<Vec<u8>>>(0),
+        ) {
+            Ok(b) => b,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(e) => return Err(SmlError::Db(e)),
+        };
+        match blob {
+            Some(b) => Ok(Some(SmlState::deserialize(&b)?)),
+            None => Ok(None),
+        }
     }
 
     fn row(db: &Connection, height: i64) -> Result<Option<SmlState>, SmlError> {

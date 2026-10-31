@@ -246,11 +246,11 @@ impl SmlState {
     }
 
     /// The active quorums of one LLMQ type, newest first (PLAN §3.8: the
-    /// CL pool filter for A1-3 picks from the head of this list).
+    /// CL pool filter picks from the head of this list).
     ///
     /// `mnlistdiff` carries no mined height, so `mined_height` and
-    /// `activation_height` are zero; consumers needing real heights look the
-    /// commitment transaction up (A1-3).
+    /// `activation_height` are zero; use [`SmlSync::quorums_at`] (A1-3) for
+    /// the same view with mined heights resolved from the `quorums` table.
     pub fn quorums(&self, llmq_type: u8) -> Vec<Quorum> {
         let Some(v) = self.quorums.get(&llmq_type) else {
             return Vec::new();
@@ -264,6 +264,12 @@ impl SmlState {
                 public_key: sq.public_key,
             })
             .collect()
+    }
+
+    /// The LLMQ types present in the state, ascending (the `quorums` map
+    /// is keyed by type).
+    pub fn llmq_types(&self) -> Vec<u8> {
+        self.quorums.keys().copied().collect()
     }
 }
 
