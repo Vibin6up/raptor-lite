@@ -11,5 +11,6 @@ Cargo.lock
 # B3-1's lines (same branch; B3-1's files ride along):
 crates/rl-wallet/src/builder/**
 crates/rl-wallet/tests/builder.rs
+.cards/P3-B3-1.owns
 # the owns file itself (P0-01 precedent):
 .cards/P3-B3-2.owns
