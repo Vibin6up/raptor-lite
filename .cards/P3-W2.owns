@@ -33,4 +33,14 @@ test-vectors/LOCK.sha256
 .cards/P3-A4-4B.owns
 .cards/P3-A4-4C.owns
 .cards/P3-A4-4D.owns
+# Card body: "also ... .cards/P3-W1.owns, and those two files" — the W1 lane
+# file rides this branch until P3-A4-R2 lands, so it counts against P3-W2.
+.cards/P3-W1.owns
+# Unmerged A4-lane changes riding this branch until P3-A4-R2 lands (same
+# pattern as P3-W1 folding A4-4B): the A4-4D merge (5f2970b3) reconciled
+# W1's 3-field Reject layout against A4's cs 0xFD helpers, fixing the rl-spv
+# Reject consumers; the gate counts those files against this card.
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/chainlock/fetch.rs
+crates/rl-spv/src/sporks/fetch.rs
 .cards/P3-W2.owns
