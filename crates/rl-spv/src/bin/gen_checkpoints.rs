@@ -54,7 +54,6 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::network::Params;
 use serde_json::{Value, json};
 
-use rl_spv::chain::hashes::wire_to_display;
 use rl_spv::electrumx::{self, ElectrumClient};
 use rl_spv::gen_checkpoints as gencheck;
 use rl_spv::pow::PowParams;
@@ -467,8 +466,8 @@ async fn step0_probe(args: &Args, state: &mut State) -> Vec<(String, u16)> {
 /// the decoded headers (possibly empty — the peer is behind us).
 ///
 /// Mirrors A5-1's proven recipe (`sync/fetch.rs`): single-element cursor
-/// locator (display-order hash normalized with `wire_to_display`, which is
-/// its own inverse), zero stop, up to [`MAX_HEADERS_RESULTS`] headers per
+/// locator (the cursor hash as-is — internal/wire order since P2-BO-2),
+/// zero stop, up to [`MAX_HEADERS_RESULTS`] headers per
 /// reply; pings and stray traffic are skipped, a `reject` is an error.
 async fn getheaders_roundtrip(
     t: &mut Transport,
@@ -480,8 +479,8 @@ async fn getheaders_roundtrip(
         start_height: start_height as u32,
         // Single-element locator = the cursor (the parent hash of the next
         // header we want — PLAN §4.6; the vectors pin this recipe).
-        block_locator: vec![wire_to_display(cursor)],
-        hash_stop: wire_to_display(&BlockHash::ZERO),
+        block_locator: vec![*cursor],
+        hash_stop: BlockHash::ZERO,
     };
     let mut enc = Encoder::new();
     req.encode(&mut enc)
@@ -526,11 +525,12 @@ async fn getheaders_roundtrip(
 /// header; pings and stray traffic are skipped, a `reject` is an error.
 /// The served header must hash to A2's embedded GENESIS row.
 async fn genesis_roundtrip(t: &mut Transport, magic: [u8; 4]) -> Result<BlockHeader, String> {
-    // A2's embedded GENESIS hash is display order; the wire carries
-    // computation (wire) order — one flip, as in the getheaders locator.
+    // A2's embedded GENESIS hash is stored in internal (wire) order
+    // (P2-BO-2) — the same bytes the wire carries, so the inv is the stored
+    // hash as-is.
     let invs = vec![Inv {
         inv_type: InvType::Block,
-        hash: wire_to_display(&checkpoints::GENESIS.hash),
+        hash: checkpoints::GENESIS.hash,
     }];
     let payload = Payload::GetData(invs)
         .to_vec()
@@ -622,12 +622,13 @@ async fn p2p_phase(args: &Args, state: &mut State) -> Result<u64, String> {
         return Err(format!("seed file {} has no entries", args.seeds.display()));
     }
     let magic = Params::MAINNET.magic;
-    // A2's embedded GENESIS hash is in display order (its convention).
-    let genesis_display = checkpoints::GENESIS.hash;
+    // A2's embedded GENESIS hash is stored in internal (wire) order
+    // (P2-BO-2).
+    let genesis = checkpoints::GENESIS.hash;
     let mut cursor = if done == 0 {
-        genesis_display
+        genesis
     } else {
-        // Cursor = hash of the last fetched header (display order).
+        // Cursor = hash of the last fetched header (wire order).
         let raw = std::fs::read(&file).map_err(|e| format!("read raw_p2p.bin: {e}"))?;
         let last = &raw[(done - 1) as usize * 80..(done as usize * 80)];
         let mut dec = Decoder::new(last);
@@ -1030,7 +1031,7 @@ async fn build_and_write(
         let got = rpc
             .getblockhash(row.height)
             .map_err(|e| format!("getblockhash({}): {e}", row.height))?;
-        let want = gencheck::hash_display(&row.hash);
+        let want = row.hash.to_string();
         if got != want {
             return Err(format!(
                 "getblockhash mismatch at height {}: rpc {got} != table {want}",
@@ -1079,9 +1080,10 @@ async fn build_and_write(
                                 proof.height
                             ));
                         }
-                        // ElectrumX's `root` is display-order hex; the table
-                        // stores display-order bytes (06:45 decision).
-                        let got = gencheck::hash_from_display(&proof.root)
+                        // ElectrumX's `root` is display-form hex; the table's
+                        // stored bytes are its byte reversal (internal order,
+                        // P2-BO-2).
+                        let got = BlockHash::from_display_hex(&proof.root)
                             .map_err(|e| format!("electrum root check at {h}: bad root: {e}"))?;
                         if got != want {
                             let ex_root = proof.root;
@@ -1362,12 +1364,12 @@ mod tests {
     #[test]
     fn getdata_genesis_request_wire_bytes() {
         // Pinned bytes of the p2p phase's record-0 fetch: one inv, type 2
-        // (Block), hash in wire (computation) order — the reversal of A2's
-        // display-order H_GENESIS, matching block 0's wire hash as served
-        // by the live mainnet node (verified entry-by-entry in the gen run).
+        // (Block), hash = the stored H_GENESIS bytes as-is (internal/wire
+        // order, P2-BO-2) — block 0's wire hash as served by the live
+        // mainnet node (verified entry-by-entry in the gen run).
         let invs = vec![super::Inv {
             inv_type: super::InvType::Block,
-            hash: super::wire_to_display(&super::checkpoints::GENESIS.hash),
+            hash: super::checkpoints::GENESIS.hash,
         }];
         let bytes = super::Payload::GetData(invs).to_vec().unwrap();
         assert_eq!(bytes.len(), 1 + 4 + 32, "count | inv type | hash");

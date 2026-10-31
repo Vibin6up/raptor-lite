@@ -31,7 +31,6 @@ use std::time::Instant;
 use rl_p2p::peer::manager::BadData;
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
-use rl_spv::chain::wire_to_display;
 use rl_spv::params::{MAINNET, NetworkParams};
 use rl_spv::pow::pool::{AuditPool, pool_size};
 use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy, header_bytes};
@@ -50,15 +49,15 @@ const POW_LIMIT: u32 = 0x2000_ffff;
 
 // ---------------------------------------------------------- fixture chain
 
-/// Deterministic fixture chain: `prev_block` links via `wire_to_display`
-/// (pinned involution), `bits = powLimit`, increasing times.
+/// Deterministic fixture chain: `prev_block` links via the parent's stored
+/// (wire) hash as-is (P2-BO-2), `bits = powLimit`, increasing times.
 fn build_chain(tip: u64) -> Vec<BlockHeader> {
     let mut headers = Vec::with_capacity(tip as usize + 1);
     let mut prev = BlockHash::ZERO;
     for h in 0..=tip {
         let hdr = BlockHeader {
             version: 0x04,
-            prev_block: wire_to_display(&prev),
+            prev_block: prev,
             merkle_root: BlockHash::ZERO,
             time: 1_700_000_000 + h as u32 * 10,
             bits: POW_LIMIT,
@@ -630,7 +629,7 @@ fn fork_after(good: &[BlockHeader], fork_at: u64) -> Vec<BlockHeader> {
     out[fork_at as usize].nonce += 1;
     for h in (fork_at + 1)..(good.len() as u64) {
         let mut hdr = good[h as usize];
-        hdr.prev_block = wire_to_display(&out[(h - 1) as usize].hash());
+        hdr.prev_block = out[(h - 1) as usize].hash();
         out[h as usize] = hdr;
     }
     out

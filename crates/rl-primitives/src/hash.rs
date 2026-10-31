@@ -1,13 +1,15 @@
 //! Hashes: sha256d, RIPEMD-160, hash160, plus the [`Hash256`] / [`Hash160`]
 //! value types with Core byte-order semantics.
 //!
-//! **Byte order (frozen contract, AGENTS.md rule 7).** A 256-bit value is
-//! *stored* in the bytes Core puts on the wire (its internal little-endian
-//! representation) and *displayed* reversed — which is exactly the hex string
-//! Core RPC returns and the one in the genesis-hash tables (spec 01-networks).
-//! So `Hash256::of(b"").to_string()` is `5df6e0e2…9456` (the usual sha256d
-//! digest of the empty string), while its stored bytes are that digest
-//! reversed. Serialization always uses the stored bytes as-is.
+//! **Byte order (frozen contract, AGENTS.md rule 7).** A `Hash256`/`Hash160`
+//! *holds* Core's internal (wire) bytes — the bytes Core puts on the wire, in
+//! its internal little-endian representation — computed and decoded alike,
+//! and is *displayed* reversed: exactly the hex string Core RPC returns and
+//! the one in the genesis-hash tables (spec 01-networks). `Hash256::of` is
+//! the natural sha256d digest, stored as-is: `of(b"")` stores
+//! `5df6e0e2…9456` and its `to_string()` is that digest reversed,
+//! `56944c5d…f65d`. Serialization always uses the stored bytes as-is; only
+//! `Display`/`FromStr`/`to_display_hex`/`from_display_hex` ever reverse.
 //!
 //! The SHA-256 core is the pure-std implementation proven against Python
 //! `hashlib` in P0-01 (`xtask/src/sha256.rs`, Ch-function register fix); it is
@@ -266,14 +268,11 @@ impl Hash256 {
         Self(bytes)
     }
 
-    /// Hash `data` with sha256d and store it in wire order (digest reversed).
+    /// Hash `data` with sha256d and store Core's internal (wire) bytes —
+    /// the natural digest order, exactly what Core keeps in its `uint256`
+    /// (AGENTS.md rule 7).
     pub fn of(data: &[u8]) -> Self {
-        let digest = sha256d(data);
-        let mut stored = [0u8; 32];
-        for (i, b) in digest.iter().enumerate() {
-            stored[31 - i] = *b;
-        }
-        Self(stored)
+        Self(sha256d(data))
     }
 
     /// Stored (wire-order) bytes — what goes into serializations.
@@ -370,14 +369,10 @@ impl Hash160 {
         Self(bytes)
     }
 
-    /// Hash `data` with hash160 and store it in wire order (digest reversed).
+    /// Hash `data` with hash160 and store Core's internal (wire) bytes —
+    /// the natural digest order (AGENTS.md rule 7).
     pub fn of(data: &[u8]) -> Self {
-        let digest = hash160(data);
-        let mut stored = [0u8; 20];
-        for (i, b) in digest.iter().enumerate() {
-            stored[19 - i] = *b;
-        }
-        Self(stored)
+        Self(hash160(data))
     }
 
     /// Stored (wire-order) bytes — what goes into serializations.
@@ -566,15 +561,16 @@ mod tests {
     #[test]
     fn hash256_display_is_reversed_stored() {
         let h = Hash256::of(b"");
-        // Display: the conventional sha256d digest hex.
-        assert_eq!(
-            h.to_string(),
-            "5df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c9456"
-        );
-        // Stored: the same digest reversed (wire order).
+        // Stored: Core's internal bytes = the natural sha256d digest of the
+        // empty string.
         assert_eq!(
             h.as_bytes(),
-            &hex("56944c5d3f98413ef45cf54545538103cc9f298e0575820ad3591376e2e0f65d")
+            &hex("5df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c9456")
+        );
+        // Display: that digest reversed (what Core RPC prints).
+        assert_eq!(
+            h.to_string(),
+            "56944c5d3f98413ef45cf54545538103cc9f298e0575820ad3591376e2e0f65d"
         );
     }
 
@@ -630,12 +626,13 @@ mod tests {
 
     #[test]
     fn hash160_of_known_key() {
-        // hash160 of the ASCII string "abc" (vector above, stored reversed).
+        // hash160 of the ASCII string "abc" (vector above): the stored bytes
+        // are the natural digest; display is reversed.
         let h = Hash160::of(b"abc");
-        assert_eq!(h.to_string(), "bb1be98c142444d7a56aa3981c3942a978e4dc33");
+        assert_eq!(h.to_string(), "33dce478a942391c98a36aa5d74424148ce91bbb");
         assert_eq!(
             h.as_bytes(),
-            &hex16("33dce478a942391c98a36aa5d74424148ce91bbb")
+            &hex16("bb1be98c142444d7a56aa3981c3942a978e4dc33")
         );
     }
 

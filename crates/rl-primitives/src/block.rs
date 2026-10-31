@@ -10,7 +10,8 @@ use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, E
 use crate::hash::Hash256;
 use crate::tx::RawTx;
 
-/// A block hash (display-reversed 256-bit hash of the 80-byte header).
+/// A block hash (256-bit sha256d of the 80-byte header; stored in Core's
+/// internal byte order, printed reversed — AGENTS.md rule 7).
 pub type BlockHash = Hash256;
 
 /// An 80-byte block header (spec 02), little-endian on the wire:
@@ -367,14 +368,6 @@ mod tests {
         Some(out)
     }
 
-    fn bytes_to_hex(b: &[u8]) -> String {
-        let mut s = String::with_capacity(b.len() * 2);
-        for x in b {
-            s.push_str(&format!("{x:02x}"));
-        }
-        s
-    }
-
     fn iter_header_vectors() -> Vec<(String, Vec<J>)> {
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/headers");
@@ -453,15 +446,24 @@ mod tests {
                 hdr.encode(&mut e).unwrap();
                 assert_eq!(e.finish(), raw, "{name}: re-encode mismatch");
 
-                // The block hash equals the recorded sha256d (display order).
-                // `Hash256::of` stores display order (verified against the
-                // mainnet genesis constant in chainparams.cpp), so the stored
-                // bytes ARE the recorded hash string.
+                // The block hash equals the recorded sha256d in display
+                // order (the string `raptoreumd` reports); the stored bytes
+                // are Core's internal order, so compare via Display.
                 assert_eq!(
-                    bytes_to_hex(hdr.hash().as_bytes()),
+                    hdr.hash().to_string(),
                     h.get("hash").unwrap().as_str(),
                     "{name}: hash"
                 );
+
+                // Height 0 is Raptoreum mainnet genesis — its hash must equal
+                // the frozen param (Core chainparams.cpp constant).
+                if matches!(h.get("height"), Some(v) if v.as_int() == 0) {
+                    assert_eq!(
+                        hdr.hash(),
+                        crate::network::Params::MAINNET.genesis_hash,
+                        "{name}: height-0 header is mainnet genesis"
+                    );
+                }
 
                 // nBits <-> target: the expanded target is canonical for its
                 // exponent — nonzero, with its top bytes sitting in the 3

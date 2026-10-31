@@ -5384,6 +5384,8 @@ dependencies = [
  "bitcoin",
  "rand 0.10.3",
  "rl-primitives",
+ "rl-store",
+ "rusqlite",
  "secp256k1",
  "serde_json",
  "thiserror 2.0.21",

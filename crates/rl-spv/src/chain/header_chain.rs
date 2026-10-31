@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 
 use rl_primitives::block::{BlockHash, BlockHeader};
 
-use crate::chain::hashes::wire_to_display;
 use crate::chain::work::block_work;
 use crate::store::checkpoints::{
     Checkpoint, CheckpointTable, GENESIS, MAINNET, MINIMUM_CHAIN_WORK, MINIMUM_CHAIN_WORK_HEIGHT,
@@ -279,7 +278,7 @@ impl HeaderChain {
         // Normalize the wire-ordered `prev_block` into display byte order
         // (see `crate::chain::hashes`); every other hash in this module is
         // already in display order.
-        let prev = wire_to_display(&header.prev_block);
+        let prev = header.prev_block;
         let resolution = if prev == BlockHash::ZERO {
             // Null parent: only the genesis anchor may complete it.
             self.anchors.get(&(0, h)).map(|w| Resolution::Self_(0, *w))

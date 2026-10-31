@@ -1,0 +1,13 @@
+crates/rl-primitives/**
+AGENTS.md
+docs/spec/ERRATA.md
+.cards/P2-BO-1.owns
+crates/rl-spv/**
+crates/rl-p2p/**
+crates/rl-core/**
+crates/rl-wallet/**
+crates/rl-cli/**
+docs/PLAN.md
+docs/PROGRESS.md
+docs/progress/HISTORY.md
+.cards/P2-BO-2.owns

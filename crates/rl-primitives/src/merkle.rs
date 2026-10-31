@@ -824,4 +824,319 @@ mod tests {
             assert_ne!(m.root, good.root, "damaged tree must not re-authenticate");
         }
     }
+
+    // ------------------------------------------------------------------
+    // Mainnet vectors (test-vectors/merkle/mainnet_blocks.json, card
+    // P2-BO-3; captured read-only from local node p0-04 by
+    // tools/vectors/merkle_mainnet.py): real multi-tx block roots and
+    // Core-generated merkleblock proofs, pinning what P3's bloom path
+    // depends on. The JSON subset parser mirrors block.rs's tests (the
+    // crate is zero-dependency, so the machine-generated ASCII file is
+    // parsed by hand).
+    // ------------------------------------------------------------------
+
+    use crate::block::BlockHeader;
+
+    #[derive(Debug, Clone)]
+    enum J {
+        Str(String),
+        Num(i64),
+        Obj(Vec<(String, J)>),
+        Arr(Vec<J>),
+    }
+
+    impl J {
+        fn get(&self, key: &str) -> Option<&J> {
+            match self {
+                J::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => None,
+            }
+        }
+
+        fn as_str(&self) -> &str {
+            match self {
+                J::Str(s) => s.as_str(),
+                other => panic!("expected string, got {other:?}"),
+            }
+        }
+
+        fn as_int(&self) -> i64 {
+            match self {
+                J::Num(n) => *n,
+                other => panic!("expected number, got {other:?}"),
+            }
+        }
+    }
+
+    struct P<'a> {
+        b: &'a [u8],
+        i: usize,
+    }
+
+    impl<'a> P<'a> {
+        fn ws(&mut self) {
+            while matches!(
+                self.b.get(self.i),
+                Some(&c) if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r'
+            ) {
+                self.i += 1;
+            }
+        }
+
+        fn peek(&self) -> Option<u8> {
+            self.b.get(self.i).copied()
+        }
+
+        fn expect(&mut self, c: u8) -> Option<()> {
+            if self.peek()? == c {
+                self.i += 1;
+                Some(())
+            } else {
+                None
+            }
+        }
+
+        fn value(&mut self) -> Option<J> {
+            self.ws();
+            match *self.b.get(self.i)? {
+                b'{' => self.object(),
+                b'[' => self.array(),
+                b'"' => Some(J::Str(self.string()?)),
+                _ => self.number().map(J::Num),
+            }
+        }
+
+        fn object(&mut self) -> Option<J> {
+            self.expect(b'{')?;
+            let mut out = Vec::new();
+            self.ws();
+            if self.peek() == Some(b'}') {
+                self.i += 1;
+                return Some(J::Obj(out));
+            }
+            loop {
+                self.ws();
+                let key = self.string()?;
+                self.ws();
+                self.expect(b':')?;
+                let val = self.value()?;
+                out.push((key, val));
+                self.ws();
+                match self.peek()? {
+                    b',' => self.i += 1,
+                    b'}' => {
+                        self.i += 1;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            Some(J::Obj(out))
+        }
+
+        fn array(&mut self) -> Option<J> {
+            self.expect(b'[')?;
+            let mut out = Vec::new();
+            self.ws();
+            if self.peek() == Some(b']') {
+                self.i += 1;
+                return Some(J::Arr(out));
+            }
+            loop {
+                let val = self.value()?;
+                out.push(val);
+                self.ws();
+                match self.peek()? {
+                    b',' => self.i += 1,
+                    b']' => {
+                        self.i += 1;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            Some(J::Arr(out))
+        }
+
+        fn string(&mut self) -> Option<String> {
+            self.expect(b'"')?;
+            let mut out = String::new();
+            loop {
+                let c = *self.b.get(self.i)?;
+                self.i += 1;
+                match c {
+                    b'"' => break,
+                    b'\\' => {
+                        let e = *self.b.get(self.i)?;
+                        self.i += 1;
+                        let ch = match e {
+                            b'"' => '"',
+                            b'\\' => '\\',
+                            b'/' => '/',
+                            b'b' => '\u{0008}',
+                            b'f' => '\u{000C}',
+                            b'n' => '\n',
+                            b'r' => '\r',
+                            b't' => '\t',
+                            b'u' => {
+                                let mut code = 0u32;
+                                for _ in 0..4 {
+                                    let h = *self.b.get(self.i)?;
+                                    self.i += 1;
+                                    code = code * 16 + (h as char).to_digit(16)?;
+                                }
+                                char::from_u32(code)?
+                            }
+                            _ => return None,
+                        };
+                        out.push(ch);
+                    }
+                    // The vector files are ASCII; take raw bytes as-is.
+                    _ => out.push(c as char),
+                }
+            }
+            Some(out)
+        }
+
+        fn number(&mut self) -> Option<i64> {
+            let start = self.i;
+            while matches!(
+                self.b.get(self.i),
+                Some(&c) if c.is_ascii_digit() || matches!(c, b'-' | b'.' | b'e' | b'E')
+            ) {
+                self.i += 1;
+            }
+            let s = std::str::from_utf8(&self.b[start..self.i]).ok()?;
+            if s.is_empty() {
+                return None;
+            }
+            s.parse().ok()
+        }
+    }
+
+    fn parse_json(text: &str) -> Option<J> {
+        let mut p = P {
+            b: text.as_bytes(),
+            i: 0,
+        };
+        p.value()
+    }
+
+    fn hex_to_bytes(s: &str) -> Option<Vec<u8>> {
+        let b = s.as_bytes();
+        if !b.len().is_multiple_of(2) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(b.len() / 2);
+        for c in b.chunks_exact(2) {
+            let hi = (c[0] as char).to_digit(16)?;
+            let lo = (c[1] as char).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+        }
+        Some(out)
+    }
+
+    fn load_merkle_vectors() -> J {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-vectors/merkle/mainnet_blocks.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        parse_json(&text).expect("mainnet_blocks.json must parse")
+    }
+
+    fn j_arr<'a>(v: Option<&'a J>, what: &str) -> &'a [J] {
+        match v {
+            Some(J::Arr(a)) => a,
+            other => panic!("{what} is not an array: {other:?}"),
+        }
+    }
+
+    /// Per block (P2-BO-3): the header decodes from `header_hex` to the
+    /// recorded block hash and merkle root, and `merkle_root` over the
+    /// txids recomputes the header's root — real mainnet data, not
+    /// synthetic.
+    #[test]
+    fn mainnet_block_headers_reproduce_hash_and_merkle_root() {
+        let doc = load_merkle_vectors();
+        let blocks = j_arr(doc.get("blocks"), "blocks");
+        assert_eq!(blocks.len(), 8, "the card pins eight selected blocks");
+        for b in blocks {
+            let height = b.get("height").expect("height").as_int();
+            let hash = b.get("hash").expect("hash").as_str().to_owned();
+            let merkleroot = b.get("merkleroot").expect("merkleroot").as_str();
+            let header_hex = b.get("header_hex").expect("header_hex").as_str();
+            let txids_j = j_arr(b.get("txids"), "txids");
+            assert!(!txids_j.is_empty());
+
+            let raw = hex_to_bytes(header_hex)
+                .unwrap_or_else(|| panic!("height {height}: bad header hex"));
+            assert_eq!(raw.len(), 80, "height {height}: header must be 80 bytes");
+            let hdr = BlockHeader::decode(&mut Decoder::new(&raw))
+                .unwrap_or_else(|e| panic!("height {height}: decode failed: {e}"));
+
+            assert_eq!(hdr.hash().to_string(), hash, "height {height}");
+            assert_eq!(hdr.merkle_root.to_string(), merkleroot, "height {height}");
+
+            let txids: Vec<Hash256> = txids_j
+                .iter()
+                .map(|t| {
+                    Hash256::from_display_hex(t.as_str())
+                        .unwrap_or_else(|e| panic!("height {height}: bad txid: {e}"))
+                })
+                .collect();
+            assert_eq!(merkle_root(&txids), hdr.merkle_root, "height {height}");
+        }
+    }
+
+    /// Per proof (P2-BO-3): the bytes after the 80-byte embedded header
+    /// decode as a PMT whose extraction reproduces the header root, the
+    /// requested txids in order, and the block's tx count.
+    #[test]
+    fn mainnet_merkleblock_proofs_extract_matches_and_root() {
+        let doc = load_merkle_vectors();
+        let blocks = j_arr(doc.get("blocks"), "blocks");
+        let mut n_proofs = 0;
+        for b in blocks {
+            let height = b.get("height").expect("height").as_int();
+            let header_hex = b.get("header_hex").expect("header_hex").as_str();
+            let txids_j = j_arr(b.get("txids"), "txids");
+            let Some(proofs) = b.get("proofs") else {
+                continue;
+            };
+            for p in j_arr(Some(proofs), "proofs") {
+                n_proofs += 1;
+                let proof_hex = p.get("proof_hex").expect("proof_hex").as_str();
+                let matched_j = j_arr(p.get("matched"), "matched");
+
+                let raw = hex_to_bytes(proof_hex)
+                    .unwrap_or_else(|| panic!("height {height}: bad proof hex"));
+                assert!(
+                    raw.len() > 80,
+                    "height {height}: proof shorter than header + PMT"
+                );
+                let header_raw = hex_to_bytes(header_hex)
+                    .unwrap_or_else(|| panic!("height {height}: bad header hex"));
+                assert_eq!(&raw[..80], &header_raw, "height {height}: embedded header");
+                let hdr = BlockHeader::decode(&mut Decoder::new(&raw[..80]))
+                    .unwrap_or_else(|e| panic!("height {height}: header decode failed: {e}"));
+
+                let pmt = PartialMerkleTree::decode(&mut Decoder::new(&raw[80..]))
+                    .unwrap_or_else(|e| panic!("height {height}: PMT decode failed: {e}"));
+                assert_eq!(
+                    pmt.n_transactions() as usize,
+                    txids_j.len(),
+                    "height {height}: described tx count"
+                );
+
+                let m = pmt
+                    .extract_matches()
+                    .unwrap_or_else(|e| panic!("height {height}: extraction failed: {e}"));
+                assert_eq!(m.root, hdr.merkle_root, "height {height}: recomputed root");
+                let got: Vec<String> = m.txids.iter().map(|t| t.to_string()).collect();
+                let want: Vec<&str> = matched_j.iter().map(|t| t.as_str()).collect();
+                assert_eq!(got, want, "height {height}: matched txids in order");
+            }
+        }
+        assert_eq!(n_proofs, 6, "three blocks carry two proofs each");
+    }
 }

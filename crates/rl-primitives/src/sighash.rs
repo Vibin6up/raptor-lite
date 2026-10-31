@@ -102,13 +102,14 @@ impl SighashFlags {
 ///   the constant `one` (Core: `uint256S("00…01")`), checked before
 ///   serialization.
 ///
-/// **ECDSA digest byte order:** the returned `Hash256` stores the digest in
-/// wire (byte-reversed) order per the corpus convention. Core, however,
-/// feeds its `uint256` storage — the NATURAL SHA256d order — to
+/// **ECDSA digest byte order:** the returned `Hash256` stores Core's
+/// internal (wire) bytes — the natural SHA256d digest — per AGENTS.md rule
+/// 7. Core feeds exactly that storage to
 /// `secp256k1_ecdsa_sign`/`verify` (`hash.begin()` in `CKey::Sign`,
-/// `src/key.cpp`). Callers passing the digest to
-/// [`crate::ecdsa::sign`] / [`crate::ecdsa::verify`] must therefore use the
-/// byte-reversal of `Hash256::as_bytes()` (32-byte swap).
+/// `src/key.cpp`), so callers pass `Hash256::as_bytes()` to
+/// [`crate::ecdsa::sign`] / [`crate::ecdsa::verify`] directly — no reversal
+/// anywhere (recorded test-vector sighashes are display strings; compare
+/// with `to_string()`).
 ///
 /// `input_index` must index an input of `tx` (precondition, as in Core's
 /// `assert(nIn < txTo.vin.size())`).
@@ -509,12 +510,6 @@ mod vector_corpus {
         v[..end].parse::<i64>().ok()
     }
 
-    /// Display (RPC) hex of stored bytes — the same convention as the corpus
-    /// `txid` fields (hex of `Hash256::as_bytes()`).
-    fn display_hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
-
     #[test]
     fn sighash_vectors_recompute_resign_verify_and_tamper() {
         let dir =
@@ -595,20 +590,14 @@ mod vector_corpus {
             let prev_refs: Vec<&[u8]> = prev_scripts.iter().map(|s| s.as_slice()).collect();
             let flags = SighashFlags::from_bits(hashtype as u32);
 
-            // (1) recomputed sighash == recorded
+            // (1) recomputed sighash == recorded (display string)
             let h = legacy_sighash(&tx, idx, &prev_refs, flags);
-            assert_eq!(
-                display_hex(h.as_bytes()),
-                expected,
-                "{fname}: sighash mismatch"
-            );
+            assert_eq!(h.to_string(), expected, "{fname}: sighash mismatch");
 
-            // Core feeds the digest to secp256k1 in NATURAL SHA256d byte
-            // order (uint256 storage = natural; `secp256k1_ecdsa_sign` gets
-            // `hash.begin()`). `Hash256` stores reversed, so the ECDSA digest
-            // is the byte-reversal of `as_bytes()`.
-            let mut z = *h.as_bytes();
-            z.reverse();
+            // Core feeds the digest to secp256k1 via `hash.begin()` —
+            // `as_bytes()` is exactly that (Core's internal byte order),
+            // so no reversal.
+            let z = *h.as_bytes();
 
             // (2) RFC 6979 re-sign is byte-identical to Core's signature
             let key = ecdsa::secret_key_from_wif(&wif)
