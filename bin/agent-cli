@@ -1,0 +1,880 @@
+#!/usr/bin/env python3
+"""agent-cli: live repo lookups for Raptor Lite workers.
+
+Each subcommand replaces a read, grep or command that workers repeated in Phase 3.
+Every call reads the working tree as it is now: no caches, no network, stdlib only.
+Output is terse and meant for agents. Add --json for data. Exit 0 ok, 1 failing check, 2 bad input.
+"""
+import argparse
+import ast
+import bisect
+import glob
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+CORE = Path(os.environ.get('RL_CORE_SRC', '~/.cache/raptor-lite/raptoreum-src')).expanduser()
+CUT = 160
+SKIP = ['--', ':!target', ':!test-vectors', ':!docs/progress']
+LANG = {'.rs': 'rust', '.py': 'python', '.md': 'markdown', '.cpp': 'cpp', '.cc': 'cpp', '.c': 'cpp', '.h': 'cpp', '.hpp': 'cpp'}
+
+
+class Fail(Exception):
+    """Bad input or a missing target: printed as one line, exit 2."""
+
+
+def run(cmd, cwd=None):
+    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                       text=True, errors='replace')
+    return p.returncode, p.stdout
+
+
+def repo():
+    rc, out = run(['git', 'rev-parse', '--show-toplevel'])
+    if rc:
+        raise Fail('not inside a git worktree')
+    return Path(out.strip())
+
+
+def cut(s, n=CUT):
+    s = s.rstrip()
+    return s if len(s) <= n else s[:n] + '…'
+
+
+def rel(root, p):
+    try:
+        return str(Path(p).relative_to(root))
+    except ValueError:
+        return str(p)
+
+
+def resolve(root, name):
+    """An exact path, or a unique path suffix such as scanner.rs."""
+    p = Path(name)
+    for c in (p, root / name, Path.cwd() / name):
+        if c.is_file():
+            return c
+    _, out = run(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], cwd=root)
+    hits = [f for f in out.splitlines() if f == name or f.endswith('/' + name)]
+    if len(hits) == 1:
+        return root / hits[0]
+    if not hits:
+        raise Fail(f'no file matches {name}')
+    raise Fail(f'{name} is ambiguous: ' + ' '.join(hits[:8]))
+
+
+# --------------------------------------------------------------------------- source scanning
+
+RAW = re.compile(r'b?r(#*)"')
+CHAR = re.compile(r"'(\\.[^']{0,8}|[^\\'\n])'")
+
+
+def mask(src, lang):
+    """Blank comments and string contents, keeping newlines, so braces and keywords can be trusted."""
+    out = list(src)
+    n = len(src)
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != '\n':
+                out[k] = ' '
+
+    i = 0
+    while i < n:
+        d = src[i:i + 2]
+        c = src[i]
+        if d == '//':
+            j = src.find('\n', i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif d == '/*':
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if lang == 'rust' and src[j:j + 2] == '/*':
+                    depth, j = depth + 1, j + 2
+                elif src[j:j + 2] == '*/':
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+        elif lang == 'rust' and c in 'br' and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == '_')) and RAW.match(src, i):
+            m = RAW.match(src, i)
+            end = '"' + m.group(1)
+            j = src.find(end, m.end())
+            j = n if j < 0 else j + len(end)
+            blank(i, j)
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == '\\' else 1
+            j = min(j + 1, n)
+            blank(i, j)
+            i = j
+        elif c == "'":
+            m = CHAR.match(src, i)
+            if m:
+                blank(i, m.end())
+                i = m.end()
+            else:
+                i += 1
+        else:
+            i += 1
+    return ''.join(out)
+
+
+def end_of(masked, pos):
+    """Offset where the item starting at pos ends: its closing brace, or its semicolon if it has no body."""
+    depth = nest = 0
+    for i in range(pos, len(masked)):
+        c = masked[i]
+        if c in '([':
+            nest += 1
+        elif c in ')]':
+            nest -= 1
+        elif c == ';' and depth == 0 and nest <= 0:
+            return i
+        elif c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth <= 0:
+                return i
+    return len(masked) - 1
+
+
+class Text:
+    """Masked source with offset-to-line lookups."""
+
+    def __init__(self, src, lang):
+        self.src = src
+        self.raw = src.split('\n')
+        self.masked = mask(src, lang)
+        self.lines = self.masked.split('\n')
+        self.offs = [0]
+        for ln in self.lines:
+            self.offs.append(self.offs[-1] + len(ln) + 1)
+
+    def line_of(self, off):
+        return bisect.bisect_right(self.offs, off) - 1
+
+
+RS = re.compile(r'^(\s*)(pub(?:\([^)]*\))?\s+)?((?:default\s+|async\s+|unsafe\s+|const\s+(?=(?:unsafe\s+|async\s+)*fn)|extern\s+)*)'
+                r'(fn|struct|enum|union|trait|type|mod|const|static|impl|macro_rules)\b!?\s*(.*)')
+
+
+def rust_items(src):
+    t = Text(src, 'rust')
+    items = []
+
+    def walk(a, b, depth, parent, in_test):
+        i = a
+        while i < b:
+            m = RS.match(t.lines[i])
+            if not m:
+                i += 1
+                continue
+            kind, rest = m.group(4), m.group(5)
+            if kind == 'impl':
+                name = re.sub(r'^<[^{]*?>\s*(?=[A-Za-z&(])', '', rest)
+                name = re.sub(r'\s+', ' ', name.split('{')[0].split(' where ')[0]).strip()
+            else:
+                nm = re.match(r'(?:mut\s+)?(\w+)', rest)
+                if not nm:
+                    i += 1
+                    continue
+                name = nm.group(1)
+            e = t.line_of(end_of(t.masked, t.offs[i] + m.start(4)))
+            test = in_test or any(t.raw[k].strip() == '#[cfg(test)]' for k in range(max(a, i - 2), i))
+            vis = (m.group(2) or '').strip()
+            items.append(dict(kind=kind, name=name, start=i + 1, end=e + 1, vis=vis, depth=depth, parent=parent, test=test))
+            if kind in ('impl', 'trait', 'mod') and e > i:
+                walk(i + 1, e, depth + 1, name, test)
+            i = e + 1
+
+    walk(0, len(t.lines), 0, '', False)
+    return items
+
+
+def py_items(src):
+    items = []
+
+    def walk(body, depth, parent):
+        for n in body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                cls = isinstance(n, ast.ClassDef)
+                first = min([n.lineno] + [d.lineno for d in n.decorator_list])
+                items.append(dict(kind='class' if cls else 'def', name=n.name, start=first, end=n.end_lineno, vis='', depth=depth,
+                                  parent=parent, test=False))
+                if cls:
+                    walk(n.body, depth + 1, n.name)
+            elif depth == 0 and isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id.isupper():
+                items.append(dict(kind='const', name=n.targets[0].id, start=n.lineno, end=n.end_lineno, vis='', depth=0, parent='',
+                                  test=False))
+
+    try:
+        walk(ast.parse(src).body, 0, '')
+    except SyntaxError as e:
+        raise Fail(f'python parse failed at line {e.lineno}')
+    return items
+
+
+def md_items(src):
+    lines = src.split('\n')
+    heads, fence = [], False
+    for i, ln in enumerate(lines):
+        if ln.startswith('```'):
+            fence = not fence
+        m = None if fence else re.match(r'^(#{1,6})\s+(.*)', ln)
+        if m:
+            heads.append((i, len(m.group(1)), m.group(2).strip()))
+    items = []
+    for k, (i, lvl, name) in enumerate(heads):
+        e = next((h[0] for h in heads[k + 1:] if h[1] <= lvl), len(lines))
+        items.append(dict(kind='h' + str(lvl), name=name, start=i + 1, end=e, vis='', depth=lvl - 1, parent='', test=False))
+    return items
+
+
+CPP_TYPE = re.compile(r'^(\s*)(?:template\s*<[^>]*>\s*)?(class|struct|enum(?:\s+class)?|namespace)\s+(?:[A-Z_]+\s+)?(\w+)?\b[^;]*$')
+CPP_FN = re.compile(r'^(\s*)(?:[\w:<>,&*~]+[\s*&]+)*?([\w:~]+)\s*\(')
+NOT_FN = {'if', 'for', 'while', 'switch', 'return', 'catch', 'sizeof', 'BOOST_FOREACH', 'assert', 'LOCK', 'LOCK2', 'else'}
+
+
+def cpp_items(src):
+    t = Text(src, 'cpp')
+    items = []
+
+    def walk(a, b, depth, parent):
+        i = a
+        while i < b:
+            ln = t.lines[i]
+            ty = CPP_TYPE.match(ln)
+            fn = None if ty else CPP_FN.match(ln)
+            if ty and ty.group(3):
+                e = t.line_of(end_of(t.masked, t.offs[i] + len(ty.group(1))))
+                if e == i and ';' in ln:
+                    i += 1
+                    continue
+                kind = ty.group(2).split()[0]
+                if kind == 'namespace':
+                    walk(i + 1, e, depth, parent)
+                else:
+                    items.append(dict(kind=kind, name=ty.group(3), start=i + 1, end=e + 1, vis='', depth=depth, parent=parent, test=False))
+                    if kind in ('class', 'struct') and e > i:
+                        walk(i + 1, e, depth + 1, ty.group(3))
+                i = e + 1
+            elif fn and fn.group(2) not in NOT_FN and len(fn.group(1)) <= 12:
+                off = t.offs[i] + fn.start(2)
+                e_off = end_of(t.masked, off)
+                if t.masked[e_off] == '}':
+                    e = t.line_of(e_off)
+                    items.append(dict(kind='fn', name=fn.group(2), start=i + 1, end=e + 1, vis='', depth=depth, parent=parent, test=False))
+                    i = e + 1
+                else:
+                    i = t.line_of(e_off) + 1
+            else:
+                i += 1
+
+    walk(0, len(t.lines), 0, '')
+    return items
+
+
+def items_of(path):
+    lang = LANG.get(Path(path).suffix)
+    if lang is None:
+        raise Fail(f'no outline for {Path(path).suffix or "this file type"}; use show FILE a-b')
+    src = Path(path).read_text(errors='replace')
+    return {'rust': rust_items, 'python': py_items, 'markdown': md_items, 'cpp': cpp_items}[lang](src), src
+
+
+def doc_start(src_lines, start):
+    """Extend an item upward over its doc comments and attributes."""
+    i = start - 1
+    while i > 0 and re.match(r'\s*(///|//!|#\[|#!\[)', src_lines[i - 1]):
+        i -= 1
+    return i + 1
+
+
+def numbered(path, a, b, limit):
+    raw = Path(path).read_text(errors='replace').split('\n')
+    b = min(b, len(raw))
+    shown = min(b, a + limit - 1)
+    lines = [f'{n:>5} {cut(raw[n - 1])}' for n in range(a, shown + 1)]
+    if shown < b:
+        lines.append(f'… +{b - shown} lines; use --max {b - a + 1}')
+    return lines, raw[a - 1:shown]
+
+
+def find_items(items, query):
+    owned = re.fullmatch(r'([A-Za-z_]\w*)(?:::|\.)([A-Za-z_]\w*)', query)
+    if owned:
+        owner, name = owned.groups()
+        return [i for i in items if i['name'] == name and re.search(rf'\b{owner}\b', i['parent'])]
+    q = query.lower()
+    return [i for i in items if i['name'] == query or (i['kind'] in ('impl',) or i['kind'].startswith('h')) and q in i['name'].lower()]
+
+
+def show(root, a, path):
+    r = re.fullmatch(r'(\d+)(?:-(\d+))?', a.what)
+    if r:
+        s, e = int(r.group(1)), int(r.group(2) or r.group(1))
+        lines, body = numbered(path, s, e, a.max)
+        return [f'{rel(root, path)}:{s}-{e}'] + lines, dict(file=rel(root, path), start=s, end=e, lines=body), 0
+    items, src = items_of(path)
+    hits = find_items(items, a.what)
+    if not hits:
+        names = sorted({i['name'] for i in items if a.what.lower() in i['name'].lower()})[:12]
+        raise Fail(f'{a.what} not in {rel(root, path)}' + (f'; near: {" ".join(names)}' if names else ''))
+    if len(hits) > 1:
+        lines = [f'{len(hits)} matches, use Owner::name or a line range:']
+        lines += [f"{h['start']}-{h['end']} {h['kind']} {h['name']}" + (f" ({h['parent']})" if h['parent'] else '') for h in hits]
+        return lines, dict(file=rel(root, path), matches=hits), 0
+    h = hits[0]
+    s = doc_start(src.split('\n'), h['start'])
+    lines, body = numbered(path, s, h['end'], a.max)
+    return [f"{rel(root, path)}:{s}-{h['end']} {h['kind']} {h['name']}"] + lines, dict(file=rel(root, path), start=s, end=h['end'], lines=body), 0
+
+
+def outline(root, path, a):
+    items, src = items_of(path)
+    n = src.count('\n') + 1
+    out = [f'{rel(root, path)} {n}L']
+    kept = []
+    for i in items:
+        if i['test'] and not a.tests and not (i['kind'] == 'mod' and i['depth'] == 0):
+            continue
+        if a.pub and not i['vis'].startswith('pub') and i['kind'] != 'impl':
+            continue
+        kept.append(i)
+        span = str(i['start']) if i['start'] == i['end'] else f"{i['start']}-{i['end']}"
+        vis = i['vis'] + ' ' if i['vis'] else ''
+        out.append(' ' * i['depth'] + f"{span} {vis}{i['kind']} {i['name']}")
+    return out, dict(file=rel(root, path), lines=n, items=kept), 0
+
+
+def cmd_outline(a):
+    root = repo()
+    return outline(root, resolve(root, a.file), a)
+
+
+def cmd_show(a):
+    root = repo()
+    return show(root, a, resolve(root, a.file))
+
+
+def cmd_where(a):
+    root = repo()
+    sym = re.escape(a.symbol)
+    defs = rf'\b(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!|def|class)\s+{sym}\b'
+    _, out = run(['git', 'grep', '-n', '-I', '-E', '--untracked', '-e', defs] + SKIP, cwd=root)
+    hits = []
+    for ln in out.splitlines():
+        m = re.match(r'([^:]+):(\d+):(.*)', ln)
+        if m:
+            hits.append(dict(file=m.group(1), line=int(m.group(2)), text=m.group(3).strip()))
+    if not hits:
+        _, out = run(['git', 'grep', '-n', '-I', '-E', '--untracked', '-e', rf'\bimpl\b.*\b{sym}\b'] + SKIP, cwd=root)
+        for ln in out.splitlines()[:6]:
+            m = re.match(r'([^:]+):(\d+):(.*)', ln)
+            if m:
+                hits.append(dict(file=m.group(1), line=int(m.group(2)), text=m.group(3).strip()))
+    _, cnt = run(['git', 'grep', '-c', '-I', '-w', '-F', '--untracked', '-e', a.symbol] + SKIP, cwd=root)
+    refs = sorted(((int(c), f) for f, c in (x.rsplit(':', 1) for x in cnt.splitlines() if ':' in x)), reverse=True)
+    lines = [cut(f"{h['file']}:{h['line']} {h['text']}", 130) for h in hits] or [f'no definition of {a.symbol}']
+    lines.append(f'refs {sum(c for c, _ in refs)} in {len(refs)} files')
+    if a.refs:
+        lines += [f'{c:>4} {f}' for c, f in refs[:12]]
+    return lines, dict(symbol=a.symbol, defs=hits, refs=[dict(file=f, count=c) for c, f in refs]), 0 if hits else 1
+
+
+def signature(t, start, stops='{;'):
+    """One line for the item at start, up to the first stop outside brackets, so `[u8; 32]` survives."""
+    buf, depth = [], 0
+    for ln in t.lines[start - 1:start + 11]:
+        for k, ch in enumerate(ln):
+            if ch in '([':
+                depth += 1
+            elif ch in ')]':
+                depth -= 1
+            elif ch in stops and depth <= 0:
+                buf.append(ln[:k])
+                return re.sub(r'\s+', ' ', ' '.join(buf)).strip()
+        buf.append(ln)
+    return re.sub(r'\s+', ' ', ' '.join(buf)).strip()
+
+
+def cmd_api(a):
+    root = repo()
+    crate = root / 'crates' / a.target.replace('crates/', '')
+    if (crate / 'src').is_dir():
+        files = sorted((crate / 'src').rglob('*.rs'))
+    else:
+        files = [resolve(root, a.target)]
+    pat = re.compile(a.grep) if a.grep else None
+    lines, data, total = [], [], 0
+    for f in files:
+        src = f.read_text(errors='replace')
+        t = Text(src, 'rust')
+        row = []
+        for i in rust_items(src):
+            if i['vis'] == 'pub' and not i['test'] and i['kind'] != 'impl':
+                sig = signature(t, i['start'])
+                row.append((i['start'], sig, i['parent']))
+        for n, ln in enumerate(t.lines, 1):
+            if re.match(r'\s*pub\s+use\b', ln):
+                row.append((n, signature(t, n, ';'), ''))
+        row.sort()
+        if pat:
+            row = [r for r in row if pat.search(r[1])]
+        if row:
+            total += len(row)
+            if len(lines) < a.max:
+                lines.append(rel(root, f))
+                lines += [f' {n} {cut(s, 118)}' for n, s, _ in row][:max(a.max - len(lines), 0)]
+            data.append(dict(file=rel(root, f), items=[dict(line=n, sig=s, parent=p) for n, s, p in row]))
+    if total > a.max:
+        lines.append(f'… {total} items in all; narrow with --grep or a single file')
+    return lines or ['no public items'], dict(target=a.target, total=total, files=data), 0
+
+
+# --------------------------------------------------------------------------- test vectors
+
+def shrink(x, full=False, depth=0):
+    if full:
+        return x
+    if isinstance(x, str):
+        return x if len(x) <= 96 else f'{x[:40]}…({len(x)} chars)'
+    if isinstance(x, list):
+        return [shrink(v, False, depth + 1) for v in x[:4]] + ([f'…+{len(x) - 4} more'] if len(x) > 4 else [])
+    if isinstance(x, dict):
+        return {k: shrink(v, False, depth + 1) for k, v in x.items()}
+    return x
+
+
+def longest_list(j):
+    if isinstance(j, list):
+        return '', j
+    if isinstance(j, dict):
+        ls = [(k, v) for k, v in j.items() if isinstance(v, list)]
+        if ls:
+            return max(ls, key=lambda kv: len(kv[1]))
+    return None, None
+
+
+def scalars(x, depth=0):
+    if isinstance(x, dict) and depth < 3:
+        for v in x.values():
+            yield from scalars(v, depth + 1)
+    elif isinstance(x, list) and depth < 3:
+        for v in x[:8]:
+            yield from scalars(v, depth + 1)
+    elif isinstance(x, (str, int)) and not isinstance(x, bool):
+        yield str(x)
+
+
+def pick_vector(j, wanted):
+    """One entry by index, by any field value, or by a dotted path. Returns (label, entry)."""
+    key, lst = longest_list(j)
+    if lst:
+        if re.fullmatch(r'-?\d+', wanted) and -len(lst) <= int(wanted) < len(lst):
+            return f'{key}[{wanted}]', lst[int(wanted)]
+        for test in (lambda s: s == wanted, lambda s: wanted in s):
+            for n, e in enumerate(lst):
+                if any(test(s) for s in scalars(e)):
+                    return f'{key}[{n}]', e
+    cur = j
+    for part in wanted.split('.'):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            raise Fail(f'{wanted} not found; run vector FILE for its shape')
+    return wanted, cur
+
+
+def cmd_vector(a):
+    root = repo()
+    name = a.file
+    tv = root / 'test-vectors'
+    hits = [Path(p) for p in glob.glob(str(tv / '**' / f'*{name}*'), recursive=True) if Path(p).is_file()]
+    exact = [p for p in hits if str(p).endswith(name)]
+    if (root / name).is_file():
+        path = root / name
+    elif (tv / name).is_file():
+        path = tv / name
+    elif len(exact) == 1:
+        path = exact[0]
+    elif len(hits) == 1:
+        path = hits[0]
+    elif hits:
+        raise Fail(f'{name} is ambiguous: ' + ' '.join(rel(root, p) for p in hits[:8]))
+    else:
+        raise Fail(f'no vector file matches {name}')
+    size = path.stat().st_size
+    if path.suffix != '.json':
+        text = path.read_text(errors='replace')
+        return [f'{rel(root, path)} {size}B', cut(text, 300 if not a.full else 100000)], dict(file=rel(root, path), size=size), 0
+    j = json.loads(path.read_text(errors='replace'))
+    if a.id is None:
+        key, lst = longest_list(j)
+        shape = {k: type(v).__name__ + (f'[{len(v)}]' if isinstance(v, (list, dict)) else '') for k, v in j.items()} if isinstance(j, dict) else {}
+        lines = [f'{rel(root, path)} {size // 1024}K', ' '.join(f'{k}:{v}' for k, v in shape.items())]
+        if lst:
+            first = lst[0]
+            lines.append(f'list {key or "<root>"}[{len(lst)}] entry keys: ' + (' '.join(first) if isinstance(first, dict) else type(first).__name__))
+        return lines, dict(file=rel(root, path), size=size, shape=shape, list=key, count=len(lst or [])), 0
+    label, e = pick_vector(j, a.id)
+    out = shrink(e, a.full)
+    return [f'{rel(root, path)} {label}', json.dumps(out, indent=1, ensure_ascii=False)], dict(file=rel(root, path), label=label, entry=out), 0
+
+
+# --------------------------------------------------------------------------- cargo
+
+def changed_crates(root):
+    _, out = run(['git', 'status', '--porcelain'], cwd=root)
+    return sorted({m.group(1) for m in re.finditer(r'crates/([\w-]+)/', out)})
+
+
+def diagnostics(out):
+    """Compiler findings from cargo's short format, without the build-script noise."""
+    found, seen = [], set()
+    for ln in out.splitlines():
+        m = re.match(r'^(\S+?\.rs):(\d+):(\d+): (error|warning)(?:\[(\w+)\])?: (.*)$', ln)
+        if m:
+            if 'rl-ghostrider' in m.group(1) or ln in seen:
+                continue
+            seen.add(ln)
+            found.append(dict(file=m.group(1), line=int(m.group(2)), col=int(m.group(3)), level=m.group(4), code=m.group(5) or '', msg=m.group(6)))
+        elif re.match(r'^error(\[\w+\])?: ', ln) and 'aborting due to' not in ln and ln not in seen:
+            seen.add(ln)
+            found.append(dict(file='', line=0, col=0, level='error', code='', msg=ln[7:]))
+    return found
+
+
+def diag_lines(found, limit):
+    rows = [cut(f"{d['file']}:{d['line']} {d['level'][0].upper()} {d['code']} {d['msg']}".replace('  ', ' '), 150) if d['file'] else cut('E ' + d['msg'], 150)
+            for d in found]
+    return rows[:limit] + ([f'… +{len(rows) - limit} more'] if len(rows) > limit else [])
+
+
+def cmd_check(a):
+    root = repo()
+    crates = a.crate or changed_crates(root)
+    pkgs = [x for c in crates for x in ('-p', c)] or ['--workspace']
+    cmd = ['cargo', 'clippy' if a.clippy else 'check'] + pkgs + ['--all-targets', '--message-format=short']
+    if a.clippy:
+        cmd += ['--', '-D', 'warnings']
+    rc, out = run(cmd, cwd=root)
+    found = diagnostics(out)
+    e = sum(d['level'] == 'error' for d in found)
+    w = len(found) - e
+    head = f"{'clippy' if a.clippy else 'check'} {' '.join(crates) or 'workspace'}: {'ok' if rc == 0 else 'FAIL'} errors={e} warnings={w}"
+    return [head] + diag_lines(found, a.max), dict(ok=rc == 0, errors=e, warnings=w, items=found), 0 if rc == 0 else 1
+
+
+def locate_test(root, target):
+    if (root / 'crates' / target / 'Cargo.toml').is_file():
+        return ['-p', target], f'crate {target}'
+    t = sorted(root.glob(f'crates/*/tests/{target}.rs'))
+    if len(t) == 1:
+        return ['-p', t[0].parts[-3], '--test', target], f'{t[0].parts[-3]}/tests/{target}'
+    src = sorted(root.glob(f'crates/*/src/**/{target}.rs')) + sorted(root.glob(f'crates/*/src/**/{target}/mod.rs'))
+    crates = sorted({rel(root, p).split('/')[1] for p in src})
+    if len(crates) == 1:
+        return ['-p', crates[0], '--lib'], f'{crates[0]} lib'
+    if crates:
+        raise Fail(f'{target} is in several crates: {" ".join(crates)}; use test CRATE {target}')
+    raise Fail(f'no test target, module or crate named {target}')
+
+
+def parse_tests(out):
+    p = f = i = 0
+    for m in re.finditer(r'test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored', out):
+        p, f, i = p + int(m.group(1)), f + int(m.group(2)), i + int(m.group(3))
+    fails = []
+    for m in re.finditer(r'^---- (\S+) stdout ----\n(.*?)(?=^---- |^failures:|\Z)', out, re.M | re.S):
+        body = [ln for ln in m.group(2).splitlines() if ln.strip()]
+        k = next((n for n, ln in enumerate(body) if 'panicked at' in ln), None)
+        why = body[k:k + 4] if k is not None else body[-3:]
+        fails.append(dict(name=m.group(1), why=[cut(x, 150) for x in why if 'RUST_BACKTRACE' not in x]))
+    secs = sum(float(x) for x in re.findall(r'finished in ([\d.]+)s', out))
+    return dict(passed=p, failed=f, ignored=i, seconds=round(secs, 2), failures=fails, ran='test result:' in out)
+
+
+def cmd_test(a):
+    root = repo()
+    target = a.target
+    args, label = locate_test(root, target)
+    flt = a.filter
+    if '--lib' in args and not flt and target not in ('lib',):
+        flt = target
+    cmd = ['cargo', 'test'] + args + ['--message-format=short', '--']
+    if flt:
+        cmd.append(flt)
+    rc, out = run(cmd, cwd=root)
+    r = parse_tests(out)
+    if not r['ran']:
+        found = diagnostics(out)
+        tail = [cut(x) for x in out.strip().splitlines()[-4:]] if not found else []
+        return [f'{label}: did not run, build failed'] + diag_lines(found, a.max) + tail, dict(ok=False, ran=False, items=found), 1
+    head = f"{label}: {'PASS' if rc == 0 else 'FAIL'} {r['passed']} passed, {r['failed']} failed, {r['ignored']} ignored, {r['seconds']}s"
+    lines = [head]
+    for x in r['failures'][:a.max]:
+        lines.append(x['name'])
+        lines += ['  ' + w for w in x['why']]
+    return lines, dict(ok=rc == 0, **r), 0 if rc == 0 else 1
+
+
+# --------------------------------------------------------------------------- Core (pinned oracle, read only)
+
+def core_root():
+    if not (CORE / 'src').is_dir():
+        raise Fail(f'no Core oracle at {CORE}')
+    return CORE
+
+
+def cmd_core_grep(a):
+    root = core_root()
+    where = a.glob if a.glob and a.glob.startswith('src') else f'src/*{a.glob}' if a.glob else 'src'
+    args = ['git', 'grep', '-n', '-I', '-E', '-e', a.regex, '--', where]
+    _, out = run(args, cwd=root)
+    rows = out.splitlines()
+    lines = [cut(x, 130) for x in rows[:a.max]]
+    if len(rows) > a.max:
+        lines.append(f'… +{len(rows) - a.max} more; narrow the regex or add a file glob')
+    return lines or ['no match'], dict(count=len(rows), hits=rows[:a.max]), 0 if rows else 1
+
+
+def cmd_core_outline(a):
+    root = core_root()
+    a.tests, a.pub = False, False
+    return outline(root, resolve(root, a.file), a)
+
+
+def cmd_core_show(a):
+    root = core_root()
+    return show(root, a, resolve(root, a.file))
+
+
+def cmd_core_msg(a):
+    """The receive handler and every send site for one P2P command."""
+    root = core_root()
+    _, proto = run(['git', 'grep', '-n', '-E', '-e', rf'const char \*\w+ = "{re.escape(a.command)}"', '--', 'src/protocol.cpp'], cwd=root)
+    m = re.search(r'const char \*(\w+) =', proto)
+    if not m:
+        raise Fail(f'{a.command} is not in src/protocol.cpp')
+    const = m.group(1)
+    _, out = run(['git', 'grep', '-n', '-E', '-e', rf'NetMsgType::{const}\b', '--', 'src'], cwd=root)
+    recv, send = [], []
+    for ln in out.splitlines():
+        f, n, text = ln.split(':', 2)
+        (recv if 'strCommand ==' in text or 'msg_type ==' in text else send).append((f, int(n), text.strip()))
+    lines, data = [f'{a.command} = NetMsgType::{const}'], dict(command=a.command, const=const, handlers=[], sends=[])
+    for f, n, _ in recv[:3]:
+        t = Text((root / f).read_text(errors='replace'), 'cpp')
+        i = n - 1
+        e = t.line_of(end_of(t.masked, t.offs[i] + len(t.lines[i]) - len(t.lines[i].lstrip())))
+        body, raw = numbered(root / f, n, e + 1, a.max)
+        lines += [f'recv {f}:{n}-{e + 1}'] + body
+        data['handlers'].append(dict(file=f, start=n, end=e + 1, lines=raw))
+    lines.append(f'send sites {len(send)}:')
+    for f, n, text in send:
+        ctx = Path(root / f).read_text(errors='replace').split('\n')[n - 1:n + 3]
+        args = re.sub(r'\s+', ' ', ' '.join(ctx))
+        lines.append(cut(f'{f}:{n} {args}', 150))
+        data['sends'].append(dict(file=f, line=n, text=text))
+    return lines, data, 0
+
+
+# --------------------------------------------------------------------------- run state
+
+def regtest_runs(root):
+    base = Path('~/.cache/raptor-lite/regtest-run').expanduser() / root.name
+    return sorted(base.glob('run-*'), key=lambda p: p.stat().st_mtime)
+
+
+def regtest_env(root):
+    p = root / 'tools/regtest/regtest-env.json'
+    if not p.is_file():
+        return None
+    try:
+        e = json.loads(p.read_text())
+    except ValueError:
+        return None
+    nodes = e.get('nodes') or []
+    alive = sum(1 for n in nodes if n.get('pid') and Path(f"/proc/{n['pid']}").exists())
+    return dict(alive=alive, nodes=[dict(idx=n.get('idx'), role=n.get('role'), p2p=n.get('p2p_port'), rpc=n.get('rpc_port')) for n in nodes])
+
+
+def cmd_state(a):
+    root = repo()
+    git = lambda *x: run(['git'] + list(x), cwd=root)[1].strip()
+    branch = git('branch', '--show-current') or 'detached'
+    tip = git('log', '-1', '--format=%h %s')
+    base = git('merge-base', 'HEAD', 'origin/main')
+    ahead = git('rev-list', '--count', 'origin/main..HEAD')
+    behind = git('rev-list', '--count', 'HEAD..origin/main')
+    dirty = git('status', '--porcelain').splitlines()
+    rl = root / 'tools/regtest/rl_env.py'
+    per_tree = rl.is_file() and 'basename(REPO_ROOT)' in rl.read_text(errors='replace')
+    env = regtest_env(root)
+    lines = [f'{root.name} {branch} @ {cut(tip, 80)}', f'main: ahead {ahead} behind {behind} base {base[:8]}']
+    lines.append(f'dirty {len(dirty)}' + (': ' + ' '.join(x[3:] for x in dirty[:10]) if dirty else '') + (' …' if len(dirty) > 10 else ''))
+    lines.append(f"regtest harness per-worktree: {'yes' if per_tree else 'NO, merge origin/main'}")
+    if env:
+        sm = next((n for n in env['nodes'] if n['role'] == 'smartnode'), None)
+        lines.append(f"regtest env: {env['alive']}/{len(env['nodes'])} nodes alive" + (f", smartnode p2p {sm['p2p']} rpc {sm['rpc']}" if sm else ''))
+    else:
+        lines.append('regtest env: none')
+    return lines, dict(tree=root.name, branch=branch, tip=tip, ahead=int(ahead or 0), behind=int(behind or 0), base=base, dirty=dirty,
+                       per_tree_harness=per_tree, regtest=env), 0
+
+
+def cmd_nodelog(a):
+    root = repo()
+    runs = regtest_runs(root)
+    if not runs:
+        raise Fail(f'no regtest run for tree {root.name}')
+    r = runs[-1]
+    logs = sorted(r.glob('node*/regtest/debug.log'))
+    if a.node is not None:
+        logs = [p for p in logs if p.parts[-3] == f'node{a.node}']
+    lines, data = [r.name], []
+    for p in logs:
+        rc, out = run(['grep', '-a', '-E', a.regex, str(p)])
+        hits = out.splitlines()
+        node = p.parts[-3]
+        lines.append(f'{node}: {len(hits)} hits')
+        for h in hits[-a.last:]:
+            h = re.sub(r'^\S*T(\d\d:\d\d:\d\d(?:\.\d{3})?)\d*Z (?:\(mocktime: [^)]*\) )?', r'\1 ', h)
+            lines.append(' ' + cut(h, 130))
+        data.append(dict(node=node, count=len(hits), last=hits[-a.last:]))
+    return lines, dict(run=r.name, nodes=data), 0
+
+
+def cmd_card(a):
+    tid = a.task or os.environ.get('HERMES_KANBAN_TASK')
+    if not tid:
+        raise Fail('no task id: pass one, or run inside a worker (HERMES_KANBAN_TASK)')
+    board = os.environ.get('HERMES_KANBAN_BOARD', 'raptor-lite')
+    db = Path(f'~/.hermes/kanban/boards/{board}/kanban.db').expanduser()
+    c = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
+    row = c.execute('select title, status, assignee, priority, consecutive_failures, body from tasks where id=?', (tid,)).fetchone()
+    if not row:
+        raise Fail(f'no card {tid} on {board}')
+    title, status, who, prio, fails, body = row
+    rows = c.execute('select id, author, body from task_comments where task_id=? order by id', (tid,)).fetchall()
+    lines = [f'{tid} {title}', f'{status} {who} p{prio} fail{fails}; {len(rows)} comments, body {len(body or "")} chars']
+    if a.comment:
+        got = [r for r in rows if r[0] == a.comment]
+        if not got:
+            raise Fail(f'no comment {a.comment} on {tid}')
+        lines += [f'#{got[0][0]} {got[0][1]}', got[0][2]]
+    elif a.body:
+        lines.append(body or '')
+    else:
+        for cid, who2, text in rows[-a.last:]:
+            lines.append(f'#{cid} {who2}: {cut(text.replace(chr(10), " "), a.chars)}')
+        if len(rows) > a.last:
+            lines.append(f'… {len(rows) - a.last} older; card --comment N for one in full')
+    return lines, dict(id=tid, title=title, status=status, assignee=who, priority=prio, failures=fails,
+                       comments=[dict(id=i, author=w, chars=len(t)) for i, w, t in rows]), 0
+
+
+# --------------------------------------------------------------------------- command line
+
+def build():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--json', action='store_true', help='print data as JSON')
+    p = argparse.ArgumentParser(prog='agent-cli', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='cmd', required=True, metavar='command')
+
+    def add(name, fn, summary, parent=sub):
+        s = parent.add_parser(name, parents=[common], help=summary, description=summary)
+        s.set_defaults(fn=fn)
+        return s
+
+    s = add('outline', cmd_outline, 'Items in a file with line ranges. Accepts a unique path suffix: outline scanner.rs')
+    s.add_argument('file')
+    s.add_argument('--pub', action='store_true', help='public items only')
+    s.add_argument('--tests', action='store_true', help='list test functions too')
+    s = add('show', cmd_show, 'One item with its docs, numbered: show scanner.rs handle_tx, show tx.rs Foo::decode, show PLAN.md 5.8, show x.rs 10-40')
+    s.add_argument('file')
+    s.add_argument('what', help='item name, Owner::name, heading text, or a line range')
+    s.add_argument('--max', type=int, default=160, help='most lines to print')
+    s = add('where', cmd_where, 'Where a symbol is defined (file:line), plus a reference count')
+    s.add_argument('symbol')
+    s.add_argument('--refs', action='store_true', help='list the files that use it')
+    s = add('api', cmd_api, 'Public signatures of a crate or file: api rl-spv, api sml/mod.rs --grep Quorum')
+    s.add_argument('target')
+    s.add_argument('--grep', help='only signatures matching this regex')
+    s.add_argument('--max', type=int, default=120, help='most lines to print')
+    s = add('vector', cmd_vector, 'One test vector, never the whole file: vector checkpoint_0061900 2000. With no id, prints the shape')
+    s.add_argument('file')
+    s.add_argument('id', nargs='?', help='list index, a field value, or a dotted path such as parsed.vout.0')
+    s.add_argument('--full', action='store_true', help='do not abbreviate long values')
+    s = add('test', cmd_test, 'Run tests; prints one summary line, then each failure: test scan_core, test rl-spv, test rl-spv bloom')
+    s.add_argument('target', help='tests/<name>.rs, a crate, or a lib module')
+    s.add_argument('filter', nargs='?', help='test name filter')
+    s.add_argument('--max', type=int, default=12, help='most failures to print')
+    s = add('check', cmd_check, 'cargo check on the crates you changed; compiler findings only')
+    s.add_argument('crate', nargs='*')
+    s.add_argument('--clippy', action='store_true', help='clippy with -D warnings')
+    s.add_argument('--max', type=int, default=25, help='most findings to print')
+    add('state', cmd_state, 'This tree: branch, tip, main ahead/behind, dirty files, harness and regtest env')
+    s = add('nodelog', cmd_nodelog, "Search this tree's newest regtest node logs: nodelog 'filterload|Exception'")
+    s.add_argument('regex')
+    s.add_argument('--node', type=int)
+    s.add_argument('--last', type=int, default=4, help='last N hits per node')
+    s = add('card', cmd_card, 'Your card status and newest comments, far smaller than kanban_show')
+    s.add_argument('task', nargs='?')
+    s.add_argument('--last', type=int, default=6, help='how many comments')
+    s.add_argument('--chars', type=int, default=300, help='characters per comment')
+    s.add_argument('--comment', type=int, help='one comment in full')
+    s.add_argument('--body', action='store_true', help='the card body')
+
+    core = sub.add_parser('core', help='The pinned Core oracle (458a069) only: grep, outline, show, msg')
+    cs = core.add_subparsers(dest='core_cmd', required=True, metavar='command')
+    s = add('grep', cmd_core_grep, 'Search Core: core grep SelectQuorumForSigning, core grep nFlags bloom.h', cs)
+    s.add_argument('regex')
+    s.add_argument('glob', nargs='?')
+    s.add_argument('--max', type=int, default=30, help='most hits to print')
+    s = add('outline', cmd_core_outline, 'Items in a Core file: core outline bloom.h', cs)
+    s.add_argument('file')
+    s = add('show', cmd_core_show, 'One Core item or range: core show serialize.h ReadCompactSize', cs)
+    s.add_argument('file')
+    s.add_argument('what')
+    s.add_argument('--max', type=int, default=160, help='most lines to print')
+    s = add('msg', cmd_core_msg, 'Receive handler and send sites for a P2P command: core msg filteradd', cs)
+    s.add_argument('command')
+    s.add_argument('--max', type=int, default=60, help='most handler lines to print')
+    return p
+
+
+def main(argv=None):
+    os.environ['GIT_OPTIONAL_LOCKS'] = '0'
+    a = build().parse_args(argv)
+    try:
+        lines, data, code = a.fn(a)
+    except Fail as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as e:
+        print(f'error: not valid JSON: {e}', file=sys.stderr)
+        return 2
+    try:
+        print(json.dumps(data, separators=(',', ':')) if a.json else '\n'.join(lines))
+    except BrokenPipeError:
+        pass
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())
