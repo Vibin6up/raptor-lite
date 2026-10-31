@@ -74,7 +74,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 ENV_JSON = os.environ.get("RAPTOR_LITE_ENV_JSON") or os.path.join(
     REPO_ROOT, "tools", "regtest", "regtest-env.json"
 )
-RUN_ROOT = os.path.join(CACHE_DIR, "regtest-run")
+# One run root per worktree: worktrees share nothing at runtime. cmd_up's
+# kill_stray_nodes_probe matches raptoreumd cmdlines containing RUN_ROOT, so a
+# shared root made one tree's `regtest up` tear down another tree's nodes.
+RUN_ROOT = os.path.join(CACHE_DIR, "regtest-run", os.path.basename(REPO_ROOT))
 LOG_FILE = os.path.join(RUN_ROOT, "rl_env.log")
 
 NUM_NODES = 5   # 1 controller + 4 smartnodes
