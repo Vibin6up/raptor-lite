@@ -101,6 +101,20 @@ fn version_core_11_fields_smartnode_set() {
 }
 
 #[test]
+fn version_200_byte_subversion_literal_c8() {
+    // A 200-byte subVersion decodes from the literal length byte `C8`
+    // (200 <= 252 stays in Core's 1-byte compact-size form) and re-encodes
+    // byte-identically — our old varint wrote `FD C8 00` for this and
+    // refused to read `C8` back (P3-A4-4D).
+    let p = core_11_fields(&"x".repeat(200), [0u8; 32], 0);
+    // Prefix sits at 4+8+8+30+30+8 = 88.
+    assert_eq!(p[88], 0xC8);
+    let (v, p2) = decode_round_trip(&p);
+    assert_eq!(p2, p);
+    assert_eq!(v.sub_version.as_deref().unwrap().len(), 200);
+}
+
+#[test]
 fn version_truncated_10_fields() {
     // Core's receive chain stops at any absent field: mnauthChallenge
     // present, smartnode bool absent — decodes, round-trips.

@@ -10,6 +10,12 @@ use crate::pmt::PartialMerkleTree;
 /// peer).
 const MAX_COUNT: u64 = 100_000;
 
+/// Core's `MAX_SCRIPT_ELEMENT_SIZE` (src/script/script.h:23 @458a069):
+/// `filteradd` elements over this size get the sender banned
+/// (Misbehaving 100, net_processing.cpp FILTERADD handler). Enforced by
+/// the send path (`rl_spv::scan::TcpScanPeer::add_elements`).
+pub const MAX_SCRIPT_ELEMENT_SIZE: usize = 520;
+
 /// A service address. 24 bytes on the wire (no version byte, unlike the
 /// 25-byte CService form used by `addr`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,37 +317,35 @@ impl Decodable for FilterLoad {
     }
 }
 
-/// `filteradd` (BIP36) payload: a compact-size count of `cs`-prefixed items.
+/// `filteradd` (BIP36) payload: ONE cs-prefixed element. Core reads a
+/// single `vector<unsigned char>` (`vRecv >> vData`) and inserts it —
+/// there is no count (net_processing.cpp, `NetMsgType::FILTERADD`).
+///
+/// Elements over `MAX_SCRIPT_ELEMENT_SIZE` (520) get the sender banned
+/// (Misbehaving 100): the frozen `Encoder` writes any length, so the ban
+/// line is enforced where frames are produced —
+/// `rl_spv::scan::TcpScanPeer::add_elements` rejects them with a typed
+/// `PeerError` before a frame is built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterAdd {
-    /// Raw items as received (each is a compact-size length + bytes on the
-    /// wire).
-    pub items: Vec<Vec<u8>>,
+    /// The element bytes: a 20-byte hash160, a 36-byte outpoint, …
+    pub data: Vec<u8>,
 }
 
 impl Encodable for FilterAdd {
     fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
-        write_compact_size(e, self.items.len() as u64)?;
-        for item in &self.items {
-            e.var_bytes(item);
-        }
+        // Pure wire mapping (the frozen `Encoder` never fails); the
+        // `MAX_SCRIPT_ELEMENT_SIZE` policy is enforced by the send path.
+        write_cs_bytes(e, &self.data);
         Ok(())
     }
 }
 
 impl Decodable for FilterAdd {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
-        let n = read_compact_size(d)?;
-        if n > MAX_COUNT {
-            return Err(DecodeError::Invalid(format!(
-                "filteradd item count {n} exceeds bound"
-            )));
-        }
-        let mut items = Vec::with_capacity(n as usize);
-        for _ in 0..n {
-            items.push(d.var_bytes()?);
-        }
-        Ok(Self { items })
+        Ok(Self {
+            data: read_cs_bytes(d)?,
+        })
     }
 }
 

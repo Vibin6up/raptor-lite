@@ -24,6 +24,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use rl_p2p::cmd::{Command, names};
+use rl_p2p::discovery::MAX_SCRIPT_ELEMENT_SIZE;
 use rl_p2p::discovery::{FilterAdd, GetHeaders, Inv, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
@@ -517,13 +518,27 @@ impl ScanPeer for TcpScanPeer {
         if self.dead {
             return Err(self.dead_error());
         }
-        let add = FilterAdd {
-            items: items.to_vec(),
-        };
-        let mut enc = Encoder::new();
-        add.encode(&mut enc)
-            .map_err(|e| PeerError::Failed(format!("{}: filteradd encode: {e}", self.name)))?;
-        self.send_frame("filteradd", enc.finish())
+        // One `filteradd` frame per element: Core's handler inserts exactly
+        // one `vector<unsigned char>` per message (net_processing.cpp
+        // FILTERADD) — a count-prefixed batch made it insert only the first
+        // length byte (P3-A4-4D).
+        for item in items {
+            if item.len() > MAX_SCRIPT_ELEMENT_SIZE {
+                // Core bans the sender (Misbehaving 100) on anything over
+                // the limit — never send it.
+                return Err(PeerError::Failed(format!(
+                    "{}: filteradd element is {} bytes, over {MAX_SCRIPT_ELEMENT_SIZE} (Core would ban us)",
+                    self.name,
+                    item.len()
+                )));
+            }
+            let add = FilterAdd { data: item.clone() };
+            let mut enc = Encoder::new();
+            add.encode(&mut enc)
+                .map_err(|e| PeerError::Failed(format!("{}: filteradd encode: {e}", self.name)))?;
+            self.send_frame("filteradd", enc.finish())?;
+        }
+        Ok(())
     }
 
     fn next_message(&mut self) -> Option<ScanMessage> {
