@@ -5352,6 +5352,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "rayon",
+ "rl-bls",
  "rl-ghostrider",
  "rl-p2p",
  "rl-primitives",

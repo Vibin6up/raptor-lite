@@ -239,3 +239,26 @@ Action: Rule now (AGENTS.md rule 7): a `Hash256`/`Hash160` always holds
         be recreated; Michael deletes the old test dirs (no card deletes
         data). Signatures are unchanged (approved contract fix,
         2026-10-30).
+
+### 2026-10-30 — special::QuorumCommitment::decode whitelists regtest llmqTypes, rejecting mainnet commitments (card: P3-A1-1)
+Spec:  No spec file prescribes an `llmqType` whitelist for `CFinalCommitment`;
+        spec 08 only requires the quorum root check.
+Core:  develop@458a069 `CFinalCommitment::Serialize` (src/llmq/quorums_commitment.h)
+        writes `m_llmqType` with no value constraint — validity against the
+        network's LLMQ parameters is enforced where the commitment is used,
+        not in the serialization. Mainnet commitments use types 1–4 (seen in
+        the `full_base0_tip.json` vector: llmqType 1).
+FROZEN: `rl-primitives::special::validate_commitment` rejects every
+        `llmqType != 100 && != 101`, so `QuorumCommitment::decode` cannot
+        round-trip a mainnet commitment (the frozen API predates mainnet
+        vectors; its validator was pinned by the regtest vectors of P1-A2).
+Action: `rl-spv::sml::wire_commitment_to_special` builds the commitment as
+        `QuorumCommitment { raw }` after a full structural layout check
+        (`parse_commitment_fields`: version 1|2, exact field consumption,
+        48B fixed quorumPublicKey, 224B tail) — everything `validate_commitment`
+        checks except the type whitelist. The quorum Merkle root check
+        (digest-ascending, vs the coinbase payload root) remains the
+        integrity gate. P1-A2's regtest vectors still pass unchanged; the
+        whitelist stays in the frozen validator for P1-A2's own tests.
+        Future cards needing mainnet commitments must construct via
+        `QuorumCommitment { raw }`, not `decode`.
