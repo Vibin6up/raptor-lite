@@ -4,8 +4,11 @@
 //!
 //! Gating (G0 bans new ignore attributes — these are plain tests that skip with a
 //! printed reason when their precondition is unmet):
-//! - `regtest_wire_capture` runs when `tools/regtest/regtest-env.json`
-//!   (or `$RAPTOR_LITE_ENV_JSON`) exists — i.e. after `cargo xtask regtest up`.
+//! - `regtest_wire_capture` runs only when `RL_WIRE_CAPTURE=1` AND
+//!   `tools/regtest/regtest-env.json` (or `$RAPTOR_LITE_ENV_JSON`) exists. It
+//!   re-captures (deletes and rewrites the regtest corpus), so it must stay out
+//!   of a plain `cargo test` with the harness up — that would rewrite the
+//!   locked corpus and break LOCK.sha256.
 //! - `mainnet_wire_capture` runs only when `RL_WIRE_MAINNET=1`. It talks to
 //!   two explorer-listed smartnodes on port 10226 (network rule), read-only:
 //!   handshake, `getheaders`, `getsporks`, `mempool` (bloom peers only), no
@@ -326,6 +329,12 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
 
 #[test]
 fn regtest_wire_capture() {
+    if std::env::var("RL_WIRE_CAPTURE").as_deref() != Ok("1") {
+        eprintln!(
+            "SKIP regtest_wire_capture: set RL_WIRE_CAPTURE=1 (re-captures the regtest corpus)"
+        );
+        return;
+    }
     if !env_json_path().exists() {
         eprintln!(
             "SKIP regtest_wire_capture: no env at {:?} — run `cargo xtask regtest up`",

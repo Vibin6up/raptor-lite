@@ -5,6 +5,11 @@
 //! *next*, observed on the live harness (`role: smartnode`; node-side facts via
 //! `cargo xtask regtest` verbs and direct RPC). Skips when the env is down.
 //!
+//! Corpus recording (hex captures + `wire_effect_manifest.json`) is opt-in via
+//! `RL_WIRE_CAPTURE=1`: the per-command proofs run on every run, but unflagged
+//! runs must not rewrite the locked corpus under a plain `cargo test`
+//! (same gating as `regtest_wire_capture`; `RL_WIRE_MAINNET` is the mainnet analog).
+//!
 //! Per-command proofs land in `docs/spec/WIRE-AUDIT.md` (each row's verdict +
 //! evidence) and in `test-vectors/wire/regtest/wire_effect_manifest.json`.
 //! New inbound frames — `isdlock`/`clsig` returned for announced lock hashes
@@ -72,9 +77,15 @@ fn env_json_path() -> PathBuf {
         .unwrap_or_else(|_| repo_root().join("tools/regtest/regtest-env.json"))
 }
 
+fn capture_enabled() -> bool {
+    std::env::var("RL_WIRE_CAPTURE").as_deref() == Ok("1")
+}
+
 fn regtest_wire_dir() -> PathBuf {
     let d = repo_root().join("test-vectors/wire/regtest");
-    std::fs::create_dir_all(&d).expect("mkdir wire dir");
+    if capture_enabled() {
+        std::fs::create_dir_all(&d).expect("mkdir wire dir");
+    }
     d
 }
 
@@ -173,7 +184,7 @@ impl Conn {
     fn save(&mut self, frame: &Frame) {
         let name = frame.command.as_str();
         let n = self.counters.get(name).copied().unwrap_or(0);
-        if n < 8 {
+        if capture_enabled() && n < 8 {
             let path = self.dir.join(format!("{name}-{n}.hex"));
             std::fs::write(&path, format!("{}\n", to_hex(&frame.payload))).expect("write hex");
             println!(
@@ -1302,11 +1313,15 @@ fn regtest_wire_effect() {
         }
     });
     let mp = dir.join("wire_effect_manifest.json");
-    std::fs::write(
-        &mp,
-        serde_json::to_string_pretty(&manifest).expect("manifest json"),
-    )
-    .expect("write manifest");
-    println!("  manifest -> {}", mp.display());
+    if capture_enabled() {
+        std::fs::write(
+            &mp,
+            serde_json::to_string_pretty(&manifest).expect("manifest json"),
+        )
+        .expect("write manifest");
+        println!("  manifest -> {}", mp.display());
+    } else {
+        eprintln!("  (corpus/manifest write off — set RL_WIRE_CAPTURE=1 to record frames)");
+    }
     println!("regtest_wire_effect: all outbound effects proven");
 }
