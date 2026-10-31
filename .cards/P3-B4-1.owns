@@ -1,0 +1,9 @@
+# P3-B4-1 — rl-core queries over the ledger (rows 526/531/536/541/574 + TxStatus contract change)
+
+crates/rl-core/src/**
+crates/rl-core/tests/queries.rs
+docs/spec/P1-CHECKLIST.md
+# no rl-cli changes needed: no `api::TxStatus` matches exist outside rl-core
+# (grep verified 2026-10-31); the card's rl-cli glob covers match arms only.
+# the owns file itself (P0-01 precedent):
+.cards/P3-B4-1.owns

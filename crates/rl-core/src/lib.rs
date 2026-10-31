@@ -9,6 +9,7 @@
 pub mod api;
 pub mod broadcast;
 mod core;
+mod queries;
 mod send;
 mod wallet_runtime;
 

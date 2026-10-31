@@ -36,11 +36,6 @@ corresponding rows when it lands.
 |---|---|---|
 | 492 | `Core::subscribe` (broadcast receiver) | P3-B4 |
 | 497 | `Core::snapshot` (cached balances/sync/tip/peers) | P3-B4 |
-| 526 | `Core::history` | P3-B4 |
-| 531 | `Core::tx_detail` | P3-B4 |
-| 536 | `Core::assets` | P3-B4 |
-| 541 | `Core::futures` | P3-B4 |
-| 574 | `Core::set_settings` | P3-B4 |
 
 ## Summary by owning card
 
