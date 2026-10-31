@@ -5351,6 +5351,7 @@ name = "rl-spv"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rand 0.10.3",
  "rayon",
  "rl-bls",
  "rl-ghostrider",
@@ -5383,8 +5384,11 @@ version = "0.0.0"
 dependencies = [
  "bip39",
  "bitcoin",
+ "proptest",
  "rand 0.10.3",
  "rl-primitives",
+ "rl-store",
+ "rusqlite",
  "secp256k1",
  "serde_json",
  "thiserror 2.0.21",

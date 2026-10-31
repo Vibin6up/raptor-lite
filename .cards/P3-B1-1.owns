@@ -1,0 +1,8 @@
+# P3-B1-1 — ledger core: migration, events, Final rule, balances
+crates/rl-wallet/src/ledger/**
+crates/rl-wallet/Cargo.toml
+crates/rl-store/src/migrations/**
+crates/rl-store/tests/migrations.rs
+crates/rl-wallet/tests/ledger_core.rs
+.cards/P3-B1-1.owns
+Cargo.lock
