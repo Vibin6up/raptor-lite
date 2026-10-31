@@ -1,0 +1,6 @@
+# P3-B3-1 — tx builder and signer (rl-wallet, pure)
+
+crates/rl-wallet/src/builder/**
+crates/rl-wallet/tests/builder.rs
+# the owns file itself (P0-01 precedent):
+.cards/P3-B3-1.owns
