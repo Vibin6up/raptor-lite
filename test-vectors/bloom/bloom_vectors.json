@@ -150,7 +150,7 @@
    "key": {
     "wif": "L3qYZBKqTfZPmd4ieN5gPkRYnKr1iBZZ3gfxiefYC223eZaGwWPe",
     "line": 88,
-    "note": "Core derives the compressed pubkey via DecodeSecret + GetPubKey (lines 89-90) and inserts it plus pubkey.GetID() (lines 94-96). GetID is a uint160 = Raptoreum CHash160 of the pubkey bytes, which is RIPEMD160(SHA256(x)) with a SINGLE SHA-256 pass (src/hash.h CHash160 @458a069 \u2014 unlike Bitcoin's double SHA-256). The recorded 33-byte pubkey and 20-byte GetID are transcribed from the WIF at line 88 (independent secp256k1 point multiply + RIPEMD160(SHA256), cross-checked against rl-primitives' single-SHA256 hash160); a wrong recording fails the byte-exact serialize assertion against Core's expected hex.",
+    "note": "Core derives the compressed pubkey via DecodeSecret + GetPubKey (lines 89-90) and inserts it plus pubkey.GetID() (lines 94-96). GetID is a uint160 = Raptoreum CHash160 of the pubkey bytes, : RIPEMD160(SHA256(x)) \u2014 the same single-SHA-256 construction as Bitcoin's CHash160 (the double SHA-256 lives in CHash256/Hash256, a different function; src/hash.h CHash160 @458a069). The recorded 33-byte pubkey and 20-byte GetID are transcribed from the WIF at line 88 (independent secp256k1 point multiply + RIPEMD160(SHA256), cross-checked against rl-primitives' hash160); a wrong recording fails the byte-exact serialize assertion against Core's expected hex.",
     "pubkey_compressed_hex": "03482d39404dfef37f14e826a37719035cad42c8c95c86d9eded3dabd50f139565",
     "hash160_hex": "d98ca472746cb9b87c87c27ae86bb71bb500e978"
    },

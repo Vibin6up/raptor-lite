@@ -13,14 +13,19 @@
 //!   that builds the rl-p2p [`rl_p2p::FilterLoad`] payload.
 //!
 //! Raptor Lite uses [`BLOOM_UPDATE_NONE`] and inserts its own outpoints
-//! (PLAN §5.8); P3-A4-2 builds the scan privacy policy on top of this
-//! filter.
+//! (PLAN §5.8); [`policy`] delivers the scan privacy policy on top of this
+//! filter (P3-A4-2).
 //!
 //! Byte-exactness is pinned by `test-vectors/bloom/` (Core's own test
 //! cases from `src/test/bloom_tests.cpp` and `src/test/hash_tests.cpp`,
 //! asserted in `tests/bloom_vectors.rs`).
 
 use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
+
+/// Scan privacy policy (P3-A4-2; PLAN §5.8): [`policy::WatchSet`],
+/// [`policy::partition`] (per-peer shares + decoys), [`policy::load`] (fresh
+/// random nTweak per load) and [`policy::reload_due`].
+pub mod policy;
 
 /// `0xFBA4C795` — "chosen as it guarantees a reasonable bit difference
 /// between nHashNum values" (src/bloom.cpp @458a069).
