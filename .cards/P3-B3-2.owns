@@ -1,0 +1,15 @@
+# P3-B3-2 — draft/confirm + broadcast (rl-core rows 553/558/567)
+
+crates/rl-core/src/**
+crates/rl-core/Cargo.toml
+crates/rl-core/tests/send.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/lib.rs
+docs/spec/P1-CHECKLIST.md
+docs/spec/ERRATA.md
+Cargo.lock
+# B3-1's lines (same branch; B3-1's files ride along):
+crates/rl-wallet/src/builder/**
+crates/rl-wallet/tests/builder.rs
+# the owns file itself (P0-01 precedent):
+.cards/P3-B3-2.owns

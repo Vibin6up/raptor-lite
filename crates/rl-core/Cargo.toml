@@ -21,6 +21,19 @@ rl-store = { path = "../rl-store", version = "0.0.0" }
 # B1 exposes the raw connection for wallet-lane CRUD (rl-store db.rs);
 # rusqlite is the allowlisted workspace dep B1 pins — no new external crate.
 rusqlite = { workspace = true }
+# P3-B3-2: the broadcast network side (PLAN §5.9). rl-core wraps it behind
+# its Broadcaster trait; layering allows rl-core → rl-spv (xtask deps-check).
+rl-spv = { path = "../rl-spv", version = "0.0.0" }
+
+[dev-dependencies]
+# P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# P3-B3-2: the send E2E parses regtest RPC JSON.
+serde_json = { workspace = true }
+# P3-B3-2: the ledger test helper feeds funding txs (B1's store).
+rl-wallet = { path = "../rl-wallet", version = "0.0.0" }
+# P3-B3-2: wire types the ledger test helper constructs (RawTx & co).
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 
 [lints]
 workspace = true

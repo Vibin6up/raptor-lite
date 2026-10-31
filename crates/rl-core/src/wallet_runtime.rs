@@ -45,7 +45,7 @@ const CHAIN_INTERNAL: i64 = 1;
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
     cfg: CoreConfig,
-    params: Params,
+    pub(crate) params: Params,
     /// `<data_dir>/<chain>` (e.g. `~/.local/share/raptorlite/regtest`).
     chain_dir: PathBuf,
     /// `<chain_dir>/wallets` — one `<name>.sqlite` per wallet (B1).
@@ -54,25 +54,25 @@ pub(crate) struct CoreRuntime {
     /// Loaded vault secrets (zeroized on drop) — `Some` iff unlocked.
     secrets: Option<VaultSecrets>,
     /// HD keychain rebuilt from the vault mnemonic (B2); `None` while locked.
-    keychain: Option<Keychain>,
+    pub(crate) keychain: Option<Keychain>,
     /// WIF-imported keys (B2 pseudo-account, via B3); `None` while locked.
     imported: Option<ImportedAccount>,
     /// Gap policy for the default account; feeds the scan window P3 wires.
-    gap: GapPolicy,
+    pub(crate) gap: GapPolicy,
     /// Drafts awaiting `confirm` (api.rs row 553 → 567): id → inputs +
     /// outputs the B3-1 builder signs.
-    drafts: HashMap<DraftId, crate::send::StoredDraft>,
+    pub(crate) drafts: HashMap<DraftId, crate::send::StoredDraft>,
     /// Next draft id handed out (monotonic within the process).
-    next_draft_id: u64,
+    pub(crate) next_draft_id: u64,
     /// The broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9);
     /// wired at runtime via [`crate::core::set_broadcaster`] (the frozen
     /// `CoreConfig` carries no p2p peer list).
-    broadcaster: Option<Arc<dyn crate::broadcast::Broadcaster>>,
+    pub(crate) broadcaster: Option<Arc<dyn crate::broadcast::Broadcaster>>,
     // Public material (survives lock — rebuildable from the xpub row).
     /// Account-xpub derived addresses (valid while locked).
     watch_only: Option<WatchOnly>,
     /// The open wallet database (B1) — `None` until a wallet exists.
-    db: Option<WalletDb>,
+    pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
     wallet_name: Option<String>,
     /// Broadcast event stream (initial sync state published on start).

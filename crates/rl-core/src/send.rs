@@ -29,9 +29,10 @@ use rl_wallet::ledger::{Ledger, LedgerError};
 use rl_wallet::keys::Keychain;
 use rl_store::WalletDb;
 
-use crate::api::{Address, CoreError, Draft, DraftId, SendRequest};
+use crate::api::{CoreError, Draft, DraftId, SendRequest};
 use crate::broadcast::Broadcaster;
 use crate::wallet_runtime::CoreRuntime;
+use crate::Address;
 
 /// Default BIP44 account (wallet 0).
 const ACCOUNT: u32 = 0;
@@ -66,7 +67,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // 1. Coins: the ledger's spendable utxos (read-only open on the same
     //    WAL file; the handle is dropped before any write path).
     let db_path = db.path();
-    let ledger = Ledger::open(&db_path, rt.params).map_err(|e: LedgerError| {
+    let ledger = Ledger::open(db_path, rt.params).map_err(|e: LedgerError| {
         CoreError::Other(format!("ledger open: {e}"))
     })?;
     let views = ledger.utxos().map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?;
@@ -74,7 +75,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
 
     // 2. Fee rate (sat/vB): request > settings > NORMAL preset.
-    let sat_vb = req.fee_rate_sats_per_vb.or_else(|| settings_fee(db)?);
+    let sat_vb = match req.fee_rate_sats_per_vb {
+        Some(v) => Some(v),
+        None => settings_fee(db)?,
+    };
     let rate = match sat_vb {
         Some(0) => {
             return Err(CoreError::Other(
@@ -123,7 +127,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
                 ))
             })?;
         inputs.push(SpendInput {
-            outpoint: c.outpoint.clone(),
+            outpoint: c.outpoint,
             value: c.amount_sat,
             prev_script: script.clone(),
             key_path,
@@ -308,7 +312,9 @@ fn keymap(
     let mut map: HashMap<String, rl_wallet::builder::KeyPath> = HashMap::new();
     for internal in [false, true] {
         let chain: i64 = if internal { 1 } else { 0 };
-        let top = max_idx(chain)? as u64 + 1 + SCAN_GAP as u64;
+        let m = max_idx(chain)?;
+        // Empty chain (m == -1): scan 0..SCAN_GAP; else 0..=stored max + gap.
+        let top = (if m < 0 { 0 } else { m + 1 }) as u64 + SCAN_GAP as u64;
         for idx in 0..top {
             let addr = keychain
                 .address(ACCOUNT, internal, idx as u32, &rt.params)
