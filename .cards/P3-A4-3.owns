@@ -1,0 +1,4 @@
+# P3-A4-3 — rl-spv scanner core over a ScanPeer trait (in-memory tests)
+crates/rl-spv/src/scan/**
+crates/rl-spv/tests/scan_core.rs
+.cards/P3-A4-3.owns

@@ -1,0 +1,68 @@
+//! The [`ScanPeer`] abstraction the scanner core runs over (P3-A4-3).
+//!
+//! The scanner never touches sockets: it drives any implementation of
+//! [`ScanPeer`] (PLAN §5.8 "no sockets yet"). The in-memory peers used by
+//! `tests/scan_core.rs` implement this trait directly; A4-4 wires the real
+//! rl-p2p session behind it.
+//!
+//! A peer is a BIP37 scan peer: it accepts a `filterload`, answers
+//! `getdata` of `MSG_FILTERED_BLOCK` heights with `merkleblock` payloads,
+//! answers `getdata` of txids with `tx` / `notfound`, and pushes `tx`
+//! messages that its filter matched.
+
+use rl_p2p::MerkleBlock;
+use rl_primitives::hash::Hash256;
+use rl_primitives::tx::RawTx;
+
+use crate::bloom::BloomFilter;
+
+/// Why a peer operation failed. Transport-agnostic: the real A4-4
+/// adapter maps session errors into this.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PeerError {
+    /// The peer could not perform the operation (connect, send, or the
+    /// peer rejected the request).
+    #[error("peer operation failed: {0}")]
+    Failed(String),
+}
+
+/// One message the scanner can receive from a scan peer. The variants
+/// mirror the wire messages a BIP37 scan peer produces.
+#[derive(Clone, Debug)]
+pub enum ScanMessage {
+    /// A `merkleblock` payload (BIP37) for one requested height.
+    MerkleBlock(MerkleBlock),
+    /// A full `tx` message (a filter match the peer delivers, or the
+    /// answer to a txid re-request).
+    Tx(RawTx),
+    /// A `notfound` response naming a txid the peer will not deliver
+    /// (pruned, or withheld).
+    NotFound(Hash256),
+}
+
+/// A BIP37 scan peer as seen by the scanner (PLAN §5.8 pipeline).
+///
+/// Implementations must deliver messages deterministically:
+/// `next_message` returns the next message that is pending *right now*
+/// (`None` = nothing pending at this instant; the driver decides when to
+/// poll again).
+pub trait ScanPeer {
+    /// Install the peer's bloom filter (`filterload`). Called on connect,
+    /// after every ban-triggered reload, and on every 500 scanned blocks
+    /// (PLAN §5.8).
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError>;
+
+    /// Request `MSG_FILTERED_BLOCK`s for these heights (`getdata`).
+    /// Heights are a contiguous batch of at most [`super::scanner::BATCH_SIZE`]
+    /// (500); the peer must answer each with one `merkleblock`.
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError>;
+
+    /// Request specific txids (`getdata` `MSG_TX`) — the re-request path
+    /// for a matched txid that a peer never delivered (PLAN §5.8:
+    /// "Txs listed in the PMT but not delivered are re-requested from
+    /// another peer").
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError>;
+
+    /// The next message pending from this peer, if any.
+    fn next_message(&mut self) -> Option<ScanMessage>;
+}
