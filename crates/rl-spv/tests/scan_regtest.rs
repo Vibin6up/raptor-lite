@@ -9,8 +9,13 @@
 //! 2. 300 mined blocks (plus any confirmation retries); while mining, the
 //!    wallet (node 0) sends 1–3 payments to random addresses of the set,
 //!    and periodically self-spends one of its watched coins to a fresh
-//!    non-watched address (those spends are only findable via the
-//!    `filteradd` the scanner issues for each received coin);
+//!    non-watched address. Those spends pay only non-watched addresses,
+//!    so a filter can match them only on our own outpoint: pass 1's
+//!    `filteradd` lands after the block requests for the minting blocks
+//!    are already in flight and misses them, so nothing relies on its
+//!    timing — the scanner's pass 2 (a rescan from the lowest mint
+//!    height with fresh filters holding the minted outpoints) is what
+//!    finds them (P3-A4-4C);
 //! 3. the scanner runs over the whole chain from height 0 through the
 //!    tip on three real [`rl_spv::scan::tcp::TcpScanPeer`] connections
 //!    (nodes 0–2 — 1 and 2 serve PMT fine without a wallet; if a
@@ -623,6 +628,11 @@ fn scan_regtest_acceptance() {
         .iter()
         .filter(|(_, t)| found.contains(t.as_str()))
         .count();
+    for (h, t) in &scenario.self_spends {
+        if !found.contains(t.as_str()) {
+            eprintln!("MISSING self-spend {t} (mined @ scenario block {h})");
+        }
+    }
     // Bloom false positives: found, but neither an oracle receive nor an
     // expected self-spend.
     let fp_noise: Vec<String> = found
@@ -637,9 +647,13 @@ fn scan_regtest_acceptance() {
         .flat_map(Vec::as_slice)
         .map(|(_, v)| *v as f64 / 1e8)
         .sum();
+    // Pass 2 must have found every self-spend (the pass-1 `filteradd`
+    // cannot — see the header): the verdict is FAIL unless the counts
+    // match, in addition to the receive cross-check above.
+    let self_spends_ok = self_spend_hits == scenario.self_spends.len();
 
     let result = serde_json::json!({
-        "card": "P3-A4-4B",
+        "card": "P3-A4-4C",
         "scan_peers": 3,
         "addresses": scenario.addresses.len(),
         "blocks_mined": scenario.end_height - scenario.start_height,
@@ -647,7 +661,7 @@ fn scan_regtest_acceptance() {
         "tip_height": tip,
         "payments": scenario.payments,
         "self_spends_sent": scenario.self_spends.len(),
-        "self_spends_found_via_filteradd": self_spend_hits,
+        "self_spends_found": self_spend_hits,
         "oracle_receives": scenario.oracle.len(),
         "distinct_txs_found": found.len(),
         "receives_to_watched": receives.values().map(Vec::len).sum::<usize>(),
@@ -655,7 +669,11 @@ fn scan_regtest_acceptance() {
         "unsolicited_txs": unsolicited,
         "missing": missing,
         "fp_noise": fp_noise,
-        "verdict": if missing.is_empty() { "PASS" } else { "FAIL" },
+        "verdict": if missing.is_empty() && self_spends_ok {
+            "PASS"
+        } else {
+            "FAIL"
+        },
     });
     let text = serde_json::to_string_pretty(&result).unwrap_or_default();
     eprintln!("RESULT:\n{text}");
@@ -666,8 +684,10 @@ fn scan_regtest_acceptance() {
     }
 
     assert!(
-        missing.is_empty(),
-        "scan missed {} oracle receives: {missing:?}",
-        missing.len()
+        missing.is_empty() && self_spends_ok,
+        "scan incomplete: {} missing receives {missing:?}, self_spends_found {}/{}",
+        missing.len(),
+        self_spend_hits,
+        scenario.self_spends.len()
     );
 }

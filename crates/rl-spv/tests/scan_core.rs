@@ -16,7 +16,7 @@ use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::{PartialMerkleTree, merkle_root};
-use rl_primitives::tx::{OutPoint, RawTx};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
 use rl_primitives::{Decodable, Encodable};
 
 use rl_spv::bloom::BloomFilter;
@@ -911,4 +911,348 @@ fn constructor_edges() {
         ),
         Err(rl_spv::scan::ScanError::NoHeaders { start: 0 })
     ));
+}
+
+// --------------------------------------------------------------------
+// P3-A4-4C — second pass over minted outpoints
+// --------------------------------------------------------------------
+
+/// A bare P2PKH `scriptPubKey` for `h160` (25 bytes).
+fn p2pkh_script(h160: &[u8; 20]) -> Vec<u8> {
+    let mut s = vec![0x76, 0xa9, 0x14];
+    s.extend_from_slice(h160);
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
+/// The BIP37 match Core applies to a block: an output P2PKH hash160 or
+/// an input outpoint (36-byte wire form) is in the filter.
+fn filter_matches(filter: &BloomFilter, tx: &RawTx) -> bool {
+    for out in &tx.outputs {
+        if rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+            .is_some_and(|h| filter.contains(h.as_bytes()))
+        {
+            return true;
+        }
+    }
+    for inp in &tx.inputs {
+        let mut e = Encoder::new();
+        if inp.prev_out.encode(&mut e).is_ok() && filter.contains(&e.finish()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A stateful in-memory [`ScanPeer`] modelling the BIP37 timing gap
+/// (P3-A4-4C): a requested block is matched against the filter this peer
+/// holds *at request time* — the node filters the block when it receives
+/// the `getdata`, so a coin that arrived after the request is never
+/// re-filtered for that request — and the session stays alive between
+/// passes (like an idle TCP socket: `exhausted` is always false, so a
+/// drained queue is not a death).
+struct FilterPeer {
+    log: Arc<Mutex<PeerLog>>,
+    chain: Vec<Block>,
+    filter: Option<BloomFilter>,
+    queue: std::collections::VecDeque<ScanMessage>,
+}
+
+impl FilterPeer {
+    fn new(chain: Vec<Block>) -> (Self, Arc<Mutex<PeerLog>>) {
+        let log = Arc::new(Mutex::new(PeerLog::default()));
+        (
+            Self {
+                log: log.clone(),
+                chain,
+                filter: None,
+                queue: std::collections::VecDeque::new(),
+            },
+            log,
+        )
+    }
+}
+
+impl ScanPeer for FilterPeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().filters.push(filter.to_bytes());
+        self.filter = Some(filter.clone());
+        Ok(())
+    }
+
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested.push(heights.to_vec());
+        for &h in heights {
+            let block = &self.chain[h as usize];
+            // Match against the filter held at this moment: a spend of a
+            // coin minted after this request is invisible to this response.
+            let matched: Vec<usize> = match &self.filter {
+                Some(f) => block
+                    .txs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tx)| filter_matches(f, tx))
+                    .map(|(i, _)| i)
+                    .collect(),
+                None => Vec::new(),
+            };
+            self.queue
+                .push_back(ScanMessage::MerkleBlock(merkleblock(block, &matched)));
+            for i in &matched {
+                self.queue.push_back(ScanMessage::Tx(block.txs[*i].clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested_txs.push(txids.to_vec());
+        Ok(())
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().added.extend_from_slice(items);
+        Ok(())
+    }
+
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.queue.pop_front()
+    }
+
+    /// A live socket stays open between passes; only a real disconnect
+    /// (modelled by `dead`) ends the session.
+    fn exhausted(&self) -> bool {
+        false
+    }
+}
+
+/// Build `n` blocks where height `h` carries `extras[h]` extra txs
+/// (merkle roots and prev-links recomputed, so the chain verifies).
+fn chain_with_extras(n: u64, extras: &[Vec<RawTx>]) -> Vec<Block> {
+    assert_eq!(n as usize, extras.len());
+    let mut prev = Hash256::ZERO;
+    let mut blocks = Vec::with_capacity(n as usize);
+    for (h, ex) in extras.iter().enumerate() {
+        let mut txs: Vec<RawTx> = (0..2u32).map(|i| make_tx((h as u32) * 1000 + i)).collect();
+        txs.extend_from_slice(ex);
+        let ids: Vec<Hash256> = txs.iter().map(|t| t.txid()).collect();
+        let header = BlockHeader {
+            version: 3,
+            prev_block: prev,
+            merkle_root: merkle_root(&ids),
+            time: NOW + h as u32,
+            bits: 0x1d00_ffff,
+            nonce: h as u32,
+        };
+        prev = header.hash();
+        blocks.push(Block { header, txs, ids });
+    }
+    blocks
+}
+
+/// Second pass (P3-A4-4C): funding pays the watched hash160 at h=3 and a
+/// spend of it lands at h=4 — one batch covers both. Pass 1 finds the
+/// funding (hash160 matches whatever the timing) but its filter cannot
+/// match the spend, whose outpoint was only minted mid-scan; the minted
+/// outpoint joins the `WatchSet`, and pass 2 rescans from the mint
+/// height with a fresh filter that holds it. The sink sees each tx once
+/// across both passes; `Done` fires once; progress events don't repeat.
+#[test]
+fn second_pass_finds_spend_missed_by_filter_timing() {
+    let funding = RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: vec![TxOut {
+            value: 1_000_000_000,
+            script: p2pkh_script(&[1u8; 20]),
+        }],
+        nlocktime: 111,
+        extra_payload: Vec::new(),
+    };
+    let spend = RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: funding.txid(),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 990_000_000,
+            script: p2pkh_script(&[9u8; 20]), // pays a non-watched address
+        }],
+        nlocktime: 222,
+        extra_payload: Vec::new(),
+    };
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); 8];
+    extras[3].push(funding.clone());
+    extras[4].push(spend.clone());
+    // Deterministic: one fresh copy per owner (Block is not Clone).
+    let header_blocks = chain_with_extras(8, &extras);
+
+    let (a, alog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let (b, blog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let watch = WatchSet {
+        hash160s: vec![Hash160::from_stored([1u8; 20])],
+        outpoints: Vec::new(),
+    };
+
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&header_blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    // Each tx exactly once across both passes (the funding is re-matched
+    // in pass 2 but must not be re-delivered).
+    let txs: Vec<&RawTx> = sink
+        .0
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Tx { tx, .. } => Some(tx),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(txs.len(), 2, "funding + spend, each once: {txs:?}");
+    assert_eq!(
+        txs.iter().filter(|t| **t == &funding).count(),
+        1,
+        "funding delivered once"
+    );
+    assert_eq!(
+        txs.iter().filter(|t| **t == &spend).count(),
+        1,
+        "spend found in pass 2, delivered once"
+    );
+    assert!(
+        sink.0.iter().any(|ev| match ev {
+            ScanEvent::Tx {
+                tx,
+                height,
+                block_hash: _,
+            } => {
+                tx.txid() == spend.txid() && *height == 4
+            }
+            _ => false,
+        }),
+        "spend at h=4"
+    );
+
+    // Progress events: pass 1's heights only — pass 2 is silent, no
+    // backwards motion.
+    let progresses: Vec<u64> = sink
+        .0
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progresses, (0..8).collect::<Vec<_>>());
+    // Done fires exactly once, after the last pass.
+    assert_eq!(
+        sink.0
+            .iter()
+            .filter(|ev| matches!(ev, ScanEvent::Done))
+            .count(),
+        1
+    );
+    // Fresh filter on the live peers in pass 2: two loads per peer, the
+    // second one different (new nTweak), and the pass-2 range starts at
+    // the mint height (3), not the scan start.
+    for (name, log) in [("a", &alog), ("b", &blog)] {
+        // One guard for the whole body: two `log.lock()`s in a single
+        // expression would self-deadlock (temporaries live to end of
+        // statement; std::sync::Mutex is not reentrant).
+        let g = log.lock().unwrap();
+        assert_eq!(g.filters.len(), 2, "{name}: 2 filterloads");
+        assert_ne!(
+            g.filters[0], g.filters[1],
+            "{name}: pass 2 uses a fresh tweak"
+        );
+        assert_eq!(
+            g.requested[0],
+            (0..8).collect::<Vec<_>>(),
+            "{name}: pass 1 covers the whole range"
+        );
+        assert_eq!(
+            g.requested[1],
+            (3..8).collect::<Vec<_>>(),
+            "{name}: pass 2 rescans from the mint height"
+        );
+    }
+    // Pass 1's filteradd stays: the minted outpoint (36-byte wire form)
+    // was pushed to the live peers even though pass 1 could not use it.
+    let mut e = Encoder::new();
+    OutPoint {
+        txid: funding.txid(),
+        vout: 0,
+    }
+    .encode(&mut e)
+    .unwrap();
+    let wire = e.finish();
+    assert_eq!(wire.len(), 36);
+    assert!(
+        alog.lock().unwrap().added.contains(&wire),
+        "a: filteradd carried the minted outpoint"
+    );
+    assert!(blog.lock().unwrap().added.contains(&wire), "b: ditto");
+}
+
+/// No minted outpoints → no second pass (P3-A4-4C): the wallet watched a
+/// lone outpoint nothing in the range spent, so pass 1 mints nothing and
+/// the scan ends after a single load per peer.
+#[test]
+fn no_minted_outpoints_no_second_pass() {
+    let (a, alog) = FilterPeer::new(build_chain(8));
+    let (b, blog) = FilterPeer::new(build_chain(8));
+    let watch = WatchSet {
+        hash160s: Vec::new(),
+        outpoints: vec![OutPoint {
+            txid: Hash256::from_stored([7u8; 32]),
+            vout: 0,
+        }],
+    };
+
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&build_chain(8)),
+        vec![Box::new(a), Box::new(b)],
+        watch,
+        StdRng::seed_from_u64(9),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    for (name, log) in [("a", &alog), ("b", &blog)] {
+        assert_eq!(log.lock().unwrap().filters.len(), 1, "{name}: single load");
+        assert_eq!(
+            log.lock().unwrap().requested.len(),
+            1,
+            "{name}: single batch, no rescan"
+        );
+        assert_eq!(log.lock().unwrap().requested[0], (0..8).collect::<Vec<_>>());
+    }
+    assert!(
+        sink.0.iter().all(|ev| !matches!(ev, ScanEvent::Tx { .. })),
+        "nothing matched"
+    );
+    assert_eq!(
+        sink.0
+            .iter()
+            .filter(|ev| matches!(ev, ScanEvent::Done))
+            .count(),
+        1
+    );
 }

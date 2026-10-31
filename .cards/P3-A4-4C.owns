@@ -1,0 +1,19 @@
+# P3-A4-4C — find every spend: a second pass over minted outpoints
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/**
+crates/rl-p2p/src/cs.rs
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/peer/transport.rs
+crates/rl-p2p/tests/**
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+docs/spec/ERRATA.md
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns
+.cards/P3-A4-4A.owns
+.cards/P3-A4-4B.owns
+.cards/P3-A4-4C.owns
