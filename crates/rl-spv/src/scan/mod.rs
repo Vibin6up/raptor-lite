@@ -25,6 +25,6 @@ pub mod scanner;
 pub use headers::{HeaderProvider, MemoryHeaders};
 pub use peer::{PeerError, ScanMessage, ScanPeer};
 pub use scanner::{
-    BATCH_SIZE, BAN_DURATION_SECS, MAX_INFLIGHT_BATCHES, MAX_SCAN_PEERS, ScanError, ScanEvent,
+    BAN_DURATION_SECS, BATCH_SIZE, MAX_INFLIGHT_BATCHES, MAX_SCAN_PEERS, ScanError, ScanEvent,
     ScanSink, Scanner, VecSink,
 };

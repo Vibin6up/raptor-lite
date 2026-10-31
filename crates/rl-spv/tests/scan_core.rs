@@ -7,23 +7,21 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use rand::rngs::StdRng;
 use rand::SeedableRng;
+use rand::rngs::StdRng;
 
 use rl_p2p::MerkleBlock;
 use rl_p2p::pmt::PartialMerkleTree as WirePmt;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
-use rl_primitives::merkle::{merkle_root, PartialMerkleTree};
+use rl_primitives::merkle::{PartialMerkleTree, merkle_root};
 use rl_primitives::tx::{OutPoint, RawTx};
 use rl_primitives::{Decodable, Encodable};
 
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::WatchSet;
-use rl_spv::scan::{
-    ScanEvent, ScanMessage, ScanPeer, VecSink, BATCH_SIZE, BAN_DURATION_SECS,
-};
+use rl_spv::scan::{BAN_DURATION_SECS, BATCH_SIZE, ScanEvent, ScanMessage, ScanPeer, VecSink};
 
 /// Unix clock used by the tests.
 const NOW: u32 = 1_700_000_000;
@@ -60,9 +58,7 @@ fn build_chain(n: u64) -> Vec<Block> {
     let mut prev = Hash256::ZERO;
     let mut blocks = Vec::with_capacity(n as usize);
     for h in 0..n {
-        let txs: Vec<RawTx> = (0..2u32)
-            .map(|i| make_tx((h as u32) * 1000 + i))
-            .collect();
+        let txs: Vec<RawTx> = (0..2u32).map(|i| make_tx((h as u32) * 1000 + i)).collect();
         let ids: Vec<Hash256> = txs.iter().map(|t| t.txid()).collect();
         let header = BlockHeader {
             version: 3,
@@ -128,11 +124,7 @@ fn merkleblock(block: &Block, matched: &[usize]) -> MerkleBlock {
 /// Match (first tx) only at `target`, otherwise match nothing — a
 /// `&'static [usize]` so call sites avoid array-type mismatches.
 fn matched_at(h: u64, target: u64) -> &'static [usize] {
-    if h == target {
-        &[0]
-    } else {
-        &[]
-    }
+    if h == target { &[0] } else { &[] }
 }
 
 /// Forge a PMT: corrupt the first stored hash (or the count if none).
@@ -151,7 +143,10 @@ fn corrupt(m: MerkleBlock) -> MerkleBlock {
 /// The wallet's watch set for these tests.
 fn watch_set() -> WatchSet {
     WatchSet {
-        hash160s: vec![Hash160::from_stored([1u8; 20]), Hash160::from_stored([2u8; 20])],
+        hash160s: vec![
+            Hash160::from_stored([1u8; 20]),
+            Hash160::from_stored([2u8; 20]),
+        ],
         outpoints: vec![OutPoint {
             txid: Hash256::from_stored([7u8; 32]),
             vout: 0,
@@ -203,24 +198,13 @@ impl ScanPeer for MemPeer {
         Ok(())
     }
 
-    fn request_filtered_blocks(
-        &mut self,
-        heights: &[u64],
-    ) -> Result<(), rl_spv::scan::PeerError> {
-        self.log
-            .lock()
-            .unwrap()
-            .requested
-            .push(heights.to_vec());
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested.push(heights.to_vec());
         Ok(())
     }
 
     fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
-        self.log
-            .lock()
-            .unwrap()
-            .requested_txs
-            .push(txids.to_vec());
+        self.log.lock().unwrap().requested_txs.push(txids.to_vec());
         Ok(())
     }
 
@@ -252,12 +236,18 @@ fn happy_path_two_peers() {
     // A lists the first tx of block 2; B lists the second tx of block 5.
     for h in 0..7u64 {
         let matched: &[usize] = if h == 2 { &[0] } else { &[] };
-        a.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], matched)));
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            matched,
+        )));
         if h == 2 {
             a.enqueue(ScanMessage::Tx(t20.clone()));
         }
         let bmatch: &[usize] = if h == 5 { &[1] } else { &[] };
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], bmatch)));
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            bmatch,
+        )));
     }
     b.enqueue(ScanMessage::Tx(t51.clone()));
 
@@ -315,7 +305,10 @@ fn happy_path_two_peers() {
     assert_eq!(blog.lock().unwrap().requested, vec![heights(0..7)]);
     assert_eq!(alog.lock().unwrap().filters.len(), 1);
     assert_eq!(blog.lock().unwrap().filters.len(), 1);
-    assert_ne!(alog.lock().unwrap().filters[0], blog.lock().unwrap().filters[0]);
+    assert_ne!(
+        alog.lock().unwrap().filters[0],
+        blog.lock().unwrap().filters[0]
+    );
     assert!(!alog.lock().unwrap().filters[0].is_empty());
     assert!(scanner.is_done());
 }
@@ -335,9 +328,15 @@ fn forged_pmt_bans_peer_and_refetches() {
 
     // A: 50 good blocks, then a forged merkleblock (corrupt PMT hash).
     for h in 0..50u64 {
-        a.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
     }
-    a.enqueue(ScanMessage::MerkleBlock(corrupt(merkleblock(&blocks[50], &[]))));
+    a.enqueue(ScanMessage::MerkleBlock(corrupt(merkleblock(
+        &blocks[50],
+        &[],
+    ))));
 
     // B: every block; lists t(100,0) at height 100 and delivers it.
     for h in 0..n {
@@ -352,7 +351,10 @@ fn forged_pmt_bans_peer_and_refetches() {
 
     // C: every block, no matches.
     for h in 0..n {
-        c.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
+        c.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
     }
 
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -431,8 +433,14 @@ fn forged_pmt_bans_peer_and_refetches() {
         bl.requested.len(),
         expected.len(),
         "B request count: got {:?} want {:?}",
-        bl.requested.iter().map(|v| (v.first().copied(), v.last().copied())).collect::<Vec<_>>(),
-        expected.iter().map(|v| (v.first().copied(), v.last().copied())).collect::<Vec<_>>()
+        bl.requested
+            .iter()
+            .map(|v| (v.first().copied(), v.last().copied()))
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|v| (v.first().copied(), v.last().copied()))
+            .collect::<Vec<_>>()
     );
     for (i, (got, exp)) in bl.requested.iter().zip(expected.iter()).enumerate() {
         assert_eq!(got, exp, "B batch {i}");
@@ -454,8 +462,14 @@ fn withheld_tx_is_rerequested() {
 
     // A lists t20 but never sends it; B delivers it on re-request.
     for h in 0..5u64 {
-        a.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], matched_at(h, 2))));
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            matched_at(h, 2),
+        )));
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
     }
     b.enqueue(ScanMessage::Tx(t20.clone()));
 
@@ -504,8 +518,14 @@ fn double_withhold_is_recorded() {
 
     // A lists t20, never delivers; B never delivers either.
     for h in 0..5u64 {
-        a.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], matched_at(h, 2))));
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            matched_at(h, 2),
+        )));
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
     }
 
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -550,8 +570,14 @@ fn scan_resumes_from_height() {
     let (b, _blog) = MemPeer::new();
     let (mut a, mut b) = (a, b);
     for h in 0..10u64 {
-        a.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
-        b.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
     }
     let mut first = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
@@ -572,8 +598,14 @@ fn scan_resumes_from_height() {
     let (b2, _b2log) = MemPeer::new();
     let (mut a2, mut b2) = (a2, b2);
     for h in 5..10u64 {
-        a2.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
-        b2.enqueue(ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[])));
+        a2.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        b2.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
     }
     let mut second = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
@@ -617,7 +649,13 @@ fn constructor_edges() {
     assert!(matches!(
         rl_spv::scan::Scanner::new(
             mem_headers(&blocks),
-            vec![Box::new(a), Box::new(b), Box::new(c), Box::new(d), Box::new(e)],
+            vec![
+                Box::new(a),
+                Box::new(b),
+                Box::new(c),
+                Box::new(d),
+                Box::new(e)
+            ],
             watch_set(),
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
@@ -632,7 +670,10 @@ fn constructor_edges() {
         rl_spv::scan::Scanner::new(
             mem_headers(&blocks),
             vec![Box::new(a), Box::new(b)],
-            WatchSet { hash160s: Vec::new(), outpoints: Vec::new() },
+            WatchSet {
+                hash160s: Vec::new(),
+                outpoints: Vec::new()
+            },
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,

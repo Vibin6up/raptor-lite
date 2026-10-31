@@ -33,7 +33,9 @@ impl MemoryHeaders {
     /// An empty store.
     #[must_use]
     pub fn new() -> Self {
-        Self { headers: Vec::new() }
+        Self {
+            headers: Vec::new(),
+        }
     }
 
     /// Append `header` at the next height; returns the height.

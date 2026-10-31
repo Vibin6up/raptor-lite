@@ -35,7 +35,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use thiserror::Error;
 
 use rl_primitives::block::BlockHeader;
-use rl_primitives::encoding::{Decoder, DecodeError, Encoder};
+use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::merkle::PartialMerkleTree as PrimPmt;
 use rl_primitives::tx::RawTx;
@@ -450,9 +450,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// each share's filter to `ids`. Resets the reload counter.
     fn reload(&mut self, ids: &[usize]) -> Result<(), ScanError> {
         let load = policy::load(&self.watch, ids, &mut self.rng).map_err(|e| match e {
-            policy::PolicyError::TooFewPeers { have, min } => {
-                ScanError::TooFewPeers { have, min }
-            }
+            policy::PolicyError::TooFewPeers { have, min } => ScanError::TooFewPeers { have, min },
         })?;
         let filters = load.filters();
         for (k, &i) in ids.iter().enumerate() {
@@ -531,8 +529,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         };
         // 2. It must be one of the heights we asked this peer for (its
         //    hash equals our stored header at that height).
-        let Some(height) = self
-            .inflight[p]
+        let Some(height) = self.inflight[p]
             .iter()
             .find_map(|b| b.by_hash.get(&hdr.hash()).copied())
         else {
@@ -567,11 +564,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 Some(e) if e.height == height && !e.delivered => {
                     // Already owed (a decoy false positive in a second
                     // peer's share): this peer owes a copy too.
-                    if !self
-                        .pending_from
-                        .get(&p)
-                        .is_some_and(|v| v.contains(txid))
-                    {
+                    if !self.pending_from.get(&p).is_some_and(|v| v.contains(txid)) {
                         self.pending_from.entry(p).or_default().push(*txid);
                     }
                 }
@@ -597,7 +590,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     }
 
     /// Process one full `tx` from peer `p`.
-    fn handle_tx(&mut self, p: usize, tx: RawTx, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+    fn handle_tx(
+        &mut self,
+        p: usize,
+        tx: RawTx,
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
         let txid = tx.txid();
         let (height, block_hash, delivered) = match self.expected.get(&txid) {
             Some(e) => (e.height, e.block_hash, e.delivered),
@@ -640,7 +638,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         let mine = if assume_pending {
             true
         } else {
-            self.pending_from.get(&from).is_some_and(|v| v.contains(&txid))
+            self.pending_from
+                .get(&from)
+                .is_some_and(|v| v.contains(&txid))
         };
         if !mine {
             return Ok(false); // unsolicited notfound — ignore
@@ -675,8 +675,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
     /// Pick the first active peer other than `exclude`.
     fn pick_peer(&self, exclude: usize) -> Option<usize> {
-        (0..self.peers.len())
-            .find(|&j| j != exclude && self.banned[j].is_none())
+        (0..self.peers.len()).find(|&j| j != exclude && self.banned[j].is_none())
     }
 
     /// Peer `i` has no pending message: whatever it still owes is lost —
@@ -767,8 +766,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 /// so the round trip is lossless.
 fn decode_pmt(wire: &rl_p2p::pmt::PartialMerkleTree) -> Result<PrimPmt, DecodeError> {
     let mut e = Encoder::new();
-    wire
-        .encode(&mut e)
+    wire.encode(&mut e)
         .map_err(|e| DecodeError::Invalid(e.to_string()))?;
     let raw = e.finish();
     PrimPmt::decode(&mut Decoder::new(&raw))
