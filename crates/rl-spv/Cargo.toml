@@ -8,6 +8,7 @@ description = "Header store + checkpoints, DGW, PoW policy, SML/quorums, ChainLo
 [dependencies]
 rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
 rl-p2p = { path = "../rl-p2p", version = "0.0.0" }
+rl-bls = { path = "../rl-bls", version = "0.0.0" } # P3-A1-1: SML quorum history (rl_bls::Quorum)
 rusqlite = { workspace = true }
 ruint = { workspace = true }
 rayon = { workspace = true }
@@ -31,6 +32,10 @@ rand = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# P3-A2-1: ChainLock acceptance tests sign with a synthetic quorum key.
+# dash-pkc is already allowlisted (deps-allowlist.toml) and in Cargo.lock via
+# rl-bls; dev-only use, no new dep.
+dash-pkc = { workspace = true }
 
 
 [lints]

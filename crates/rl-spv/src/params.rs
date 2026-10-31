@@ -48,7 +48,41 @@ pub struct NetworkParams {
     pub newest_checkpoint_height: u64,
 }
 
+/// ChainLock LLMQ parameters for one network (spec 09-llmq-finality §3.9;
+/// PLAN §5.7 — card P3-A2-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainlockLlmq {
+    /// `LLMQType` of the ChainLock quorum: mainnet 2 (`LLMQ_400_60`,
+    /// `consensus.llmqTypeChainLocks`), regtest 100 (`LLMQ_5_60`).
+    pub llmq_type: u8,
+    /// `signingActiveQuorumCount` — how many active quorums of that type
+    /// form the §3.9 signing pool (mainnet 4, regtest 2).
+    pub signing_pool: usize,
+}
+
+/// Mainnet: LLMQ_400_60, pool 4 (chainparams.cpp @ 458a069).
+pub const MAINNET_CHAINLOCK_LLMQ: ChainlockLlmq = ChainlockLlmq {
+    llmq_type: 2,
+    signing_pool: 4,
+};
+
+/// Regtest: LLMQ_5_60 (type 100), pool 2 (chainparams.cpp `CRegTestParams`).
+pub const REGTEST_CHAINLOCK_LLMQ: ChainlockLlmq = ChainlockLlmq {
+    llmq_type: 100,
+    signing_pool: 2,
+};
+
 impl NetworkParams {
+    /// ChainLock LLMQ parameters for this network (spec 09 §3.9; card
+    /// P3-A2-1).
+    pub fn chainlock_llmq(&self) -> ChainlockLlmq {
+        if self.name == "regtest" {
+            REGTEST_CHAINLOCK_LLMQ
+        } else {
+            MAINNET_CHAINLOCK_LLMQ
+        }
+    }
+
     /// Highest height in an embedded checkpoint table.
     const fn newest_checkpoint(table: &[Checkpoint]) -> u64 {
         let mut newest = 0u64;
