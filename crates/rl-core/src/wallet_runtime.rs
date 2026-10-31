@@ -17,8 +17,10 @@
 //! P3-B4 snapshot flow supersedes. Peers, chain DBs and spend land in the
 //! later P3 cards.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::{Address, wif_encode};
@@ -29,7 +31,7 @@ use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly}
 use tokio::sync::broadcast;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, Event, RestoreSource, RestoreWallet, WalletInfo,
+    CoreConfig, CoreError, CreateWallet, DraftId, Event, RestoreSource, RestoreWallet, WalletInfo,
 };
 use crate::core::{map_import, map_key, map_store};
 
@@ -43,7 +45,7 @@ const CHAIN_INTERNAL: i64 = 1;
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
     cfg: CoreConfig,
-    params: Params,
+    pub(crate) params: Params,
     /// `<data_dir>/<chain>` (e.g. `~/.local/share/raptorlite/regtest`).
     chain_dir: PathBuf,
     /// `<chain_dir>/wallets` — one `<name>.sqlite` per wallet (B1).
@@ -52,16 +54,25 @@ pub(crate) struct CoreRuntime {
     /// Loaded vault secrets (zeroized on drop) — `Some` iff unlocked.
     secrets: Option<VaultSecrets>,
     /// HD keychain rebuilt from the vault mnemonic (B2); `None` while locked.
-    keychain: Option<Keychain>,
+    pub(crate) keychain: Option<Keychain>,
     /// WIF-imported keys (B2 pseudo-account, via B3); `None` while locked.
     imported: Option<ImportedAccount>,
     /// Gap policy for the default account; feeds the scan window P3 wires.
-    gap: GapPolicy,
+    pub(crate) gap: GapPolicy,
+    /// Drafts awaiting `confirm` (api.rs row 553 → 567): id → inputs +
+    /// outputs the B3-1 builder signs.
+    pub(crate) drafts: HashMap<DraftId, crate::send::StoredDraft>,
+    /// Next draft id handed out (monotonic within the process).
+    pub(crate) next_draft_id: u64,
+    /// The broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9);
+    /// wired at runtime via [`crate::core::set_broadcaster`] (the frozen
+    /// `CoreConfig` carries no p2p peer list).
+    pub(crate) broadcaster: Option<Arc<dyn crate::broadcast::Broadcaster>>,
     // Public material (survives lock — rebuildable from the xpub row).
     /// Account-xpub derived addresses (valid while locked).
     watch_only: Option<WatchOnly>,
     /// The open wallet database (B1) — `None` until a wallet exists.
-    db: Option<WalletDb>,
+    pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
     wallet_name: Option<String>,
     /// Broadcast event stream (initial sync state published on start).
@@ -91,6 +102,8 @@ impl fmt::Debug for CoreRuntime {
                     .unwrap_or(0),
             )
             .field("watch_only", &self.watch_only.is_some())
+            .field("drafts", &self.drafts.len())
+            .field("broadcaster", &self.broadcaster.is_some())
             .finish()
     }
 }
@@ -123,6 +136,9 @@ impl CoreRuntime {
             keychain: None,
             imported: None,
             gap: GapPolicy::new(),
+            drafts: HashMap::new(),
+            next_draft_id: 1,
+            broadcaster: None,
             watch_only,
             db,
             wallet_name,
