@@ -1,0 +1,6 @@
+# P3-A4-1 — rl-spv bloom: BIP37 filter and Core's vectors
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/bloom_vectors.rs
+test-vectors/bloom/**
+test-vectors/LOCK.sha256
+.cards/P3-A4-1.owns

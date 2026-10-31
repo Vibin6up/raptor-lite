@@ -1,0 +1,11 @@
+# P3-A4-2 — rl-spv scan privacy policy + WatchSet (PLAN §5.8)
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/bloom_policy.rs
+crates/rl-spv/tests/bloom_policy.proptest-regressions
+crates/rl-spv/tests/bloom_vectors.rs
+crates/rl-spv/Cargo.toml
+test-vectors/bloom/**
+test-vectors/LOCK.sha256
+Cargo.lock
+.cards/P3-A4-1.owns
+.cards/P3-A4-2.owns

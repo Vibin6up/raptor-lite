@@ -5351,6 +5351,7 @@ name = "rl-spv"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rand 0.10.3",
  "rayon",
  "rl-ghostrider",
  "rl-p2p",
