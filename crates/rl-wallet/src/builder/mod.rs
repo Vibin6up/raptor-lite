@@ -1,1 +1,655 @@
-//! P2PKH transaction building, signing and local re-verification (P3-B3-1; PLAN §6.6).
+//! P2PKH transaction building, signing and local re-verification (P3-B3-1;
+//! PLAN §6.6).
+//!
+//! `build` assembles a standard type-0 payment from wallet inputs and signs
+//! every input:
+//!
+//! - inputs are **P2PKH only** — anything else is a typed
+//!   [`BuildError::NotP2pkh`] before any key material is touched;
+//! - the digest is the legacy sighash
+//!   ([`rl_primitives::sighash::legacy_sighash`], `SIGHASH_ALL`) — no FORKID;
+//! - signatures are RFC 6979 deterministic, low-S, strict DER
+//!   ([`rl_primitives::ecdsa::sign`]);
+//! - each `scriptSig` is exactly `<sig‖hashtype> <pubkey>` (two data pushes,
+//!   compressed 33-byte pubkey) — the shape Core's script engine expects for
+//!   P2PKH spends.
+//!
+//! `verify_signed` is the local guard B3-2's confirm step refuses on: it
+//! re-serializes the tx, re-parses it with `RawTx::decode`, and re-verifies
+//! every input signature against the supplied prev-outs. A byte flipped in
+//! any scriptSig, a wrong prev script, or an unknown hashtype all fail it.
+//!
+//! Keys come from the wallet keychain: each [`SpendInput`] carries a BIP44
+//! [`KeyPath`] (`m/44'/coin'/<account>'/<chain>/<index>`), and `build` derives
+//! the leaf with [`Keychain::derive_key`] / [`Keychain::pubkey_at`]. The key
+//! must actually spend the input's `scriptPubKey` (hash160(pubkey) == the
+//! script's 20 hash bytes) or the build fails with
+//! [`BuildError::KeyDoesNotMatchScript`] — a mismatch would otherwise produce
+//! an unspendable tx. `sign_input` is the key-level core of the same path,
+//! exposed for direct-key flows (imported keys) and for the
+//! `test-vectors/sighash/` corpus re-sign.
+//!
+//! Secrets never appear in errors, logs, or `Debug` output (AGENTS.md rule 8):
+//! every [`BuildError`] variant names indices, paths, or policy words — never
+//! key bytes. Hashes inside errors are fine (not secret material).
+//!
+//! Byte order (AGENTS.md rule 7): the sighash digest holds Core's internal
+//! (wire) bytes, so `hash.as_bytes()` goes straight to
+//! [`rl_primitives::ecdsa::sign`] / `verify` — no reversal anywhere.
+
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
+use rl_primitives::hash::hash160;
+use rl_primitives::script::Script;
+use rl_primitives::sighash::SighashFlags;
+use rl_primitives::sighash::legacy_sighash;
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+use secp256k1::{PublicKey, SecretKey};
+
+use crate::keys::derivation::Keychain;
+use crate::keys::errors::KeyError;
+
+use rl_primitives::ecdsa::EcdsaError;
+
+/// Wire hashtype for SIGHASH_ALL (Core `script.h` numerics; the frozen
+/// `SighashFlags` constants are internal ordinals).
+const SIGHASH_ALL_WIRE: u8 = 0x01;
+
+/// BIP144+ final sequence: the input is not subject to relative locktime.
+const FINAL_SEQUENCE: u32 = 0xFFFF_FFFF;
+
+/// Core's default `nVersion` for new transactions (`CTransaction` ctor).
+const DEFAULT_VERSION: u32 = 2;
+
+/// A BIP44 key path in the wallet keychain:
+/// `m/{44'}/{coin'}/{account'}/{chain}/{index}` (coin type is fixed by the
+/// keychain's network — `Params::bip44_coin_type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeyPath {
+    /// The BIP44 account (wallet 0 by convention).
+    pub account: u32,
+    /// `false` = external/receive chain (0), `true` = change chain (1).
+    pub internal: bool,
+    /// The leaf index within the chain.
+    pub index: u32,
+}
+
+/// An input the wallet will spend (PLAN §6.6): outpoint + amount + P2PKH
+/// `scriptPubKey` + key path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpendInput {
+    /// The output being consumed.
+    pub outpoint: OutPoint,
+    /// The value (satoshi) of the output being consumed — carried for fee
+    /// accounting by the caller (B3-2); `build` does not check it.
+    pub value: u64,
+    /// The P2PKH `scriptPubKey` of that output (25 bytes:
+    /// `76 a9 14 <20 hash> 88 ac`).
+    pub prev_script: Vec<u8>,
+    /// Where the spending key lives in the keychain.
+    pub key_path: KeyPath,
+}
+
+/// A previous output an input spends. `prevouts[i]` corresponds positionally
+/// to `tx.inputs[i].prev_out`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrevOut {
+    /// The spent value (satoshi); unused by P2PKH legacy sighash, carried
+    /// for completeness (fee checks live in B3-2).
+    pub value: u64,
+    /// The spent `scriptPubKey`.
+    pub script: Vec<u8>,
+}
+
+/// A fully built and signed transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedTx {
+    /// The signed tx (every input's `scriptSig` populated).
+    pub tx: RawTx,
+}
+
+/// Typed build/sign/verify failures. No variant carries key material
+/// (AGENTS.md rule 8).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum BuildError {
+    /// A payment must have at least one input.
+    #[error("transaction has no inputs")]
+    EmptyInputs,
+    /// A payment must have at least one output (Core rejects zero-`vout`
+    /// spends).
+    #[error("transaction has no outputs")]
+    EmptyOutputs,
+    /// The input's prev script is not the 25-byte P2PKH shape.
+    #[error("input {0}: prev script is not P2PKH")]
+    NotP2pkh(usize),
+    /// The keychain-derived key's hash160 differs from the prev script's 20
+    /// pubkey-hash bytes: signing would produce an unspendable tx.
+    #[error(
+        "input {index}: key m/44'/{coin}'/{account}'/{chain}/{leaf} does not spend its prev script"
+    )]
+    KeyDoesNotMatchScript {
+        index: usize,
+        coin: u32,
+        account: u32,
+        chain: u8,
+        leaf: u32,
+    },
+    /// `sign_input` was given a public key that is not the secret key's.
+    #[error("public key does not match the secret key")]
+    KeyPairMismatch,
+    /// BIP32/BIP44 derivation failed (index ≥ 2³¹, bad seed, …).
+    #[error("key derivation failed: {0}")]
+    Key(#[from] KeyError),
+    /// ECDSA sign/verify failure (malformed DER, high-S, curve check).
+    #[error("ecdsa failure: {0}")]
+    Ecdsa(#[from] EcdsaError),
+    /// ECDSA failure while re-verifying input `index` of the tx.
+    #[error("input {index}: {error}")]
+    VerifyEcdsa {
+        index: usize,
+        #[source]
+        error: EcdsaError,
+    },
+    /// A `scriptSig` is not exactly `<data push> <data push>` with no ops.
+    #[error("input {0}: scriptSig is not exactly <sig> <pubkey>")]
+    BadScriptSig(usize),
+    /// The trailing hashtype byte is not a legacy ALL/NONE/SINGLE (+ACP).
+    #[error("input {index}: unknown sighash hashtype 0x{hashtype:02x}")]
+    BadHashtype { index: usize, hashtype: u8 },
+    /// The second push is not a parseable 33/65-byte public key.
+    #[error("input {0}: pubkey push is not a valid key")]
+    BadPublicKey(usize),
+    /// The signature does not verify for its recomputed digest.
+    #[error("input {0}: signature does not verify")]
+    InvalidSignature(usize),
+    /// `prevouts` length does not match the tx's input count.
+    #[error("expected {want} prevouts (one per input), got {got}")]
+    PrevoutCount { got: usize, want: usize },
+    /// Re-serialization + `RawTx::decode` did not round-trip.
+    #[error("the serialized transaction does not re-decode")]
+    ReDecode,
+}
+
+/// Assemble and sign a standard type-0 P2PKH payment.
+///
+/// Every input must be P2PKH and its keychain leaf must actually spend the
+/// prev script; otherwise a typed error is returned before anything is
+/// signed. The resulting tx is `nVersion = 2`, `nType = 0`,
+/// `nLockTime = 0`, all sequences final (`0xFFFFFFFF`) — Core's defaults for
+/// a normal send; special (v3) txs are out of scope for this builder.
+///
+/// Signatures are computed against the complete tx skeleton (all inputs
+/// present, scriptSigs empty), which is exactly the preimage
+/// [`rl_primitives::sighash::legacy_sighash`] hashes — other inputs'
+/// scriptSigs are blanked by the sighash itself, so the in-place fill is
+/// byte-equivalent to Core's `signrawtransactionwithkey` result.
+pub fn build(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    keychain: &Keychain,
+) -> Result<SignedTx, BuildError> {
+    if inputs.is_empty() {
+        return Err(BuildError::EmptyInputs);
+    }
+    if outputs.is_empty() {
+        return Err(BuildError::EmptyOutputs);
+    }
+
+    let prev_scripts: Vec<Vec<u8>> = inputs.iter().map(|i| i.prev_script.clone()).collect();
+    let mut tx = RawTx {
+        version: DEFAULT_VERSION,
+        tx_type: 0,
+        inputs: inputs
+            .iter()
+            .map(|i| TxIn {
+                prev_out: i.outpoint,
+                script_sig: Vec::new(),
+                sequence: FINAL_SEQUENCE,
+            })
+            .collect(),
+        outputs: outputs.to_vec(),
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+
+    for (index, input) in inputs.iter().enumerate() {
+        if !Script::new(input.prev_script.clone()).is_p2pkh() {
+            return Err(BuildError::NotP2pkh(index));
+        }
+        let kp = input.key_path;
+        let leaf = keychain.derive_key(kp.account, kp.internal, kp.index)?;
+        let pubkey = keychain.pubkey_at(kp.account, kp.internal, kp.index)?;
+        let pkh = hash160(&pubkey.serialize());
+        if pkh != input.prev_script[3..23] {
+            return Err(BuildError::KeyDoesNotMatchScript {
+                index,
+                coin: keychain.coin_type(),
+                account: kp.account,
+                chain: kp.internal as u8,
+                leaf: kp.index,
+            });
+        }
+        let sig = sign_input(
+            &tx,
+            index,
+            &prev_script_slices(&prev_scripts),
+            &leaf.private_key,
+            &pubkey,
+        )?;
+        tx.inputs[index].script_sig = sig;
+    }
+
+    Ok(SignedTx { tx })
+}
+
+/// Sign one input of `tx` with a direct key pair — the key-level core of
+/// [`build`], exposed for non-keychain keys (imported WIFs) and for the
+/// `test-vectors/sighash/` corpus re-sign.
+///
+/// Returns the complete `scriptSig` bytes:
+/// `<push(sig ‖ 0x01)> <push(pubkey)>`. `prev_scripts[i]` must carry the
+/// scriptPubKey of every input (the precondition of
+/// [`rl_primitives::sighash::legacy_sighash`]); only `input_index` is signed
+/// (SIGHASH_ALL).
+pub fn sign_input(
+    tx: &RawTx,
+    input_index: usize,
+    prev_scripts: &[&[u8]],
+    secret: &SecretKey,
+    pubkey: &PublicKey,
+) -> Result<Vec<u8>, BuildError> {
+    // A mismatched pair would sign with one key and advertise another —
+    // the tx would never verify. Fail at build time instead.
+    let secp = secp256k1::Secp256k1::signing_only();
+    if secret.public_key(&secp) != *pubkey {
+        return Err(BuildError::KeyPairMismatch);
+    }
+    let digest = legacy_sighash(tx, input_index, prev_scripts, SighashFlags::ALL);
+    let der = ecdsa_sign(digest.as_bytes(), secret)?;
+    let mut sig = der;
+    sig.push(SIGHASH_ALL_WIRE);
+    Ok(script_sig(&sig, &pubkey.serialize()))
+}
+
+fn ecdsa_sign(digest: &[u8; 32], secret: &SecretKey) -> Result<Vec<u8>, BuildError> {
+    rl_primitives::ecdsa::sign(digest, secret).map_err(BuildError::Ecdsa)
+}
+
+/// `<push(sig ‖ hashtype)> <push(pubkey)>` — a P2PKH `scriptSig`. Pushes use
+/// a single-byte length (the max here is 73 = 72-byte DER + hashtype, under
+/// OP_PUSHDATA1's 75) and the pubkey is the 33-byte compressed form.
+fn script_sig(sig_with_hashtype: &[u8], compressed_pubkey: &[u8]) -> Vec<u8> {
+    debug_assert!(sig_with_hashtype.len() <= 75);
+    debug_assert!(compressed_pubkey.len() <= 75);
+    let mut out = Vec::with_capacity(2 + sig_with_hashtype.len() + compressed_pubkey.len());
+    out.push(sig_with_hashtype.len() as u8);
+    out.extend_from_slice(sig_with_hashtype);
+    out.push(compressed_pubkey.len() as u8);
+    out.extend_from_slice(compressed_pubkey);
+    out
+}
+
+/// Re-parse `tx` (serialize → `RawTx::decode`) and re-verify every input's
+/// signature against `prevouts` (positionally aligned with `tx.inputs`).
+///
+/// Per input: the prev script must be P2PKH; the `scriptSig` must be exactly
+/// `<sig ‖ hashtype> <pubkey>` (two data pushes, no ops); the hashtype must
+/// be a legacy ALL/NONE/SINGLE ± ANYONECANPAY (Core rejects unknown bases in
+/// `CheckSignature`); the digest is recomputed with
+/// [`rl_primitives::sighash::legacy_sighash`] and checked with
+/// [`rl_primitives::ecdsa::verify`] (strict DER + low-S policy).
+///
+/// B3-2's confirm step calls this and refuses the send on any error.
+pub fn verify_signed(tx: &RawTx, prevouts: &[PrevOut]) -> Result<(), BuildError> {
+    if prevouts.len() != tx.inputs.len() {
+        return Err(BuildError::PrevoutCount {
+            got: prevouts.len(),
+            want: tx.inputs.len(),
+        });
+    }
+
+    // Re-parse: serialize then decode; the verification runs on the decoded
+    // copy, so a tx that does not round-trip the codec fails here.
+    let mut e = Encoder::new();
+    tx.encode(&mut e).map_err(|_| BuildError::ReDecode)?;
+    let raw = e.finish();
+    let mut d = Decoder::new(&raw);
+    let decoded = RawTx::decode(&mut d).map_err(|_| BuildError::ReDecode)?;
+    if !d.is_finished() {
+        return Err(BuildError::ReDecode);
+    }
+
+    let prev_scripts: Vec<&[u8]> = decoded
+        .inputs
+        .iter()
+        .zip(prevouts)
+        .map(|(_, p)| p.script.as_slice())
+        .collect();
+
+    for (index, input) in decoded.inputs.iter().enumerate() {
+        let prev = Script::new(prevouts[index].script.clone());
+        if !prev.is_p2pkh() {
+            return Err(BuildError::NotP2pkh(index));
+        }
+        let (sig_with_ht, pubkey_bytes) =
+            split_script_sig(&input.script_sig).ok_or(BuildError::BadScriptSig(index))?;
+        // `split_script_sig` only returns pushes of length ≥ 1 (a zero-length
+        // push is an opcode and is rejected), so `last` is always `Some`.
+        let hashtype = match sig_with_ht.last() {
+            Some(b) => *b,
+            None => return Err(BuildError::BadScriptSig(index)),
+        };
+        let base = hashtype & 0x1F;
+        if !matches!(base, 1..=3) {
+            return Err(BuildError::BadHashtype { index, hashtype });
+        }
+        let flags = SighashFlags::from_bits(hashtype as u32);
+        let digest = legacy_sighash(&decoded, index, &prev_scripts, flags);
+        let pubk = secp256k1::PublicKey::from_slice(pubkey_bytes)
+            .map_err(|_| BuildError::BadPublicKey(index))?;
+        let v = rl_primitives::ecdsa::verify(
+            digest.as_bytes(),
+            &sig_with_ht[..sig_with_ht.len() - 1],
+            &pubk,
+        );
+        if let Err(e) = v {
+            // A well-formed-but-wrong signature is the case B3-2 must refuse
+            // loudly; the encoding failures stay typed as `VerifyEcdsa`.
+            return Err(match e {
+                EcdsaError::InvalidSignature => BuildError::InvalidSignature(index),
+                other => BuildError::VerifyEcdsa {
+                    index,
+                    error: other,
+                },
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Split a P2PKH `scriptSig` into `(sig ‖ hashtype bytes, pubkey bytes)`:
+/// exactly two data pushes, nothing else (no ops at all).
+fn split_script_sig(script_sig: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut rest = script_sig;
+    let mut pushes: [&[u8]; 2] = [b"", b""];
+    let mut count = 0;
+    while !rest.is_empty() && count < 2 {
+        let len = rest[0];
+        // Any opcode (incl. OP_0) is not a data push; > 0x4B needs OP_PUSHDATA1
+        // and is rejected (a P2PKH scriptSig never needs it).
+        if len == 0 || len > 0x4B {
+            return None;
+        }
+        rest = &rest[1..];
+        if rest.len() < len as usize {
+            return None;
+        }
+        pushes[count] = &rest[..len as usize];
+        rest = &rest[len as usize..];
+        count += 1;
+    }
+    (rest.is_empty() && count == 2).then_some((pushes[0], pushes[1]))
+}
+
+fn prev_script_slices(prev_scripts: &[Vec<u8>]) -> Vec<&[u8]> {
+    prev_scripts.iter().map(Vec::as_slice).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::Keychain;
+    use rl_primitives::network::Params;
+
+    fn regtest() -> Keychain {
+        Keychain::from_seed(&[0x2A; 32], &Params::REGTEST).expect("fixed seed")
+    }
+
+    fn p2pkh(pkh: &[u8]) -> Vec<u8> {
+        let mut s = vec![0x76, 0xA9, 0x14];
+        s.extend_from_slice(pkh);
+        s.push(0x88);
+        s.push(0xAC);
+        s
+    }
+
+    fn outpoint(n: u8) -> OutPoint {
+        OutPoint {
+            txid: rl_primitives::hash::Hash256::of(&[n; 32]),
+            vout: 0,
+        }
+    }
+
+    #[test]
+    fn build_signs_and_roundtrips() {
+        let kc = regtest();
+        let pk = kc.pubkey_at(0, false, 0).expect("leaf");
+        let in_script = p2pkh(&hash160(&pk.serialize()));
+        let input = SpendInput {
+            outpoint: outpoint(1),
+            value: 100_0000,
+            prev_script: in_script.clone(),
+            key_path: KeyPath {
+                account: 0,
+                internal: false,
+                index: 0,
+            },
+        };
+        let pk2 = kc.pubkey_at(0, true, 0).expect("change leaf");
+        let outputs = vec![
+            TxOut {
+                value: 60_0000,
+                script: p2pkh(&hash160(&pk2.serialize())),
+            },
+            TxOut {
+                value: 39_0000,
+                script: p2pkh(&hash160(&pk.serialize())),
+            },
+        ];
+        let signed = build(&[input], &outputs, &kc).expect("build");
+        assert_eq!(signed.tx.version, 2);
+        assert_eq!(signed.tx.tx_type, 0);
+        assert_eq!(signed.tx.nlocktime, 0);
+        // Layout: [L][sig‖ht (L bytes)] [0x21] [33-byte pubkey].
+        let ss = &signed.tx.inputs[0].script_sig;
+        let l = ss.len();
+        assert_eq!(ss[l - 34], 0x21, "pubkey push-length byte");
+        assert!(
+            (70..=73).contains(&(l - 35)),
+            "DER is 70-72 bytes + hashtype"
+        );
+
+        // Re-serialize and re-parse.
+        let mut e = Encoder::new();
+        signed.tx.encode(&mut e).expect("encode");
+        let raw = e.finish();
+        let mut d = Decoder::new(&raw);
+        let decoded = RawTx::decode(&mut d).expect("decode");
+        assert!(d.is_finished());
+        assert_eq!(decoded, signed.tx);
+
+        // And re-verify.
+        let prevouts = vec![PrevOut {
+            value: 100_0000,
+            script: p2pkh(&hash160(&pk.serialize())),
+        }];
+        verify_signed(&signed.tx, &prevouts).expect("verify");
+    }
+
+    #[test]
+    fn verify_rejects_flipped_script_sig_bytes() {
+        let kc = regtest();
+        let pk = kc.pubkey_at(0, false, 0).expect("leaf");
+        let in_script = p2pkh(&hash160(&pk.serialize()));
+        let input = SpendInput {
+            outpoint: outpoint(2),
+            value: 100_0000,
+            prev_script: in_script.clone(),
+            key_path: KeyPath {
+                account: 0,
+                internal: false,
+                index: 0,
+            },
+        };
+        let outputs = vec![TxOut {
+            value: 99_0000,
+            script: in_script.clone(),
+        }];
+        let signed = build(&[input], &outputs, &kc).expect("build");
+        let prevouts = vec![PrevOut {
+            value: 100_0000,
+            script: in_script,
+        }];
+
+        let orig = signed.tx.inputs[0].script_sig.clone();
+        for i in 0..orig.len() {
+            let mut bad = signed.tx.clone();
+            bad.inputs[0].script_sig[i] ^= 0xFF;
+            let err = verify_signed(&bad, &prevouts).expect_err("flipped byte must fail");
+            assert!(
+                matches!(
+                    err,
+                    BuildError::VerifyEcdsa { .. }
+                        | BuildError::BadScriptSig(_)
+                        | BuildError::BadHashtype { .. }
+                        | BuildError::BadPublicKey(_)
+                        | BuildError::InvalidSignature(_)
+                ),
+                "flip at {i}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_p2pkh_input_is_refused() {
+        let kc = regtest();
+        let pk = kc.pubkey_at(0, false, 0).expect("leaf");
+        // P2SH shape (23 bytes) instead of P2PKH.
+        let input = SpendInput {
+            outpoint: outpoint(3),
+            value: 1_0000,
+            prev_script: vec![0xA9, 0x14]
+                .into_iter()
+                .chain(vec![0u8; 20])
+                .chain([0x87])
+                .collect(),
+            key_path: KeyPath {
+                account: 0,
+                internal: false,
+                index: 0,
+            },
+        };
+        let outputs = vec![TxOut {
+            value: 999,
+            script: p2pkh(&hash160(&pk.serialize())),
+        }];
+        assert_eq!(build(&[input], &outputs, &kc), Err(BuildError::NotP2pkh(0)));
+    }
+
+    #[test]
+    fn key_that_does_not_spend_the_script_is_refused() {
+        let kc = regtest();
+        // Leaf A's script, but the key path says leaf B.
+        let pk_a = kc.pubkey_at(0, false, 0).expect("leaf A");
+        let input = SpendInput {
+            outpoint: outpoint(4),
+            value: 1_0000,
+            prev_script: p2pkh(&hash160(&pk_a.serialize())),
+            key_path: KeyPath {
+                account: 0,
+                internal: false,
+                index: 7,
+            },
+        };
+        let outputs = vec![TxOut {
+            value: 999,
+            script: p2pkh(&hash160(&pk_a.serialize())),
+        }];
+        assert!(matches!(
+            build(&[input], &outputs, &kc),
+            Err(BuildError::KeyDoesNotMatchScript { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn sign_input_rejects_mismatched_keypair() {
+        let kc = regtest();
+        let leaf = kc.derive_key(0, false, 0).expect("leaf");
+        let other_pk = kc.pubkey_at(0, false, 1).expect("other");
+        let tx = RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: vec![TxIn {
+                prev_out: outpoint(5),
+                script_sig: Vec::new(),
+                sequence: FINAL_SEQUENCE,
+            }],
+            outputs: vec![TxOut {
+                value: 1,
+                script: vec![0x6A],
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+        let scripts: Vec<Vec<u8>> = vec![vec![0x76, 0xA9, 0x14]];
+        let slices: Vec<&[u8]> = scripts.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            sign_input(&tx, 0, &slices, &leaf.private_key, &other_pk),
+            Err(BuildError::KeyPairMismatch)
+        );
+    }
+
+    #[test]
+    fn verify_rejects_wrong_prev_script_and_wrong_prevout_count() {
+        let kc = regtest();
+        let pk = kc.pubkey_at(0, false, 0).expect("leaf");
+        let in_script = p2pkh(&hash160(&pk.serialize()));
+        let input = SpendInput {
+            outpoint: outpoint(6),
+            value: 100_0000,
+            prev_script: in_script.clone(),
+            key_path: KeyPath {
+                account: 0,
+                internal: false,
+                index: 0,
+            },
+        };
+        let outputs = vec![TxOut {
+            value: 99_0000,
+            script: in_script.clone(),
+        }];
+        let signed = build(&[input], &outputs, &kc).expect("build");
+
+        let wrong = p2pkh(&[0xAB; 20]);
+        assert!(matches!(
+            verify_signed(
+                &signed.tx,
+                &[PrevOut {
+                    value: 100_0000,
+                    script: wrong
+                }]
+            ),
+            Err(BuildError::InvalidSignature(0)) | Err(BuildError::VerifyEcdsa { .. })
+        ));
+        assert_eq!(
+            verify_signed(&signed.tx, &[]),
+            Err(BuildError::PrevoutCount { got: 0, want: 1 })
+        );
+    }
+
+    #[test]
+    fn split_script_sig_shape_checks() {
+        let good = [0x05u8, 1, 2, 3, 4, 5, 0x01, 0x02];
+        let (a, b) = split_script_sig(&good).expect("two pushes");
+        assert_eq!(a, &[1, 2, 3, 4, 5]);
+        assert_eq!(b, &[0x02]);
+        // One push only.
+        assert!(split_script_sig(&[0x01, 0x01]).is_none());
+        // Trailing garbage after two pushes.
+        assert!(split_script_sig(&[0x01, 1, 0x01, 2, 0x01, 3]).is_none());
+        // An opcode in the stream.
+        assert!(split_script_sig(&[0x00, 0x01, 0x01, 2]).is_none());
+        // Truncated push payload.
+        assert!(split_script_sig(&[0x05, 1, 2]).is_none());
+    }
+}

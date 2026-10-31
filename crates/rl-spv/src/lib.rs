@@ -29,6 +29,7 @@
 //! `blocks` table exists by design (PLAN 467–468).
 
 pub mod bloom;
+pub mod broadcast;
 pub mod chain;
 pub mod chainlock;
 pub mod electrumx;
