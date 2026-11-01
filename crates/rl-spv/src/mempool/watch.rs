@@ -1,0 +1,551 @@
+//! The mempool watcher (P3-A5-2; PLAN §5.9).
+//!
+//! After a `filterload` the watcher sends `mempool` to each
+//! [`MempoolPeer`] and then runs the live confirmation state machine the
+//! spec describes:
+//!
+//! - a tx seen unconfirmed from one peer is [`TxConfirmState::Unverified`];
+//!   a second peer relaying it, a verified lock or a block upgrades it;
+//! - [`MempoolEvent`]s come out as things happen:
+//!   [`MempoolEvent::Seen`] (a full tx arrived — with the cumulative peer
+//!   set), [`MempoolEvent::Locked`] (a VERIFIED isdlock arrived — "Instant"),
+//!   [`MempoolEvent::Gone`] (the tx left the mempool into a verified
+//!   merkleblock);
+//! - **live mode, same rule as ChainLocks**: "Instant" appears ONLY when a
+//!   verified lock arrives. Nothing ever blocks waiting for one — the
+//!   watcher is a pure message-state machine, so a lock that never comes
+//!   simply never shows up;
+//! - with spork 2 inactive ([`crate::sporks::is_active`]), InstantSend is
+//!   off and nothing waits: lock invs are not even `getdata`'d, and a lock
+//!   frame arriving is ignored rather than verified.
+//!
+//! An `inv` is only an announcement — every txid and lock hash it carries
+//! is `getdata`'d (deduplicated per peer) and the payload verified before
+//! it changes state (a lock by [`LockVerifier`], a block match by its PMT).
+//! An unverified lock, whatever its source, never marks a tx Instant.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use rl_p2p::{Inv, InvType, IsLockPayload};
+use rl_primitives::Decodable;
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::Decoder;
+use rl_primitives::hash::Hash256;
+use rl_primitives::tx::RawTx;
+use thiserror::Error;
+
+use crate::mempool::islock::{
+    IsdLockCheck, IsdLockError, IsdLockPreVerifyError, preverify_isdlock,
+};
+use crate::scan::HeaderProvider;
+use crate::scan::peer::{MempoolPeer, ScanMessage};
+use crate::scan::scanner::decode_pmt;
+
+/// One confirmation event the watcher emits (PLAN §5.9).
+#[derive(Clone, Debug)]
+pub enum MempoolEvent {
+    /// A full tx arrived (the `getdata` answer to an announced inv).
+    /// `peers` is the cumulative set of distinct peers that delivered this
+    /// tx — one entry means it is still [`TxConfirmState::Unverified`],
+    /// two or more mean the relay is independently confirmed.
+    Seen {
+        /// The transaction as delivered.
+        tx: RawTx,
+        /// Peer indexes (into the watcher's peer set) that delivered it.
+        peers: Vec<usize>,
+    },
+    /// A VERIFIED deterministic lock arrived for this tx: it is now
+    /// "Instant" ([`TxConfirmState::Instant`]). Unverified locks never
+    /// produce this event.
+    Locked {
+        /// The locked txid.
+        txid: Hash256,
+    },
+    /// The tx left the mempool: a verified merkleblock matched it, so it
+    /// is mined ([`TxConfirmState::Mined`]).
+    Gone {
+        /// The mined txid.
+        txid: Hash256,
+    },
+}
+
+/// How confirmed a tracked tx is (PLAN §5.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxConfirmState {
+    /// Seen unconfirmed from exactly one peer — any peer could be lying.
+    Unverified,
+    /// Two or more distinct peers relayed it — the relay is confirmed,
+    /// but it is not "Instant" (no verified lock).
+    Verified,
+    /// A verified isdlock covers it — "Instant".
+    Instant,
+    /// Included in a verified (PMT-checked) block. Terminal.
+    Mined,
+}
+
+/// Verifies a deterministic lock against the chain. The production
+/// implementation wraps [`crate::mempool::IsdLockChecker`] (P3-A5-1); the
+/// trait keeps the watcher transport- and runtime-agnostic (the checker
+/// is `async`, this state machine is driven by synchronous polls).
+pub trait LockVerifier {
+    /// Full §3.9 check: `cycle_height` is the height of the lock's
+    /// `cycle_hash` in our chain, `tip` our current chain tip.
+    fn verify(
+        &self,
+        isd: &rl_p2p::IsdLock,
+        cycle_height: u64,
+        tip: u64,
+    ) -> Result<IsdLockCheck, IsdLockError>;
+
+    /// `dkgInterval` of the network's InstantSend llmq — drives the
+    /// cycle-boundary gate below.
+    fn dkg_interval(&self) -> u32;
+}
+
+/// Errors the watcher surfaces. All are typed (AGENTS.md rule 5): the
+/// caller decides peer-scoring and recovery.
+#[derive(Debug, Error)]
+pub enum MempoolError {
+    /// A peer refused or dropped a request (`mempool`, `getdata`).
+    #[error("peer {peer}: {reason}")]
+    Peer {
+        /// The failing peer index.
+        peer: usize,
+        /// The peer's own error text.
+        reason: String,
+    },
+    /// The lock failed the structural preverify (Core bans the sender).
+    #[error("isdlock preverify failed (peer {peer}): {source}")]
+    BadLock {
+        /// The sending peer index.
+        peer: usize,
+        /// The structural failure.
+        #[source]
+        source: IsdLockPreVerifyError,
+    },
+    /// The lock's `cycleHash` is not in our header chain — fetch headers
+    /// first, then retry (the P3-A5-1 note's "header fetch first").
+    #[error("isdlock cycle block {0} is not in our chain")]
+    CycleBlockUnknown(Hash256),
+    /// The cycle block's height is not a DKG interval boundary — Core
+    /// `ProcessMessageInstantSendLock` misbehaviour gate
+    /// (`height % dkgInterval != 0`).
+    #[error(
+        "isdlock cycle block height {height} is not a DKG interval boundary (% {interval}) — peer {peer} misbehaving"
+    )]
+    BadLockCycle {
+        /// The cycle block height.
+        height: u64,
+        /// `dkgInterval`.
+        interval: u32,
+        /// The sending peer index.
+        peer: usize,
+    },
+    /// No quorum in either pass verified the signature — an untrusted
+    /// lock; the tx is NOT marked Instant (Core misbehaves the sender).
+    #[error("isdlock rejected by every quorum (peer {peer}): txid {txid}")]
+    LockRejected {
+        /// The sending peer index.
+        peer: usize,
+        /// The lock's txid.
+        txid: Hash256,
+    },
+    /// The SML quorum history fetch behind the verification failed.
+    #[error("isdlock verification failed: {0}")]
+    Verify(#[source] IsdLockError),
+    /// InstantSend is on but no [`LockVerifier`] was attached.
+    #[error("no lock verifier attached while instant send is on")]
+    NoVerifier,
+    /// The merkleblock header or PMT could not be decoded/checked.
+    #[error("merkleblock undecodable: {0}")]
+    BadMerkleBlock(String),
+}
+
+/// `cycleHash → height` resolution (the header lookup).
+pub type CycleLookup = Box<dyn Fn(&Hash256) -> Option<u64>>;
+
+/// A tracked tx's state.
+#[derive(Debug)]
+struct Tracked {
+    /// The confirmation state.
+    state: TxConfirmState,
+    /// Distinct peer indexes that delivered the full tx.
+    peers: BTreeSet<usize>,
+    /// A verified lock has been applied to this tx (dedupes re-delivered
+    /// locks — the `Locked` event fires once, on the transition).
+    locked: bool,
+}
+
+/// The mempool watcher over a set of mempool peers (PLAN §5.9).
+///
+/// Build it AFTER the peers' `filterload`; call [`Self::request_mempool`],
+/// then loop [`Self::step`] (each call drains every peer's pending
+/// messages and returns the events that happened).
+pub struct MempoolWatcher<P: MempoolPeer> {
+    /// The peers, in index order (event peer indexes refer to this).
+    peers: Vec<P>,
+    /// Whether spork 2 is active (A3's `is_active`) — the InstantSend
+    /// gate. When `false`, locks are ignored and never requested.
+    instant_send: bool,
+    /// Our chain tip, for the isdlock sign-height rule.
+    tip: u64,
+    /// `cycleHash → height` resolution (the header lookup).
+    cycle_lookup: Option<CycleLookup>,
+    /// The lock verifier (needed only when `instant_send` is on).
+    verifier: Option<Box<dyn LockVerifier>>,
+    /// Tracked txids (unconfirmed + confirmed).
+    tracked: HashMap<Hash256, Tracked>,
+    /// txids the last merkleblocks matched (mined) — consumed by a
+    /// follow-up delivery or read at state-query time.
+    mined_at: HashMap<Hash256, Hash256>,
+    /// Per peer: txids already `getdata`'d (dedupe re-announcements).
+    want_tx: Vec<HashSet<Hash256>>,
+    /// Per peer: lock hashes already `getdata`'d.
+    want_lock: Vec<HashSet<Hash256>>,
+}
+
+impl<P: MempoolPeer> MempoolWatcher<P> {
+    /// A new watcher over `peers`.
+    ///
+    /// `instant_send` mirrors spork 2 (A3's [`crate::sporks::is_active`]):
+    /// `false` turns the whole lock path off — nothing is requested,
+    /// nothing is verified, nothing waits.
+    pub fn new(peers: Vec<P>, instant_send: bool) -> Self {
+        let n = peers.len();
+        Self {
+            peers,
+            instant_send,
+            tip: 0,
+            cycle_lookup: None,
+            verifier: None,
+            tracked: HashMap::new(),
+            mined_at: HashMap::new(),
+            want_tx: (0..n).map(|_| HashSet::new()).collect(),
+            want_lock: (0..n).map(|_| HashSet::new()).collect(),
+        }
+    }
+
+    /// Our current chain tip (used by the isdlock sign-height rule).
+    pub fn set_tip(&mut self, tip: u64) {
+        self.tip = tip;
+    }
+
+    /// How the lock's `cycleHash` resolves to a chain height (the header
+    /// lookup; `None` → [`MempoolError::CycleBlockUnknown`]).
+    pub fn with_cycle_lookup(&mut self, f: impl Fn(&Hash256) -> Option<u64> + 'static) {
+        self.cycle_lookup = Some(Box::new(f));
+    }
+
+    /// The verifier for deterministic locks (required when InstantSend is
+    /// on and a lock arrives).
+    pub fn with_verifier(&mut self, v: Box<dyn LockVerifier>) {
+        self.verifier = Some(v);
+    }
+
+    /// Send `mempool` to every live peer (PLAN §5.9: after `filterload`).
+    pub fn request_mempool(&mut self) -> Result<(), MempoolError> {
+        for (i, peer) in self.peers.iter_mut().enumerate() {
+            if peer.dead() {
+                continue;
+            }
+            peer.request_mempool().map_err(|e| MempoolError::Peer {
+                peer: i,
+                reason: e.to_string(),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Extend every live peer's height index from `headers`, so blocks
+    /// mined after the peers connected become requestable (a snapshot
+    /// peer like [`crate::scan::TcpScanPeer`] otherwise can't resolve a
+    /// new height). Peers whose transport can't extend (the trait
+    /// default) fail the call — reconnect them instead.
+    pub fn extend_heights(&mut self, headers: &dyn HeaderProvider) -> Result<(), MempoolError> {
+        for (i, peer) in self.peers.iter_mut().enumerate() {
+            if peer.dead() {
+                continue;
+            }
+            peer.extend_heights(headers)
+                .map_err(|e| MempoolError::Peer {
+                    peer: i,
+                    reason: e.to_string(),
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Request `MSG_FILTERED_BLOCK`s for these heights from every live
+    /// peer — the block-match half of PLAN §5.9. The watcher never fetches
+    /// blocks on its own: when a new tip lands the caller tells it, and the
+    /// peers' merkleblocks then mark their PMT-matched txids mined.
+    pub fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), MempoolError> {
+        for (i, peer) in self.peers.iter_mut().enumerate() {
+            if peer.dead() {
+                continue;
+            }
+            peer.request_filtered_blocks(heights)
+                .map_err(|e| MempoolError::Peer {
+                    peer: i,
+                    reason: e.to_string(),
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Poll every peer once, process what arrived, return the events.
+    ///
+    /// Deterministic per message: `inv`s are `getdata`'d (deduplicated per
+    /// peer), delivered `tx`s move the state machine, lock frames are
+    /// verified, and merkleblocks mark their PMT-matched txids mined.
+    pub fn step(&mut self) -> Result<Vec<MempoolEvent>, MempoolError> {
+        let mut events = Vec::new();
+        for p in 0..self.peers.len() {
+            // Drain this peer's pending messages before processing any
+            // of them: `next_message` borrows the peer, and the
+            // handlers borrow the whole watcher, so the two borrows
+            // must not overlap.
+            let drained: Vec<ScanMessage> = {
+                let mut got = Vec::new();
+                while let Some(m) = self.peers[p].next_message() {
+                    got.push(m);
+                }
+                got
+            };
+            for msg in drained {
+                match msg {
+                    ScanMessage::Inv(invs) => self.on_inv(p, &invs)?,
+                    ScanMessage::IsLock(lock) => self.on_lock(p, lock, &mut events)?,
+                    ScanMessage::Tx(tx) => self.on_tx(p, tx, &mut events),
+                    ScanMessage::MerkleBlock(mb) => self.on_merkle_block(mb, &mut events)?,
+                    // A getdata'd tx/lock the peer will not deliver —
+                    // forget the request (a re-announce may retry it);
+                    // no state change: absence proves nothing.
+                    ScanMessage::NotFound(hash) => {
+                        self.want_tx[p].remove(&hash);
+                        self.want_lock[p].remove(&hash);
+                    }
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    /// The confirmation state of a tracked txid.
+    pub fn state(&self, txid: &Hash256) -> Option<TxConfirmState> {
+        // A merkleblock match beats everything, even if the delivery
+        // bookkeeping has not caught up yet.
+        if self.mined_at.contains_key(txid)
+            || self
+                .tracked
+                .get(txid)
+                .is_some_and(|t| t.state == TxConfirmState::Mined)
+        {
+            return Some(TxConfirmState::Mined);
+        }
+        self.tracked.get(txid).map(|t| t.state)
+    }
+
+    /// Peer indexes that delivered the full tx (empty for a tx known only
+    /// from an inv).
+    pub fn delivered_by(&self, txid: &Hash256) -> Vec<usize> {
+        self.tracked
+            .get(txid)
+            .map(|t| t.peers.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// True when a VERIFIED lock marks this tx "Instant" (and it has not
+    /// been mined yet — a mined tx is confirmed, the lock is history).
+    pub fn is_instant(&self, txid: &Hash256) -> bool {
+        self.tracked
+            .get(txid)
+            .is_some_and(|t| t.state == TxConfirmState::Instant)
+    }
+
+    /// `inv` batch from peer `p` (a mempool reply or a relay burst).
+    /// Each entry is only an announcement: `getdata` it, deduplicated —
+    /// a re-announce of a hash already requested from this peer is noise.
+    fn on_inv(&mut self, p: usize, invs: &[Inv]) -> Result<(), MempoolError> {
+        for inv in invs {
+            // What this entry asks for, and whether this peer owes it
+            // still (`insert` = first request from this peer).
+            let (is_lock, fresh) = match inv.inv_type {
+                InvType::Tx => (false, self.want_tx[p].insert(inv.hash)),
+                // A lock announcement. Only fetched while InstantSend is
+                // on — with spork 2 off there is nothing to wait for.
+                InvType::IsdLock | InvType::IsLock if self.instant_send => {
+                    (true, self.want_lock[p].insert(inv.hash))
+                }
+                // Blocks, clsigs, mnlistdiff, sporks …: other modules'
+                // inventory. This watcher does not consume it.
+                _ => continue,
+            };
+            if !fresh {
+                continue;
+            }
+            if is_lock {
+                // Typed getdata (MSG_ISDLOCK): Core answers a lock
+                // request with the lock frame (net_processing.cpp:1859).
+                self.peers[p]
+                    .request_invs(std::slice::from_ref(inv))
+                    .map_err(|e| MempoolError::Peer {
+                        peer: p,
+                        reason: e.to_string(),
+                    })?;
+            } else {
+                self.peers[p]
+                    .request_txs(&[inv.hash])
+                    .map_err(|e| MempoolError::Peer {
+                        peer: p,
+                        reason: e.to_string(),
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A delivered full `tx` from peer `p`.
+    fn on_tx(&mut self, p: usize, tx: RawTx, events: &mut Vec<MempoolEvent>) {
+        let txid = tx.txid();
+        // Delivered after its merkleblock (Core pushes matched txs
+        // behind the block): it is mined, not a fresh mempool entry.
+        if self.mined_at.remove(&txid).is_some() {
+            if let Some(t) = self.tracked.get_mut(&txid)
+                && t.state != TxConfirmState::Mined
+            {
+                t.state = TxConfirmState::Mined;
+            }
+            return;
+        }
+        match self.tracked.entry(txid) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                let t = e.get_mut();
+                if t.state == TxConfirmState::Mined {
+                    return;
+                }
+                // A duplicate delivery from a peer already credited is
+                // noise (Core re-relays on the next trickle window).
+                let fresh = t.peers.insert(p);
+                if fresh && t.state == TxConfirmState::Unverified && t.peers.len() >= 2 {
+                    // The second distinct peer upgraded it (PLAN §5.9).
+                    t.state = TxConfirmState::Verified;
+                    events.push(MempoolEvent::Seen {
+                        tx,
+                        peers: t.peers.iter().copied().collect(),
+                    });
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                // First delivery: unverified — one peer, one word.
+                e.insert(Tracked {
+                    state: TxConfirmState::Unverified,
+                    peers: [p].into_iter().collect(),
+                    locked: false,
+                });
+                events.push(MempoolEvent::Seen { tx, peers: vec![p] });
+            }
+        }
+    }
+
+    /// A lock frame from peer `p` (Core sends both forms under `islock`).
+    fn on_lock(
+        &mut self,
+        p: usize,
+        payload: IsLockPayload,
+        events: &mut Vec<MempoolEvent>,
+    ) -> Result<(), MempoolError> {
+        // Spork 2 off: InstantSend is off and nothing waits — a lock
+        // frame is simply ignored (it is untrusted anyway).
+        if !self.instant_send {
+            return Ok(());
+        }
+        let IsLockPayload::IsdLock(isd) = payload else {
+            // The legacy form: P3-A5-1 verifies the deterministic
+            // shape only. Current networks broadcast deterministic
+            // locks, so this branch is defensive.
+            return Ok(());
+        };
+        let txid = isd.txid;
+        preverify_isdlock(&isd).map_err(|source| MempoolError::BadLock { peer: p, source })?;
+        let Some(lookup) = self.cycle_lookup.as_deref() else {
+            // No header lookup wired: we cannot ground the lock in our
+            // chain — report it (Core would drop it as unknown-cycle).
+            return Err(MempoolError::CycleBlockUnknown(isd.cycle_hash));
+        };
+        let Some(cycle_height) = lookup(&isd.cycle_hash) else {
+            // The cycle block is not in our headers yet: fetch headers
+            // first (the A5-1 note), then the lock can be re-checked.
+            return Err(MempoolError::CycleBlockUnknown(isd.cycle_hash));
+        };
+        let Some(verifier) = self.verifier.as_deref() else {
+            return Err(MempoolError::NoVerifier);
+        };
+        // Core's ProcessMessageInstantSendLock gate: the cycle block must
+        // sit on a DKG interval boundary — otherwise the peer misbehaves.
+        let interval = verifier.dkg_interval();
+        if interval > 0 && cycle_height % u64::from(interval) != 0 {
+            return Err(MempoolError::BadLockCycle {
+                height: cycle_height,
+                interval,
+                peer: p,
+            });
+        }
+        let check = verifier
+            .verify(&isd, cycle_height, self.tip)
+            .map_err(MempoolError::Verify)?;
+        match check {
+            IsdLockCheck::Verified { .. } => {
+                let entry = self.tracked.entry(txid).or_insert(Tracked {
+                    state: if self.mined_at.remove(&txid).is_some() {
+                        TxConfirmState::Mined
+                    } else {
+                        TxConfirmState::Unverified
+                    },
+                    peers: BTreeSet::new(),
+                    locked: false,
+                });
+                // Fire `Locked` once, on the transition. A re-delivered
+                // lock (second peer's getdata answer) must not repeat it;
+                // a mined tx is already confirmed — the lock is history.
+                if !entry.locked && entry.state != TxConfirmState::Mined {
+                    entry.locked = true;
+                    entry.state = TxConfirmState::Instant;
+                    events.push(MempoolEvent::Locked { txid });
+                }
+            }
+            // No quorum verified the signature: untrusted. The caller
+            // scores the peer (Core: Misbehaving 100).
+            IsdLockCheck::Rejected => {
+                return Err(MempoolError::LockRejected { peer: p, txid });
+            }
+        }
+        Ok(())
+    }
+
+    /// A `merkleblock`: its PMT match marks the listed txids mined.
+    fn on_merkle_block(
+        &mut self,
+        mb: rl_p2p::MerkleBlock,
+        events: &mut Vec<MempoolEvent>,
+    ) -> Result<(), MempoolError> {
+        let mut d = Decoder::new(&mb.header);
+        let header = BlockHeader::decode(&mut d)
+            .map_err(|e| MempoolError::BadMerkleBlock(format!("header: {e}")))?;
+        let prim =
+            decode_pmt(&mb.mtree).map_err(|e| MempoolError::BadMerkleBlock(format!("pmt: {e}")))?;
+        let matches = prim
+            .extract_matches()
+            .map_err(|e| MempoolError::BadMerkleBlock(format!("pmt matches: {e}")))?;
+        for txid in matches.txids {
+            self.mined_at.insert(txid, header.hash());
+            if let Some(t) = self.tracked.get_mut(&txid)
+                && t.state != TxConfirmState::Mined
+            {
+                t.state = TxConfirmState::Mined;
+                events.push(MempoolEvent::Gone { txid });
+            }
+        }
+        Ok(())
+    }
+}

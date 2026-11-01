@@ -11,11 +11,12 @@
 //! answers `getdata` of txids with `tx` / `notfound`, and pushes `tx`
 //! messages that its filter matched.
 
-use rl_p2p::MerkleBlock;
+use rl_p2p::{Inv, IsLockPayload, MerkleBlock};
 use rl_primitives::hash::Hash256;
 use rl_primitives::tx::RawTx;
 
 use crate::bloom::BloomFilter;
+use crate::scan::HeaderProvider;
 
 /// Why a peer operation failed. Transport-agnostic: the real A4-4
 /// adapter maps session errors into this.
@@ -47,6 +48,17 @@ pub enum ScanMessage {
     /// A `notfound` response naming a txid the peer will not deliver
     /// (pruned, or withheld).
     NotFound(Hash256),
+    /// A batch of `inv` entries (PLAN §5.9): the reply to a `mempool`
+    /// request, or a relay announcement (new txs, new locks). An inv is
+    /// ONLY an announcement — the caller must `getdata` it and verify
+    /// (a lock's signature, a PMT match) before believing any of it; any
+    /// peer could fake an inv.
+    Inv(Vec<Inv>),
+    /// An InstantSend lock frame (`islock`/`isdlock`; spec 09). Core
+    /// broadcasts EVERY lock under the `islock` command
+    /// (net_processing.cpp:1679), so both wire forms arrive here — match
+    /// on the payload variant, never on the command name.
+    IsLock(IsLockPayload),
 }
 
 /// A BIP37 scan peer as seen by the scanner (PLAN §5.8 pipeline).
@@ -110,5 +122,38 @@ pub trait ScanPeer {
     /// queue is their whole future, so a silent round is terminal.
     fn exhausted(&self) -> bool {
         true
+    }
+}
+
+/// A scan peer that also answers the `mempool` command (PLAN §5.9).
+///
+/// The mempool watcher drives these after [`ScanPeer::load_filter`]:
+/// request the peer's mempool, then `getdata` what it announces. The
+/// extra surface is on a separate trait so scanner-only peers (and the
+/// scripted in-memory peers of the scan-core tests) stay untouched.
+pub trait MempoolPeer: ScanPeer {
+    /// Send the empty `mempool` command; the peer replies with `inv`s of
+    /// its unconfirmed txs, filtered by the installed bloom filter
+    /// (net_processing.cpp MEMPOOL). Call only after [`Self::load_filter`]
+    /// — Core disconnects non-NODE_BLOOM peers on the request and an
+    /// unfiltered reply would be noise.
+    fn request_mempool(&mut self) -> Result<(), PeerError>;
+
+    /// Request data by typed invs (`getdata`). Unlike
+    /// [`ScanPeer::request_txs`] (which hardcodes `MSG_TX`), the type is
+    /// carried: the watcher uses this to fetch InstantSend locks
+    /// (`MSG_ISDLOCK`, net_processing.cpp:1859).
+    fn request_invs(&mut self, invs: &[Inv]) -> Result<(), PeerError>;
+
+    /// Make blocks mined after this peer connected requestable: extend
+    /// the peer's height index from `headers`. A peer that snapshots its
+    /// store at connect ([`TcpScanPeer`]) cannot resolve a new height
+    /// without this; the default is an error so a custom transport can't
+    /// silently accept unresolvable requests (reconnect it instead).
+    fn extend_heights(&mut self, headers: &dyn HeaderProvider) -> Result<(), PeerError> {
+        let _ = headers;
+        Err(PeerError::Failed(
+            "peer does not support extending its height index".to_string(),
+        ))
     }
 }

@@ -8,6 +8,8 @@
 //! testable; A4-4 implements it over [`crate::store::Store`] /
 //! [`crate::chain::HeaderChain`].
 
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
 use rl_primitives::block::BlockHeader;
 
 /// A store of verified block headers, indexed by height.
@@ -23,10 +25,17 @@ pub trait HeaderProvider {
 /// A contiguous in-memory verified-header store: height `i` is
 /// `headers[i]`. Used by the scanner tests and available to the A4-4..A4-6
 /// wiring for integration tests.
+///
+/// The backing vector is shared: every clone is a handle into the same
+/// storage, so a scan peer (which borrows a handle for its whole lifetime)
+/// keeps resolving new heights as the wallet appends verified headers
+/// through any other handle (P3-A5-2 acceptance: the mined step).
 #[derive(Clone, Debug, Default)]
 pub struct MemoryHeaders {
     /// Stored headers, index == height (holes impossible: `push` appends).
-    headers: Vec<BlockHeader>,
+    /// `Arc` makes clones share the store; `RwLock` makes an append
+    /// through one handle atomic against reads from a live peer's handle.
+    headers: Arc<RwLock<Vec<BlockHeader>>>,
 }
 
 impl MemoryHeaders {
@@ -34,36 +43,49 @@ impl MemoryHeaders {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            headers: Vec::new(),
+            headers: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
     /// Append `header` at the next height; returns the height.
     pub fn push(&mut self, header: BlockHeader) -> u64 {
-        let h = self.headers.len() as u64;
-        self.headers.push(header);
+        let mut guard = self.write();
+        let h = guard.len() as u64;
+        guard.push(header);
         h
     }
 
     /// Number of stored headers.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.headers.len()
+        self.read().len()
     }
 
     /// Whether no header is stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.headers.is_empty()
+        self.read().is_empty()
+    }
+
+    /// Read lock; a poisoned lock (another thread panicked while holding
+    /// it) still yields the intact vector — poisoning never corrupts the
+    /// stored headers, so recovery is safe and this never panics.
+    fn read(&self) -> RwLockReadGuard<'_, Vec<BlockHeader>> {
+        self.headers.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Write lock; see [`MemoryHeaders::read`] on poisoning.
+    fn write(&self) -> RwLockWriteGuard<'_, Vec<BlockHeader>> {
+        self.headers.write().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl HeaderProvider for MemoryHeaders {
     fn header_at(&self, height: u64) -> Option<BlockHeader> {
-        self.headers.get(height as usize).cloned()
+        self.read().get(height as usize).cloned()
     }
 
     fn tip(&self) -> Option<u64> {
-        (!self.headers.is_empty()).then(|| self.headers.len() as u64 - 1)
+        (!self.read().is_empty()).then(|| self.read().len() as u64 - 1)
     }
 }
