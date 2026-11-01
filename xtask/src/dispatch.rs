@@ -54,8 +54,10 @@ pub fn upstream_watch() -> Result<(), String> {
 }
 
 /// Run a phase-gate suite script from tools/suites/ (created by the owning
-/// card). Fail closed: a missing script is an error (PLAN §9.5).
-pub fn suite(rest: &[String]) -> Result<(), String> {
+/// card), with per-run env vars (`env`, applied for this run only — e.g.
+/// `RL_ALLOW_MAINNET_SPEND=1` for the mainnet-spend run, P3-B5-2). Fail
+/// closed: a missing script is an error (PLAN §9.5).
+pub fn suite_env(rest: &[String], env: &[(String, String)]) -> Result<(), String> {
     let name = rest
         .first()
         .map(String::as_str)
@@ -70,15 +72,21 @@ pub fn suite(rest: &[String]) -> Result<(), String> {
             "suite {name}: not wired — expected tools/suites/{name}.sh (phase gates fail closed, PLAN §9.5)"
         ));
     }
-    let st = Command::new("/bin/sh")
-        .arg(script.as_os_str())
-        .current_dir(&root)
-        .status()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg(script.as_os_str()).current_dir(&root);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let st = cmd.status().map_err(|e| e.to_string())?;
     if !st.success() {
         return Err(format!("suite {name} failed"));
     }
     Ok(())
+}
+
+/// Run a phase-gate suite script with no extra environment.
+pub fn suite(rest: &[String]) -> Result<(), String> {
+    suite_env(rest, &[])
 }
 
 fn is_safe_name(s: &str) -> bool {
