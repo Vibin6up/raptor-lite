@@ -1,0 +1,830 @@
+//! Live network side (P3-B4-6, PLAN §5.2 steps 3–6): the production
+//! `SpvSide` building blocks over real P2P peers — header sync, the
+//! simplified MN list, sporks and the best ChainLock.
+//!
+//! Layering (PLAN §4.3): rl-core may depend on rl-spv but not on rl-p2p
+//! (xtask deps-check), so the network code lives here and rl-core wraps it
+//! behind its `SpvSide` trait (`rl_core::live::LiveSide`).
+//!
+//! [`LiveNet`] owns a private tokio runtime: the public methods are sync
+//! and `block_on` on that runtime internally (PLAN §4.5) — callers never
+//! see futures. All four methods read and write the same chain directory
+//! (`chain.sqlite` + `headers.dat` in `chain_dir`; PLAN §4.3 makes the
+//! whole directory a disposable cache). The call order is the wallet's
+//! startup order: [`LiveNet::headers`] → [`LiveNet::sml`] →
+//! [`LiveNet::sporks`] → [`LiveNet::chainlock`].
+//!
+//! Each method mirrors one of the sync probes one-for-one
+//! (`bin/sync_probe.rs`, `bin/sml_probe.rs`, `bin/cl_probe.rs`):
+//! - [`LiveNet::headers`] — handshake every endpoint concurrently, seed
+//!   the address book, then run the sync driver in passes. One call runs
+//!   up to [`MAX_PASSES`] passes; the resume point comes from the store,
+//!   so repeated calls converge (the second call on a caught-up store is
+//!   a single no-op pass). `forked_at` stays `None` until P3-B4-10
+//!   lands fork resolution.
+//! - [`LiveNet::sml`] — the mnlistdiff state at `tip − 8`
+//!   ([`crate::sml::FINALITY_DELAY`]), verified against the stored
+//!   headers.
+//! - [`LiveNet::sporks`] — the `getsporks` burst from the first peer that
+//!   answers, each message verified against the network's spork key
+//!   before insertion (Core `ProcessSpork`: an invalid message is
+//!   skipped, not fatal).
+//! - [`LiveNet::chainlock`] — the best `clsig` over the peers, verified
+//!   against the §3.9 quorum pool at `h − 8` through the guard chain
+//!   built from our stored headers. Finding no ChainLock is data, not an
+//!   error (`{ None, false }`).
+
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use thiserror::Error;
+
+use rl_p2p::finality::Clsig;
+use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
+use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
+use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
+use rl_primitives::block::BlockHeader;
+use rl_primitives::hash::Hash256;
+use rl_primitives::network::{Chain, Params};
+
+use crate::chain::HeaderChain;
+use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
+use crate::gen_checkpoints::{self, MainnetTable};
+use crate::params::{MAINNET, NetworkParams, REGTEST};
+use crate::peers::SqliteAddressStore;
+use crate::pow::pool::{AuditPool, pool_size};
+use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
+use crate::sml::{FINALITY_DELAY, SliceHeaders, SmlSync, TcpMnListFetcher};
+use crate::sporks::fetch::fetch_sporks;
+use crate::store::{CheckpointTable, Store};
+use crate::sync::{
+    GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
+};
+
+/// Per-call budget for the header pass loop (sync_probe default: 300 s).
+const HEADERS_DEADLINE: Duration = Duration::from_secs(300);
+/// Pass cap per `headers()` call (sync_probe: 32).
+const MAX_PASSES: u32 = 32;
+/// Segment fetcher read timeout (sync_probe: 60 s).
+const SEGMENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Per-attempt connect/handshake budget (probes: 10 s).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
+/// multi-megabyte on mainnet).
+const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
+/// Total budget for the best-clsig exchange (cl_probe: 120 s).
+const CLSIG_DEADLINE: Duration = Duration::from_secs(120);
+/// Per-peer cap inside that total: the regtest controller runs a frozen
+/// mocktime, so Core's trickle gate (`net_processing.cpp`:
+/// `fSendTrickle` only re-opens when `nNextInvSend < now`) never re-fires
+/// and it never queues the CLSIG inv. Without a per-peer cap it would
+/// swallow the whole [`CLSIG_DEADLINE`] before a smartnode — the only
+/// peer kind that sends CLSIGs — got its turn.
+const CLSIG_PEER_BUDGET: Duration = Duration::from_secs(20);
+/// Budget for one peer's spork burst (the fetch's own settle window is
+/// 2 s; a slow peer gets the rest).
+const SPORK_DEADLINE: Duration = Duration::from_secs(30);
+/// Mainnet P2P port (network rule: 10226 only).
+const MAINNET_P2P_PORT: u16 = 10226;
+/// `checkpoints_mainnet.json` (P2-A5-2's committed output): the mainnet
+/// cold-start table with the §5.4 warm window embedded.
+const TABLE_JSON: &str = include_str!("../../checkpoints_mainnet.json");
+/// Embedded mainnet seeds (spec 01, 10226 only) — used when no endpoint
+/// is supplied, as in `bin/scan_probe.rs`.
+const EMBEDDED_SEEDS: &str = include_str!("../../../rl-p2p/seeds/mainnet.json");
+
+/// Errors of the live side. No variant carries key material (AGENTS.md
+/// rule 8).
+#[derive(Debug, Error)]
+pub enum LiveError {
+    /// The private runtime (or the audit pool) could not be built.
+    #[error("runtime: {0}")]
+    Runtime(String),
+    /// Nothing to dial: no endpoints supplied and the chain has no
+    /// embedded seeds (regtest without `--connect`).
+    #[error("no usable endpoints: {0}")]
+    NoEndpoints(String),
+    /// A user-supplied endpoint violates the network rules (a mainnet
+    /// peer off port 10226).
+    #[error("bad endpoint {0}")]
+    BadEndpoint(String),
+    /// The chain directory or its store could not be opened/created.
+    #[error("store: {0}")]
+    Store(String),
+    /// No endpoint completed a version handshake.
+    #[error("no peer completed a handshake")]
+    NoPeers,
+    /// The header phase failed (sync driver error, or a pass made no
+    /// progress at all).
+    #[error("header sync: {0}")]
+    Sync(String),
+    /// The SML phase failed.
+    #[error("sml: {0}")]
+    Sml(String),
+    /// The spork phase failed (no peer answered, or every message was
+    /// invalid).
+    #[error("sporks: {0}")]
+    Sporks(String),
+    /// The ChainLock phase failed (no bloom peer, store/headers missing).
+    #[error("chainlock: {0}")]
+    ChainLock(String),
+}
+
+/// Header-phase result (PLAN §5.2 step 3).
+#[derive(Clone, Copy, Debug)]
+pub struct LiveTip {
+    /// The local header-store tip after this call.
+    pub height: u64,
+    /// The tip's hash (internal byte order; display it via
+    /// `to_display_hex`).
+    pub hash: Hash256,
+    /// Every record at or below `height` passed the sync-time PoW gate
+    /// (diffbits + the tip-window GhostRider check); the background audit
+    /// pool keeps re-checking after the process exits.
+    pub pow_verified_through: u64,
+    /// Set by fork resolution once P3-B4-10 lands; `None` until then.
+    pub forked_at: Option<u64>,
+}
+
+/// ChainLock-phase result (PLAN §5.2 step 6).
+#[derive(Clone, Copy, Debug)]
+pub struct LiveLock {
+    /// The best clsig's height, or `None` when no ChainLock was found —
+    /// not an error (fresh regtest chains lock quickly, mainnet always
+    /// has one).
+    pub height: Option<u64>,
+    /// Whether the chain is in live mode at our tip (an accepted lock
+    /// inside the 48-block window, PLAN §5.7).
+    pub live: bool,
+}
+
+/// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
+/// are recorded here and applied to the address book once the pass ends.
+#[derive(Default)]
+struct RecordedBans {
+    recorded: Mutex<Vec<(String, u64)>>,
+}
+
+impl PeerBanHook for RecordedBans {
+    fn ban(&self, peer: &str, height: u64) {
+        let Ok(mut rec) = self.recorded.lock() else {
+            return;
+        };
+        rec.push((peer.to_string(), height));
+    }
+}
+
+/// The live network side (PLAN §5.2). One instance per wallet; the
+/// runtime (tokio + audit pool) is built in [`LiveNet::new`] and the four
+/// phase methods below are the whole surface.
+pub struct LiveNet {
+    rt: tokio::runtime::Runtime,
+    chain: Chain,
+    params: Params,
+    net: &'static NetworkParams,
+    /// The chain directory (`<data_dir>/<chain>`); holds `chain.sqlite` +
+    /// `headers.dat` directly (the probes' `--dir` convention).
+    store_dir: PathBuf,
+    endpoints: Vec<Endpoint>,
+    ban_hook: Arc<RecordedBans>,
+}
+
+/// Unix seconds (the probes' local helper; `u32` keeps checkpoint-`time`
+/// comparisons cast-free).
+fn now_unix() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32
+}
+
+/// Decode a 160-hex-char header stream (the checkpoint table's embedded
+/// warm-window encoding; `sync_probe` keeps its own copy of this).
+fn decode_hex160(s: &str) -> Result<Vec<u8>, LiveError> {
+    let b = s.as_bytes();
+    if b.len() != 160 {
+        return Err(LiveError::Sync(format!(
+            "header hex is {} chars, expected 160",
+            b.len()
+        )));
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(80);
+    for pair in b.chunks(2) {
+        let hi = nib(pair[0]);
+        let lo = pair.get(1).and_then(|c| nib(*c));
+        let (Some(hi), Some(lo)) = (hi, lo) else {
+            return Err(LiveError::Sync("header hex is not valid hex".to_string()));
+        };
+        out.push(hi * 16 + lo);
+    }
+    Ok(out)
+}
+
+impl LiveNet {
+    /// Build the side over `chain_dir` (the directory holding
+    /// `chain.sqlite` + `headers.dat`, created if absent) and the given
+    /// endpoints. An empty list means the embedded seeds — mainnet's
+    /// `seeds/mainnet.json`, as in `bin/scan_probe.rs`; a chain without
+    /// embedded seeds (regtest) errors instead. User-supplied mainnet
+    /// endpoints must be on port 10226 (network rule).
+    pub fn new(
+        chain: Chain,
+        chain_dir: &Path,
+        endpoints: Vec<(String, u16)>,
+    ) -> Result<Self, LiveError> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| LiveError::Runtime(e.to_string()))?;
+        let params = Params::for_chain(chain);
+        let eps = if endpoints.is_empty() {
+            Self::embedded_seeds(chain)
+        } else {
+            endpoints
+                .into_iter()
+                .map(|(host, port)| {
+                    if chain == Chain::Mainnet && port != MAINNET_P2P_PORT {
+                        Err(LiveError::BadEndpoint(format!("{host}:{port}")))
+                    } else {
+                        Ok(Endpoint::new(host, port))
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if eps.is_empty() {
+            return Err(LiveError::NoEndpoints(format!(
+                "no endpoints supplied and {} has no embedded seeds",
+                chain.name()
+            )));
+        }
+        std::fs::create_dir_all(chain_dir)
+            .map_err(|e| LiveError::Store(format!("create {}: {e}", chain_dir.display())))?;
+        let net: &'static NetworkParams = match chain {
+            Chain::Mainnet => &MAINNET,
+            Chain::Regtest => &REGTEST,
+        };
+        Ok(Self {
+            rt,
+            chain,
+            params,
+            net,
+            store_dir: chain_dir.to_path_buf(),
+            endpoints: eps,
+            ban_hook: Arc::new(RecordedBans::default()),
+        })
+    }
+
+    /// The embedded seeds for `chain` (mainnet: the committed
+    /// `seeds/mainnet.json`, 10226 entries only; other chains: none).
+    fn embedded_seeds(chain: Chain) -> Vec<Endpoint> {
+        match chain {
+            Chain::Mainnet => {
+                let v: serde_json::Value = match serde_json::from_str(EMBEDDED_SEEDS) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("live: embedded seeds unreadable: {e}");
+                        return Vec::new();
+                    }
+                };
+                v.get("seeds")
+                    .and_then(|s| s.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| {
+                        let host = s.get("host")?.as_str()?.to_string();
+                        let port = s.get("port")?.as_u64()? as u16;
+                        (host.is_empty() || port != MAINNET_P2P_PORT)
+                            .then(|| {
+                                eprintln!("live: skipping embedded seed {host}:{port} (10226 only)")
+                            })
+                            .is_none()
+                            .then(|| Endpoint::new(host, port))
+                    })
+                    .collect()
+            }
+            Chain::Regtest => Vec::new(),
+        }
+    }
+
+    /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
+    /// sync in passes (resume-based), and report the store's tip. See
+    /// [`Self::headers_async`].
+    pub fn headers(&self) -> Result<LiveTip, LiveError> {
+        self.rt.block_on(self.headers_async())
+    }
+
+    /// Phase 2 (step 4): the SML state at `tip − [`FINALITY_DELAY`]`,
+    /// verified against the stored headers. Returns the SML height the
+    /// state covers.
+    pub fn sml(&self, tip: u64) -> Result<u64, LiveError> {
+        self.rt.block_on(async {
+            let mut store =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let target = tip.saturating_sub(FINALITY_DELAY);
+            // sml_probe's pattern: cross-check the diff against the one
+            // stored header it lands on (a single-pair SliceHeaders).
+            let header = store.read_header(target).ok_or_else(|| {
+                LiveError::Sml(format!("header at {target} missing from the store"))
+            })?;
+            let pairs = [(target, header)];
+            let headers = SliceHeaders::new(&pairs);
+            let fetcher =
+                TcpMnListFetcher::new(self.params.magic).with_read_timeout(SML_READ_TIMEOUT);
+            let sync = SmlSync::with_fetcher(fetcher);
+            let (state, fresh) = sync
+                .state_at(store.db(), &headers, target, &self.endpoints)
+                .await
+                .map_err(|e| LiveError::Sml(e.to_string()))?;
+            let height = state.height() as u64;
+            store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+            eprintln!("live: sml at {height} (target {target}, freshly fetched: {fresh})");
+            Ok(height)
+        })
+    }
+
+    /// Phase 3 (step 5): the `getsporks` burst from the first peer that
+    /// answers; every message is verified against the network's spork
+    /// key before `sporks::insert` (an invalid message is skipped, as in
+    /// Core `ProcessSpork`). Errors when no peer answers or nothing
+    /// verifies.
+    pub fn sporks(&self) -> Result<(), LiveError> {
+        self.rt.block_on(async {
+            let mut store =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let mut last_err = String::new();
+            for ep in &self.endpoints {
+                match fetch_sporks(
+                    &self.params,
+                    ep,
+                    Proxy::None,
+                    CONNECT_TIMEOUT,
+                    SPORK_DEADLINE,
+                )
+                .await
+                {
+                    Ok(sporks) => {
+                        let mut inserted = 0usize;
+                        for s in &sporks {
+                            match crate::sporks::verify(s, &self.params) {
+                                Ok(()) => {
+                                    if crate::sporks::insert(store.db(), s).is_ok() {
+                                        inserted += 1;
+                                    } else {
+                                        eprintln!(
+                                            "live: spork {} from {ep} failed to insert",
+                                            s.spork_id
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("live: skipping spork {} from {ep}: {e}", s.spork_id)
+                                }
+                            }
+                        }
+                        store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+                        if inserted > 0 {
+                            eprintln!("live: sporks: inserted {inserted} from {ep}");
+                            return Ok(());
+                        }
+                        last_err = format!("{ep}: no spork verified");
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                    }
+                }
+            }
+            store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+            Err(LiveError::Sporks(last_err))
+        })
+    }
+
+    /// The best `clsig` with a per-peer budget: unlike
+    /// [`fetch_best_clsig`] run over the whole list (where one peer may
+    /// hold the entire [`CLSIG_DEADLINE`]), each endpoint gets at most
+    /// [`CLSIG_PEER_BUDGET`] of what remains, so a silent bloom peer —
+    /// the regtest controller, frozen-mocktime, never sends the CLSIG inv —
+    /// cannot starve the smartnodes that do. Same error semantics as
+    /// [`fetch_best_clsig`]: the first delivered `clsig` wins; `NoBloomPeer`
+    /// counts an endpoint that never qualified, `DeadlineExceeded` one that
+    /// was asked (bloom) but stayed silent.
+    async fn fetch_clsigs(&self) -> Result<Clsig, ClsigFetchError> {
+        let started = Instant::now();
+        let mut bloom_peers = 0usize;
+        for ep in &self.endpoints {
+            let per = CLSIG_DEADLINE.saturating_sub(started.elapsed());
+            if per.is_zero() {
+                break;
+            }
+            let budget = per.min(CLSIG_PEER_BUDGET);
+            match fetch_best_clsig(
+                &self.params,
+                std::slice::from_ref(ep),
+                Proxy::None,
+                CONNECT_TIMEOUT,
+                budget,
+            )
+            .await
+            {
+                Ok(c) => return Ok(c),
+                Err(ClsigFetchError::NoBloomPeer(_)) => {}
+                Err(ClsigFetchError::DeadlineExceeded) => bloom_peers += 1,
+            }
+        }
+        if bloom_peers == 0 {
+            Err(ClsigFetchError::NoBloomPeer(self.endpoints.len()))
+        } else {
+            Err(ClsigFetchError::DeadlineExceeded)
+        }
+    }
+
+    /// Phase 4 (step 6): the best `clsig` over the peers, verified
+    /// through the guard chain built from our stored headers
+    /// (`h − 8..h`, `rl_bls::SIGN_HEIGHT_OFFSET`) against the §3.9
+    /// quorum pool, then the live-mode arithmetic at `tip`. No ChainLock
+    /// found is `{ None, false }`, not an error.
+    pub fn chainlock(&self, tip: u64) -> Result<LiveLock, LiveError> {
+        self.rt.block_on(async {
+            let clsig = match self.fetch_clsigs().await {
+                Ok(c) => c,
+                Err(ClsigFetchError::DeadlineExceeded) => {
+                    return Ok(LiveLock {
+                        height: None,
+                        live: false,
+                    });
+                }
+                Err(e) => return Err(LiveError::ChainLock(e.to_string())),
+            };
+            let h = clsig.height.max(0) as u64;
+            eprintln!(
+                "live: clsig height {h} hash {}",
+                clsig.block_hash.to_display_hex()
+            );
+            let mut store =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let store_tip = store.dat.tip_height().unwrap_or(0);
+            if h > store_tip {
+                return Err(LiveError::ChainLock(format!(
+                    "clsig height {h} is above the stored tip {store_tip}; run headers() first"
+                )));
+            }
+            let offset = rl_bls::SIGN_HEIGHT_OFFSET as u64;
+            if h < offset {
+                return Err(LiveError::ChainLock(format!(
+                    "clsig height {h} is below the sign-height offset {offset}"
+                )));
+            }
+            // Guard chain: h−8..h contiguous from the store (cl_probe's
+            // window; here sourced from our own synced headers).
+            let mut pairs = Vec::with_capacity(offset as usize + 1);
+            for hh in h - offset..=h {
+                let hdr = store
+                    .read_header(hh)
+                    .ok_or_else(|| LiveError::ChainLock(format!("no stored header at {hh}")))?;
+                pairs.push((hh, hdr));
+            }
+            let mut guard_chain = HeaderChain::new();
+            for (_, hdr) in &pairs {
+                guard_chain
+                    .connect(hdr)
+                    .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+            }
+            let mut guard = ChainLockGuard::<TcpMnListFetcher>::new(
+                self.net,
+                self.params.magic,
+                store,
+                guard_chain,
+            )
+            .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+            let src = SliceHeaders::new(&pairs);
+            let verified = match guard.check(&clsig, &src, &self.endpoints).await {
+                Ok(a) => {
+                    eprintln!(
+                        "live: chainlock accepted at {} (event {:?})",
+                        a.height, a.event
+                    );
+                    true
+                }
+                Err(e) => {
+                    eprintln!("live: chainlock verification failed: {e}");
+                    false
+                }
+            };
+            let live = verified && guard.is_live(tip);
+            Ok(LiveLock {
+                height: Some(h),
+                live,
+            })
+        })
+    }
+
+    // ------------------------------------------------------------- internal
+
+    /// The base-resolution semantics of `sync_probe`'s mainnet branch:
+    /// the committed generated table, birthday base (newest checkpoint
+    /// ≤ now − 1 day), and the §5.4 warm window when the base is the
+    /// table's newest checkpoint. Regtest starts from genesis.
+    fn resolve_base(
+        &self,
+    ) -> Result<(SyncMode, Option<CheckpointTable>, u64, Vec<BlockHeader>), LiveError> {
+        match self.chain {
+            Chain::Regtest => Ok((SyncMode::Base(0), None, 0, Vec::new())),
+            Chain::Mainnet => {
+                let table: MainnetTable = serde_json::from_str(TABLE_JSON)
+                    .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                table
+                    .validate()
+                    .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                let rows = table
+                    .to_checkpoints()
+                    .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                let cps =
+                    CheckpointTable::load(&rows).map_err(|e| LiveError::Sync(e.to_string()))?;
+                let cutoff = now_unix().saturating_sub(86_400);
+                let base = cps
+                    .as_slice()
+                    .iter()
+                    .filter(|c| c.time <= cutoff)
+                    .map(|c| c.height)
+                    .max()
+                    .unwrap_or(0);
+                // Warm window (PLAN §5.4): the table embeds the 60 headers
+                // preceding its newest checkpoint; decode them so a cold
+                // start seeds the dat and the DGW window is full at the
+                // first diffbits gate.
+                let mut pre_headers = Vec::new();
+                if Some(base) == table.newest_checkpoint() && !table.headers.is_empty() {
+                    let decoded: Vec<Vec<u8>> = table
+                        .headers
+                        .iter()
+                        .map(|s| decode_hex160(s))
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                    let raw = decoded.concat();
+                    pre_headers = (0..decoded.len())
+                        .map(|i| gen_checkpoints::decode_header_at(&raw, i))
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                }
+                Ok((
+                    SyncMode::Birthday(now_unix() as u64),
+                    Some(cps),
+                    base,
+                    pre_headers,
+                ))
+            }
+        }
+    }
+
+    /// One `headers()` call: address book + base resolution, then the
+    /// pass loop (handshake → store open/resume → driver pass). Stops on
+    /// a synced verdict, on the deadline, or once a pass made no progress
+    /// while sitting at (within 2 of) the best announced tip — loopback
+    /// clusters (one /16) never reach the §5.13 synced verdict, so that
+    /// condition is what makes repeated calls cheap.
+    async fn headers_async(&self) -> Result<LiveTip, LiveError> {
+        // Address book over the `peers` table (created alongside
+        // chain.sqlite by SqliteAddressStore::open).
+        let addr_store = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite"))
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        let mut mgr = PeerManager::new(addr_store);
+        mgr.add_candidates(&self.endpoints, CandidateSource::Seed);
+
+        let (mode, cps, cold_base, pre_headers) = self.resolve_base()?;
+        let cps_override: Option<&CheckpointTable> = cps.as_ref();
+        let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
+
+        // One pool + policy + driver per call, shared across passes
+        // (sync_probe's shape; the pool outlives each pass).
+        let pool = AuditPool::with_threads(
+            pool_size(std::thread::available_parallelism().map_or(4, |p| p.get())),
+            Arc::new(GhostRiderHasher),
+        )
+        .map_err(|e| LiveError::Runtime(format!("audit pool: {e}")))?;
+        let ban_hook = Arc::clone(&self.ban_hook);
+        let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban_hook)
+            .map_err(|e| LiveError::Runtime(format!("tip-window gate pool: {e}")))?;
+        let fetcher =
+            TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
+        let mut driver = SyncDriver::new(*self.net, policy, fetcher, self.params.genesis_hash);
+
+        let start = Instant::now();
+        let overall = start + HEADERS_DEADLINE;
+
+        for pass in 1..=MAX_PASSES {
+            let remaining = overall - start;
+            if remaining.is_zero() {
+                break;
+            }
+            let now = now_unix();
+            eprintln!(
+                "live: pass {pass}: handshaking {} peers",
+                self.endpoints.len()
+            );
+            let results = self.handshake_all().await;
+            let mut tips = Vec::new();
+            for (ep, height, ms) in &results {
+                if let Some(h) = height {
+                    // Bookkeeping only: a full slot never disqualifies a
+                    // good peer.
+                    let _ = mgr.mark_connected(ep, *ms, now);
+                    tips.push(PeerTip {
+                        endpoint: ep.clone(),
+                        height: *h,
+                    });
+                }
+            }
+            if tips.is_empty() {
+                return Err(LiveError::NoPeers);
+            }
+            let best_announced = tips.iter().map(|t| t.height).max().unwrap_or(0);
+
+            let mut store = match Store::open(&self.store_dir) {
+                Ok(s) => s,
+                // First pass: SqliteAddressStore already created
+                // chain.sqlite with no checkpoint rows — open_cold seeds
+                // them on a cold DB. With a non-empty warm window the dat
+                // opens 60 records below the base so the pre-headers
+                // precede the base record.
+                Err(_) => Store::open_cold(&self.store_dir, pre_window_base)
+                    .map_err(|e| LiveError::Store(e.to_string()))?,
+            };
+            // Warm-window top-up (PLAN §5.4), idempotent across crashes:
+            // the dat's records are contiguous from record 0, so a
+            // partially seeded store resumes where it stopped. A dat
+            // whose base is not the pre-window base (another run's layout)
+            // is left untouched — the window then degenerates as in A5-1.
+            let dbase = store.dat.base_height();
+            if !pre_headers.is_empty() && dbase == pre_window_base {
+                let target = pre_headers.len() as u64;
+                let have = store
+                    .dat
+                    .tip_height()
+                    .map_or(0, |t| (t - dbase + 1).min(target));
+                for (i, hdr) in pre_headers.iter().enumerate().skip(have as usize) {
+                    let h = store
+                        .append(hdr)
+                        .map_err(|e| LiveError::Store(format!("pre-header seed: {e}")))?;
+                    let expect = dbase + i as u64;
+                    if h != expect {
+                        return Err(LiveError::Store(format!(
+                            "pre-header seed wrote height {h}, expected {expect}"
+                        )));
+                    }
+                }
+            }
+            // A freshly seeded store's tip sits below the base (the
+            // pre-headers only) — the driver still cold-starts from the
+            // base (it fetches and appends the base header as the next
+            // record). Any other tip below the base keeps the driver's
+            // ResumeBelowBase guard (foreign dat layout).
+            let resume_from = store.dat.tip_height().filter(|&t| t >= cold_base);
+            let pre_tip = store.dat.tip_height().unwrap_or(0);
+
+            let result = driver
+                .run(
+                    &mut store,
+                    &self.endpoints,
+                    &tips,
+                    &RunRequest {
+                        cps_override,
+                        mode,
+                        resume_from,
+                        deadline: Some(start + remaining),
+                    },
+                )
+                .await;
+
+            // Apply bans (sync gate + audit-pool hook) to the address
+            // book.
+            if let Ok(report) = &result {
+                for b in report.bans.entries() {
+                    let _ = mgr.ban(&b.endpoint, b.reason, now);
+                }
+                if let Ok(mut rec) = self.ban_hook.recorded.lock() {
+                    for (peer_str, _height) in rec.drain(..) {
+                        if let Ok(ep) = Endpoint::parse(&peer_str) {
+                            let _ = mgr.ban(&ep, BadData::InvalidPowTipWindow, now);
+                        }
+                    }
+                }
+                let _ = mgr.persist(now);
+            }
+
+            // The run closed the store; the tip is read back fresh.
+            let cur_tip = Store::open(&self.store_dir)
+                .map(|s| s.dat.tip_height().unwrap_or(0))
+                .unwrap_or(0);
+            match &result {
+                Ok(report) => {
+                    for w in &report.decision.warnings {
+                        eprintln!("live: warning: {w}");
+                    }
+                    eprintln!(
+                        "live: pass {pass}: tip={} target={} synced={} eta={:?}",
+                        report.progress.height,
+                        report.decision.target,
+                        report.decision.synced,
+                        report.progress.eta
+                    );
+                    if report.decision.synced {
+                        return self.tip_from(cur_tip);
+                    }
+                }
+                Err(SyncError::Deadline) => {
+                    eprintln!("live: pass {pass}: deadline inside the run");
+                }
+                Err(e) => return Err(LiveError::Sync(e.to_string())),
+            }
+            // No progress while sitting at the announced tip: caught up.
+            // (A loopback-only cluster — one /16 — never reaches the
+            // §5.13 synced verdict, so this is what stops the loop.)
+            if cur_tip == pre_tip && cur_tip >= best_announced.saturating_sub(2) {
+                return self.tip_from(cur_tip);
+            }
+        }
+
+        let tip = Store::open(&self.store_dir)
+            .map(|s| s.dat.tip_height().unwrap_or(0))
+            .unwrap_or(0);
+        if tip == 0 {
+            return Err(LiveError::Sync(
+                "no progress: no headers were stored".into(),
+            ));
+        }
+        self.tip_from(tip)
+    }
+
+    /// The [`LiveTip`] for a stored tip height (the committed prefix was
+    /// sync-gated; `forked_at` stays `None` until P3-B4-10).
+    fn tip_from(&self, height: u64) -> Result<LiveTip, LiveError> {
+        let mut store =
+            Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        let hash = store
+            .read_header(height)
+            .ok_or_else(|| LiveError::Store(format!("no stored header at tip {height}")))?
+            .hash();
+        Ok(LiveTip {
+            height,
+            hash,
+            pow_verified_through: height,
+            forked_at: None,
+        })
+    }
+
+    /// Handshake every endpoint concurrently; return (endpoint, announced
+    /// height, per-peer wall ms). A failed handshake yields `height =
+    /// None` (sync_probe's `handshake_all`).
+    async fn handshake_all(&self) -> Vec<(Endpoint, Option<u64>, u64)> {
+        let cfg = HandshakeConfig::from_params(&self.params);
+        let mut handles = Vec::new();
+        for ep in &self.endpoints {
+            let ep = ep.clone();
+            let cfg = cfg.clone();
+            handles.push(tokio::spawn(async move {
+                let t0 = Instant::now();
+                let result = async {
+                    let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
+                    let mut hs = Handshake::new(transport, cfg);
+                    let info = hs.start(CONNECT_TIMEOUT).await?;
+                    Ok::<_, HandshakeError>(info)
+                }
+                .await;
+                let ms = t0.elapsed().as_millis() as u64;
+                (ep, result, ms)
+            }));
+        }
+        let mut out = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let (ep, result, ms) = handle.await.unwrap_or_else(|e| {
+                eprintln!("live: handshake task did not finish: {e}");
+                (
+                    Endpoint::new(String::new(), 0),
+                    Err(HandshakeError::Cancelled),
+                    0,
+                )
+            });
+            match result {
+                Ok(info) => {
+                    let height = info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0);
+                    out.push((ep, Some(height), ms));
+                }
+                Err(err) => {
+                    eprintln!("live: {ep}: {err}");
+                    out.push((ep, None, ms));
+                }
+            }
+        }
+        out
+    }
+}

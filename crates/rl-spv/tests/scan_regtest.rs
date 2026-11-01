@@ -306,7 +306,17 @@ fn run_scenario(nodes: &[Node], mock_start: u64) -> Result<Scenario, String> {
     let mut spent = 0.0f64;
     let mut payments = 0usize;
     let mut self_spends = Vec::new();
-    let mut mock_t = mock_start;
+    // The mock clock must never move backwards: an earlier test on this
+    // harness (mempool_regtest) already advanced the nodes' mocktime well
+    // past the `mock_start` captured in regtest-env.json at startup, and a
+    // rewind re-freezes the controller's trickle broadcast, so its wallet
+    // txs never reach the smartnodes for an InstantSend lock. Base the
+    // clock on the live tip instead, one hour ahead of it.
+    let tip_hash = wallet.rpc("getbestblockhash", &[])?;
+    let tip_time = wallet.rpc("getblockheader", &[tip_hash])?["time"]
+        .as_u64()
+        .unwrap_or(0);
+    let mut mock_t = mock_start.max(tip_time) + 3600;
 
     for block in 1..=N_BLOCKS {
         // 1–3 payments to random watched addresses. These are

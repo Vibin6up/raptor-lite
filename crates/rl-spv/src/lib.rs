@@ -33,6 +33,7 @@ pub mod broadcast;
 pub mod chain;
 pub mod chainlock;
 pub mod electrumx;
+pub mod live;
 pub mod mempool;
 pub mod params;
 pub mod peers;

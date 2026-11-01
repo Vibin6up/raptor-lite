@@ -10,6 +10,7 @@ pub mod api;
 pub mod broadcast;
 mod core;
 pub mod events;
+pub mod live;
 mod queries;
 mod send;
 pub mod spv;
@@ -23,6 +24,12 @@ pub use crate::core::set_broadcaster;
 /// Wire the SPV side (the `rl-spv` startup sequence, PLAN §5.2; P3-B4-2)
 /// after `start` — the same seam as [`set_broadcaster`].
 pub use crate::spv::set_spv_side;
+
+/// Wire the production SPV side ([`live::LiveSide`] over
+/// [`rl_spv::live::LiveNet`], headers → SML → sporks → ChainLock; P3-B4-6)
+/// after `start` — the same seam as [`set_broadcaster`]. An empty
+/// endpoint list means the embedded mainnet seeds.
+pub use crate::live::wire_live_side;
 
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks → ChainLock
 /// → scan → mempool → steady state).

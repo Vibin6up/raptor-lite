@@ -1,0 +1,16 @@
+# P3-B4-6 — live side 1: headers, SML, sporks, ChainLock
+# Owns every line of .cards/P3-B4-5.owns plus the live modules and the
+# rl-core adapter. RETRY-NOTES shared (delete before the final commit).
+crates/rl-cli/**
+xtask/src/gate.rs
+.cards/P3-B4-4.owns
+.cards/P3-B4-5.owns
+RETRY-NOTES-p3-b4-cli.md
+crates/rl-spv/src/live/**
+crates/rl-spv/src/lib.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/lib.rs
+Cargo.lock
+.cards/P3-B4-6.owns

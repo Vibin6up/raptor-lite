@@ -73,7 +73,15 @@ fn card_gate(args: &[String]) -> Result<(), String> {
                     &["clippy", "-p", &c, "--all-targets", "--", "-D", "warnings"],
                 )
             })?;
-            step("tests", || cargo(&root, &["test", "-p", &c]))?;
+            // `--test-threads=1`: the live-harness acceptance tests must
+            // not interleave — mempool_regtest (a) and (b) share one
+            // harness and (b) flips `regtest mode` globally mid-run, so a
+            // parallel (a) loses its InstantSend lock window (the test
+            // file itself says to run single-threaded). Serial unit tests
+            // cost a couple of minutes at the gate; correctness wins.
+            step("tests", || {
+                cargo(&root, &["test", "-p", &c, "--", "--test-threads=1"])
+            })?;
             step("deps-check", checks::deps_check)?;
             step("unsafe-check", checks::unsafe_check)?;
             step("ignore/todo drift", || {
@@ -206,7 +214,12 @@ pub fn workspace_gate() -> Result<(), String> {
             ],
         )
     })?;
-    step("tests", || cargo(&root, &["test", "--workspace"]))?;
+    // `--test-threads=1`: same reason as the card gate — the live-harness
+    // tests in the workspace (mempool_regtest's two mode-switching runs)
+    // must not race each other.
+    step("tests", || {
+        cargo(&root, &["test", "--workspace", "--", "--test-threads=1"])
+    })?;
     step("doc -D warnings", || {
         let st = Command::new("cargo")
             .current_dir(&root)
