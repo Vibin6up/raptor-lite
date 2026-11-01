@@ -1,0 +1,5 @@
+# P3-B5-1 acceptance — --selftest covers every test the card names (PLAN §8.4/§9.4):
+# refusal without RL_ALLOW_MAINNET_SPEND, refusal on an unfunded faucet (stubbed RPC),
+# --dry-run before any wallet RPC, plus the full receive+send happy path on stubs.
+# The real spend is never run here (AGENTS.md rule 9) — only P3-G does.
+sh tools/suites/mainnet-spend.sh --selftest
