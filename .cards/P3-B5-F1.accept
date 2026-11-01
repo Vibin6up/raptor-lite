@@ -1,0 +1,5 @@
+# P3-B5-F1 acceptance — the selftest covers every test the card names:
+# scenario E proves the reuse path exports RL_VAULT_PASSWORD to the CLI (a
+# stub send refuses without it), plus scenarios A-D unchanged. No network,
+# no real spend (AGENTS.md rule 9).
+sh tools/suites/mainnet-spend.sh --selftest
