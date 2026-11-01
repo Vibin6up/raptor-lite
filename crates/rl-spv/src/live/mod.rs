@@ -107,7 +107,9 @@ use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::ScanPeer;
 use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, Scanner, VecSink};
 use crate::scan::tcp::TcpScanPeer;
-use crate::sml::{FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher};
+use crate::sml::{
+    FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
+};
 use crate::sporks::fetch::fetch_sporks;
 use crate::store::{CheckpointTable, Store};
 use crate::sync::{
@@ -301,12 +303,12 @@ pub fn fold_fork_votes(votes: &[PeerForkVote], chainlock_height: Option<u64>) ->
     let Some(fork) = heights.into_iter().next() else {
         return ForkVerdict::None; // unreachable: heights non-empty
     };
-    if let Some(cl) = chainlock_height {
-        if fork < cl {
-            return ForkVerdict::Refused(format!(
-                "fork {fork} is below the stored ChainLock height {cl} — refusing (PLAN §5.10: never past a ChainLock)"
-            ));
-        }
+    if let Some(cl) = chainlock_height
+        && fork < cl
+    {
+        return ForkVerdict::Refused(format!(
+            "fork {fork} is below the stored ChainLock height {cl} — refusing (PLAN §5.10: never past a ChainLock)"
+        ));
     }
     ForkVerdict::Follow(fork)
 }
@@ -362,24 +364,24 @@ fn classify_peer_reply(
     let mut h = tip.min(peer_height);
     let mut walked: u64 = 0;
     while h >= base && walked <= FORK_WALK_MAX {
-        if let Some(stored) = store.read_header(h) {
-            if stored.hash() == first.prev_block {
-                return if h == tip {
-                    // The reply builds directly on our stored tip: the
-                    // peer extends us — no fork.
-                    PeerForkVote::Extends
-                } else {
-                    // The fork parent is below our tip. Same stored
-                    // block at h+1: the peer is merely BEHIND on our
-                    // own chain (following it would drop our own
-                    // blocks) — no fork. Different block: the fork
-                    // point is h.
-                    match store.read_header(h + 1) {
-                        Some(next) if next.hash() == first.hash() => PeerForkVote::Extends,
-                        _ => PeerForkVote::Fork(h),
-                    }
-                };
-            }
+        if let Some(stored) = store.read_header(h)
+            && stored.hash() == first.prev_block
+        {
+            return if h == tip {
+                // The reply builds directly on our stored tip: the
+                // peer extends us — no fork.
+                PeerForkVote::Extends
+            } else {
+                // The fork parent is below our tip. Same stored
+                // block at h+1: the peer is merely BEHIND on our
+                // own chain (following it would drop our own
+                // blocks) — no fork. Different block: the fork
+                // point is h.
+                match store.read_header(h + 1) {
+                    Some(next) if next.hash() == first.hash() => PeerForkVote::Extends,
+                    _ => PeerForkVote::Fork(h),
+                }
+            };
         }
         h -= 1;
         walked += 1;
@@ -1220,7 +1222,10 @@ impl LiveNet {
                 );
                 let new_tip = store.truncate_below(fork + 1);
                 self.drop_sml_above(store, fork)?;
-                eprintln!("live: header store truncated {tip} → {}", new_tip.unwrap_or(fork));
+                eprintln!(
+                    "live: header store truncated {tip} → {}",
+                    new_tip.unwrap_or(fork)
+                );
                 Some(fork)
             }
             ForkVerdict::Refused(msg) => {
@@ -1237,8 +1242,8 @@ impl LiveNet {
     /// far down, the row is deleted (a fresh full diff rebuilds it).
     fn drop_sml_above(&self, store: &Store, fork: u64) -> Result<(), LiveError> {
         let db = store.db();
-        let Some(latest) =
-            SmlStore::load_latest(db).map_err(|e| LiveError::Sml(format!("latest snapshot: {e}")))?
+        let Some(latest) = SmlStore::load_latest(db)
+            .map_err(|e| LiveError::Sml(format!("latest snapshot: {e}")))?
         else {
             return Ok(());
         };
@@ -1255,9 +1260,7 @@ impl LiveNet {
                     "DELETE FROM sml_snapshots WHERE height = ?",
                     params![LATEST_SNAPSHOT_HEIGHT],
                 )
-                .map_err(|e| {
-                    LiveError::Sml(format!("deleting the stale latest snapshot: {e}"))
-                })?;
+                .map_err(|e| LiveError::Sml(format!("deleting the stale latest snapshot: {e}")))?;
             }
         }
         eprintln!(

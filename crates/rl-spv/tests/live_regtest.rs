@@ -795,8 +795,7 @@ fn live_reorg_across_restart() {
         .headers()
         .unwrap_or_else(|e| panic!("headers (restarted 2): {e}"));
     assert_eq!(
-        tip4.height,
-        tip2.height,
+        tip4.height, tip2.height,
         "reconsider brings the old tip back"
     );
     assert!(tip4.forked_at.is_none(), "an extension is not a fork");

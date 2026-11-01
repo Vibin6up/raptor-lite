@@ -319,11 +319,11 @@ fn startup_follows_a_forked_side_rolling_the_ledger_back() {
     // A fresh wallet whose previous process had scanned to 41 and holds a
     // mined tx at height 41 — the shape of a restart after the node
     // invalidated blocks 31..=41 (fork at 30).
-    let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "rl-b410-{}-{ts}",
-        std::process::id()
-    ));
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-b410-{}-{ts}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("wallet.sqlite");
     let ledger_path = dir.join("ledger.sqlite");
@@ -377,7 +377,10 @@ fn startup_follows_a_forked_side_rolling_the_ledger_back() {
     // The scan resume point is capped at the fork: scanned_height 41 → 30,
     // so the Scan phase resumes at 31 and re-scans the invalidated range.
     let db = rl_store::WalletDb::open(&db_path).unwrap();
-    assert_eq!(db.settings_get("scanned_height").unwrap().as_deref(), Some("30"));
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("30")
+    );
 
     // The rollback (TxChanged) was emitted BEFORE the tip arrived.
     let mut seen_rolled = false;

@@ -761,7 +761,8 @@ impl SpvRuntime {
                 .flatten()
                 .and_then(|s| s.parse::<u64>().ok());
             if cur.map(|c| c > fork).unwrap_or(false) {
-                db.settings_set("scanned_height", &fork.to_string()).map(|_| ())
+                db.settings_set("scanned_height", &fork.to_string())
+                    .map(|_| ())
             } else {
                 Ok(())
             }
@@ -1474,9 +1475,11 @@ pub(crate) fn spv_register_own(tx: &RawTx) {
     }
 }
 
-/// The production [`WalletWatch`]: a zero-sized token; it reads the
-/// slot's runtime via the helpers above.
-pub(crate) struct RuntimeWatch;
+/// The production [`WalletWatch`] for the process slot: watch/gap against
+/// the live runtime (its `db`, `watch_only`, `gap`). `mark_paid` also
+/// persists the resolved `addresses` row (P3-B4-11 item 4) so a restored
+/// wallet's scan can record the coin afterwards.
+pub struct RuntimeWatch;
 
 impl WalletWatch for RuntimeWatch {
     fn watch(&self) -> Result<WatchSet, SpvError> {
@@ -1512,6 +1515,32 @@ impl WalletWatch for RuntimeWatch {
                     };
                     if matches {
                         rt.gap.mark_used(internal, idx);
+                        // P3-B4-11 item 4: a restored wallet discovers a paid
+                        // address only through this callback — but
+                        // `upsert_mined_utxos` records a coin only for an
+                        // `addresses` row it has. Persist the row (idempotent
+                        // under `UNIQUE(address)`) before returning, so the
+                        // scan pass that follows can keep the coin.
+                        if let Some(db) = rt.db.as_ref() {
+                            let chain = if internal {
+                                crate::wallet_runtime::CHAIN_INTERNAL
+                            } else {
+                                crate::wallet_runtime::CHAIN_EXTERNAL
+                            };
+                            db.conn()
+                                .execute(
+                                    "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
+                                    rusqlite::params![
+                                        crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
+                                        chain,
+                                        idx as i64,
+                                        addr
+                                    ],
+                                )
+                                .map_err(|e| {
+                                    CoreError::Other(format!("persist paid address: {e}"))
+                                })?;
+                        }
                         return Ok(());
                     }
                 }

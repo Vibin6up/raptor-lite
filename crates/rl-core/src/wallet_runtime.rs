@@ -36,11 +36,11 @@ use crate::core::{map_import, map_key, map_store};
 use crate::events::EventBus;
 
 /// The only account in v0 (BIP44 account 0).
-const DEFAULT_ACCOUNT: u32 = 0;
+pub(crate) const DEFAULT_ACCOUNT: u32 = 0;
 /// `keys.chain` / `addresses.chain` value for the external (receive) chain.
-const CHAIN_EXTERNAL: i64 = 0;
+pub(crate) const CHAIN_EXTERNAL: i64 = 0;
 /// `keys.chain` / `addresses.chain` value for the internal (change) chain.
-const CHAIN_INTERNAL: i64 = 1;
+pub(crate) const CHAIN_INTERNAL: i64 = 1;
 
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
@@ -775,6 +775,34 @@ fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
         .query_row(
             "SELECT MAX(derivation_index) FROM addresses\n             WHERE account = ?1 AND chain = ?2",
             rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+            |r| r.get(0),
+        )
+        .map_err(|e| map_store(StoreError::Db(e)))?;
+    let next = std::cmp::max(
+        counter,
+        max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
+    );
+    Ok(next)
+}
+
+/// Next internal (change) index for account 0: `max(counter, max_index + 1)`.
+///
+/// Unlike [`GapPolicy::next_address_index`] this returns the first **unused**
+/// index, not the end of the scan window: a send must pay change to a fresh
+/// address that will actually be persisted (an address at the window edge is
+/// never stored, and a rescan or restored wallet cannot record change paid
+/// there — P3-B4-11 item 3). Mirrors [`next_external_index`].
+pub(crate) fn next_internal_index(db: &WalletDb) -> Result<u32, CoreError> {
+    let counter = db
+        .settings_get(&format!("counter/{DEFAULT_ACCOUNT}/internal"))
+        .map_err(map_store)?
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let max_index: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT MAX(derivation_index) FROM addresses\n             WHERE account = ?1 AND chain = ?2",
+            rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_INTERNAL],
             |r| r.get(0),
         )
         .map_err(|e| map_store(StoreError::Db(e)))?;

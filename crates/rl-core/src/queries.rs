@@ -76,7 +76,7 @@ pub(crate) fn map_balances(b: rl_wallet::ledger::Balances) -> crate::api::Balanc
 // shared plumbing
 
 /// Open a read-only [`Ledger`] on the wallet's WAL file (B3-2 pattern).
-fn open_ledger(rt: &CoreRuntime) -> Result<Ledger, CoreError> {
+pub(crate) fn open_ledger(rt: &CoreRuntime) -> Result<Ledger, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let path = db.path();
     Ledger::open(path, rt.params)

@@ -49,6 +49,12 @@ pub(crate) struct StoredDraft {
     pub inputs: Vec<SpendInput>,
     /// The outputs (payment first, change last when present).
     pub outputs: Vec<TxOut>,
+    /// The change output's `(internal index, display address)` — present when
+    /// a change output was built. `prepare_confirm` persists it into
+    /// `addresses` and bumps the counter BEFORE broadcast (P3-B4-11 item 3):
+    /// a crash after broadcast must not lose the change, and a rescan or a
+    /// restored wallet can only record change for addresses it has a row for.
+    pub change: Option<(u32, String)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -69,10 +75,19 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let db_path = db.path();
     let ledger = Ledger::open(db_path, rt.params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
-    let views = ledger
+    let views_all = ledger
         .utxos()
         .map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?;
     drop(ledger);
+    // P3-B4-11 item 2: `Ledger::utxos()` returns every row — including coins a
+    // later tx already spent (the watch keeps the full history). `Coin::from`
+    // drops `spent_by`, so selection must filter here: a spent coin is an
+    // orphan to consensus, Core stores it as an orphan, no echo comes and
+    // `send` exits 3. The ledger stays as-is (watch uses it).
+    let views: Vec<_> = views_all
+        .into_iter()
+        .filter(|v| v.spent_by.is_none())
+        .collect();
     let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
 
     // 2. Fee rate (sat/vB): request > settings > NORMAL preset.
@@ -93,7 +108,11 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
 
     // 3. Selection (B2): the caller's next internal index becomes the
     //    change index when a change output is warranted.
-    let change_index = rt.gap.next_address_index(true);
+    // P3-B4-11 item 3: the FIRST unused internal index — not
+    // `rt.gap.next_address_index(true)`, which is the END of the scan window,
+    // so the old code paid one index outside the window, an address that is
+    // never persisted, and whose change a rescan/restore cannot record.
+    let change_index = crate::wallet_runtime::next_internal_index(db)?;
     let sel = coinselect::select(&coins, req.amount_sats, rate, Some(change_index))
         .map_err(map_select)?;
 
@@ -159,6 +178,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         },
         to_ours,
     )];
+    let mut change_info: Option<(u32, String)> = None;
     if sel.change_sat > 0 {
         let idx = sel
             .change_index
@@ -168,6 +188,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             .map_err(|e| CoreError::Other(e.to_string()))?;
         let h = Hash160::of(&pk.serialize());
         let change_addr = Address::p2pkh(h);
+        change_info = Some((idx, change_addr.display(&rt.params)));
         outputs.push(TxOut {
             value: sel.change_sat,
             script: p2pkh_script(&change_addr)?,
@@ -190,6 +211,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         StoredDraft {
             inputs: inputs.clone(),
             outputs: outputs.clone(),
+            change: change_info,
         },
     );
 
@@ -357,6 +379,30 @@ pub(crate) fn prepare_confirm(
     // Re-parse + re-verify guard (B3-1): a tx that does not round-trip or
     // whose signatures do not check fails here, before broadcast.
     builder::verify_signed(&signed.tx, &prevouts).map_err(map_build)?;
+    // P3-B4-11 item 3: persist the change address BEFORE the broadcast. A
+    // crash after broadcast must not lose the change, and neither a rescan
+    // nor a restored wallet can record change for an address with no
+    // `addresses` row (`upsert_mined_utxos` only records known addresses).
+    if let Some((idx, addr)) = &stored.change {
+        let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+        db.conn()
+            .execute(
+                "INSERT OR IGNORE INTO addresses\n             (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    ACCOUNT as i64,
+                    crate::wallet_runtime::CHAIN_INTERNAL,
+                    *idx as i64,
+                    addr
+                ],
+            )
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        db.settings_set(
+            &format!("counter/{ACCOUNT}/internal"),
+            &(*idx + 1).to_string(),
+        )
+        .map_err(core_err)?;
+        rt.gap.mark_used(true, *idx);
+    }
     Ok(signed.tx)
 }
 

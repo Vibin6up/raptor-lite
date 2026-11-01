@@ -236,7 +236,10 @@ fn sync(dir: &str, endpoints: &str) {
     ]);
     // Kept for red runs: the sync JSON names the height the wallet stopped at,
     // so a mesh relay race (stale tip) is visible straight in the test output.
-    eprintln!("[e2e] sync --json: {}", String::from_utf8_lossy(&out.stdout));
+    eprintln!(
+        "[e2e] sync --json: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -435,6 +438,10 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
         .expect("node0 answers getnewaddress");
 
     let pre = confirmed_sats(dir);
+    assert!(
+        pre > 0,
+        "scenario 3 needs a funded wallet before the send (pre={pre} sats)"
+    );
     let out = cli(&[
         "send",
         &node_addr,
@@ -513,6 +520,10 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
     xtask_ok(&["mode", "mainnet"]);
 
     let pre = confirmed_sats(dir);
+    assert!(
+        pre > 0,
+        "scenario 4 needs a funded wallet before the send (pre={pre} sats)"
+    );
 
     // A FRESH spend (scenario 3's block can't be used: it is or lies
     // below a stored ChainLock). Confirm it in one block.
@@ -592,13 +603,30 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
         "pending",
         "invalidated block ⇒ back to pending"
     );
-    if confirmed_sats(dir) != pre {
-        eprintln!("balance after invalidate: got {}, expected {pre}", confirmed_sats(dir));
+    // The spend's change rolled back WITH it: it is back in the wallet as a
+    // pending OWN coin, and §6.3/§6.4 count own change as spend-safe
+    // (available), so the balance returns to the pre-send balance PLUS that
+    // pending change. (Before the change was recorded at all, it compared
+    // 0 with 0 — P3-B4-11 item 6.)
+    let change: u64 = v["draft"]["outputs"]
+        .as_array()
+        .map(|os| {
+            os.iter()
+                .filter(|o| o.get("is_ours").and_then(|b| b.as_bool()) == Some(true))
+                .filter_map(|o| o.get("value_sats").and_then(|n| n.as_u64()))
+                .sum()
+        })
+        .unwrap_or(0);
+    let expected = pre + change;
+    let got = confirmed_sats(dir);
+    if got != expected {
+        eprintln!(
+            "balance after invalidate: got {got}, expected {expected} (pre={pre} + change={change})"
+        );
     }
     assert_eq!(
-        confirmed_sats(dir),
-        pre,
-        "the rolled-back spend must restore the confirmed balance (PLAN §6.3)"
+        got, expected,
+        "the rolled-back spend must restore the confirmed balance, plus its pending change (PLAN §6.3)"
     );
 
     // Reconsider: the nodes reconnect the block, tip returns.
