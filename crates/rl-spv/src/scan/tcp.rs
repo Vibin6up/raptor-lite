@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::{Command, names};
 use rl_p2p::discovery::MAX_SCRIPT_ELEMENT_SIZE;
@@ -46,7 +46,10 @@ pub const NODE_BLOOM: u64 = 1 << 2;
 
 /// Connect timeout for a scan peer (PLAN §5.8 liveness budget).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Per-frame read timeout; the worker reports it as an error.
+/// Session read timeout: the gap after the last inbound byte, beyond
+/// which the worker ends the session with a `read timeout` error.
+/// Outbound pings do not count as inbound bytes, so a peer that stops
+/// sending is dropped.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Liveness ping interval while the session is idle.
 const PING_INTERVAL: Duration = Duration::from_secs(10);
@@ -120,11 +123,33 @@ impl TcpScanPeer {
     /// Connect to `endpoint`, run the handshake, and accept the peer only
     /// if it advertises [`NODE_BLOOM`]. `headers` supplies the height →
     /// block-hash index for the scan range starting at `start`.
+    ///
+    /// Uses the default session read timeout ([`READ_TIMEOUT`]): a peer
+    /// that stops sending for longer than that is dropped with a
+    /// `read timeout` error.
     pub fn connect(
         magic: [u8; 4],
         endpoint: Endpoint,
         headers: &dyn HeaderProvider,
         start: u64,
+    ) -> Result<Self, PeerError> {
+        Self::connect_with(magic, endpoint, headers, start, READ_TIMEOUT)
+    }
+
+    /// [`connect`] with an explicit session read timeout instead of the
+    /// default.
+    ///
+    /// The session is live while inbound bytes keep arriving: it ends
+    /// with a `read timeout` error once the gap since the last inbound
+    /// byte passes `read_timeout` (outbound pings do not count). Tests
+    /// set a short value so a silent peer dies in seconds, like
+    /// `TcpSegmentFetcher::with_read_timeout`.
+    pub fn connect_with(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        headers: &dyn HeaderProvider,
+        start: u64,
+        read_timeout: Duration,
     ) -> Result<Self, PeerError> {
         let name = format!("{endpoint}");
         let mut heights = BTreeMap::new();
@@ -151,7 +176,7 @@ impl TcpScanPeer {
         let (in_tx, inbound) = std::sync::mpsc::channel::<Inbound>();
         let worker = std::thread::Builder::new()
             .name(format!("scan-peer-{name}"))
-            .spawn(move || run_worker(magic, endpoint, out_rx, in_tx))
+            .spawn(move || run_worker(magic, endpoint, out_rx, in_tx, read_timeout))
             .map_err(|e| PeerError::Failed(format!("{name}: spawn worker: {e}")))?;
 
         let mut peer = Self {
@@ -215,6 +240,7 @@ fn run_worker(
     endpoint: Endpoint,
     mut out_rx: tokio::sync::mpsc::Receiver<OutCmd>,
     in_tx: mpsc::Sender<Inbound>,
+    read_timeout: Duration,
 ) {
     let report = |in_tx: &mpsc::Sender<Inbound>, msg: Inbound| {
         let _ = in_tx.send(msg);
@@ -242,12 +268,18 @@ fn run_worker(
             Err(_) => return report(&in_tx, Inbound::Error("connect timeout".to_string())),
         };
         let mut hs = Handshake::new(t, HandshakeConfig::new(magic));
-        let info = match hs.start(READ_TIMEOUT).await {
+        let info = match hs.start(read_timeout).await {
             Ok(info) => info,
             Err(e) => return report(&in_tx, Inbound::Error(format!("handshake: {e}"))),
         };
         report(&in_tx, Inbound::Ready(info.services));
         let mut t = hs.into_inner();
+        // The silence clock starts when the last handshake byte arrived.
+        // It is ABSOLUTE (last arrival + read_timeout), never rebuilt per
+        // loop pass: rebuilding `timeout` each pass let the 10 s ping
+        // tick win first and reset the countdown forever, so a peer that
+        // stops sending was never timed out.
+        let mut last_bytes = Instant::now();
 
         let mut ping = tokio::time::interval(PING_INTERVAL);
         ping.tick().await; // first tick completes immediately
@@ -342,6 +374,17 @@ fn run_worker(
                 buf.reserve(8 * 1024);
             }
 
+            // Once the gap since the last inbound byte passed
+            // `read_timeout`, end the session. The pre-check (not just
+            // the `timeout` below) makes this deterministic even when a
+            // ping tick wins the select on the pass the deadline falls
+            // due.
+            let now = Instant::now();
+            if now >= last_bytes + read_timeout {
+                return report(&in_tx, Inbound::Error("read timeout".to_string()));
+            }
+            let remaining = (last_bytes + read_timeout) - now;
+
             tokio::select! {
                 cmd = out_rx.recv() => match cmd {
                     Some(OutCmd::Frame(frame)) => {
@@ -363,7 +406,7 @@ fn run_worker(
                         break
                     }
                 },
-                read = tokio::time::timeout(READ_TIMEOUT, t.read_buf(&mut buf)) => {
+                read = tokio::time::timeout(remaining, t.read_buf(&mut buf)) => {
                     match read {
                         Err(_) => {
                             return report(&in_tx, Inbound::Error("read timeout".to_string()))
@@ -394,7 +437,12 @@ fn run_worker(
                             };
                             return report(&in_tx, Inbound::Error(msg));
                         }
-                        Ok(Ok(_)) => { /* bytes appended — loop and drain */ }
+                        Ok(Ok(n)) => {
+                            // Inbound bytes arrived — reset the silence
+                            // clock; loop and drain.
+                            debug_assert!(n > 0);
+                            last_bytes = Instant::now();
+                        }
                     }
                 }
                 _ = ping.tick() => {
@@ -839,6 +887,9 @@ async fn fetch_genesis_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_p2p::peer::handshake::PROTOCOL_VERSION;
+    use rl_primitives::network::Params;
+    use std::io::{Read, Write};
 
     fn test_peer(rx: Receiver<Inbound>) -> TcpScanPeer {
         TcpScanPeer {
@@ -924,5 +975,129 @@ mod tests {
         };
         assert!(matches!(err, TrySendError::Full(_)));
         assert!(t0.elapsed() >= Duration::from_millis(30));
+    }
+
+    /// A peer `version` frame advertising NODE_BLOOM, so the fake peer
+    /// passes `connect_with`'s service check and the session starts.
+    /// The payload is hand-built in Core's wire order with 26-byte
+    /// addresses (services u64 + CService), exactly like the
+    /// `version_payload` helper in `rl-p2p`'s handshake tests — the
+    /// struct-level `Version` encoder would add each `Address`'s
+    /// 4-byte timestamp, which Core's `version` message does not carry.
+    fn silent_peer_version_bytes(magic: [u8; 4]) -> Vec<u8> {
+        let mut p: Vec<u8> = Vec::new();
+        p.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+        p.extend_from_slice(&NODE_BLOOM.to_le_bytes());
+        p.extend_from_slice(&1_700_000_000i64.to_le_bytes());
+        for _ in 0..2 {
+            // addrMe then addrFrom, each 26 bytes
+            p.extend_from_slice(&1u64.to_le_bytes());
+            p.extend_from_slice(&[0u8; 16]);
+            p.extend_from_slice(&10226u16.to_be_bytes());
+        }
+        p.extend_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        let sub = b"raptor-lite:test/";
+        p.push(sub.len() as u8);
+        p.extend_from_slice(sub);
+        p.extend_from_slice(&0i32.to_le_bytes());
+        p.push(0);
+        p.extend_from_slice(&[0u8; 32]);
+        p.push(0);
+        Frame::new(magic, Command::new(names::VERSION).unwrap(), p)
+            .unwrap()
+            .encode()
+    }
+
+    /// Read one complete wire frame (24-byte header + payload) from a
+    /// blocking stream and return its payload — the fake peer uses it to
+    /// consume our `version` and `verack`.
+    fn read_frame_blocking(stream: &mut std::net::TcpStream, what: &str) -> Vec<u8> {
+        let mut header = [0u8; 24];
+        stream
+            .read_exact(&mut header)
+            .unwrap_or_else(|e| panic!("read {what}: {e}"));
+        let len = u32::from_le_bytes(header[16..20].try_into().unwrap()) as usize;
+        let mut payload = vec![0u8; len];
+        stream
+            .read_exact(&mut payload)
+            .unwrap_or_else(|e| panic!("read {what} payload: {e}"));
+        payload
+    }
+
+    /// A fake peer that finishes the handshake and then goes silent
+    /// must be dropped with a `read timeout` once the silence gap
+    /// passes the (settable) read timeout — even while the session loop
+    /// keeps waking on outbound traffic: the pre-fix code rebuilt
+    /// `timeout(READ_TIMEOUT, …)` on every pass, so the 10 s ping tick
+    /// won first and the countdown reset forever.
+    #[test]
+    fn silent_peer_is_dropped_on_read_timeout() {
+        let magic = Params::REGTEST.magic;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // The fake peer: consume our version, reply with its own
+        // (NODE_BLOOM), consume our verack, then hold the socket open
+        // and send nothing.
+        let peer_thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_frame_blocking(&mut stream, "our version");
+            stream.write_all(&silent_peer_version_bytes(magic)).unwrap();
+            let _ = read_frame_blocking(&mut stream, "our verack");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let mut one = [0u8; 1];
+            loop {
+                match stream.read(&mut one) {
+                    Ok(0) => break, // worker dropped the connection
+                    Ok(_) => {}     // never expected — we are silent
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(e) => panic!("fake peer read: {e}"),
+                }
+            }
+        });
+        // The listener moved into the peer thread with the accept.
+
+        let mut headers = crate::scan::MemoryHeaders::new();
+        headers.push(BlockHeader {
+            version: 3,
+            prev_block: Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            time: 1,
+            bits: 0x1d00_ffff,
+            nonce: 0,
+        });
+
+        let ep = Endpoint {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let mut peer = TcpScanPeer::connect_with(magic, ep, &headers, 0, Duration::from_secs(2))
+            .expect("handshake with the silent peer");
+
+        let t0 = Instant::now();
+        let mut last_kick = t0;
+        loop {
+            while peer.next_message().is_some() {}
+            if peer.failure_reason().as_deref() == Some("read timeout") {
+                break;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(15),
+                "silent peer not dropped within 15 s"
+            );
+            // Keep waking the session loop during the silence, the way
+            // scan traffic would: a per-pass-rebuilt timeout used to
+            // reset on every wake and never fire. A send error means
+            // the session already died — the next check handles it.
+            if last_kick.elapsed() >= Duration::from_millis(300) {
+                let _ = peer.request_txs(&[Hash256::ZERO]);
+                last_kick = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(peer);
+        peer_thread.join().unwrap();
     }
 }
