@@ -1,0 +1,6 @@
+# P3-B4-4 — rl-cli v1 commands
+# Owns the whole CLI crate (P2's wallet commands stay; v1 adds sync, balance,
+# history, receive, send, status, peers over the rl-core runtime).
+crates/rl-cli/**
+.cards/P3-B4-4.owns
+RETRY-NOTES-p3-b4-cli.md

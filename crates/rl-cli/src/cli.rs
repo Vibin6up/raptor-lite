@@ -24,15 +24,18 @@
 //! module's own messages).
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rl_core::{
-    Chain, Params,
+    Address, Chain, Params,
     api::{
-        Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
-        WalletInfo,
+        Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, RestoreSource,
+        RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase, TxStatus,
+        TxSummary, WalletInfo,
     },
     stored_account_xpub,
 };
@@ -44,6 +47,7 @@ pub const EXIT_USAGE: i32 = 1;
 pub const EXIT_VAULT: i32 = 2;
 pub const EXIT_STORE: i32 = 3;
 pub const EXIT_IMPORT: i32 = 4;
+pub const EXIT_NOT_SYNCED: i32 = 5;
 
 const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
@@ -51,7 +55,8 @@ EXIT CODES
   1  usage error (bad arguments, missing input)
   2  vault / wrong password
   3  store error (I/O, no wallet, wallet already exists, runtime)
-  4  import parse error (restore/import source is malformed)";
+  4  import parse error (restore/import source is malformed)
+  5  sync timed out before reaching steady state";
 
 // ---------------------------------------------------------------------------
 // command model
@@ -97,6 +102,22 @@ pub enum Cmd {
     Xpub(XpubArgs),
     /// Print the CLI version (no runtime; used by the BENCH cold-start line).
     Version(VersionArgs),
+    // v1 (card P3-B4-4): live-chain commands over the rl-core runtime.
+    /// Run until the wallet is synced, printing progress as it goes.
+    Sync(SyncArgs),
+    /// Print the RTM balances (confirmed / unconfirmed / future-locked).
+    Balance(BalanceArgs),
+    /// Print the wallet's transaction history.
+    History(HistoryArgs),
+    /// Print the next unused receive address (v1 name; `address` stays).
+    Receive(ReceiveArgs),
+    /// Draft a spend, show it, then confirm (`--yes` or at the prompt) and
+    /// broadcast.
+    Send(SendArgs),
+    /// Print tip, chainlock state, sync progress and live finality modes.
+    Status(StatusArgs),
+    /// Print connected peers, slot limit and /16-subnet diversity.
+    Peers(PeersArgs),
 }
 
 #[derive(Args, Debug)]
@@ -188,6 +209,103 @@ pub struct VersionArgs {
     pub json: bool,
 }
 
+// v1 (card P3-B4-4) argument sets ------------------------------------------
+
+#[derive(Args, Debug)]
+pub struct SyncArgs {
+    /// Stop after this duration even if not synced (e.g. `30s`, `5m`).
+    /// Without it, `sync` runs until steady state.
+    #[arg(long, value_name = "DUR", value_parser = parse_timeout)]
+    pub timeout: Option<Duration>,
+    /// Strict JSON output (one object at the end, nothing before).
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct BalanceArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct HistoryArgs {
+    /// Only entries with timestamp >= this (Unix seconds, inclusive).
+    #[arg(long, value_name = "SECS")]
+    pub from: Option<i64>,
+    /// Only entries with timestamp <= this (Unix seconds, inclusive).
+    #[arg(long, value_name = "SECS")]
+    pub to: Option<i64>,
+    /// Only entries with this label.
+    #[arg(long, value_name = "LABEL")]
+    pub label: Option<String>,
+    /// Only entries for this asset id (base RTM: omit).
+    #[arg(long, value_name = "ASSET")]
+    pub asset: Option<String>,
+    /// Cap on returned rows.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ReceiveArgs {
+    /// Address-book label to attach to the returned address.
+    #[arg(long, value_name = "LABEL")]
+    pub label: Option<String>,
+    /// Vault password: unlocks the keychain first (required for
+    /// imported-key wallets; a wrong password exits 2).
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct SendArgs {
+    /// Destination address.
+    #[arg(value_name = "TO")]
+    pub to: String,
+    /// Amount in satoshi (0.5 RTM = 50000000).
+    #[arg(value_name = "AMOUNT_SATS")]
+    pub amount_sats: u64,
+    /// Label to attach to the destination.
+    #[arg(long, value_name = "LABEL")]
+    pub label: Option<String>,
+    /// Custom fee rate (satoshi/vB); default: the wallet's setting or the
+    /// NORMAL preset.
+    #[arg(long, value_name = "SATS_PER_VB")]
+    pub fee_rate: Option<u32>,
+    /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
+    /// draft and confirming both need the unlocked keychain.
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Confirm and broadcast immediately (no prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct StatusArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct PeersArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// The two Raptoreum chains — mirrors `rl_core::Chain` (re-exported by
 /// `rl-core`; PLAN §4.3) so clap can name them; values map 1:1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -241,6 +359,14 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Create(a) => cmd_create(cli, a),
         Cmd::Restore(a) => cmd_restore(cli, a),
         Cmd::Import(a) => cmd_import(cli, a),
+        // v1 (card P3-B4-4).
+        Cmd::Sync(a) => cmd_sync(cli, a),
+        Cmd::Balance(a) => cmd_balance(cli, a),
+        Cmd::History(a) => cmd_history(cli, a),
+        Cmd::Receive(a) => cmd_receive(cli, a),
+        Cmd::Send(a) => cmd_send(cli, a),
+        Cmd::Status(a) => cmd_status(cli, a),
+        Cmd::Peers(a) => cmd_peers(cli, a),
     }
 }
 
@@ -767,23 +893,27 @@ fn receive_failure_message(msg: &str, had_password: bool) -> String {
     }
 }
 
-fn cmd_address(cli: &Cli, a: &AddressArgs) -> i32 {
+/// The one `address`/`receive` flow (card P3-B4-4: `receive` is the v1
+/// name; `address` keeps working): pre-check the wallet, start the core,
+/// unlock if a password was given (wrong password -> exit 2), then derive
+/// the next unused external address.
+fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, json: bool) -> i32 {
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
     };
     match wallet_state(&data_dir, cli.network.chain_name()) {
         WalletState::None => {
             return report_error(
                 "no wallet in this data directory: run `create` or `restore` first",
-                a.json,
+                json,
                 EXIT_STORE,
             );
         }
         WalletState::Many => {
             return report_error(
                 "multiple wallet files found (v0: one wallet per data dir)",
-                a.json,
+                json,
                 EXIT_STORE,
             );
         }
@@ -791,33 +921,781 @@ fn cmd_address(cli: &Cli, a: &AddressArgs) -> i32 {
     }
     let core = match start_core(&data_dir, cli.network) {
         Ok(c) => c,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
+        Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
     };
     let guard = match CoreGuard::new(core) {
         Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+        Err(m) => return report_error(&m, json, EXIT_STORE),
     };
     // Unlock if a password was given (wrong password -> exit 2). For HD
     // wallets the receive works while locked too (public derivation); the
     // unlock is what makes imported-key wallets derivable.
-    if let Some(pw) = a.password.clone() {
+    if let Some(pw) = password.clone() {
         match guard
             .run(|c, rt| rt.block_on(c.unlock(SecretString::new(pw))))
             .flatten()
         {
             Ok(()) => {}
-            Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
+            Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
         }
     }
-    match call_receive(&guard, cli.network, a.label.clone(), a.password.is_some()) {
+    match call_receive(&guard, cli.network, label.clone(), password.is_some()) {
         Ok(addr) => {
-            if a.json {
+            if json {
                 print_json_line(&json!({ "ok": true, "address": addr }));
             } else {
                 println!("{addr}");
             }
             EXIT_OK
         }
-        Err(m) => report_error(&m, a.json, EXIT_STORE),
+        Err(m) => report_error(&m, json, EXIT_STORE),
+    }
+}
+
+fn cmd_address(cli: &Cli, a: &AddressArgs) -> i32 {
+    run_receive(cli, &a.label, &a.password, a.json)
+}
+
+/// `receive` (card P3-B4-4): the v1 name for the next unused receive
+/// address — same flow and output as `address`.
+fn cmd_receive(cli: &Cli, a: &ReceiveArgs) -> i32 {
+    run_receive(cli, &a.label, &a.password, a.json)
+}
+
+// ---------------------------------------------------------------------------
+// v1 live-chain commands (card P3-B4-4)
+//
+// All run against a started `Core`, reading only the frozen
+// `rl-core::api` surface (PLAN §4.3): `snapshot` (balances, sync, tip,
+// peers), `history`, `receive_address` and the spend path
+// (`draft_send` -> `confirm`). Strict `--json` stays one object on
+// stdout; human progress goes to stdout as plain lines.
+
+/// v1 (runtime-backed) error -> exit code: vault failures stay 2, every
+/// other `CoreError` (no wallet, funds, broadcast, I/O, ...) is a store
+/// error (3).
+fn v1_exit_code(e: &CoreError) -> i32 {
+    match e {
+        CoreError::WrongPassword | CoreError::WalletLocked => EXIT_VAULT,
+        _ => EXIT_STORE,
+    }
+}
+
+/// `--timeout` value: a bare number is seconds; a trailing `s`/`m`/`h`
+/// picks the unit (`30s`, `5m`, `1h`). clap has no Duration parser.
+fn parse_timeout(s: &str) -> Result<Duration, String> {
+    let (num, unit) = match s.as_bytes().last() {
+        Some(b'0'..=b'9') => (s, 's'),
+        Some(unit @ b'a'..=b'z') => (&s[..s.len() - 1], *unit as char),
+        _ => return Err(format!("invalid duration {s:?}")),
+    };
+    let n: u64 = num
+        .parse()
+        .map_err(|e| format!("invalid duration {s:?}: {e}"))?;
+    Ok(match unit {
+        's' => Duration::from_secs(n),
+        'm' => Duration::from_secs(n * 60),
+        'h' => Duration::from_secs(n * 3600),
+        other => return Err(format!("invalid duration unit {other:?} (use s/m/h)")),
+    })
+}
+
+/// Satoshis -> RTM (8 decimals) for human output.
+fn rtm(sats: u64) -> String {
+    let whole = sats / 100_000_000;
+    let frac = sats % 100_000_000;
+    format!("{whole}.{frac:08}")
+}
+
+/// Sync phase -> stable snake-case name (JSON and human).
+fn phase_name(p: SyncPhase) -> &'static str {
+    match p {
+        SyncPhase::Idle => "idle",
+        SyncPhase::Headers => "headers",
+        SyncPhase::Scanning => "scanning",
+        SyncPhase::SteadyState => "steady_state",
+    }
+}
+
+/// Tx status -> user wording (§6.3: "pending" while unconfirmed,
+/// "instant" for IS-locked, "final" for ChainLocked/PoW-final).
+fn status_name(s: TxStatus) -> &'static str {
+    match s {
+        TxStatus::Unverified => "unverified",
+        TxStatus::Unconfirmed => "pending",
+        TxStatus::Instant => "instant",
+        TxStatus::Confirmed => "confirmed",
+        TxStatus::Final => "final",
+        TxStatus::Conflicted => "conflicted",
+        TxStatus::Dropped => "dropped",
+    }
+}
+
+/// `sync`: run until the runtime reports steady state, printing progress
+/// as it goes (one line per change of phase/height/target/peers).
+/// `--timeout` caps the wait — the test hook: a temp data dir with no
+/// network is stopped by the flag, not by a peer. Exit 5 when the timeout
+/// lands first; exit 0 once steady state is reached. Strict `--json`
+/// prints nothing until the end, then one object.
+fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let core = match start_core(&data_dir, cli.network) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let started = Instant::now();
+    let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
+    loop {
+        let snap = match guard.run(|c, _rt| c.snapshot()) {
+            Ok(s) => s,
+            Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        };
+        let synced = snap.sync.phase == SyncPhase::SteadyState;
+        if !a.json {
+            let key = (
+                snap.sync.phase,
+                snap.sync.height,
+                snap.sync.target_height,
+                snap.sync.peers,
+            );
+            if last != Some(key) {
+                let eta = snap
+                    .sync
+                    .eta_secs
+                    .map(|s| format!(" eta {s}s"))
+                    .unwrap_or_default();
+                println!(
+                    "sync: {} {}/{} peers {}{}",
+                    phase_name(snap.sync.phase),
+                    snap.sync.height,
+                    snap.sync.target_height,
+                    snap.sync.peers,
+                    eta
+                );
+                last = Some(key);
+            }
+        }
+        if synced {
+            if a.json {
+                print_json_line(&sync_json(true, &snap));
+            } else {
+                println!("synced: steady state at height {}", snap.tip_height);
+            }
+            return EXIT_OK;
+        }
+        match a.timeout {
+            Some(t) if started.elapsed() >= t => {
+                if a.json {
+                    print_json_line(&sync_json(false, &snap));
+                } else {
+                    println!(
+                        "not synced after {:?}: {} {}/{}",
+                        t,
+                        phase_name(snap.sync.phase),
+                        snap.sync.height,
+                        snap.sync.target_height
+                    );
+                }
+                return EXIT_NOT_SYNCED;
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The one `sync` object (success and timeout paths).
+fn sync_json(synced: bool, snap: &Snapshot) -> Value {
+    json!({
+        "ok": true,
+        "synced": synced,
+        "phase": phase_name(snap.sync.phase),
+        "height": snap.sync.height,
+        "target_height": snap.sync.target_height,
+        "peers": snap.sync.peers,
+        "eta_secs": snap.sync.eta_secs,
+        "tip_height": snap.tip_height,
+        "tip_hash": snap.tip_hash.to_string(),
+        "tip_chainlocked": snap.tip_chainlocked,
+    })
+}
+
+/// `balance`: the cached RTM balances (§6.3: confirmed / unconfirmed /
+/// future-locked). No wallet means all-zero balances — the API has no
+/// error channel for this read.
+fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let core = match start_core(&data_dir, cli.network) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let snap = match guard.run(|c, _rt| c.snapshot()) {
+        Ok(s) => s,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let b = snap.balances;
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "confirmed_sats": b.confirmed_sats,
+            "unconfirmed_sats": b.unconfirmed_sats,
+            "future_locked_sats": b.future_locked_sats,
+            "confirmed_rtm": rtm(b.confirmed_sats),
+            "unconfirmed_rtm": rtm(b.unconfirmed_sats),
+            "future_locked_rtm": rtm(b.future_locked_sats),
+        }));
+    } else {
+        println!(
+            "confirmed:     {} sat ({})",
+            b.confirmed_sats,
+            rtm(b.confirmed_sats)
+        );
+        println!(
+            "unconfirmed:   {} sat ({})",
+            b.unconfirmed_sats,
+            rtm(b.unconfirmed_sats)
+        );
+        println!(
+            "future locked: {} sat ({})",
+            b.future_locked_sats,
+            rtm(b.future_locked_sats)
+        );
+    }
+    EXIT_OK
+}
+
+/// `history`: the ledger's tx rows through `Core::history` (no wallet ->
+/// empty list, per the frozen API). Human mode: one row per line; strict
+/// JSON: one object with a `transactions` array.
+fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let core = match start_core(&data_dir, cli.network) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let rows = match guard.run(|c, rt| {
+        rt.block_on(c.history(HistoryQuery {
+            from: a.from,
+            to: a.to,
+            label: a.label.clone(),
+            asset_id: a.asset.clone(),
+            limit: a.limit,
+        }))
+    }) {
+        Ok(r) => r,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if rows.is_empty() {
+        if a.json {
+            print_json_line(&json!({ "ok": true, "transactions": [] }));
+        } else {
+            println!("no transactions");
+        }
+        return EXIT_OK;
+    }
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "transactions": rows.iter().map(tx_json).collect::<Vec<_>>(),
+        }));
+    } else {
+        for t in &rows {
+            let h = t
+                .height
+                .map(|h| format!("h{h}"))
+                .unwrap_or_else(|| "unmined".to_string());
+            let label = t
+                .label
+                .as_deref()
+                .map(|l| format!("  [{l}]"))
+                .unwrap_or_default();
+            println!(
+                "{}  {}  {}  {}  {:+} sat{}",
+                t.txid,
+                h,
+                t.timestamp,
+                status_name(t.status),
+                t.net_sats,
+                label
+            );
+        }
+    }
+    EXIT_OK
+}
+
+/// One history row as a JSON object.
+fn tx_json(t: &TxSummary) -> Value {
+    json!({
+        "txid": t.txid.to_string(),
+        "height": t.height,
+        "timestamp": t.timestamp,
+        "status": status_name(t.status),
+        "net_sats": t.net_sats,
+        "label": t.label,
+    })
+}
+
+/// `status`: tip, chainlock state, sync progress and the live finality
+/// modes, straight from the cached snapshot (no I/O).
+///
+/// Live-mode semantics (§5.7): `chainlock` is the snapshot's
+/// `tip_chainlocked` — a verified ChainLock pinning the tip (mainnet has
+/// produced none since height 1,122,354, so it reads `false` there). The
+/// frozen API exposes no InstantSend live-state field (IS locks surface
+/// per tx as `TxStatus::Instant`), so `instant_send` is reported as
+/// `null`/n-a rather than guessed.
+fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let core = match start_core(&data_dir, cli.network) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let snap = match guard.run(|c, _rt| c.snapshot()) {
+        Ok(s) => s,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "tip": {
+                "height": snap.tip_height,
+                "hash": snap.tip_hash.to_string(),
+                "chainlocked": snap.tip_chainlocked,
+            },
+            "sync": {
+                "phase": phase_name(snap.sync.phase),
+                "height": snap.sync.height,
+                "target_height": snap.sync.target_height,
+                "peers": snap.sync.peers,
+                "eta_secs": snap.sync.eta_secs,
+            },
+            "live": {
+                "chainlock": snap.tip_chainlocked,
+                "instant_send": Value::Null,
+            },
+        }));
+    } else {
+        println!("tip:         {} ({})", snap.tip_height, snap.tip_hash);
+        println!(
+            "chainlocked: {}",
+            if snap.tip_chainlocked { "yes" } else { "no" }
+        );
+        println!(
+            "sync:        {} {}/{} peers {}",
+            phase_name(snap.sync.phase),
+            snap.sync.height,
+            snap.sync.target_height,
+            snap.sync.peers
+        );
+        println!(
+            "chainlock:   {}",
+            if snap.tip_chainlocked {
+                "live at tip"
+            } else {
+                "off"
+            }
+        );
+        println!("instant send: n/a (core API does not report IS live state)");
+    }
+    EXIT_OK
+}
+
+/// `peers`: the cached peer summary (connected / limit / distinct /16
+/// subnets — §5.3 diversity).
+fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let core = match start_core(&data_dir, cli.network) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let snap = match guard.run(|c, _rt| c.snapshot()) {
+        Ok(s) => s,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let p = snap.peers;
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "connected": p.connected,
+            "limit": p.limit,
+            "distinct_subnets": p.distinct_subnets,
+        }));
+    } else {
+        println!(
+            "peers: {} of {} connected, {} distinct /16 subnets",
+            p.connected, p.limit, p.distinct_subnets
+        );
+    }
+    EXIT_OK
+}
+
+/// `send`: build the draft with `Core::draft_send`, show it, then confirm
+/// — `--yes` or the prompt — and broadcast with `Core::confirm`. The vault
+/// password is always required (building the draft needs the unlocked
+/// keychain, send.rs), so a missing one is a usage error. A spend is never
+/// confirmed by silence: a prompt answered with anything but y/yes (or
+/// EOF) leaves the draft unbroadcast and exits 0.
+fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let password = match vault_password(a.password.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let params = Params::for_chain(cli.network.chain());
+    let to = match Address::parse(&a.to, &params) {
+        Ok(x) => x,
+        Err(e) => {
+            return report_error(
+                &format!("invalid address {}: {e}", a.to),
+                a.json,
+                EXIT_USAGE,
+            );
+        }
+    };
+    let core = match start_core(&data_dir, cli.network) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // Unlock first: `draft_send` needs the keychain (wrong password ->
+    // exit 2 before any draft work).
+    match guard
+        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .flatten()
+    {
+        Ok(()) => {}
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+    let req = SendRequest {
+        to,
+        amount_sats: a.amount_sats,
+        label: a.label.clone(),
+        fee_rate_sats_per_vb: a.fee_rate,
+        // Futures are a P4 surface (the API refuses them); no flag here.
+        future: None,
+    };
+    let draft = match guard.run(|c, rt| rt.block_on(c.draft_send(req))).flatten() {
+        Ok(d) => d,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if !a.json {
+        print_draft_human(&draft, &params);
+    }
+    let confirmed = if a.yes { true } else { ask_confirm(a.json) };
+    if !confirmed {
+        if a.json {
+            print_json_line(&json!({
+                "ok": true,
+                "draft": draft_json(&draft, &params),
+                "confirmed": false,
+            }));
+        } else {
+            println!("send not confirmed (pass --yes to confirm non-interactively)");
+        }
+        return EXIT_OK;
+    }
+    match guard
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .flatten()
+    {
+        Ok(txid) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "draft": draft_json(&draft, &params),
+                    "confirmed": true,
+                    "txid": txid.to_string(),
+                }));
+            } else {
+                println!("broadcast: {txid}");
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+}
+
+/// The confirmation prompt (card P3-B4-4: "confirm with `--yes` or at a
+/// prompt"). Strict-JSON mode writes the prompt to stderr so stdout stays
+/// one object; otherwise it goes to stdout. The answer is read from stdin
+/// (works piped: `echo y | rl-cli send ...`).
+fn ask_confirm(json: bool) -> bool {
+    let mut line = String::new();
+    if json {
+        eprint!("confirm send? [y/N] ");
+        let _ = std::io::stderr().flush();
+    } else {
+        print!("confirm send? [y/N] ");
+        let _ = std::io::stdout().flush();
+    }
+    match std::io::stdin().read_line(&mut line) {
+        Ok(n) if n > 0 => answer_confirms(&line),
+        _ => false,
+    }
+}
+
+/// y/yes (any case, trimmed) confirms; everything else — including an
+/// empty line — does not. A spend is never confirmed by silence.
+fn answer_confirms(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// The draft in human mode (card P3-B4-4: "draft, show it, then confirm"):
+/// fees, size, both script sides and any warnings, before the prompt.
+fn print_draft_human(d: &Draft, params: &Params) {
+    println!("draft {}:", d.id.0);
+    println!("  miner fee:   {} sat", d.miner_fee_sats);
+    if let Some(sf) = d.special_fee_sats {
+        println!("  special fee: {sf} sat");
+    }
+    println!("  size:        {} bytes", d.size_bytes);
+    println!("  inputs:");
+    for v in &d.inputs {
+        println!("    - {}", view_line(v, params));
+    }
+    println!("  outputs:");
+    for v in &d.outputs {
+        println!("    - {}", view_line(v, params));
+    }
+    if !d.warnings.is_empty() {
+        println!("  warnings:");
+        for w in &d.warnings {
+            println!("    - {w}");
+        }
+    }
+}
+
+/// One script view as a line: the address (display form) or a script
+/// prefix, the value in sat, and an "(ours)" marker.
+fn view_line(v: &ScriptView, params: &Params) -> String {
+    let who = match &v.address {
+        Some(a) => a.display(params),
+        None => format!("script 0x{}", hex_short(&v.script)),
+    };
+    let val = v
+        .value_sats
+        .map(|s| format!(" {s} sat"))
+        .unwrap_or_default();
+    let ours = if v.is_ours { " (ours)" } else { "" };
+    format!("{who}{val}{ours}")
+}
+
+/// The first 16 bytes of a script as hex (a longer script gets `...`).
+fn hex_short(b: &[u8]) -> String {
+    let n = b.len().min(16);
+    let h: String = b[..n].iter().map(|x| format!("{x:02x}")).collect();
+    if b.len() > n { format!("{h}...") } else { h }
+}
+
+/// A script's full bytes as hex (JSON).
+fn hex_bytes(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The draft as the JSON object both `send` results embed. v1 drafts
+/// never carry asset data (asset sends are a P4 surface), so the script
+/// views carry address/value/ownership/script only.
+fn draft_json(d: &Draft, params: &Params) -> Value {
+    let views = |vs: &[ScriptView]| -> Vec<Value> {
+        vs.iter()
+            .map(|v| {
+                json!({
+                    "address": v.address.as_ref().map(|a| a.display(params)),
+                    "value_sats": v.value_sats,
+                    "is_ours": v.is_ours,
+                    "script_hex": hex_bytes(&v.script),
+                })
+            })
+            .collect()
+    };
+    json!({
+        "id": d.id.0,
+        "miner_fee_sats": d.miner_fee_sats,
+        "special_fee_sats": d.special_fee_sats,
+        "size_bytes": d.size_bytes,
+        "warnings": d.warnings,
+        "inputs": views(&d.inputs),
+        "outputs": views(&d.outputs),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_core::BlockHash;
+    use rl_core::api::{Balances, DraftId, PeerSummary, SyncProgress};
+
+    #[test]
+    fn rtm_formats_satoshis_to_eight_decimals() {
+        assert_eq!(rtm(0), "0.00000000");
+        assert_eq!(rtm(1), "0.00000001");
+        assert_eq!(rtm(50_000_000), "0.50000000");
+        assert_eq!(rtm(123_456_789), "1.23456789");
+        assert_eq!(rtm(200_000_000), "2.00000000");
+    }
+
+    #[test]
+    fn phase_names_cover_all_sync_phases() {
+        assert_eq!(phase_name(SyncPhase::Idle), "idle");
+        assert_eq!(phase_name(SyncPhase::Headers), "headers");
+        assert_eq!(phase_name(SyncPhase::Scanning), "scanning");
+        assert_eq!(phase_name(SyncPhase::SteadyState), "steady_state");
+    }
+
+    #[test]
+    fn status_names_match_6_3_wording() {
+        assert_eq!(status_name(TxStatus::Unverified), "unverified");
+        assert_eq!(status_name(TxStatus::Unconfirmed), "pending");
+        assert_eq!(status_name(TxStatus::Instant), "instant");
+        assert_eq!(status_name(TxStatus::Confirmed), "confirmed");
+        assert_eq!(status_name(TxStatus::Final), "final");
+        assert_eq!(status_name(TxStatus::Conflicted), "conflicted");
+        assert_eq!(status_name(TxStatus::Dropped), "dropped");
+    }
+
+    #[test]
+    fn only_y_or_yes_confirms() {
+        for ok in ["y", "Y", "yes", "YES", "  y  "] {
+            assert!(answer_confirms(ok), "{ok:?} must confirm");
+        }
+        for no in ["n", "no", "", " ", "yep", "confirmed", "yes please"] {
+            assert!(!answer_confirms(no), "{no:?} must not confirm");
+        }
+    }
+
+    #[test]
+    fn view_line_renders_script_prefix_without_address() {
+        let v = ScriptView {
+            script: vec![0x04, 0x11, 0x22, 0x33],
+            address: None,
+            value_sats: Some(1234),
+            is_ours: true,
+            asset: None,
+        };
+        assert_eq!(
+            view_line(&v, &Params::for_chain(Chain::Regtest)),
+            "script 0x04112233 1234 sat (ours)"
+        );
+    }
+
+    #[test]
+    fn draft_json_shape_is_stable() {
+        let d = Draft {
+            id: DraftId(7),
+            inputs: vec![],
+            outputs: vec![ScriptView {
+                script: vec![0x76, 0xa9],
+                address: None,
+                value_sats: Some(5_000_000),
+                is_ours: false,
+                asset: None,
+            }],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: vec!["dust output".to_string()],
+        };
+        let v = draft_json(&d, &Params::for_chain(Chain::Mainnet));
+        assert_eq!(v["id"], 7);
+        assert_eq!(v["miner_fee_sats"], 226);
+        assert_eq!(v["special_fee_sats"], Value::Null);
+        assert_eq!(v["outputs"][0]["value_sats"], 5_000_000);
+        assert_eq!(v["outputs"][0]["script_hex"], "76a9");
+        assert_eq!(v["inputs"].as_array().map(|a| a.len()), Some(0));
+        assert_eq!(v["warnings"][0], "dust output");
+    }
+
+    #[test]
+    fn sync_json_reports_phase_tip_and_eta() {
+        let snap = Snapshot {
+            balances: Balances::default(),
+            sync: SyncProgress {
+                phase: SyncPhase::Headers,
+                height: 10,
+                target_height: 100,
+                peers: 3,
+                eta_secs: Some(60),
+            },
+            tip_height: 10,
+            tip_hash: BlockHash::ZERO,
+            tip_chainlocked: false,
+            peers: PeerSummary {
+                connected: 3,
+                limit: 8,
+                distinct_subnets: 2,
+            },
+        };
+        let v = sync_json(false, &snap);
+        assert_eq!(v["synced"], false);
+        assert_eq!(v["phase"], "headers");
+        assert_eq!(v["height"], 10);
+        assert_eq!(v["target_height"], 100);
+        assert_eq!(v["eta_secs"], 60);
+        assert_eq!(
+            v["tip_hash"],
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        );
+        assert_eq!(v["tip_chainlocked"], false);
+    }
+
+    #[test]
+    fn v1_exit_codes_map_vault_and_store() {
+        assert_eq!(v1_exit_code(&CoreError::WrongPassword), EXIT_VAULT);
+        assert_eq!(v1_exit_code(&CoreError::WalletLocked), EXIT_VAULT);
+        assert_eq!(v1_exit_code(&CoreError::NoWallet), EXIT_STORE);
+        assert_eq!(
+            v1_exit_code(&CoreError::InsufficientFunds {
+                required_sats: 1,
+                available_sats: 0
+            }),
+            EXIT_STORE
+        );
+        assert_eq!(
+            v1_exit_code(&CoreError::BroadcastRejected("x".into())),
+            EXIT_STORE
+        );
+        assert_eq!(v1_exit_code(&CoreError::Io("disk".into())), EXIT_STORE);
+        assert_eq!(v1_exit_code(&CoreError::Other("misc".into())), EXIT_STORE);
     }
 }

@@ -1060,3 +1060,634 @@ fn xpub_truncated_store_exit_3_fail_closed() {
     assert_eq!(v.get("ok"), Some(&Value::from(false)));
     assert_eq!(v.get("code"), Some(&Value::from(3)));
 }
+
+// ---------------------------------------------------------------------------
+// card P3-B4-4: v1 commands (sync, balance, history, receive, send, status,
+// peers) — temp data dirs with no network; `sync` is stopped by its
+// timeout flag, the snapshot readers run against the idle runtime.
+
+/// The four sync-phase names the CLI reports (snake case, stable).
+const PHASES: [&str; 4] = ["idle", "headers", "scanning", "steady_state"];
+
+fn assert_phase(v: &Value) {
+    let p = v
+        .as_str()
+        .unwrap_or_else(|| panic!("phase not a string: {v}"));
+    assert!(PHASES.contains(&p), "unknown phase {p:?}");
+}
+
+fn assert_hash64(v: &Value) {
+    let h = v
+        .as_str()
+        .unwrap_or_else(|| panic!("hash not a string: {v}"));
+    assert_eq!(h.len(), 64, "hash must be 64 hex chars: {h}");
+    assert!(
+        h.bytes().all(|c| c.is_ascii_hexdigit()),
+        "hash must be hex: {h}"
+    );
+}
+
+/// `sync --timeout`: the card's no-network stop. A fresh dir never reaches
+/// steady state, so the flag lands first — exit 5 in both modes.
+#[test]
+fn v1_sync_timeout_exit_5() {
+    let dir = TmpDir::new("v1-sync");
+    let ds = dir.path().to_str().unwrap();
+
+    // Human mode: progress lines on stdout, "not synced" line, exit 5.
+    let out = run(&[
+        "sync",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--timeout",
+        "1s",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("not synced"), "stdout: {s:?}");
+    assert!(s.contains("sync:"), "a progress line must print: {s:?}");
+
+    // JSON mode: nothing until the end, then one object.
+    let out = run(&[
+        "sync",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--timeout",
+        "1s",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(v.get("synced"), Some(&Value::Bool(false)));
+    assert_phase(v.get("phase").unwrap());
+    assert!(v.get("height").and_then(Value::as_u64).is_some());
+    assert!(v.get("target_height").and_then(Value::as_u64).is_some());
+    assert!(v.get("peers").and_then(Value::as_u64).is_some());
+    assert!(
+        v.get("eta_secs")
+            .map(|e| e.is_null() || e.is_u64())
+            .unwrap_or(false),
+        "eta_secs is null or a number: {v}"
+    );
+    assert_hash64(v.get("tip_hash").unwrap());
+    assert!(
+        v.get("tip_chainlocked")
+            .map(Value::is_boolean)
+            .unwrap_or(false)
+    );
+}
+
+/// `balance` on a fresh dir (no wallet): all-zero RTM balances, §6.3 trio.
+#[test]
+fn v1_balance_zero_for_fresh_dir() {
+    let dir = TmpDir::new("v1-balance");
+    let ds = dir.path().to_str().unwrap();
+
+    let out = run(&["balance", "--data-dir", ds, "--network", "mainnet"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s = String::from_utf8_lossy(&out.stdout);
+    for needle in ["confirmed:", "unconfirmed:", "future locked:"] {
+        assert!(s.contains(needle), "missing {needle:?} in {s:?}");
+    }
+    assert!(s.contains("0 sat"), "fresh dir balances are zero: {s:?}");
+
+    let out = run(&[
+        "balance",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    for k in ["confirmed_sats", "unconfirmed_sats", "future_locked_sats"] {
+        assert_eq!(v.get(k), Some(&Value::from(0)), "{k}: {v}");
+    }
+    for k in ["confirmed_rtm", "unconfirmed_rtm", "future_locked_rtm"] {
+        assert_eq!(
+            v.get(k),
+            Some(&Value::String("0.00000000".into())),
+            "{k}: {v}"
+        );
+    }
+}
+
+/// `history` on a fresh dir: no rows, in both modes.
+#[test]
+fn v1_history_empty_fresh_dir() {
+    let dir = TmpDir::new("v1-history");
+    let ds = dir.path().to_str().unwrap();
+
+    let out = run(&["history", "--data-dir", ds, "--network", "mainnet"]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "no transactions\n");
+
+    let out = run(&[
+        "history",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--limit",
+        "5",
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    assert_eq!(v.get("transactions"), Some(&Value::Array(vec![])));
+}
+
+/// `status`: tip / chainlock / sync / live-mode shape (card §4.3). The
+/// frozen API has no InstantSend live-state field, so `instant_send` is
+/// reported as null rather than guessed.
+#[test]
+fn v1_status_shape() {
+    let dir = TmpDir::new("v1-status");
+    let ds = dir.path().to_str().unwrap();
+
+    let out = run(&["status", "--data-dir", ds, "--network", "mainnet", "--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    let tip = v.get("tip").unwrap();
+    assert!(tip.get("height").and_then(Value::as_u64).is_some());
+    assert_hash64(tip.get("hash").unwrap());
+    assert!(
+        tip.get("chainlocked")
+            .map(Value::is_boolean)
+            .unwrap_or(false)
+    );
+    let sync = v.get("sync").unwrap();
+    assert_phase(sync.get("phase").unwrap());
+    assert!(sync.get("height").and_then(Value::as_u64).is_some());
+    assert!(sync.get("target_height").and_then(Value::as_u64).is_some());
+    assert!(sync.get("peers").and_then(Value::as_u64).is_some());
+    let live = v.get("live").unwrap();
+    assert!(
+        live.get("chainlock")
+            .map(Value::is_boolean)
+            .unwrap_or(false)
+    );
+    assert_eq!(
+        live.get("instant_send"),
+        Some(&Value::Null),
+        "IS live state is not exposed by the frozen API: {v}"
+    );
+
+    // Human mode covers the same fields.
+    let out = run(&["status", "--data-dir", ds, "--network", "mainnet"]);
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "tip:",
+        "chainlocked:",
+        "sync:",
+        "chainlock:",
+        "instant send:",
+    ] {
+        assert!(s.contains(needle), "missing {needle:?} in {s:?}");
+    }
+}
+
+/// `peers`: connected / limit / distinct-subnet summary, both modes.
+#[test]
+fn v1_peers_shape() {
+    let dir = TmpDir::new("v1-peers");
+    let ds = dir.path().to_str().unwrap();
+
+    let out = run(&["peers", "--data-dir", ds, "--network", "mainnet", "--json"]);
+    assert!(out.status.success());
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    let connected = v.get("connected").and_then(Value::as_u64).unwrap();
+    let limit = v.get("limit").and_then(Value::as_u64).unwrap();
+    assert!(v.get("distinct_subnets").and_then(Value::as_u64).is_some());
+    assert!(
+        connected <= limit,
+        "never more connected than the limit ({connected} > {limit})"
+    );
+
+    let out = run(&["peers", "--data-dir", ds, "--network", "mainnet"]);
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("distinct /16 subnets"), "human peer line: {s:?}");
+}
+
+/// `receive` with no wallet in the dir: exit 3 in both modes (same
+/// fail-closed behaviour P2 gave `address`).
+#[test]
+fn v1_receive_no_wallet_exit_3() {
+    let dir = TmpDir::new("v1-receive-none");
+    let ds = dir.path().to_str().unwrap();
+
+    let out = run(&["receive", "--data-dir", ds, "--network", "mainnet"]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "no address printed");
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(3)));
+}
+
+/// `receive` after `create`: next unused address (HD public derivation
+/// works while locked), the sequence advances, an optional label is
+/// accepted, and the P2 `address` name keeps working in parallel.
+#[test]
+fn v1_receive_after_create_advances_sequence() {
+    let dir = TmpDir::new("v1-receive-hd");
+    let ds = dir.path().to_str().unwrap();
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // First receive (no password: HD derivation needs no unlock).
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
+    let a0 = v.get("address").and_then(Value::as_str).unwrap();
+    assert!(
+        !a0.is_empty() && !a0.contains(char::is_whitespace),
+        "{a0:?}"
+    );
+
+    // Second receive (with a label): a different, next-in-sequence
+    // address — receive and address share the wallet's derivation index.
+    let a1 = address_of(dir.path());
+    assert_ne!(a0, a1, "sequence must advance ({a0} twice?)");
+
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--label",
+        "shop",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    let a2 = v.get("address").and_then(Value::as_str).unwrap();
+    assert_ne!(a2, a0);
+    assert_ne!(a2, a1);
+}
+
+/// `receive --password wrong` on a created wallet: exit 2 in both modes
+/// (the unlock attempt fails before any derivation).
+#[test]
+fn v1_receive_wrong_password_exit_2() {
+    let dir = TmpDir::new("v1-receive-wrongpw");
+    let ds = dir.path().to_str().unwrap();
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(out.status.success());
+
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "wrong",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "no address on a failed unlock");
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "wrong",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(2)));
+}
+
+/// `send` without a vault password: exit 1 (usage) — building the draft
+/// needs the unlocked keychain, so the password is mandatory.
+#[test]
+fn v1_send_requires_password_exit_1() {
+    let dir = TmpDir::new("v1-send-nopw");
+    let ds = dir.path().to_str().unwrap();
+
+    let out = run(&[
+        "send",
+        "TSomeMainnetAddress00000000000000000000000",
+        "100",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(1)));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .to_lowercase()
+            .contains("password")
+    );
+
+    // Human mode says the same thing on stderr.
+    let out = run(&[
+        "send",
+        "TSomeMainnetAddress00000000000000000000000",
+        "100",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+}
+
+/// `send` with an address that does not parse: exit 1 before any store
+/// work, in both modes.
+#[test]
+fn v1_send_invalid_address_exit_1() {
+    let dir = TmpDir::new("v1-send-badaddr");
+    let ds = dir.path().to_str().unwrap();
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(out.status.success());
+
+    let out = run(&[
+        "send",
+        "not-an-address",
+        "100",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(1)));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("invalid address"),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// `send` with the wrong password: exit 2 before the draft is built.
+#[test]
+fn v1_send_wrong_password_exit_2() {
+    let dir = TmpDir::new("v1-send-wrongpw");
+    let ds = dir.path().to_str().unwrap();
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let to = address_of(dir.path());
+
+    let out = run(&[
+        "send",
+        &to,
+        "100",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "wrong",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(2)));
+}
+
+/// `send` on a funded-nothing wallet: the draft fails with
+/// InsufficientFunds — exit 3 in both modes, nothing broadcast (there is
+/// no network here anyway, and the failure happens before broadcast).
+#[test]
+fn v1_send_insufficient_funds_exit_3() {
+    let dir = TmpDir::new("v1-send-poor");
+    let ds = dir.path().to_str().unwrap();
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let to = address_of(dir.path());
+
+    // Human mode: error on stderr, clean stdout, exit 3.
+    let out = run(&[
+        "send",
+        &to,
+        "1000000",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--yes",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "no draft shown when it fails");
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+
+    // JSON mode: ok:false, code:3.
+    let out = run(&[
+        "send",
+        &to,
+        "1000000",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--yes",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("code"), Some(&Value::from(3)));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .to_lowercase()
+            .contains("fund"),
+        "the error names the funds: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// `--help` lists every v1 command (the card's argument-handling floor).
+#[test]
+fn v1_help_lists_all_commands() {
+    let out = run(&["--help"]);
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
+    for cmd in [
+        "sync", "balance", "history", "receive", "send", "status", "peers",
+    ] {
+        assert!(s.contains(cmd), "--help must list {cmd:?}:\n{s}");
+    }
+    // The new exit code is documented for scripting.
+    assert!(
+        s.contains("exit code 5") || s.contains("5  "),
+        "help shows the exit codes: {s}"
+    );
+}
