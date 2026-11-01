@@ -306,6 +306,19 @@ Action: `rl-spv::sml::wire_commitment_to_special` builds the commitment as
         Future cards needing mainnet commitments must construct via
         `QuorumCommitment { raw }`, not `decode`.
 
+### 2026-10-31 — spec 09 §3.9: isdlock quorum search uses signOffset 0 then dkgInterval, not the 8 (card: P3-A5-1)
+Spec:  spec 09 §3.9 reads as if the 8-block offset applied to every request
+        type; for isdlock it does not.
+Core:  develop@458a069 `ProcessPendingInstantSendLocks`
+        (src/llmq/quorums_instantsend.cpp:740-815) calls
+        `SelectQuorumForSigning(type, requestId, signHeight, 0)` and only on
+        failure retries with `signOffset = dkgInterval (30)`; the 8 is just
+        the function's default argument (src/llmq/quorums_signing.cpp:996),
+        used by chainlock, never passed for isdlock. A lock failing both
+        passes is rejected, not an error.
+Action: `rl-spv::mempool::islock::check_isdlock` runs the two passes with
+        offsets 0 then dkgInterval (from `NetworkParams::instant_send_llmq`),
+        mirroring Core.
 ### 2026-10-31 — broadcast echo listener is a spec-10 relay exception  (card: P3-B3-2)
 Spec:  docs/spec/10-p2p-messages.md said the SPV client keeps `relay = false` (services 0) until a filter loads.
 Core:  `net_processing.cpp:4540` — `if (!pto->fRelayTxes) pto->setInventoryTxToSend.clear();` — so a non-relaying peer never receives `inv` announcements of a mempool tx it did not originate (verified live in run-1793452874: node3 logged `PushInventory` for the tx, sent no inv to a relay-false listener). `rl_spv::broadcast` therefore hands the ECHO LISTENER connection `HandshakeConfig.relay = true` (an exception to spec 10's rule); the two sender connections keep `relay = false`. A `filterload` carrying the txid is deliberately NOT used to turn on relay: it would mark the listener as a transaction origin and defeat the purpose of a separate third-party listener.

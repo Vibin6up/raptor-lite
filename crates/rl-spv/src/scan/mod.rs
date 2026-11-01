@@ -35,7 +35,7 @@ pub mod scanner;
 pub mod tcp;
 
 pub use headers::{HeaderProvider, MemoryHeaders};
-pub use peer::{PeerError, ScanMessage, ScanPeer};
+pub use peer::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 pub use scanner::{
     BAN_DURATION_SECS, BATCH_SIZE, DEFENSE_WINDOW, MAX_INFLIGHT_BATCHES, MAX_SCAN_PEERS, ScanError,
     ScanEvent, ScanSink, Scanner, VecSink,

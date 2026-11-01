@@ -562,6 +562,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         ScanMessage::NotFound(txid) => {
                             acted |= self.resolve_lost(i, txid, false, sink)?;
                         }
+                        // inv / islock (PLAN §5.9): the mempool watcher's
+                        // surface, not the scanner's — the scanner drives
+                        // its own getdata flow and ignores announcements.
+                        _ => {}
                     }
                 }
                 None => acted |= self.flush_dry_peer(i, sink)?,
@@ -1596,7 +1600,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 /// with the primitives-layer PMT, which carries the traversal/validation
 /// (`extract_matches`). Both use Core's `CPartialMerkleTree` wire layout,
 /// so the round trip is lossless.
-fn decode_pmt(wire: &rl_p2p::pmt::PartialMerkleTree) -> Result<PrimPmt, DecodeError> {
+pub(crate) fn decode_pmt(wire: &rl_p2p::pmt::PartialMerkleTree) -> Result<PrimPmt, DecodeError> {
     let mut e = Encoder::new();
     wire.encode(&mut e)
         .map_err(|e| DecodeError::Invalid(e.to_string()))?;

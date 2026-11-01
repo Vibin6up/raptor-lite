@@ -38,7 +38,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc::error::TrySendError;
 
 use super::headers::HeaderProvider;
-use super::peer::{PeerError, ScanMessage, ScanPeer};
+use super::peer::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 
 /// The `NODE_BLOOM` service bit (Core `CSERVICE_FLAGS`): the peer accepts
 /// BIP37 `filterload`. Only peers advertising it may be scan peers.
@@ -314,12 +314,21 @@ fn run_worker(
                         // consume. Core broadcasts every lock under
                         // `islock` (including deterministic locks) and
                         // other LLMQ traffic on the same session: check
-                        // the command first and decode ONLY merkleblock,
-                        // tx, notfound and ping. A failure on those four
-                        // stays fatal; every other frame is skipped whole.
+                        // the command first and decode ONLY the commands
+                        // we consume — merkleblock, tx, notfound and
+                        // ping for the scan, plus inv / islock / isdlock
+                        // for the mempool watcher (PLAN §5.9). A failure
+                        // on those stays fatal; every other frame is
+                        // skipped whole.
                         let decoded = if matches!(
                             frame.command.as_str(),
-                            names::MERKLEBLOCK | names::TX | names::NOTFOUND | names::PING
+                            names::MERKLEBLOCK
+                                | names::TX
+                                | names::NOTFOUND
+                                | names::PING
+                                | names::INV
+                                | names::ISLOCK
+                                | names::ISDLOCK
                         ) {
                             match Payload::decode(&frame.command, &frame.payload) {
                                 Ok(payload) => payload,
@@ -342,6 +351,12 @@ fn run_worker(
                                     report(&in_tx, Inbound::Msg(ScanMessage::NotFound(inv.hash)));
                                 }
                             }
+                            Payload::Inv(invs) => {
+                                report(&in_tx, Inbound::Msg(ScanMessage::Inv(invs)));
+                            }
+                            Payload::IsLock(lock) => {
+                                report(&in_tx, Inbound::Msg(ScanMessage::IsLock(lock)));
+                            }
                             Payload::Ping(nonce) => {
                                 let mut enc = Encoder::new();
                                 if Payload::Pong(nonce).encode(&mut enc).is_err() {
@@ -354,8 +369,7 @@ fn run_worker(
                                     return;
                                 }
                             }
-                            // inv / addr / spork / whatever: a scan peer only
-                            // consumes merkleblock, tx and notfound.
+                            // addr / spork / whatever: not consumed here.
                             _ => {}
                         }
                     }
@@ -638,6 +652,43 @@ impl ScanPeer for TcpScanPeer {
     /// see [`ScanPeer::dead`]).
     fn dead(&self) -> bool {
         self.dead
+    }
+}
+
+impl MempoolPeer for TcpScanPeer {
+    fn request_mempool(&mut self) -> Result<(), PeerError> {
+        if self.dead {
+            return Err(self.dead_error());
+        }
+        // Empty payload (Core's MEMPOOL handler ignores the body).
+        self.send_frame("mempool", Vec::new())
+    }
+
+    fn request_invs(&mut self, invs: &[Inv]) -> Result<(), PeerError> {
+        if self.dead {
+            return Err(self.dead_error());
+        }
+        self.send_getdata(invs)
+    }
+
+    fn extend_heights(&mut self, headers: &dyn HeaderProvider) -> Result<(), PeerError> {
+        if self.dead {
+            return Err(self.dead_error());
+        }
+        let Some(new_tip) = headers.tip() else {
+            return Ok(());
+        };
+        let old_tip = *self.heights.keys().max().unwrap_or(&0);
+        for h in (old_tip + 1)..=new_tip {
+            let Some(hdr) = headers.header_at(h) else {
+                return Err(PeerError::Failed(format!(
+                    "{}: header store missing height {h}",
+                    self.name
+                )));
+            };
+            self.heights.insert(h, hdr.hash());
+        }
+        Ok(())
     }
 }
 
