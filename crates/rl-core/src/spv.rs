@@ -33,7 +33,7 @@ use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
 use rl_store::WalletDb;
-use rl_wallet::ledger::{Ledger, LedgerEvent};
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 use tokio::sync::broadcast;
 
 use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProgress};
@@ -563,6 +563,18 @@ impl SpvRuntime {
                         pow_verified_through: self.tip.pow_verified_through,
                         chainlocked_height: cl.chainlocked_height,
                     })?;
+                    // Publish the established tip to the snapshot cache and
+                    // the stream (P3-B4-9): startup is the only place the
+                    // tip is learned — the production side reports phases,
+                    // not `SpvEvent::Tip` — and `Core::snapshot` /
+                    // `sync --json` must report it. Without this,
+                    // `snap.tip_*` stayed at its zero default for the whole
+                    // run (the CLI printed "steady state at height 0").
+                    self.emit(Event::Tip {
+                        height: self.tip.height as u32,
+                        hash: self.tip.hash,
+                        chainlocked: cl.chainlocked_height == Some(self.tip.height),
+                    });
                     self.next_phase = Phase::Scan;
                 }
                 Phase::Scan => {
@@ -573,6 +585,10 @@ impl SpvRuntime {
                         self.emit(Event::Warning(CoreWarning::Message(
                             "no watched addresses: scan and mempool phases skipped".into(),
                         )));
+                        // Still report steady state: the CLI poll decides
+                        // exit on `SteadyState`, and a wallet-less `sync`
+                        // must not time out (P3-B4-9).
+                        self.emit_sync(SyncPhase::SteadyState, self.tip.height, self.tip.height);
                         self.next_phase = Phase::Steady;
                         self.started = true;
                         continue;
@@ -922,7 +938,37 @@ impl SpvRuntime {
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
             }
             SpvEvent::Locked { txid } => {
-                self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                // An IS lock only advances a live mempool row, and it can
+                // arrive while the row is not yet `Pending`: the quorum
+                // signs as soon as it sees the tx, so the second peer's
+                // `Seen` may still be behind (regtest delivers exactly
+                // that order). The quorum-verified lock counts as the
+                // second confirmation source — promote Unverified →
+                // Pending first. A row already past `Pending` (a later
+                // sync process re-delivers the lock for a tx still in the
+                // mempool) or no row at all (a bloom false positive never
+                // created one: `on_seen` drops it as not relevant) is
+                // noise, same as a re-relay after mining.
+                let status = self
+                    .ledger
+                    .as_ref()
+                    .map(|l| l.status_of(&txid).map_err(map_ledger))
+                    .transpose()?;
+                match status {
+                    Some(Some(TxStatus::Unverified)) => {
+                        if let Some(tx) = self.mempool_txs.get(&txid) {
+                            self.apply_ledger(&LedgerEvent::SeenUnconfirmed {
+                                tx: tx.clone(),
+                                peers: 2,
+                            })?;
+                        }
+                        self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                    }
+                    Some(Some(TxStatus::Pending)) => {
+                        self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                    }
+                    _ => {}
+                }
             }
             SpvEvent::Gone { txid } => {
                 if let Some(tx) = self.mempool_txs.remove(&txid) {
@@ -1236,16 +1282,33 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
 
 /// Run the PLAN §5.2 startup sequence against the running core
 /// (headers → SML → sporks → ChainLock → scan → mempool → steady).
+///
+/// The runtime is **taken out of the slot** for the duration of the
+/// sequence: [`RuntimeWatch::watch`] re-enters [`crate::core::with_runtime`]
+/// (it reads the gap policy and ledger from the slot), and the process-wide
+/// slot lock is not reentrant — holding it through `startup` would deadlock
+/// on the first `watch()`. It is put back on every exit path, success or
+/// failure. Call it from outside any tokio runtime: the production side
+/// (`rl-spv`'s `LiveNet`) blocks a runtime of its own (P3-B4-9: the CLI
+/// runs it on a plain `std::thread`).
 pub fn spv_startup() -> Result<(), CoreError> {
-    crate::core::with_runtime(|rt| {
+    let mut spv = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
-        let wallet = RuntimeWatch;
         let spv = rt
             .spv
-            .as_mut()
+            .take()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.startup(&wallet)
-    })
+        Ok(spv)
+    })?;
+    // No slot lock held here: `RuntimeWatch` re-locks it per `watch()`
+    // call, and `Core::snapshot` (the CLI poll) may interleave freely
+    // while the sequence runs.
+    let res = spv.startup(&RuntimeWatch);
+    crate::core::with_runtime(|rt| {
+        rt.spv = Some(spv);
+        Ok(())
+    })?;
+    res
 }
 
 /// One steady-state pump (phase 7).
@@ -1331,17 +1394,30 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 /// is handed to the broadcaster): ledger `OwnBroadcast` + rebroadcast
 /// registry. Errors are a soft fail (the send itself already succeeded);
 /// callers log the warning.
+///
+/// Offline commands (`send` wires a broadcaster but no SPV side) still
+/// write the `OwnBroadcast` row straight to the wallet db (P3-B4-9 item 4):
+/// the in-memory `OwnTxs` registry dies with the process, and the ledger
+/// row is what keeps the tx known to the next `sync`.
 pub(crate) fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
-        if rt.spv.is_none() && rt.spv_side.is_none() {
-            return Ok(()); // no SPV wiring: B3-2 behaviour unchanged
+        if rt.spv_side.is_some() {
+            ensure_spv(rt)?;
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            return spv.register_own(tx);
         }
-        ensure_spv(rt)?;
-        let spv = rt
-            .spv
-            .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.register_own(tx)
+        // No SPV wiring: no registry to join; persist the fact only.
+        let Some(db) = rt.db.as_ref() else {
+            return Ok(()); // no wallet: nothing to record
+        };
+        let mut ledger = Ledger::open(db.path(), rt.params)
+            .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
+        ledger
+            .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
+            .map_err(map_ledger)
     }) {
         // No slot / no core — nothing to record; the tx is still broadcast.
         eprintln!("spv_register_own: {e}");
@@ -1502,5 +1578,199 @@ mod tests {
         b.push(0); // empty scriptPubKey
         b.extend_from_slice(&0u32.to_le_bytes()); // locktime
         RawTx::decode(&mut Decoder::new(&b)).expect("minimal tx decodes")
+    }
+
+    /// A side whose phases are all no-ops — `on_event` never touches it.
+    struct NullSide;
+
+    impl SpvSide for NullSide {
+        fn headers(&self) -> Result<HeaderPhase, SpvError> {
+            Ok(HeaderPhase {
+                tip: 0,
+                hash: Hash256::of(&[0u8; 32]),
+                pow_verified_through: 0,
+            })
+        }
+
+        fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+            Ok(tip)
+        }
+
+        fn sporks(&self) -> Result<(), SpvError> {
+            Ok(())
+        }
+
+        fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+            Ok(ClPhase {
+                chainlocked_height: None,
+                live: false,
+            })
+        }
+
+        fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+            Ok(ScanPhase {
+                scanned: 0,
+                events: Vec::new(),
+            })
+        }
+
+        fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+            Ok(MempoolPhase { events: Vec::new() })
+        }
+
+        fn pump(&self) -> Vec<SpvEvent> {
+            Vec::new()
+        }
+
+        fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+            Ok(())
+        }
+    }
+
+    /// P3-B4-9: `Locked` only advances live rows. The regtest harness
+    /// delivers the IS lock before the second peer's `Seen` (the row is
+    /// still `Unverified`), and a later `rl-cli sync` process re-delivers
+    /// the lock for a tx still in the mempool (row already `Instant`) or
+    /// for a bloom false positive that never created a row at all. Pre-fix
+    /// those hit the ledger's `InvalidTransition` / `UnknownTx` errors and
+    /// the CLI's 5 s retry loop spun forever.
+    #[test]
+    fn locked_promotes_unverified_and_ignores_terminal_or_absent_rows() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-locked-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // A known receive address so an incoming tx is relevant
+        // (`on_seen` tracks it).
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        let paying_tx = |value: u64| -> RawTx {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&h);
+            script.extend_from_slice(&[0x88, 0xac]);
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        };
+
+        let (sender, _rx) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        // 1. No row at all (bloom false positive: `on_seen` dropped it as
+        //    not relevant) → the lock is noise, not an `UnknownTx` error.
+        let stranger = Hash256::of(&[9u8; 32]);
+        rt.on_event(SpvEvent::Locked { txid: stranger })
+            .expect("no-row lock is a no-op");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&stranger)
+                .expect("status read"),
+            None,
+            "no row is created for an untracked tx"
+        );
+
+        // 2. The harness order: one `Seen` (row → Unverified), then the
+        //    lock before any second `Seen` → the quorum-verified lock
+        //    promotes Unverified → Pending, then Instant.
+        let tx1 = paying_tx(5000);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx1.clone(),
+            peers: 1,
+        })
+        .expect("one-peer seen applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx1.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified),
+            "one peer ⇒ Unverified before the lock"
+        );
+        rt.on_event(SpvEvent::Locked { txid: tx1.txid() })
+            .expect("lock on an Unverified row promotes and locks");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx1.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant)
+        );
+
+        // 3. Row at Pending (two peers saw it) → the lock lands as usual.
+        let tx2 = paying_tx(6000);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx2.clone(),
+            peers: 2,
+        })
+        .expect("two-peer seen applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx2.txid())
+                .expect("status read"),
+            Some(TxStatus::Pending)
+        );
+        rt.on_event(SpvEvent::Locked { txid: tx2.txid() })
+            .expect("lock on a Pending row");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx2.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant)
+        );
+
+        // 4. A later `rl-cli sync` process re-delivers the lock with the
+        //    tx still in the mempool (row already Instant) → no-op, not
+        //    `InvalidTransition`.
+        rt.on_event(SpvEvent::Locked { txid: tx1.txid() })
+            .expect("re-lock on a terminal row is a no-op");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx1.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant)
+        );
     }
 }

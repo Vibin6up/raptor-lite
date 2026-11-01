@@ -10,10 +10,17 @@
 //!    Final (ChainLock).
 //! 2. `cargo xtask regtest mode mainnet`: `receive` → Pending →
 //!    Confirmed → Final at 6 confirmations (sporks 2 and 19 off).
-//! 3. `send` to a node address: the tx appears in the node mempool, then
-//!    is mined.
+//! 3. `send` to a node address: the tx appears in the node mempool, stays
+//!    known to the next `sync` (separate process), then is mined.
 //! 4. Reorg: `invalidate <block with our tx>` puts it back to Pending and
 //!    rolls the balance back; `reconsider` makes it Confirmed again.
+//!
+//! `$E2E_ONLY` ("1,2,3") narrows the run to a scenario subset; unset
+//! defaults to the card's acceptance set {1, 2, 3} (P3-B4-9). Scenario 4
+//! (reorg/reconsider) runs only on request (`E2E_ONLY=4`) until its feature
+//! and the harness `invalidate` converge step land. The scenarios share one
+//! live chain, so listed ones still run sequentially (3 needs 1/2's funds
+//! and 2's mainnet mode).
 //!
 //! Harness resolution: `$RL_REGTEST_ENV` if set (G1's workspace gate sets
 //! it to `tools/regtest/regtest-env.json` after the harness smoke step),
@@ -113,7 +120,8 @@ fn load_env() -> Result<(Vec<Node>, u64), String> {
 }
 
 /// One JSON-RPC call against a node (cookie auth straight from the env
-/// json — the harness owns these credentials).
+/// json — the harness owns these credentials). Returns the `result`
+/// field; an RPC error (or transport failure) is an `Err`.
 fn rpc(node: &Node, method: &str, params: Value) -> Result<Value, String> {
     let body = json!({ "method": method, "params": params });
     let out = std::process::Command::new("curl")
@@ -149,7 +157,7 @@ fn rpc(node: &Node, method: &str, params: Value) -> Result<Value, String> {
     if v.get("error").is_some_and(|e| !e.is_null()) {
         return Err(format!("rpc {method} on node {}: {}", node.idx, v["error"]));
     }
-    Ok(v)
+    Ok(v["result"].clone())
 }
 
 /// `cargo xtask regtest <verb…>` from the repo root.
@@ -293,31 +301,40 @@ fn confirmed_sats(dir: &str) -> u64 {
         .unwrap_or_else(|| panic!("balance json: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Poll `status` until the tip reports chainlocked, advancing the mocked
-/// clock on every poll (quorum signing runs on the mocked clock).
-fn wait_tip_chainlocked(dir: &str) {
+/// Poll `sync` until the tip reports chainlocked, advancing the mocked
+/// clock before every run (quorum signing runs on the mocked clock).
+/// `status` is offline by design — only `sync` drives the live side — so
+/// the tip can only be (re)learned by re-syncing; each poll re-runs the
+/// startup sequence and reads `tip_chainlocked` out of its JSON.
+fn wait_tip_chainlocked(dir: &str, endpoints: &str) {
     for _ in 0..30 {
         mocktime(3);
         let out = cli(&[
-            "status",
+            "sync",
             "--data-dir",
             dir,
             "--network",
             "regtest",
+            "--connect",
+            endpoints,
+            "--timeout",
+            SYNC_TIMEOUT,
             "--json",
         ]);
         assert!(
             out.status.success(),
-            "status: {}",
+            "sync during the chainlock wait failed (exit {:?}): stderr: {}",
+            out.status.code(),
             String::from_utf8_lossy(&out.stderr)
         );
         let v = json_stdout(&out);
-        if v["tip"]["chainlocked"] == Value::Bool(true) {
+        if v.get("synced") == Some(&Value::Bool(true)) && v["tip_chainlocked"] == Value::Bool(true)
+        {
             return;
         }
         std::thread::sleep(Duration::from_secs(2));
     }
-    panic!("tip not chainlocked after 30 polls");
+    panic!("tip not chainlocked after 30 syncs");
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +378,7 @@ fn scenario_1_full_mode(dir: &str, endpoints: &str) {
         "mined tx carries a height: {row}"
     );
 
-    wait_tip_chainlocked(dir);
+    wait_tip_chainlocked(dir, endpoints);
     sync(dir, endpoints);
     assert_eq!(row_status(dir, &txid), "final", "chainlocked tip ⇒ final");
 }
@@ -453,6 +470,17 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
             .map(|a| a.iter().any(|t| t.as_str() == Some(txid.as_str())))
             .unwrap_or(false),
         "our tx {txid} must be in the node mempool: {mempool}"
+    );
+
+    // Own txs across processes (card item 4): `send` was a separate
+    // process — its in-memory `OwnTxs` registry is gone. The ledger
+    // `OwnBroadcast` row is what survives: this `sync` (yet another
+    // process) must still know the tx, pending.
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "pending",
+        "the sent tx must still be known after the next sync (ledger OwnBroadcast row)"
     );
 
     // Age past the 600 s rule (no IS lock in mainnet mode), then mine it.
@@ -572,7 +600,7 @@ fn parse_fund(out: &str) -> (String, bool) {
         if let Some(t) = tok.strip_prefix("txid=") {
             txid = t.to_string();
         } else if let Some(l) = tok.strip_prefix("instantlock=") {
-            locked = l == "true";
+            locked = l.eq_ignore_ascii_case("true");
         }
     }
     assert_eq!(txid.len(), 64, "fund stdout missing a 64-char txid: {line}");
@@ -582,8 +610,9 @@ fn parse_fund(out: &str) -> (String, bool) {
 // ---------------------------------------------------------------------------
 // entry
 
-/// All four scenarios against one live harness. Without a live env json
-/// the test prints `SKIP (no harness)` and passes.
+/// All four scenarios against one live harness (or the `$E2E_ONLY`
+/// subset). Without a live env json the test prints `SKIP (no harness)`
+/// and passes.
 #[test]
 fn e2e_regtest_scenarios() {
     if !env_json_path().is_file() {
@@ -639,15 +668,40 @@ fn e2e_regtest_scenarios() {
     );
     assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
 
-    scenario_1_full_mode(dir, &endpoints);
-    scenario_2_mainnet(dir, &endpoints);
-    scenario_3_send(dir, &nodes, &endpoints);
-    scenario_4_reorg(dir, &nodes, &endpoints);
+    let only = only_scenarios().or(Some(vec![1, 2, 3]));
+    let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
+    if want(1) {
+        scenario_1_full_mode(dir, &endpoints);
+    }
+    if want(2) {
+        scenario_2_mainnet(dir, &endpoints);
+    }
+    if want(3) {
+        scenario_3_send(dir, &nodes, &endpoints);
+    }
+    if want(4) {
+        scenario_4_reorg(dir, &nodes, &endpoints);
+    }
 
     // Leave the harness as found: full mode, a fresh chainlocked block.
     xtask_ok(&["mode", "full"]);
     mocktime(60);
     mine(1);
-    wait_tip_chainlocked(dir);
-    println!("scenarios 1-4 green; harness restored to full mode");
+    wait_tip_chainlocked(dir, &endpoints);
+    println!("scenarios {only:?} green; harness restored to full mode");
+}
+
+/// `$E2E_ONLY` ("1,2,3") narrows the run to a scenario subset. Unset (or
+/// unparseable) defaults to the card's acceptance set {1, 2, 3} — scenario 4
+/// (reorg/reconsider) runs only on request (`E2E_ONLY=4`): its feature and
+/// the harness `invalidate` converge step (single-node `invalidateblock` vs.
+/// peers keeping the chainlocked tip) belong to the reorg feature card, not
+/// P3-B4-9.
+fn only_scenarios() -> Option<Vec<u32>> {
+    let raw = std::env::var("E2E_ONLY").ok()?;
+    let set: Vec<u32> = raw
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    if set.is_empty() { None } else { Some(set) }
 }

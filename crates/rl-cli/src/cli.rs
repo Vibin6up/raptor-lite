@@ -28,11 +28,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rl_core::{
-    Address, Chain, Params,
+    Address, Chain, Params, RecordingBroadcaster,
     api::{
         Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, RestoreSource,
         RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase, TxStatus,
@@ -93,8 +94,12 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
+        // Exactly one raw value per occurrence: the comma list splits via
+        // value_delimiter; repeat `--connect` to append more endpoints.
+        num_args = 1,
+        value_delimiter = ',',
         value_name = "HOST:PORT[,...]",
-        value_parser = parse_connect
+        value_parser = parse_endpoint
     )]
     pub connect: Option<Vec<(String, u16)>>,
 
@@ -486,34 +491,24 @@ fn wallet_files(data_dir: &Path, chain: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Value parser for `--connect`: comma-separated `host:port` endpoints
+/// Value parser for one `--connect` entry: a `host:port` endpoint. Clap
+/// splits the comma list via `value_delimiter`, so this sees one entry
 /// (bad input is a clap usage error — exit 1, like every other
 /// malformed flag).
-fn parse_connect(raw: &str) -> Result<Vec<(String, u16)>, String> {
-    let mut out = Vec::new();
-    for part in raw.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let (host, port) = part
-            .rsplit_once(':')
-            .ok_or_else(|| format!("`{raw}` entry `{part}` is not host:port"))?;
-        let host = host.trim();
-        if host.is_empty() {
-            return Err(format!("`{raw}` entry `{part}` has an empty host"));
-        }
-        let port: u16 = port
-            .trim()
-            .parse()
-            .map_err(|_| format!("`{raw}` entry `{part}` has an invalid port"))?;
-        out.push((host.to_string(), port));
+fn parse_endpoint(raw: &str) -> Result<(String, u16), String> {
+    let part = raw.trim();
+    let (host, port) = part
+        .rsplit_once(':')
+        .ok_or_else(|| format!("`{raw}` is not host:port"))?;
+    let host = host.trim();
+    if host.is_empty() {
+        return Err(format!("`{raw}` has an empty host"));
     }
-    if out.is_empty() {
-        Err(format!("`{raw}` names no host:port endpoints"))
-    } else {
-        Ok(out)
-    }
+    let port: u16 = port
+        .trim()
+        .parse()
+        .map_err(|_| format!("`{raw}` has an invalid port"))?;
+    Ok((host.to_string(), port))
 }
 
 /// Start a `Core` runtime for `data_dir`/`network` (frozen
@@ -528,11 +523,21 @@ fn parse_connect(raw: &str) -> Result<Vec<(String, u16)>, String> {
 /// When `endpoints` is non-empty (the `--connect` flag), wire
 /// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
 /// seam — the frozen `CoreConfig` carries no p2p peer list): `send` then
-/// broadcasts through those peers and waits for the relay echo.
+/// broadcasts through those peers and waits for the relay echo. The
+/// broadcaster is wrapped in [`RecordingBroadcaster`] so an own broadcast
+/// records the ledger `OwnBroadcast` row even when the command stays
+/// offline — `send` and `sync` are separate processes, and that row is
+/// what keeps a sent tx known to the next `sync` (P3-B4-9 item 4).
+///
+/// `live_side` (the `sync` command only) additionally wires the
+/// production SPV side ([`rl_core::wire_live_side`]): the live side builds
+/// its own tokio runtime inside `LiveNet`, so this must stay outside any
+/// runtime context — as the whole of `start_core` already is.
 fn start_core(
     data_dir: &Path,
     network: Network,
     endpoints: &[(String, u16)],
+    live_side: bool,
 ) -> Result<Core, CoreError> {
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
@@ -547,7 +552,10 @@ fn start_core(
     if !endpoints.is_empty() {
         let broadcaster =
             P2pBroadcaster::from_params(&Params::for_chain(network.chain()), endpoints.to_vec());
-        set_broadcaster(Arc::new(broadcaster))?;
+        set_broadcaster(Arc::new(RecordingBroadcaster::new(Arc::new(broadcaster))))?;
+    }
+    if live_side {
+        rl_core::wire_live_side(endpoints.to_vec())?;
     }
     Ok(core)
 }
@@ -567,6 +575,14 @@ struct CoreGuard {
 impl CoreGuard {
     fn new(core: Core) -> Result<Self, String> {
         let rt = Builder::new_current_thread()
+            // IO and timers must be enabled (current-thread runtimes come
+            // with both off): the `send` broadcast dials peers via the
+            // `rl_p2p` transport, which does TCP connect + timeout inside
+            // `block_on` (P3-B4-9: first live `send` panicked "timers are
+            // disabled", then "IO is disabled"; sync never dialed peers
+            // from this runtime, so it stayed latent).
+            .enable_io()
+            .enable_time()
             .build()
             .map_err(|e| format!("failed to build tokio runtime: {e}"))?;
         Ok(Self {
@@ -772,6 +788,7 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -820,6 +837,7 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
@@ -894,6 +912,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -994,6 +1013,7 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
@@ -1112,6 +1132,14 @@ fn status_name(s: TxStatus) -> &'static str {
 /// network is stopped by the flag, not by a peer. Exit 5 when the timeout
 /// lands first; exit 0 once steady state is reached. Strict `--json`
 /// prints nothing until the end, then one object.
+///
+/// The real startup (PLAN §5.2) runs on a plain `std::thread`, never
+/// inside this process's tokio runtime: the production side (`LiveNet`)
+/// calls `block_on` on a runtime of its own, which panics from within a
+/// runtime context (P3-B4-9 item 3). A failed phase retries every 5 s
+/// until `--timeout`; the snapshot poll below decides the exit — steady
+/// state first, then the timeout — and the thread is joined before
+/// `Core::shutdown` (the guard drop) clears the slot.
 fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
@@ -1121,6 +1149,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        true, // only `sync` drives the live side (P3-B4-9 item 2)
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1131,10 +1160,47 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     };
     let started = Instant::now();
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
-    loop {
+
+    // The startup driver: attempt `spv_startup` now, retry a failed
+    // phase every 5 s, stop on the flag. Phase failures go to stderr so
+    // strict `--json` stdout stays one object.
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = stop.clone();
+    let spv_thread = match std::thread::Builder::new()
+        .name("spv-startup".into())
+        .spawn(move || {
+            loop {
+                if thread_stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                match rl_core::spv_startup() {
+                    Ok(()) => return, // steady state; the poll decides exit
+                    Err(e) => eprintln!("sync: startup: {e} (retrying in 5 s)"),
+                }
+                // 5 s in 250 ms slices so a stop request is honoured
+                // between attempts without a blocking join.
+                for _ in 0..20 {
+                    if thread_stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }) {
+        Ok(t) => t,
+        Err(e) => {
+            return report_error(
+                &format!("cannot spawn the startup thread: {e}"),
+                a.json,
+                EXIT_STORE,
+            );
+        }
+    };
+
+    let code = loop {
         let snap = match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => s,
-            Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+            Err(e) => break report_error(&e.to_string(), a.json, v1_exit_code(&e)),
         };
         let synced = snap.sync.phase == SyncPhase::SteadyState;
         if !a.json {
@@ -1167,7 +1233,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
             } else {
                 println!("synced: steady state at height {}", snap.tip_height);
             }
-            return EXIT_OK;
+            break EXIT_OK;
         }
         match a.timeout {
             Some(t) if started.elapsed() >= t => {
@@ -1182,12 +1248,18 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
                         snap.sync.target_height
                     );
                 }
-                return EXIT_NOT_SYNCED;
+                break EXIT_NOT_SYNCED;
             }
             _ => {}
         }
         std::thread::sleep(Duration::from_millis(500));
-    }
+    };
+
+    // Join before the guard drops: `Core::shutdown` clears the slot, and
+    // a startup retry in flight must not race it (P3-B4-9 item 3).
+    stop.store(true, Ordering::SeqCst);
+    let _ = spv_thread.join();
+    code
 }
 
 /// The one `sync` object (success and timeout paths).
@@ -1218,6 +1290,7 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1273,6 +1346,7 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1361,6 +1435,7 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1430,6 +1505,7 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1489,6 +1565,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         &data_dir,
         cli.network,
         cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        false,
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),

@@ -21,6 +21,12 @@ mod wallet_runtime;
 /// [`broadcast::P2pBroadcaster`] after `start`.
 pub use crate::core::set_broadcaster;
 
+/// Broadcaster decorator that records each successful own broadcast into
+/// the SPV runtime (ledger `OwnBroadcast` + rebroadcast registry, P3-B4-9).
+/// The CLI wraps the p2p broadcaster in it so offline commands (`send`)
+/// still persist the cross-process record.
+pub use crate::spv::RecordingBroadcaster;
+
 /// Wire the SPV side (the `rl-spv` startup sequence, PLAN §5.2; P3-B4-2)
 /// after `start` — the same seam as [`set_broadcaster`].
 pub use crate::spv::set_spv_side;

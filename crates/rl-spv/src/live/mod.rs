@@ -58,6 +58,37 @@ use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::{Chain, Params};
 
+/// Owns the side's tokio [`Runtime`] with a non-blocking drop (P3-B4-9):
+/// the CLI drops the core from *inside* its own runtime (`CoreGuard` runs
+/// `block_on` for `Core::shutdown`), and dropping a `Runtime` from within
+/// an asynchronous context panics ("Cannot drop a runtime in a context
+/// where blocking is not allowed"). `Drop` therefore hands the runtime to
+/// `shutdown_background` — which takes ownership and lets the workers
+/// drain without blocking the dropping thread. `Deref` keeps the
+/// `self.rt.block_on(…)` call sites unchanged; `take` only runs in
+/// `Drop` (last use of the value), so `deref` never sees `None`.
+#[derive(Debug)]
+struct OwnRt(Option<tokio::runtime::Runtime>);
+
+impl std::ops::Deref for OwnRt {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        match self.0.as_ref() {
+            Some(rt) => rt,
+            None => unreachable!("OwnRt dereferenced after its Drop took the runtime"),
+        }
+    }
+}
+
+impl Drop for OwnRt {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
 use crate::bloom::policy::{
     MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, RandomSource, ScanLoad, Share, WatchSet,
 };
@@ -228,7 +259,7 @@ impl PeerBanHook for RecordedBans {
 /// runtime (tokio + audit pool) is built in [`LiveNet::new`] and the four
 /// phase methods below are the whole surface.
 pub struct LiveNet {
-    rt: tokio::runtime::Runtime,
+    rt: OwnRt,
     chain: Chain,
     params: Params,
     net: &'static NetworkParams,
@@ -312,10 +343,12 @@ impl LiveNet {
         chain_dir: &Path,
         endpoints: Vec<(String, u16)>,
     ) -> Result<Self, LiveError> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| LiveError::Runtime(e.to_string()))?;
+        let rt = OwnRt(Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| LiveError::Runtime(e.to_string()))?,
+        ));
         let params = Params::for_chain(chain);
         let eps = if endpoints.is_empty() {
             Self::embedded_seeds(chain)
