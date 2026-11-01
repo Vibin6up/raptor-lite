@@ -287,6 +287,12 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     progress: BTreeSet<u64>,
     /// Heights scanned since the last filter load (reload counter).
     blocks_since_load: u64,
+    /// Number of `filterload` passes (reload *events* — the spec's
+    /// "reloaded every 500 blocks scanned" is global, so a ban or death
+    /// re-partition across a peer subset still counts one event). The
+    /// initial load in [`Self::new`] counts as one; probe reports surface
+    /// `filter_loads - 1` as the `bloom.reloads` figure.
+    filter_loads: u64,
     /// Whether the whole range is scanned.
     done: bool,
     /// Which pass is in flight: `0` = pass 1 (hash160s only), `1` = the
@@ -397,6 +403,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             remaining: HashMap::new(),
             progress: BTreeSet::new(),
             blocks_since_load: 0,
+            filter_loads: 0,
             done: false,
             phase: 0,
             mint_height: None,
@@ -442,6 +449,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     #[must_use]
     pub fn unsolicited_txs(&self) -> u64 {
         self.unsolicited_tx
+    }
+
+    /// Number of `filterload` passes (reload events) — the initial load
+    /// counts as one; every later reload (periodic 500-block cadence, gap
+    /// growth, missing-tx defence, peer ban/death re-partition) adds one.
+    /// Probe reports use `filter_loads - 1` for the `bloom.reloads` figure.
+    #[must_use]
+    pub fn filter_loads(&self) -> u64 {
+        self.filter_loads
     }
 
     /// Heights whose [`ScanEvent::Progress`] was emitted (sorted).
@@ -933,6 +949,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Build a fresh load (re-partition + fresh random `nTweak`) and send
     /// each share's filter to `ids`. Resets the reload counter.
     fn reload(&mut self, ids: &[usize]) -> Result<(), ScanError> {
+        // One reload *event* regardless of how many peers receive it
+        // (the spec's cadence is global per scanned block).
+        self.filter_loads += 1;
         let load = policy::load(&self.watch, ids, &mut self.rng).map_err(|e| match e {
             policy::PolicyError::TooFewPeers { have, min } => ScanError::TooFewPeers { have, min },
         })?;

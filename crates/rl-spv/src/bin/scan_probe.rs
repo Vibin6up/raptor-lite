@@ -1,0 +1,935 @@
+//! `scan_probe` — one-shot mainnet scan with an ElectrumX oracle (P3-A4-6).
+//!
+//! Builds a watch set from addresses (corpus file, plain list, or an account
+//! xpub), fetches only the header segment the range needs (anchor from the
+//! oracle, segment over P2P), scans it with the full scanner, and compares
+//! the delivered transactions against both the ElectrumX scripthash history
+//! and any corpus payments for the same range.
+//!
+//! Arguments:
+//!   --watch FILE        corpus JSON: {"addresses":[{"address":..., "txs":[
+//!                       {"block_hash":<display hex>, "vout":N,
+//!                        "value_satoshi":N}]}]}
+//!   --addresses FILE    one address per line (no corpus payments)
+//!   --xpub X            account xpub; derives external chain /0/i for i < --gap
+//!   --gap N             derivation limit for --xpub (default 20)
+//!   --from H            first height to scan (required)
+//!   --to H              last height inclusive (default: peer tip)
+//!   --electrum HOST:PORT  oracle endpoint (default x1.raptoreum.com:50001,
+//!                       fallback x2.raptoreum.com:50001)
+//!   --peers N           number of scan peers to connect (default 4, max 4)
+//!   --seeds FILE        seed JSON (default crates/rl-p2p/seeds/mainnet.json)
+//!
+//! Output (stdout): a single JSON object:
+//!   {addresses, blocks_scanned, txs_found, balance_sats, electrum_match, ms,
+//!    peers, bloom:{elements, decoys, partitions, reloads, fp_observed},
+//!    details:{...}}
+//! Exit code 0 iff `electrum_match` (the delivered set equals the expected
+//! set — in-range history entries that pay a watched script or spend one of
+//! its in-range outputs, so `missing` and `extra` stay two-way — where
+//! `extra` counts only delivered txs that touch watched material; bloom
+//! false positives are unobservable noise reported under `bloom.fp_observed`,
+//! and every in-range corpus payment matched; entries a bounded scan cannot
+//! see are listed under `details.pre_range_spends`); non-zero on mismatch or
+//! an operational error.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bitcoin::bip32::{DerivationPath, Xpub};
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+use rl_p2p::peer::transport::Endpoint;
+use rl_primitives::Decodable;
+use rl_primitives::address::Address;
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::encoding::Decoder;
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::network::Params;
+use rl_primitives::tx::RawTx;
+use rl_spv::bloom::BloomFilter;
+use rl_spv::bloom::policy::{self, WatchSet};
+use rl_spv::electrumx::{ElectrumClient, scripthash_of_script};
+use rl_spv::scan::headers::HeaderProvider;
+use rl_spv::scan::peer::PeerError;
+use rl_spv::scan::scanner::{MAX_SCAN_PEERS, p2pkh_hash160};
+use rl_spv::scan::tcp::TcpScanPeer;
+use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, Scanner, VecSink};
+use rl_spv::sync::{SegmentFetcher, TcpSegmentFetcher};
+use secp256k1::Secp256k1;
+
+const DEFAULT_ELECTRUM: &str = "x1.raptoreum.com:50001";
+const FALLBACK_ELECTRUM: &str = "x2.raptoreum.com:50001";
+const DEFAULT_SEEDS: &str = "crates/rl-p2p/seeds/mainnet.json";
+const DEFAULT_PEERS: usize = 4;
+const DEFAULT_GAP: u32 = 20;
+/// Safety cap for header segments when no `--to` is given (the peer stops
+/// at its tip well before this).
+const MAX_SEGMENT_HEADERS: usize = 2_000_000;
+/// Seed shared with the scanner's initial load so the recomputed load
+/// (bloom report) is bit-identical to what the scanner actually sent.
+const RNG_SEED: u64 = 42;
+
+/// One watched address plus its corpus payments (if any).
+struct Watched {
+    address: String,
+    hash160: Hash160,
+    script: Vec<u8>,
+    payments: Vec<Payment>,
+}
+
+/// A corpus payment: where and how much it paid.
+struct Payment {
+    block_hash: String,
+    vout: u32,
+    value_sats: u64,
+}
+
+/// One oracle (ElectrumX) record per watched address.
+struct OracleRec {
+    scripthash: String,
+    /// In-range history entries the scanner is expected to deliver for this
+    /// address: entries whose raw tx (fetched via
+    /// `blockchain.transaction.get`) pays a watched script, plus entries
+    /// that spend an output of an in-range paying entry (the scanner's
+    /// second pass, P3-A4-4C, re-scans for spends of outpoints it minted).
+    expected: Vec<(Hash256, i64)>,
+    /// In-range entries that are neither: spends of coins minted before
+    /// `--from` (or of in-range outputs nobody watches) that a bounded scan
+    /// never saw — listed in the report, not counted as missing.
+    pre_range_spends: Vec<Hash256>,
+    /// confirmed + unconfirmed, in satoshis.
+    balance_sats: i128,
+}
+
+#[derive(Clone)]
+struct Args {
+    watch: Option<String>,
+    addresses: Option<String>,
+    xpub: Option<String>,
+    gap: u32,
+    from: u64,
+    to: Option<u64>,
+    electrum: Option<(String, u16)>,
+    peers: usize,
+    seeds: String,
+}
+
+fn parse_args() -> Result<Args, Box<dyn std::error::Error>> {
+    let mut a = Args {
+        watch: None,
+        addresses: None,
+        xpub: None,
+        gap: DEFAULT_GAP,
+        from: 0,
+        to: None,
+        electrum: None,
+        peers: DEFAULT_PEERS,
+        seeds: DEFAULT_SEEDS.to_string(),
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--watch" => a.watch = Some(it.next().ok_or("--watch needs a value")?),
+            "--addresses" => a.addresses = Some(it.next().ok_or("--addresses needs a value")?),
+            "--xpub" => a.xpub = Some(it.next().ok_or("--xpub needs a value")?),
+            "--gap" => a.gap = it.next().ok_or("--gap needs a value")?.parse()?,
+            "--from" => a.from = it.next().ok_or("--from needs a value")?.parse()?,
+            "--to" => a.to = Some(it.next().ok_or("--to needs a value")?.parse()?),
+            "--electrum" => {
+                let s = it.next().ok_or("--electrum needs a value")?;
+                let (host, port) = s.rsplit_once(':').ok_or("--electrum wants HOST:PORT")?;
+                a.electrum = Some((host.to_string(), port.parse()?));
+            }
+            "--peers" => a.peers = it.next().ok_or("--peers needs a value")?.parse()?,
+            "--seeds" => a.seeds = it.next().ok_or("--seeds needs a value")?,
+            other => return Err(format!("unknown argument `{other}`").into()),
+        }
+    }
+    if a.from == 0 {
+        return Err("--from is required".into());
+    }
+    if a.to.map(|t| t <= a.from).unwrap_or(false) {
+        return Err("--to must be greater than --from".into());
+    }
+    if a.peers == 0 || a.peers > MAX_SCAN_PEERS {
+        return Err(format!("--peers must be 1..={MAX_SCAN_PEERS} (bloom partitions)").into());
+    }
+    if a.watch.is_none() && a.addresses.is_none() && a.xpub.is_none() {
+        return Err("one of --watch, --addresses or --xpub is required".into());
+    }
+    Ok(a)
+}
+
+fn p2pkh_script(h: Hash160) -> Vec<u8> {
+    let mut s = vec![0x76, 0xA9, 0x14];
+    s.extend_from_slice(h.as_bytes());
+    s.push(0x88);
+    s.push(0xAC);
+    s
+}
+
+fn build_watched(a: &Args) -> Result<Vec<Watched>, Box<dyn std::error::Error>> {
+    let params = Params::MAINNET;
+    let mut out = Vec::new();
+    if let Some(path) = &a.watch {
+        let raw = std::fs::read_to_string(path)?;
+        let corpus: serde_json::Value = serde_json::from_str(&raw)?;
+        let entries = corpus
+            .get("addresses")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("corpus: missing `addresses` array")?;
+        for entry in entries {
+            let addr_s = entry
+                .get("address")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("corpus: entry missing `address`")?;
+            let payments: Result<Vec<Payment>, Box<dyn std::error::Error>> = match entry.get("txs")
+            {
+                Some(serde_json::Value::Array(arr)) => arr
+                    .iter()
+                    .map(|t| {
+                        let block_hash = t
+                            .get("block_hash")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "corpus: payment missing `block_hash`".to_string())?
+                            .to_string();
+                        let vout = t
+                            .get("vout")
+                            .and_then(serde_json::Value::as_u64)
+                            .ok_or_else(|| "corpus: payment missing `vout`".to_string())?
+                            as u32;
+                        let value_sats = t
+                            .get("value_satoshi")
+                            .or_else(|| t.get("value_sats"))
+                            .and_then(serde_json::Value::as_u64)
+                            .ok_or_else(|| "corpus: payment missing `value_satoshi`".to_string())?;
+                        Ok(Payment {
+                            block_hash,
+                            vout,
+                            value_sats,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+                    .map_err(|e| e.into()),
+                Some(_) => Err("corpus: `txs` is not an array".into()),
+                None => Ok(Vec::new()),
+            };
+            out.push(watch_one(addr_s, payments?, &params)?);
+        }
+    }
+    if let Some(path) = &a.addresses {
+        let raw = std::fs::read_to_string(path)?;
+        for line in raw.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            out.push(watch_one(line, Vec::new(), &params)?);
+        }
+    }
+    if let Some(x) = &a.xpub {
+        let xpub = x.parse::<Xpub>()?;
+        let secp = Secp256k1::new();
+        for i in 0..a.gap {
+            let path: DerivationPath = format!("0/{i}").parse()?;
+            let child = xpub.derive_pub(&secp, &path)?;
+            let h = Hash160::of(&child.public_key.serialize());
+            let addr = Address::p2pkh(h).display(&params);
+            out.push(watch_one(&addr, Vec::new(), &params)?);
+        }
+    }
+    if out.is_empty() {
+        return Err("no addresses resolved from the given arguments".into());
+    }
+    Ok(out)
+}
+
+fn watch_one(
+    addr_s: &str,
+    payments: Vec<Payment>,
+    params: &Params,
+) -> Result<Watched, Box<dyn std::error::Error>> {
+    let addr = Address::parse(addr_s, params)?;
+    match addr {
+        Address::P2pkh(h) => Ok(Watched {
+            address: addr_s.to_string(),
+            hash160: h,
+            script: p2pkh_script(h),
+            payments,
+        }),
+        other => Err(format!(
+            "unsupported address kind for scanning: {other:?} (only p2pkh is filterable)"
+        )
+        .into()),
+    }
+}
+
+/// Raw 80-byte header decode (the oracle returns little-endian wire bytes).
+fn decode_raw_header(raw: &[u8; 80]) -> Result<BlockHeader, Box<dyn std::error::Error>> {
+    Ok(BlockHeader::decode(&mut Decoder::new(raw))?)
+}
+
+fn load_seeds(path: &str) -> Result<Vec<Endpoint>, Box<dyn std::error::Error>> {
+    let raw = std::fs::read_to_string(path)?;
+    let v: serde_json::Value = serde_json::from_str(&raw)?;
+    let default_port = v
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(10226) as u16;
+    let seeds = v
+        .get("seeds")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("seeds file missing `seeds` array")?;
+    let mut out = Vec::new();
+    for s in seeds {
+        let Some(host) = s.get("host").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let port = s
+            .get("port")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(default_port as u64) as u16;
+        out.push(Endpoint::new(host, port));
+    }
+    if out.is_empty() {
+        return Err("seeds file resolved no endpoints".into());
+    }
+    Ok(out)
+}
+
+/// Local in-memory header store for one contiguous segment.
+struct RangeHeaders {
+    base: u64,
+    headers: Vec<BlockHeader>,
+}
+
+impl HeaderProvider for RangeHeaders {
+    fn header_at(&self, height: u64) -> Option<BlockHeader> {
+        let i = height.checked_sub(self.base)?;
+        self.headers.get(i as usize).copied()
+    }
+
+    fn tip(&self) -> Option<u64> {
+        if self.headers.is_empty() {
+            None
+        } else {
+            Some(self.base + self.headers.len() as u64 - 1)
+        }
+    }
+}
+
+fn unix_secs() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+fn oracle_host_port(args: &Args) -> [(&str, u16); 2] {
+    match &args.electrum {
+        Some((h, p)) => [(h.as_str(), *p), parse_host_port(FALLBACK_ELECTRUM)],
+        None => [
+            parse_host_port(DEFAULT_ELECTRUM),
+            parse_host_port(FALLBACK_ELECTRUM),
+        ],
+    }
+}
+
+/// Debug wrapper logging every request/response of the wrapped peer,
+/// time-stamped against the probe start. For diagnosing live-scan stalls
+/// (a silent mainnet peer looks identical to a slow one without this).
+struct LoggingPeer {
+    inner: Box<dyn ScanPeer>,
+    name: String,
+    t0: Instant,
+}
+
+impl ScanPeer for LoggingPeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
+        let r = self.inner.load_filter(filter);
+        eprintln!(
+            "[probe] {} @ {:5.1}s filterload {}",
+            self.name,
+            self.t0.elapsed().as_secs_f64(),
+            if r.is_ok() { "ok" } else { "ERR" }
+        );
+        r
+    }
+
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+        let r = self.inner.request_filtered_blocks(heights);
+        eprintln!(
+            "[probe] {} @ {:5.1}s getdata {} heights [{}..{}] {}",
+            self.name,
+            self.t0.elapsed().as_secs_f64(),
+            heights.len(),
+            heights.first().copied().unwrap_or(0),
+            heights.last().copied().unwrap_or(0),
+            if r.is_ok() { "sent" } else { "ERR" }
+        );
+        r
+    }
+
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+        let r = self.inner.request_txs(txids);
+        eprintln!(
+            "[probe] {} @ {:5.1}s getdata {} tx {}",
+            self.name,
+            self.t0.elapsed().as_secs_f64(),
+            txids.len(),
+            if r.is_ok() { "sent" } else { "ERR" }
+        );
+        r
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
+        let r = self.inner.add_elements(items);
+        eprintln!(
+            "[probe] {} @ {:5.1}s filteradd {} elements {}",
+            self.name,
+            self.t0.elapsed().as_secs_f64(),
+            items.len(),
+            if r.is_ok() { "ok" } else { "ERR" }
+        );
+        r
+    }
+
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        let msg = self.inner.next_message()?;
+        eprintln!(
+            "[probe] {} @ {:5.1} <- msg variant={:?}",
+            self.name,
+            self.t0.elapsed().as_secs_f64(),
+            std::mem::discriminant(&msg)
+        );
+        Some(msg)
+    }
+
+    fn failure_reason(&self) -> Option<String> {
+        let r = self.inner.failure_reason();
+        if let Some(r) = &r {
+            eprintln!("[probe] {} failure: {r}", self.name);
+        }
+        r
+    }
+
+    fn dead(&self) -> bool {
+        self.inner.dead()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.inner.exhausted()
+    }
+}
+
+fn parse_host_port(s: &str) -> (&str, u16) {
+    match s.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().unwrap_or(50001)),
+        None => (s, 50001),
+    }
+}
+
+/// One in-range history entry with the raw-tx facts needed to classify it.
+struct HistEntry {
+    txid: Hash256,
+    height: i64,
+    /// Indices of this tx's outputs that pay a watched script (empty for a
+    /// spend-only entry).
+    watched_vouts: Vec<u32>,
+    /// (txid, vout) of each input.
+    inputs: Vec<(Hash256, u32)>,
+}
+
+/// Classify the in-range history entries against the watch set:
+///
+/// - an entry that pays a watched script is `expected` — the scanner's first
+///   pass matches outputs, so it delivers it;
+/// - an entry that spends an output of an in-range entry paying a watched
+///   script is also `expected` — the scanner's second pass (P3-A4-4C)
+///   re-scans for spends of the outpoints it minted;
+/// - everything else goes into `pre_range_spends`: a spend of coins minted
+///   before `--from` (or of an in-range output nobody watches) — the bounded
+///   scan never saw that outpoint, so it is not expected, only listed.
+fn classify_entries(entries: &[(usize, HistEntry)], oracle: &mut [OracleRec]) {
+    let mut minted_watched: HashSet<(Hash256, u32)> = HashSet::new();
+    for (_, e) in entries {
+        for &v in &e.watched_vouts {
+            minted_watched.insert((e.txid, v));
+        }
+    }
+    for (wi, e) in entries.iter().map(|(wi, e)| (*wi, e)) {
+        let is_expected = !e.watched_vouts.is_empty()
+            || e.inputs
+                .iter()
+                .any(|(t, v)| minted_watched.contains(&(*t, *v)));
+        if is_expected {
+            oracle[wi].expected.push((e.txid, e.height));
+        } else {
+            oracle[wi].pre_range_spends.push(e.txid);
+        }
+    }
+}
+
+/// Operational error carrying a human-readable message.
+#[derive(Debug)]
+pub struct ProbeError(String);
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ProbeError {}
+
+fn main() -> Result<(), ProbeError> {
+    match run_inner() {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+            if report["electrum_match"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                eprintln!("electrum_match is false — see details above");
+                Err(ProbeError("electrum match failed".into()))
+            }
+        }
+        Err(e) => {
+            eprintln!("scan_probe: {e}");
+            Err(ProbeError("operational error".into()))
+        }
+    }
+}
+
+fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let args = parse_args()?;
+    let params = Params::MAINNET;
+    let watched = build_watched(&args)?;
+    eprintln!(
+        "[probe] {} address(es), range {}..{}",
+        watched.len(),
+        args.from,
+        args.to
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "peer tip".into())
+    );
+
+    let seeds = load_seeds(&args.seeds)?;
+
+    // ---- Phase 1 (async): oracle records + the P2P header segment --------
+    let rt = tokio::runtime::Runtime::new()?;
+    let (anchor, terminus, oracle, headers, ep_used) = rt.block_on(async {
+        let (host, port) = oracle_host_port(&args)[0];
+        let (host2, port2) = oracle_host_port(&args)[1];
+        let (host, port, client0) = match ElectrumClient::connect(host, port).await {
+            Ok(c) => (host, port, c),
+            Err(e) => {
+                eprintln!("[probe] electrum {host}:{port} failed ({e}); trying fallback");
+                let c = ElectrumClient::connect(host2, port2)
+                    .await
+                    .map_err(|e| format!("electrum fallback {host2}:{port2}: {e}"))?;
+                (host2, port2, c)
+            }
+        };
+        let mut client = client0;
+        eprintln!(
+            "[probe] electrum {host}:{port} (version {})",
+            client.server_version().await?
+        );
+        let ep_used = format!("{host}:{port}");
+
+        // Anchor: the raw header at `from - 1` (the segment's parent).
+        let mut anchor_raw = [0u8; 80];
+        client
+            .fetch_headers(args.from - 1, args.from, 1, |_, raw| {
+                anchor_raw.copy_from_slice(raw);
+                Ok(())
+            })
+            .await?;
+        let anchor = decode_raw_header(&anchor_raw)?;
+        eprintln!(
+            "[probe] anchor @ {}: {}",
+            args.from - 1,
+            anchor.hash().to_display_hex()
+        );
+
+        // Optional terminus: the raw header at `to`, to verify the segment
+        // end independently of the peer.
+        let terminus = match args.to {
+            Some(to) => {
+                let mut raw = [0u8; 80];
+                client
+                    .fetch_headers(to, to + 1, 1, |_, r| {
+                        raw.copy_from_slice(r);
+                        Ok(())
+                    })
+                    .await?;
+                Some(decode_raw_header(&raw)?.hash())
+            }
+            None => None,
+        };
+
+        // Per-address scripthash history + balance, and the raw tx of every
+        // in-range entry so it can be classified (pays a watched script /
+        // spends an in-range minted output / neither).
+        let watch_scripts: Vec<Vec<u8>> = watched.iter().map(|w| w.script.clone()).collect();
+        let mut oracle: Vec<OracleRec> = Vec::with_capacity(watched.len());
+        let mut entries: Vec<(usize, HistEntry)> = Vec::new();
+        for (wi, w) in watched.iter().enumerate() {
+            let scripthash = scripthash_of_script(&w.script).to_display_hex();
+            let hist = client.scripthash_get_history(&scripthash).await?;
+            let bal = client.scripthash_get_balance(&scripthash).await?;
+            for h in &hist {
+                let hi = h.height;
+                if hi < 0 || (hi as u64) < args.from {
+                    continue;
+                }
+                if args.to.is_some_and(|t| (hi as u64) > t) {
+                    continue;
+                }
+                let raw = client.tx_get_raw(&h.tx_hash).await.map_err(|e| {
+                    format!(
+                        "blockchain.transaction.get {}: {e}",
+                        h.tx_hash.to_display_hex()
+                    )
+                })?;
+                let tx = RawTx::decode(&mut Decoder::new(&raw))
+                    .map_err(|e| format!("decoding raw tx {}: {e}", h.tx_hash.to_display_hex()))?;
+                let watched_vouts: Vec<u32> = tx
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| watch_scripts.contains(&o.script))
+                    .map(|(i, _)| i as u32)
+                    .collect();
+                let inputs: Vec<(Hash256, u32)> = tx
+                    .inputs
+                    .iter()
+                    .map(|i| (i.prev_out.txid, i.prev_out.vout))
+                    .collect();
+                entries.push((
+                    wi,
+                    HistEntry {
+                        txid: h.tx_hash,
+                        height: hi,
+                        watched_vouts,
+                        inputs,
+                    },
+                ));
+            }
+            oracle.push(OracleRec {
+                scripthash,
+                expected: Vec::new(),
+                pre_range_spends: Vec::new(),
+                balance_sats: bal.confirmed_sats as i128 + bal.unconfirmed_sats as i128,
+            });
+        }
+        classify_entries(&entries, &mut oracle);
+        for (wi, o) in oracle.iter().enumerate() {
+            eprintln!(
+                "[probe] {} expected={} pre_range_spends={}",
+                watched[wi].address,
+                o.expected.len(),
+                o.pre_range_spends.len()
+            );
+        }
+
+        // The header segment: only what [from..] needs.
+        let fetcher =
+            TcpSegmentFetcher::new(params.magic).with_read_timeout(Duration::from_secs(60));
+        let max = args
+            .to
+            .map(|t| (t - args.from + 1) as usize)
+            .unwrap_or(MAX_SEGMENT_HEADERS);
+        let stop = terminus.unwrap_or(BlockHash::ZERO);
+        let mut segment: Option<Vec<BlockHeader>> = None;
+        for ep in &seeds {
+            match fetcher
+                .fetch_headers(ep, anchor.hash(), args.from, max, stop)
+                .await
+            {
+                Ok(hdrs) if !hdrs.is_empty() => {
+                    segment = Some(hdrs);
+                    break;
+                }
+                Ok(_) => eprintln!("[probe] {ep}: empty segment, trying next seed"),
+                Err(e) => eprintln!("[probe] {ep}: {e}"),
+            }
+        }
+        let headers = segment.ok_or("no seed returned the header segment")?;
+        Ok::<_, Box<dyn std::error::Error>>((anchor, terminus, oracle, headers, ep_used))
+    })?;
+    drop(rt);
+
+    // ---- Segment integrity ------------------------------------------------
+    for (i, h) in headers.iter().enumerate() {
+        if i == 0 {
+            if h.prev_block != anchor.hash() {
+                return Err(format!(
+                    "segment does not chain to the anchor (got {}, want {})",
+                    h.prev_block.to_display_hex(),
+                    anchor.hash().to_display_hex()
+                )
+                .into());
+            }
+        } else if h.prev_block != headers[i - 1].hash() {
+            return Err("segment has a broken prev-hash chain".into());
+        }
+    }
+    if let Some(term) = terminus {
+        let last = headers.last().ok_or("empty segment (checked above)")?;
+        if last.hash() != term {
+            return Err(format!(
+                "segment end mismatch: peer last={}, oracle terminus={}",
+                last.hash().to_display_hex(),
+                term.to_display_hex()
+            )
+            .into());
+        }
+    }
+    let blocks_scanned = headers.len() as u64;
+    let scan_to = args.from + blocks_scanned - 1;
+    let height_by_hash: HashMap<Hash256, u64> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.hash(), args.from + i as u64))
+        .collect();
+    eprintln!(
+        "[probe] segment: {blocks_scanned} blocks @ {}..{scan_to}",
+        args.from
+    );
+
+    // ---- Phase 2 (sync): connect scan peers, run the scanner -------------
+    let store = RangeHeaders {
+        base: args.from,
+        headers,
+    };
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    let t0 = Instant::now();
+    for ep in &seeds {
+        if peers.len() >= args.peers {
+            break;
+        }
+        match TcpScanPeer::connect(params.magic, ep.clone(), &store, args.from) {
+            Ok(p) => {
+                eprintln!("[probe] scan peer up: {ep}");
+                peers.push(Box::new(LoggingPeer {
+                    inner: Box::new(p),
+                    name: ep.to_string(),
+                    t0,
+                }));
+            }
+            Err(e) => eprintln!("[probe] {ep}: {e}"),
+        }
+    }
+    let n_peers = peers.len();
+    if n_peers < policy::MIN_SCAN_PEERS {
+        return Err(format!(
+            "need at least {} scan peers, connected {n_peers}",
+            policy::MIN_SCAN_PEERS
+        )
+        .into());
+    }
+    let watch = WatchSet {
+        hash160s: watched.iter().map(|w| w.hash160).collect(),
+        outpoints: Vec::new(),
+    };
+    let clock: Box<dyn Fn() -> u32> = Box::new(unix_secs);
+    let mut scanner = Scanner::new(
+        store,
+        peers,
+        watch,
+        StdRng::seed_from_u64(RNG_SEED),
+        clock,
+        args.from,
+    )?;
+    let t0 = Instant::now();
+    let mut sink = VecSink(Vec::new());
+    scanner.run(&mut sink)?;
+    let ms = t0.elapsed().as_millis() as u64;
+    let reloads = scanner.filter_loads().saturating_sub(1);
+    eprintln!(
+        "[probe] scan done in {ms} ms ({} events, {} reload events)",
+        sink.0.len(),
+        scanner.filter_loads()
+    );
+
+    let mut txs: Vec<(Hash256, u64, Hash256, RawTx)> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for ev in &sink.0 {
+        match ev {
+            ScanEvent::Tx {
+                tx,
+                height,
+                block_hash,
+            } => txs.push((tx.txid(), *height, *block_hash, tx.clone())),
+            ScanEvent::Progress { .. } => {}
+            ScanEvent::Warning { message } => warnings.push(message.clone()),
+            ScanEvent::Done => {}
+        }
+    }
+
+    // Bloom figures: recompute the initial load with the same seed the
+    // scanner used in `new`, so the shares are identical to what was sent.
+    let watch_stats = WatchSet {
+        hash160s: watched.iter().map(|w| w.hash160).collect(),
+        outpoints: Vec::new(),
+    };
+    let ids: Vec<usize> = (0..n_peers).collect();
+    let load = policy::load(&watch_stats, &ids, &mut StdRng::seed_from_u64(RNG_SEED))?;
+    let elements: usize = load
+        .shares
+        .iter()
+        .map(|s| s.hash160s.len() + s.outpoints.len())
+        .sum();
+    let decoys: usize = load.shares.iter().map(|s| s.decoys.len()).sum();
+
+    // ---- Match against the oracles ---------------------------------------
+    let delivered: BTreeSet<Hash256> = txs.iter().map(|(t, _, _, _)| *t).collect();
+    // Expected: the classified in-range history entries (paying + second-pass
+    // spends), capped at what was actually scanned — without --to the peer
+    // stops at its own tip, which bounds the scan.
+    let upper = args.to.map(|t| t.min(scan_to)).unwrap_or(scan_to);
+    let expected: BTreeSet<Hash256> = oracle
+        .iter()
+        .flat_map(|o| o.expected.iter())
+        .filter(|(_, h)| {
+            let h = *h;
+            h >= 0 && (h as u64) >= args.from && (h as u64) <= upper
+        })
+        .map(|(t, _)| *t)
+        .collect();
+    let missing: Vec<String> = expected
+        .difference(&delivered)
+        .map(|t| t.to_display_hex())
+        .collect();
+    // `extra`: delivered txs that touch watched material yet the oracle never
+    // expected them — phantom payments/spends. Bloom false positives (delivered
+    // txs that reference no watched output at all) are unobservable noise —
+    // reported separately as `fp_observed` and re-checked by the defence pass —
+    // and must not fail the match. A tx whose only contact is an input (a spend
+    // of a watched outpoint) is in the oracle by construction: the oracle
+    // classifies every such history entry as `expected` or `pre_range_spends`,
+    // so dropping it here loses nothing.
+    let watch_hashes: BTreeSet<Hash160> = watched.iter().map(|w| w.hash160).collect();
+    let watch_scripts: Vec<&Vec<u8>> = watched.iter().map(|w| &w.script).collect();
+    let hits_watched = |tx: &RawTx| {
+        tx.outputs.iter().any(|o| {
+            watch_scripts.iter().any(|s| o.script == **s)
+                || p2pkh_hash160(&o.script).is_some_and(|h| watch_hashes.contains(&h))
+        })
+    };
+    let fp_set: BTreeSet<Hash256> = txs
+        .iter()
+        .filter(|(_, _, _, tx)| !hits_watched(tx))
+        .map(|(t, _, _, _)| *t)
+        .collect();
+    let pre_range: BTreeSet<Hash256> = oracle
+        .iter()
+        .flat_map(|o| o.pre_range_spends.iter())
+        .copied()
+        .collect();
+    let extra: Vec<String> = delivered
+        .difference(&expected)
+        .filter(|t| !fp_set.contains(t) && !pre_range.contains(t))
+        .map(|t| t.to_display_hex())
+        .collect();
+
+    // Corpus payments whose block lies inside the scanned segment.
+    let mut unmatched_payments: Vec<serde_json::Value> = Vec::new();
+    let mut in_range_payments = 0usize;
+    for w in &watched {
+        for p in &w.payments {
+            let bh = match Hash256::from_display_hex(&p.block_hash) {
+                Ok(b) => b,
+                Err(e) => {
+                    unmatched_payments.push(serde_json::json!({
+                        "address": w.address,
+                        "block_hash": p.block_hash,
+                        "reason": format!("bad block_hash: {e}")
+                    }));
+                    continue;
+                }
+            };
+            let Some(height) = height_by_hash.get(&bh) else {
+                continue; // payment outside the scanned segment
+            };
+            in_range_payments += 1;
+            let ok = txs.iter().any(|(t, th, b, tx)| {
+                *th == *height
+                    && *b == bh
+                    && tx.txid() == *t
+                    && tx
+                        .outputs
+                        .get(p.vout as usize)
+                        .is_some_and(|o| o.value == p.value_sats && o.script == w.script)
+            });
+            if !ok {
+                unmatched_payments.push(serde_json::json!({
+                    "address": w.address,
+                    "block_hash": p.block_hash,
+                    "vout": p.vout,
+                    "value_sats": p.value_sats,
+                    "height": height,
+                }));
+            }
+        }
+    }
+
+    // False-positive census (same `hits_watched` test as the `extra` split above).
+    let mut fp = 0usize;
+    let mut fp_txs: Vec<serde_json::Value> = Vec::new();
+    for (txid, height, block_hash, tx) in &txs {
+        if !hits_watched(tx) {
+            fp += 1;
+            fp_txs.push(serde_json::json!({
+                "txid": txid.to_display_hex(),
+                "height": height,
+                "block": block_hash.to_display_hex(),
+            }));
+        }
+    }
+
+    let balance_sats: i128 = oracle.iter().map(|o| o.balance_sats).sum();
+    let blocks_per_sec = if ms == 0 {
+        0.0
+    } else {
+        blocks_scanned as f64 / (ms as f64 / 1000.0)
+    };
+    let report = serde_json::json!({
+        "addresses": watched.iter().map(|w| w.address.clone()).collect::<Vec<_>>(),
+        "blocks_scanned": blocks_scanned,
+        "txs_found": txs.len(),
+        "balance_sats": balance_sats,
+        "electrum_match": missing.is_empty() && extra.is_empty() && unmatched_payments.is_empty(),
+        "ms": ms,
+        "peers": n_peers,
+        "bloom": {
+            "elements": elements,
+            "decoys": decoys,
+            "partitions": n_peers,
+            "reloads": reloads,
+            "fp_observed": fp,
+        },
+        "details": {
+            "range": {"from": args.from, "to": scan_to},
+            "electrum": ep_used,
+            "scripthashes": oracle.iter().map(|o| o.scripthash.clone()).collect::<Vec<_>>(),
+            "in_range_payments": in_range_payments,
+            "pre_range_spends": oracle
+                .iter()
+                .flat_map(|o| o.pre_range_spends.iter().map(|t| t.to_display_hex()))
+                .collect::<Vec<_>>(),
+            "missing_from_scan": missing,
+            "extra_in_scan": extra,
+            "unmatched_payments": unmatched_payments,
+            "fp_txs": fp_txs,
+            "warnings": warnings,
+            "blocks_per_sec": blocks_per_sec,
+        },
+    });
+    Ok(report)
+}

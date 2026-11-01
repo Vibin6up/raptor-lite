@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
+use rl_primitives::hash::Hash256;
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -380,6 +381,92 @@ impl ElectrumClient {
             .ok_or_else(|| ElectrumError::Malformed("header proof: missing result".into()))?;
         decode_header_proof(result, height).map_err(ElectrumError::Malformed)
     }
+
+    /// `blockchain.scripthash.get_history(scripthash)` — the full
+    /// transaction history of a scripthash (P3-A4-6: the independent
+    /// oracle for `scan_probe`).
+    ///
+    /// `scripthash` is the 64-char display-order hex of
+    /// [`scripthash_of_script`] — the (single) SHA256 of the script,
+    /// reversed for display, exactly as the Electrum protocol defines it.
+    /// Entries are returned in the server's order (chronological on a
+    /// healthy server); `height == -1` marks a mempool entry.
+    pub async fn scripthash_get_history(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<Vec<ScripthashHistoryEntry>, ElectrumError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write_line(&build_scripthash_history_request(scripthash, id))
+            .await?;
+        let v = self.read_object(id).await?;
+        let result = v.get("result").ok_or_else(|| {
+            ElectrumError::Malformed("scripthash.get_history: missing result".into())
+        })?;
+        decode_history_result(result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.scripthash.get_balance(scripthash)` — confirmed
+    /// and unconfirmed balances in satoshis.
+    pub async fn scripthash_get_balance(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<ScripthashBalance, ElectrumError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write_line(&build_scripthash_balance_request(scripthash, id))
+            .await?;
+        let v = self.read_object(id).await?;
+        let result = v.get("result").ok_or_else(|| {
+            ElectrumError::Malformed("scripthash.get_balance: missing result".into())
+        })?;
+        decode_balance_result(result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.transaction.get(txid)` — the raw transaction bytes.
+    ///
+    /// The server answers with a hex string (no wrapper object), so the
+    /// decoded bytes are returned as-is for the caller to parse.
+    pub async fn tx_get_raw(&mut self, txid: &Hash256) -> Result<Vec<u8>, ElectrumError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let txid_hex = txid.to_display_hex();
+        self.write_line(&build_tx_get_request(&txid_hex, id))
+            .await?;
+        let v = self.read_object(id).await?;
+        let result = v
+            .get("result")
+            .ok_or_else(|| ElectrumError::Malformed("transaction.get: missing result".into()))?;
+        decode_hex_string(result).map_err(ElectrumError::Malformed)
+    }
+}
+
+/// One entry of a `blockchain.scripthash.get_history` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScripthashHistoryEntry {
+    /// The transaction's txid (display order as sent; internal wire
+    /// bytes once decoded).
+    pub tx_hash: Hash256,
+    /// Block height of the entry, or `-1` for a mempool entry.
+    pub height: i64,
+}
+
+/// A `blockchain.scripthash.get_balance` result, in satoshis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScripthashBalance {
+    /// Confirmed balance (the `confirmed` field).
+    pub confirmed_sats: i64,
+    /// Unconfirmed balance (the `unconfirmed` field).
+    pub unconfirmed_sats: i64,
+}
+
+/// The ElectrumX scripthash parameter for one script: the single SHA256
+/// digest of the script bytes, held in the usual internal (wire) order;
+/// send it in display (reversed) hex via [`Hash256::to_display_hex`] /
+/// its `Display` (AGENTS.md rule 7 — no other reversal site exists).
+#[must_use]
+pub fn scripthash_of_script(script: &[u8]) -> Hash256 {
+    Hash256::from_stored(rl_primitives::hash::sha256(script))
 }
 
 /// Parse a `server.version` result value into the version banner.
@@ -486,6 +573,109 @@ pub fn decode_header_proof(v: &Value, fallback_height: u64) -> Result<HeaderProo
         height,
         root: root.to_string(),
         branch,
+    })
+}
+
+/// Build a `blockchain.scripthash.get_history` request line. `scripthash`
+/// is the 64-char display-order hex of [`scripthash_of_script`].
+#[must_use]
+pub fn build_scripthash_history_request(scripthash: &str, id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "blockchain.scripthash.get_history",
+        "params": [scripthash],
+    })
+}
+
+/// Build a `blockchain.scripthash.get_balance` request line.
+#[must_use]
+pub fn build_scripthash_balance_request(scripthash: &str, id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "blockchain.scripthash.get_balance",
+        "params": [scripthash],
+    })
+}
+
+/// Build a `blockchain.transaction.get` request line. `txid` is a 64-char
+/// display-order hex string (see [`Hash256::to_display_hex`]).
+#[must_use]
+pub fn build_tx_get_request(txid: &str, id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "blockchain.transaction.get",
+        "params": [txid],
+    })
+}
+
+/// Decode a lowercase/uppercase hex string result value into bytes.
+/// `null`, a non-string, an odd length, or any non-hex pair is rejected.
+pub fn decode_hex_string(v: &Value) -> Result<Vec<u8>, String> {
+    let s = v
+        .as_str()
+        .ok_or_else(|| "result is not a hex string".to_string())?;
+    if s.len() % 2 != 0 {
+        return Err(format!("hex string is {} chars (odd)", s.len()));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let b = s.as_bytes();
+    for i in (0..b.len()).step_by(2) {
+        let hi = (b[i] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("non-hex at position {i}"))?;
+        let lo = (b[i + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("non-hex at position {}", i + 1))?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Ok(out)
+}
+
+/// Decode a `blockchain.scripthash.get_history` result value: an array of
+/// `{tx_hash: <64-hex display>, height: i64}` objects (`height == -1` for
+/// mempool entries). The txid is decoded into its internal wire bytes via
+/// [`Hash256::from_display_hex`] (the only sanctioned reversal site).
+pub fn decode_history_result(v: &Value) -> Result<Vec<ScripthashHistoryEntry>, String> {
+    let els = v
+        .as_array()
+        .ok_or_else(|| "scripthash.get_history result is not an array".to_string())?;
+    let mut out = Vec::with_capacity(els.len());
+    for el in els {
+        let obj = el
+            .as_object()
+            .ok_or_else(|| "history entry is not an object".to_string())?;
+        let txs = obj
+            .get("tx_hash")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "history entry without a tx_hash string".to_string())?;
+        let tx_hash = Hash256::from_display_hex(txs)
+            .map_err(|e| format!("history entry tx_hash {txs}: {e}"))?;
+        let height = obj
+            .get("height")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "history entry without an integer height".to_string())?;
+        out.push(ScripthashHistoryEntry { tx_hash, height });
+    }
+    Ok(out)
+}
+
+/// Decode a `blockchain.scripthash.get_balance` result value:
+/// `{tx: <confirmed sats>, change: <unconfirmed sats>}`.
+pub fn decode_balance_result(v: &Value) -> Result<ScripthashBalance, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "scripthash.get_balance result is not an object".to_string())?;
+    let confirmed = obj
+        .get("confirmed")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "balance result without an integer confirmed field".to_string())?;
+    let unconfirmed = obj
+        .get("unconfirmed")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "balance result without an integer unconfirmed field".to_string())?;
+    Ok(ScripthashBalance {
+        confirmed_sats: confirmed,
+        unconfirmed_sats: unconfirmed,
     })
 }
 
