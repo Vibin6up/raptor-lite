@@ -8,11 +8,11 @@
 //!
 //! [`LiveNet`] owns a private tokio runtime: the public methods are sync
 //! and `block_on` on that runtime internally (PLAN §4.5) — callers never
-//! see futures. All four methods read and write the same chain directory
+//! see futures. All five methods read and write the same chain directory
 //! (`chain.sqlite` + `headers.dat` in `chain_dir`; PLAN §4.3 makes the
 //! whole directory a disposable cache). The call order is the wallet's
 //! startup order: [`LiveNet::headers`] → [`LiveNet::sml`] →
-//! [`LiveNet::sporks`] → [`LiveNet::chainlock`].
+//! [`LiveNet::sporks`] → [`LiveNet::chainlock`] → [`LiveNet::scan`].
 //!
 //! Each method mirrors one of the sync probes one-for-one
 //! (`bin/sync_probe.rs`, `bin/sml_probe.rs`, `bin/cl_probe.rs`):
@@ -33,6 +33,9 @@
 //!   against the §3.9 quorum pool at `h − 8` through the guard chain
 //!   built from our stored headers. Finding no ChainLock is data, not an
 //!   error (`{ None, false }`).
+//! - [`LiveNet::scan`] — the BIP37 scan of `[start ..= tip]`
+//!   (`bin/scan_probe.rs`): up to four NODE_BLOOM peers, merkleblocks
+//!   validated against the stored headers ([`StoreHeaders`]).
 
 #![forbid(unsafe_code)]
 
@@ -40,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rand::rngs::StdRng;
 use thiserror::Error;
 
 use rl_p2p::finality::Clsig;
@@ -47,9 +51,11 @@ use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
 use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
 use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::network::{Chain, Params};
 
+use crate::bloom::policy::{MIN_SCAN_PEERS, WatchSet};
 use crate::chain::HeaderChain;
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
@@ -57,6 +63,10 @@ use crate::params::{MAINNET, NetworkParams, REGTEST};
 use crate::peers::SqliteAddressStore;
 use crate::pow::pool::{AuditPool, pool_size};
 use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
+use crate::scan::headers::HeaderProvider;
+use crate::scan::peer::ScanPeer;
+use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, Scanner, VecSink};
+use crate::scan::tcp::TcpScanPeer;
 use crate::sml::{FINALITY_DELAY, SliceHeaders, SmlSync, TcpMnListFetcher};
 use crate::sporks::fetch::fetch_sporks;
 use crate::store::{CheckpointTable, Store};
@@ -131,6 +141,10 @@ pub enum LiveError {
     /// The ChainLock phase failed (no bloom peer, store/headers missing).
     #[error("chainlock: {0}")]
     ChainLock(String),
+    /// The scan phase failed (peer handshake, merkle validation, the
+    /// scanner itself).
+    #[error("scan: {0}")]
+    Scan(String),
 }
 
 /// Header-phase result (PLAN §5.2 step 3).
@@ -159,6 +173,18 @@ pub struct LiveLock {
     /// Whether the chain is in live mode at our tip (an accepted lock
     /// inside the 48-block window, PLAN §5.7).
     pub live: bool,
+}
+
+/// Scan-phase result (PLAN §5.2 step 7, P3-B4-7).
+#[derive(Clone, Debug)]
+pub struct LiveScan {
+    /// The last fully-scanned height — the store's tip when the range
+    /// was non-empty (the whole `[start ..= tip]` was scanned); the
+    /// unchanged tip when `start` was already above it.
+    pub scanned: u64,
+    /// The scan events in delivery order (`Tx`, `Warning`, `Done`, plus
+    /// `Progress` from the scanner).
+    pub events: Vec<ScanEvent>,
 }
 
 /// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
@@ -229,6 +255,28 @@ fn decode_hex160(s: &str) -> Result<Vec<u8>, LiveError> {
         out.push(hi * 16 + lo);
     }
     Ok(out)
+}
+
+/// The chain directory's stored headers as a [`HeaderProvider`] for the
+/// BIP37 scanner (P3-B4-7): on-demand reads over the mmap'd `headers.dat`
+/// instead of loading the whole range into a `MemoryHeaders`. The dat is
+/// offset (`base ..= tip`), so an in-memory provider would need ~1.35M
+/// dummy records on mainnet; the store already holds every header the
+/// sync driver fetched and verified, so the scanner validates against
+/// those directly (no re-fetch).
+struct StoreHeaders {
+    store: Store,
+}
+
+impl HeaderProvider for StoreHeaders {
+    fn header_at(&self, height: u64) -> Option<BlockHeader> {
+        let raw = self.store.dat.raw_at(height)?;
+        BlockHeader::decode(&mut Decoder::new(&raw)).ok()
+    }
+
+    fn tip(&self) -> Option<u64> {
+        self.store.dat.tip_height()
+    }
 }
 
 impl LiveNet {
@@ -525,6 +573,97 @@ impl LiveNet {
                 height: Some(h),
                 live,
             })
+        })
+    }
+
+    /// BIP37-scan `[start ..= tip]` against the scan peers (PLAN §5.2
+    /// step 7, P3-B4-7) — the sync side of `bin/scan_probe.rs`: up to
+    /// [`MAX_SCAN_PEERS`] [`TcpScanPeer`]s (NODE_BLOOM only), one
+    /// [`Scanner`] run into a [`VecSink`].
+    ///
+    /// The scanner validates every merkleblock against the stored
+    /// headers ([`StoreHeaders`]) — no re-fetch: the dat already holds
+    /// the whole synced range. Returns at once when `start` is above the
+    /// tip (nothing to scan; `scanned` stays the tip). A `start` below
+    /// the store's base (a wallet older than this machine's disposable
+    /// header cache, PLAN §4.3) is clamped up to the base and reported
+    /// as a [`ScanEvent::Warning`] — the missing range cannot be scanned
+    /// here by design.
+    pub fn scan(&self, watch: &WatchSet, start: u64) -> Result<LiveScan, LiveError> {
+        let store = Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        let tip = match store.dat.tip_height() {
+            Some(t) => t,
+            None => {
+                return Err(LiveError::Scan(
+                    "store has no headers (run the header phase first)".into(),
+                ));
+            }
+        };
+        if start > tip {
+            return Ok(LiveScan {
+                scanned: tip,
+                events: Vec::new(),
+            });
+        }
+        let base = store.dat.base_height();
+        let (from, mut events) = if start < base {
+            eprintln!(
+                "live scan: start {start} predates the stored chain (base {base}); \
+                 scanning from {base} — older headers are not cached on this machine"
+            );
+            (
+                base,
+                vec![ScanEvent::Warning {
+                    message: format!(
+                        "scan start {start} predates the stored headers (base {base}); \
+                         the range below {base} is not cached and was not scanned"
+                    ),
+                }],
+            )
+        } else {
+            (start, Vec::new())
+        };
+        if from > tip {
+            return Ok(LiveScan {
+                scanned: tip,
+                events,
+            });
+        }
+        let magic = self.params.magic;
+        let provider = StoreHeaders { store };
+        let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+        for ep in &self.endpoints {
+            if peers.len() >= MAX_SCAN_PEERS {
+                break;
+            }
+            match TcpScanPeer::connect(magic, ep.clone(), &provider, from) {
+                Ok(p) => {
+                    eprintln!("live scan: peer up {ep}");
+                    peers.push(Box::new(p));
+                }
+                Err(e) => eprintln!("live scan: peer {ep}: {e}"),
+            }
+        }
+        let n = peers.len();
+        if n < MIN_SCAN_PEERS {
+            return Err(LiveError::Scan(format!(
+                "need at least {MIN_SCAN_PEERS} scan peers (NODE_BLOOM), connected {n}",
+            )));
+        }
+        // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
+        // `StdRng` from the OS (infallible for practical purposes).
+        let rng: StdRng = rand::make_rng();
+        let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
+        let mut scanner = Scanner::new(provider, peers, watch.clone(), rng, clock, from)
+            .map_err(|e| LiveError::Scan(e.to_string()))?;
+        let mut sink = VecSink(Vec::new());
+        scanner
+            .run(&mut sink)
+            .map_err(|e| LiveError::Scan(e.to_string()))?;
+        events.extend(sink.0);
+        Ok(LiveScan {
+            scanned: tip,
+            events,
         })
     }
 

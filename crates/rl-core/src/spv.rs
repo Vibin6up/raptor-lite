@@ -20,14 +20,19 @@
 //! until mined, drop 48 h after last sighting).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Chain;
 use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
+use rl_spv::store::Store;
+use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 use tokio::sync::broadcast;
 
@@ -40,6 +45,12 @@ use crate::wallet_runtime::CoreRuntime;
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+/// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
+/// while the wallet's watch set grows (a delivered payment to a new own
+/// address extends the window). Bounded — a wallet whose window grows on
+/// every pass is a bug, not a wallet.
+const SCAN_GROWTH_MAX_PASSES: u64 = 8;
 
 // ---------------------------------------------------------------------------
 // errors + seams
@@ -200,6 +211,14 @@ pub trait WalletWatch: Send + Sync {
     /// An address on `chain` at `index` is known-used: extend the gap
     /// window (spec 13).
     fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError>;
+    /// A delivered scan tx paid an own address (`hash`, a P2PKH hash160
+    /// from the tx's outputs): mark it used so the gap window grows
+    /// (P3-B4-7 item 4 — `ScanTx` itself never does this). Default no-op
+    /// for fakes that manage their own window; imported-only wallets have
+    /// nothing to grow.
+    fn mark_paid(&self, _hash: &Hash160) -> Result<(), SpvError> {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +385,13 @@ pub struct SpvRuntime {
     /// The wallet's ledger (`None` until a wallet exists; events still
     /// drive tip state without it).
     ledger: Option<Ledger>,
+    /// The wallet database path — the scan-start/resume settings table
+    /// (`scan_from`, `scanned_height`, `birthday`; P3-B4-7). `None` on
+    /// standalone test runtimes without a wallet.
+    wallet_db: Option<PathBuf>,
+    /// The chain directory (`headers.dat` + `chain.sqlite`) — birthday
+    /// resolution reads the stored headers from here (P3-B4-7).
+    chain_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,6 +436,8 @@ impl SpvRuntime {
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
             ledger,
+            wallet_db: None,
+            chain_dir: None,
         }
     }
 
@@ -420,6 +448,24 @@ impl SpvRuntime {
     /// they keep emitting through the plain sender from [`Self::new`].
     pub fn with_bus(mut self, bus: Arc<EventBus>) -> Self {
         self.bus = Some(bus);
+        self
+    }
+
+    /// The wallet database path (scan-start/resume settings: `scan_from`,
+    /// `scanned_height`, `birthday` — P3-B4-7). `ensure_spv` wires the
+    /// runtime's wallet db (absent → `None`); standalone runtimes (tests)
+    /// stay `None`.
+    #[must_use]
+    pub fn with_wallet_db(mut self, path: Option<PathBuf>) -> Self {
+        self.wallet_db = path;
+        self
+    }
+
+    /// The chain directory (`headers.dat` + `chain.sqlite`) — birthday
+    /// resolution reads the stored headers from here (P3-B4-7).
+    #[must_use]
+    pub fn with_chain_dir(mut self, path: PathBuf) -> Self {
+        self.chain_dir = Some(path);
         self
     }
 
@@ -521,9 +567,9 @@ impl SpvRuntime {
                 }
                 Phase::Scan => {
                     self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
-                    let watch = wallet.watch().map_err(Self::map_side)?;
-                    self.watch = watch;
-                    if self.watch.is_empty() {
+                    let mut watch = wallet.watch().map_err(Self::map_side)?;
+                    self.watch = watch.clone();
+                    if watch.is_empty() {
                         self.emit(Event::Warning(CoreWarning::Message(
                             "no watched addresses: scan and mempool phases skipped".into(),
                         )));
@@ -532,9 +578,60 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
-                    let sc = self.side.scan(&self.watch, start).map_err(Self::map_side)?;
-                    for ev in sc.events {
-                        self.on_event(ev)?;
+                    // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
+                    // never marks its payee used, so the gap window can
+                    // only grow by *observing* a payment to an own
+                    // address. Mark every paid own address after each
+                    // pass and rescan the same range while the wallet's
+                    // watch set still grows.
+                    let mut scanned = u64::MAX;
+                    for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                        let sc = self.side.scan(&watch, start).map_err(Self::map_side)?;
+                        scanned = sc.scanned;
+                        for ev in &sc.events {
+                            self.on_event(ev.clone())?;
+                        }
+                        for ev in &sc.events {
+                            if let SpvEvent::ScanTx { tx, .. } = ev {
+                                let mut seen: Vec<Hash160> = Vec::new();
+                                for out in &tx.outputs {
+                                    if let Some(h) =
+                                        rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                                        && watch.hash160s.contains(&h)
+                                        && !seen.contains(&h)
+                                    {
+                                        seen.push(h);
+                                    }
+                                }
+                                for h in seen {
+                                    wallet.mark_paid(&h).map_err(Self::map_side)?;
+                                }
+                            }
+                        }
+                        let grown = wallet.watch().map_err(Self::map_side)?;
+                        if grown.len() > watch.len() {
+                            self.watch = grown.clone();
+                            watch = grown;
+                            if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                                return Err(CoreError::Other(format!(
+                                    "scan: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
+                                )));
+                            }
+                            continue; // rescan the same range, wider window
+                        }
+                        self.watch = grown;
+                        break;
+                    }
+                    // Clean scan: persist the resume point (best-effort —
+                    // a failure only means the next start rescans from an
+                    // older height, never skips).
+                    if let Some(path) = self.wallet_db.as_deref()
+                        && let Err(e) = WalletDb::open(path)
+                            .and_then(|db| db.settings_set("scanned_height", &scanned.to_string()))
+                    {
+                        eprintln!(
+                            "spv: persisting scanned_height failed: {e} (older resume = safe rescan)"
+                        );
                     }
                     self.next_phase = Phase::Mempool;
                 }
@@ -553,11 +650,46 @@ impl SpvRuntime {
         Ok(())
     }
 
-    /// PLAN §5.4 scan start: the wallet's oldest mined tx height, clamped
-    /// up to the newest embedded checkpoint (a fresh wallet starts at the
-    /// checkpoint; a restore never scans above its own data — the wallet
-    /// side refines this with the persisted birthday in a later card).
+    /// PLAN §5.4 scan start (P3-B4-7). Priority:
+    /// 1. `scanned_height` + 1 — resume after the last clean scan;
+    /// 2. an import's `birthday` — resolved to the highest stored header
+    ///    with `time ≤ birthday`;
+    /// 3. `scan_from` — written at wallet creation (newest checkpoint for
+    ///    a created wallet, 1 for a restore);
+    /// 4. neither key present → 1 (full scan).
+    ///
+    /// A runtime without a wallet db keeps the pre-P3-B4-7 fallback: the
+    /// wallet's oldest mined tx height, clamped up to the newest embedded
+    /// checkpoint.
     fn scan_start(&self) -> u64 {
+        if let Some(db_path) = self.wallet_db.as_deref() {
+            match WalletDb::open(db_path) {
+                Ok(db) => {
+                    let get = |key: &str| db.settings_get(key).ok().flatten();
+                    if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
+                        return h + 1;
+                    }
+                    // An import's birthday resolves to the newest stored
+                    // header with time ≤ birthday; a birthday older than
+                    // everything cached (or no headers to resolve
+                    // against) falls through to `scan_from`.
+                    if let Some(birthday) = get("birthday").and_then(|s| s.parse::<u64>().ok())
+                        && let Some(h) = self.birthday_height(birthday)
+                    {
+                        return h.max(1);
+                    }
+                    if let Some(f) = get("scan_from").and_then(|s| s.parse::<u64>().ok()) {
+                        return f.max(1);
+                    }
+                    return 1;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "spv: wallet db open for scan start failed ({e}); using the ledger fallback"
+                    );
+                }
+            }
+        }
         let cp = match self.chain {
             Chain::Mainnet => rl_spv::params::MAINNET.newest_checkpoint_height,
             Chain::Regtest => rl_spv::params::REGTEST.newest_checkpoint_height,
@@ -572,6 +704,48 @@ impl SpvRuntime {
             None => cp,
         };
         start.max(1)
+    }
+
+    /// Resolve a persisted `birthday` (unix seconds) to a height: the
+    /// highest stored header whose `time ≤ birthday`. Binary search over
+    /// `[base ..= tip]` — block times are monotone non-decreasing per
+    /// Core's median-time-past rule (`CheckBlockHeader`). Returns `None`
+    /// when there is no chain dir / store, or no header predates the
+    /// birthday (the caller falls through the priority chain).
+    fn birthday_height(&self, birthday: u64) -> Option<u64> {
+        let dir = self.chain_dir.as_deref()?;
+        let store = Store::open(dir).ok()?;
+        let base = store.dat.base_height();
+        let tip = store.dat.tip_height()?;
+        if tip < base {
+            return None;
+        }
+        let time_at = |h: u64| -> Option<u32> {
+            let raw = store.dat.raw_at(h)?;
+            BlockHeader::decode(&mut Decoder::new(&raw))
+                .ok()
+                .map(|bh| bh.time)
+        };
+        let mut lo = base;
+        let mut hi = tip;
+        let mut best = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            match time_at(mid) {
+                Some(t) if (t as u64) <= birthday => {
+                    best = Some(mid);
+                    lo = mid + 1;
+                }
+                // Too new, or (shouldn't happen) missing header: go left.
+                Some(_) | None => {
+                    if mid == 0 {
+                        break;
+                    }
+                    hi = mid - 1;
+                }
+            }
+        }
+        best
     }
 
     // -- steady state --------------------------------------------------------
@@ -987,7 +1161,12 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
             Box::new(unix_now),
             ledger,
         )
-        .with_bus(rt.events.clone()),
+        .with_bus(rt.events.clone())
+        // Scan start / resume settings (P3-B4-7): the wallet's settings
+        // table plus the stored headers for birthday resolution — the
+        // same chain dir `wire_live_side` computes.
+        .with_wallet_db(rt.db.as_ref().map(|d| d.path().to_path_buf()))
+        .with_chain_dir(rt.cfg.data_dir.join(rt.cfg.network.name())),
     );
     Ok(())
 }
@@ -1182,6 +1361,35 @@ impl WalletWatch for RuntimeWatch {
     fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
         crate::core::with_runtime(|rt| {
             rt.gap.mark_used(internal, index);
+            Ok(())
+        })
+        .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        // Resolve the paid hash160 to (chain, index) within the current
+        // gap window and mark it used — that is what grows the window.
+        // Imported addresses are outside the gap policy: nothing to grow.
+        use rl_primitives::address::Address;
+        crate::core::with_runtime(|rt| {
+            let Some(wo) = rt.watch_only.as_ref() else {
+                return Ok(());
+            };
+            for internal in [false, true] {
+                for idx in rt.gap.window(internal) {
+                    let addr = wo
+                        .address(internal, idx, &rt.params)
+                        .map_err(|e| CoreError::Other(e.to_string()))?;
+                    let matches = match Address::parse(&addr, &rt.params) {
+                        Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => h == *hash,
+                        _ => false,
+                    };
+                    if matches {
+                        rt.gap.mark_used(internal, idx);
+                        return Ok(());
+                    }
+                }
+            }
             Ok(())
         })
         .map_err(|e| SpvError::Watch(e.to_string()))

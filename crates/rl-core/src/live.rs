@@ -1,32 +1,49 @@
 //! The production [`SpvSide`] (P3-B4-6, PLAN §5.2/§4.3): a thin adapter
 //! over [`rl_spv::live::LiveNet`]. rl-core may depend on rl-spv (PLAN
 //! §4.3 layering, xtask deps-check) but not on rl-p2p, so all network
-//! code lives in rl-spv and this file only forwards the four chain
+//! code lives in rl-spv and this file only forwards the five chain
 //! phases.
 //!
-//! Scan/mempool are not wired yet (P3-B4-7+): they answer
-//! [`SpvError::Phase`] "not wired yet", `pump` returns empty, and
-//! `extend_watch` is a no-op until the scan side lands.
+//! Scan is wired (P3-B4-7): [`LiveSide::scan`] runs a real BIP37 scan and
+//! maps scanner events onto [`SpvEvent`]s. Mempool is not wired yet
+//! (P3-B4-8): it answers [`SpvError::Phase`] "not wired yet" and `pump`
+//! returns empty until it lands.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::LiveNet;
+use rl_spv::scan::scanner::ScanEvent;
 
 use crate::api::CoreError;
 use crate::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
 
-/// The live SPV side: headers → SML → sporks → ChainLock over real peers
-/// ([`LiveNet`]). One instance per `Core` process; the runtime (tokio +
-/// audit pool) is owned by the `LiveNet` and built in [`LiveNet::new`].
+/// The live SPV side: headers → SML → sporks → ChainLock → scan over real
+/// peers ([`LiveNet`]). One instance per `Core` process; the runtime
+/// (tokio + audit pool) is owned by the `LiveNet` and built in
+/// [`LiveNet::new`].
 pub struct LiveSide {
     net: LiveNet,
+    /// The last `WatchSet` handed to [`LiveSide::scan`] — the live
+    /// extension side (P3-B4-8) needs to know what is already watched.
+    last_watch: Mutex<WatchSet>,
 }
 
 impl LiveSide {
     #[must_use]
     pub fn new(net: LiveNet) -> Self {
-        Self { net }
+        Self {
+            net,
+            last_watch: Mutex::new(WatchSet::default()),
+        }
+    }
+
+    /// The `WatchSet` most recently scanned (B4-8 hook; empty before the
+    /// first scan).
+    #[must_use]
+    pub fn last_watch(&self) -> WatchSet {
+        let g = self.last_watch.lock().unwrap_or_else(|p| p.into_inner());
+        g.clone()
     }
 }
 
@@ -63,10 +80,35 @@ impl SpvSide for LiveSide {
         })
     }
 
-    fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
-        Err(SpvError::Phase {
-            phase: "scan",
-            message: "not wired yet".into(),
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        // Remember the last watch set (B4-8 needs it).
+        {
+            let mut g = self.last_watch.lock().unwrap_or_else(|p| p.into_inner());
+            *g = watch.clone();
+        }
+        let sc = self.net.scan(watch, start).map_err(|e| phase("scan", e))?;
+        // Progress ticks are scanner bookkeeping, not wallet facts.
+        let events = sc
+            .events
+            .into_iter()
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx {
+                    tx,
+                    height,
+                    block_hash,
+                } => Some(SpvEvent::ScanTx {
+                    tx,
+                    height,
+                    block_hash,
+                }),
+                ScanEvent::Warning { message } => Some(SpvEvent::ScanWarning { message }),
+                ScanEvent::Done => Some(SpvEvent::ScanDone),
+                ScanEvent::Progress { .. } => None,
+            })
+            .collect();
+        Ok(ScanPhase {
+            scanned: sc.scanned,
+            events,
         })
     }
 

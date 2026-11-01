@@ -212,6 +212,10 @@ impl CoreRuntime {
             discard_wallet_files(&path);
             return Err(e);
         }
+        if let Err(e) = persist_scan_from(&db, self.cfg.network, false) {
+            discard_wallet_files(&path);
+            return Err(e);
+        }
         self.activate(db, &req.name, Some(keychain), None, secrets)?;
         let words_vec: Vec<String> = words.split_whitespace().map(str::to_string).collect();
         self.wallet_info(&req.name, Some(words_vec))
@@ -255,6 +259,10 @@ impl CoreRuntime {
                     discard_wallet_files(&path);
                     return Err(e);
                 }
+                if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+                    discard_wallet_files(&path);
+                    return Err(e);
+                }
                 self.activate(db, &req.name, Some(keychain), None, secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -267,6 +275,10 @@ impl CoreRuntime {
                 let secrets = VaultSecrets::new(Vec::new(), Vec::new(), Vec::new());
                 let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
                 if let Err(e) = r {
+                    discard_wallet_files(&path);
+                    return Err(e);
+                }
+                if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
                     discard_wallet_files(&path);
                     return Err(e);
                 }
@@ -312,6 +324,10 @@ impl CoreRuntime {
                     discard_wallet_files(&db_path);
                     return Err(e);
                 }
+                if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+                    discard_wallet_files(&db_path);
+                    return Err(e);
+                }
 
                 // Rebuild the keychain from the restored HD section (B3
                 // already cross-checked mnemonic ↔ seed ↔ xprv ↔ xpub).
@@ -337,6 +353,10 @@ impl CoreRuntime {
                     VaultSecrets::new(Vec::new(), Vec::new(), vec![wif.as_bytes().to_vec()]);
                 let r = persist_wif_restore(&db, req.password.as_bytes(), &secrets, &imp);
                 if let Err(e) = r {
+                    discard_wallet_files(&path);
+                    return Err(e);
+                }
+                if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
                     discard_wallet_files(&path);
                     return Err(e);
                 }
@@ -608,6 +628,23 @@ fn persist_new_wallet(
 ) -> Result<(), CoreError> {
     db.store_vault(password, secrets).map_err(map_store)?;
     store_xpub_rows(db, xpub)
+}
+
+/// Write the scan-start setting for a freshly persisted wallet file
+/// (P3-B4-7 item 3): `scan_from` = the network's newest checkpoint for a
+/// created wallet, 1 for any restore (a restore must find older funds —
+/// PLAN §5.4). No schema change: the existing `settings` table.
+fn persist_scan_from(db: &WalletDb, chain: Chain, restored: bool) -> Result<(), CoreError> {
+    let from = if restored {
+        1u64
+    } else {
+        match chain {
+            Chain::Mainnet => rl_spv::params::MAINNET.newest_checkpoint_height,
+            Chain::Regtest => rl_spv::params::REGTEST.newest_checkpoint_height,
+        }
+    };
+    db.settings_set("scan_from", &from.to_string())
+        .map_err(map_store)
 }
 
 /// Store the account-xpub on both chains (B1's keychain storage).

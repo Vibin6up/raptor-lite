@@ -10,7 +10,10 @@
 //! 2. `sml` returns at least `tip − 8` (`FINALITY_DELAY`);
 //! 3. `sporks` stores spork 2;
 //! 4. `chainlock` reports `live: true` in the harness default env
-//!    (full mode: quorums form and chainlock the tip).
+//!    (full mode: quorums form and chainlock the tip);
+//! 5. `scan` finds a wallet-node payment to a watched address (start =
+//!    the pre-payment tip; the store re-syncs to the payment's block
+//!    first), and a start above the tip returns no events.
 //!
 //! The test SKIPS (passes with a note) unless a live regtest environment
 //! is present — bring it up first: `cargo xtask regtest up`.
@@ -19,12 +22,26 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use rl_primitives::network::Chain;
+use rl_primitives::address::Address as PrimAddress;
+use rl_primitives::network::{Chain, Params as PrimParams};
+use rl_primitives::tx::Txid;
+use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::LiveNet;
+use rl_spv::scan::scanner::ScanEvent;
 use rl_spv::store::Store;
+use serde_json::json;
 
 type Json = serde_json::Value;
+
+/// Mock-clock step (s) and confirmation attempts for the scan payment —
+/// same values as `scan_regtest.rs` (the block assembler refuses
+/// un-InstantSend-locked tx younger than 600 s, and quorums sign on the
+/// mocked clock).
+const SCAN_MOCK_STEP_SECS: u64 = 10;
+const SCAN_LOCK_WAIT_SECS: u64 = 2;
+const SCAN_CONFIRM_ATTEMPTS: u32 = 8;
 
 // ---------------------------------------------------------------------------
 // Regtest environment (the `scan_regtest.rs` pattern)
@@ -152,6 +169,11 @@ fn height_of(node: &Node) -> Result<u64, String> {
         .ok_or_else(|| "getblockchaininfo: no `blocks` key".to_string())
 }
 
+/// The JSON result as a string (rpc addresses, txids, hashes).
+fn str_of(v: &Json) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
 fn fresh_dir() -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -250,9 +272,140 @@ fn live_phases_regtest() {
         "chainlock must report live: true in the harness default"
     );
 
+    // ---- 5. scan: a node payment to a watched address ------------------
+    // Node 0 is the only wallet node (`getnewaddress` fails on the rest),
+    // so the payment goes through it. The watch set is that node's fresh
+    // address; the scan starts where the tip was before the payment.
+    let wallet = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .unwrap_or_else(|| panic!("no wallet node (0) in env"));
+    let watched = str_of(
+        &wallet
+            .rpc("getnewaddress", &[])
+            .unwrap_or_else(|e| panic!("getnewaddress: {e}")),
+    );
+    let hash = match PrimAddress::parse(&watched, &PrimParams::REGTEST)
+        .unwrap_or_else(|e| panic!("address parse {watched}: {e}"))
+    {
+        PrimAddress::P2pkh(h) => h,
+        other => panic!("expected a P2PKH address, got {other:?}"),
+    };
+    let watch = WatchSet {
+        hash160s: vec![hash],
+        outpoints: Vec::new(),
+    };
+
+    let start = tip1.height;
+    let paid_txid = Txid::from_display_hex(&str_of(
+        &wallet
+            .rpc("sendtoaddress", &[json!(&watched), json!("0.5")])
+            .unwrap_or_else(|e| panic!("sendtoaddress: {e}")),
+    ))
+    .unwrap_or_else(|e| panic!("txid hex: {e}"));
+
+    // Confirm the payment: bump the mock clock on every node before each
+    // block (the `mine_until_confirmed` pattern from `scan_regtest.rs`),
+    // retrying until the mempool drains.
+    let mine_addr = str_of(
+        &wallet
+            .rpc("getnewaddress", &[])
+            .unwrap_or_else(|e| panic!("getnewaddress (coinbase): {e}")),
+    );
+    let tip_time = wallet
+        .rpc(
+            "getblockheader",
+            &[json!(str_of(
+                &wallet
+                    .rpc("getbestblockhash", &[])
+                    .unwrap_or_else(|e| panic!("getbestblockhash: {e}"))
+            ))],
+        )
+        .unwrap_or_else(|e| panic!("getblockheader: {e}"))["time"]
+        .as_u64()
+        .unwrap_or(0);
+    let mut mock_t = tip_time + 3600;
+    for _ in 0..SCAN_CONFIRM_ATTEMPTS {
+        mock_t += SCAN_MOCK_STEP_SECS;
+        for n in &nodes {
+            n.rpc("setmocktime", &[json!(mock_t)])
+                .unwrap_or_else(|e| panic!("setmocktime on node {}: {e}", n.idx));
+        }
+        std::thread::sleep(Duration::from_secs(SCAN_LOCK_WAIT_SECS));
+        wallet
+            .rpc("generatetoaddress", &[json!(1), json!(&mine_addr)])
+            .unwrap_or_else(|e| panic!("generatetoaddress: {e}"));
+        let mem = wallet
+            .rpc("getrawmempool", &[])
+            .unwrap_or_else(|e| panic!("getrawmempool: {e}"));
+        if mem.as_array().map(Vec::is_empty).unwrap_or(true) {
+            break;
+        }
+    }
+    let tx_info = wallet
+        .rpc("gettransaction", &[json!(paid_txid.to_display_hex())])
+        .unwrap_or_else(|e| panic!("gettransaction: {e}"));
+    assert!(
+        tx_info["confirmations"].as_u64().unwrap_or(0) >= 1,
+        "the payment must confirm before the scan (info: {tx_info})"
+    );
+
+    // The store must reach the payment's block before the scan: re-sync
+    // headers (resume point is the store tip, so only new blocks land).
+    let tip2 = net
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (post-payment): {e}"));
+    assert!(
+        tip2.height > start,
+        "the payment must have confirmed in a new block (tip {} → {})",
+        start,
+        tip2.height
+    );
+
+    let scan = net
+        .scan(&watch, start)
+        .unwrap_or_else(|e| panic!("scan: {e}"));
+    let found: Vec<Txid> = scan
+        .events
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Tx { tx, .. } => Some(tx.txid()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        found.contains(&paid_txid),
+        "scan from {start} must find the payment to the watched address (found {} txs)",
+        found.len()
+    );
+    assert!(
+        scan.scanned >= tip2.height,
+        "scanned {} must reach the chain tip {}",
+        scan.scanned,
+        tip2.height
+    );
+
+    // A start above the tip returns at once with no events.
+    let beyond = net
+        .scan(&watch, tip2.height + 1000)
+        .unwrap_or_else(|e| panic!("scan (above tip): {e}"));
+    assert!(
+        beyond.events.is_empty(),
+        "a start above the tip must yield no events"
+    );
+    assert_eq!(beyond.scanned, tip2.height, "the report clamps to the tip");
+
     let _ = std::fs::remove_dir_all(&dir);
     println!(
-        "live phases ok: tip {} (sml {}, spork2 {:?}, cl {:?} live {})",
-        tip1.height, sml_h, spork2, lock.height, lock.live
+        "live phases ok: tip {} (sml {}, spork2 {:?}, cl {:?} live {}), scan found {}/{} tx from {start} (paid {})",
+        tip1.height,
+        sml_h,
+        spork2,
+        lock.height,
+        lock.live,
+        found.len(),
+        scan.events.len(),
+        paid_txid.to_display_hex()
     );
 }
