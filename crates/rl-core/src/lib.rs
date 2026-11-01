@@ -9,6 +9,7 @@
 pub mod api;
 pub mod broadcast;
 mod core;
+pub mod events;
 mod queries;
 mod send;
 pub mod spv;

@@ -502,13 +502,25 @@ impl Core {
     }
 
     /// A receiver on the broadcast event stream.
+    ///
+    /// Row 492 (P3-B4-3): the runtime emits `Sync`, `Tip`, `TxChanged`,
+    /// `BalanceChanged`, `PeersChanged` and `Warning` through the shared
+    /// bus ([`crate::events::EventBus`]). A never-started `Core` yields a
+    /// dead receiver (`recv()` → `Empty`) — the frozen signature has no
+    /// error path.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
-        unimplemented!()
+        crate::core::with_runtime(|rt| Ok(rt.events.subscribe()))
+            .unwrap_or_else(|_| crate::events::dead_receiver())
     }
 
     /// The cheap cached snapshot (balances, sync, tip, peers).
+    ///
+    /// Row 497 (P3-B4-3): a clone of the cache the runtime updates on
+    /// every emitted event — no DB or peer I/O on the call. Before a
+    /// start: the initial idle state.
     pub fn snapshot(&self) -> Snapshot {
-        unimplemented!()
+        crate::core::with_runtime(|rt| Ok(rt.events.snapshot()))
+            .unwrap_or_else(|_| crate::events::initial_snapshot())
     }
 
     // wallet lifecycle

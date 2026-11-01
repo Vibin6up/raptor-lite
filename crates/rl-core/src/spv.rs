@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::hash::{Hash160, Hash256};
@@ -30,8 +31,9 @@ use rl_spv::bloom::policy::WatchSet;
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 use tokio::sync::broadcast;
 
-use crate::api::{CoreError, CoreWarning, Event, SyncPhase, SyncProgress};
+use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProgress};
 use crate::broadcast::Broadcaster;
+use crate::events::EventBus;
 use crate::queries::map_balances;
 use crate::wallet_runtime::CoreRuntime;
 
@@ -334,6 +336,17 @@ pub struct SpvRuntime {
     side: Arc<dyn SpvSide>,
     broadcaster: Option<Arc<dyn Broadcaster>>,
     events: broadcast::Sender<Event>,
+    /// The shared bus (stream + cached snapshot, P3-B4-3): attached by
+    /// [`Self::with_bus`] when the runtime is built inside `Core`
+    /// (`ensure_spv`); standalone runtimes (tests) emit through the plain
+    /// sender from [`Self::new`] instead.
+    bus: Option<Arc<EventBus>>,
+    /// Connected-peer count (P3-B4-3 `PeersChanged`): the runtime sees a
+    /// peer only through the new-connection hook, so each
+    /// [`Self::on_new_peer`] / `spv_on_new_peer` increments it. Shared
+    /// `Arc` so the out-of-slot free function updates the same counter;
+    /// also feeds `SyncProgress.peers`.
+    peers: Arc<AtomicU32>,
     /// Unix-seconds clock (inject for the 48 h drop test); `Send` because
     /// the runtime lives inside the process slot's `Mutex`.
     clock: Box<dyn Fn() -> u64 + Send>,
@@ -385,6 +398,8 @@ impl SpvRuntime {
             side,
             broadcaster,
             events,
+            bus: None,
+            peers: Arc::new(AtomicU32::new(0)),
             clock,
             started: false,
             next_phase: Phase::Headers,
@@ -395,6 +410,27 @@ impl SpvRuntime {
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
             ledger,
+        }
+    }
+
+    /// Attach the shared event bus (P3-B4-3): from now on every emitted
+    /// [`Event`] also updates the cached snapshot behind
+    /// `Core::snapshot`. `ensure_spv` attaches the runtime's bus right
+    /// after construction; standalone runtimes (tests) may skip this —
+    /// they keep emitting through the plain sender from [`Self::new`].
+    pub fn with_bus(mut self, bus: Arc<EventBus>) -> Self {
+        self.bus = Some(bus);
+        self
+    }
+
+    /// Emit one event: through the attached bus (cache + broadcast) or,
+    /// for standalone runtimes, through the plain sender.
+    fn emit(&self, ev: Event) {
+        match &self.bus {
+            Some(b) => b.emit(ev),
+            None => {
+                let _ = self.events.send(ev);
+            }
         }
     }
 
@@ -488,7 +524,7 @@ impl SpvRuntime {
                     let watch = wallet.watch().map_err(Self::map_side)?;
                     self.watch = watch;
                     if self.watch.is_empty() {
-                        let _ = self.events.send(Event::Warning(CoreWarning::Message(
+                        self.emit(Event::Warning(CoreWarning::Message(
                             "no watched addresses: scan and mempool phases skipped".into(),
                         )));
                         self.next_phase = Phase::Steady;
@@ -548,7 +584,8 @@ impl SpvRuntime {
         Ok(())
     }
 
-    /// A new peer connected: rebroadcast every unmined own tx (PLAN §5.9).
+    /// A new peer connected: rebroadcast every unmined own tx (PLAN §5.9)
+    /// and report the grown peer count (`PeersChanged`, row 492).
     /// Returns the number of txs successfully re-sent; a failed
     /// rebroadcast is not fatal (the next connection retries).
     pub async fn on_new_peer(&self) -> Result<u32, CoreError> {
@@ -559,16 +596,27 @@ impl SpvRuntime {
                 match b.broadcast(tx).await {
                     Ok(_) => n += 1,
                     Err(e) => {
-                        let _ = self
-                            .events
-                            .send(Event::Warning(CoreWarning::Message(format!(
-                                "rebroadcast {id}: {e}",
-                            ))));
+                        self.emit(Event::Warning(CoreWarning::Message(format!(
+                            "rebroadcast {id}: {e}",
+                        ))));
                     }
                 }
             }
         }
+        // One new connection: grow the counter, then report it (row 492).
+        let connected = self.peers.fetch_add(1, Ordering::SeqCst) + 1;
+        self.emit(Event::PeersChanged(PeerSummary {
+            connected,
+            limit: 0,
+            distinct_subnets: 0,
+        }));
         Ok(n)
+    }
+
+    /// The runtime-observed connection count (feeds `SyncProgress.peers`;
+    /// slots/subnets are side-owned state and stay 0 = untracked).
+    fn peer_count(&self) -> u32 {
+        self.peers.load(Ordering::Relaxed)
     }
 
     /// The 48 h drop sweep (PLAN §5.9): own txs unseen for ≥
@@ -639,6 +687,14 @@ impl SpvRuntime {
                 let reorg = self.tip.height > 0
                     && (height < self.tip.height
                         || (height == self.tip.height && hash != self.tip.hash));
+                // Capture the txids the rollback will return to Pending
+                // before the ledger mutates their rows (row 492: a reorg
+                // event yields `TxChanged` back to Pending).
+                let rolled = if reorg {
+                    self.rolled_back_txids(height)?
+                } else {
+                    Vec::new()
+                };
                 self.tip = TipState {
                     height,
                     hash,
@@ -649,13 +705,14 @@ impl SpvRuntime {
                     self.apply_ledger(&LedgerEvent::Reorg {
                         fork_height: height,
                     })?;
+                    self.emit_rolled(&rolled);
                 }
                 self.apply_ledger(&LedgerEvent::Tip {
                     height,
                     pow_verified_through,
                     chainlocked_height,
                 })?;
-                let _ = self.events.send(Event::Tip {
+                self.emit(Event::Tip {
                     height: height as u32,
                     hash,
                     chainlocked: chainlocked_height == Some(height),
@@ -663,10 +720,12 @@ impl SpvRuntime {
                 self.emit_sync(SyncPhase::SteadyState, height, height);
             }
             SpvEvent::Reorg { fork_height } => {
+                let rolled = self.rolled_back_txids(fork_height)?;
                 if fork_height < self.tip.height {
                     self.tip.height = fork_height;
                 }
                 self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
+                self.emit_rolled(&rolled);
             }
             SpvEvent::ScanTx {
                 tx,
@@ -705,9 +764,7 @@ impl SpvRuntime {
                 self.apply_ledger(&LedgerEvent::Conflict { txid, by })?;
             }
             SpvEvent::ScanWarning { message } => {
-                let _ = self
-                    .events
-                    .send(Event::Warning(CoreWarning::Message(message)));
+                self.emit(Event::Warning(CoreWarning::Message(message)));
             }
             SpvEvent::ScanDone => {}
         }
@@ -716,29 +773,100 @@ impl SpvRuntime {
 
     // -- plumbing ------------------------------------------------------------
 
-    /// Apply a ledger event (when a wallet exists) and emit the balance
-    /// movement so the B4-1 query layer and the frozen api stay current.
+    /// Apply one ledger event and emit its events (P3-B4-3):
+    /// `BalanceChanged` after every apply (balances are always current),
+    /// plus `TxChanged` for the single-txid events — read *after* the
+    /// apply so the payload carries the new state. `Tip`/`Reorg` carry no
+    /// per-tx summary (the reorg path emits one per rolled-back tx in
+    /// `on_event`).
     fn apply_ledger(&mut self, ev: &LedgerEvent) -> Result<(), CoreError> {
-        if let Some(l) = &mut self.ledger {
-            l.apply(ev).map_err(map_ledger)?;
-            let b = l.balances().map_err(map_ledger)?;
-            let _ = self.events.send(Event::BalanceChanged(map_balances(b)));
+        let txid = match ev {
+            LedgerEvent::SeenUnconfirmed { tx, .. }
+            | LedgerEvent::OwnBroadcast { tx }
+            | LedgerEvent::Mined { tx, .. } => Some(tx.txid()),
+            LedgerEvent::InstantLocked { txid }
+            | LedgerEvent::Conflict { txid, .. }
+            | LedgerEvent::Dropped { txid } => Some(*txid),
+            LedgerEvent::Tip { .. } | LedgerEvent::Reorg { .. } => None,
+        };
+        let Some(l) = &mut self.ledger else {
+            return Ok(());
+        };
+        l.apply(ev).map_err(map_ledger)?;
+        let b = l.balances().map_err(map_ledger)?;
+        let summary = txid.map(|id| crate::queries::summary_for(l, &id));
+        // Clone the send handles: `l` holds a mutable borrow of
+        // `self.ledger`, so no `self` method may run while it is live.
+        let bus = self.bus.clone();
+        let plain = self.events.clone();
+        send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
+        if let Some(res) = summary {
+            match res {
+                Ok(s) => send_ev(bus.as_ref(), &plain, Event::TxChanged(s)),
+                Err(e) => send_ev(
+                    bus.as_ref(),
+                    &plain,
+                    Event::Warning(CoreWarning::Message(format!("event summary read: {e}"))),
+                ),
+            }
         }
         Ok(())
     }
 
+    /// The txids a reorg to `fork_height` will roll back to Pending
+    /// (everything mined above the fork point — ledger `on_reorg`).
+    /// Enumerated *before* the ledger apply: afterwards those rows have
+    /// lost their heights and are indistinguishable from ordinary pending
+    /// txs. No wallet → nothing.
+    fn rolled_back_txids(&self, fork_height: u64) -> Result<Vec<Txid>, CoreError> {
+        let Some(l) = self.ledger.as_ref() else {
+            return Ok(Vec::new());
+        };
+        crate::queries::rolled_back_txids(l, fork_height)
+    }
+
+    /// Emit a [`crate::api::TxSummary`] per rolled-back txid, read *after* the ledger
+    /// apply rewrote the rows (height cleared, status Pending →
+    /// `Unconfirmed`). A summary read failure is surfaced as a
+    /// `Warning`, never dropped.
+    fn emit_rolled(&self, ids: &[Txid]) {
+        let Some(l) = self.ledger.as_ref() else {
+            return;
+        };
+        for id in ids {
+            match crate::queries::summary_for(l, id) {
+                Ok(s) => self.emit(Event::TxChanged(s)),
+                Err(e) => self.emit(Event::Warning(CoreWarning::Message(format!(
+                    "reorg summary read: {e}"
+                )))),
+            }
+        }
+    }
+
     fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64) {
-        let _ = self.events.send(Event::Sync(SyncProgress {
+        self.emit(Event::Sync(SyncProgress {
             phase,
             height: height as u32,
             target_height: target as u32,
-            peers: 0,
+            peers: self.peer_count(),
             eta_secs: None,
         }));
     }
 
     fn map_side(e: SpvError) -> CoreError {
         CoreError::Other(e.to_string())
+    }
+}
+
+/// Emit one event through the attached bus (cache + broadcast) or, for
+/// standalone runtimes, through the plain sender. Free function so
+/// `apply_ledger` can call it while a `&mut self.ledger` borrow is live.
+fn send_ev(bus: Option<&Arc<EventBus>>, plain: &broadcast::Sender<Event>, ev: Event) {
+    match bus {
+        Some(b) => b.emit(ev),
+        None => {
+            let _ = plain.send(ev);
+        }
     }
 }
 
@@ -848,14 +976,19 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
         }
         None => None,
     };
-    rt.spv = Some(SpvRuntime::new(
-        rt.cfg.network,
-        side,
-        broadcaster,
-        rt.events.clone(),
-        Box::new(unix_now),
-        ledger,
-    ));
+    // Attach the shared bus (P3-B4-3): every event from here on also
+    // updates the cached snapshot behind `Core::snapshot`.
+    rt.spv = Some(
+        SpvRuntime::new(
+            rt.cfg.network,
+            side,
+            broadcaster,
+            rt.events.sender(),
+            Box::new(unix_now),
+            ledger,
+        )
+        .with_bus(rt.events.clone()),
+    );
     Ok(())
 }
 
@@ -950,11 +1083,11 @@ pub fn spv_pump() -> Result<(), CoreError> {
 
 /// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).
 ///
-/// The rebroadcast set, broadcaster and event sender are cloned out of the
+/// The rebroadcast set, broadcaster and event bus are cloned out of the
 /// slot first — the broadcaster call may await, so the slot guard must not
 /// outlive the synchronous part.
 pub async fn spv_on_new_peer() -> Result<u32, CoreError> {
-    let (txs, b, events) = crate::core::with_runtime(|rt| {
+    let (txs, b, bus, peers) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
             .spv
@@ -963,7 +1096,8 @@ pub async fn spv_on_new_peer() -> Result<u32, CoreError> {
         Ok((
             spv.own.unmined(),
             rt.broadcaster.clone(),
-            spv.events.clone(),
+            rt.events.clone(),
+            spv.peers.clone(),
         ))
     })?;
     let mut n = 0u32;
@@ -971,14 +1105,20 @@ pub async fn spv_on_new_peer() -> Result<u32, CoreError> {
         for (id, tx) in &txs {
             match b.broadcast(tx).await {
                 Ok(_) => n += 1,
-                Err(e) => {
-                    let _ = events.send(Event::Warning(CoreWarning::Message(format!(
-                        "rebroadcast {id}: {e}",
-                    ))));
-                }
+                Err(e) => bus.emit(Event::Warning(CoreWarning::Message(format!(
+                    "rebroadcast {id}: {e}",
+                )))),
             }
         }
     }
+    // Same connection fact as `SpvRuntime::on_new_peer`: one new peer
+    // (row 492 `PeersChanged`), reported through the shared bus.
+    let connected = peers.fetch_add(1, Ordering::SeqCst) + 1;
+    bus.emit(Event::PeersChanged(PeerSummary {
+        connected,
+        limit: 0,
+        distinct_subnets: 0,
+    }));
     Ok(n)
 }
 

@@ -653,6 +653,73 @@ pub(crate) fn assets() -> Vec<crate::api::AssetBalance> {
     Vec::new()
 }
 
+// ---------------------------------------------------------------------------
+// P3-B4-3 — event payloads (row 492 `TxChanged`)
+
+/// The `transactions` row shape behind [`summary_for`] (clippy keeps the
+/// tuple out of the signature, cf. [`RawTxRow`]).
+type TxSummaryRow = (Vec<u8>, Option<Vec<u8>>, Option<i64>, i64);
+
+/// The full [`TxSummary`] for a known txid, read from the ledger: the
+/// `Event::TxChanged` payload. Callers run it *after* the ledger apply so
+/// the fields reflect the new state (a rolled-back tx comes back with
+/// `height: None` and `Unconfirmed`).
+pub(crate) fn summary_for(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreError> {
+    let conn = ledger.db().conn();
+    let labels = load_labels(conn)?;
+    let row: Option<TxSummaryRow> = conn
+        .prepare("SELECT txid, raw, height, time FROM transactions WHERE txid = ?1")
+        .map_err(db_err)?
+        .query_row(params![txid.as_bytes()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()
+        .map_err(db_err)?;
+    let (txid_bytes, raw, height, time) = row.ok_or_else(|| {
+        CoreError::Other(format!(
+            "tx vanished between apply and summary read: {txid}"
+        ))
+    })?;
+    let status = ledger
+        .status_of(txid)
+        .map_err(map_ledger)?
+        .ok_or_else(|| CoreError::Other("txid row has no status".into()))?;
+    let raw_tx = decode_raw(&raw, txid)?;
+    let (received, spent) = amounts_for(conn, &txid_bytes, raw_tx.as_ref())?;
+    let label = raw_tx
+        .as_ref()
+        .and_then(|t| first_labeled_output(t, &ledger.params(), &labels));
+    Ok(TxSummary {
+        txid: *txid,
+        height: height.map(|h| h as u32),
+        timestamp: time,
+        status: map_status(status),
+        net_sats: received as i64 - spent as i64,
+        label,
+    })
+}
+
+/// The txids the ledger's reorg to `fork_height` will roll back to
+/// Pending — everything mined above the fork point (ledger `on_reorg`).
+/// Captured *before* the apply: afterwards those rows have lost their
+/// height and are indistinguishable from ordinary pending txs.
+pub(crate) fn rolled_back_txids(ledger: &Ledger, fork_height: u64) -> Result<Vec<Txid>, CoreError> {
+    let conn = ledger.db().conn();
+    let mut stmt = conn
+        .prepare(
+            "SELECT txid FROM transactions \
+             WHERE height IS NOT NULL AND height > ?1 \
+             ORDER BY height, txid",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![fork_height as i64], |r| r.get::<_, Vec<u8>>(0))
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    rows.into_iter().map(|b| txid_from_bytes(&b)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

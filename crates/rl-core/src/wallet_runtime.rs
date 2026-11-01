@@ -28,12 +28,12 @@ use rl_primitives::network::{Chain, Params};
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly};
-use tokio::sync::broadcast;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, DraftId, Event, RestoreSource, RestoreWallet, WalletInfo,
+    CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, WalletInfo,
 };
 use crate::core::{map_import, map_key, map_store};
+use crate::events::EventBus;
 
 /// The only account in v0 (BIP44 account 0).
 const DEFAULT_ACCOUNT: u32 = 0;
@@ -75,10 +75,12 @@ pub(crate) struct CoreRuntime {
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
     wallet_name: Option<String>,
-    /// Broadcast event stream (initial sync state published on start).
-    /// Receiver-side (`Core::subscribe`) lands with P3-B4; the sender is
-    /// needed now for the first sync state (PLAN §5.2) and P3-B3 broadcasts.
-    pub(crate) events: broadcast::Sender<Event>,
+    /// The shared event stream + cached snapshot (P3-B4-3): `Core::start`
+    /// publishes the first sync state through it, `Core::subscribe` hands
+    /// out receivers, `Core::snapshot` reads the cache, and the SPV
+    /// runtime emits every [`crate::api::Event`] through it (attached via
+    /// [`crate::spv::SpvRuntime::with_bus`]).
+    pub(crate) events: Arc<EventBus>,
     /// The SPV side the runtime drives (PLAN §5.2, P3-B4-2); wired via
     /// [`crate::spv::set_spv_side`] after `start` (same seam as the
     /// broadcaster).
@@ -126,7 +128,7 @@ impl CoreRuntime {
         wallets_dir: PathBuf,
         db: Option<WalletDb>,
         wallet_name: Option<String>,
-        events: broadcast::Sender<Event>,
+        events: Arc<EventBus>,
     ) -> Result<Self, CoreError> {
         let mut watch_only = None;
         if let Some(db) = &db
