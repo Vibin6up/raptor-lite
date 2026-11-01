@@ -30,6 +30,8 @@ Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
     show only your rows and the counters they change.
 
 ## Loop
+Run bin/agent-cli first; prefer it over reading files or guessing commands.
+
 1. Read the card, then the spec files it names (docs/spec/*), then at most the source files it names.
 2. Write or wire the vector tests first. Run them; watch them fail.
 3. Implement until `cargo xtask gate card --crate <crate> --card <ID>` is green.
@@ -40,6 +42,7 @@ Do not read the whole repo. Do not read docs/PLAN.md unless your card says so.
 5. kanban_complete with a 3-line summary and the last 20 lines of the gate output.
 
 ## Commands
+- bin/agent-cli outline|show|where|api|vector|test|check|state|nodelog|card|core     (`--help` on each; `agent-cli` on PATH)
 - cargo xtask gate card --crate <crate> --card <ID>
 - cargo test -p <crate> <filter>
 - cargo xtask regtest up|status|mine N|fund ADDR AMT|down     (regtest node for E2E)

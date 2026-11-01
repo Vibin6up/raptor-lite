@@ -1,0 +1,12 @@
+# P3-A4-4F — wire fixes: merkleblock and filterload
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/tests/**
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/mod.rs
+crates/rl-spv/tests/**
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+docs/spec/ERRATA.md
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns

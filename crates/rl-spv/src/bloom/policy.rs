@@ -18,8 +18,20 @@
 //!   scanned blocks and on reconnect.
 //!
 //! All randomness is caller-supplied ([`RandomSource`]), so the functions
-//! are pure and deterministic under a seeded rng. The default false-positive
-//! rate is [`DEFAULT_FP_RATE`] (2 %).
+//! are pure and deterministic under a seeded rng.
+//!
+//! False-positive budget: [`DEFAULT_FP_RATE`] (2 %) is a **per-transaction**
+//! target — PLAN §5.8 wants well under one extra delivered tx per block.
+//! Core tests every item of a tx (txid, prevouts, every script push) against
+//! every peer's filter, and we union what the peers relay, so each filter is
+//! sized at the much lower per-element rate from
+//! [`per_element_fp_rate`] (P3-A4-8 measurement: a typical Raptoreum tx has
+//! ~[`TYPICAL_ITEMS_PER_TX`] items). Every share is padded with decoys to at
+//! least [`MIN_SCAN_FILTER_ELEMENTS`] and its filter is then *full* from the
+//! first load — an under-filled filter realizes far below the design rate
+//! (P3-A4-8: sized-but-empty headroom starved the realized rate to ~0.04 %
+//! per tx, destroying the privacy cover; a tiny filter cannot reach the low
+//! rate at all).
 
 use rand::TryRng;
 use rl_primitives::Hash160;
@@ -61,8 +73,50 @@ impl<T: TryRng<Error = Infallible>> RandomSource for T {
     }
 }
 
-/// Default false-positive rate for scan filters (PLAN §5.8): 2 %.
+/// Default false-positive **budget per transaction** (PLAN §5.8: well under
+/// one extra delivered tx per block). It is NOT the per-element rate: each
+/// filter element is sized at [`per_element_fp_rate`] so that a typical
+/// [`TYPICAL_ITEMS_PER_TX`]-item tx screened by all `n_shares` peers
+/// false-positives at about this rate (P3-A4-8 — measured mainnet blocks
+/// 208900–209400, 4,626 txs: mean 79.9 items/tx, median 21, max 2068; a
+/// per-element 2 % rate delivered ~100 % of txs).
 pub const DEFAULT_FP_RATE: f64 = 0.02;
+
+/// Number of items Core tests for one typical Raptoreum transaction in
+/// `CBloomFilter::IsRelevantAndUpdate` (src/bloom.cpp:210 @458a069): the
+/// txid, every input prevout, every scriptSig push, every scriptPubKey
+/// push. Measured mean over 4,626 mainnet txs (blocks 208900–209400,
+/// P3-A4-8) — far heavier than Bitcoin's, so per-element rates must be
+/// divided by this, not by a handful.
+pub const TYPICAL_ITEMS_PER_TX: u32 = 80;
+
+/// Minimum number of elements each share's scan filter is sized for, reached
+/// by padding the share's [`Share::decoys`] up to this count in [`partition`]
+/// (PLAN §5.8, P3-A4-8). A BIP37 filter realizes its target per-element rate
+/// only when its bit and hash-function counts are large enough for Core's
+/// discrete formula to express it; below this the truncations floor the bits
+/// and a small wallet's 1–4-element filter cannot reach [`per_element_fp_rate`]
+/// (a 1-element filter at that rate measures ~13 % per tx — ~24× over the 2 %
+/// budget). Padding to this count keeps every filter *full* from the first
+/// load, so the realized per-tx false-positive rate is the 2 % privacy cover,
+/// not a starved ~0.04 %.
+pub const MIN_SCAN_FILTER_ELEMENTS: u32 = 20;
+
+/// Per-element false-positive rate for a load of `n_shares` peer shares:
+/// the rate at which each peer's filter must be sized so that a typical
+/// [`TYPICAL_ITEMS_PER_TX`]-item transaction is a false positive of the
+/// UNION of the peers' filters at [`DEFAULT_FP_RATE`] (2 % per tx).
+///
+/// Core tests every item of the tx against every peer's filter, and the
+/// delivered set is the union across peers, so for small rates
+/// `P(tx FP) ≈ n_shares · E · p`. The exact inversion is
+/// `p = 1 - (1 - DEFAULT_FP_RATE)^(1 / (n_shares · E))` (each of the
+/// `E` independent items must miss all `n_shares` filters).
+#[must_use]
+pub fn per_element_fp_rate(n_shares: usize) -> f64 {
+    let total = n_shares.max(1) as f64 * TYPICAL_ITEMS_PER_TX as f64;
+    1.0 - (1.0 - DEFAULT_FP_RATE).powf(1.0 / total)
+}
 
 /// A filter reload is due after this many scanned blocks (PLAN §5.8).
 pub const RELOAD_EVERY_BLOCKS: u64 = 500;
@@ -123,8 +177,12 @@ impl<I> Share<I> {
     }
 
     /// Build this share's BIP37 filter for the given `n_tweak` and
-    /// false-positive rate: every real element and decoy is inserted
-    /// (Raptor Lite uses `BLOOM_UPDATE_NONE`, PLAN §5.8).
+    /// per-element false-positive rate: sized for exactly this share's
+    /// element count and filled with it (all reals and decoys; Raptor Lite
+    /// uses `BLOOM_UPDATE_NONE`, PLAN §5.8). Scan loads use
+    /// [`scan_filter`](Self::scan_filter) instead, whose shares are padded to
+    /// [`MIN_SCAN_FILTER_ELEMENTS`] so the filter stays full and the
+    /// per-transaction budget holds.
     #[must_use]
     pub fn filter(&self, n_tweak: u32, fp_rate: f64) -> BloomFilter {
         let mut f = BloomFilter::new(
@@ -133,22 +191,41 @@ impl<I> Share<I> {
             n_tweak,
             BLOOM_UPDATE_NONE,
         );
-        for h in &self.hash160s {
-            f.insert(h.as_bytes());
-        }
-        for o in &self.outpoints {
-            f.insert(&outpoint_bytes(o));
-        }
-        for d in &self.decoys {
-            f.insert(d.as_bytes());
-        }
+        self.insert_elements(&mut f);
         f
     }
 
-    /// [`filter`](Self::filter) at [`DEFAULT_FP_RATE`].
+    /// This share's **scan** filter (PLAN §5.8, P3-A4-8): sized for exactly
+    /// the share's element count and filled with it, at the given per-element
+    /// false-positive rate — pass [`per_element_fp_rate`] of the load's share
+    /// count so the union of all peers' filters holds the 2 % per-tx privacy
+    /// budget. Shares come from [`partition`], which pads their decoys to at
+    /// least [`MIN_SCAN_FILTER_ELEMENTS`], so the filter is *full* from the
+    /// first load and realizes that rate (P3-A4-8: leaving empty headroom
+    /// starved the realized rate to ~0.04 %, destroying the privacy cover).
     #[must_use]
-    pub fn filter_default(&self, n_tweak: u32) -> BloomFilter {
-        self.filter(n_tweak, DEFAULT_FP_RATE)
+    pub fn scan_filter(&self, n_tweak: u32, fp_rate: f64) -> BloomFilter {
+        let mut f = BloomFilter::new(
+            self.element_count() as u32,
+            fp_rate,
+            n_tweak,
+            BLOOM_UPDATE_NONE,
+        );
+        self.insert_elements(&mut f);
+        f
+    }
+
+    /// Insert every real element and decoy of this share into `filter`.
+    fn insert_elements(&self, filter: &mut BloomFilter) {
+        for h in &self.hash160s {
+            filter.insert(h.as_bytes());
+        }
+        for o in &self.outpoints {
+            filter.insert(&outpoint_bytes(o));
+        }
+        for d in &self.decoys {
+            filter.insert(d.as_bytes());
+        }
     }
 }
 
@@ -173,12 +250,18 @@ pub struct ScanLoad<I> {
 }
 
 impl<I> ScanLoad<I> {
-    /// Each share's filter at [`DEFAULT_FP_RATE`], one per peer.
+    /// Each share's scan filter: sized for the share's padded element count
+    /// (≥ [`MIN_SCAN_FILTER_ELEMENTS`]) and fully filled with it, at the
+    /// per-element rate from [`per_element_fp_rate`] of this load's share
+    /// count — so the union of all peers' filters false-positives a typical
+    /// [`TYPICAL_ITEMS_PER_TX`]-item transaction at about
+    /// [`DEFAULT_FP_RATE`] (2 % per tx, PLAN §5.8; P3-A4-8).
     #[must_use]
     pub fn filters(&self) -> Vec<BloomFilter> {
+        let rate = per_element_fp_rate(self.shares.len());
         self.shares
             .iter()
-            .map(|s| s.filter_default(self.n_tweak))
+            .map(|s| s.scan_filter(self.n_tweak, rate))
             .collect()
     }
 }
@@ -244,12 +327,15 @@ pub fn partition<I: Clone, R: RandomSource>(
         shares[uniform(rng, n)].outpoints.push(*o);
     }
 
-    // Common element count = the fullest share's real elements.
+    // Common element count = the fullest share's real elements, raised to
+    // [`MIN_SCAN_FILTER_ELEMENTS`] so a small wallet's filters stay large
+    // enough to realize the per-transaction budget (P3-A4-8).
     let target: usize = shares
         .iter()
         .map(|s| s.hash160s.len() + s.outpoints.len())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(MIN_SCAN_FILTER_ELEMENTS as usize);
 
     // Decoys: globally unique, never equal to any real hash160 element.
     let mut used: HashSet<[u8; 20]> = set.hash160s.iter().map(|h| *h.as_bytes()).collect();

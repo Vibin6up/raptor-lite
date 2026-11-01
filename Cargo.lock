@@ -5352,6 +5352,7 @@ version = "0.0.0"
 name = "rl-spv"
 version = "0.0.0"
 dependencies = [
+ "bitcoin",
  "dash-pkc",
  "proptest",
  "rand 0.10.3",
@@ -5362,6 +5363,7 @@ dependencies = [
  "rl-primitives",
  "ruint",
  "rusqlite",
+ "secp256k1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

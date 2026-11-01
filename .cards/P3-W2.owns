@@ -1,0 +1,46 @@
+# P3-W2 — wire audit: outbound commands proven by effect
+# Owns every line of .cards/P3-W1.owns and .cards/P3-A4-4D.owns (this branch
+# carries the unmerged A4 work until P3-A4-R2 lands; same pattern as P3-W1).
+crates/rl-p2p/src/**
+crates/rl-p2p/tests/**
+crates/rl-p2p/Cargo.toml
+test-vectors/wire/**
+test-vectors/LOCK.sha256
+docs/spec/WIRE-AUDIT.md
+docs/spec/ERRATA.md
+Cargo.lock
+.cards/P3-W1.accept
+# Lines of .cards/P3-A4-4D.owns, incl. its inherited shared-lane lines
+# (copied from .cards/P3-A4-4C.owns)
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/session.rs
+crates/rl-p2p/src/spork.rs
+crates/rl-p2p/src/cs.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/peer/transport.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/tests/filteradd_live.rs
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/**
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns
+.cards/P3-A4-4A.owns
+.cards/P3-A4-4B.owns
+.cards/P3-A4-4C.owns
+.cards/P3-A4-4D.owns
+# Card body: "also ... .cards/P3-W1.owns, and those two files" — the W1 lane
+# file rides this branch until P3-A4-R2 lands, so it counts against P3-W2.
+.cards/P3-W1.owns
+# Unmerged A4-lane changes riding this branch until P3-A4-R2 lands (same
+# pattern as P3-W1 folding A4-4B): the A4-4D merge (5f2970b3) reconciled
+# W1's 3-field Reject layout against A4's cs 0xFD helpers, fixing the rl-spv
+# Reject consumers; the gate counts those files against this card.
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/chainlock/fetch.rs
+crates/rl-spv/src/sporks/fetch.rs
+.cards/P3-W2.owns

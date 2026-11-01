@@ -1,0 +1,23 @@
+{
+ "source": "captured read-only from the local Raptoreum Core mainnet node p0-04 (develop@458a069 build, /Raptoreum Core:2.0.4.1/) via RPC http://127.0.0.1:18776/ with .cookie auth - gettxoutproof is a chain-state query, not a wallet call",
+ "provenance": {
+  "node": "local mainnet node p0-04 (never stopped, restarted or reconfigured)",
+  "captured": "2026-10-31",
+  "commands": [
+   "getblockhash 1462540",
+   "getblock e649f37c8c210de5c8c3b002c248a89603b840e036ff90ecb259c521adb4756d 1",
+   "gettxoutproof '[\"125bb61e1e35117d9b53f5f505228640b1c9e5f84a6d9081139e47182c7bbe37\"]' e649f37c8c210de5c8c3b002c248a89603b840e036ff90ecb259c521adb4756d",
+   "verifytxoutproof <proof hex>"
+  ],
+  "height": 1462540,
+  "blockhash": "e649f37c8c210de5c8c3b002c248a89603b840e036ff90ecb259c521adb4756d",
+  "txid": "125bb61e1e35117d9b53f5f505228640b1c9e5f84a6d9081139e47182c7bbe37",
+  "block_tx_count": 3,
+  "matched": [
+   "125bb61e1e35117d9b53f5f505228640b1c9e5f84a6d9081139e47182c7bbe37"
+  ]
+ },
+ "format": "raw = the exact bytes gettxoutproof returned: 80-byte block header followed by CPartialMerkleTree (nTransactions u32 LE | cs hashCount | 32-byte hashes in traversal order | cs flagLen | flag bytes). Nothing else - Core CMerkleBlock SERIALIZE_METHODS (src/merkleblock.h:153 @458a069) reads only obj.header and obj.txn; the matched txids are never serialized.",
+ "note": "all hashes in this file are RPC display strings (Core prints uint256 reversed; AGENTS.md rule 7). matched = verifytxoutproof of raw, equal to the requested txid.",
+ "raw": "0000002036faff5dbccbd645a47164e74bde3e106a83d9410d4c5c17aaf27fba2bb401230613d4d8da19bdf7152eb46036d8008c196c056e784bed543579ce52da51e14ab083e56a7455071d0e8001000300000003581a90ae3bb31a5eb57644ca363d28d807742694ddffd424dc7e6c61b800a8f837be7b2c18479e1381906d4af8e5c9b140862205f5f5539b7d11351e1eb65b12182b336ae565012326019c24b86c547f39d73631673afc4fed88d21427b23f0a010b"
+}

@@ -1,0 +1,42 @@
+# P3-W-F2 — wire audit: check the remaining rows against Core
+# Doc-only card on the same branch as P3-W-F1 (swarm/p3-wire-audit):
+# owns every line of .cards/P3-W-F1.owns (this branch carries the unmerged W2 + A4
+# work until P3-A4-R2 / P3-W-M land; same branch-carry pattern) plus this
+# card's own files, which that list already covers: docs/spec/WIRE-AUDIT.md.
+crates/rl-p2p/src/**
+crates/rl-p2p/tests/**
+crates/rl-p2p/Cargo.toml
+test-vectors/wire/**
+test-vectors/LOCK.sha256
+docs/spec/WIRE-AUDIT.md
+docs/spec/ERRATA.md
+Cargo.lock
+.cards/P3-W1.accept
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/session.rs
+crates/rl-p2p/src/spork.rs
+crates/rl-p2p/src/cs.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/peer/transport.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/tests/filteradd_live.rs
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/**
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns
+.cards/P3-A4-4A.owns
+.cards/P3-A4-4B.owns
+.cards/P3-A4-4C.owns
+.cards/P3-A4-4D.owns
+.cards/P3-W1.owns
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/chainlock/fetch.rs
+crates/rl-spv/src/sporks/fetch.rs
+.cards/P3-W2.owns
+.cards/P3-W-F1.owns
+.cards/P3-W-F2.owns

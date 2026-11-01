@@ -1,0 +1,1 @@
+cargo test -p rl-p2p --test wire_vectors

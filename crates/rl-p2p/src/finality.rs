@@ -157,15 +157,20 @@ impl Decodable for IsdLock {
 
 /// Versioned InstantSend lock carried by `islock`/`isdlock` frames.
 ///
-/// The two commands carry different wire forms (Core `CIsLock` has no
-/// version byte; `CInstantSendLock` starts with `nVersion`), so decoding is
-/// driven by the command name in [`crate::payload::Payload::decode`]; this
-/// enum only selects which form to encode.
+/// `isdlock` always carries the deterministic form (Core
+/// `CInstantSendLock`, leading `nVersion` byte). `islock` carries BOTH
+/// forms: Core broadcasts every lock under `islock`
+/// (`net_processing.cpp:1679`), including deterministic locks, so
+/// [`crate::payload::Payload::decode`] probes the legacy `CIsLock`
+/// first and falls back to the deterministic form when the legacy
+/// parse does not consume every byte. This enum selects which form to
+/// encode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IsLockPayload {
-    /// Legacy form (`islock`): no version byte.
+    /// Legacy form: no version byte (the classic `islock` shape).
     IsLock(IsLock),
-    /// Deterministic form (`isdlock`): leading version byte.
+    /// Deterministic form: leading version byte (the `isdlock` shape;
+    /// also broadcast under `islock` by Core).
     IsdLock(IsdLock),
 }
 
