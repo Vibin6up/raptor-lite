@@ -136,10 +136,28 @@ impl Payload {
             }
             names::SPORK => Payload::Spork(Spork::decode(&mut d)?),
             names::CLSIG => Payload::Clsig(Clsig::decode(&mut d)?),
-            // The two commands carry different wire forms: legacy `islock`
-            // (Core `CIsLock`) has no version byte, while `isdlock`
-            // (`CInstantSendLock`) starts with one.
-            names::ISLOCK => Payload::IsLock(IsLockPayload::IsLock(IsLock::decode(&mut d)?)),
+            // Core broadcasts EVERY lock under `islock`
+            // (`net_processing.cpp:1679`), including deterministic locks,
+            // so `islock` carries BOTH wire forms: try the legacy `CIsLock`
+            // (no version byte) first and take it only if it consumes
+            // every byte, otherwise decode `CInstantSendLock` (version
+            // byte + cycle hash). This cannot misread: a deterministic
+            // lock's version byte reads as count 1, which fixes
+            // legacy's length at 165, while deterministic locks are 198
+            // or more. `isdlock` stays deterministic-only.
+            names::ISLOCK => {
+                // Probe first: is this payload exactly the legacy form?
+                // (Decoding through the probe keeps `d` untouched so the
+                // trailing-bytes check below still applies to the real
+                // decode.)
+                let mut probe = Decoder::new(bytes);
+                let legacy_exact = IsLock::decode(&mut probe).is_ok_and(|_| probe.is_finished());
+                if legacy_exact {
+                    Payload::IsLock(IsLockPayload::IsLock(IsLock::decode(&mut d)?))
+                } else {
+                    Payload::IsLock(IsLockPayload::IsdLock(IsdLock::decode(&mut d)?))
+                }
+            }
             names::ISDLOCK => Payload::IsLock(IsLockPayload::IsdLock(IsdLock::decode(&mut d)?)),
             // Spec 10 §3.10: unknown commands are ignored politely — keep
             // the raw bytes for forwarding, raise no error.

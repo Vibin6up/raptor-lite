@@ -76,6 +76,30 @@ pub(crate) fn write_compact_size(e: &mut Encoder, n: u64) -> Result<(), EncodeEr
     Ok(())
 }
 
+/// Write `v` with a canonical compact-size length prefix — the Core
+/// `vector<T>` / `CBloomFilter::vData` wire form: `WriteCompactSize(len)`
+/// followed by the raw bytes.
+///
+/// Deliberately NOT [`Encoder::var_bytes`]: `rl_primitives::write_varint`
+/// (frozen, P0-06) ends its 1-byte form at `0x7F`, so lengths 128..=252 go
+/// out as a non-canonical `0xFD xx 00` that Core's `ReadCompactSize` rejects
+/// (the P3-A4-4C pass-2 `filterload` died on exactly this).
+pub fn write_cs_bytes(e: &mut Encoder, v: &[u8]) {
+    // Every `Encoder` write is infallible, so this `Result` is always `Ok`.
+    let _ = write_compact_size(e, v.len() as u64);
+    for &b in v {
+        e.u8(b);
+    }
+}
+
+/// Read a compact-size-length-prefixed byte slice (inverse of
+/// [`write_cs_bytes`]). Rejects non-canonical prefixes the way Core throws
+/// on them (see [`read_compact_size`]).
+pub fn read_cs_bytes(d: &mut Decoder) -> Result<Vec<u8>, DecodeError> {
+    let n = read_compact_size(d)? as usize;
+    Ok(d.bytes(n)?.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +137,47 @@ mod tests {
             .unwrap(),
             0x1_0000_0000
         );
+    }
+
+    /// Literal-byte wire pinning for [`write_cs_bytes`]/[`read_cs_bytes`]:
+    /// the 1-byte form extends to `0xFC` (252). A round trip would NOT catch
+    /// the `rl_primitives::write_varint` `0x7F` boundary bug (both sides share
+    /// it) — pin the literal bytes instead.
+    #[test]
+    fn cs_bytes_pin_literal_wire_form() {
+        // 200 bytes: 1-byte form `0xC8` (200 <= 252).
+        let mut e = Encoder::new();
+        write_cs_bytes(&mut e, &[0xAA; 200]);
+        let b = e.finish();
+        assert_eq!(b[0], 0xC8);
+        assert_eq!(b.len(), 201);
+
+        // 300 bytes: widened `0xFD` form.
+        let mut e = Encoder::new();
+        write_cs_bytes(&mut e, &[0xBB; 300]);
+        let b = e.finish();
+        assert_eq!(&b[0..3], &[0xFD, 0x2C, 0x01]);
+        assert_eq!(b.len(), 303);
+
+        // Boundary: 252 stays 1 byte, 253 widens.
+        let mut e = Encoder::new();
+        write_cs_bytes(&mut e, &[0xCC; 252]);
+        assert_eq!(e.finish()[0], 0xFC);
+        let mut e = Encoder::new();
+        write_cs_bytes(&mut e, &[0xCC; 253]);
+        assert_eq!(&e.finish()[0..3], &[0xFD, 0xFD, 0x00]);
+
+        // Literal decodes of the canonical forms.
+        let mut p = vec![0xC8];
+        p.extend_from_slice(&[0xAA; 200]);
+        assert_eq!(read_cs_bytes(&mut Decoder::new(&p)).unwrap().len(), 200);
+        let mut p = vec![0xFD, 0x2C, 0x01];
+        p.extend_from_slice(&[0xBB; 300]);
+        assert_eq!(read_cs_bytes(&mut Decoder::new(&p)).unwrap().len(), 300);
+
+        // The non-canonical `0xFD` form carrying 200 must be rejected.
+        let mut p = vec![0xFD, 0xC8, 0x00];
+        p.extend_from_slice(&[0xAA; 200]);
+        assert!(read_cs_bytes(&mut Decoder::new(&p)).is_err());
     }
 }

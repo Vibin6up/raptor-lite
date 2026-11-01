@@ -2,6 +2,8 @@
 
 use rl_primitives::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder};
 
+use crate::cs::{read_cs_bytes, write_cs_bytes};
+
 /// `spork` payload (Core `CSporkMessage`): i32 spork ID + i64 value +
 /// i64 time signed + varstr signature (BLS sig over "SporkMessage" \| id \|
 /// value \| time).
@@ -22,7 +24,9 @@ impl Encodable for Spork {
         e.i32(self.spork_id);
         e.i64(self.value);
         e.i64(self.time_signed);
-        e.var_bytes(&self.signature);
+        // Canonical compact size (P3-A4-4D): 96-byte BLS signatures and any
+        // 128..=252-byte signature must stay in Core's 1-byte form.
+        write_cs_bytes(e, &self.signature);
         Ok(())
     }
 }
@@ -32,7 +36,7 @@ impl Decodable for Spork {
         let spork_id = d.i32()?;
         let value = d.i64()?;
         let time_signed = d.i64()?;
-        let signature = d.var_bytes()?;
+        let signature = read_cs_bytes(d)?;
         Ok(Self {
             spork_id,
             value,

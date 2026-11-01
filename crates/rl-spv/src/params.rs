@@ -72,6 +72,38 @@ pub const REGTEST_CHAINLOCK_LLMQ: ChainlockLlmq = ChainlockLlmq {
     signing_pool: 2,
 };
 
+/// InstantSend LLMQ parameters for one network (spec 09-llmq-finality §3.9 —
+/// card P3-A5-1; chainparams.cpp @ 458a069).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstantSendLlmq {
+    /// `LLMQType` of the InstantSend quorum: mainnet 1 (`LLMQ_50_60`,
+    /// `consensus.llmqTypeInstantSend`), regtest 100 (`LLMQ_5_60`).
+    pub llmq_type: u8,
+    /// `signingActiveQuorumCount` — how many active quorums of that type form
+    /// the signing pool (mainnet 2, regtest 2).
+    pub signing_pool: usize,
+    /// `dkgInterval` — blocks per DKG interval (mainnet 30, regtest 30). Drives
+    /// the isdlock sign-height rule and the two-pass quorum search offsets
+    /// (`0` and `dkgInterval`).
+    pub dkg_interval: u32,
+}
+
+/// Mainnet: LLMQ_50_60 (type 1), pool 2, dkgInterval 30
+/// (chainparams.cpp `CMainParams::llmqs[LLMQ_50_60] = llmq3_60`).
+pub const MAINNET_INSTANTSEND_LLMQ: InstantSendLlmq = InstantSendLlmq {
+    llmq_type: 1,
+    signing_pool: 2,
+    dkg_interval: 30,
+};
+
+/// Regtest: LLMQ_5_60 (type 100), pool 2, dkgInterval 30
+/// (chainparams.cpp `CRegTestParams::llmqs[LLMQ_5_60] = llmq_test`).
+pub const REGTEST_INSTANTSEND_LLMQ: InstantSendLlmq = InstantSendLlmq {
+    llmq_type: 100,
+    signing_pool: 2,
+    dkg_interval: 30,
+};
+
 impl NetworkParams {
     /// ChainLock LLMQ parameters for this network (spec 09 §3.9; card
     /// P3-A2-1).
@@ -80,6 +112,16 @@ impl NetworkParams {
             REGTEST_CHAINLOCK_LLMQ
         } else {
             MAINNET_CHAINLOCK_LLMQ
+        }
+    }
+
+    /// InstantSend LLMQ parameters for this network (spec 09 §3.9; card
+    /// P3-A5-1).
+    pub fn instant_send_llmq(&self) -> InstantSendLlmq {
+        if self.name == "regtest" {
+            REGTEST_INSTANTSEND_LLMQ
+        } else {
+            MAINNET_INSTANTSEND_LLMQ
         }
     }
 

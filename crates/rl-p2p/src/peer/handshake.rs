@@ -348,7 +348,7 @@ fn read_compact_len(buf: &[u8], off: &mut usize) -> Result<usize, DecodeError> {
 /// eleven wire fields in order — a 1:1 mirror of `CNetMsgVersion`, so a
 /// struct wrapper would hide the layout the codec exists to make explicit.
 #[allow(clippy::too_many_arguments)]
-fn version_payload(
+pub fn version_payload(
     version: i32,
     services: u64,
     timestamp: i64,
@@ -384,7 +384,7 @@ fn version_payload(
 /// `smartnodeConnection`). A segment cut short mid-field is `Truncated`
 /// (Core would throw `end of data`); bytes left over after a complete
 /// chain are `Invalid` (no such field exists to consume them).
-fn decode_version(payload: &[u8]) -> Result<PeerInfo, DecodeError> {
+pub fn decode_version(payload: &[u8]) -> Result<PeerInfo, DecodeError> {
     let mut off = 0usize;
     let mut v = [0u8; 4];
     v.copy_from_slice(take(payload, &mut off, 4)?);
@@ -450,7 +450,7 @@ fn decode_version(payload: &[u8]) -> Result<PeerInfo, DecodeError> {
 /// smartnode authentication; raptor-lite is never a smartnode, so a
 /// `Hash256(nonce ‖ timestamp ‖ user agent)` digest stands in — unique per
 /// connection, no entropy source required.
-fn mn_auth_challenge(nonce: u64, timestamp: i64, user_agent: &str) -> [u8; 32] {
+pub fn mn_auth_challenge(nonce: u64, timestamp: i64, user_agent: &str) -> [u8; 32] {
     let mut input = Vec::with_capacity(16 + user_agent.len());
     input.extend_from_slice(&nonce.to_le_bytes());
     input.extend_from_slice(&timestamp.to_le_bytes());

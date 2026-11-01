@@ -29,6 +29,12 @@ rl-ghostrider = { path = "../rl-ghostrider", version = "0.0.0" }
 # random nTweak per load + decoy hash160s. Already allowlisted
 # (deps-allowlist.toml) and already in Cargo.lock via rl-wallet; no new dep.
 rand = { workspace = true }
+# P3-A4-6: `scan_probe`'s `--xpub` argument parses an account xpub and
+# derives external-chain addresses (bitcoin::bip32 public derivation;
+# secp256k1 for the ckd_pub operation). Both already allowlisted
+# (deps-allowlist.toml) and in Cargo.lock via rl-wallet — no new dep.
+bitcoin = { workspace = true }
+secp256k1 = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

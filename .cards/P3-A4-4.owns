@@ -1,0 +1,6 @@
+# P3-A4-4 — rl-spv TCP scan peers + filteradd + regtest acceptance
+crates/rl-spv/src/scan/**
+crates/rl-spv/tests/scan_core.rs
+crates/rl-spv/tests/scan_regtest.rs
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns

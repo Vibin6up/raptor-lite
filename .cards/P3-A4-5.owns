@@ -1,0 +1,28 @@
+# P3-A4-4D — filteradd matches Core
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/session.rs
+crates/rl-p2p/src/spork.rs
+crates/rl-p2p/src/cs.rs
+crates/rl-p2p/tests/**
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/tests/filteradd_live.rs
+docs/spec/ERRATA.md
+.cards/P3-A4-4D.owns
+# Inherited shared-lane lines (copied from .cards/P3-A4-4C.owns; wider scope approved by operator)
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/**
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/peer/transport.rs
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns
+.cards/P3-A4-4A.owns
+.cards/P3-A4-4B.owns
+.cards/P3-A4-4C.owns
+# P3-A4-5 additions
+crates/rl-spv/tests/scan_hardening.rs
+.cards/P3-A4-5.owns

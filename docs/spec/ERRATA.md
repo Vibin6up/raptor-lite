@@ -240,6 +240,49 @@ Action: Rule now (AGENTS.md rule 7): a `Hash256`/`Hash160` always holds
         data). Signatures are unchanged (approved contract fix,
         2026-10-30).
 
+### 2026-10-31 — merkleblock payload: the ported codec added fields Core never serializes (card: P3-A4-4F)
+Spec:  docs/spec/10-p2p-messages.md lists `merkleblock` among the discovery
+        messages and leaves the payload layout to the BIP37 port; the pre-fix
+        `rl_p2p::MerkleBlock` (discovery.rs) encoded `blockHeader 80 |
+        totalTransactions u32 | partial merkle tree | matchedTxIds (cs * 32)`
+        — an extra count before the tree and a matched-txid list after it.
+Core:  src/merkleblock.h @458a069 `CMerkleBlock::SERIALIZE_METHODS` reads
+        only `obj.header` and `obj.txn` (`CPartialMerkleTree`); `vMatchedTxn`
+        is a public test-only member that is never serialized. A real node's
+        `merkleblock` is header + PMT and nothing else (verified against
+        p0-04's `gettxoutproof` bytes: 119 bytes for a 1-tx block, 183 for
+        a 3-tx block).
+Action: `rl_p2p::MerkleBlock` is now `{ header, mtree }` — encode/decode are
+        byte-exact with Core; the real captures decode, root-check, match
+        their requested txid and round-trip in
+        `crates/rl-p2p/tests/merkleblock_vectors.rs` (vectors in
+        test-vectors/merkleblock/, locked). The scanner's count-comparison
+        step (comparing the phantom top-level count with the PMT's
+        `nTransactions`) is dropped — on real bytes the PMT's
+        `nTransactions` equals the block's tx count by construction, and the
+        PMT extraction + merkle-root equality check already guards the
+        header. The old codec misparsed every real `merkleblock`
+        (`Payload::decode` error → the scan read loop exits → socket reset),
+        the live-scan blocker found by P3-A4-4.
+
+### 2026-10-31 — filterload payload: the ported codec omitted the trailing nFlags byte (card: P3-A4-4F)
+Spec:  docs/spec/10-p2p-messages.md lists `filterload` (BIP36) without a byte
+        layout; the pre-fix `rl_p2p::FilterLoad` encoded `data cs-bytes |
+        nHashFuncs u32 | nTweak u32` and `BloomFilter::to_filter_load`
+        dropped the filter's `flags()`.
+Core:  src/bloom.h @458a069 `CBloomFilter::SERIALIZE_METHODS` reads
+        `obj.vData, obj.nHashFuncs, obj.nTweak, obj.nFlags` — the `nFlags`
+        u8 is the last wire field. A node rejects the shorter frame
+        ("shorter than its stated length") and disconnects (caught live by
+        P3-A4-4's regtest acceptance, which then worked around it by sending
+        raw `BloomFilter::to_bytes()`).
+Action: `rl_p2p::FilterLoad` gained the `n_flags` field (encode + decode),
+        `BloomFilter::to_filter_load` carries `flags()` through, and
+        `TcpScanPeer::load_filter` sends the payload type again (byte-identical
+        to `to_bytes()`). Asserted against the Core vectors in
+        test-vectors/bloom/bloom_vectors.json: at every `serialize` step the
+        `FilterLoad` encoding equals the expected `CBloomFilter` hex and
+        `BloomFilter::to_bytes()`.
 ### 2026-10-30 — special::QuorumCommitment::decode whitelists regtest llmqTypes, rejecting mainnet commitments (card: P3-A1-1)
 Spec:  No spec file prescribes an `llmqType` whitelist for `CFinalCommitment`;
         spec 08 only requires the quorum root check.
@@ -263,6 +306,50 @@ Action: `rl-spv::sml::wire_commitment_to_special` builds the commitment as
         Future cards needing mainnet commitments must construct via
         `QuorumCommitment { raw }`, not `decode`.
 
+### 2026-10-31 — spec 09 §3.9: isdlock quorum search uses signOffset 0 then dkgInterval, not the 8 (card: P3-A5-1)
+Spec:  spec 09 §3.9 reads as if the 8-block offset applied to every request
+        type; for isdlock it does not.
+Core:  develop@458a069 `ProcessPendingInstantSendLocks`
+        (src/llmq/quorums_instantsend.cpp:740-815) calls
+        `SelectQuorumForSigning(type, requestId, signHeight, 0)` and only on
+        failure retries with `signOffset = dkgInterval (30)`; the 8 is just
+        the function's default argument (src/llmq/quorums_signing.cpp:996),
+        used by chainlock, never passed for isdlock. A lock failing both
+        passes is rejected, not an error.
+Action: `rl-spv::mempool::islock::check_isdlock` runs the two passes with
+        offsets 0 then dkgInterval (from `NetworkParams::instant_send_llmq`),
+        mirroring Core.
 ### 2026-10-31 — broadcast echo listener is a spec-10 relay exception  (card: P3-B3-2)
 Spec:  docs/spec/10-p2p-messages.md said the SPV client keeps `relay = false` (services 0) until a filter loads.
 Core:  `net_processing.cpp:4540` — `if (!pto->fRelayTxes) pto->setInventoryTxToSend.clear();` — so a non-relaying peer never receives `inv` announcements of a mempool tx it did not originate (verified live in run-1793452874: node3 logged `PushInventory` for the tx, sent no inv to a relay-false listener). `rl_spv::broadcast` therefore hands the ECHO LISTENER connection `HandshakeConfig.relay = true` (an exception to spec 10's rule); the two sender connections keep `relay = false`. A `filterload` carrying the txid is deliberately NOT used to turn on relay: it would mark the listener as a transaction origin and defeat the purpose of a separate third-party listener.
+Update (2026-10-31, card P3-Q1): the whitelist was removed from
+        `validate_commitment` (the version check 1|2 is kept);
+        `QuorumCommitment::decode` accepts every llmqType and round-trips all
+        56 commitments of `full_base0_tip.json` (types 1–4; pinned by
+        `crates/rl-spv/tests/commitment_decode.rs`). The `{ raw }`
+        construction workaround is no longer needed.
+        `rl-spv::sml::wire_commitment_to_special` keeps its own structural
+        parser (left unchanged, per P3-Q1 scope).
+
+### 2026-10-31 — scan filter sizing: spec's "2 % fp rate" is a per-tx budget, not a per-element rate (card: P3-A4-8)
+Spec:  docs/spec/11-bloom.md (§5.8) — "a 2 % fp rate costs well under one extra tx per block".
+        P3-A4-2's implementation applied the 2 % per filter ELEMENT
+        (`BloomFilter::new(element_count, 0.02)`).
+Core:  `src/bloom.cpp:210 @458a069` — `IsRelevantAndUpdate` tests the txid, every
+        input prevout, every scriptSig push and every scriptPubKey push; a tx
+        matches if ANY item matches. Measured mainnet 208900–209400 (4,626 txs):
+        mean 79.9 / median 21 / max 2068 items per tx, so a per-element 2 % rate
+        false-positives ~100 % of txs per pass: the 6,101-block probe (P3-A4-6)
+        delivered 98 % of its range (50,511/≈51,600 txs; 2 % would be ≈1,030).
+Action: `rl_spv::bloom::policy` now sizes scan filters for a 2 % **per-tx** budget:
+        per-element rate `1-(1-0.02)^(1/(n_shares·TYPICAL_ITEMS_PER_TX))` with
+        `TYPICAL_ITEMS_PER_TX = 80` (measured mean) plus `FILTERADD_HEADROOM = 16`
+        elements of constructor headroom for the filteradds expected before the
+        next 500-block reload; `Share::filter_default` is replaced by
+        `Share::scan_filter`, and `ScanLoad::filters` uses the derived rate.
+        `BloomFilter::new`'s formula and the bloom vectors are unchanged (the
+        vectors pin the constructor, not the policy's (n, p) choice).
+### 2026-10-31 — wire-audit capture handshake must set relay=true to observe inv/addr (card: P3-W1)
+Spec:  docs/spec/10-p2p-messages.md says the SPV client keeps `relay = false` (services 0) until a filter loads.
+Core:  `net_processing.cpp:4540` — `if (!pto->fRelayTxes) pto->setInventoryTxToSend.clear();` — a peer with fRelayTxes=false never receives `inv` announcements, and its `addr` replies additionally sit behind the trickle gate (`net_processing.cpp:4523-4525`, needs `nNextInvSend < GetAdjustedTime()`).
+Action: `crates/rl-p2p/tests/wire_capture.rs` handshake now advertises relay=true — the audit emulates a bloom client AFTER filterload, otherwise the funded-tx inv (and the addr reply) can never be captured (three prior runs failed on exactly this; see WIRE-AUDIT.md §findings). This is a test-harness flag only: the wallet's relay-false-until-filter policy (P3-B3-2, including its echo-listener exception in this file) is unchanged. Under the mocked clock the capture also advances mocktime via the harness `fund`/`mine`/`mocktime` verbs before any step that needs a relay; real-time sleeps do nothing there.

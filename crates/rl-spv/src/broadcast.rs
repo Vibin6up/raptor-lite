@@ -195,7 +195,7 @@ pub async fn broadcast_tx(
                     reason: e.to_string(),
                 }
             })? {
-                Payload::Reject(r) => format!("{} ({})", r.reason, r.sub_reason),
+                Payload::Reject(r) => format!("{}: {}", r.message, r.reason),
                 _ => "reject payload".to_string(),
             };
             return Err(BroadcastError::Rejected {
