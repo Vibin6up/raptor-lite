@@ -20,8 +20,10 @@
 //!   the address book, then run the sync driver in passes. One call runs
 //!   up to [`MAX_PASSES`] passes; the resume point comes from the store,
 //!   so repeated calls converge (the second call on a caught-up store is
-//!   a single no-op pass). `forked_at` stays `None` until P3-B4-10
-//!   lands fork resolution.
+//!   a single no-op pass). Before syncing, the fork probe (P3-B4-10,
+//!   PLAN §5.10) asks the connected peers where our stored tip went, so
+//!   a restart follows a reorg its fresh `TipState` cannot see
+//!   (`forked_at` on the returned tip).
 //! - [`LiveNet::sml`] — the mnlistdiff state at `tip − 8`
 //!   ([`crate::sml::FINALITY_DELAY`]), verified against the stored
 //!   headers.
@@ -41,12 +43,13 @@
 
 pub mod verifier;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
+use rusqlite::params;
 use thiserror::Error;
 
 use rl_p2p::finality::Clsig;
@@ -104,12 +107,19 @@ use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::ScanPeer;
 use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, Scanner, VecSink};
 use crate::scan::tcp::TcpScanPeer;
-use crate::sml::{FINALITY_DELAY, SliceHeaders, SmlSync, TcpMnListFetcher};
+use crate::sml::{FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher};
 use crate::sporks::fetch::fetch_sporks;
 use crate::store::{CheckpointTable, Store};
 use crate::sync::{
     GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
 };
+
+/// Core's `MAX_HEADERS_RESULTS` (spec 10) — the fork-probe walk bound:
+/// a `getheaders` reply is at most 2000 headers long, so its first
+/// header's parent sits within 2000 records of the walk start in every
+/// case we must distinguish. (The constant lives in a private sync
+/// submodule; mirroring it here keeps the live module self-contained.)
+const FORK_WALK_MAX: u64 = 2000;
 
 /// Per-call budget for the header pass loop (sync_probe default: 300 s).
 const HEADERS_DEADLINE: Duration = Duration::from_secs(300);
@@ -211,8 +221,170 @@ pub struct LiveTip {
     /// (diffbits + the tip-window GhostRider check); the background audit
     /// pool keeps re-checking after the process exits.
     pub pow_verified_through: u64,
-    /// Set by fork resolution once P3-B4-10 lands; `None` until then.
+    /// Set by the fork probe (P3-B4-10, PLAN §5.10) when this call
+    /// followed a peer-agreed reorg across a restart: the height the
+    /// stored chain was truncated to. `None` when no fork was found (the
+    /// normal case).
     pub forked_at: Option<u64>,
+}
+
+/// One connected peer's fork vote (P3-B4-10, PLAN §5.10), cast by the
+/// pre-sync `getheaders` probe with a locator built from the stored
+/// chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerForkVote {
+    /// The peer's active chain builds directly on our stored tip (or
+    /// extends it): no fork as far as this peer can see.
+    Extends,
+    /// Our stored tip is gone: the reply names the fork point — the
+    /// height at which the peer's active chain diverges from the stored
+    /// chain. An EMPTY reply (Core ignores a locator it does not know)
+    /// from a peer whose probed height is below ours votes `Fork(h_p)`,
+    /// which is exactly what `invalidateblock` looks like.
+    Fork(u64),
+    /// The probe failed (handshake, read timeout, reply that could not
+    /// be placed): this peer casts no vote.
+    Unknown,
+}
+
+/// Outcome of folding every connected peer's fork vote
+/// ([`fold_fork_votes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForkVerdict {
+    /// No fork reported: keep our chain and sync straight on (the
+    /// normal case).
+    None,
+    /// Every connected peer (at least 2) agrees on this fork point —
+    /// even when its chain has less work (`invalidateblock` gives no
+    /// heavier chain, and a wallet cannot outvote its peers): truncate
+    /// the header store below it, drop the SML state above it, and sync
+    /// the peers' chain.
+    Follow(u64),
+    /// A fork was reported but is NOT followed — peer disagreement, or
+    /// a fork below the stored ChainLock height ("never past a
+    /// ChainLock"): keep our chain and return the reason as a warning.
+    Refused(String),
+}
+
+/// PLAN §5.10's fork rule, decidable: follow a fork only if EVERY
+/// connected peer, at least 2, agrees on it, even when its chain has
+/// less work; never past a stored ChainLock. Peers whose probe failed
+/// ([`PeerForkVote::Unknown`]) cast no vote: they cannot block a
+/// unanimous fork, but they do not count towards the "at least 2".
+pub fn fold_fork_votes(votes: &[PeerForkVote], chainlock_height: Option<u64>) -> ForkVerdict {
+    let fork_votes = votes
+        .iter()
+        .filter(|v| matches!(v, PeerForkVote::Fork(_)))
+        .count();
+    let decisive = votes
+        .iter()
+        .filter(|v| matches!(v, PeerForkVote::Extends | PeerForkVote::Fork(_)))
+        .count();
+    let heights: BTreeSet<u64> = votes
+        .iter()
+        .filter_map(|v| match v {
+            PeerForkVote::Fork(h) => Some(*h),
+            _ => None,
+        })
+        .collect();
+    if heights.is_empty() {
+        return ForkVerdict::None;
+    }
+    if fork_votes < 2 || decisive != fork_votes || heights.len() != 1 {
+        return ForkVerdict::Refused(format!(
+            "peers do not unanimously agree on a fork ({} of {} decisive votes report one, {} distinct heights) — keeping our chain",
+            fork_votes,
+            decisive,
+            heights.len()
+        ));
+    }
+    let Some(fork) = heights.into_iter().next() else {
+        return ForkVerdict::None; // unreachable: heights non-empty
+    };
+    if let Some(cl) = chainlock_height {
+        if fork < cl {
+            return ForkVerdict::Refused(format!(
+                "fork {fork} is below the stored ChainLock height {cl} — refusing (PLAN §5.10: never past a ChainLock)"
+            ));
+        }
+    }
+    ForkVerdict::Follow(fork)
+}
+
+/// Locator heights for a stored tip: `tip, tip−1, tip−2, tip−4, …` down
+/// to (and including) the base — Core's `CChain::GetLocator`
+/// (chain.cpp:24).
+fn locator_heights(tip: u64, base: u64) -> Vec<u64> {
+    let mut out = vec![tip];
+    let mut step: u64 = 1;
+    while let Some(&last) = out.last() {
+        if last <= base {
+            break;
+        }
+        let h = last.saturating_sub(step).max(base);
+        if h == last {
+            break; // step underflow guard (cannot happen: last > base ≥ 0)
+        }
+        out.push(h);
+        step = step.saturating_mul(2);
+    }
+    out
+}
+
+/// P3-B4-10: place one peer's fork-probe reply against the stored chain
+/// (see [`LiveNet::resolve_fork`] for the semantics).
+fn classify_peer_reply(
+    reply: &[BlockHeader],
+    peer_height: u64,
+    tip: u64,
+    base: u64,
+    store: &mut Store,
+) -> PeerForkVote {
+    let Some(first) = reply.first() else {
+        // Empty reply: the peer's active chain shares none of our
+        // locator hashes (Core ignores an unknown locator — no genesis
+        // fallback, unlike Bitcoin). Below our tip, its fork point is
+        // its own height (the `invalidateblock` shape); level with our
+        // tip, it extends us from the tip; above it we cannot place it
+        // — cast no vote.
+        return match peer_height.cmp(&tip) {
+            std::cmp::Ordering::Less => PeerForkVote::Fork(peer_height),
+            std::cmp::Ordering::Equal => PeerForkVote::Extends,
+            std::cmp::Ordering::Greater => PeerForkVote::Unknown,
+        };
+    };
+    // A non-empty reply starts at the block AFTER the deepest locator
+    // hash the peer's chain contains — so the parent of the first
+    // header sits at or below min(tip, peer_height), and at or above
+    // `base`. Walk the stored chain down from there, bounded by
+    // Core's reply size (2000 records): a mismatch deeper than that
+    // casts no vote rather than guessing.
+    let mut h = tip.min(peer_height);
+    let mut walked: u64 = 0;
+    while h >= base && walked <= FORK_WALK_MAX {
+        if let Some(stored) = store.read_header(h) {
+            if stored.hash() == first.prev_block {
+                return if h == tip {
+                    // The reply builds directly on our stored tip: the
+                    // peer extends us — no fork.
+                    PeerForkVote::Extends
+                } else {
+                    // The fork parent is below our tip. Same stored
+                    // block at h+1: the peer is merely BEHIND on our
+                    // own chain (following it would drop our own
+                    // blocks) — no fork. Different block: the fork
+                    // point is h.
+                    match store.read_header(h + 1) {
+                        Some(next) if next.hash() == first.hash() => PeerForkVote::Extends,
+                        _ => PeerForkVote::Fork(h),
+                    }
+                };
+            }
+        }
+        h -= 1;
+        walked += 1;
+    }
+    PeerForkVote::Unknown
 }
 
 /// ChainLock-phase result (PLAN §5.2 step 6).
@@ -969,12 +1141,140 @@ impl LiveNet {
         }
     }
 
+    /// P3-B4-10 (PLAN §5.10): reorg across restarts. A new process
+    /// starts with an EMPTY `TipState`, so it cannot see that a block it
+    /// stored has gone; the only witness is the network. Before syncing,
+    /// ask every connected peer `getheaders` with a locator built from
+    /// the stored chain (Core `CChain::GetLocator` shape):
+    /// - a reply whose first header does NOT build on the stored tip
+    ///   names the fork block (its parent, looked up in the store);
+    /// - an EMPTY reply (Core's `FindForkInGlobalIndex` finds none of
+    ///   the locator hashes and sends an empty `headers` message,
+    ///   net_processing.cpp:3037–3042) from a peer whose probed height
+    ///   is BELOW ours puts the fork at that height — which is exactly
+    ///   what `invalidateblock` looks like.
+    ///
+    /// The votes fold via [`fold_fork_votes`]. A [`ForkVerdict::Follow`]
+    /// truncates the header store below the fork, drops the SML state
+    /// above it, and the sync then continues from the truncated tip;
+    /// the returned height is what `forked_at` reports. A refusal
+    /// (disagreement, or a fork below the stored ChainLock) keeps our
+    /// chain and returns `None` with a warning on stderr.
+    ///
+    /// With nothing stored yet (`tip_height` `None`, or a tip still
+    /// below `cold_base` — a fresh cold start with only pre-headers)
+    /// there is no block to have gone, so this is a no-op.
+    async fn resolve_fork(
+        &self,
+        fetcher: &TcpSegmentFetcher,
+        results: &[(Endpoint, Option<u64>, u64)],
+        store: &mut Store,
+        cold_base: u64,
+    ) -> Result<Option<u64>, LiveError> {
+        let Some(tip) = store.dat.tip_height() else {
+            return Ok(None);
+        };
+        if tip < cold_base {
+            return Ok(None);
+        }
+        let base = store.dat.base_height();
+        let mut locator: Vec<Hash256> = Vec::with_capacity(locator_heights(tip, base).len());
+        for h in locator_heights(tip, base) {
+            match store.read_header(h) {
+                Some(hdr) => locator.push(hdr.hash()),
+                None => {
+                    eprintln!("live: fork probe: stored header {h} is missing — no fork vote");
+                    return Ok(None);
+                }
+            }
+        }
+        let chainlock_height = match crate::chainlock::last_accepted_height(store) {
+            Ok(h) if h > 0 => Some(h as u64),
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!("live: fork probe: reading the stored ChainLock height: {e}");
+                None
+            }
+        };
+        let mut votes: Vec<PeerForkVote> = Vec::with_capacity(results.len());
+        for (ep, height, _ms) in results {
+            let Some(peer_height) = height else {
+                votes.push(PeerForkVote::Unknown);
+                continue;
+            };
+            let reply = match fetcher.probe_headers(ep, &locator, tip).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("live: fork probe {ep}: {e} — peer casts no vote");
+                    votes.push(PeerForkVote::Unknown);
+                    continue;
+                }
+            };
+            votes.push(classify_peer_reply(&reply, *peer_height, tip, base, store));
+        }
+        Ok(match fold_fork_votes(&votes, chainlock_height) {
+            ForkVerdict::None => None,
+            ForkVerdict::Follow(fork) => {
+                eprintln!(
+                    "live: all connected peers agree on a fork at height {fork} — truncating the stored chain below it (PLAN §5.10)"
+                );
+                let new_tip = store.truncate_below(fork + 1);
+                self.drop_sml_above(store, fork)?;
+                eprintln!("live: header store truncated {tip} → {}", new_tip.unwrap_or(fork));
+                Some(fork)
+            }
+            ForkVerdict::Refused(msg) => {
+                eprintln!("live: {msg}");
+                None
+            }
+        })
+    }
+
+    /// P3-B4-10: after truncating below a followed fork, the SML
+    /// snapshot (the sliding `latest` row) may sit above it — re-anchor
+    /// it to the newest stored snapshot at or below the fork
+    /// ([`SmlStore::load_newest_at_or_below`]); when none reaches that
+    /// far down, the row is deleted (a fresh full diff rebuilds it).
+    fn drop_sml_above(&self, store: &Store, fork: u64) -> Result<(), LiveError> {
+        let db = store.db();
+        let Some(latest) =
+            SmlStore::load_latest(db).map_err(|e| LiveError::Sml(format!("latest snapshot: {e}")))?
+        else {
+            return Ok(());
+        };
+        if (latest.height() as u64) <= fork {
+            return Ok(());
+        }
+        match SmlStore::load_newest_at_or_below(db, fork as i64)
+            .map_err(|e| LiveError::Sml(format!("re-anchoring at {fork}: {e}")))?
+        {
+            Some(state) => SmlStore::save(db, &state)
+                .map_err(|e| LiveError::Sml(format!("saving the re-anchored snapshot: {e}")))?,
+            None => {
+                db.execute(
+                    "DELETE FROM sml_snapshots WHERE height = ?",
+                    params![LATEST_SNAPSHOT_HEIGHT],
+                )
+                .map_err(|e| {
+                    LiveError::Sml(format!("deleting the stale latest snapshot: {e}"))
+                })?;
+            }
+        }
+        eprintln!(
+            "live: SML snapshot above the fork dropped (was {})",
+            latest.height()
+        );
+        Ok(())
+    }
+
     /// One `headers()` call: address book + base resolution, then the
-    /// pass loop (handshake → store open/resume → driver pass). Stops on
-    /// a synced verdict, on the deadline, or once a pass made no progress
-    /// while sitting at (within 2 of) the best announced tip — loopback
-    /// clusters (one /16) never reach the §5.13 synced verdict, so that
-    /// condition is what makes repeated calls cheap.
+    /// pass loop (handshake → fork probe → store open/resume → driver
+    /// pass). The fork probe (P3-B4-10) runs before syncing, so a
+    /// restart learns about a reorg its fresh `TipState` cannot see.
+    /// Stops on a synced verdict, on the deadline, or once a pass made
+    /// no progress while sitting at (within 2 of) the best announced tip
+    /// — loopback clusters (one /16) never reach the §5.13 synced
+    /// verdict, so that condition is what makes repeated calls cheap.
     async fn headers_async(&self) -> Result<LiveTip, LiveError> {
         // Address book over the `peers` table (created alongside
         // chain.sqlite by SqliteAddressStore::open).
@@ -1003,6 +1303,14 @@ impl LiveNet {
 
         let start = Instant::now();
         let overall = start + HEADERS_DEADLINE;
+        // P3-B4-10: the fork height a pass's probe followed, if any —
+        // reported through `forked_at` on the returned tip.
+        let mut forked_at: Option<u64> = None;
+        // A separate fetcher for the fork probes (the driver owns its
+        // own): probes open a fresh connection per round-trip, so the
+        // two share nothing.
+        let probe_fetcher =
+            TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
 
         for pass in 1..=MAX_PASSES {
             let remaining = overall - start;
@@ -1042,6 +1350,17 @@ impl LiveNet {
                 Err(_) => Store::open_cold(&self.store_dir, pre_window_base)
                     .map_err(|e| LiveError::Store(e.to_string()))?,
             };
+            // P3-B4-10 (PLAN §5.10): reorg across restarts — BEFORE
+            // syncing, ask the connected peers where our stored tip
+            // went (a fresh process's `TipState` cannot see an
+            // invalidated block). A followed fork truncates the store;
+            // the sync below then resumes from the truncated tip.
+            if let Some(fork) = self
+                .resolve_fork(&probe_fetcher, &results, &mut store, cold_base)
+                .await?
+            {
+                forked_at = Some(fork);
+            }
             // Warm-window top-up (PLAN §5.4), idempotent across crashes:
             // the dat's records are contiguous from record 0, so a
             // partially seeded store resumes where it stopped. A dat
@@ -1121,7 +1440,7 @@ impl LiveNet {
                         report.progress.eta
                     );
                     if report.decision.synced {
-                        return self.tip_from(cur_tip);
+                        return self.tip_from(cur_tip, forked_at);
                     }
                 }
                 Err(SyncError::Deadline) => {
@@ -1133,7 +1452,7 @@ impl LiveNet {
             // (A loopback-only cluster — one /16 — never reaches the
             // §5.13 synced verdict, so this is what stops the loop.)
             if cur_tip == pre_tip && cur_tip >= best_announced.saturating_sub(2) {
-                return self.tip_from(cur_tip);
+                return self.tip_from(cur_tip, forked_at);
             }
         }
 
@@ -1145,12 +1464,13 @@ impl LiveNet {
                 "no progress: no headers were stored".into(),
             ));
         }
-        self.tip_from(tip)
+        self.tip_from(tip, forked_at)
     }
 
     /// The [`LiveTip`] for a stored tip height (the committed prefix was
-    /// sync-gated; `forked_at` stays `None` until P3-B4-10).
-    fn tip_from(&self, height: u64) -> Result<LiveTip, LiveError> {
+    /// sync-gated); `forked_at` carries the pass that followed a peer-
+    /// agreed reorg (P3-B4-10), `None` when no fork was found.
+    fn tip_from(&self, height: u64, forked_at: Option<u64>) -> Result<LiveTip, LiveError> {
         let mut store =
             Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
         let hash = store
@@ -1161,7 +1481,7 @@ impl LiveNet {
             height,
             hash,
             pow_verified_through: height,
-            forked_at: None,
+            forked_at,
         })
     }
 

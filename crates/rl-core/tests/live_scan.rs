@@ -88,6 +88,7 @@ impl SpvSide for ScanSide {
             tip: 100,
             hash: Hash256::of(&[1u8; 32]),
             pow_verified_through: 100,
+            forked_at: None,
         })
     }
 

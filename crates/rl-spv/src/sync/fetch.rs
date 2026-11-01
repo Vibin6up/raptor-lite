@@ -3,10 +3,12 @@
 //! [`TcpSegmentFetcher`] implements the driver's [`SegmentFetcher`](crate::sync::driver::SegmentFetcher)
 //! seam on top of A1's `connect` + `Handshake` + framing:
 //!
-//! * **`getheaders`** — the locator is the single cursor hash (the parent
-//!   hash of the next header to fetch, per PLAN §4.6: "getheaders locator =
-//!   segment start"); a reply carries up to [`MAX_HEADERS_RESULTS`] (2000)
-//!   headers — Core's `MAX_HEADERS_RESULTS`, spec 10.
+//! * **`getheaders`** — the driver's locator is a single cursor hash (the
+//!   parent hash of the next header to fetch, per PLAN §4.6: "getheaders
+//!   locator = segment start"); the live side's fork probe (P3-B4-10)
+//!   reuses the same round-trip with a multi-hash locator. A reply
+//!   carries up to [`MAX_HEADERS_RESULTS`] (2000) headers — Core's
+//!   `MAX_HEADERS_RESULTS`, spec 10.
 //! * **`getdata`** — one block by hash; the first 80 bytes of the `block`
 //!   reply are the header (used for the cold-start base checkpoint header).
 //!
@@ -135,26 +137,43 @@ impl TcpSegmentFetcher {
         Ok(info.starting_height.map(|h| h.max(0) as u64))
     }
 
-    /// One `getheaders` round-trip: send (locator = `cursor`, stop =
-    /// `hash_stop`), read frames until the `headers` reply arrives, and
-    /// decode its payload. Other traffic (pings, rejects) is handled: a
-    /// `reject` is an error, anything else is skipped.
+    /// P3-B4-10 fork probe (PLAN §5.10): one `getheaders` round-trip with
+    /// a multi-hash `locator` over a fresh connection; returns the peer's
+    /// reply verbatim. An EMPTY reply means the peer's active chain
+    /// shares none of the locator hashes (Core `FindForkInGlobalIndex` →
+    /// nullptr → empty `headers` message, net_processing.cpp:3037–3042) —
+    /// which is exactly what `invalidateblock` looks like to a wallet
+    /// that stored the invalidated tip.
+    pub async fn probe_headers(
+        &self,
+        ep: &Endpoint,
+        locator: &[BlockHash],
+        start_height: u64,
+    ) -> Result<Vec<BlockHeader>, SyncError> {
+        self.headers_roundtrip(ep, locator, start_height, BlockHash::ZERO)
+            .await
+    }
+
+    /// One `getheaders` round-trip: send (locator, stop = `hash_stop`),
+    /// read frames until the `headers` reply arrives, and decode its
+    /// payload. Other traffic (pings, rejects) is handled: a `reject` is
+    /// an error, anything else is skipped.
     async fn headers_roundtrip(
         &self,
         ep: &Endpoint,
-        cursor: BlockHash,
+        locator: &[BlockHash],
         start_height: u64,
         hash_stop: BlockHash,
     ) -> Result<Vec<BlockHeader>, SyncError> {
         let mut t = self.open(ep).await?;
 
-        // The cursor (and segment stop) are stored (internal/wire-order)
+        // The locator (and segment stop) are stored (internal/wire-order)
         // hashes — exactly the bytes Core's locator/stop fields carry, so
         // the encoder passes them through as-is (no reversal at this
         // boundary since P2-BO-2).
         let req = GetHeaders {
             start_height: start_height as u32,
-            block_locator: vec![cursor],
+            block_locator: locator.to_vec(),
             hash_stop,
         };
         let mut enc = Encoder::new();
@@ -330,7 +349,7 @@ impl SegmentFetcher for TcpSegmentFetcher {
             let mut height = start_height;
             while out.len() < max {
                 let batch = self
-                    .headers_roundtrip(endpoint, cursor, height, stop)
+                    .headers_roundtrip(endpoint, std::slice::from_ref(&cursor), height, stop)
                     .await?;
                 let Some(last) = batch.last() else {
                     // Peer has nothing beyond our cursor (or ignored the

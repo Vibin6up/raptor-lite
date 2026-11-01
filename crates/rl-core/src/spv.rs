@@ -141,6 +141,13 @@ pub struct HeaderPhase {
     pub hash: Hash256,
     /// Highest contiguous header with verified PoW (PLAN §5.5).
     pub pow_verified_through: u64,
+    /// P3-B4-10 (PLAN §5.10): the side followed a reorg across a restart
+    /// — every connected peer agreed that the stored tip was gone — and
+    /// truncated the header store to this fork height before syncing the
+    /// peers' chain. `None` when no fork was found (the normal case).
+    /// `startup` rolls the ledger back to it (a `Reorg` event BEFORE the
+    /// tip arrives) and caps the scan resume point at it.
+    pub forked_at: Option<u64>,
 }
 
 /// Result of phase 4 (best ChainLock + live mode, A2).
@@ -529,6 +536,22 @@ impl SpvRuntime {
                 Phase::Headers => {
                     self.emit_sync(SyncPhase::Headers, 0, 0);
                     let h = self.side.headers().map_err(Self::map_side)?;
+                    // P3-B4-10 (PLAN §5.10): reorg across restarts. The
+                    // live side starts a fresh process with an EMPTY
+                    // TipState, so it cannot notice an invalidated tip
+                    // through a `Tip` event; it probed the connected
+                    // peers instead and reports the fork it followed.
+                    // Roll the ledger back to the fork BEFORE the tip
+                    // arrives (mined rows above it return to Pending),
+                    // and cap the persisted scan resume point so the
+                    // invalidated range is re-scanned.
+                    if let Some(fork) = h.forked_at {
+                        self.on_event(SpvEvent::Reorg { fork_height: fork })?;
+                        self.cap_scanned_height(fork);
+                        self.emit(Event::Warning(CoreWarning::Message(format!(
+                            "reorg across restarts: the connected peers agreed our stored tip was invalidated; truncated to the fork at height {fork} and resynced"
+                        ))));
+                    }
                     self.tip = TipState {
                         height: h.tip,
                         hash: h.hash,
@@ -720,6 +743,33 @@ impl SpvRuntime {
             None => cp,
         };
         start.max(1)
+    }
+
+    /// P3-B4-10 (PLAN §5.10): after a restart-reorg, cap the persisted
+    /// scan resume point at the fork height. `scan_start` returns
+    /// `scanned_height + 1`, so the cap makes the Scan phase resume at
+    /// `fork + 1` and re-scan exactly the range the fork invalidated.
+    /// Best-effort: a write failure only means an older (safe) resume.
+    fn cap_scanned_height(&self, fork: u64) {
+        let Some(path) = self.wallet_db.as_deref() else {
+            return;
+        };
+        if let Err(e) = WalletDb::open(path).and_then(|db| {
+            let cur = db
+                .settings_get("scanned_height")
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok());
+            if cur.map(|c| c > fork).unwrap_or(false) {
+                db.settings_set("scanned_height", &fork.to_string()).map(|_| ())
+            } else {
+                Ok(())
+            }
+        }) {
+            eprintln!(
+                "spv: capping scanned_height at the fork failed: {e} (older resume = safe rescan)"
+            );
+        }
     }
 
     /// Resolve a persisted `birthday` (unix seconds) to a height: the
@@ -1589,6 +1639,7 @@ mod tests {
                 tip: 0,
                 hash: Hash256::of(&[0u8; 32]),
                 pow_verified_through: 0,
+                forked_at: None,
             })
         }
 

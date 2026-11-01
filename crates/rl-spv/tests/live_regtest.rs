@@ -646,6 +646,174 @@ fn live_phases_regtest() {
 // (P3-B4-8) one-shot `mempool`, full mode: Seen from ≥1 peer + Locked
 // ---------------------------------------------------------------------------
 
+/// Reorg across a process restart (P3-B4-10, PLAN §5.10): sync to the
+/// tip in full mode, then — in mainnet mode (spork 19 off, so
+/// EnforceBestChainLock cannot reset an invalidated block's failure
+/// flags) — confirm a fresh payment in a new block. Invalidating that
+/// block on the WHOLE mesh drops the nodes' tip one block. A *new*
+/// process (empty `TipState`, same chain dir) cannot infer the fork from
+/// its own state — the pre-sync `getheaders` probe must: an empty reply
+/// from a peer whose tip is below the stored tip puts the fork at that
+/// height. ≥2 unanimous votes follow the fork: the store is truncated
+/// and `forked_at` is set. Reconsider reconnects the block; a third
+/// process syncs the old tip back as an extension (`forked_at` None).
+#[test]
+fn live_reorg_across_restart() {
+    let _lock = lock_live();
+    let Some((nodes, mock_time)) = skip_if_no_env() else {
+        return;
+    };
+    let dir = fresh_dir();
+    let endpoints: Vec<(String, u16)> = nodes
+        .iter()
+        .map(|n| ("127.0.0.1".to_string(), n.p2p_port))
+        .collect();
+    let wallet = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .unwrap_or_else(|| panic!("no wallet node (0) in env"));
+
+    // ---- 1. sync to the harness tip (full mode) -------------------------
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+    let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
+    assert!(tip1.forked_at.is_none(), "a first sync has no fork");
+
+    // ---- 2. a fresh payment in mainnet mode, mined in one block --------
+    let o = xtask_regtest("mode", &["mainnet"]);
+    assert!(
+        o.status.success(),
+        "mode mainnet failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let (addr, _h160) = new_watched_address(&wallet);
+    let paid_txid = Txid::from_display_hex(&str_of(
+        &wallet
+            .rpc("sendtoaddress", &[json!(&addr), json!("0.5")])
+            .unwrap_or_else(|e| panic!("sendtoaddress: {e}")),
+    ))
+    .unwrap_or_else(|e| panic!("txid hex: {e}"));
+    // Mainnet mode: a non-IS-locked tx mines once it is 600 s old, then
+    // confirm it in one block (the e2e scenario-3 pace).
+    let o = xtask_regtest("mocktime", &["700"]);
+    assert!(
+        o.status.success(),
+        "mocktime 700 failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let mine_addr = str_of(
+        &wallet
+            .rpc("getnewaddress", &[])
+            .unwrap_or_else(|e| panic!("getnewaddress (coinbase): {e}")),
+    );
+    wallet
+        .rpc("generatetoaddress", &[json!(1), json!(&mine_addr)])
+        .unwrap_or_else(|e| panic!("generatetoaddress: {e}"));
+    let tx_info = wallet
+        .rpc("gettransaction", &[json!(paid_txid.to_display_hex())])
+        .unwrap_or_else(|e| panic!("gettransaction: {e}"));
+    assert!(
+        tx_info["confirmations"].as_u64().unwrap_or(0) >= 1,
+        "the payment must confirm before the invalidate (info: {tx_info})"
+    );
+
+    let tip2 = net
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (post-payment): {e}"));
+    assert_eq!(
+        tip2.height,
+        tip1.height + 1,
+        "exactly one new block (the payment block)"
+    );
+    assert!(tip2.forked_at.is_none());
+    let blockhash = str_of(
+        &wallet
+            .rpc("getblockhash", &[json!(tip2.height)])
+            .unwrap_or_else(|e| panic!("getblockhash: {e}")),
+    );
+
+    // ---- 3. invalidate on the whole mesh: the tip falls one block ------
+    let o = xtask_regtest("invalidate", &[&blockhash]);
+    assert!(
+        o.status.success(),
+        "invalidate failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(
+        height_of(&nodes[0]),
+        Ok(tip2.height - 1),
+        "the mesh tip must have rolled back one block"
+    );
+
+    // A NEW process (empty TipState, same chain dir): the pre-sync
+    // getheaders probe detects the fork — an empty reply from a peer
+    // below the stored tip names the fork at that peer's height — and
+    // the unanimous votes (≥2) follow it: truncate the store, set
+    // forked_at.
+    drop(net);
+    let net2 = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+        .unwrap_or_else(|e| panic!("LiveNet::new (restart): {e}"));
+    let tip3 = net2
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (restarted): {e}"));
+    assert_eq!(
+        tip3.height,
+        tip2.height - 1,
+        "the restarted process must settle at the mesh tip"
+    );
+    assert_eq!(
+        tip3.forked_at,
+        Some(tip2.height - 1),
+        "invalidate moves forked_at"
+    );
+
+    // The store was truncated: the invalidated header is gone, its
+    // parent (the fork block) remains.
+    let mut store = Store::open(&dir).unwrap_or_else(|e| panic!("reopen store: {e}"));
+    assert!(
+        store.read_header(tip2.height).is_none(),
+        "the invalidated header must be dropped from the store"
+    );
+    assert!(
+        store.read_header(tip2.height - 1).is_some(),
+        "the fork block must remain in the store"
+    );
+    store.close().unwrap();
+
+    // ---- 4. reconsider: the nodes reconnect the block, the tip returns -
+    let o = xtask_regtest("reconsider", &[&blockhash]);
+    assert!(
+        o.status.success(),
+        "reconsider failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    drop(net2);
+    let net3 = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+        .unwrap_or_else(|e| panic!("LiveNet::new (restart 2): {e}"));
+    let tip4 = net3
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (restarted 2): {e}"));
+    assert_eq!(
+        tip4.height,
+        tip2.height,
+        "reconsider brings the old tip back"
+    );
+    assert!(tip4.forked_at.is_none(), "an extension is not a fork");
+
+    // Leave the harness as found: full mode, a fresh chainlocked block.
+    restore_full_mode(mock_time);
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "live reorg across restart ok: {} → {} → {} (forked_at {}) → {} (forked_at none)",
+        tip1.height,
+        tip2.height,
+        tip3.height,
+        format!("{:?}", tip3.forked_at),
+        tip4.height
+    );
+}
+
 #[test]
 fn live_mempool_full_mode() {
     let _lock = lock_live();

@@ -25,23 +25,32 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rl_core::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
+use rl_core::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide,
+    WalletWatch,
+};
 use rl_core::{
-    Chain,
-    api::{Core, CoreConfig, SyncPhase},
+    Address, Chain, Params,
+    api::{Core, CoreConfig, Event, SyncPhase},
     set_spv_side, spv_startup,
 };
-use rl_primitives::hash::Hash256;
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
+use rl_spv::live::{ForkVerdict, PeerForkVote, fold_fork_votes};
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 
 /// A trivial side: fixed tip 42, SML to tip − 8, spork-free, one chainlock
 /// at height 40, live. `headers` sleeps 1.5 s so the snapshot poll below
-/// is guaranteed to tick while the sequence runs.
+/// is guaranteed to tick while the sequence runs. `forked_at` (P3-B4-10)
+/// is what a side reports after it followed a peer-agreed reorg across a
+/// restart — `None` in every pre-existing test.
 #[derive(Clone, Default)]
 struct FakeSide {
     headers_calls: Arc<Mutex<u32>>,
+    forked_at: Option<u64>,
 }
 
 impl SpvSide for FakeSide {
@@ -52,6 +61,7 @@ impl SpvSide for FakeSide {
             tip: 42,
             hash: Hash256::of(&[7u8; 32]),
             pow_verified_through: 42,
+            forked_at: self.forked_at,
         })
     }
 
@@ -200,4 +210,194 @@ fn spv_startup_reaches_steady_without_deadlocking_or_stalling_snapshots() {
         .build()
         .expect("tokio runtime builds");
     rt.block_on(core.shutdown());
+}
+
+// ---------------------------------------------------------------------------
+// P3-B4-10: fork-vote folding + reorg across restarts (fake side)
+// ---------------------------------------------------------------------------
+
+/// A wallet with no addresses: the scan phase is skipped (a warning) and
+/// startup runs headers → SML → sporks → chainlock → mempool.
+#[derive(Clone)]
+struct EmptyWallet;
+
+impl WalletWatch for EmptyWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        Ok(WatchSet::default())
+    }
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+fn p2pkh_script(h: &Hash160) -> Vec<u8> {
+    let mut s = vec![0x76u8, 0xa9, 0x14];
+    s.extend_from_slice(h.as_bytes());
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
+/// A synthetic payment paying 1 RTM to the P2PKH `payee`; `tag` keeps the
+/// prev-out txid distinct.
+fn pay_tx(payee: &Hash160, tag: u8) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::from_stored([tag; 32]),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 100_000_000,
+            script: p2pkh_script(payee),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+#[test]
+fn fold_fork_votes_disagreement_keeps_our_chain() {
+    // One fork vote plus one extending peer: not unanimous — keep ours.
+    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Extends], None);
+    assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
+    // Two fork votes at different heights: they disagree — keep ours.
+    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Fork(3)], None);
+    assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
+    // A lone fork vote (the other probe failed): "at least 2" unmet.
+    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Unknown], None);
+    assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
+    // Unanimous fork (failed probes cast no vote against it) — follow.
+    assert_eq!(
+        fold_fork_votes(
+            &[
+                PeerForkVote::Fork(5),
+                PeerForkVote::Fork(5),
+                PeerForkVote::Unknown
+            ],
+            None
+        ),
+        ForkVerdict::Follow(5)
+    );
+    // No fork reported — none.
+    assert_eq!(
+        fold_fork_votes(
+            &[
+                PeerForkVote::Extends,
+                PeerForkVote::Extends,
+                PeerForkVote::Unknown
+            ],
+            None
+        ),
+        ForkVerdict::None
+    );
+}
+
+#[test]
+fn fold_fork_votes_never_past_a_chainlock() {
+    // A unanimous fork BELOW the stored ChainLock height is refused.
+    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Fork(5)], Some(8));
+    assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
+    // A fork AT the ChainLock height keeps the locked block — allowed.
+    assert_eq!(
+        fold_fork_votes(&[PeerForkVote::Fork(8), PeerForkVote::Fork(8)], Some(8)),
+        ForkVerdict::Follow(8)
+    );
+    // Above the ChainLock — follow.
+    assert_eq!(
+        fold_fork_votes(&[PeerForkVote::Fork(9), PeerForkVote::Fork(9)], Some(8)),
+        ForkVerdict::Follow(9)
+    );
+}
+
+#[test]
+fn startup_follows_a_forked_side_rolling_the_ledger_back() {
+    // A fresh wallet whose previous process had scanned to 41 and holds a
+    // mined tx at height 41 — the shape of a restart after the node
+    // invalidated blocks 31..=41 (fork at 30).
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "rl-b410-{}-{ts}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("wallet.sqlite");
+    let ledger_path = dir.join("ledger.sqlite");
+    Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+    let db = rl_store::WalletDb::create(&db_path).unwrap();
+    db.settings_set("scanned_height", "41").unwrap();
+    drop(db);
+
+    let payee = Hash160::from_stored([0x11; 20]);
+    let ledger = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    let tx = pay_tx(&payee, 0xAA);
+    {
+        let mut l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+        let addr = Address::p2pkh(payee).display(&Params::REGTEST);
+        l.db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address)\
+                 VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr],
+            )
+            .unwrap();
+        l.apply(&LedgerEvent::Mined {
+            tx: tx.clone(),
+            height: 41,
+            block_hash: Hash256::of(&[0xBB; 32]),
+        })
+        .unwrap();
+    }
+    let txid = tx.txid();
+
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(FakeSide {
+            forked_at: Some(30),
+            ..Default::default()
+        }),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    rt.startup(&EmptyWallet).unwrap();
+
+    // The rolled-back row is Pending again (was Mined at 41).
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(l.status_of(&txid).unwrap().unwrap(), TxStatus::Pending);
+
+    // The scan resume point is capped at the fork: scanned_height 41 → 30,
+    // so the Scan phase resumes at 31 and re-scans the invalidated range.
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    assert_eq!(db.settings_get("scanned_height").unwrap().as_deref(), Some("30"));
+
+    // The rollback (TxChanged) was emitted BEFORE the tip arrived.
+    let mut seen_rolled = false;
+    let mut got_tip = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        match &ev {
+            Event::TxChanged(s) => {
+                assert!(seen_rolled || !got_tip, "TxChanged after the Tip");
+                seen_rolled = true;
+                use rl_core::api::TxStatus as ApiTxStatus;
+                // Ledger Pending → api Unconfirmed (P3-B4-10 rollback).
+                assert_eq!(s.status, ApiTxStatus::Unconfirmed);
+            }
+            Event::Tip { height, .. } => {
+                got_tip = true;
+                assert_eq!(*height, 42);
+            }
+            _ => {}
+        }
+    }
+    assert!(seen_rolled, "no TxChanged for the rolled-back tx");
+    assert!(got_tip, "no Tip after the reorg");
 }

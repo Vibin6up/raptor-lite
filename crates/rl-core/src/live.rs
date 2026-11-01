@@ -62,6 +62,7 @@ impl SpvSide for LiveSide {
             tip: t.height,
             hash: t.hash,
             pow_verified_through: t.pow_verified_through,
+            forked_at: t.forked_at,
         })
     }
 

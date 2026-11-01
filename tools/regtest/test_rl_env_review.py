@@ -366,6 +366,7 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
         assert rl_env.cmd_invalidate(["ab" * 32]) == 0
         assert rec.calls == [
             (1, "invalidateblock", ["ab" * 32]),
+            (2, "invalidateblock", ["ab" * 32]),
             (1, "getbestblockhash", []),
             (2, "getbestblockhash", []),
         ]

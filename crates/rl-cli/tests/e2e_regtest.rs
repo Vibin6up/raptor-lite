@@ -237,7 +237,7 @@ fn sync(dir: &str, endpoints: &str) {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "sync did not reach steady state:\nstdout: {}\nstderr: {}\n(the production SPV side must be wired into rl-core for the runtime to converge — see RETRY-NOTES-p3-b4-cli.md)",
+        "sync did not reach steady state:\nstdout: {}\nstderr: {}\n(the production SPV side must be wired into rl-core for the runtime to converge)",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -500,29 +500,65 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
 }
 
 fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
-    println!("[scenario 4] invalidate → pending + balance rollback → reconsider → confirmed");
-    // Find the block with our scenario-3 spend (its txid from the last
-    // history row is not needed here — re-mine discovery via the node).
+    println!(
+        "[scenario 4] reorg across restarts: fresh spend → invalidate → pending + balance rollback → reconsider → confirmed"
+    );
+    // Mainnet mode first: spork 19 off, so EnforceBestChainLock returns
+    // early and cannot reset an invalidated locked block's failure flags —
+    // and a fresh block sits above any stored ChainLock, so the ChainLock
+    // rule can't refuse the fork either (P3-B4-10 items 1 and 3).
+    xtask_ok(&["mode", "mainnet"]);
+
+    let pre = confirmed_sats(dir);
+
+    // A FRESH spend (scenario 3's block can't be used: it is or lies
+    // below a stored ChainLock). Confirm it in one block.
+    let node_addr = rpc(&nodes[0], "getnewaddress", json!([]))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "getnewaddress did not return a bare address string".to_string())
+        })
+        .expect("node0 answers getnewaddress");
     let out = cli(&[
-        "history",
+        "send",
+        &node_addr,
+        &SEND_SATS.to_string(),
+        "--yes",
+        "--password",
+        PASSWORD,
         "--data-dir",
         dir,
         "--network",
         "regtest",
-        "--limit",
-        "5",
+        "--connect",
+        endpoints,
         "--json",
     ]);
-    let rows: Vec<Value> = json_stdout(&out)["transactions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let row = rows
-        .iter()
-        .find(|r| r["height"].is_number())
-        .expect("the scenario-3 spend must be a mined row in history:\n{rows:?}");
-    let txid = row["txid"].as_str().expect("txid").to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "send failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("confirmed"), Some(&Value::Bool(true)), "{v}");
+    let txid = v["txid"]
+        .as_str()
+        .expect("send json carries the txid: {v}")
+        .to_string();
+    let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
 
+    // Mainnet mode: a non-IS-locked tx mines once it is 600 s old.
+    mocktime(700);
+    mine(1);
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "confirmed",
+        "the fresh spend must be mined"
+    );
     let blockhash = rpc(&nodes[0], "gettransaction", json!([txid]))
         .and_then(|v| {
             v["blockhash"]
@@ -530,9 +566,9 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
                 .map(str::to_string)
                 .ok_or_else(|| "gettransaction has no blockhash (tx unconfirmed?)".to_string())
         })
-        .expect("the spend was mined in scenario 3");
+        .expect("the spend was mined in the fresh block");
 
-    let pre = confirmed_sats(dir);
+    // Invalidate the whole mesh (every node), tip falls back one block.
     xtask_ok(&["invalidate", &blockhash]);
 
     // Node-side: the spend is back in the mempool.
@@ -545,18 +581,24 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
         "the invalidated spend must be back in the node mempool: {mempool}"
     );
 
+    // A restarted process (fresh TipState) must detect the fork, truncate
+    // the store, and roll the ledger back.
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
         "pending",
         "invalidated block ⇒ back to pending"
     );
+    if confirmed_sats(dir) != pre {
+        eprintln!("balance after invalidate: got {}, expected {pre}", confirmed_sats(dir));
+    }
     assert_eq!(
         confirmed_sats(dir),
         pre,
-        "the rolled-back spend must restore the confirmed balance"
+        "the rolled-back spend must restore the confirmed balance (PLAN §6.3)"
     );
 
+    // Reconsider: the nodes reconnect the block, tip returns.
     xtask_ok(&["reconsider", &blockhash]);
     sync(dir, endpoints);
     assert_eq!(
@@ -564,6 +606,23 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
         "confirmed",
         "reconsider ⇒ confirmed again"
     );
+    if confirmed_sats(dir) != pre.saturating_sub(SEND_SATS + fee) {
+        eprintln!(
+            "balance after reconsider: got {}, expected {}",
+            confirmed_sats(dir),
+            pre.saturating_sub(SEND_SATS + fee)
+        );
+    }
+    assert_eq!(
+        confirmed_sats(dir),
+        pre.saturating_sub(SEND_SATS + fee),
+        "the re-confirmed spend deducts again (PLAN §6.3)"
+    );
+
+    // Leave the harness full-mode like scenario 2: InstantSend does not
+    // come back on the same harness after a mainnet round-trip, so each
+    // full E2E run needs a fresh harness (`regtest down && up`).
+    xtask_ok(&["mode", "full"]);
 }
 
 /// `receive --json` → the new address (HD derivation needs no unlock).
@@ -668,7 +727,7 @@ fn e2e_regtest_scenarios() {
     );
     assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
 
-    let only = only_scenarios().or(Some(vec![1, 2, 3]));
+    let only = only_scenarios().or(Some(vec![1, 2, 3, 4]));
     let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
     if want(1) {
         scenario_1_full_mode(dir, &endpoints);
@@ -691,12 +750,11 @@ fn e2e_regtest_scenarios() {
     println!("scenarios {only:?} green; harness restored to full mode");
 }
 
-/// `$E2E_ONLY` ("1,2,3") narrows the run to a scenario subset. Unset (or
-/// unparseable) defaults to the card's acceptance set {1, 2, 3} — scenario 4
-/// (reorg/reconsider) runs only on request (`E2E_ONLY=4`): its feature and
-/// the harness `invalidate` converge step (single-node `invalidateblock` vs.
-/// peers keeping the chainlocked tip) belong to the reorg feature card, not
-/// P3-B4-9.
+/// `$E2E_ONLY` ("1,2,3,4") narrows the run to a scenario subset. Unset
+/// (or unparseable) defaults to the card's acceptance set {1, 2, 3, 4}.
+/// Scenario 4 (reorg across restarts) needs a FRESH harness per full run:
+/// its mainnet round-trip leaves InstantSend unrecoverable on the same
+/// mesh, so run `regtest down && up` between full runs.
 fn only_scenarios() -> Option<Vec<u32>> {
     let raw = std::env::var("E2E_ONLY").ok()?;
     let set: Vec<u32> = raw

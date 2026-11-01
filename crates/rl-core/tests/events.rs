@@ -72,6 +72,7 @@ impl SpvSide for ScriptedSide {
             tip: 0,
             hash: Hash256::ZERO,
             pow_verified_through: 0,
+            forked_at: None,
         })
     }
 
