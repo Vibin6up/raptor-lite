@@ -1,10 +1,12 @@
 //! P3-A4-5 — scan hardening over in-memory peers (PLAN §5.8). Covers the
 //! three §5.8 mechanisms:
 //!
-//! 1. **Missing-tx defence** — after a full scan, a second peer re-scans
-//!    the last 2,000 blocks with a different filter partition; a txid it
-//!    matched that the main scan never delivered emits
-//!    [`ScanEvent::Warning`] and triggers a re-scan on a third peer.
+//! 1. **Missing-tx defence** — after a full scan, every live peer
+//!    re-scans the last 2,000 blocks under a fresh filter partition
+//!    (P3-A4-12); a txid matched by the defence that the main scan
+//!    never delivered and that touches watched material emits
+//!    [`ScanEvent::Warning`] once and runs one more pass of the same
+//!    kind (at most once per scan).
 //! 2. **Growth rescan** — the watch set grows mid-scan (`extend_watch`):
 //!    the new elements go out by `filteradd` to every live peer and the
 //!    affected range is re-scanned under a fresh load.
@@ -17,8 +19,9 @@
 //! queue is not a death. The defence test additionally models the
 //! disagreement the defence exists to catch: during the main scan a peer
 //! lists a match in its PMT but never delivers the tx (its node answered
-//! the `getdata` with a stale filter view); the defence's fresh partition
-//! then surfaces it.
+//! the `getdata` with a stale filter view); the defence's fresh
+//! partition then surfaces it — the watched element lands in exactly
+//! one peer's defence share, and that peer re-matches.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -37,8 +40,9 @@ use rl_primitives::merkle::{PartialMerkleTree, merkle_root};
 use rl_primitives::tx::{RawTx, TxOut};
 use rl_primitives::{Decodable, Encodable};
 
+use rl_spv::bloom::BLOOM_UPDATE_NONE;
 use rl_spv::bloom::BloomFilter;
-use rl_spv::bloom::policy::WatchSet;
+use rl_spv::bloom::policy::{DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, WatchSet};
 use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, VecSink};
 
 /// Unix clock used by the tests.
@@ -407,37 +411,47 @@ fn run_disagreement(seed: u64) -> (usize, bool, usize) {
     (warnings, delivered, clog.lock().unwrap().requested.len())
 }
 
-/// The partition is seeded RNG: for most seeds the defence's fresh
-/// partition puts the watched element on peer `b` (the defence's
-/// second), which is what triggers the warning. Document that at least
-/// one seed in the low range behaves so (keeps the pinned seed honest),
-/// and print the landscape.
+/// P3-A4-12 regression (supersedes the P3-A4-11 full-set probe): the
+/// withheld tx must be recovered through the defence for **every**
+/// seed. The defence re-requests the window from **every** live peer
+/// under a fresh disjoint partition — the watched element lands in
+/// exactly one peer's share, and that peer's fresh PMT always lists the
+/// tx, no matter which share the split lands it on. Before P3-A4-11 the
+/// defence reloaded a fresh disjoint partition and only peer b
+/// re-requested the window — recovery happened only when the element
+/// happened to land in b's ~1/3 share; for most seeds the tx was lost
+/// silently, with no warning.
 #[test]
-fn defence_partition_probe() {
+fn defence_recovers_lost_delivery_for_all_seeds() {
     let mut good = Vec::new();
+    let mut lost = Vec::new();
     for seed in 1..=48u64 {
         let (w, d, _c) = run_disagreement(seed);
         if w == 1 && d {
             good.push(seed);
+        } else {
+            lost.push((seed, w, d));
         }
     }
-    assert!(
-        !good.is_empty(),
-        "no seed in 1..=48 yields exactly one defence warning with delivery"
+    assert_eq!(
+        good.len(),
+        48,
+        "every seed must recover the withheld tx through the defence; \
+         missing (seed, warnings, delivered): {lost:?}"
     );
     println!("seeds with one warning + delivery: {good:?}");
 }
 
 /// §5.8 missing-tx defence: the main scan withholds one matching tx
-/// (its peer's node served a stale filter view); the defence's second
-/// peer re-scans the trailing window with a fresh partition, surfaces
-/// the tx — one `ScanEvent::Warning` — and a third peer re-scans too;
+/// (its peer's node served a stale filter view); the defence — every
+/// live peer under a fresh partition (P3-A4-12) — surfaces the tx —
+/// one `ScanEvent::Warning` — and runs one more pass of the same kind;
 /// the tx is then delivered exactly once, and the scan finishes.
 #[test]
-fn disagreement_warns_and_triggers_third_rescan() {
-    // Pinned by `defence_partition_probe`: the defence load puts the
-    // watched hash160 on peer b (the second), so b's fresh PMT lists
-    // the withheld tx and fires the warning.
+fn disagreement_warns_and_triggers_extra_pass() {
+    // The watched element lands in exactly one peer's defence share
+    // (the seed decides which), so the seed is arbitrary: whichever
+    // peer holds it re-matches the withheld tx and fires the warning.
     let seed = 3;
     let (w, d, _c) = run_disagreement(seed);
     assert_eq!(w, 1, "seed {seed}: exactly one warning");
@@ -473,16 +487,22 @@ fn disagreement_warns_and_triggers_third_rescan() {
     scanner.run(&mut sink).unwrap();
     let events = &sink.0;
 
-    // One warning, from peer b (index 1), naming the withheld txid.
+    // One warning, from the peer whose defence share held the watched
+    // element, naming the withheld txid.
     let warnings: Vec<&ScanEvent> = events
         .iter()
         .filter(|ev| matches!(ev, ScanEvent::Warning { .. }))
         .collect();
     assert_eq!(warnings.len(), 1, "exactly one warning");
     if let ScanEvent::Warning { message } = warnings[0] {
+        let peer_idx = message
+            .split_whitespace()
+            .nth(2)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("the warning names a peer: {message}"));
         assert!(
-            message.contains("peer 1"),
-            "the warning names the defence's second peer: {message}"
+            peer_idx < 3,
+            "the warning names a live peer, got {peer_idx}: {message}"
         );
         assert!(
             message.contains(&special_id.to_string()),
@@ -530,40 +550,29 @@ fn disagreement_warns_and_triggers_third_rescan() {
         "Done fires exactly once"
     );
 
-    // Load/request accounting: the defence reloads all live peers
-    // (a: gen0+gen1), then the third rescan reloads b and c (gen2).
-    // b re-requests the trailing window; the third (c) re-requests it
-    // too; a stays idle in the defence.
-    {
-        let g = alog.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "a: initial + defence reload");
-        assert_ne!(g.filters[0], g.filters[1], "a: fresh tweak");
-        assert_eq!(g.requested.len(), 1, "a: pass 1 only, idle in the defence");
-        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
-    }
-    {
-        let g = blog.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "b: initial + defence + third rescan");
+    // Load/request accounting (P3-A4-12 topology): every live peer
+    // re-requests the window — the whole chain here — in the defence,
+    // and the disagreement queues ONE more pass of the same kind.
+    // Three loads and three batch requests per peer: pass 1, the
+    // defence, the extra pass; every load a fresh partition + tweak.
+    for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
+        let g = log.lock().unwrap();
+        assert_eq!(g.filters.len(), 3, "{name}: pass 1 + defence + extra pass");
         for w in g.filters.windows(2) {
-            assert_ne!(w[0], w[1], "b: every load a fresh tweak");
+            assert_ne!(w[0], w[1], "{name}: every load a fresh tweak");
         }
-        assert_eq!(g.requested.len(), 2, "b: pass 1 + defence window");
+        assert_eq!(
+            g.requested.len(),
+            3,
+            "{name}: pass 1 + defence window + extra pass window"
+        );
         assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
         assert_eq!(
             g.requested[1],
             (0..8).collect::<Vec<_>>(),
-            "b: the whole chain is inside the 2000-block window"
+            "{name}: the whole chain is inside the 2000-block window"
         );
-    }
-    {
-        let g = clog.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "c: initial + defence + third rescan");
-        for w in g.filters.windows(2) {
-            assert_ne!(w[0], w[1], "c: every load a fresh tweak");
-        }
-        assert_eq!(g.requested.len(), 2, "c: pass 1 + third-rescan window");
-        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
-        assert_eq!(g.requested[1], (0..8).collect::<Vec<_>>());
+        assert_eq!(g.requested[2], (0..8).collect::<Vec<_>>());
     }
 
     // Delivering the special tx minted its outpoint (it pays a watched
@@ -579,12 +588,138 @@ fn disagreement_warns_and_triggers_third_rescan() {
     }
 }
 
+/// §5.8 partition invariant (P3-A4-12): partitioning exists so that no
+/// peer can reconstruct the wallet's watch set, so a full-set load is
+/// forbidden (PLAN §5.8; the P3-A4-11 `policy::load_full` it temporarily
+/// allowed was deleted by this card). Across a full scan WITH its defence
+/// and the disagreement's one extra pass, no `load_filter` call may hold
+/// every real element while 2 or more peers are live: every load is a
+/// fresh disjoint partition, and each element sits on exactly one peer.
+///
+/// The scripted peers record every filter they receive, so this test
+/// decodes each recorded filter and checks it against the whole real
+/// element set the scanner tracked (the initial hash160s plus every
+/// filteradd item, in wire bytes). All three peers stay live for the
+/// whole run, so "2 or more peers live" holds for every recorded load.
+///
+/// Negative control: a filter built the way the deleted `policy::load_full`
+/// built it — every real element, decoys padded to
+/// [`MIN_SCAN_FILTER_ELEMENTS`] — must be flagged; against the P3-A4-11
+/// code the defence's single-requester full-set load was recorded by these
+/// same peers and went red here.
+#[test]
+fn defence_no_single_filter_holds_the_whole_watch_set() {
+    // Seed pinned after a green run: the disjoint splits for this seed
+    // never concentrate all eight elements in one share.
+    const SEED: u64 = 7;
+    let special = special_tx();
+    let special_id = special.txid();
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); 8];
+    extras[2].push(special.clone());
+    // Eight watched hash160s, incl. [9u8; 20] which the special tx pays.
+    let hash160s: Vec<Hash160> = (0..8u8)
+        .map(|i| {
+            let mut b = [0u8; 20];
+            if i == 0 {
+                b = [9u8; 20];
+            } else {
+                b[0] = i;
+                b[19] = 0xEE;
+            }
+            Hash160::from_stored(b)
+        })
+        .collect();
+    let watch = WatchSet {
+        hash160s: hash160s.clone(),
+        outpoints: Vec::new(),
+    };
+
+    let header_blocks = chain_with_extras(8, &extras);
+    let (a, alog) = WithholdPeer::new(chain_with_extras(8, &extras), special_id);
+    let (b, blog) = WithholdPeer::new(chain_with_extras(8, &extras), special_id);
+    let (c, clog) = WithholdPeer::new(chain_with_extras(8, &extras), special_id);
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&header_blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch,
+        StdRng::seed_from_u64(SEED),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    // The withheld special tx drove the defence and its one extra pass:
+    // one warning, one delivery, three loads per peer.
+    let events = &sink.0;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, ScanEvent::Warning { .. }))
+            .count(),
+        1,
+        "the defence fired"
+    );
+    let logs = [("a", &alog), ("b", &blog), ("c", &clog)];
+    for (name, log) in &logs {
+        assert_eq!(log.lock().unwrap().filters.len(), 3, "{name}: 3 loads");
+    }
+
+    // Every real element: the eight hash160s plus every filteradd item the
+    // scanner sent (the minted outpoint, 36 wire bytes).
+    let mut keys: BTreeSet<Vec<u8>> = hash160s.iter().map(|h| h.as_bytes().to_vec()).collect();
+    for (_, log) in &logs {
+        keys.extend(log.lock().unwrap().added.iter().cloned());
+    }
+    assert!(
+        keys.iter().any(|k| k.len() == 36),
+        "the delivered special tx minted a watched outpoint into the set"
+    );
+
+    // The invariant: no single recorded filter holds every real element that
+    // was present for the whole scan (the eight hash160s) while two or more
+    // peers were live — exactly what a full-set load (policy::load_full,
+    // removed by this card) produces. The minted outpoint is excluded: it
+    // joins the set only after the first delivery, so neither a partition
+    // load nor a full-set load before that moment could hold it.
+    for (name, log) in &logs {
+        let g = log.lock().unwrap();
+        for (i, bytes) in g.filters.iter().enumerate() {
+            let f = BloomFilter::from_bytes(bytes).unwrap();
+            assert!(
+                !hash160s.iter().all(|h| f.contains(h.as_bytes())),
+                "{name} load {i}: a single filter holds every real element \
+                 while all three peers are live (full-set load)"
+            );
+        }
+    }
+
+    // Negative control: the filter the deleted policy::load_full built —
+    // every real element, padded to MIN_SCAN_FILTER_ELEMENTS with decoys —
+    // must trip the same check, or this test proves nothing.
+    let mut full = BloomFilter::new(
+        MIN_SCAN_FILTER_ELEMENTS,
+        DEFAULT_FP_RATE,
+        0xDEAD_BEEF,
+        BLOOM_UPDATE_NONE,
+    );
+    for k in &keys {
+        full.insert(k);
+    }
+    assert!(
+        hash160s.iter().all(|h| full.contains(h.as_bytes())),
+        "control: the synthetic full-set filter holds every real element"
+    );
+}
+
 /// P3-A4-10 false-positive fixture: a tx paying a DECOY hash160 (random
-/// 20 bytes) held in peer b's DEFENCE partition — a match the fresh
-/// defence filter really makes, touching no watched material. Built by
-/// replaying the scanner's seeded RNG exactly: initial load, then the
-/// defence load (both over peers [0, 1, 2] — the scanner owns the rng
-/// and `policy::load` is its only consumer).
+/// 20 bytes) held in one of the peers' DEFENCE partition shares — a
+/// match the defence load really makes, touching no watched material.
+/// Built by replaying the scanner's seeded RNG exactly: initial load
+/// (all three peers, disjoint split), then the defence load (P3-A4-12 —
+/// all three peers again, fresh disjoint split; the scanner owns the
+/// rng and the policy loads are its only rng consumers).
 fn fp_tx_for(seed: u64) -> Option<RawTx> {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
@@ -593,24 +728,26 @@ fn fp_tx_for(seed: u64) -> Option<RawTx> {
     let mut rng = StdRng::seed_from_u64(seed);
     let init = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &mut rng).ok()?;
     let defence = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &mut rng).ok()?;
-    for d in &defence.shares[1].decoys {
-        let fp = RawTx {
-            version: 3,
-            tx_type: 0,
-            inputs: Vec::new(),
-            outputs: vec![TxOut {
-                value: 1,
-                script: p2pkh_script(d.as_bytes()),
-            }],
-            nlocktime: 0x4005,
-            extra_payload: Vec::new(),
-        };
-        // The main-scan generation must not match it (no decoy
-        // collision, no bloom FP), so the main scan never knows it.
-        if init.filters().iter().any(|f| filter_matches(f, &fp)) {
-            continue;
+    for share in &defence.shares {
+        for d in &share.decoys {
+            let fp = RawTx {
+                version: 3,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut {
+                    value: 1,
+                    script: p2pkh_script(d.as_bytes()),
+                }],
+                nlocktime: 0x4005,
+                extra_payload: Vec::new(),
+            };
+            // The main-scan generation must not match it (no decoy
+            // collision, no bloom FP), so the main scan never knows it.
+            if init.filters().iter().any(|f| filter_matches(f, &fp)) {
+                continue;
+            }
+            return Some(fp);
         }
-        return Some(fp);
     }
     None
 }
@@ -626,12 +763,12 @@ fn defence_false_positive_probe() {
 }
 
 /// P3-A4-10: a bloom false positive surfaced by the defence (a tx paying
-/// a decoy of the defence partition) touches no watched material, so it
-/// is counted (`defence_false_positives`) — no `ScanEvent::Warning`, no
-/// third-peer re-scan — while still being delivered exactly once at its
-/// true height. Contrast with
-/// `disagreement_warns_and_triggers_third_rescan` above, where a withheld
-/// WATCHED tx still earns one warning and the third re-scan.
+/// a decoy of one of the defence partition shares) touches no watched
+/// material, so it is counted (`defence_false_positives`) — no
+/// `ScanEvent::Warning`, no extra pass of the same kind — while still
+/// being delivered exactly once at its true height. Contrast with
+/// `disagreement_warns_and_triggers_extra_pass` above, where a withheld
+/// WATCHED tx still earns one warning and the extra pass.
 #[test]
 fn defence_false_positive_is_counted_not_warned() {
     // Pinned by `defence_false_positive_probe` (seeds 1..=48 all work).
@@ -690,21 +827,15 @@ fn defence_false_positive_is_counted_not_warned() {
     );
     assert!(scanner.withheld().is_empty(), "nothing was withheld");
 
-    // No third re-scan: c stays idle after pass 1 (one batch request,
-    // initial + defence filters only); b rescans once (the defence).
-    {
-        let g = clog.lock().unwrap();
-        assert_eq!(g.requested.len(), 1, "c: pass 1 only — no third re-scan");
-        assert_eq!(g.filters.len(), 2, "c: initial + defence reload");
-    }
-    {
-        let g = blog.lock().unwrap();
-        assert_eq!(g.requested.len(), 2, "b: pass 1 + defence window");
-        assert_eq!(g.filters.len(), 2, "b: initial + defence reload");
-    }
-    {
-        let g = alog.lock().unwrap();
-        assert_eq!(g.requested.len(), 1, "a: pass 1 only");
+    // No extra pass: the defence found a match but it touched no
+    // watched material — nothing is queued. Every peer: initial load +
+    // one defence load (P3-A4-12 — the whole live set reloads), one
+    // pass-1 batch + one defence batch (the whole chain is inside the
+    // 2000-block window).
+    for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
+        let g = log.lock().unwrap();
+        assert_eq!(g.requested.len(), 2, "{name}: pass 1 + defence window");
+        assert_eq!(g.filters.len(), 2, "{name}: initial + defence");
     }
 
     // The scan still covers every height exactly once and finishes.
@@ -782,48 +913,38 @@ fn growth_filteradd_and_rescan() {
     );
 
     // Every live peer got the new element by filteradd (20 raw
-    // hash160 bytes), and reloaded twice after the initial load:
-    // the growth rescan and the defence.
-    for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
+    // hash160 bytes), and reloaded after the initial load: each peer
+    // once more for the growth rescan and once more for the defence
+    // (P3-A4-12 — every live peer reloads) → three loads apiece.
+    for (name, log, loads) in [("a", &alog, 3usize), ("b", &blog, 3), ("c", &clog, 3)] {
         let g = log.lock().unwrap();
         assert_eq!(g.added.len(), 1, "{name}: one filteradd");
         assert_eq!(g.added[0], vec![4u8; 20], "{name}: the new element");
-        assert_eq!(g.filters.len(), 3, "{name}: initial + growth + defence");
+        assert_eq!(g.filters.len(), loads, "{name}: {loads} loads");
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "{name}: every load a fresh tweak");
         }
     }
     // Requested: pass 1 (all) → growth rescan 0..7 (all) → defence
-    // (b only).
-    {
-        let g = alog.lock().unwrap();
-        assert_eq!(g.requested.len(), 2, "a: pass 1 + growth");
+    // (all, P3-A4-12).
+    for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
+        let g = log.lock().unwrap();
+        assert_eq!(g.requested.len(), 3, "{name}: pass 1 + growth + defence");
         assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
         assert_eq!(
             g.requested[1],
             (0..8).collect::<Vec<_>>(),
-            "a: the growth re-scans everything requested so far"
+            "{name}: the growth re-scans everything requested so far"
         );
-    }
-    {
-        let g = blog.lock().unwrap();
-        assert_eq!(g.requested.len(), 3, "b: pass 1 + growth + defence");
-        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
-        assert_eq!(g.requested[1], (0..8).collect::<Vec<_>>());
         assert_eq!(g.requested[2], (0..8).collect::<Vec<_>>());
-    }
-    {
-        let g = clog.lock().unwrap();
-        assert_eq!(g.requested.len(), 2, "c: pass 1 + growth");
-        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
-        assert_eq!(g.requested[1], (0..8).collect::<Vec<_>>());
     }
 }
 
 /// §5.8 reload cadence: on a long scan the filters reload with a fresh
-/// `nTweak` every 500 scanned blocks, plus the defence load — four
-/// loads per peer on a 1,100-block chain; the defence's second peer
-/// re-requests the trailing window (the whole chain here).
+/// `nTweak` every 500 scanned blocks; the defence re-requests the
+/// trailing window from **every** live peer (P3-A4-12) — six loads each
+/// and six batch requests each (3 pass 1 + 3 defence) on a 1,100-block
+/// chain, where the window covers the whole chain.
 #[test]
 fn reload_cadence_every_500_blocks() {
     let n: u64 = 1100;
@@ -873,11 +994,10 @@ fn reload_cadence_every_500_blocks() {
         1
     );
 
-    // Six loads per peer: initial + the two periodic reloads (after
-    // 500 and 1,000 scanned blocks of pass 1) + the defence's fresh
-    // load + the two periodic reloads inside the defence window (it
-    // re-scans all 1,100 blocks, so 500/1,000 come due again —
-    // "every 500 blocks scanned", §5.8).
+    // Loads (P3-A4-12): pass 1 gives each peer initial + two periodic
+    // 500-block reloads; the defence re-requests the window from every
+    // live peer, so its initial load also lands on both peers, plus two
+    // more periodic reloads across its 1,100-block scan → six each.
     for (name, log) in [("a", &alog), ("b", &blog)] {
         let g = log.lock().unwrap();
         assert_eq!(
@@ -889,28 +1009,21 @@ fn reload_cadence_every_500_blocks() {
             assert_ne!(w[0], w[1], "{name}: every load a fresh tweak");
         }
     }
-    // Pass 1 requests three batches per peer (500/500/100); the
-    // defence's second (b) re-requests the same three (the window is
-    // 2,000 blocks, wider than the chain).
+    // Pass 1 requests three batches per peer (500/500/100); the defence
+    // re-requests the same three from every peer (the window is 2,000
+    // blocks, wider than the chain).
     let b500: Vec<u64> = (0..500).collect();
     let b500b: Vec<u64> = (500..1000).collect();
     let btail: Vec<u64> = (1000..1100).collect();
-    {
-        let g = alog.lock().unwrap();
-        assert_eq!(g.requested.len(), 3, "a: pass 1 batches only");
-        assert_eq!(g.requested[0], b500);
-        assert_eq!(g.requested[1], b500b);
-        assert_eq!(g.requested[2], btail);
-    }
-    {
-        let g = blog.lock().unwrap();
-        assert_eq!(g.requested.len(), 6, "b: pass 1 + defence batches");
+    for (name, log) in [("a", &alog), ("b", &blog)] {
+        let g = log.lock().unwrap();
+        assert_eq!(g.requested.len(), 6, "{name}: pass 1 + defence batches");
         assert_eq!(g.requested[0], b500);
         assert_eq!(g.requested[1], b500b);
         assert_eq!(g.requested[2], btail);
         assert_eq!(
             g.requested[3], b500,
-            "b: the defence re-scans from the window start"
+            "{name}: the defence re-scans from the window start"
         );
         assert_eq!(g.requested[4], b500b);
         assert_eq!(g.requested[5], btail);

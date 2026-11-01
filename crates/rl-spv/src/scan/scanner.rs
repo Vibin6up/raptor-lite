@@ -37,12 +37,13 @@
 //!   height whose batch was requested before the growth is re-scanned
 //!   as its own pass once the running one finishes (PLAN §5.8,
 //!   P3-A4-5);
-//! - after a full scan, the missing-tx defence (PLAN §5.8, P3-A4-5):
-//!   a second peer re-scans the last [`DEFENSE_WINDOW`] (2,000) blocks
-//!   with a different filter partition; a txid the main scan never
-//!   delivered emits [`ScanEvent::Warning`] once and triggers a
-//!   re-scan on a third peer. The passes chain — pass 1, pass 2, the
-//!   growth rescans, then the defence — no [`ScanEvent::Progress`]
+//! - after a full scan, the missing-tx defence (PLAN §5.8, P3-A4-5,
+//!   P3-A4-12): every live peer re-scans the last [`DEFENSE_WINDOW`]
+//!   (2,000) blocks under a fresh filter partition; a txid the main
+//!   scan never delivered that touches watched material emits
+//!   [`ScanEvent::Warning`] once and runs one more pass of the same
+//!   kind (at most once per scan). The passes chain — pass 1, pass 2,
+//!   the growth rescans, then the defence — no [`ScanEvent::Progress`]
 //!   height ever repeats or goes backwards, each tx is delivered once
 //!   across all passes, and [`ScanEvent::Done`] fires once, after the
 //!   last pass.
@@ -76,10 +77,19 @@ pub const MAX_SCAN_PEERS: usize = 4;
 /// How long a bad-data peer is banned (PLAN §5.8; Core's 24 h misbehavior
 /// ban).
 pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
-/// The defence re-scan window (PLAN §5.8): after a full scan, a second
-/// peer re-scans this many trailing blocks with a different filter
-/// partition.
+/// The defence re-scan window (PLAN §5.8, P3-A4-12): after a full
+/// scan, every live peer re-scans this many trailing blocks under a
+/// fresh filter partition.
 pub const DEFENSE_WINDOW: u64 = 2000;
+
+/// P3-A4-11 repro trace: `eprintln!` gated on the `RL_SCAN_TRACE` env var.
+macro_rules! tlog {
+    ($($arg:tt)*) => {
+        if std::env::var_os("RL_SCAN_TRACE").is_some() {
+            eprintln!($($arg)*);
+        }
+    };
+}
 
 /// Scanner output, delivered to a [`ScanSink`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,9 +351,10 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// The growth rescan to run after the current pass finishes: the
     /// `[lo, hi]` range requested before a mid-scan watch-set growth.
     grow_pending: Option<(u64, u64)>,
-    /// The missing-tx defence ran (at most once per scan, even when
-    /// skipped — the scan is done and there is no later pass to retry
-    /// it from).
+    /// The missing-tx defence's first pass started (at most once per
+    /// scan, even when skipped — the scan is done and there is no
+    /// later pass to retry it from; the disagreement's extra pass is a
+    /// different branch and does not re-enter this one).
     defense_done: bool,
     /// Per peer: `filteradd`s sent since that peer's most recent
     /// [`Self::reload`] — a small wallet adds only a few before the next
@@ -354,12 +365,24 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// reload. Probes and tests read this to verify a filter's size
     /// against its false-positive budget (P3-A4-8).
     load_traces: Vec<LoadTrace>,
-    /// The defence's re-scanning peers (the second peer, plus the third
-    /// if a disagreement triggers it).
+    /// The missing-tx defence's re-scanning peers (PLAN §5.8, P3-A4-5,
+    /// P3-A4-12) — every live peer when the pass began: under the
+    /// defence's fresh disjoint partition each element sits in exactly
+    /// one of their shares, so a window in which ALL of them re-request
+    /// is what makes a lost delivery recoverable.
     defence_peers: Vec<usize>,
-    /// The third re-scanning peer (set when a defence disagreement
-    /// triggers it).
-    third_peer: Option<usize>,
+    /// A defence disagreement was recorded (a re-scanning peer matched
+    /// a txid the main scan never delivered that touches watched
+    /// material) while a defence pass is still draining; when that pass
+    /// ends, one more pass of the same kind (fresh partition, all live
+    /// peers) runs. Set in `handle_tx`, consumed in
+    /// `maybe_begin_next_pass` — the extra pass never starts from
+    /// inside `handle_tx`: `begin_rescan` would clear the expectation
+    /// and confirmation state that call is still using.
+    third_pending: bool,
+    /// The disagreement's extra pass already started — at most one per
+    /// scan; a further disagreement during it schedules nothing.
+    third_used: bool,
     /// Txids the defence already warned about (once per txid).
     warned: HashSet<Hash256>,
     /// Txids a defence peer's PMT listed that the main scan never
@@ -448,7 +471,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             filteradds_since_load: vec![0u64; n],
             load_traces: Vec::new(),
             defence_peers: Vec::new(),
-            third_peer: None,
+            third_pending: false,
+            third_used: false,
             warned: HashSet::new(),
             defence_owed: HashSet::new(),
             defence_fp: 0,
@@ -652,9 +676,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// outpoints, the minted-outpoint rescan (pass 2) runs before the
     /// scan ends; a mid-scan watch-set growth ([`Self::extend_watch`])
     /// likewise queues a growth rescan, and the missing-tx defence
-    /// re-scans the last [`DEFENSE_WINDOW`] blocks on a second peer
-    /// after a full scan (PLAN §5.8). Emits [`ScanEvent::Done`] exactly
-    /// once, after the last pass.
+    /// re-scans the last [`DEFENSE_WINDOW`] blocks with every live peer
+    /// after a full scan (PLAN §5.8, P3-A4-12). Emits
+    /// [`ScanEvent::Done`] exactly once, after the last pass.
     pub fn run(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         while !self.done {
             self.step(sink)?;
@@ -666,8 +690,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Pass chain (PLAN §5.8), driven after every finished pass: pass 1
     /// → the minted-outpoint rescan → a growth rescan (if
     /// [`Self::extend_watch`] grew the watch set mid-scan) → the
-    /// missing-tx defence (at most once per scan) → done. Returns with
-    /// `done` false while a later pass is still draining.
+    /// missing-tx defence (at most once per scan) →, if a defence
+    /// disagreement was recorded, ONE extra pass of the same kind
+    /// (fresh partition, all live peers) → done. Returns with `done`
+    /// false while a later pass is still draining.
     fn maybe_begin_next_pass(&mut self) -> Result<(), ScanError> {
         loop {
             if !self.done {
@@ -682,6 +708,18 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 continue;
             }
             if !self.defense_done {
+                self.begin_defence()?;
+                continue;
+            }
+            if self.phase == 3 && self.third_pending {
+                // A defence disagreement ended the pass: run one more
+                // pass of the same kind (P3-A4-12) — fresh partition,
+                // all live peers re-request the window. `third_used`
+                // caps it at one per scan; a disagreement during this
+                // pass schedules nothing more.
+                self.third_pending = false;
+                self.third_used = true;
+                tlog!("TRACE defence-third starting");
                 self.begin_defence()?;
                 continue;
             }
@@ -740,6 +778,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // load.
         let mut watch = self.watch.clone();
         watch.outpoints = self.minted.clone();
+        tlog!(
+            "TRACE second-pass lo={lo} hi={} minted={} outpoints={}",
+            self.tip,
+            self.minted.len(),
+            watch.outpoints.len()
+        );
         self.watch = watch;
         self.begin_rescan(lo, self.tip, 1, &live, &live)
     }
@@ -757,75 +801,48 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.begin_rescan(lo, hi, 2, &live, &live)
     }
 
-    /// Begins the missing-tx defence (PLAN §5.8, P3-A4-5): after a full
-    /// scan, a second peer re-scans the last [`DEFENSE_WINDOW`] blocks
-    /// with a different filter partition (a fresh load). Its matches are
-    /// cross-checked against the main scan — a txid the main scan never
-    /// delivered warns ([`ScanEvent::Warning`]) and triggers a re-scan
-    /// on a third peer ([`Self::trigger_third_rescan`]). Best-effort:
-    /// with fewer than [`policy::MIN_SCAN_PEERS`] live peers it is
-    /// skipped silently — the scan is done, and hardening must not fail
-    /// it.
+    /// Begins the missing-tx defence (PLAN §5.8, P3-A4-5, P3-A4-12):
+    /// after a full scan, **every** live peer re-scans the last
+    /// [`DEFENSE_WINDOW`] blocks under a fresh disjoint partition (one
+    /// fresh load across all of them). Every element then sits in
+    /// exactly one share that re-requests every block of the window, so
+    /// a tx whose delivery was lost in an earlier pass always re-matches
+    /// — a single peer under a fresh disjoint split holds only ~1/n of
+    /// each element's landing spots and cannot recover it, while a
+    /// full-set load would break PLAN §5.8's "never send the same full
+    /// element set to two peers". Its matches are cross-checked against
+    /// the main scan — a txid the main scan never delivered that touches
+    /// watched material warns ([`ScanEvent::Warning`]) and, once this
+    /// pass ends, runs one more pass of the same kind (`third_pending`).
+    /// Best-effort: with fewer than [`policy::MIN_SCAN_PEERS`] live
+    /// peers it is skipped silently — the scan is done, and hardening
+    /// must not fail it.
     fn begin_defence(&mut self) -> Result<(), ScanError> {
-        self.defense_done = true; // at most once per scan, even if skipped
+        self.defense_done = true; // first pass started, even if skipped
         let live = self.live_peers();
         if live.len() < policy::MIN_SCAN_PEERS {
             return Ok(());
         }
-        // The "second peer": the first live peer other than peer 0 —
-        // the scan's primary.
-        let second = live.iter().copied().find(|&i| i != 0).unwrap_or(live[0]);
         // The window covers at most [`DEFENSE_WINDOW`] trailing heights.
         let lo = self
             .base_start
             .max(self.tip.saturating_sub(DEFENSE_WINDOW - 1));
-        self.third_peer = None;
-        self.defence_peers = vec![second];
-        // A fresh partition needs at least two peers, so the whole
-        // live set is reloaded; only the second re-requests batches.
-        self.begin_rescan(lo, self.tip, 3, &[second], &live)
-    }
-
-    /// Defence disagreement (PLAN §5.8, P3-A4-5): a third peer re-scans
-    /// the whole defence range under a fresh load (new partition and
-    /// `nTweak`), and its confirmation bit joins every defence height
-    /// not yet confirmed so the pass waits for its PMTs too.
-    fn trigger_third_rescan(&mut self) -> Result<(), ScanError> {
-        let Some(third) = self
-            .live_peers()
-            .iter()
-            .copied()
-            .find(|&i| i != 0 && !self.defence_peers.contains(&i))
-        else {
-            // No third peer available — the warning stands alone.
-            return Ok(());
-        };
-        self.defence_peers.push(third);
-        self.third_peer = Some(third);
-        let bit = 1u8 << third;
-        for h in self.start..=self.pass_end {
-            if !self.pass_done.contains(&h) {
-                *self.mask.entry(h).or_insert(0) |= bit;
-            }
-        }
-        let reloads = self.defence_peers.clone();
-        self.reload(&reloads)?;
-        let first = MAX_INFLIGHT_BATCHES.min(self.nbatches);
-        for b in 0..first {
-            self.request_batch(third, b)?;
-        }
-        self.next_batch[third] = first;
-        Ok(())
+        // Every live peer re-requests the window (P3-A4-12): a lost
+        // delivery is recoverable only because each element's holder
+        // re-requests, not because one peer carries the full set.
+        self.defence_peers = live.clone();
+        tlog!("TRACE defence lo={lo} hi={} peers={live:?}", self.tip);
+        self.begin_rescan(lo, self.tip, 3, &live, &live)
     }
 
     /// Shared pass setup: point the scanner at `[lo ..= hi]`, reset the
     /// per-pass confirmation state, load fresh filters (re-partition +
     /// new `nTweak`) across `reloads`, and request the first window of
     /// batches from `requesters` (banned or drained peers keep their
-    /// previous pass's filter share and get nothing new). Pass 2 and a
-    /// growth rescan reload and request the whole live set; the defence
-    /// reloads and requests its re-scanning peer only — the other live
-    /// peers' batches are complete and they stay idle.
+    /// previous pass's filter share and get nothing new). Pass 2, a
+    /// growth rescan and the defence all reload and request the whole
+    /// live set — the defence reloads every live peer so that each
+    /// element's holder re-requests the window (P3-A4-12).
     fn begin_rescan(
         &mut self,
         lo: u64,
@@ -855,6 +872,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.next_batch = vec![0; self.peers.len()];
         self.pass_done.clear();
         self.blocks_since_load = 0;
+        // Fresh disjoint partition across every reloading peer + new
+        // `nTweak` — the defence reloads every live peer the same way
+        // (P3-A4-12: recovery comes from every peer re-requesting,
+        // never from a full-set load).
         self.reload(reloads)?;
         // First batches to every requesting peer.
         let first = MAX_INFLIGHT_BATCHES.min(self.nbatches);
@@ -944,10 +965,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.live_peers().iter().fold(0u8, |m, &i| m | (1 << i))
     }
 
-    /// The confirmation mask of the current pass: in the defence (phase
-    /// 3) only the defence's re-scanning peers — the idle peers' batches
-    /// are complete and they confirm nothing further; in every other
-    /// phase the live set.
+    /// The confirmation mask of the current pass: in the defence
+    /// (phase 3) only the peers holding the defence load
+    /// (`defence_peers` — every live peer at the pass's start); a peer
+    /// that connected later holds no defence filter and confirms
+    /// nothing. In every other phase the live set.
     fn defence_mask(&self) -> u8 {
         if self.phase == 3 {
             self.defence_peers.iter().fold(0u8, |m, &i| m | (1 << i))
@@ -986,6 +1008,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
         let batch = self.build_batch(b)?;
+        tlog!(
+            "TRACE batch peer={p} phase={} b={b} n={} lo={} hi={}",
+            self.phase,
+            batch.heights.len(),
+            batch.heights.first().copied().unwrap_or(0),
+            batch.heights.last().copied().unwrap_or(0),
+        );
         // Defence heights confirm against the defence peers only;
         // everything else against the live set.
         let mask = self.defence_mask();
@@ -1034,6 +1063,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         n_hash_funcs: filters[k].n_hash_funcs(),
                     });
                     self.filteradds_since_load[i] = 0;
+                    tlog!(
+                        "TRACE reload gen={} peer={i} phase={} elems={} h160={} outpt={} decoy={} bytes={}",
+                        self.filter_loads,
+                        self.phase,
+                        load.shares[k].element_count(),
+                        load.shares[k].hash160s.len(),
+                        load.shares[k].outpoints.len(),
+                        load.shares[k].decoys.len(),
+                        filters[k].data().len(),
+                    );
                 }
                 // A peer that dies mid-load cannot confirm new heights
                 // anyway — skip its share; `retire_dead` re-partitions
@@ -1055,6 +1094,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// live peers can survive: a dead session cannot confirm and is
     /// retired separately (without a ban) by [`Self::retire_dead`].
     fn ban(&mut self, p: usize, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        tlog!("TRACE ban peer={p}");
         let now = (self.clock)();
         self.banned[p] = Some(now.saturating_add(BAN_DURATION_SECS));
 
@@ -1173,6 +1213,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .filter(|&i| self.banned[i].is_none() && self.peers[i].exhausted())
             .filter(|&i| self.owes_confirmation(i))
             .collect();
+        for &d in &deads {
+            tlog!(
+                "TRACE retire peer={d} reason={:?}",
+                self.peers[d].failure_reason()
+            );
+        }
         if deads.is_empty() {
             return Ok(());
         }
@@ -1255,17 +1301,32 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         *self.confirmed.entry(height).or_insert(0) |= bit;
 
         // 5. Register the matched txids we are owed.
+        tlog!(
+            "TRACE pmt peer={p} height={height} phase={} n={}",
+            self.phase,
+            matches.txids.len()
+        );
         for txid in &matches.txids {
             match self.expected.get(txid) {
                 Some(e) if e.height == height && !e.delivered => {
+                    tlog!("TRACE pmt-relist peer={p} height={height} txid={txid}");
                     // Already owed (a decoy false positive in a second
                     // peer's share): this peer owes a copy too.
                     if !self.pending_from.get(&p).is_some_and(|v| v.contains(txid)) {
                         self.pending_from.entry(p).or_default().push(*txid);
                     }
                 }
-                Some(_) => {} // already delivered, or listed at another height — ignore
+                Some(e) => {
+                    tlog!(
+                        "TRACE pmt-already peer={p} height={height} txid={txid} exp_h={} delivered={} req={}",
+                        e.height,
+                        e.delivered,
+                        e.requeued
+                    );
+                    // already delivered, or listed at another height — ignore
+                }
                 None => {
+                    tlog!("TRACE pmt-new peer={p} height={height} txid={txid}");
                     self.expected.insert(
                         *txid,
                         Expectation {
@@ -1281,17 +1342,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             }
         }
 
-        // Missing-tx defence (PLAN §5.8, P3-A4-10): a re-scanning peer
-        // matched a txid the main scan never delivered. Whether that is
-        // a real disagreement is decided when the full tx arrives — a
-        // bloom false positive is harmless and, because false positives
-        // differ per filter, would warn on every ordinary scan if judged
-        // here. Record the debt; `handle_tx` warns (and triggers the
-        // third re-scan) only if the tx touches watched material. Only
-        // the defence's own peers count: an idle peer's stale PMT can
-        // carry nothing new (every one of its txids is already
-        // delivered), so the `delivered` check alone would stay quiet —
-        // the `defence_peers` gate makes that explicit.
+        // Missing-tx defence (PLAN §5.8, P3-A4-10, P3-A4-12): a peer
+        // holding the defence load matched a txid the main scan never
+        // delivered. Whether that is a real disagreement is decided
+        // when the full tx arrives — a bloom false positive is
+        // harmless and, because false positives differ per filter,
+        // would warn on every ordinary scan if judged here. Record the
+        // debt; `handle_tx` warns (and queues the extra pass) only if
+        // the tx touches watched material. Only `defence_peers` count:
+        // a peer that connected mid-pass holds no defence filter, so
+        // its stale PMT can carry nothing new (every one of its txids
+        // is already delivered) — the gate makes that explicit.
         if self.phase == 3 && self.defence_peers.contains(&p) {
             for txid in &matches.txids {
                 if !self.delivered.contains(txid) {
@@ -1320,11 +1381,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // wallet, and it proves nothing we can verify. "Bad data →
             // ban" stays for what we can check (forged proofs, …).
             None => {
+                tlog!("TRACE tx-unsolicited peer={p} txid={txid}");
                 self.unsolicited_tx += 1;
                 return Ok(());
             }
         };
         if delivered {
+            tlog!("TRACE tx-dup peer={p} txid={txid}");
             return Ok(()); // duplicate from a second peer — first delivery wins
         }
         if let Some(e) = self.expected.get_mut(&txid) {
@@ -1337,6 +1400,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if let Some(v) = self.pending_from.get_mut(&p) {
             v.retain(|t| t != &txid);
         }
+        tlog!("TRACE tx-delivered peer={p} txid={txid} height={height}");
         // A delivered tx that pays a watched hash160 mints a new outpoint
         // (PLAN §5.8): `filteradd` its 36 wire bytes to every live peer so
         // later spends of it are caught by their filters, and record the
@@ -1344,6 +1408,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // lowest mint height with them in the filter (P3-A4-4C).
         let mints = watched_outpoint_values(&tx, &self.watch);
         if !mints.is_empty() {
+            tlog!(
+                "TRACE mint txid={txid} height={height} phase={} mints={}",
+                self.phase,
+                mints.len()
+            );
+            for m in &mints {
+                tlog!("TRACE mint-outpoint txid={txid} out={m:?}");
+            }
             self.mint_height = Some(self.mint_height.map_or(height, |m| m.min(height)));
             for m in &mints {
                 if !self.minted.contains(m) {
@@ -1353,11 +1425,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             let adds = watched_outpoints(&tx, &self.watch);
             for i in self.live_peers() {
                 match self.peers[i].add_elements(&adds) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        tlog!(
+                            "TRACE filteradd to peer={i} gen={} adds={} ok",
+                            self.filter_loads,
+                            adds.len()
+                        );
+                    }
                     // Session died between the liveness check and the
                     // send — `retire_dead` retires it; the remaining
                     // peers still receive the element.
-                    Err(PeerError::Dead(_)) => {}
+                    Err(PeerError::Dead(_)) => {
+                        tlog!("TRACE filteradd to peer={i} gen={} DEAD", self.filter_loads);
+                    }
                     Err(e) => return Err(ScanError::from(e)),
                 }
             }
@@ -1373,13 +1453,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             height,
             block_hash,
         });
-        // Defence adjudication (PLAN §5.8, P3-A4-10): peer `p`'s fresh
-        // PMT matched this txid, but the main scan never delivered it.
-        // Judge by the full tx — a disagreement only if it touches
-        // watched material (pays a watched script, or spends a watched
-        // or minted outpoint): then warn once per txid and re-scan on a
-        // third peer. Anything else is a bloom false positive: count it
-        // and move on.
+        // Defence adjudication (PLAN §5.8, P3-A4-10, P3-A4-12): peer
+        // `p`'s fresh PMT matched this txid, but the main scan never
+        // delivered it. Judge by the full tx — a disagreement only if it
+        // touches watched material (pays a watched script, or spends a
+        // watched or minted outpoint): then warn once per txid and queue
+        // ONE more pass of the same kind (fresh partition, all live
+        // peers) to run when this pass ends — no peer is left to be a
+        // "third", and starting it here would clear the expectation and
+        // confirmation state this call is still using (`begin_rescan`).
+        // At most once per scan. Anything else is a bloom false
+        // positive: count it and move on.
         if self.phase == 3 && self.defence_owed.remove(&txid) {
             if touches_watch {
                 if self.warned.insert(txid) {
@@ -1389,8 +1473,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         ),
                     });
                 }
-                if self.third_peer.is_none() {
-                    self.trigger_third_rescan()?;
+                if !self.third_pending && !self.third_used {
+                    self.third_pending = true;
+                    tlog!("TRACE defence-third-pending txid={txid}");
                 }
             } else {
                 self.defence_fp += 1;
@@ -1418,6 +1503,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 .is_some_and(|v| v.contains(&txid))
         };
         if !mine {
+            tlog!("TRACE notfound-unsolicited peer={from} txid={txid}");
             return Ok(false); // unsolicited notfound — ignore
         }
         if let Some(v) = self.pending_from.get_mut(&from) {
@@ -1428,11 +1514,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             None => return Ok(false),
         };
         if delivered || self.withheld.iter().any(|(t, _)| *t == txid) {
+            tlog!("TRACE notfound-already peer={from} txid={txid} height={height}");
             return Ok(false);
         }
         if requeued {
             // Second peer also withheld it: record for the missing-tx
-            // defence (re-scan on a third peer — later card).
+            // defence (re-scan with every live peer).
             self.mark_withheld(txid, height, sink);
         } else {
             // Re-request from another live peer. A candidate that turns
@@ -1449,6 +1536,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         }
                         self.pending_from.entry(to).or_default().push(txid);
                         asked = true;
+                        tlog!("TRACE requeue txid={txid} from={from} to={to}");
                         break;
                     }
                     Err(PeerError::Dead(_)) => {
@@ -1469,9 +1557,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// no-op and its staying dry records the miss. A dead session must
     /// not be asked at all — the send would hard-fail and abort the
     /// scan. In the missing-tx defence (phase 3) the pool is restricted
-    /// to the defence's own peers: an idle peer holds no element of
-    /// the defence's fresh partition, so re-requesting it would stall
-    /// the height forever (a filter peer never exhausts).
+    /// to the peers holding the defence load (`defence_peers`): a peer
+    /// that connected mid-pass holds no element of the defence's fresh
+    /// partition, so re-requesting it would stall the height forever
+    /// (a filter peer never exhausts).
     fn pick_peer(&self, exclude: usize) -> Option<usize> {
         let in_defence = |j: usize| self.phase != 3 || self.defence_peers.contains(&j);
         (0..self.peers.len()).find(|&j| {
@@ -1483,6 +1572,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// re-request (or withhold) each of those txids.
     fn flush_dry_peer(&mut self, i: usize, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
         let pending = self.pending_from.remove(&i).unwrap_or_default();
+        if !pending.is_empty() {
+            tlog!("TRACE flush-dry peer={i} pending={}", pending.len());
+            for txid in &pending {
+                tlog!("TRACE flush-dry-txid peer={i} txid={txid}");
+            }
+        }
         let mut acted = false;
         for txid in pending {
             acted |= self.resolve_lost(i, txid, true, sink)?;
@@ -1492,6 +1587,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
     /// Record a tx no peer delivered; it may complete its height.
     fn mark_withheld(&mut self, txid: Hash256, height: u64, sink: &mut impl ScanSink) {
+        tlog!(
+            "TRACE WITHHELD txid={txid} height={height} phase={}",
+            self.phase
+        );
         if let Some(c) = self.remaining.get_mut(&height) {
             *c = c.saturating_sub(1);
         }
@@ -1538,9 +1637,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// 500 scanned blocks — a batch boundary, since a batch is 500
     /// heights).
     fn maybe_release(&mut self) -> Result<(), ScanError> {
-        // In the defence phase only the defence peers receive further
-        // requests — the other peers' batches are complete and their
-        // filters idle.
+        // In the defence phase the peers holding the defence load
+        // receive further requests — a peer that connected mid-pass
+        // holds no defence filter and has no batches.
         let active = if self.phase == 3 {
             self.defence_peers
                 .iter()
@@ -1567,12 +1666,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         if policy::reload_due(self.blocks_since_load, false) {
             // The split needs at least MIN_SCAN_PEERS peers. In the
-            // defence, `active` is the (small) defence set — the reload
-            // sizes against every live peer instead: the idle ones take
-            // the fresh partition too (harmless — they requested
-            // nothing). With a single live peer the defence is
-            // best-effort and the reload is skipped rather than failing
-            // the scan.
+            // defence, `active` is the defence-load set — the reload
+            // sizes against every live peer instead: a peer that
+            // connected mid-pass takes the fresh partition too
+            // (harmless — it requested nothing). With a single live
+            // peer the defence is best-effort and the reload is
+            // skipped rather than failing the scan.
             if self.phase == 3 {
                 let all = self.live_peers();
                 if all.len() >= policy::MIN_SCAN_PEERS {
