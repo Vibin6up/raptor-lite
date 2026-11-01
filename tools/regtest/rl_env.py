@@ -788,6 +788,11 @@ def cmd_mine(args):
     envj = require_env_json()
     addr = faucet_rpc(envj, "getnewaddress")
     hashes = faucet_rpc(envj, "generatetoaddress", n, addr)
+    # generatetoaddress returns when node0 has the block; the rest of the mesh
+    # takes a couple of seconds to relay it, and a wallet sync racing that
+    # window stops at the old tip (P3-B4-10). Wait for whole-mesh convergence,
+    # as _reorg_verb does.
+    all_nodes_agree(envj, "getbestblockhash", label="mine %d" % n)
     log("mined %d block(s); tip=%s" % (n, hashes[-1]))
     print("mined %d blocks; tip=%s" % (n, hashes[-1]), flush=True)
     return 0

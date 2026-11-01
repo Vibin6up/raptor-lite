@@ -234,6 +234,9 @@ fn sync(dir: &str, endpoints: &str) {
         SYNC_TIMEOUT,
         "--json",
     ]);
+    // Kept for red runs: the sync JSON names the height the wallet stopped at,
+    // so a mesh relay race (stale tip) is visible straight in the test output.
+    eprintln!("[e2e] sync --json: {}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(
         out.status.code(),
         Some(0),
