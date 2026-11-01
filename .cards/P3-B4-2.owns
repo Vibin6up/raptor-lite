@@ -1,0 +1,12 @@
+# P3-B4-2 — rl-core SPV runtime wiring (PLAN §5.2 startup sequence)
+
+crates/rl-core/src/**
+crates/rl-core/tests/queries.rs
+docs/spec/P1-CHECKLIST.md
+crates/rl-core/tests/runtime.rs
+.cards/P3-B4-2.owns
+Cargo.lock
+# the same-branch parent card's owns file lands in this branch's diff:
+.cards/P3-B4-1.owns
+# B4-2 consumes queries::map_balances (the #[allow(dead_code)] note in
+# queries.rs says "Drop this once B4-2 lands") — the allow is removed.

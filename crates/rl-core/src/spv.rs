@@ -1,0 +1,1158 @@
+//! SPV runtime wiring (P3-B4-2, PLAN §5.2).
+//!
+//! One SPV runtime inside [`crate::api::Core`] runs the startup sequence:
+//! 1. header sync (P2 `rl_spv::sync`),
+//! 2. SML to `tip − 8` (A1 `rl_spv::sml`),
+//! 3. sporks (A3 `rl_spv::sporks`),
+//! 4. best ChainLock + live mode (A2 `rl_spv::chainlock`),
+//! 5. filters + a scan from the wallet's scanned height or checkpoint (A4 `rl_spv::scan`),
+//! 6. mempool + isdlock (A5 `rl_spv::mempool`),
+//! 7. steady state (`pump`).
+//!
+//! The SPV side sits behind [`SpvSide`] and the wallet side behind
+//! [`WalletWatch`] (the B3-2 [`crate::broadcast::Broadcaster`] pattern:
+//! the caller supplies the implementation after `start`, tests supply
+//! in-memory fakes). This module maps SPV results into B1's
+//! [`LedgerEvent`]s (one SPV fact → one ledger event, each applied inside
+//! its own SQLite transaction), owns the [`WatchSet`] lifecycle (the
+//! wallet's gap window + unspent outpoints; it grows with them) and the
+//! own-tx rebroadcast registry (PLAN §5.9: rebroadcast on new connections
+//! until mined, drop 48 h after last sighting).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::network::Chain;
+use rl_primitives::tx::{OutPoint, RawTx, Txid};
+use rl_spv::bloom::policy::WatchSet;
+use rl_wallet::ledger::{Ledger, LedgerEvent};
+use tokio::sync::broadcast;
+
+use crate::api::{CoreError, CoreWarning, Event, SyncPhase, SyncProgress};
+use crate::broadcast::Broadcaster;
+use crate::queries::map_balances;
+use crate::wallet_runtime::CoreRuntime;
+
+/// PLAN §5.9: an own tx that went unseen for 48 h is dropped
+/// (`Dropped`, terminal — only a reorg can resurrect it).
+pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+// ---------------------------------------------------------------------------
+// errors + seams
+
+/// Errors from the SPV side or the wallet watch source. Typed end-to-end
+/// (AGENTS rule 5); hand-rolled — `thiserror` is not in rl-core's allowlist.
+#[derive(Clone, Debug)]
+pub enum SpvError {
+    /// A startup phase failed; `phase` names which one.
+    Phase {
+        phase: &'static str,
+        message: String,
+    },
+    /// The wallet watch source failed (derivation or store).
+    Watch(String),
+}
+
+impl std::fmt::Display for SpvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Phase { phase, message } => write!(f, "spv phase `{phase}` failed: {message}"),
+            Self::Watch(m) => write!(f, "wallet watch: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for SpvError {}
+
+/// Facts the SPV side reports to the runtime. Each maps to exactly one
+/// [`LedgerEvent`] (or an API warning / no-op) — see
+/// [`SpvRuntime::on_event`].
+#[derive(Clone, Debug)]
+pub enum SpvEvent {
+    /// New tip (initial header-sync result or steady state).
+    Tip {
+        /// Tip height.
+        height: u64,
+        /// Tip block hash (wire/internal byte order, AGENTS rule 7).
+        hash: Hash256,
+        /// Highest contiguous header with verified PoW (PLAN §5.5).
+        pow_verified_through: u64,
+        /// In-force ChainLock height, if any (≥ it ⇒ `Final`).
+        chainlocked_height: Option<u64>,
+    },
+    /// A reorg (PLAN §5.10): everything mined above the fork point rolls
+    /// back to `Pending`.
+    Reorg {
+        /// The fork point (height kept).
+        fork_height: u64,
+    },
+    /// A scan-delivered wallet tx (verified PMT) mined at `height`.
+    ScanTx {
+        /// The mined tx.
+        tx: RawTx,
+        /// Mined height.
+        height: u64,
+        /// The mining block hash.
+        block_hash: Hash256,
+    },
+    /// Scan defence disagreement (PLAN §5.8 missing-tx defence).
+    ScanWarning {
+        /// User-safe description (never secrets, AGENTS rule 8).
+        message: String,
+    },
+    /// The scan range completed cleanly.
+    ScanDone,
+    /// A peer relayed `tx` unconfirmed.
+    Seen {
+        /// The relayed tx.
+        tx: RawTx,
+        /// Distinct peers that have delivered it so far (2+ ⇒ `Pending`).
+        peers: u32,
+    },
+    /// A verified deterministic lock arrived for `txid`.
+    Locked { txid: Txid },
+    /// A tracked tx left the mempool (a verified merkleblock matched it).
+    Gone { txid: Txid },
+    /// A conflict: `txid` lost to `by` (typically a mined tx).
+    Conflict { txid: Txid, by: Txid },
+}
+
+/// Result of phase 1 (header sync, P2).
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderPhase {
+    /// The synced tip height.
+    pub tip: u64,
+    /// The tip block hash (wire/internal byte order).
+    pub hash: Hash256,
+    /// Highest contiguous header with verified PoW (PLAN §5.5).
+    pub pow_verified_through: u64,
+}
+
+/// Result of phase 4 (best ChainLock + live mode, A2).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClPhase {
+    /// The in-force ChainLock height (the ledger's `chainlocked_height`).
+    pub chainlocked_height: Option<u64>,
+    /// PLAN §5.7 live mode: the best verified CL is within
+    /// `CL_LIVE_WINDOW` of the tip.
+    pub live: bool,
+}
+
+/// Result of phase 5 (filters + scan, A4).
+#[derive(Clone, Debug)]
+pub struct ScanPhase {
+    /// The last fully-scanned height.
+    pub scanned: u64,
+    /// Events produced during the scan.
+    pub events: Vec<SpvEvent>,
+}
+
+/// Result of phase 6 (mempool + isdlock, A5).
+#[derive(Clone, Debug, Default)]
+pub struct MempoolPhase {
+    /// Events produced by the mempool request.
+    pub events: Vec<SpvEvent>,
+}
+
+/// The SPV side of the runtime: one method per startup phase, plus the
+/// steady-state pump and the watch-set growth hook.
+///
+/// All methods take `&self` (not `&mut self`) because the runtime holds
+/// the side as a shared `Arc<dyn SpvSide>` — the same shape as the
+/// existing [`Broadcaster`] seam. A production implementation keeps its
+/// own peer/chain state behind interior mutability and drives its tokio
+/// runtime internally (PLAN §4.5); the wiring under test stays
+/// single-threaded like B1's ledger.
+pub trait SpvSide: Send + Sync {
+    /// Phase 1: header sync to the best tip (PLAN §5.2 step 3).
+    fn headers(&self) -> Result<HeaderPhase, SpvError>;
+    /// Phase 2: SML from the last verified block to `tip − 8` (step 4).
+    /// Returns the last verified SML block height.
+    fn sml(&self, tip: u64) -> Result<u64, SpvError>;
+    /// Phase 3: `getsporks`, verify, cache (step 5).
+    fn sporks(&self) -> Result<(), SpvError>;
+    /// Phase 4: best ChainLock + live mode (step 6).
+    fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError>;
+    /// Phase 5: load filters + scan `[start ..= tip]` (step 7).
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError>;
+    /// Phase 6: `mempool` (+ isdlock verification) (step 8).
+    fn mempool(&self) -> Result<MempoolPhase, SpvError>;
+    /// Phase 7: one steady-state pump — new tips, txs, locks, isdlocks.
+    fn pump(&self) -> Vec<SpvEvent>;
+    /// The [`WatchSet`] grew (a new used address / new unspent outpoint):
+    /// `filteradd` the new elements and cover the extra range (A4).
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError>;
+}
+
+/// Wallet side of the runtime: the source of the [`WatchSet`] (PLAN §5.8 —
+/// hash160s of every derived pubkey in the gap window + our unspent
+/// outpoints). The production implementation reads CoreRuntime's gap
+/// policy + xpub/imported keys + the ledger's utxos; tests use fakes.
+/// `&self` because the side is a shared token that mutates the process
+/// slot, not the receiver.
+pub trait WalletWatch: Send + Sync {
+    /// Every watched element right now.
+    fn watch(&self) -> Result<WatchSet, SpvError>;
+    /// An address on `chain` at `index` is known-used: extend the gap
+    /// window (spec 13).
+    fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError>;
+}
+
+// ---------------------------------------------------------------------------
+// own-tx registry (PLAN §5.9)
+
+/// A broadcast we made: rebroadcast on new connections until mined,
+/// dropped 48 h after the last sighting.
+#[derive(Clone, Debug)]
+pub struct OwnTx {
+    /// The broadcast tx (bytes only — no key material, AGENTS rule 8).
+    pub tx: RawTx,
+    /// When we first broadcast it (unix seconds).
+    pub first_seen: u64,
+    /// Last time any peer relayed it back (the 48 h clock restarts here).
+    pub last_seen: u64,
+}
+
+/// Own-tx registry. B3-2's `Broadcaster` does the actual broadcasting;
+/// this owns the rebroadcast bookkeeping (which txs are still owed) and
+/// the 48 h drop (B4-2).
+#[derive(Default)]
+pub struct OwnTxs {
+    entries: HashMap<Txid, OwnTx>,
+}
+
+impl OwnTxs {
+    /// Record an own broadcast. Returns `true` when this is a new txid
+    /// (callers emit the `OwnBroadcast` ledger fact on new ones only).
+    pub fn register(&mut self, tx: &RawTx, now: u64) -> bool {
+        let id = tx.txid();
+        if self.entries.contains_key(&id) {
+            return false;
+        }
+        self.entries.insert(
+            id,
+            OwnTx {
+                tx: tx.clone(),
+                first_seen: now,
+                last_seen: now,
+            },
+        );
+        true
+    }
+
+    /// A peer relayed one of our txids back — the 48 h clock restarts.
+    pub fn mark_seen(&mut self, id: Txid, now: u64) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.last_seen = now;
+        }
+    }
+
+    /// The tx mined — stop rebroadcasting it.
+    pub fn mined(&mut self, id: Txid) {
+        self.entries.remove(&id);
+    }
+
+    /// `true` while `id` is still an unmined own tx.
+    pub fn is_tracked(&self, id: Txid) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    /// Every unmined own tx (the rebroadcast set, txid order not stable).
+    pub fn unmined(&self) -> Vec<(Txid, RawTx)> {
+        self.entries
+            .values()
+            .map(|e| (e.tx.txid(), e.tx.clone()))
+            .collect()
+    }
+
+    /// Own txs whose last sighting is ≥ [`OWN_DROP_SECS`] ago (PLAN §5.9).
+    pub fn due_for_drop(&self, now: u64) -> Vec<Txid> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| now.saturating_sub(e.last_seen) >= OWN_DROP_SECS)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Remove a dropped tx from the registry.
+    pub fn drop(&mut self, id: Txid) {
+        self.entries.remove(&id);
+    }
+
+    /// Number of tracked own txs.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether nothing is tracked.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the runtime
+
+/// The tip facts the runtime holds (drives the ledger `Tip` event and the
+/// `Gone → Mined` mapping).
+#[derive(Clone, Copy, Debug)]
+pub struct TipState {
+    /// Current tip height.
+    pub height: u64,
+    /// Current tip hash (wire/internal byte order).
+    pub hash: Hash256,
+    /// Highest contiguous header with verified PoW.
+    pub pow_verified_through: u64,
+    /// In-force ChainLock height.
+    pub chainlocked_height: Option<u64>,
+}
+
+impl TipState {
+    /// No tip yet (the runtime's initial state).
+    pub const fn empty() -> Self {
+        Self {
+            height: 0,
+            hash: Hash256::ZERO,
+            pow_verified_through: 0,
+            chainlocked_height: None,
+        }
+    }
+}
+
+/// One SPV runtime inside Core (PLAN §5.2).
+///
+/// Construction is one instance per running [`crate::api::Core`]: the SPV
+/// side behind [`SpvSide`] (in-memory fake in tests), the wallet side
+/// behind [`WalletWatch`], the broadcaster is B3-2's. Every ledger
+/// mutation goes through [`Ledger::apply`] (one SQLite transaction per
+/// event, B1); every applied event also emits `BalanceChanged` so the
+/// B4-1 query layer and the frozen api stay in sync.
+pub struct SpvRuntime {
+    chain: Chain,
+    side: Arc<dyn SpvSide>,
+    broadcaster: Option<Arc<dyn Broadcaster>>,
+    events: broadcast::Sender<Event>,
+    /// Unix-seconds clock (inject for the 48 h drop test); `Send` because
+    /// the runtime lives inside the process slot's `Mutex`.
+    clock: Box<dyn Fn() -> u64 + Send>,
+    started: bool,
+    next_phase: Phase,
+    tip: TipState,
+    /// Last SML-verified block height (phase 2 output).
+    sml_last: u64,
+    /// PLAN §5.7 live mode (phase 4 output).
+    cl_live: bool,
+    /// The current watch set (grows with the wallet, spec 13 + §5.8).
+    watch: WatchSet,
+    /// Own unmined txs (rebroadcast registry + 48 h drop).
+    own: OwnTxs,
+    /// Mempool txs we hold full bytes for — the `Gone → Mined` mapping.
+    mempool_txs: HashMap<Txid, RawTx>,
+    /// The wallet's ledger (`None` until a wallet exists; events still
+    /// drive tip state without it).
+    ledger: Option<Ledger>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Headers,
+    Sml,
+    Sporks,
+    Chainlock,
+    Scan,
+    Mempool,
+    Steady,
+}
+
+impl SpvRuntime {
+    /// Assemble a runtime. `clock` is unix seconds (inject for the 48 h
+    /// drop test). `ledger` is the wallet's ledger, opened by the caller
+    /// (`None` while no wallet exists — SPV facts still drive the tip,
+    /// they just skip the ledger until one appears).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        chain: Chain,
+        side: Arc<dyn SpvSide>,
+        broadcaster: Option<Arc<dyn Broadcaster>>,
+        events: broadcast::Sender<Event>,
+        clock: Box<dyn Fn() -> u64 + Send>,
+        ledger: Option<Ledger>,
+    ) -> Self {
+        Self {
+            chain,
+            side,
+            broadcaster,
+            events,
+            clock,
+            started: false,
+            next_phase: Phase::Headers,
+            tip: TipState::empty(),
+            sml_last: 0,
+            cl_live: false,
+            watch: WatchSet::default(),
+            own: OwnTxs::default(),
+            mempool_txs: HashMap::new(),
+            ledger,
+        }
+    }
+
+    // -- accessors ----------------------------------------------------------
+
+    /// The current tip facts.
+    pub fn tip(&self) -> TipState {
+        self.tip
+    }
+
+    /// The current watch set.
+    pub fn watch(&self) -> &WatchSet {
+        &self.watch
+    }
+
+    /// The own-tx registry.
+    pub fn own(&self) -> &OwnTxs {
+        &self.own
+    }
+
+    /// `true` once the startup sequence reached steady state.
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
+    /// Last SML-verified block height (phase 2 output).
+    pub fn sml_last(&self) -> u64 {
+        self.sml_last
+    }
+
+    /// PLAN §5.7 live mode (phase 4 output).
+    pub fn chainlock_live(&self) -> bool {
+        self.cl_live
+    }
+
+    // -- startup sequence (PLAN §5.2) ----------------------------------------
+
+    /// Run the remaining startup phases in PLAN §5.2 order:
+    /// headers → SML → sporks → ChainLock → scan → mempool → steady.
+    ///
+    /// Resumable: a failing phase is remembered and the next call retries
+    /// from there (the caller loops until `Ok`). `Event::Sync` transitions
+    /// are emitted as phases change. With an empty watch set the scan and
+    /// mempool phases are skipped (nothing to filter, nothing to observe)
+    /// and a warning is emitted — a wallet without addresses has no
+    /// unconfirmed txs to track.
+    pub fn startup(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
+        while !self.started {
+            match self.next_phase {
+                Phase::Headers => {
+                    self.emit_sync(SyncPhase::Headers, 0, 0);
+                    let h = self.side.headers().map_err(Self::map_side)?;
+                    self.tip = TipState {
+                        height: h.tip,
+                        hash: h.hash,
+                        pow_verified_through: h.pow_verified_through,
+                        chainlocked_height: None,
+                    };
+                    self.apply_ledger(&LedgerEvent::Tip {
+                        height: h.tip,
+                        pow_verified_through: h.pow_verified_through,
+                        chainlocked_height: None,
+                    })?;
+                    self.next_phase = Phase::Sml;
+                }
+                Phase::Sml => {
+                    self.sml_last = self.side.sml(self.tip.height).map_err(Self::map_side)?;
+                    self.next_phase = Phase::Sporks;
+                }
+                Phase::Sporks => {
+                    self.side.sporks().map_err(Self::map_side)?;
+                    self.next_phase = Phase::Chainlock;
+                }
+                Phase::Chainlock => {
+                    let cl = self
+                        .side
+                        .chainlock(self.tip.height)
+                        .map_err(Self::map_side)?;
+                    self.tip.chainlocked_height = cl.chainlocked_height;
+                    self.cl_live = cl.live;
+                    // Refresh the ledger's chain context with the pin.
+                    self.apply_ledger(&LedgerEvent::Tip {
+                        height: self.tip.height,
+                        pow_verified_through: self.tip.pow_verified_through,
+                        chainlocked_height: cl.chainlocked_height,
+                    })?;
+                    self.next_phase = Phase::Scan;
+                }
+                Phase::Scan => {
+                    self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
+                    let watch = wallet.watch().map_err(Self::map_side)?;
+                    self.watch = watch;
+                    if self.watch.is_empty() {
+                        let _ = self.events.send(Event::Warning(CoreWarning::Message(
+                            "no watched addresses: scan and mempool phases skipped".into(),
+                        )));
+                        self.next_phase = Phase::Steady;
+                        self.started = true;
+                        continue;
+                    }
+                    let start = self.scan_start();
+                    let sc = self.side.scan(&self.watch, start).map_err(Self::map_side)?;
+                    for ev in sc.events {
+                        self.on_event(ev)?;
+                    }
+                    self.next_phase = Phase::Mempool;
+                }
+                Phase::Mempool => {
+                    let mp = self.side.mempool().map_err(Self::map_side)?;
+                    for ev in mp.events {
+                        self.on_event(ev)?;
+                    }
+                    self.emit_sync(SyncPhase::SteadyState, self.tip.height, self.tip.height);
+                    self.next_phase = Phase::Steady;
+                    self.started = true;
+                }
+                Phase::Steady => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
+    /// PLAN §5.4 scan start: the wallet's oldest mined tx height, clamped
+    /// up to the newest embedded checkpoint (a fresh wallet starts at the
+    /// checkpoint; a restore never scans above its own data — the wallet
+    /// side refines this with the persisted birthday in a later card).
+    fn scan_start(&self) -> u64 {
+        let cp = match self.chain {
+            Chain::Mainnet => rl_spv::params::MAINNET.newest_checkpoint_height,
+            Chain::Regtest => rl_spv::params::REGTEST.newest_checkpoint_height,
+        };
+        let oldest = self
+            .ledger
+            .as_ref()
+            .and_then(|l| l.utxos().ok())
+            .and_then(|rows| rows.iter().filter_map(|u| u.height).min());
+        let start = match oldest {
+            Some(h) => h.min(cp),
+            None => cp,
+        };
+        start.max(1)
+    }
+
+    // -- steady state --------------------------------------------------------
+
+    /// One steady-state pump: drain the side's new facts and apply them.
+    pub fn pump(&mut self) -> Result<(), CoreError> {
+        for ev in self.side.pump() {
+            self.on_event(ev)?;
+        }
+        Ok(())
+    }
+
+    /// A new peer connected: rebroadcast every unmined own tx (PLAN §5.9).
+    /// Returns the number of txs successfully re-sent; a failed
+    /// rebroadcast is not fatal (the next connection retries).
+    pub async fn on_new_peer(&self) -> Result<u32, CoreError> {
+        let txs = self.own.unmined();
+        let mut n = 0u32;
+        if let Some(b) = &self.broadcaster {
+            for (id, tx) in &txs {
+                match b.broadcast(tx).await {
+                    Ok(_) => n += 1,
+                    Err(e) => {
+                        let _ = self
+                            .events
+                            .send(Event::Warning(CoreWarning::Message(format!(
+                                "rebroadcast {id}: {e}",
+                            ))));
+                    }
+                }
+            }
+        }
+        Ok(n)
+    }
+
+    /// The 48 h drop sweep (PLAN §5.9): own txs unseen for ≥
+    /// [`OWN_DROP_SECS`] move to `Dropped` (terminal) and leave the
+    /// registry. Returns their txids.
+    pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
+        let now = (self.clock)();
+        let due = self.own.due_for_drop(now);
+        for id in &due {
+            self.apply_ledger(&LedgerEvent::Dropped { txid: *id })?;
+            self.own.drop(*id);
+        }
+        Ok(due)
+    }
+
+    /// We broadcast `tx` (B3-2's `confirm` hands the signed tx over):
+    /// record the `OwnBroadcast` ledger fact and join the rebroadcast
+    /// registry. Re-registering an already-tracked txid is a no-op.
+    pub fn register_own(&mut self, tx: &RawTx) -> Result<(), CoreError> {
+        let now = (self.clock)();
+        let is_new = self.own.register(tx, now);
+        if is_new {
+            self.apply_ledger(&LedgerEvent::OwnBroadcast { tx: tx.clone() })?;
+        }
+        Ok(())
+    }
+
+    /// An address was used: extend the gap window (spec 13), refresh the
+    /// watch set and hand the grown set to the SPV side (`filteradd` +
+    /// cover the extra range, A4). Returns the elements added.
+    pub fn mark_address_used(
+        &mut self,
+        wallet: &impl WalletWatch,
+        internal: bool,
+        index: u32,
+    ) -> Result<Vec<WatchElement>, CoreError> {
+        wallet.mark_used(internal, index).map_err(Self::map_side)?;
+        let before = self.watch.clone();
+        let after = wallet.watch().map_err(Self::map_side)?;
+        let added = diff_watch(&before, &after);
+        self.watch = after;
+        if !added.is_empty() {
+            self.side
+                .extend_watch(&self.watch)
+                .map_err(Self::map_side)?;
+        }
+        Ok(added)
+    }
+
+    /// Feed one SPV fact: map it to a [`LedgerEvent`], apply it to the
+    /// ledger (if one exists), and emit the matching API events.
+    ///
+    /// `Gone{txid}` maps to `Mined` only when the runtime holds the full
+    /// bytes from its `Seen` cache (height/block hash = current tip);
+    /// otherwise it is a no-op — the scanner confirms such txs at scan
+    /// time. A `Tip` that goes backwards (lower height, or a different
+    /// hash at the same height) rolls the ledger back to the fork first:
+    /// a side that omits the explicit `Reorg` cannot push the ledger past
+    /// an abandoned chain.
+    pub fn on_event(&mut self, ev: SpvEvent) -> Result<(), CoreError> {
+        match ev {
+            SpvEvent::Tip {
+                height,
+                hash,
+                pow_verified_through,
+                chainlocked_height,
+            } => {
+                let reorg = self.tip.height > 0
+                    && (height < self.tip.height
+                        || (height == self.tip.height && hash != self.tip.hash));
+                self.tip = TipState {
+                    height,
+                    hash,
+                    pow_verified_through,
+                    chainlocked_height,
+                };
+                if reorg {
+                    self.apply_ledger(&LedgerEvent::Reorg {
+                        fork_height: height,
+                    })?;
+                }
+                self.apply_ledger(&LedgerEvent::Tip {
+                    height,
+                    pow_verified_through,
+                    chainlocked_height,
+                })?;
+                let _ = self.events.send(Event::Tip {
+                    height: height as u32,
+                    hash,
+                    chainlocked: chainlocked_height == Some(height),
+                });
+                self.emit_sync(SyncPhase::SteadyState, height, height);
+            }
+            SpvEvent::Reorg { fork_height } => {
+                if fork_height < self.tip.height {
+                    self.tip.height = fork_height;
+                }
+                self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
+            }
+            SpvEvent::ScanTx {
+                tx,
+                height,
+                block_hash,
+            } => {
+                // A scan-delivered tx is mined by definition; it also
+                // settles any own broadcast of the same txid.
+                self.own.mined(tx.txid());
+                self.apply_ledger(&LedgerEvent::Mined {
+                    tx,
+                    height,
+                    block_hash,
+                })?;
+            }
+            SpvEvent::Seen { tx, peers } => {
+                let id = tx.txid();
+                self.mempool_txs.insert(id, tx.clone());
+                self.own.mark_seen(id, (self.clock)());
+                self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
+            }
+            SpvEvent::Locked { txid } => {
+                self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+            }
+            SpvEvent::Gone { txid } => {
+                if let Some(tx) = self.mempool_txs.remove(&txid) {
+                    self.own.mined(txid);
+                    self.apply_ledger(&LedgerEvent::Mined {
+                        tx,
+                        height: self.tip.height,
+                        block_hash: self.tip.hash,
+                    })?;
+                }
+            }
+            SpvEvent::Conflict { txid, by } => {
+                self.apply_ledger(&LedgerEvent::Conflict { txid, by })?;
+            }
+            SpvEvent::ScanWarning { message } => {
+                let _ = self
+                    .events
+                    .send(Event::Warning(CoreWarning::Message(message)));
+            }
+            SpvEvent::ScanDone => {}
+        }
+        Ok(())
+    }
+
+    // -- plumbing ------------------------------------------------------------
+
+    /// Apply a ledger event (when a wallet exists) and emit the balance
+    /// movement so the B4-1 query layer and the frozen api stay current.
+    fn apply_ledger(&mut self, ev: &LedgerEvent) -> Result<(), CoreError> {
+        if let Some(l) = &mut self.ledger {
+            l.apply(ev).map_err(map_ledger)?;
+            let b = l.balances().map_err(map_ledger)?;
+            let _ = self.events.send(Event::BalanceChanged(map_balances(b)));
+        }
+        Ok(())
+    }
+
+    fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64) {
+        let _ = self.events.send(Event::Sync(SyncProgress {
+            phase,
+            height: height as u32,
+            target_height: target as u32,
+            peers: 0,
+            eta_secs: None,
+        }));
+    }
+
+    fn map_side(e: SpvError) -> CoreError {
+        CoreError::Other(e.to_string())
+    }
+}
+
+fn map_ledger(e: impl std::fmt::Display) -> CoreError {
+    CoreError::Other(e.to_string())
+}
+
+impl std::fmt::Debug for SpvRuntime {
+    /// Redacted (AGENTS rule 8): state flags only — no txs, keys, hashes
+    /// or watch-set contents.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpvRuntime")
+            .field("chain", &self.chain)
+            .field("started", &self.started)
+            .field("next_phase", &self.next_phase)
+            .field("tip_height", &self.tip.height)
+            .field("sml_last", &self.sml_last)
+            .field("cl_live", &self.cl_live)
+            .field("watch_len", &self.watch.len())
+            .field("own_len", &self.own.len())
+            .field("mempool_cached", &self.mempool_txs.len())
+            .field("ledger", &self.ledger.is_some())
+            .finish()
+    }
+}
+
+/// A newly added watch-set element (growth reporting for `mark_address_used`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchElement {
+    /// A new hash160 (gap window grew, spec 13).
+    Hash160(Hash160),
+    /// A new unspent outpoint to track.
+    OutPoint(OutPoint),
+}
+
+/// Elements present in `after` but not in `before`.
+fn diff_watch(before: &WatchSet, after: &WatchSet) -> Vec<WatchElement> {
+    let mut out = Vec::new();
+    for h in &after.hash160s {
+        if !before.hash160s.contains(h) {
+            out.push(WatchElement::Hash160(*h));
+        }
+    }
+    for o in &after.outpoints {
+        if !before.outpoints.contains(o) {
+            out.push(WatchElement::OutPoint(*o));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// the production wiring (in-slot free functions)
+
+/// Unix seconds since epoch; `0` on the (practically unreachable) pre-epoch
+/// path.
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Wire the SPV side for the running core (PLAN §5.2; the P3-B4-2 seam).
+/// Like [`crate::core::set_broadcaster`], the caller supplies the
+/// implementation after `start` — production drives the real `rl-spv`
+/// modules, tests install an in-memory fake. The runtime itself is
+/// built lazily on the first `spv_*` call (so the wallet db, if any,
+/// is already open).
+pub fn set_spv_side(side: Arc<dyn SpvSide>) -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        rt.spv_side = Some(side);
+        Ok(())
+    })
+}
+
+/// Build the runtime inside the slot if `set_spv_side` was called and
+/// none exists yet (opens the wallet's ledger when a wallet is open).
+///
+/// The wired broadcaster is wrapped in [`RecordingBroadcaster`] so an own
+/// broadcast made through `Core::confirm` (frozen api.rs) flows into the
+/// registry + ledger `OwnBroadcast` fact without a surface change. The
+/// wrap happens once (this function runs only while `rt.spv` is `None`),
+/// and only when an SPV side is actually wired — a B3-2-only core never
+/// sees the wrapper and behaves exactly as before.
+fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
+    if rt.spv.is_some() {
+        return Ok(());
+    }
+    let side = rt
+        .spv_side
+        .clone()
+        .ok_or_else(|| CoreError::Other("no spv side wired (call rl_core::set_spv_side)".into()))?;
+    let ledger = match rt.db.as_ref() {
+        Some(db) => Some(
+            Ledger::open(db.path(), rt.params)
+                .map_err(|e| CoreError::Other(format!("spv runtime ledger open: {e}")))?,
+        ),
+        None => None,
+    };
+    // Wrap the broadcaster exactly once so confirm's broadcasts register.
+    let broadcaster = match rt.broadcaster.take() {
+        Some(raw) => {
+            let wrapped: Arc<dyn Broadcaster> = Arc::new(RecordingBroadcaster::new(raw));
+            rt.broadcaster = Some(wrapped.clone());
+            Some(wrapped)
+        }
+        None => None,
+    };
+    rt.spv = Some(SpvRuntime::new(
+        rt.cfg.network,
+        side,
+        broadcaster,
+        rt.events.clone(),
+        Box::new(unix_now),
+        ledger,
+    ));
+    Ok(())
+}
+
+/// The production wallet-watch source: gap window (both chains) over the
+/// xpub's derived addresses (or the imported keys), plus every unspent
+/// outpoint in the ledger (PLAN §5.8).
+pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
+    use rl_primitives::address::Address;
+
+    let mut ws = WatchSet::default();
+    let mut push = |addr: &str| -> Result<(), SpvError> {
+        match Address::parse(addr, &rt.params) {
+            Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => {
+                if !ws.hash160s.contains(&h) {
+                    ws.hash160s.push(h);
+                }
+                Ok(())
+            }
+            // Bech32 is dormant on RTM (No-SegWit, ADR-0004): nothing to
+            // watch there.
+            Ok(Address::Bech32 { .. }) => Ok(()),
+            Err(e) => Err(SpvError::Watch(e.to_string())),
+        }
+    };
+
+    if let Some(wo) = &rt.watch_only {
+        for internal in [false, true] {
+            for idx in rt.gap.window(internal) {
+                let addr = wo
+                    .address(internal, idx, &rt.params)
+                    .map_err(|e| SpvError::Watch(e.to_string()))?;
+                push(&addr)?;
+            }
+        }
+    }
+    if let Some(acc) = &rt.imported {
+        for addr in acc
+            .addresses(&rt.params)
+            .map_err(|e| SpvError::Watch(e.to_string()))?
+        {
+            push(&addr)?;
+        }
+    }
+
+    if let Some(db) = rt.db.as_ref() {
+        match Ledger::open(db.path(), rt.params) {
+            Ok(l) => {
+                let utxos = l.utxos().map_err(|e| SpvError::Watch(e.to_string()))?;
+                for u in utxos {
+                    if u.spent_by.is_none() {
+                        let op = OutPoint {
+                            txid: u.txid,
+                            vout: u.vout,
+                        };
+                        if !ws.outpoints.contains(&op) {
+                            ws.outpoints.push(op);
+                        }
+                    }
+                }
+            }
+            Err(e) => return Err(SpvError::Watch(e.to_string())),
+        }
+    }
+    Ok(ws)
+}
+
+/// Run the PLAN §5.2 startup sequence against the running core
+/// (headers → SML → sporks → ChainLock → scan → mempool → steady).
+pub fn spv_startup() -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let wallet = RuntimeWatch;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.startup(&wallet)
+    })
+}
+
+/// One steady-state pump (phase 7).
+pub fn spv_pump() -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.pump()
+    })
+}
+
+/// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).
+///
+/// The rebroadcast set, broadcaster and event sender are cloned out of the
+/// slot first — the broadcaster call may await, so the slot guard must not
+/// outlive the synchronous part.
+pub async fn spv_on_new_peer() -> Result<u32, CoreError> {
+    let (txs, b, events) = crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_ref()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        Ok((
+            spv.own.unmined(),
+            rt.broadcaster.clone(),
+            spv.events.clone(),
+        ))
+    })?;
+    let mut n = 0u32;
+    if let Some(b) = &b {
+        for (id, tx) in &txs {
+            match b.broadcast(tx).await {
+                Ok(_) => n += 1,
+                Err(e) => {
+                    let _ = events.send(Event::Warning(CoreWarning::Message(format!(
+                        "rebroadcast {id}: {e}",
+                    ))));
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// The 48 h drop sweep; returns the txids dropped.
+pub fn spv_tick() -> Result<Vec<Txid>, CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.tick()
+    })
+}
+
+/// Mark an address used: extend the gap window and hand the grown watch
+/// set to the SPV side (spec 13 + A4 `filteradd`). Returns what was added.
+pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElement>, CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let wallet = RuntimeWatch;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.mark_address_used(&wallet, internal, index)
+    })
+}
+
+/// Record an own broadcast (called by B3-2's `confirm` once a signed tx
+/// is handed to the broadcaster): ledger `OwnBroadcast` + rebroadcast
+/// registry. Errors are a soft fail (the send itself already succeeded);
+/// callers log the warning.
+pub(crate) fn spv_register_own(tx: &RawTx) {
+    if let Err(e) = crate::core::with_runtime(|rt| {
+        if rt.spv.is_none() && rt.spv_side.is_none() {
+            return Ok(()); // no SPV wiring: B3-2 behaviour unchanged
+        }
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.register_own(tx)
+    }) {
+        // No slot / no core — nothing to record; the tx is still broadcast.
+        eprintln!("spv_register_own: {e}");
+    }
+}
+
+/// The production [`WalletWatch`]: a zero-sized token; it reads the
+/// slot's runtime via the helpers above.
+pub(crate) struct RuntimeWatch;
+
+impl WalletWatch for RuntimeWatch {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        crate::core::with_runtime(|rt| watch_set(rt).map_err(|e| CoreError::Other(e.to_string())))
+            .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+
+    fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
+        crate::core::with_runtime(|rt| {
+            rt.gap.mark_used(internal, index);
+            Ok(())
+        })
+        .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+}
+
+/// Broadcaster decorator: forwards to the inner broadcaster and records
+/// successful own broadcasts into the SPV runtime (ledger `OwnBroadcast`
+/// fact + rebroadcast registry, PLAN §5.9). This is how `Core::confirm`
+/// (frozen api.rs) feeds the runtime without a surface change.
+///
+/// The registration re-acquires the process slot — safe because callers
+/// (`confirm`, `spv_on_new_peer`) always drop the guard before awaiting
+/// the broadcast.
+pub struct RecordingBroadcaster {
+    inner: Arc<dyn Broadcaster>,
+}
+
+impl RecordingBroadcaster {
+    /// Wrap `inner`.
+    pub fn new(inner: Arc<dyn Broadcaster>) -> Self {
+        Self { inner }
+    }
+}
+
+impl std::fmt::Debug for RecordingBroadcaster {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordingBroadcaster")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Broadcaster for RecordingBroadcaster {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let id = self.inner.broadcast(tx).await?;
+            // Own broadcast fact + rebroadcast registry (soft-fail: the
+            // broadcast itself already succeeded).
+            spv_register_own(tx);
+            Ok(id)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_txs_drop_after_48h_but_not_before() {
+        let mut own = OwnTxs::default();
+        let t = minimal_tx();
+        assert!(own.register(&t, 1000));
+        assert!(!own.register(&t, 2000)); // re-register is a no-op
+        assert_eq!(
+            own.due_for_drop(1000 + OWN_DROP_SECS - 1),
+            Vec::<Txid>::new()
+        );
+        assert_eq!(own.due_for_drop(1000 + OWN_DROP_SECS), vec![t.txid()]);
+        own.drop(t.txid());
+        assert!(own.is_empty());
+    }
+
+    #[test]
+    fn own_txs_mined_stops_tracking() {
+        let t = minimal_tx();
+        let mut own = OwnTxs::default();
+        own.register(&t, 1);
+        assert!(own.is_tracked(t.txid()));
+        own.mined(t.txid());
+        assert!(!own.is_tracked(t.txid()));
+        assert!(own.unmined().is_empty());
+    }
+
+    #[test]
+    fn diff_watch_reports_new_elements_only() {
+        let h1 = Hash160::of(&[7u8; 20]);
+        let h2 = Hash160::of(&[8u8; 20]);
+        let o = OutPoint {
+            txid: Hash256::of(&[9u8; 32]),
+            vout: 1,
+        };
+        let before = WatchSet {
+            hash160s: vec![h1],
+            outpoints: vec![o],
+        };
+        let after = WatchSet {
+            hash160s: vec![h1, h2],
+            outpoints: vec![o],
+        };
+        let added = diff_watch(&before, &after);
+        assert_eq!(added, vec![WatchElement::Hash160(h2)]);
+    }
+
+    /// A minimal decodable tx: n32bitVersion `1` (version 1, type 0), no
+    /// inputs, one zero-sat empty-script output, locktime 0.
+    fn minimal_tx() -> RawTx {
+        use rl_primitives::encoding::{Decodable, Decoder};
+        let mut b = Vec::new();
+        b.extend_from_slice(&1u32.to_le_bytes()); // n32bitVersion = 1
+        b.push(0); // varint input count = 0
+        b.push(1); // varint output count = 1
+        b.extend_from_slice(&0i64.to_le_bytes()); // 0 sat
+        b.push(0); // empty scriptPubKey
+        b.extend_from_slice(&0u32.to_le_bytes()); // locktime
+        RawTx::decode(&mut Decoder::new(&b)).expect("minimal tx decodes")
+    }
+}

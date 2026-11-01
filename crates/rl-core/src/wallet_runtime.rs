@@ -44,7 +44,7 @@ const CHAIN_INTERNAL: i64 = 1;
 
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
-    cfg: CoreConfig,
+    pub(crate) cfg: CoreConfig,
     pub(crate) params: Params,
     /// `<data_dir>/<chain>` (e.g. `~/.local/share/raptorlite/regtest`).
     chain_dir: PathBuf,
@@ -56,7 +56,7 @@ pub(crate) struct CoreRuntime {
     /// HD keychain rebuilt from the vault mnemonic (B2); `None` while locked.
     pub(crate) keychain: Option<Keychain>,
     /// WIF-imported keys (B2 pseudo-account, via B3); `None` while locked.
-    imported: Option<ImportedAccount>,
+    pub(crate) imported: Option<ImportedAccount>,
     /// Gap policy for the default account; feeds the scan window P3 wires.
     pub(crate) gap: GapPolicy,
     /// Drafts awaiting `confirm` (api.rs row 553 → 567): id → inputs +
@@ -70,7 +70,7 @@ pub(crate) struct CoreRuntime {
     pub(crate) broadcaster: Option<Arc<dyn crate::broadcast::Broadcaster>>,
     // Public material (survives lock — rebuildable from the xpub row).
     /// Account-xpub derived addresses (valid while locked).
-    watch_only: Option<WatchOnly>,
+    pub(crate) watch_only: Option<WatchOnly>,
     /// The open wallet database (B1) — `None` until a wallet exists.
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
@@ -78,8 +78,14 @@ pub(crate) struct CoreRuntime {
     /// Broadcast event stream (initial sync state published on start).
     /// Receiver-side (`Core::subscribe`) lands with P3-B4; the sender is
     /// needed now for the first sync state (PLAN §5.2) and P3-B3 broadcasts.
-    #[allow(dead_code)]
-    events: broadcast::Sender<Event>,
+    pub(crate) events: broadcast::Sender<Event>,
+    /// The SPV side the runtime drives (PLAN §5.2, P3-B4-2); wired via
+    /// [`crate::spv::set_spv_side`] after `start` (same seam as the
+    /// broadcaster).
+    pub(crate) spv_side: Option<std::sync::Arc<dyn crate::spv::SpvSide>>,
+    /// The built SPV runtime (lazy: first `spv_*` call); `None` while no
+    /// SPV side is wired.
+    pub(crate) spv: Option<crate::spv::SpvRuntime>,
 }
 
 impl fmt::Debug for CoreRuntime {
@@ -104,6 +110,8 @@ impl fmt::Debug for CoreRuntime {
             .field("watch_only", &self.watch_only.is_some())
             .field("drafts", &self.drafts.len())
             .field("broadcaster", &self.broadcaster.is_some())
+            .field("spv_side", &self.spv_side.is_some())
+            .field("spv", &self.spv.as_ref().map(|s| s.tip().height))
             .finish()
     }
 }
@@ -143,6 +151,8 @@ impl CoreRuntime {
             db,
             wallet_name,
             events,
+            spv_side: None,
+            spv: None,
         })
     }
 

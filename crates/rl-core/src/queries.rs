@@ -61,10 +61,9 @@ fn map_status(s: LedgerStatus) -> TxStatus {
 /// `confirmed_sats`, Pending → `unconfirmed_sats`, Locked →
 /// `future_locked_sats`. The ledger's `instant` subtotal rides inside
 /// Available — the api struct has no field for it.
-/// P3-B4-2 (snapshot, row 497) consumes this map; the mapping itself is
-/// unit-tested below. `allow` (not `expect`): the test build uses it, so
-/// an expectation would go unfulfilled there. Drop this once B4-2 lands.
-#[allow(dead_code)]
+/// Consumed by P3-B4-2's SPV runtime (`spv::SpvRuntime` emits
+/// `BalanceChanged` after every applied ledger event) and by the unit
+/// test below.
 pub(crate) fn map_balances(b: rl_wallet::ledger::Balances) -> crate::api::Balances {
     crate::api::Balances {
         confirmed_sats: b.available,
