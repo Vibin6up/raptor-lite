@@ -33,7 +33,7 @@
 //! see are listed under `details.pre_range_spends`); non-zero on mismatch or
 //! an operational error.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::bip32::{DerivationPath, Xpub};
@@ -167,6 +167,74 @@ fn p2pkh_script(h: Hash160) -> Vec<u8> {
     s.push(0x88);
     s.push(0xAC);
     s
+}
+
+/// Number of items Core tests for one transaction in
+/// `CBloomFilter::IsRelevantAndUpdate` (src/bloom.cpp:210 @458a069): the txid
+/// (1), then per input its prevout (1) plus every scriptSig data push, and
+/// per output every scriptPubKey data push. A tx matches if *any* item
+/// matches, so this count is what turns a filter's per-item false-positive
+/// rate into a per-tx rate — the P3-A4-8 sizing target.
+fn core_item_count(tx: &RawTx) -> usize {
+    let mut items = 1usize; // the tx hash itself
+    for vin in &tx.inputs {
+        items += 1; // the input's prevout
+        items += script_data_pushes(&vin.script_sig);
+    }
+    for vout in &tx.outputs {
+        items += script_data_pushes(&vout.script);
+    }
+    items
+}
+
+/// Non-empty data pushes in a script — exactly the items
+/// `CBloomFilter::CheckScript` tests (src/bloom.cpp:122 @458a069): one per
+/// `GetOp` with non-empty data, stopping on a malformed or truncated push
+/// (Core's `GetOp` failure breaks the loop).
+fn script_data_pushes(script: &[u8]) -> usize {
+    let mut items = 0usize;
+    let mut i = 0usize;
+    while i < script.len() {
+        let op = script[i];
+        i += 1;
+        let (n, consumed) = match op {
+            0x01..=0x4b => (op as usize, 0usize),
+            0x4c => match le_len(script, i, 1) {
+                Some(v) => (v, 1),
+                None => return items,
+            },
+            0x4d => match le_len(script, i, 2) {
+                Some(v) => (v, 2),
+                None => return items,
+            },
+            0x4e => match le_len(script, i, 3) {
+                Some(v) => (v, 3),
+                None => return items,
+            },
+            _ => (0, 0),
+        };
+        i += consumed;
+        if n > 0 {
+            if i + n > script.len() {
+                return items; // data runs past the script end — GetOp fails
+            }
+            i += n;
+            items += 1;
+        }
+    }
+    items
+}
+
+/// Little-endian length of up to 3 bytes at `i`; `None` if truncated.
+fn le_len(script: &[u8], i: usize, nbytes: usize) -> Option<usize> {
+    if i + nbytes > script.len() {
+        return None;
+    }
+    let mut v = 0usize;
+    for (k, b) in script[i..i + nbytes].iter().enumerate() {
+        v |= (*b as usize) << (8 * k);
+    }
+    Some(v)
 }
 
 fn build_watched(a: &Args) -> Result<Vec<Watched>, Box<dyn std::error::Error>> {
@@ -349,10 +417,12 @@ impl ScanPeer for LoggingPeer {
     fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
         let r = self.inner.load_filter(filter);
         eprintln!(
-            "[probe] {} @ {:5.1}s filterload {}",
+            "[probe] {} @ {:5.1}s filterload {} ({} bytes, {} hash funcs)",
             self.name,
             self.t0.elapsed().as_secs_f64(),
-            if r.is_ok() { "ok" } else { "ERR" }
+            if r.is_ok() { "ok" } else { "ERR" },
+            filter.data().len(),
+            filter.n_hash_funcs()
         );
         r
     }
@@ -772,6 +842,25 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         }
     }
 
+    // Item census over the delivered txs (P3-A4-8): how many items Core
+    // tests per tx — the population the filters actually screened.
+    let item_counts: Vec<usize> = txs
+        .iter()
+        .map(|(_, _, _, tx)| core_item_count(tx))
+        .collect();
+    let items_sum: usize = item_counts.iter().sum();
+    let mut sorted_items = item_counts.clone();
+    sorted_items.sort_unstable();
+    let items_median = sorted_items
+        .get(sorted_items.len() / 2)
+        .copied()
+        .unwrap_or(0);
+    let items_max = sorted_items.last().copied().unwrap_or(0);
+    let mut items_hist: BTreeMap<usize, usize> = BTreeMap::new();
+    for c in &item_counts {
+        *items_hist.entry(*c).or_insert(0) += 1;
+    }
+
     // Bloom figures: recompute the initial load with the same seed the
     // scanner used in `new`, so the shares are identical to what was sent.
     let watch_stats = WatchSet {
@@ -913,6 +1002,33 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             "partitions": n_peers,
             "reloads": reloads,
             "fp_observed": fp,
+            "load_traces": scanner
+                .load_traces()
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "peer": t.peer,
+                        "elements": t.elements,
+                        "bytes": t.bytes,
+                        "hashes": t.n_hash_funcs,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "filteradds_since_load": scanner.filteradds_since_load().to_vec(),
+            "items_per_tx": {
+                "n": item_counts.len(),
+                "avg": if item_counts.is_empty() {
+                    0.0
+                } else {
+                    items_sum as f64 / item_counts.len() as f64
+                },
+                "median": items_median,
+                "max": items_max,
+                "hist": items_hist
+                    .iter()
+                    .map(|(c, n)| serde_json::json!({"items": c, "txs": n}))
+                    .collect::<Vec<_>>(),
+            },
         },
         "details": {
             "range": {"from": args.from, "to": scan_to},

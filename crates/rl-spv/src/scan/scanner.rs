@@ -235,6 +235,21 @@ struct Expectation {
     requeued: bool,
 }
 
+/// One recorded filter load (P3-A4-8): what a share's filter was sized
+/// for and what it actually is on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadTrace {
+    /// The peer the filter was loaded onto (peer index).
+    pub peer: usize,
+    /// Element count the constructor was given — the share's padded
+    /// element count (≥ [`super::super::bloom::policy::MIN_SCAN_FILTER_ELEMENTS`]).
+    pub elements: u32,
+    /// Filter data size in bytes ([`BloomFilter::data`](super::super::bloom::BloomFilter::data) length).
+    pub bytes: u32,
+    /// Hash functions per element ([`BloomFilter::n_hash_funcs`](super::super::bloom::BloomFilter::n_hash_funcs)).
+    pub n_hash_funcs: u32,
+}
+
 /// The hardened scan pipeline (P3-A4-3). See the module docs for the
 /// behaviour contract.
 ///
@@ -330,6 +345,15 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// skipped — the scan is done and there is no later pass to retry
     /// it from).
     defense_done: bool,
+    /// Per peer: `filteradd`s sent since that peer's most recent
+    /// [`Self::reload`] — a small wallet adds only a few before the next
+    /// reload; each nudges the filter's realized rate slightly higher (more
+    /// cover), never lower (P3-A4-8).
+    filteradds_since_load: Vec<u64>,
+    /// Every filter load recorded in order: one entry per peer per
+    /// reload. Probes and tests read this to verify a filter's size
+    /// against its false-positive budget (P3-A4-8).
+    load_traces: Vec<LoadTrace>,
     /// The defence's re-scanning peers (the second peer, plus the third
     /// if a disagreement triggers it).
     defence_peers: Vec<usize>,
@@ -414,6 +438,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             max_requested: start.saturating_sub(1),
             grow_pending: None,
             defense_done: false,
+            filteradds_since_load: vec![0u64; n],
+            load_traces: Vec::new(),
             defence_peers: Vec::new(),
             third_peer: None,
             warned: HashSet::new(),
@@ -458,6 +484,22 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     #[must_use]
     pub fn filter_loads(&self) -> u64 {
         self.filter_loads
+    }
+
+    /// Every filter load recorded so far (one entry per peer per reload),
+    /// in send order: the sizing element count, wire bytes and hash
+    /// functions of what each peer's filter actually is (P3-A4-8).
+    #[must_use]
+    pub fn load_traces(&self) -> &[LoadTrace] {
+        &self.load_traces
+    }
+
+    /// Per peer: `filteradd`s sent since that peer's most recent filter
+    /// load — the budget a filter's sizing headroom must cover before the
+    /// next reload (P3-A4-8).
+    #[must_use]
+    pub fn filteradds_since_load(&self) -> &[u64] {
+        &self.filteradds_since_load
     }
 
     /// Heights whose [`ScanEvent::Progress`] was emitted (sorted).
@@ -844,7 +886,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         for &i in &self.live_peers() {
             match self.peers[i].add_elements(&added) {
-                Ok(()) => {}
+                Ok(()) => {
+                    self.filteradds_since_load[i] += added.len() as u64;
+                }
                 // Session died between the liveness check and the send
                 // — `retire_dead` retires it; the remaining peers still
                 // receive the element.
@@ -958,7 +1002,18 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         let filters = load.filters();
         for (k, &i) in ids.iter().enumerate() {
             match self.peers[i].load_filter(&filters[k]) {
-                Ok(()) => {}
+                Ok(()) => {
+                    // Record what this peer's filter actually is (P3-A4-8):
+                    // the sizing element count plus the wire size and
+                    // hash-function count, and reset its filteradd counter.
+                    self.load_traces.push(LoadTrace {
+                        peer: i,
+                        elements: load.shares[k].element_count() as u32,
+                        bytes: filters[k].data().len() as u32,
+                        n_hash_funcs: filters[k].n_hash_funcs(),
+                    });
+                    self.filteradds_since_load[i] = 0;
+                }
                 // A peer that dies mid-load cannot confirm new heights
                 // anyway — skip its share; `retire_dead` re-partitions
                 // across what remains (a fresh load replaces this one).

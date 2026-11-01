@@ -317,3 +317,22 @@ Update (2026-10-31, card P3-Q1): the whitelist was removed from
         construction workaround is no longer needed.
         `rl-spv::sml::wire_commitment_to_special` keeps its own structural
         parser (left unchanged, per P3-Q1 scope).
+
+### 2026-10-31 — scan filter sizing: spec's "2 % fp rate" is a per-tx budget, not a per-element rate (card: P3-A4-8)
+Spec:  docs/spec/11-bloom.md (§5.8) — "a 2 % fp rate costs well under one extra tx per block".
+        P3-A4-2's implementation applied the 2 % per filter ELEMENT
+        (`BloomFilter::new(element_count, 0.02)`).
+Core:  `src/bloom.cpp:210 @458a069` — `IsRelevantAndUpdate` tests the txid, every
+        input prevout, every scriptSig push and every scriptPubKey push; a tx
+        matches if ANY item matches. Measured mainnet 208900–209400 (4,626 txs):
+        mean 79.9 / median 21 / max 2068 items per tx, so a per-element 2 % rate
+        false-positives ~100 % of txs per pass: the 6,101-block probe (P3-A4-6)
+        delivered 98 % of its range (50,511/≈51,600 txs; 2 % would be ≈1,030).
+Action: `rl_spv::bloom::policy` now sizes scan filters for a 2 % **per-tx** budget:
+        per-element rate `1-(1-0.02)^(1/(n_shares·TYPICAL_ITEMS_PER_TX))` with
+        `TYPICAL_ITEMS_PER_TX = 80` (measured mean) plus `FILTERADD_HEADROOM = 16`
+        elements of constructor headroom for the filteradds expected before the
+        next 500-block reload; `Share::filter_default` is replaced by
+        `Share::scan_filter`, and `ScanLoad::filters` uses the derived rate.
+        `BloomFilter::new`'s formula and the bloom vectors are unchanged (the
+        vectors pin the constructor, not the policy's (n, p) choice).
