@@ -1166,9 +1166,10 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
             .count(),
         1
     );
-    // Fresh filter on the live peers in pass 2 and again in the missing-tx
-    // defence (which reloads the whole live set with a fresh partition):
-    // three loads per peer, each with a new nTweak; the pass-2 range
+    // Fresh filter on the live peers in pass 2; the missing-tx defence
+    // then reloads only its second peer (b) — with the FULL element set,
+    // not a fresh disjoint split (P3-A4-11) — so b takes three loads,
+    // each with a new nTweak, while a stays idle; the pass-2 range
     // starts at the mint height (3), and only the defence's second peer
     // (b) re-requests batches.
     {
@@ -1176,10 +1177,15 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
         // would self-deadlock (temporaries live to end of statement;
         // std::sync::Mutex is not reentrant).
         let g = alog.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "a: pass 1 + pass 2 + defence");
-        for w in g.filters.windows(2) {
-            assert_ne!(w[0], w[1], "a: every load uses a fresh tweak");
-        }
+        assert_eq!(
+            g.filters.len(),
+            2,
+            "a: pass 1 + pass 2 (idle in the defence)"
+        );
+        assert_ne!(
+            g.filters[0], g.filters[1],
+            "a: every load uses a fresh tweak"
+        );
         assert_eq!(
             g.requested[0],
             (0..8).collect::<Vec<_>>(),
@@ -1198,7 +1204,11 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
     }
     {
         let g = blog.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "b: pass 1 + pass 2 + defence");
+        assert_eq!(
+            g.filters.len(),
+            3,
+            "b: pass 1 + pass 2 + defence (full set)"
+        );
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "b: every load uses a fresh tweak");
         }
@@ -1265,15 +1275,13 @@ fn no_minted_outpoints_no_second_pass() {
     scanner.run(&mut sink).unwrap();
 
     // Pass 1 ends with one load per peer; the missing-tx defence then
-    // reloads both (fresh partition) and its second peer (b) re-scans the
-    // last 2000 blocks — the whole chain here. a stays idle in the defence.
+    // reloads only its second peer (b) with the full element set
+    // (P3-A4-11) and b re-scans the last 2000 blocks — the whole chain
+    // here. a stays idle in the defence, keeping its single pass-1
+    // filter.
     {
         let g = alog.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "a: pass 1 + defence reload");
-        assert_ne!(
-            g.filters[0], g.filters[1],
-            "a: the defence uses a fresh tweak"
-        );
+        assert_eq!(g.filters.len(), 1, "a: pass 1 only — idle in the defence");
         assert_eq!(
             g.requested.len(),
             1,
@@ -1283,7 +1291,7 @@ fn no_minted_outpoints_no_second_pass() {
     }
     {
         let g = blog.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "b: pass 1 + defence reload");
+        assert_eq!(g.filters.len(), 2, "b: pass 1 + defence (full set)");
         assert_ne!(
             g.filters[0], g.filters[1],
             "b: the defence uses a fresh tweak"

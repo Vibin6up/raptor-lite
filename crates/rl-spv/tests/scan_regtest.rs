@@ -342,31 +342,72 @@ fn run_scenario(nodes: &[Node], mock_start: u64) -> Result<Scenario, String> {
         }
 
         // Every 25 blocks: self-spend a watched coin to a fresh
-        // non-watched address (only catchable via filteradd).
+        // non-watched address (only catchable via filteradd). The coin is
+        // spent through a raw transaction with the input pinned — plain
+        // `sendtoaddress` lets the wallet's input selection pick ANY
+        // coin, including pre-scenario UTXOs paid to non-watched
+        // addresses whose outpoint was never minted (invisible to the
+        // scan, P3-A4-11).
         if block % 25 == 0 {
             let unspent = wallet.rpc("listunspent", &[json!(1)]).unwrap_or(Json::Null);
-            let mut candidates: Vec<String> = Vec::new();
+            let mut richest: Option<(String, u64, f64)> = None; // txid, vout, amount
             if let Some(arr) = unspent.as_array() {
                 for u in arr {
                     let addr = u["address"].as_str().unwrap_or_default();
-                    if addresses.iter().any(|a| a == addr)
-                        && u["amount"].as_f64().unwrap_or(0.0) >= 0.35
-                    {
-                        candidates.push(addr.to_string());
+                    let amount = u["amount"].as_f64().unwrap_or(0.0);
+                    if !addresses.iter().any(|a| a == addr) || amount < 0.35 {
+                        continue;
+                    }
+                    let txid = str_of(&u["txid"]);
+                    let Some(vout) = u["vout"].as_u64() else {
+                        continue;
+                    };
+                    if txid.is_empty() {
+                        continue;
+                    }
+                    if match richest.as_ref() {
+                        None => true,
+                        Some((_, _, amt)) => amount > *amt,
+                    } {
+                        richest = Some((txid, vout, amount));
                     }
                 }
             }
-            if let Some(src) = candidates.into_iter().next() {
+            if let Some((src_txid, src_vout, amount)) = richest {
                 let target = spare_next();
-                match wallet.rpc("sendtoaddress", &[json!(&target), json!("0.25")]) {
-                    Ok(v) => {
-                        let txid = str_of(&v);
-                        if !txid.is_empty() {
-                            self_spends.push((block, txid.clone()));
-                            eprintln!("block {block}: self-spend {txid} (src {src} → {target})");
+                let value = format!("{:.8}", amount - 0.001); // spend the coin minus fee
+                let raw = wallet
+                    .rpc(
+                        "createrawtransaction",
+                        &[
+                            json!([{ "txid": src_txid.clone(), "vout": src_vout }]),
+                            json!({ target.clone(): value }),
+                        ],
+                    )
+                    .unwrap_or(Json::Null);
+                if let Some(hex) = raw.as_str() {
+                    if let Ok(signed) = wallet.rpc("signrawtransactionwithwallet", &[json!(hex)]) {
+                        if signed["complete"].as_bool() == Some(true) {
+                            let signed_hex = str_of(&signed["hex"]);
+                            if let Ok(v) = wallet.rpc("sendrawtransaction", &[json!(signed_hex)]) {
+                                let txid = str_of(&v);
+                                if !txid.is_empty() {
+                                    self_spends.push((block, txid.clone()));
+                                    eprintln!(
+                                        "block {block}: self-spend {txid} (src {src_txid}:{src_vout} → {target})"
+                                    );
+                                }
+                            } else {
+                                eprintln!("block {block}: self-spend: sendrawtransaction rejected");
+                            }
+                        } else {
+                            eprintln!("block {block}: self-spend: signing incomplete");
                         }
+                    } else {
+                        eprintln!("block {block}: self-spend: signrawtransactionwithwallet failed");
                     }
-                    Err(e) => eprintln!("self-spend failed at block {block}: {e}"),
+                } else {
+                    eprintln!("block {block}: self-spend: createrawtransaction failed");
                 }
             }
         }

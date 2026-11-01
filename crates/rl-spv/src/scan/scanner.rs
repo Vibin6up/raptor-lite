@@ -81,6 +81,15 @@ pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
 /// partition.
 pub const DEFENSE_WINDOW: u64 = 2000;
 
+/// P3-A4-11 repro trace: `eprintln!` gated on the `RL_SCAN_TRACE` env var.
+macro_rules! tlog {
+    ($($arg:tt)*) => {
+        if std::env::var_os("RL_SCAN_TRACE").is_some() {
+            eprintln!($($arg)*);
+        }
+    };
+}
+
 /// Scanner output, delivered to a [`ScanSink`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScanEvent {
@@ -740,6 +749,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // load.
         let mut watch = self.watch.clone();
         watch.outpoints = self.minted.clone();
+        tlog!(
+            "TRACE second-pass lo={lo} hi={} minted={} outpoints={}",
+            self.tip,
+            self.minted.len(),
+            watch.outpoints.len()
+        );
         self.watch = watch;
         self.begin_rescan(lo, self.tip, 1, &live, &live)
     }
@@ -781,15 +796,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .max(self.tip.saturating_sub(DEFENSE_WINDOW - 1));
         self.third_peer = None;
         self.defence_peers = vec![second];
-        // A fresh partition needs at least two peers, so the whole
-        // live set is reloaded; only the second re-requests batches.
-        self.begin_rescan(lo, self.tip, 3, &[second], &live)
+        // Only the second peer re-requests the window, so it alone is
+        // reloaded — with the **full** element set (P3-A4-11). A fresh
+        // disjoint partition would give it only ~1/n of each element's
+        // landing spots, and a tx whose delivery was lost in an earlier
+        // pass could never re-match and recover.
+        tlog!("TRACE defence lo={lo} hi={} second={second}", self.tip);
+        self.begin_rescan(lo, self.tip, 3, &[second], &[second])
     }
 
     /// Defence disagreement (PLAN §5.8, P3-A4-5): a third peer re-scans
-    /// the whole defence range under a fresh load (new partition and
-    /// `nTweak`), and its confirmation bit joins every defence height
-    /// not yet confirmed so the pass waits for its PMTs too.
+    /// the whole defence range under a fresh full-set load (P3-A4-11 —
+    /// new `nTweak`, all elements; the third is the sole re-requester,
+    /// so its PMT must match every element), and its confirmation bit
+    /// joins every defence height not yet confirmed so the pass waits
+    /// for its PMTs too.
     fn trigger_third_rescan(&mut self) -> Result<(), ScanError> {
         let Some(third) = self
             .live_peers()
@@ -808,8 +829,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 *self.mask.entry(h).or_insert(0) |= bit;
             }
         }
-        let reloads = self.defence_peers.clone();
-        self.reload(&reloads)?;
+        // Third alone re-requests the window → full-set load for it
+        // (P3-A4-11), fresh tweak; the defence peer keeps its full-set
+        // defence load.
+        self.reload_full(&[third])?;
         let first = MAX_INFLIGHT_BATCHES.min(self.nbatches);
         for b in 0..first {
             self.request_batch(third, b)?;
@@ -855,7 +878,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.next_batch = vec![0; self.peers.len()];
         self.pass_done.clear();
         self.blocks_since_load = 0;
-        self.reload(reloads)?;
+        // A single reload target is a single-requester rescan (the
+        // defence, P3-A4-11): that peer alone re-requests the window, so
+        // its PMT must be able to match every watched element — load the
+        // full set for it. Multi-peer reloads (pass 2, growth, reassign)
+        // keep the disjoint partition.
+        if reloads.len() == 1 {
+            self.reload_full(reloads)?;
+        } else {
+            self.reload(reloads)?;
+        }
         // First batches to every requesting peer.
         let first = MAX_INFLIGHT_BATCHES.min(self.nbatches);
         for &i in requesters {
@@ -986,6 +1018,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
         let batch = self.build_batch(b)?;
+        tlog!(
+            "TRACE batch peer={p} phase={} b={b} n={} lo={} hi={}",
+            self.phase,
+            batch.heights.len(),
+            batch.heights.first().copied().unwrap_or(0),
+            batch.heights.last().copied().unwrap_or(0),
+        );
         // Defence heights confirm against the defence peers only;
         // everything else against the live set.
         let mask = self.defence_mask();
@@ -1034,10 +1073,60 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         n_hash_funcs: filters[k].n_hash_funcs(),
                     });
                     self.filteradds_since_load[i] = 0;
+                    tlog!(
+                        "TRACE reload gen={} peer={i} phase={} elems={} h160={} outpt={} decoy={} bytes={}",
+                        self.filter_loads,
+                        self.phase,
+                        load.shares[k].element_count(),
+                        load.shares[k].hash160s.len(),
+                        load.shares[k].outpoints.len(),
+                        load.shares[k].decoys.len(),
+                        filters[k].data().len(),
+                    );
                 }
                 // A peer that dies mid-load cannot confirm new heights
                 // anyway — skip its share; `retire_dead` re-partitions
                 // across what remains (a fresh load replaces this one).
+                Err(PeerError::Dead(_)) => {}
+                Err(e) => return Err(ScanError::from(e)),
+            }
+        }
+        self.blocks_since_load = 0;
+        Ok(())
+    }
+
+    /// Like [`Self::reload`], but for single-requester rescan passes
+    /// (P3-A4-11): every listed peer gets a filter holding the **full**
+    /// watch set (no disjoint split), so a lone re-requesting peer's PMT
+    /// can match every element — a tx whose delivery was lost in an
+    /// earlier pass is recoverable regardless of which share held it.
+    fn reload_full(&mut self, ids: &[usize]) -> Result<(), ScanError> {
+        self.filter_loads += 1;
+        let load = policy::load_full(&self.watch, ids, &mut self.rng);
+        let filters = load.filters();
+        for (k, &i) in ids.iter().enumerate() {
+            match self.peers[i].load_filter(&filters[k]) {
+                Ok(()) => {
+                    self.load_traces.push(LoadTrace {
+                        peer: i,
+                        elements: load.shares[k].element_count() as u32,
+                        bytes: filters[k].data().len() as u32,
+                        n_hash_funcs: filters[k].n_hash_funcs(),
+                    });
+                    self.filteradds_since_load[i] = 0;
+                    tlog!(
+                        "TRACE reload-full gen={} peer={i} phase={} elems={} h160={} outpt={} decoy={} bytes={}",
+                        self.filter_loads,
+                        self.phase,
+                        load.shares[k].element_count(),
+                        load.shares[k].hash160s.len(),
+                        load.shares[k].outpoints.len(),
+                        load.shares[k].decoys.len(),
+                        filters[k].data().len(),
+                    );
+                }
+                // Same skip rule as `reload`: a dead peer cannot confirm
+                // anything anyway; `retire_dead` re-partitions the rest.
                 Err(PeerError::Dead(_)) => {}
                 Err(e) => return Err(ScanError::from(e)),
             }
@@ -1055,6 +1144,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// live peers can survive: a dead session cannot confirm and is
     /// retired separately (without a ban) by [`Self::retire_dead`].
     fn ban(&mut self, p: usize, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        tlog!("TRACE ban peer={p}");
         let now = (self.clock)();
         self.banned[p] = Some(now.saturating_add(BAN_DURATION_SECS));
 
@@ -1173,6 +1263,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .filter(|&i| self.banned[i].is_none() && self.peers[i].exhausted())
             .filter(|&i| self.owes_confirmation(i))
             .collect();
+        for &d in &deads {
+            tlog!(
+                "TRACE retire peer={d} reason={:?}",
+                self.peers[d].failure_reason()
+            );
+        }
         if deads.is_empty() {
             return Ok(());
         }
@@ -1255,17 +1351,32 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         *self.confirmed.entry(height).or_insert(0) |= bit;
 
         // 5. Register the matched txids we are owed.
+        tlog!(
+            "TRACE pmt peer={p} height={height} phase={} n={}",
+            self.phase,
+            matches.txids.len()
+        );
         for txid in &matches.txids {
             match self.expected.get(txid) {
                 Some(e) if e.height == height && !e.delivered => {
+                    tlog!("TRACE pmt-relist peer={p} height={height} txid={txid}");
                     // Already owed (a decoy false positive in a second
                     // peer's share): this peer owes a copy too.
                     if !self.pending_from.get(&p).is_some_and(|v| v.contains(txid)) {
                         self.pending_from.entry(p).or_default().push(*txid);
                     }
                 }
-                Some(_) => {} // already delivered, or listed at another height — ignore
+                Some(e) => {
+                    tlog!(
+                        "TRACE pmt-already peer={p} height={height} txid={txid} exp_h={} delivered={} req={}",
+                        e.height,
+                        e.delivered,
+                        e.requeued
+                    );
+                    // already delivered, or listed at another height — ignore
+                }
                 None => {
+                    tlog!("TRACE pmt-new peer={p} height={height} txid={txid}");
                     self.expected.insert(
                         *txid,
                         Expectation {
@@ -1320,11 +1431,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // wallet, and it proves nothing we can verify. "Bad data →
             // ban" stays for what we can check (forged proofs, …).
             None => {
+                tlog!("TRACE tx-unsolicited peer={p} txid={txid}");
                 self.unsolicited_tx += 1;
                 return Ok(());
             }
         };
         if delivered {
+            tlog!("TRACE tx-dup peer={p} txid={txid}");
             return Ok(()); // duplicate from a second peer — first delivery wins
         }
         if let Some(e) = self.expected.get_mut(&txid) {
@@ -1337,6 +1450,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if let Some(v) = self.pending_from.get_mut(&p) {
             v.retain(|t| t != &txid);
         }
+        tlog!("TRACE tx-delivered peer={p} txid={txid} height={height}");
         // A delivered tx that pays a watched hash160 mints a new outpoint
         // (PLAN §5.8): `filteradd` its 36 wire bytes to every live peer so
         // later spends of it are caught by their filters, and record the
@@ -1344,6 +1458,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // lowest mint height with them in the filter (P3-A4-4C).
         let mints = watched_outpoint_values(&tx, &self.watch);
         if !mints.is_empty() {
+            tlog!(
+                "TRACE mint txid={txid} height={height} phase={} mints={}",
+                self.phase,
+                mints.len()
+            );
+            for m in &mints {
+                tlog!("TRACE mint-outpoint txid={txid} out={m:?}");
+            }
             self.mint_height = Some(self.mint_height.map_or(height, |m| m.min(height)));
             for m in &mints {
                 if !self.minted.contains(m) {
@@ -1353,11 +1475,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             let adds = watched_outpoints(&tx, &self.watch);
             for i in self.live_peers() {
                 match self.peers[i].add_elements(&adds) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        tlog!(
+                            "TRACE filteradd to peer={i} gen={} adds={} ok",
+                            self.filter_loads,
+                            adds.len()
+                        );
+                    }
                     // Session died between the liveness check and the
                     // send — `retire_dead` retires it; the remaining
                     // peers still receive the element.
-                    Err(PeerError::Dead(_)) => {}
+                    Err(PeerError::Dead(_)) => {
+                        tlog!("TRACE filteradd to peer={i} gen={} DEAD", self.filter_loads);
+                    }
                     Err(e) => return Err(ScanError::from(e)),
                 }
             }
@@ -1418,6 +1548,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 .is_some_and(|v| v.contains(&txid))
         };
         if !mine {
+            tlog!("TRACE notfound-unsolicited peer={from} txid={txid}");
             return Ok(false); // unsolicited notfound — ignore
         }
         if let Some(v) = self.pending_from.get_mut(&from) {
@@ -1428,6 +1559,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             None => return Ok(false),
         };
         if delivered || self.withheld.iter().any(|(t, _)| *t == txid) {
+            tlog!("TRACE notfound-already peer={from} txid={txid} height={height}");
             return Ok(false);
         }
         if requeued {
@@ -1449,6 +1581,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         }
                         self.pending_from.entry(to).or_default().push(txid);
                         asked = true;
+                        tlog!("TRACE requeue txid={txid} from={from} to={to}");
                         break;
                     }
                     Err(PeerError::Dead(_)) => {
@@ -1483,6 +1616,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// re-request (or withhold) each of those txids.
     fn flush_dry_peer(&mut self, i: usize, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
         let pending = self.pending_from.remove(&i).unwrap_or_default();
+        if !pending.is_empty() {
+            tlog!("TRACE flush-dry peer={i} pending={}", pending.len());
+            for txid in &pending {
+                tlog!("TRACE flush-dry-txid peer={i} txid={txid}");
+            }
+        }
         let mut acted = false;
         for txid in pending {
             acted |= self.resolve_lost(i, txid, true, sink)?;
@@ -1492,6 +1631,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
     /// Record a tx no peer delivered; it may complete its height.
     fn mark_withheld(&mut self, txid: Hash256, height: u64, sink: &mut impl ScanSink) {
+        tlog!(
+            "TRACE WITHHELD txid={txid} height={height} phase={}",
+            self.phase
+        );
         if let Some(c) = self.remaining.get_mut(&height) {
             *c = c.saturating_sub(1);
         }

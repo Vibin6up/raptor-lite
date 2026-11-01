@@ -343,13 +343,37 @@ Core:  `src/bloom.cpp:210 @458a069` — `IsRelevantAndUpdate` tests the txid, ev
         delivered 98 % of its range (50,511/≈51,600 txs; 2 % would be ≈1,030).
 Action: `rl_spv::bloom::policy` now sizes scan filters for a 2 % **per-tx** budget:
         per-element rate `1-(1-0.02)^(1/(n_shares·TYPICAL_ITEMS_PER_TX))` with
-        `TYPICAL_ITEMS_PER_TX = 80` (measured mean) plus `FILTERADD_HEADROOM = 16`
-        elements of constructor headroom for the filteradds expected before the
-        next 500-block reload; `Share::filter_default` is replaced by
-        `Share::scan_filter`, and `ScanLoad::filters` uses the derived rate.
+        `TYPICAL_ITEMS_PER_TX = 80` (measured mean); shares are padded with
+        decoys to a common element count raised to
+        `MIN_SCAN_FILTER_ELEMENTS = 20` so every filter is *full* from the first
+        load and realizes the rate (this entry originally named
+        `FILTERADD_HEADROOM = 16` elements of constructor headroom; that
+        constant no longer exists — corrected by P3-A4-11); `Share::filter_default`
+        is replaced by `Share::scan_filter`, and `ScanLoad::filters` uses the
+        derived rate.
         `BloomFilter::new`'s formula and the bloom vectors are unchanged (the
         vectors pin the constructor, not the policy's (n, p) choice).
 ### 2026-10-31 — wire-audit capture handshake must set relay=true to observe inv/addr (card: P3-W1)
 Spec:  docs/spec/10-p2p-messages.md says the SPV client keeps `relay = false` (services 0) until a filter loads.
 Core:  `net_processing.cpp:4540` — `if (!pto->fRelayTxes) pto->setInventoryTxToSend.clear();` — a peer with fRelayTxes=false never receives `inv` announcements, and its `addr` replies additionally sit behind the trickle gate (`net_processing.cpp:4523-4525`, needs `nNextInvSend < GetAdjustedTime()`).
 Action: `crates/rl-p2p/tests/wire_capture.rs` handshake now advertises relay=true — the audit emulates a bloom client AFTER filterload, otherwise the funded-tx inv (and the addr reply) can never be captured (three prior runs failed on exactly this; see WIRE-AUDIT.md §findings). This is a test-harness flag only: the wallet's relay-false-until-filter policy (P3-B3-2, including its echo-listener exception in this file) is unchanged. Under the mocked clock the capture also advances mocktime via the harness `fund`/`mine`/`mocktime` verbs before any step that needs a relay; real-time sleeps do nothing there.
+
+### 2026-11-01 — defence/third re-scan: a lone re-requesting peer needs the FULL element set, not a fresh disjoint split (card: P3-A4-11)
+Spec:  docs/spec/11-bloom.md (§5.8) describes each rescan load as "a fresh random
+        nTweak per load" with the usual per-peer partition; it does not say the
+        re-requesting peer must see every element.
+Core:  `src/merkleblock.cpp:55` + `src/bloom.cpp:250` — a PMT matches a tx only
+        through the items in THAT peer's loaded filter. A defence or third re-scan
+        is re-requested by a SINGLE peer; under a fresh N-way disjoint split that
+        peer carries only ~1/n of each element's landing spots, so a tx whose
+        delivery was lost in an earlier pass (self-spends are catchable only via
+        their outpoint match in pass 2) is unrecoverable for most seeds —
+        reproduced live (scan_regtest_acceptance failed 1 in 5 runs; the R2 run
+        found 3/12 self-spends ≈ 1/3 per peer).
+Action: `rl_spv::scan::Scanner` gives single-requester rescans (defence second,
+        third rescan) a `rl_spv::bloom::policy::load_full` load: each listed peer
+        receives a filter holding the ENTIRE watch set (fresh nTweak; decoy
+        padding to `MIN_SCAN_FILTER_ELEMENTS` kept, so filters stay full).
+        Multi-peer loads (pass 1, pass 2, growth, reassign) keep the disjoint
+        partition unchanged. Privacy trade: the full set is disclosed to a peer
+        that already participated in the scan, at most twice per scan.
