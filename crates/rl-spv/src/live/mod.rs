@@ -39,8 +39,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod verifier;
+
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
@@ -52,13 +55,16 @@ use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
-use rl_primitives::hash::Hash256;
+use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::{Chain, Params};
 
-use crate::bloom::policy::{MIN_SCAN_PEERS, WatchSet};
+use crate::bloom::policy::{
+    MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, RandomSource, ScanLoad, Share, WatchSet,
+};
 use crate::chain::HeaderChain;
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
+use crate::mempool::{MempoolEvent, MempoolWatcher};
 use crate::params::{MAINNET, NetworkParams, REGTEST};
 use crate::peers::SqliteAddressStore;
 use crate::pow::pool::{AuditPool, pool_size};
@@ -84,7 +90,7 @@ const SEGMENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
 /// multi-megabyte on mainnet).
-const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// Total budget for the best-clsig exchange (cl_probe: 120 s).
 const CLSIG_DEADLINE: Duration = Duration::from_secs(120);
 /// Per-peer cap inside that total: the regtest controller runs a frozen
@@ -97,6 +103,17 @@ const CLSIG_PEER_BUDGET: Duration = Duration::from_secs(20);
 /// Budget for one peer's spork burst (the fetch's own settle window is
 /// 2 s; a slow peer gets the rest).
 const SPORK_DEADLINE: Duration = Duration::from_secs(30);
+/// The one-shot mempool call ends when nothing new has arrived for this
+/// long (PLAN §5.9 one-shot: the current view plus its locks).
+const MEMPOOL_QUIET_SECS: Duration = Duration::from_secs(3);
+/// ...or when the whole call has run this long (the hard cap).
+const MEMPOOL_TOTAL_SECS: Duration = Duration::from_secs(20);
+/// Poll interval of the mempool `step` loop (the peers drain
+/// non-blocking, so the gap only bounds event latency).
+const MEMPOOL_POLL_SECS: Duration = Duration::from_millis(100);
+/// Spork 2 (`SPORK_2_INSTANTSEND_ENABLE`) — A3's spork ids, spec 07.
+/// Core spork.h:37 puts it in the 10000-range, not 1..N.
+const SPORK_2_INSTANTSEND: i32 = 10001;
 /// Mainnet P2P port (network rule: 10226 only).
 const MAINNET_P2P_PORT: u16 = 10226;
 /// `checkpoints_mainnet.json` (P2-A5-2's committed output): the mainnet
@@ -145,6 +162,10 @@ pub enum LiveError {
     /// scanner itself).
     #[error("scan: {0}")]
     Scan(String),
+    /// The mempool phase failed (no headers stored, the watcher's peers,
+    /// or an isdlock it could not verify).
+    #[error("mempool: {0}")]
+    Mempool(String),
 }
 
 /// Header-phase result (PLAN §5.2 step 3).
@@ -667,7 +688,197 @@ impl LiveNet {
         })
     }
 
+    /// Phase 6 (step 8, P3-B4-8): the one-shot mempool view — what the
+    /// peers hold NOW for `watch`, plus its InstantSend locks (PLAN
+    /// §5.9). Up to [`MAX_SCAN_PEERS`] [`TcpScanPeer`]s (NODE_BLOOM only,
+    /// as in [`Self::scan`]), each watched element on exactly TWO of
+    /// them — a second independent relay is what upgrades a tx to
+    /// `Verified` — then a [`MempoolWatcher`]: `mempool` to every peer,
+    /// and `step` until nothing new arrives for [`MEMPOOL_QUIET_SECS`]
+    /// or the [`MEMPOOL_TOTAL_SECS`] cap hits.
+    ///
+    /// `instant_send` is spork 2's STORED state (A3's
+    /// [`crate::sporks::is_active`] on this store): on, the watcher
+    /// fetches and verifies every `isdlock` through the shared
+    /// [`verifier::IsdLockVerifier`] (a verified lock emits
+    /// [`MempoolEvent::Locked`] — the "Instant" verdict); off, lock
+    /// frames are ignored and nothing waits. Returns every event of the
+    /// call (`Seen` / `Locked` / `Gone`) in delivery order; an empty
+    /// watch set yields none at once. Following new tips while running
+    /// is a later phase (the CLI is one-shot).
+    pub fn mempool(&self, watch: &WatchSet) -> Result<Vec<MempoolEvent>, LiveError> {
+        if watch.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut store =
+            Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        let tip = match store.dat.tip_height() {
+            Some(t) => t,
+            None => {
+                return Err(LiveError::Mempool(
+                    "store has no headers (run the header phase first)".into(),
+                ));
+            }
+        };
+        let base = store.dat.base_height();
+        // The (height, header) pairs: the verifier's SML header source
+        // reads them, and the cycle-hash → height map resolves an
+        // isdlock's `cycleHash`. Read before the store moves into the
+        // peers' height provider.
+        let mut pairs: Vec<(u64, BlockHeader)> = Vec::with_capacity((tip - base + 1) as usize);
+        for h in base..=tip {
+            let bh = store.read_header(h).ok_or_else(|| {
+                LiveError::Mempool(format!("header at {h} missing from the store"))
+            })?;
+            pairs.push((h, bh));
+        }
+        let cycle_map: Vec<(Hash256, u64)> = pairs.iter().map(|(h, bh)| (bh.hash(), *h)).collect();
+        // Spork 2's stored state — the InstantSend gate (the wallet ran
+        // the spork phase before this one; an id with no stored value is
+        // inactive, agreeing with Core's compile-time defaults).
+        let instant_send =
+            crate::sporks::is_active(store.db(), SPORK_2_INSTANTSEND, now_unix() as i64)
+                .map_err(|e| LiveError::Mempool(e.to_string()))?;
+        eprintln!(
+            "live mempool: {tip} stored headers, spork 2 {} ({} peers' filters)",
+            if instant_send { "active" } else { "inactive" },
+            MAX_SCAN_PEERS
+        );
+
+        let magic = self.params.magic;
+        let provider = StoreHeaders { store };
+        let mut peers: Vec<TcpScanPeer> = Vec::new();
+        for ep in &self.endpoints {
+            if peers.len() >= MAX_SCAN_PEERS {
+                break;
+            }
+            match TcpScanPeer::connect(magic, ep.clone(), &provider, 0) {
+                Ok(p) => {
+                    eprintln!("live mempool: peer up {ep}");
+                    peers.push(p);
+                }
+                Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
+            }
+        }
+        let n = peers.len();
+        if n < MIN_SCAN_PEERS {
+            return Err(LiveError::Mempool(format!(
+                "need at least {MIN_SCAN_PEERS} mempool peers (NODE_BLOOM), connected {n}",
+            )));
+        }
+        // PLAN §5.9's second-relay rule needs every element on TWO peers,
+        // not the §5.8 scan split's one: element `i` goes to peers `i`
+        // and `i + 1` (mod n). Decoys/sizing follow the scan load.
+        let mut rng: StdRng = rand::make_rng();
+        let load = Self::mempool_load(watch, n, &mut rng);
+        let filters = load.filters();
+        for (i, p) in peers.iter_mut().enumerate() {
+            p.load_filter(&filters[i])
+                .map_err(|e| LiveError::Mempool(format!("filterload peer {i}: {e}")))?;
+        }
+
+        let mut watcher = MempoolWatcher::new(peers, instant_send);
+        watcher.set_tip(tip);
+        watcher.with_cycle_lookup(move |hash| {
+            cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
+        });
+        if instant_send {
+            // A second store handle: the verifier keeps its own open
+            // connection for the SML quorum-history reads (the first is
+            // the peers' height provider).
+            let vstore =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let verifier = verifier::IsdLockVerifier::new(
+                magic,
+                vstore,
+                self.net.instant_send_llmq(),
+                Arc::new(RwLock::new(pairs)),
+                self.endpoints.clone(),
+            )
+            .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
+            watcher.with_verifier(Box::new(verifier));
+        }
+        watcher
+            .request_mempool()
+            .map_err(|e| LiveError::Mempool(e.to_string()))?;
+
+        // Drain until the view settles: nothing new for the quiet window,
+        // or the hard cap. `step` is non-blocking per peer, so the poll
+        // gap only bounds how late an event surfaces.
+        let start = Instant::now();
+        let mut last_event = start;
+        let mut events = Vec::new();
+        loop {
+            let ev = watcher
+                .step()
+                .map_err(|e| LiveError::Mempool(e.to_string()))?;
+            let now = Instant::now();
+            if !ev.is_empty() {
+                last_event = now;
+                events.extend(ev);
+            }
+            if now - last_event >= MEMPOOL_QUIET_SECS || now - start >= MEMPOOL_TOTAL_SECS {
+                break;
+            }
+            std::thread::sleep(MEMPOOL_POLL_SECS);
+        }
+        eprintln!(
+            "live mempool: settled after {:.1}s, {} events",
+            start.elapsed().as_secs_f32(),
+            events.len()
+        );
+        Ok(events)
+    }
+
     // ------------------------------------------------------------- internal
+
+    /// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
+    /// [`crate::bloom::policy::partition`] EXCEPT every element lands on
+    /// exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the peer
+    /// count — because a tx only counts as `Pending` once TWO independent
+    /// relays have been seen (a §5.8 one-peer split can never satisfy that).
+    /// Decoy padding and the fresh `nTweak` follow the scan load.
+    fn mempool_load(watch: &WatchSet, n: usize, rng: &mut StdRng) -> ScanLoad<usize> {
+        let mut shares: Vec<Share<usize>> = (0..n)
+            .map(|i| Share {
+                peer: i,
+                hash160s: Vec::new(),
+                outpoints: Vec::new(),
+                decoys: Vec::new(),
+            })
+            .collect();
+        for (idx, h) in watch.hash160s.iter().enumerate() {
+            shares[idx % n].hash160s.push(*h);
+            shares[(idx + 1) % n].hash160s.push(*h);
+        }
+        for (idx, o) in watch.outpoints.iter().enumerate() {
+            shares[idx % n].outpoints.push(*o);
+            shares[(idx + 1) % n].outpoints.push(*o);
+        }
+        // Common element count = the fullest share's real elements, raised to
+        // [`MIN_SCAN_FILTER_ELEMENTS`] so the per-transaction budget holds
+        // (same rationale as the scan partition).
+        let target: usize = shares
+            .iter()
+            .map(Share::<usize>::element_count)
+            .max()
+            .unwrap_or(0)
+            .max(MIN_SCAN_FILTER_ELEMENTS as usize);
+        let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
+        for s in &mut shares {
+            while s.element_count() < target {
+                let mut b = [0u8; 20];
+                rng.fill_bytes(&mut b);
+                if used.insert(b) {
+                    s.decoys.push(Hash160::from_stored(b));
+                }
+            }
+        }
+        ScanLoad {
+            n_tweak: rng.next_u32(),
+            shares,
+        }
+    }
 
     /// The base-resolution semantics of `sync_probe`'s mainnet branch:
     /// the committed generated table, birthday base (newest checkpoint

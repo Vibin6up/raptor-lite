@@ -1,0 +1,22 @@
+# P3-B4-8 — live side 3: mempool and isdlock
+# Owns every line of .cards/P3-B4-7.owns plus the live regtest mempool
+# test and this file.
+crates/rl-cli/**
+xtask/src/gate.rs
+.cards/P3-B4-4.owns
+.cards/P3-B4-5.owns
+.cards/P3-B4-6.owns
+RETRY-NOTES-p3-b4-cli.md
+crates/rl-spv/src/live/**
+crates/rl-spv/src/lib.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/live_scan.rs
+Cargo.lock
+.cards/P3-B4-7.owns
+crates/rl-spv/tests/mempool_regtest.rs
+.cards/P3-B4-8.owns

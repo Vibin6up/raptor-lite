@@ -45,7 +45,6 @@ use std::sync::{Arc, RwLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rl_p2p::IsdLock;
 use rl_p2p::peer::transport::{Endpoint, Proxy};
 use rl_primitives::address::Address;
 use rl_primitives::hash::{Hash160, Hash256};
@@ -54,14 +53,12 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use rl_spv::bloom::policy::{DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, Share};
-use rl_spv::mempool::watch::{LockVerifier, MempoolEvent, MempoolWatcher, TxConfirmState};
-use rl_spv::mempool::{IsdLockCheck, IsdLockChecker, IsdLockError};
+use rl_spv::live::verifier::IsdLockVerifier;
+use rl_spv::mempool::watch::{MempoolEvent, MempoolWatcher, TxConfirmState};
 use rl_spv::params::REGTEST_INSTANTSEND_LLMQ;
 use rl_spv::scan::ScanPeer;
 use rl_spv::scan::headers::MemoryHeaders;
 use rl_spv::scan::tcp::{TcpScanPeer, fetch_headers};
-use rl_spv::sml::fetch::TcpMnListFetcher;
-use rl_spv::sml::sync::{SliceHeaders, SmlSync};
 use rl_spv::sporks::fetch::fetch_sporks;
 use rl_spv::store::Store;
 
@@ -537,71 +534,6 @@ fn restore_full_mode(mock_floor: u64) {
 // (a) default mode: the lock arrives and verifies — the tx is Instant
 // ---------------------------------------------------------------------------
 
-/// A synchronous [`LockVerifier`] over A5-1's async [`IsdLockChecker`].
-/// Owns every input (SML engine, store, header pairs, peer list) so it can
-/// be `'static` (the watcher stores a `Box<dyn LockVerifier>`); each check
-/// builds a temporary checker and runs it on its own single-threaded
-/// runtime (the SML jump-diff fetch is the only async work).
-struct IsdLockVerifier {
-    sml: SmlSync<TcpMnListFetcher>,
-    store: Store,
-    /// The (height, header) pairs the SML header source reads. Shared
-    /// through an `Arc` so the mined step can extend the view (a lock
-    /// arriving after a block verifies against the CURRENT chain tip —
-    /// its quorum history fetch needs the new headers); the test keeps
-    /// its own handle to the same storage.
-    headers: Arc<RwLock<Vec<(u64, rl_primitives::block::BlockHeader)>>>,
-    peers: Vec<Endpoint>,
-    runtime: tokio::runtime::Runtime,
-}
-
-impl IsdLockVerifier {
-    fn new(
-        magic: [u8; 4],
-        store: Store,
-        headers: Arc<RwLock<Vec<(u64, rl_primitives::block::BlockHeader)>>>,
-        peers: Vec<Endpoint>,
-    ) -> Self {
-        Self {
-            sml: SmlSync::new(magic),
-            store,
-            headers,
-            peers,
-            runtime: tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("test runtime"),
-        }
-    }
-}
-
-impl LockVerifier for IsdLockVerifier {
-    fn verify(
-        &self,
-        isd: &IsdLock,
-        cycle_height: u64,
-        tip: u64,
-    ) -> Result<IsdLockCheck, IsdLockError> {
-        // The read guard is held across the async check: the current-thread
-        // runtime cannot re-enter this closure, and a concurrent pair
-        // extension is simply blocked until the check completes.
-        let guard = self.headers.read().unwrap_or_else(|e| e.into_inner());
-        let slice = SliceHeaders::new(&guard);
-        let checker = IsdLockChecker {
-            is_llmq: REGTEST_INSTANTSEND_LLMQ,
-            sml: &self.sml,
-            db: self.store.db(),
-            headers: &slice,
-            peers: &self.peers,
-        };
-        self.runtime.block_on(checker.check(isd, cycle_height, tip))
-    }
-
-    fn dkg_interval(&self) -> u32 {
-        REGTEST_INSTANTSEND_LLMQ.dkg_interval
-    }
-}
-
 /// A fetch chain: the header index, the (height, header) pairs, the tip.
 type HeaderChain = (
     MemoryHeaders,
@@ -724,7 +656,14 @@ fn mempool_watcher_instant_lock() {
     // so the mined step can extend both views with the new headers.
     let hdr_pairs: Arc<RwLock<Vec<(u64, rl_primitives::block::BlockHeader)>>> =
         Arc::new(RwLock::new(pairs));
-    let verifier = IsdLockVerifier::new(PARAMS.magic, data, Arc::clone(&hdr_pairs), eps);
+    let verifier = IsdLockVerifier::new(
+        PARAMS.magic,
+        data,
+        REGTEST_INSTANTSEND_LLMQ,
+        Arc::clone(&hdr_pairs),
+        eps,
+    )
+    .expect("test verifier runtime");
     let mut watcher = MempoolWatcher::new(peers, true);
     watcher.set_tip(tip);
     watcher.with_cycle_lookup(move |hash| {

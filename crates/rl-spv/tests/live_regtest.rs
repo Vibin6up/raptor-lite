@@ -15,20 +15,39 @@
 //!    the pre-payment tip; the store re-syncs to the payment's block
 //!    first), and a start above the tip returns no events.
 //!
-//! The test SKIPS (passes with a note) unless a live regtest environment
+//! `live_mempool_full_mode` and `live_mempool_mode_mainnet` (P3-B4-8,
+//! PLAN §5.2 step 8, §5.9) then run the one-shot `mempool` phase from a
+//! FRESH [`LiveNet`] in each harness mode: fund first (the full-mode
+//! `fund` returns once the IS lock has formed), then call `mempool` —
+//! Core's `mempool` reply announces each listed tx's isdlock too
+//! (net_processing.cpp:4572-4577), so the one-shot sync still yields
+//! `Locked` even though the lock formed before the filters were up.
+//! Full mode asserts `Seen` from at least 1 peer plus `Locked`: the
+//! verified lock ends the tx's Unverified state before the second peer's
+//! tx data is processed, so no second `Seen` event is emitted (PLAN
+//! §5.9). Mode mainnet: the same order gives `Seen` from two peers, no
+//! `Locked`, within the 20 s cap. Only
+//! smartnode endpoints are used: a non-smartnode's `mempool` reply
+//! needs a trickle that the frozen mock clock stops
+//! (net_processing.cpp:4557), so a controller endpoint would sit silent
+//! and `Seen` would count one peer.
+//!
+//! The tests SKIP (pass with a note) unless a live regtest environment
 //! is present — bring it up first: `cargo xtask regtest up`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rl_primitives::address::Address as PrimAddress;
+use rl_primitives::hash::Hash256;
 use rl_primitives::network::{Chain, Params as PrimParams};
 use rl_primitives::tx::Txid;
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::LiveNet;
+use rl_spv::mempool::watch::MempoolEvent;
 use rl_spv::scan::scanner::ScanEvent;
 use rl_spv::store::Store;
 use serde_json::json;
@@ -104,10 +123,12 @@ fn rpc(port: u16, user: &str, pass: &str, method: &str, params: &[Json]) -> Resu
     Ok(v["result"].clone())
 }
 
-/// A node entry from the env json.
+/// A node entry from the env json (with its role: `controller` = the
+/// faucet/wallet node 0, the rest are smartnodes).
 #[derive(Clone)]
 struct Node {
     idx: usize,
+    role: String,
     p2p_port: u16,
     rpc_port: u16,
     rpc_user: String,
@@ -126,7 +147,9 @@ impl Node {
     }
 }
 
-fn load_env() -> Result<Vec<Node>, String> {
+/// The nodes plus the harness mock clock (the env json's `mocktime`,
+/// bumped by harness verbs — the bump loops start from it).
+fn load_env() -> Result<(Vec<Node>, u64), String> {
     let path = env_json_path();
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("no regtest env ({path:?}): {e} — run `cargo xtask regtest up`"))?;
@@ -135,6 +158,7 @@ fn load_env() -> Result<Vec<Node>, String> {
     for n in v["nodes"].as_array().ok_or("env json: no nodes")? {
         nodes.push(Node {
             idx: n["idx"].as_u64().unwrap_or(0) as usize,
+            role: n["role"].as_str().unwrap_or_default().to_string(),
             p2p_port: n["p2p_port"].as_u64().ok_or("env json: p2p_port")? as u16,
             rpc_port: n["rpc_port"].as_u64().ok_or("env json: rpc_port")? as u16,
             rpc_user: n["rpc_user"].as_str().unwrap_or_default().to_string(),
@@ -142,11 +166,12 @@ fn load_env() -> Result<Vec<Node>, String> {
         });
     }
     nodes.sort_by_key(|n| n.idx);
-    Ok(nodes)
+    let mock_time = v["mocktime"].as_u64().ok_or("env json: no mocktime")?;
+    Ok((nodes, mock_time))
 }
 
-fn skip_if_no_env() -> Option<Vec<Node>> {
-    let nodes = match load_env() {
+fn skip_if_no_env() -> Option<(Vec<Node>, u64)> {
+    let (nodes, mock_time) = match load_env() {
         Ok(n) => n,
         Err(e) => {
             eprintln!("SKIPPED: {e}");
@@ -159,7 +184,7 @@ fn skip_if_no_env() -> Option<Vec<Node>> {
         eprintln!("SKIPPED: node 0 not reachable: {e}");
         return None;
     }
-    Some(nodes)
+    Some((nodes, mock_time))
 }
 
 fn height_of(node: &Node) -> Result<u64, String> {
@@ -185,12 +210,219 @@ fn fresh_dir() -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// The test
+// Live-harness helpers (P3-B4-8: the mode-switching mempool tests)
+// ---------------------------------------------------------------------------
+
+/// Serializes this binary's live tests against each other: the mempool
+/// tests flip the shared harness's `regtest mode` globally, so a sibling
+/// running in parallel would lose its spork state (the gate runs the
+/// binary with `--test-threads=1`; this covers manual parallel runs).
+static LIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_live() -> std::sync::MutexGuard<'static, ()> {
+    LIVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+/// xtask regtest verb (runs from this worktree's repo root).
+fn xtask_regtest(verb: &str, extra: &[&str]) -> std::process::Output {
+    let mut cmd = vec!["run", "--package", "xtask", "--", "regtest", verb];
+    cmd.extend_from_slice(extra);
+    let out = Command::new("cargo")
+        .args(&cmd)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    if !out.status.success() {
+        eprintln!("xtask {verb}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    out
+}
+
+/// Bring the env up if needed; leave it up (the gate and later cards
+/// reuse it — the mempool/chainlock live tests make the same contract).
+fn ensure_env_up() {
+    let st = xtask_regtest("status", &[]);
+    let st = serde_json::from_slice::<Json>(&st.stdout).unwrap_or(Json::Null);
+    if st.get("up").and_then(|x| x.as_bool()) != Some(true) {
+        let up = xtask_regtest("up", &[]);
+        assert!(
+            up.status.success(),
+            "regtest up failed: {}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+    }
+}
+
+/// Restore the default so later cards see a live-chainlock env: `mode
+/// full`, jump the mock clock past the 10-minute maturity window, mine
+/// one, wait for its ChainLock (the mempool_regtest/chainlock_live tail
+/// pattern — with IS off, TrySignChainTip refuses to sign a tip whose
+/// five newest blocks hold an un-locked tx younger than 10 min, quorum
+/// time). `mock_floor` is the caller's last known mocktime.
+fn restore_full_mode(mock_floor: u64) {
+    let (nodes, json_t) = load_env().expect("load env json (restore)");
+    let o = xtask_regtest("mode", &["full"]);
+    assert!(
+        o.status.success(),
+        "mode full (restore) failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let target = std::cmp::max(json_t, mock_floor) + 900;
+    for n in &nodes {
+        n.rpc("setmocktime", &[json!(target)])
+            .unwrap_or_else(|e| panic!("setmocktime node {}: {e}", n.idx));
+    }
+    let o = xtask_regtest("mine", &["1"]);
+    assert!(
+        o.status.success(),
+        "regtest mine 1 failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st = serde_json::from_slice::<Json>(&xtask_regtest("status", &[]).stdout)
+            .unwrap_or(Json::Null);
+        if st
+            .get("tip_chainlock")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no chainlock within 60s of mine in full mode (env unhealthy)"
+        );
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// The txid from the harness `fund` line (`fund ok txid=<hex> …`).
+fn stdout_txid(out: &str) -> String {
+    out.lines()
+        .find_map(|l| l.strip_prefix("fund ok txid="))
+        .expect("fund output has 'fund ok txid='")
+        .split_whitespace()
+        .next()
+        .expect("txid after 'txid='")
+        .to_string()
+}
+
+/// Whether an event list shows `Locked` for the given txid.
+fn saw_lock(events: &[MempoolEvent], txid: &Hash256) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, MempoolEvent::Locked { txid: t } if *t == *txid))
+}
+
+/// The largest cumulative peer set over every `Seen` of `txid` (1 =
+/// unverified, 2 = a second distinct peer relayed it — PLAN §5.9).
+fn max_seen_peers(events: &[MempoolEvent], txid: &Hash256) -> usize {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            MempoolEvent::Seen { tx, peers } if tx.txid() == *txid => Some(peers.len()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Poll until EVERY smartnode's mempool holds `txid`, bumping the mock
+/// clock +3 s per round (the harness `fund` pace) so the faucet's
+/// outgoing inv flushes. Under the frozen clock the faucet (node 0) is
+/// not a smartnode, so its relays sit in the Poisson trickle until the
+/// clock moves (net_processing.cpp:4523) — `fund` itself only waits for
+/// the IS lock, i.e. until the QUORUM MEMBERS received the tx; the other
+/// smartnodes may still be missing it. A one-shot `mempool` whose two
+/// filter peers don't both hold the tx would report one relay, not two.
+/// `mock_t` must start at the env's current mocktime (reload it after
+/// the last clock-moving verb).
+fn wait_tx_on_smartnodes(nodes: &[Node], txid: &str, mut mock_t: u64, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        let mut missing = Vec::new();
+        for n in nodes.iter().filter(|n| n.role == "smartnode") {
+            let has = n
+                .rpc("getrawmempool", &[])
+                .ok()
+                .and_then(|m| m.as_array().cloned())
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(txid)));
+            if !has {
+                missing.push(n.idx);
+            }
+        }
+        if missing.is_empty() {
+            persist_mocktime(mock_t);
+            return true;
+        }
+        if Instant::now() > deadline {
+            eprintln!("wait_tx_on_smartnodes: {txid} still missing on {missing:?}");
+            persist_mocktime(mock_t);
+            return false;
+        }
+        mock_t += 3;
+        for n in nodes {
+            if let Err(e) = n.rpc("setmocktime", &[json!(mock_t)]) {
+                eprintln!("wait_tx_on_smartnodes: setmocktime node {}: {e}", n.idx);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Persist the mock clock to the env json (the harness `mock_bump` does
+/// the same): a stale `mocktime` would make a later harness verb jump
+/// the clock BACKWARD against the nodes' actual clocks, stranding
+/// relays.
+fn persist_mocktime(mock_t: u64) {
+    let path = env_json_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Json>(&text) {
+            Ok(mut v) => {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("mocktime".into(), Json::from(mock_t));
+                    match serde_json::to_string_pretty(&v) {
+                        Ok(text) => {
+                            if let Err(e) = std::fs::write(&path, text) {
+                                eprintln!("persist_mocktime: write {path:?}: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("persist_mocktime: serialize: {e}"),
+                    }
+                }
+            }
+            Err(e) => eprintln!("persist_mocktime: bad env json: {e}"),
+        },
+        Err(e) => eprintln!("persist_mocktime: read {path:?}: {e}"),
+    }
+}
+
+/// A fresh watched address on the faucet (node 0 is the only wallet),
+/// parsed to its hash160 (regtest faucet addresses are P2PKH).
+fn new_watched_address(faucet: &Node) -> (String, rl_primitives::hash::Hash160) {
+    let addr = str_of(&faucet.rpc("getnewaddress", &[]).expect("getnewaddress"));
+    let hash = match PrimAddress::parse(&addr, &PrimParams::REGTEST) {
+        Ok(PrimAddress::P2pkh(h)) => h,
+        other => panic!("faucet address {addr} did not parse as P2PKH: {other:?}"),
+    };
+    (addr, hash)
+}
+
+// ---------------------------------------------------------------------------
+// The tests
 // ---------------------------------------------------------------------------
 
 #[test]
 fn live_phases_regtest() {
-    let Some(nodes) = skip_if_no_env() else {
+    let _lock = lock_live();
+    let Some((nodes, _mock_time)) = skip_if_no_env() else {
         return;
     };
     let dir = fresh_dir();
@@ -407,5 +639,250 @@ fn live_phases_regtest() {
         found.len(),
         scan.events.len(),
         paid_txid.to_display_hex()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// (P3-B4-8) one-shot `mempool`, full mode: Seen from ≥1 peer + Locked
+// ---------------------------------------------------------------------------
+
+#[test]
+fn live_mempool_full_mode() {
+    let _lock = lock_live();
+    let Some((nodes, _mock_time)) = skip_if_no_env() else {
+        return;
+    };
+    ensure_env_up();
+    // The env must be full mode: spork 2 (InstantSend) is the gate that
+    // makes a funded tx lock. A sibling may have left it in mainnet, so
+    // force it back before funding (this also re-signs the spork with a
+    // fresh timestamp).
+    let o = xtask_regtest("mode", &["full"]);
+    assert!(
+        o.status.success(),
+        "mode full failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let faucet = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .expect("no controller (node 0) in env");
+
+    // 1. A fresh watched address; `fund` pays it and returns only once
+    //    the IS lock has formed (the harness waits for `instantlock`).
+    let (addr, h160) = new_watched_address(&faucet);
+    let o = xtask_regtest("fund", &[&addr, "1.0"]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        o.status.success(),
+        "fund failed: {out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        out.contains("instantlock=True"),
+        "full-mode fund must return with a formed lock: {out}"
+    );
+    let paid =
+        Hash256::from_display_hex(&stdout_txid(&out)).unwrap_or_else(|e| panic!("fund txid: {e}"));
+    eprintln!("funded+locked {paid} → {addr}");
+
+    // 1b. `fund` returned once the IS lock formed — i.e. once the quorum
+    //     MEMBERS held the tx. The faucet's relay to the other smartnodes
+    //     rides its frozen-clock trickle, so settle the propagation: the
+    //     two filter peers (peers 0 and 1 of the smartnodes) must both
+    //     hold the tx before the one-shot call, or only one relay shows.
+    //     Reload the env first: `fund` advanced the mock clock (its last
+    //     bump is persisted in the env json).
+    let (nodes, mock_t) = load_env().expect("load env json (post fund)");
+    assert!(
+        wait_tx_on_smartnodes(
+            &nodes,
+            &paid.to_display_hex(),
+            mock_t,
+            Duration::from_secs(45)
+        ),
+        "the funded tx must reach every smartnode's mempool before the mempool call"
+    );
+
+    // 2. A FRESH LiveNet over the smartnodes only, on a fresh chain dir.
+    //    Node 0 (controller) is deliberately excluded: a non-smartnode's
+    //    `mempool` reply rides a Poisson trickle driven by the frozen mock
+    //    clock (net_processing.cpp:4557), so it would sit silent and the
+    //    watched tx would be Seen from one peer instead of two.
+    let endpoints: Vec<(String, u16)> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .map(|n| ("127.0.0.1".to_string(), n.p2p_port))
+        .collect();
+    assert!(
+        endpoints.len() >= 2,
+        "need ≥2 smartnode endpoints: {endpoints:?}"
+    );
+    let dir = fresh_dir();
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints)
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+
+    // Headers to the tip + the spork phase (stores spork 2's CURRENT
+    // state — active in full mode, which arms the watcher's verifier).
+    let tip = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
+    net.sporks().unwrap_or_else(|e| panic!("sporks: {e}"));
+
+    // 3. The one-shot mempool over the single watched hash160.
+    let watch = WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    };
+    let started = Instant::now();
+    let events = net
+        .mempool(&watch)
+        .unwrap_or_else(|e| panic!("mempool: {e}"));
+    let elapsed = started.elapsed();
+
+    // 4. The funded+locked tx was relayed by a filter peer (the two-peer
+    //    split puts element 0 on peers 0 and 1) and its VERIFIED isdlock
+    //    arrived — announced by the `mempool` reply itself
+    //    (net_processing.cpp:4572-4577), not by the pre-funding relay.
+    let seen = max_seen_peers(&events, &paid);
+    // A second `Seen` event fires only while the tx is still Unverified;
+    // step() drains peer 0 first, so its tx and then its isdlock land
+    // before peer 1's tx data — the verified lock already ends the
+    // Unverified state (PLAN §5.9), so ≥1 peer plus Locked is settled.
+    assert!(
+        seen >= 1,
+        "the funded tx must be Seen from at least 1 peer (got {seen}; events: {events:?})"
+    );
+    assert!(
+        saw_lock(&events, &paid),
+        "a VERIFIED lock must arrive for the funded tx (events: {events:?})"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "live mempool (full mode): tip {}, {} events in {}s; paid {paid} seen from {} peers, locked",
+        tip.height,
+        events.len(),
+        elapsed.as_secs_f32(),
+        seen
+    );
+}
+
+// ---------------------------------------------------------------------------
+// (P3-B4-8) one-shot `mempool`, `mode mainnet`: Seen from 2 peers, no
+// Locked, settles within the 20 s cap
+// ---------------------------------------------------------------------------
+
+#[test]
+fn live_mempool_mode_mainnet() {
+    let _lock = lock_live();
+    let Some((_nodes, _mock_time)) = skip_if_no_env() else {
+        return;
+    };
+    ensure_env_up();
+    // Switch to mainnet mode: sporks 2 (InstantSend) and 19 (ChainLocks)
+    // go off — the "mainnet today" spork state.
+    let o = xtask_regtest("mode", &["mainnet"]);
+    assert!(
+        o.status.success(),
+        "mode mainnet failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    // Reload: the mode switch bumped the harness mock clock, so the env
+    // json's `mocktime` moved and the bump loop must start from it.
+    let (nodes, mock_t0) = load_env().expect("load env json (post mode switch)");
+    let faucet = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .expect("no controller (node 0) in env");
+
+    // 1. A fresh watched address; pay it DIRECTLY — the harness `fund`
+    //    would burn 60 s waiting for an IS lock that mainnet mode never
+    //    forms (the mempool_regtest (b) choice).
+    let (addr, h160) = new_watched_address(&faucet);
+    let paid = Hash256::from_display_hex(&str_of(
+        &faucet
+            .rpc("sendtoaddress", &[json!(&addr), json!(1.0)])
+            .unwrap_or_else(|e| panic!("sendtoaddress: {e}")),
+    ))
+    .unwrap_or_else(|e| panic!("txid hex: {e}"));
+    eprintln!("paid {paid} → {addr} (mainnet mode: no lock expected)");
+
+    // 2. The faucet is not a smartnode, so ITS outgoing tx inv rides the
+    //    Poisson trickle driven by the frozen mock clock (the same
+    //    settle as full mode's 1b): advance it until the tx lands in
+    //    every smartnode's mempool — only then will the filter peers'
+    //    `mempool` replies list it.
+    assert!(
+        wait_tx_on_smartnodes(
+            &nodes,
+            &paid.to_display_hex(),
+            mock_t0,
+            Duration::from_secs(45)
+        ),
+        "the paid tx must reach every smartnode's mempool before the mempool call"
+    );
+    eprintln!("paid tx {paid} is in every smartnode's mempool");
+
+    // 3. A FRESH LiveNet over the smartnodes only (same fSendTrickle
+    //    reason as the full-mode test), fresh chain dir.
+    let endpoints: Vec<(String, u16)> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .map(|n| ("127.0.0.1".to_string(), n.p2p_port))
+        .collect();
+    assert!(
+        endpoints.len() >= 2,
+        "need ≥2 smartnode endpoints: {endpoints:?}"
+    );
+    let dir = fresh_dir();
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints)
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+    let tip = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
+    // Spork phase stores spork 2's CURRENT (off) state: the watcher runs
+    // with InstantSend off — no verifier, lock frames ignored, nothing
+    // may wait.
+    net.sporks().unwrap_or_else(|e| panic!("sporks: {e}"));
+
+    // 4. The one-shot mempool. With nothing to verify it must settle on
+    //    the quiet window well inside the 20 s hard cap.
+    let watch = WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    };
+    let started = Instant::now();
+    let events = net
+        .mempool(&watch)
+        .unwrap_or_else(|e| panic!("mempool: {e}"));
+    let elapsed = started.elapsed();
+
+    // 5. Two distinct smartnodes relayed the tx (Verified), but NO lock
+    //    is ever verified with InstantSend off — and the call returned
+    //    within the cap.
+    let seen = max_seen_peers(&events, &paid);
+    assert_eq!(
+        seen, 2,
+        "the paid tx must be Seen from exactly 2 peers (got {seen}; events: {events:?})"
+    );
+    assert!(
+        !saw_lock(&events, &paid),
+        "no lock may be verified in mode mainnet (events: {events:?})"
+    );
+    assert!(
+        elapsed.as_secs_f32() < 21.0,
+        "the one-shot mempool must settle within the 20 s cap (took {elapsed:?})"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 6. Restore the default so later cards see a live-chainlock env
+    //    (advances the mock clock past the 10-min maturity window first;
+    //    the floor may be stale — the restore bumps monotonically).
+    restore_full_mode(mock_t0);
+
+    println!(
+        "live mempool (mode mainnet): tip {}, {} events in {}s; paid {paid} seen from {} peers, no lock",
+        tip.height,
+        events.len(),
+        elapsed.as_secs_f32(),
+        seen
     );
 }

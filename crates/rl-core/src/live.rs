@@ -5,9 +5,10 @@
 //! phases.
 //!
 //! Scan is wired (P3-B4-7): [`LiveSide::scan`] runs a real BIP37 scan and
-//! maps scanner events onto [`SpvEvent`]s. Mempool is not wired yet
-//! (P3-B4-8): it answers [`SpvError::Phase`] "not wired yet" and `pump`
-//! returns empty until it lands.
+//! maps scanner events onto [`SpvEvent`]s. Mempool is wired (P3-B4-8):
+//! [`LiveSide::mempool`] runs the one-shot mempool phase over the watch
+//! scan kept (PLAN §5.9). `pump` and `extend_watch` stay empty until a
+//! later live phase grows the watch while running.
 
 use std::sync::{Arc, Mutex};
 
@@ -113,10 +114,25 @@ impl SpvSide for LiveSide {
     }
 
     fn mempool(&self) -> Result<MempoolPhase, SpvError> {
-        Err(SpvError::Phase {
-            phase: "mempool",
-            message: "not wired yet".into(),
-        })
+        // The one-shot (P3-B4-8): the watch is the one scan kept — this
+        // phase runs after scan on the same wallet, and `pump`/`extend_watch`
+        // stay empty until a later live phase grows it.
+        let watch = self.last_watch();
+        let events = self.net.mempool(&watch).map_err(|e| phase("mempool", e))?;
+        // rl-spv's `Seen.peers` is the peer-index set; rl-core counts
+        // distinct deliverers (2+ ⇒ Pending).
+        let events = events
+            .into_iter()
+            .map(|ev| match ev {
+                rl_spv::mempool::MempoolEvent::Seen { tx, peers } => SpvEvent::Seen {
+                    tx,
+                    peers: peers.len() as u32,
+                },
+                rl_spv::mempool::MempoolEvent::Locked { txid } => SpvEvent::Locked { txid },
+                rl_spv::mempool::MempoolEvent::Gone { txid } => SpvEvent::Gone { txid },
+            })
+            .collect();
+        Ok(MempoolPhase { events })
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
