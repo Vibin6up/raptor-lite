@@ -1,0 +1,653 @@
+//! Live regtest E2E for the CLI v1 surface (card P3-B4-5).
+//!
+//! Drives the built `rl-cli` binary against a live regtest harness
+//! (`tools/regtest`) with the operator flow PLAN §9.3 prescribes
+//! (`--network regtest --connect <harness node p2p ports>`). The card's
+//! four scenarios, in order (they share one live chain, so they run
+//! sequentially in a single test — no parallelism):
+//!
+//! 1. Harness default (full mode): `receive` → Instant → Confirmed →
+//!    Final (ChainLock).
+//! 2. `cargo xtask regtest mode mainnet`: `receive` → Pending →
+//!    Confirmed → Final at 6 confirmations (sporks 2 and 19 off).
+//! 3. `send` to a node address: the tx appears in the node mempool, then
+//!    is mined.
+//! 4. Reorg: `invalidate <block with our tx>` puts it back to Pending and
+//!    rolls the balance back; `reconsider` makes it Confirmed again.
+//!
+//! Harness resolution: `$RL_REGTEST_ENV` if set (G1's workspace gate sets
+//! it to `tools/regtest/regtest-env.json` after the harness smoke step),
+//! else the harness default path. No env json (or a dead node) prints
+//! `SKIP (no harness)` and passes — bring one up with
+//! `cargo xtask regtest up`, or run under G1.
+//!
+//! PLAN §4.3 keeps this test crate on `rl-cli`'s own deps only (no
+//! `rl-spv`/`rl-p2p`): wallet-side observation goes through the binary
+//! (`create`, `receive`, `sync --connect`, `history`, `balance`,
+//! `status`) and harness-side action goes through `cargo xtask regtest`
+//! verbs plus direct RPC with the node credentials from the env json.
+//!
+//! Clock discipline (learned by the A-lane regtest suites): quorum IS
+//! signing and ChainLock relay run on the *mocked* clock, so every wait
+//! for a lock advances it a little; a non-InstantSend-locked tx only
+//! enters a block once it is older than 600 s on that clock, so mining
+//! one ages it first. The harness is restored to full mode before exit,
+//! as the suites before it left it.
+
+// Clippy's `allow-unwrap-in-tests` (clippy.toml) only recognises
+// `#[cfg(test)]` code, not this integration-test crate. The file-level
+// allow restores that policy (same as rl-spv/tests/dgw_vectors.rs).
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use assert_cmd::Command;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const PASSWORD: &str = "e2e-vault";
+/// Faucet funding per receive (RTM, decimal string for the `fund` verb).
+const FUND_RTM: &str = "10";
+/// Scenario 3 spend (sats): 1 RTM.
+const SEND_SATS: u64 = 100_000_000;
+/// `sync --timeout` cap for a live harness convergence.
+const SYNC_TIMEOUT: &str = "180s";
+
+// ---------------------------------------------------------------------------
+// harness plumbing
+
+/// Repo root (this file lives in `crates/rl-cli/tests/`).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The env json path: `$RL_REGTEST_ENV` or the harness default.
+fn env_json_path() -> PathBuf {
+    if let Ok(p) = std::env::var("RL_REGTEST_ENV")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    repo_root()
+        .join("tools")
+        .join("regtest")
+        .join("regtest-env.json")
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    idx: usize,
+    role: String,
+    p2p_port: u16,
+    rpc_port: u16,
+    rpc_user: String,
+    rpc_password: String,
+}
+
+/// Parse the env json (schema: `tools/regtest/rl_env.py write_env_json`).
+fn load_env() -> Result<(Vec<Node>, u64), String> {
+    let path = env_json_path();
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("no regtest env ({path:?}): {e} — run `cargo xtask regtest up`"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("bad env json: {e}"))?;
+    let mut nodes = Vec::new();
+    for n in v["nodes"].as_array().ok_or("env json: no nodes")? {
+        nodes.push(Node {
+            idx: n["idx"].as_u64().unwrap_or(0) as usize,
+            role: n["role"].as_str().unwrap_or_default().to_string(),
+            p2p_port: n["p2p_port"].as_u64().ok_or("env json: p2p_port")? as u16,
+            rpc_port: n["rpc_port"].as_u64().ok_or("env json: rpc_port")? as u16,
+            rpc_user: n["rpc_user"].as_str().unwrap_or_default().to_string(),
+            rpc_password: n["rpc_password"].as_str().unwrap_or_default().to_string(),
+        });
+    }
+    nodes.sort_by_key(|n| n.idx);
+    if nodes.is_empty() {
+        return Err("env json: zero nodes".into());
+    }
+    let mocktime = v["mocktime"].as_u64().ok_or("env json: no mocktime")?;
+    Ok((nodes, mocktime))
+}
+
+/// One JSON-RPC call against a node (cookie auth straight from the env
+/// json — the harness owns these credentials).
+fn rpc(node: &Node, method: &str, params: Value) -> Result<Value, String> {
+    let body = json!({ "method": method, "params": params });
+    let out = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-S",
+            "--max-time",
+            "60",
+            "-u",
+            &format!("{}:{}", node.rpc_user, node.rpc_password),
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &body.to_string(),
+            &format!("http://127.0.0.1:{}", node.rpc_port),
+        ])
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "rpc {method} on node {}: curl failed: {}",
+            node.idx,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "rpc {method} on node {}: bad reply ({e}): {}",
+            node.idx,
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })?;
+    if v.get("error").is_some_and(|e| !e.is_null()) {
+        return Err(format!("rpc {method} on node {}: {}", node.idx, v["error"]));
+    }
+    Ok(v)
+}
+
+/// `cargo xtask regtest <verb…>` from the repo root.
+fn xtask(verb: &[&str]) -> (i32, String, String) {
+    let mut args = vec!["run", "-q", "-p", "xtask", "--", "regtest"];
+    args.extend_from_slice(verb);
+    let out = std::process::Command::new("cargo")
+        .args(&args)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Run an xtask regtest verb that must succeed.
+fn xtask_ok(verb: &[&str]) -> String {
+    let (code, out, err) = xtask(verb);
+    assert_eq!(
+        code, 0,
+        "xtask regtest {verb:?} failed:\nstdout: {out}\nstderr: {err}"
+    );
+    out
+}
+
+/// Advance the mocked clock on every node (the `mocktime` verb computes
+/// from the current tip, so consecutive calls are monotonic while a mine
+/// follows each bump).
+fn mocktime(secs: i64) {
+    xtask_ok(&["mocktime", &secs.to_string()]);
+}
+
+/// Mine `n` blocks (the harness `mine` verb; the faucet node mines).
+fn mine(n: i64) {
+    xtask_ok(&["mine", &n.to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// CLI plumbing
+
+/// The built `rl-cli` binary, hermetic (no ambient data-dir/password leak).
+fn cli(args: &[&str]) -> std::process::Output {
+    let mut c = Command::cargo_bin("rl-cli").expect("rl-cli binary is built by cargo test");
+    c.env_remove("RL_DATA_DIR");
+    c.env_remove("RL_VAULT_PASSWORD");
+    c.args(args);
+    c.output().unwrap()
+}
+
+/// `--json` stdout is strict: exactly one object on one line.
+fn json_stdout(out: &std::process::Output) -> Value {
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    serde_json::from_str(s.trim()).unwrap_or_else(|e| {
+        panic!("strict --json stdout is not one JSON object: {e}\nstdout: {s:?}");
+    })
+}
+
+/// A one-shot `sync --connect …` that must reach steady state (exit 0).
+/// Without a wired SPV side the runtime never converges and `sync` exits
+/// 5 on its timeout — the panic message says where we stand.
+fn sync(dir: &str, endpoints: &str) {
+    let out = cli(&[
+        "sync",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--connect",
+        endpoints,
+        "--timeout",
+        SYNC_TIMEOUT,
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "sync did not reach steady state:\nstdout: {}\nstderr: {}\n(the production SPV side must be wired into rl-core for the runtime to converge — see RETRY-NOTES-p3-b4-cli.md)",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("synced"), Some(&Value::Bool(true)), "{v}");
+}
+
+fn history_rows(dir: &str) -> Vec<Value> {
+    let out = cli(&[
+        "history",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--limit",
+        "50",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "history failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_stdout(&out)["transactions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn row_for(dir: &str, txid: &str) -> Value {
+    let rows = history_rows(dir);
+    let all = format!("{rows:?}");
+    rows.into_iter()
+        .find(|r| r["txid"].as_str() == Some(txid))
+        .unwrap_or_else(|| panic!("tx {txid} not in history:\n{all}"))
+}
+
+fn row_status(dir: &str, txid: &str) -> String {
+    row_for(dir, txid)["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn confirmed_sats(dir: &str) -> u64 {
+    let out = cli(&[
+        "balance",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "balance failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_stdout(&out)["confirmed_sats"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("balance json: {}", String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Poll `status` until the tip reports chainlocked, advancing the mocked
+/// clock on every poll (quorum signing runs on the mocked clock).
+fn wait_tip_chainlocked(dir: &str) {
+    for _ in 0..30 {
+        mocktime(3);
+        let out = cli(&[
+            "status",
+            "--data-dir",
+            dir,
+            "--network",
+            "regtest",
+            "--json",
+        ]);
+        assert!(
+            out.status.success(),
+            "status: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v = json_stdout(&out);
+        if v["tip"]["chainlocked"] == Value::Bool(true) {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    panic!("tip not chainlocked after 30 polls");
+}
+
+// ---------------------------------------------------------------------------
+// the four scenarios
+
+fn scenario_1_full_mode(dir: &str, endpoints: &str) {
+    println!("[scenario 1] full mode: receive → instant → confirmed → final (chainlock)");
+
+    let addr = receive(dir);
+    // Faucet pays 10 RTM and waits for the InstantSend lock (full mode:
+    // spork 2 on). Parse the txid out of the verb's stdout.
+    let out = xtask_ok(&["fund", &addr, FUND_RTM]);
+    let (txid, locked) = parse_fund(&out);
+    assert!(
+        locked,
+        "scenario 1 runs in full mode — the faucet tx must IS-lock: {out}"
+    );
+
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "instant",
+        "fund tx must be instant before any mine"
+    );
+    assert_eq!(
+        row_for(dir, &txid)["net_sats"].as_i64().unwrap_or(0),
+        1_000_000_000,
+        "10 RTM credit"
+    );
+
+    mine(1);
+    sync(dir, endpoints);
+    let row = row_for(dir, &txid);
+    assert_eq!(
+        row["status"].as_str().unwrap_or_default(),
+        "confirmed",
+        "{row}"
+    );
+    assert!(
+        row["height"].is_number(),
+        "mined tx carries a height: {row}"
+    );
+
+    wait_tip_chainlocked(dir);
+    sync(dir, endpoints);
+    assert_eq!(row_status(dir, &txid), "final", "chainlocked tip ⇒ final");
+}
+
+fn scenario_2_mainnet(dir: &str, endpoints: &str) {
+    println!("[scenario 2] mode mainnet: receive → pending → confirmed → final at 6 confs");
+    xtask_ok(&["mode", "mainnet"]);
+
+    let addr = receive(dir);
+    // No InstantSend (spork 2 off): the faucet waits its 60 s IS poll and
+    // reports instantlock=false.
+    let out = xtask_ok(&["fund", &addr, FUND_RTM]);
+    let (txid, locked) = parse_fund(&out);
+    assert!(!locked, "mainnet mode must not IS-lock: {out}");
+
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "pending",
+        "seen but not mined ⇒ pending"
+    );
+
+    // A non-IS-locked tx only mines once it is 600 s old on the mocked
+    // clock: age it, then confirm in one block.
+    mocktime(700);
+    mine(1);
+    sync(dir, endpoints);
+    assert_eq!(row_status(dir, &txid), "confirmed");
+
+    // PoW-final at 6 confirmations (§5.13): five more blocks.
+    for _ in 0..5 {
+        mocktime(60);
+        mine(1);
+    }
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "final",
+        "6 confirmations ⇒ final in mainnet mode"
+    );
+}
+
+fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
+    println!("[scenario 3] send → node mempool → mined");
+    let node_addr = rpc(&nodes[0], "getnewaddress", json!([]))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "getnewaddress did not return a bare address string".to_string())
+        })
+        .expect("node0 answers getnewaddress");
+
+    let pre = confirmed_sats(dir);
+    let out = cli(&[
+        "send",
+        &node_addr,
+        &SEND_SATS.to_string(),
+        "--yes",
+        "--password",
+        PASSWORD,
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--connect",
+        endpoints,
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "send failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("confirmed"), Some(&Value::Bool(true)), "{v}");
+    let txid = v["txid"]
+        .as_str()
+        .expect("send json carries the txid: {v}")
+        .to_string();
+    let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
+
+    // Node-side: the broadcast reached the node mempool.
+    let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();
+    assert!(
+        mempool
+            .as_array()
+            .map(|a| a.iter().any(|t| t.as_str() == Some(txid.as_str())))
+            .unwrap_or(false),
+        "our tx {txid} must be in the node mempool: {mempool}"
+    );
+
+    // Age past the 600 s rule (no IS lock in mainnet mode), then mine it.
+    mocktime(700);
+    mine(1);
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "confirmed",
+        "our spend must be mined"
+    );
+    assert_eq!(
+        confirmed_sats(dir),
+        pre.saturating_sub(SEND_SATS + fee),
+        "confirmed balance = pre-send − spend − fee"
+    );
+}
+
+fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
+    println!("[scenario 4] invalidate → pending + balance rollback → reconsider → confirmed");
+    // Find the block with our scenario-3 spend (its txid from the last
+    // history row is not needed here — re-mine discovery via the node).
+    let out = cli(&[
+        "history",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--limit",
+        "5",
+        "--json",
+    ]);
+    let rows: Vec<Value> = json_stdout(&out)["transactions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let row = rows
+        .iter()
+        .find(|r| r["height"].is_number())
+        .expect("the scenario-3 spend must be a mined row in history:\n{rows:?}");
+    let txid = row["txid"].as_str().expect("txid").to_string();
+
+    let blockhash = rpc(&nodes[0], "gettransaction", json!([txid]))
+        .and_then(|v| {
+            v["blockhash"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "gettransaction has no blockhash (tx unconfirmed?)".to_string())
+        })
+        .expect("the spend was mined in scenario 3");
+
+    let pre = confirmed_sats(dir);
+    xtask_ok(&["invalidate", &blockhash]);
+
+    // Node-side: the spend is back in the mempool.
+    let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();
+    assert!(
+        mempool
+            .as_array()
+            .map(|a| a.iter().any(|t| t.as_str() == Some(txid.as_str())))
+            .unwrap_or(false),
+        "the invalidated spend must be back in the node mempool: {mempool}"
+    );
+
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "pending",
+        "invalidated block ⇒ back to pending"
+    );
+    assert_eq!(
+        confirmed_sats(dir),
+        pre,
+        "the rolled-back spend must restore the confirmed balance"
+    );
+
+    xtask_ok(&["reconsider", &blockhash]);
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "confirmed",
+        "reconsider ⇒ confirmed again"
+    );
+}
+
+/// `receive --json` → the new address (HD derivation needs no unlock).
+fn receive(dir: &str) -> String {
+    let out = cli(&[
+        "receive",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "receive failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    v["address"]
+        .as_str()
+        .expect("receive json carries the address")
+        .to_string()
+}
+
+/// Parse `fund ok txid=<64hex> instantlock=<bool>` from the verb stdout.
+fn parse_fund(out: &str) -> (String, bool) {
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("fund ok"))
+        .unwrap_or(out);
+    let mut txid = String::new();
+    let mut locked = false;
+    for tok in line.split_whitespace() {
+        if let Some(t) = tok.strip_prefix("txid=") {
+            txid = t.to_string();
+        } else if let Some(l) = tok.strip_prefix("instantlock=") {
+            locked = l == "true";
+        }
+    }
+    assert_eq!(txid.len(), 64, "fund stdout missing a 64-char txid: {line}");
+    (txid, locked)
+}
+
+// ---------------------------------------------------------------------------
+// entry
+
+/// All four scenarios against one live harness. Without a live env json
+/// the test prints `SKIP (no harness)` and passes.
+#[test]
+fn e2e_regtest_scenarios() {
+    if !env_json_path().is_file() {
+        println!("SKIP (no harness)");
+        return;
+    }
+    let (nodes, _mocktime) = match load_env() {
+        Ok(v) => v,
+        Err(e) => {
+            println!("SKIP (no harness: {e})");
+            return;
+        }
+    };
+    // Liveness: node0 must answer. A stale env json is a skip, not a fail
+    // (the G1 gate's harness smoke fails closed first anyway).
+    if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
+        println!("SKIP (no harness: node0 does not answer)");
+        return;
+    }
+
+    // Three smartnode P2P ports feed `--connect` (the broadcaster's first
+    // two peers take the tx, the third confirms the relay echo).
+    let endpoints: Vec<String> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .take(3)
+        .map(|n| format!("127.0.0.1:{}", n.p2p_port))
+        .collect();
+    assert_eq!(endpoints.len(), 3, "the harness has five nodes: {nodes:?}");
+    let endpoints = endpoints.join(",");
+
+    // Fresh wallet data dir for this run (temp dirs are ours alone).
+    let dir_path = std::env::temp_dir().join(format!("rl-e2e-regtest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_path);
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let dir = dir_path.to_str().unwrap();
+
+    // `create --json` prints the one-time mnemonic — never echo stdout.
+    let out = cli(&[
+        "create",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
+
+    scenario_1_full_mode(dir, &endpoints);
+    scenario_2_mainnet(dir, &endpoints);
+    scenario_3_send(dir, &nodes, &endpoints);
+    scenario_4_reorg(dir, &nodes, &endpoints);
+
+    // Leave the harness as found: full mode, a fresh chainlocked block.
+    xtask_ok(&["mode", "full"]);
+    mocktime(60);
+    mine(1);
+    wait_tip_chainlocked(dir);
+    println!("scenarios 1-4 green; harness restored to full mode");
+}

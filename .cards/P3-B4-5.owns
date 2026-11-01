@@ -1,0 +1,10 @@
+# P3-B4-5 — regtest end-to-end + G1 hook
+# Owns B4-4's lines (whole CLI crate, incl. tests/e2e_regtest.rs), the G1
+# workspace-profile line in xtask/src/gate.rs (rl-cli e2e step), and this
+# file. RETRY-NOTES shared with B4-4 (delete before the final commit).
+crates/rl-cli/**
+xtask/src/gate.rs
+# B4-4's lines: its owns file lives on this branch (main predates B4-4)
+.cards/P3-B4-4.owns
+.cards/P3-B4-5.owns
+RETRY-NOTES-p3-b4-cli.md

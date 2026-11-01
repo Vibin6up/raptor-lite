@@ -27,6 +27,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
@@ -37,7 +38,8 @@ use rl_core::{
         RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase, TxStatus,
         TxSummary, WalletInfo,
     },
-    stored_account_xpub,
+    broadcast::P2pBroadcaster,
+    set_broadcaster, stored_account_xpub,
 };
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
@@ -83,6 +85,18 @@ pub struct Cli {
         value_name = "NET"
     )]
     pub network: Network,
+
+    /// P2P peer endpoints for `send`'s broadcast, comma-separated
+    /// `host:port` — the first two peers receive the tx and the third is
+    /// asked for the relay echo, so pass at least three (regtest: any
+    /// three of the harness's node P2P ports, from `regtest-env.json`).
+    #[arg(
+        long,
+        global = true,
+        value_name = "HOST:PORT[,...]",
+        value_parser = parse_connect
+    )]
+    pub connect: Option<Vec<(String, u16)>>,
 
     #[command(subcommand)]
     pub cmd: Cmd,
@@ -472,6 +486,36 @@ fn wallet_files(data_dir: &Path, chain: &str) -> Vec<PathBuf> {
     out
 }
 
+/// Value parser for `--connect`: comma-separated `host:port` endpoints
+/// (bad input is a clap usage error — exit 1, like every other
+/// malformed flag).
+fn parse_connect(raw: &str) -> Result<Vec<(String, u16)>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (host, port) = part
+            .rsplit_once(':')
+            .ok_or_else(|| format!("`{raw}` entry `{part}` is not host:port"))?;
+        let host = host.trim();
+        if host.is_empty() {
+            return Err(format!("`{raw}` entry `{part}` has an empty host"));
+        }
+        let port: u16 = port
+            .trim()
+            .parse()
+            .map_err(|_| format!("`{raw}` entry `{part}` has an invalid port"))?;
+        out.push((host.to_string(), port));
+    }
+    if out.is_empty() {
+        Err(format!("`{raw}` names no host:port endpoints"))
+    } else {
+        Ok(out)
+    }
+}
+
 /// Start a `Core` runtime for `data_dir`/`network` (frozen
 /// `Core::start(cfg)`).
 ///
@@ -480,7 +524,16 @@ fn wallet_files(data_dir: &Path, chain: &str) -> Vec<PathBuf> {
 /// from inside one. Config values per PLAN: `peer_limit` 8 (§5.3), no
 /// SOCKS5 proxy, Electrum off (CLI v0 is local-only wallet work), paranoid
 /// off (PLAN line 700 default).
-fn start_core(data_dir: &Path, network: Network) -> Result<Core, CoreError> {
+///
+/// When `endpoints` is non-empty (the `--connect` flag), wire
+/// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
+/// seam — the frozen `CoreConfig` carries no p2p peer list): `send` then
+/// broadcasts through those peers and waits for the relay echo.
+fn start_core(
+    data_dir: &Path,
+    network: Network,
+    endpoints: &[(String, u16)],
+) -> Result<Core, CoreError> {
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
         network: network.chain(),
@@ -490,7 +543,13 @@ fn start_core(data_dir: &Path, network: Network) -> Result<Core, CoreError> {
         electrum_servers: Vec::new(),
         paranoid: false,
     };
-    Core::start(cfg)
+    let core = Core::start(cfg)?;
+    if !endpoints.is_empty() {
+        let broadcaster =
+            P2pBroadcaster::from_params(&Params::for_chain(network.chain()), endpoints.to_vec());
+        set_broadcaster(Arc::new(broadcaster))?;
+    }
+    Ok(core)
 }
 
 /// Owns a started [`Core`] plus its current-thread [`Runtime`].
@@ -709,7 +768,11 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
             );
         }
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     };
@@ -753,7 +816,11 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
             EXIT_STORE,
         );
     }
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
     };
@@ -823,7 +890,11 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
             );
         }
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     };
@@ -919,7 +990,11 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         }
         WalletState::One => {}
     }
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
     };
@@ -1042,7 +1117,11 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -1135,7 +1214,11 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -1186,7 +1269,11 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -1270,7 +1357,11 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -1335,7 +1426,11 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -1390,7 +1485,11 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
             );
         }
     };
-    let core = match start_core(&data_dir, cli.network) {
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+    ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
