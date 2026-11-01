@@ -155,7 +155,7 @@ pub async fn fetch_sporks(
             Payload::Reject(r) => {
                 return Err(SporkFetchError::Rejected(
                     ep.to_string(),
-                    format!("{}: {} / {}", r.message, r.reason, r.sub_reason),
+                    format!("{}: {}", r.message, r.reason),
                 ));
             }
             // addr / sendheaders / ping / invs: skip.

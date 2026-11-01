@@ -210,8 +210,8 @@ async fn attempt_one(
             // attempt ends on this peer (try the next).
             Payload::Reject(r) if f.command == reject_cmd => {
                 return Err(AttemptOutcome::ExchangeFailed(format!(
-                    "rejected by peer ({}): {} / {}",
-                    r.message, r.reason, r.sub_reason
+                    "rejected by peer ({}): {}",
+                    r.message, r.reason
                 )));
             }
             // addr / sendheaders / ping / mempool txs / blocks: skip.

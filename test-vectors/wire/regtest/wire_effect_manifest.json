@@ -1,0 +1,155 @@
+{
+  "card": "P3-W2",
+  "citations": {
+    "filteradd": "P3-A4-4D: crates/rl-p2p/tests/filteradd.rs (wire tests) + crates/rl-spv/tests/filteradd_live.rs (live acceptance)",
+    "tx": "P3-B3-2 live broadcast tests (rl-spv) + this file's getdata(MSG_TX) → tx proof"
+  },
+  "filterload": {
+    "after_filterclear": "no merkleblock reply (Core: pfilter null → no filtered block served)",
+    "block_hash": "5f553e4eca41995d4afbbad72dda78d5b83538e2a76f62528ae958e77e4aa552",
+    "block_height": 5,
+    "filter_bytes": 32,
+    "known_txid": "a60b067d3442c89c77d3ead8487d2c6dab46d8f9847762ecd2a1f610c1578780",
+    "n_flags_0_matched": true,
+    "n_flags_1_matched": true
+  },
+  "frames_seen": {
+    "counts": {
+      "all": {
+        "commands": [
+          "clsig",
+          "getheaders",
+          "headers",
+          "inv",
+          "isdlock",
+          "merkleblock",
+          "mnauth",
+          "mnlistdiff",
+          "ping",
+          "pong",
+          "sendcmpct",
+          "senddsq",
+          "sendheaders",
+          "spork",
+          "tx",
+          "verack",
+          "version"
+        ],
+        "n": 17
+      }
+    }
+  },
+  "getaddr": {
+    "elicited": false,
+    "entries": 0,
+    "reason_if_not": "trickle gate + stale peer list at mocked clock (net_processing.cpp:4523-4525)"
+  },
+  "getdata": {
+    "clsig": {
+      "block_hash": "31ee258ae63c3b4faa981869471e1a5fe13a5a40ba9e4931a2287e871b30681f",
+      "env_chainlock_block": "31ee258ae63c3b4faa981869471e1a5fe13a5a40ba9e4931a2287e871b30681f",
+      "env_chainlock_height": 170,
+      "height": 170,
+      "requested": "d55aac0769b78e7ed1880fa5f0fd63c5b0b84555d1cbd686ae8415bcb9706aad"
+    },
+    "locks": [
+      {
+        "frame_received": true,
+        "inv_type": 31,
+        "lock_txid": "d565e95b87460385362d96b327cee1673fbca38f16dcef9a5b110531f295554c",
+        "requested": "cd033f639942031f3a01fe3241fe437f154cfdf2d44eaf8732edca163919d75a"
+      },
+      {
+        "frame_received": true,
+        "inv_type": 31,
+        "lock_txid": "093a0b311cdb22a650877e4dfa7a016ca6c70099eff6c98625e5050ac951e5bb",
+        "requested": "fd72425a7ce21a4bac5dc23d4629a17599819aeeeab1a2656f4641d08a6152ff"
+      },
+      {
+        "frame_received": true,
+        "inv_type": 31,
+        "lock_txid": "6078336043bf8bb04d41d6292d3de5d657e55ecb8bffd698f85875797e091c99",
+        "requested": "844fef3ac1afd331fbfc323657111f957fac0a1ab0197b40bce67891a69f7c11"
+      },
+      {
+        "frame_received": true,
+        "inv_type": 31,
+        "lock_txid": "ee611cf778dae4f3b7fefd8a05d8508da3ee4c789ee9a404c4c3a343884c613c",
+        "requested": "b8e1dcd5eb5a85f28714de313e2b1bc36870ae62f0c21f53de4baa952752302c"
+      }
+    ],
+    "tx": {
+      "frame_received": true,
+      "requested": "d565e95b87460385362d96b327cee1673fbca38f16dcef9a5b110531f295554c",
+      "txid_matches": true
+    }
+  },
+  "getheaders": {
+    "full_request": {
+      "first_is_block1": true,
+      "headers_returned": 170,
+      "last_is_tip": true,
+      "locator": "genesis",
+      "stop": "0"
+    },
+    "stop_hash": {
+      "headers_returned": 6,
+      "last_is_stop_hash": true,
+      "stop_hash": "9bedcdb53d202f58b9f56b5625074815b183a3fd4c476cad81797dc179933947",
+      "stop_height": 6,
+      "stop_is_inclusive": true
+    }
+  },
+  "getmnlistd": {
+    "base": "0000000000000000000000000000000000000000000000000000000000000000",
+    "echo_ok": true,
+    "target": "31ee258ae63c3b4faa981869471e1a5fe13a5a40ba9e4931a2287e871b30681f"
+  },
+  "getsporks": {
+    "all_in_rpc_map": true,
+    "frame_count": 5,
+    "ids": [
+      [
+        10021,
+        25600
+      ],
+      [
+        10016,
+        0
+      ],
+      [
+        10018,
+        0
+      ],
+      [
+        10002,
+        0
+      ],
+      [
+        10001,
+        0
+      ]
+    ]
+  },
+  "mempool": {
+    "clsig_inv_items": 1,
+    "funded_tx_announced": true,
+    "funded_txid": "d565e95b87460385362d96b327cee1673fbca38f16dcef9a5b110531f295554c",
+    "lock_inv_items": 4,
+    "lock_inv_items_total": 6
+  },
+  "ping": {
+    "nonce": "0xeefe00000001",
+    "pong_carries_our_nonce": true
+  },
+  "ping_nonces": [
+    "eefe00000001",
+    "eefe00000002"
+  ],
+  "version": {
+    "getpeerinfo_subversion": "raptor-lite/0.0.0-wire-effect",
+    "protocol": 70220,
+    "relay": true,
+    "verack_processed": true
+  }
+}

@@ -336,3 +336,7 @@ Action: `rl_spv::bloom::policy` now sizes scan filters for a 2 % **per-tx** budg
         `Share::scan_filter`, and `ScanLoad::filters` uses the derived rate.
         `BloomFilter::new`'s formula and the bloom vectors are unchanged (the
         vectors pin the constructor, not the policy's (n, p) choice).
+### 2026-10-31 — wire-audit capture handshake must set relay=true to observe inv/addr (card: P3-W1)
+Spec:  docs/spec/10-p2p-messages.md says the SPV client keeps `relay = false` (services 0) until a filter loads.
+Core:  `net_processing.cpp:4540` — `if (!pto->fRelayTxes) pto->setInventoryTxToSend.clear();` — a peer with fRelayTxes=false never receives `inv` announcements, and its `addr` replies additionally sit behind the trickle gate (`net_processing.cpp:4523-4525`, needs `nNextInvSend < GetAdjustedTime()`).
+Action: `crates/rl-p2p/tests/wire_capture.rs` handshake now advertises relay=true — the audit emulates a bloom client AFTER filterload, otherwise the funded-tx inv (and the addr reply) can never be captured (three prior runs failed on exactly this; see WIRE-AUDIT.md §findings). This is a test-harness flag only: the wallet's relay-false-until-filter policy (P3-B3-2, including its echo-listener exception in this file) is unchanged. Under the mocked clock the capture also advances mocktime via the harness `fund`/`mine`/`mocktime` verbs before any step that needs a relay; real-time sleeps do nothing there.

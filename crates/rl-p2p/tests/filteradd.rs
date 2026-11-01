@@ -18,7 +18,6 @@
 
 use rl_p2p::{FilterAdd, Reject, Spork};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
-use rl_primitives::hash::Hash256;
 
 /// Encode `f` into its wire bytes.
 fn enc(f: &impl Encodable) -> Vec<u8> {
@@ -98,36 +97,36 @@ fn filteradd_520_boundary() {
 
 /// A `reject` with a 200-byte reason carries the literal length byte
 /// `C8` (200 <= 252 → 1-byte compact-size form) — and a hand-built
-/// `C8` frame decodes.
+/// `C8` frame decodes. Layout is Core's 3-field reject (P3-W1): varstr
+/// message, u8 code, varstr reason — no hash for non-tx/block commands.
 #[test]
 fn reject_long_reason_literal_c8() {
     let reason = "r".repeat(200);
     let r = Reject {
-        message: "block".to_string(),
+        message: "getdata".to_string(),
+        code: 0x12,
         reason,
-        hash: Hash256::from_stored([0; 32]),
-        sub_reason: "detail".to_string(),
-        data: 7,
+        hash: None,
     };
     let b = enc(&r);
-    // Layout: cs(5) "block" | C8 <200> | 32-byte hash | cs(6) "detail" | u32.
-    assert_eq!(&b[..6], &[5, b'b', b'l', b'o', b'c', b'k']);
-    assert_eq!(b[6], 0xC8, "200-byte reason: 1-byte length form");
-    assert_eq!(b.len(), 6 + 1 + 200 + 32 + 1 + 6 + 4);
+    // Layout: cs(7) "getdata" | u8 code | C8 <200>.
+    assert_eq!(&b[..8], &[7, b'g', b'e', b't', b'd', b'a', b't', b'a']);
+    assert_eq!(b[8], 0x12, "rejection code byte");
+    assert_eq!(b[9], 0xC8, "200-byte reason: 1-byte length form");
+    assert_eq!(b.len(), 8 + 1 + 1 + 200);
 
     // A literal C8-prefixed frame decodes (our old 0x80-boundary varint
     // reader rejected 0xC8 as an invalid prefix).
     let mut p = Vec::new();
-    p.extend_from_slice(b"\x05block");
+    p.extend_from_slice(b"\x07getdata");
+    p.push(0x12);
     p.push(0xC8);
     p.extend(std::iter::repeat_n(b'e', 200)); // valid UTF-8 reason body
-    p.extend(std::iter::repeat_n(0, 32));
-    p.extend_from_slice(b"\x06detail");
-    p.extend_from_slice(&7u32.to_le_bytes());
     let d = Reject::decode(&mut Decoder::new(&p)).unwrap();
     assert_eq!(d.reason.len(), 200);
-    assert_eq!(d.message, "block");
-    assert_eq!(d.data, 7);
+    assert_eq!(d.message, "getdata");
+    assert_eq!(d.code, 0x12);
+    assert!(d.hash.is_none(), "no hash outside tx/block");
 }
 
 /// `spork` signatures use the same canonical compact size: a 96-byte BLS
