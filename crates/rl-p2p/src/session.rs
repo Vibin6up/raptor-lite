@@ -4,6 +4,8 @@
 use rl_primitives::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder};
 use rl_primitives::hash::Hash256;
 
+use crate::cs::{read_cs_bytes, write_cs_bytes};
+
 /// Maximum peer sub-version length (Core `MAX_SUBVERSION_LENGTH`).
 pub const MAX_SUBVERSION_LENGTH: usize = 256;
 
@@ -137,7 +139,9 @@ impl Encodable for Version {
             e.u64(nonce);
         }
         if let Some(sub_version) = &self.sub_version {
-            e.var_bytes(sub_version.as_bytes());
+            // Canonical compact size (1-byte form runs to 0xFC), matching
+            // Core's `ReadCompactSize` (P3-A4-4D).
+            write_cs_bytes(e, sub_version.as_bytes());
         }
         if let Some(starting_height) = self.starting_height {
             e.i32(starting_height);
@@ -177,7 +181,7 @@ impl Decodable for Version {
         let sub_version = if d.is_finished() {
             None
         } else {
-            let sub_version_bytes = d.var_bytes()?;
+            let sub_version_bytes = read_cs_bytes(d)?;
             if sub_version_bytes.len() > MAX_SUBVERSION_LENGTH {
                 return Err(DecodeError::Invalid(format!(
                     "subversion is {} bytes, max is {MAX_SUBVERSION_LENGTH}",
@@ -242,18 +246,21 @@ pub struct Reject {
 }
 
 fn read_utf8(d: &mut Decoder) -> Result<String, DecodeError> {
-    let b = d.var_bytes()?;
+    let b = read_cs_bytes(d)?;
     String::from_utf8(b).map_err(|e| DecodeError::Utf8(e.to_string()))
 }
 
 impl Encodable for Reject {
     fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
-        e.var_bytes(self.message.as_bytes());
-        e.var_bytes(self.reason.as_bytes());
+        // Canonical compact size (P3-A4-4D): `var_bytes` switched form at
+        // 0x80, Core at 0xFD — reasons of 128..=252 bytes would be
+        // misframed either direction.
+        write_cs_bytes(e, self.message.as_bytes());
+        write_cs_bytes(e, self.reason.as_bytes());
         for &b in self.hash.as_bytes() {
             e.u8(b);
         }
-        e.var_bytes(self.sub_reason.as_bytes());
+        write_cs_bytes(e, self.sub_reason.as_bytes());
         e.u32(self.data);
         Ok(())
     }
