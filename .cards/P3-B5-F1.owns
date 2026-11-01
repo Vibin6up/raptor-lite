@@ -1,0 +1,9 @@
+# P3-B5-F1 — mainnet-spend reuse path + env file (tools-only)
+# Everything in P3-B5-1.owns (this card reworks the same suite file) plus its
+# own card files.
+tools/suites/mainnet-spend.sh
+.cards/P3-B5-1.owns
+.cards/P3-B5-1.accept
+.cards/P3-B5-F1.owns
+.cards/P3-B5-F1.accept
+RETRY-NOTES-p3-b5-spend.md

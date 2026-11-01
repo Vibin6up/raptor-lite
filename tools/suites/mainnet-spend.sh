@@ -37,8 +37,9 @@
 # --selftest: runs the card's tests against a stub node RPC (python3 HTTP
 # server) and a stub rl-cli (python3 argv shim): refuses without the
 # variable (twice: unset, =0), refuses on an unfunded faucet, --dry-run
-# before any wallet RPC, and a full receive+send happy path. It never
-# touches the network or a real wallet.
+# before any wallet RPC, a full receive+send happy path, and a reuse-path
+# run from a pre-seeded env file (the password must reach the CLI as
+# RL_VAULT_PASSWORD). It never touches the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet holding
@@ -328,6 +329,14 @@ def main():
         emit({"ok": True, "transactions": rows})
         return
     if sub == "send":
+        # Mirrors rl-cli's vault_password(): the password comes from
+        # --password or $RL_VAULT_PASSWORD; the suite passes no --password,
+        # so send fails unless the env var reached the CLI (scenario E pins
+        # the reuse path exporting it).
+        if not (os.environ.get("RL_VAULT_PASSWORD") or ""):
+            sys.stderr.write(
+                "stub-cli: send refused — RL_VAULT_PASSWORD is unset or empty\n")
+            sys.exit(3)
         to = rest[0] if rest else ""
         amount = int(rest[1]) if len(rest) > 1 else -1
         log_cmd("send")
@@ -390,6 +399,18 @@ STUB_CLI_PY
         return 1
     }
 
+    preseed_env() {
+        # $1 = wallet name, $2 = password, $3 = xprub, $4 = env file path.
+        # Writes the env file exactly the way a prior run's wallet_ensure
+        # would have (umask 077 subshell, born 0600) so scenario E seeds the
+        # reuse path.
+        (
+            umask 077
+            printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\n' \
+                "$1" "$2" "$3" > "$4"
+        ) || fail_top "could not pre-seed env file $4"
+    }
+
     COOK=$WORK/cookie
     printf 'stubuser:stubpass\n' > "$COOK"
     : > "$WORK/nodes.pid"
@@ -438,7 +459,7 @@ STUB_CLI_PY
     grep -q 'faucet' "$WORK/B.err"; check "B: abort message names the faucet" $?
     grep -q '^getaddressesbylabel$' "$WORK/B-rpc.log"; check "B: faucet read happened" $?
     grep -q '^listunspent$' "$WORK/B-rpc.log"; check "B: faucet balance read happened" $?
-    grep -q '^sendtoaddress$\|^getnewaddress$\|^gettransaction$' "$WORK/B-rpc.log"; \
+    grep -Eq '^(sendtoaddress|getnewaddress|gettransaction)$' "$WORK/B-rpc.log"; \
         check "B: no send-side node RPC attempted" $((1 - $?))
     [ ! -s "$WORK/B-cli.log" ]; check "B: zero rl-cli calls made" $?
     [ ! -e "$WORK/B-env" ]; check "B: no env file created" $?
@@ -503,6 +524,36 @@ STUB_CLI_PY
         printf '  FAIL D: skipping detail checks (run failed)\n' >&2
     fi
     stop_node "$WORK/node-D.pid"
+
+    printf 'mainnet-spend: selftest — scenario E (reuse path: a pre-seeded env file must reach the CLI as RL_VAULT_PASSWORD)\n'
+    start_node "$WORK/node-E.pid" 18796 25 "$WORK/E-state" "$WORK/E-rpc.log"
+    wait_port 18796 || fail_top "stub node (port 18796) did not come up"
+    # Pre-seed the env file exactly as a prior run's wallet_ensure would have
+    # (umask 077 subshell, mode 600) so this run takes the reuse path.
+    preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/E-env"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/E-state" \
+        RL_RPC_URL="http://127.0.0.1:18796" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/E-data" \
+        RL_SPEND_ENV_FILE="$WORK/E-env" STUB_CLI_LOG="$WORK/E-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/E.out" 2> "$WORK/E.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "E: reuse-path run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep -q '^{"recv_txid":' "$WORK/E.out"; check "E: JSON result line printed" $?
+        grep -q '^RL_TEST_PASSWORD=selftest-reuse-pw-0123456789$' "$WORK/E-env"; \
+            check "E: env file was reused, not rewritten" $?
+        grep -q '^create$' "$WORK/E-cli.log"; check "E: no wallet create on the reuse path" $((1 - $?))
+        grep -q '^receive$' "$WORK/E-cli.log"; check "E: rl-cli receive ran" $?
+        grep -q '^send$' "$WORK/E-cli.log"; check "E: rl-cli send ran" $?
+        grep -q '^sendtoaddress$' "$WORK/E-rpc.log"; check "E: node sent the 1 RTM" $?
+        grep -q 'RL_VAULT_PASSWORD' "$WORK/E.err"; check "E: no password failure on the reuse path" $((1 - $?))
+    else
+        sed 's/^/  /' "$WORK/E.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL E: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-E.pid"
 
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
@@ -618,6 +669,7 @@ wallet_ensure() {
             fail_top "env file $ENV_FILE exists but is incomplete (needs RL_TEST_PASSWORD and RL_TEST_XPUB) — delete it or restore it"
         fi
         printf '%s: wallet: reusing %s (env file present; values never printed)\n' "$SUITE" "$ENV_FILE"
+        export RL_VAULT_PASSWORD="$PW"
         return 0
     fi
     mkdir -p "$(dirname -- "$ENV_FILE")" "$DATA_DIR" || fail_top "cannot create wallet dirs"
@@ -636,8 +688,14 @@ wallet_ensure() {
     if [ "$(printf '%s' "$OUT" | jq -r '.ok // false')" != "true" ] || [ -z "$XPUB" ]; then
         fail_top "rl-cli create produced no usable xpub"
     fi
-    printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\n' \
-        "$WALLET_NAME" "$PW" "$XPUB" > "$ENV_FILE"
+    # umask 077 in a subshell: the file is created 0600, so the password
+    # never exists on disk at the default 0644 mode between creation and
+    # the chmod below (kept as a belt-and-braces).
+    (
+        umask 077
+        printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\n' \
+            "$WALLET_NAME" "$PW" "$XPUB" > "$ENV_FILE"
+    ) || fail_top "writing $ENV_FILE failed"
     chmod 600 "$ENV_FILE" || fail_top "chmod 600 $ENV_FILE failed"
     printf '%s: wallet: created %s; env file written (%s, mode 600)\n' "$SUITE" "$WALLET_NAME" "$ENV_FILE"
 }
@@ -712,8 +770,9 @@ wait_final() {
 
 receive_test() {
     printf '%s: receive: asking the wallet for a fresh address\n' "$SUITE"
-    ADDR=$(cli receive --json 2> "$WORK/receive.err" | jq -r '.address // empty')
+    OUT=$(cli receive --json 2> "$WORK/receive.err")
     RC=$?
+    ADDR=$(printf '%s' "$OUT" | jq -r '.address // empty')
     if [ -z "$ADDR" ]; then
         sed 's/^/  /' "$WORK/receive.err" >&2
         fail_top "rl-cli receive produced no address (exit $RC)"
