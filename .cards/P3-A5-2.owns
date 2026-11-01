@@ -1,0 +1,14 @@
+# P3-A5-2 — mempool watcher + InstantSend live mode (inherits P3-A5-1's lines,
+# same tree: dir:.worktrees/p3-a5-islock)
+crates/rl-spv/src/mempool/**
+crates/rl-spv/src/params.rs
+crates/rl-bls/src/lib.rs
+crates/rl-spv/tests/isdlock.rs
+docs/spec/ERRATA.md
+.cards/P3-A5-1.owns
+# P3-A5-2 additions (the scan-peer mempool surface + acceptance test)
+crates/rl-spv/src/scan/**
+crates/rl-spv/tests/filteradd_live.rs
+crates/rl-spv/tests/mempool_regtest.rs
+RETRY-NOTES-p3-a5-islock.md
+.cards/P3-A5-2.owns
