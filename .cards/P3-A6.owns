@@ -1,0 +1,5 @@
+# P3-A6 — mainnet-ro full: SML, ChainLock, watch set, bloom stats (tools-only)
+tools/suites/mainnet-ro.sh
+.cards/P3-A6.owns
+.cards/P3-A6.accept
+RETRY-NOTES-p3-a6-suite.md
