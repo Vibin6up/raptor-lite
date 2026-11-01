@@ -284,6 +284,85 @@ fn cli_e2e_regtest(root: &Path) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // G2 — phase
 
+/// One suite slot in a phase profile: the script name plus the env vars set
+/// for that run only (PLAN §9.5; P3-B5-2 splits phase 2/3 so the spend run
+/// gets `RL_ALLOW_MAINNET_SPEND=1` and nothing else does).
+#[derive(Debug, Clone, Copy)]
+struct PhaseSuite {
+    name: &'static str,
+    env: &'static [(&'static str, &'static str)],
+}
+
+/// G2 phase profiles (PLAN §9.5, §11): which suites each phase runs and what
+/// environment each suite gets. Pure, so unit tests pin it (P3-B5-2): phase 2
+/// keeps its three suites, phase 3 adds mainnet-spend with
+/// RL_ALLOW_MAINNET_SPEND scoped to that run only, phase 4+ adds
+/// upstream-watch.
+fn phase_profile(phase: u32) -> Vec<PhaseSuite> {
+    const SPEND: &[(&str, &str)] = &[("RL_ALLOW_MAINNET_SPEND", "1")];
+    match phase {
+        0 => Vec::new(),
+        1 => vec![PhaseSuite {
+            name: "fuzz-smoke",
+            env: &[],
+        }],
+        2 => vec![
+            PhaseSuite {
+                name: "fuzz-smoke",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "mainnet-ro",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "bench",
+                env: &[],
+            },
+        ],
+        3 => vec![
+            PhaseSuite {
+                name: "fuzz-smoke",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "mainnet-ro",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "mainnet-spend",
+                env: SPEND,
+            },
+            PhaseSuite {
+                name: "bench",
+                env: &[],
+            },
+        ],
+        _ => vec![
+            PhaseSuite {
+                name: "fuzz-smoke",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "mainnet-ro",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "mainnet-spend",
+                env: SPEND,
+            },
+            PhaseSuite {
+                name: "bench",
+                env: &[],
+            },
+            PhaseSuite {
+                name: "upstream-watch",
+                env: &[],
+            },
+        ],
+    }
+}
+
 fn phase_gate(phase: u32) -> Result<(), String> {
     println!("G2 phase gate — phase {phase} (fail closed, PLAN §9.5)");
     let root = checks::repo_root_alias()?;
@@ -321,24 +400,12 @@ fn phase_gate(phase: u32) -> Result<(), String> {
                     "phase 1 profile requires docs/adr/{id}-*.md (PLAN §11 P1 profile)"
                 ));
             }
-            run_suites(&["fuzz-smoke"], &mut rows)?;
         }
-        2 | 3 => {
-            run_suites(&["fuzz-smoke", "mainnet-ro", "bench"], &mut rows)?;
-        }
-        _ => {
-            run_suites(
-                &[
-                    "fuzz-smoke",
-                    "mainnet-ro",
-                    "mainnet-spend",
-                    "bench",
-                    "upstream-watch",
-                ],
-                &mut rows,
-            )?;
-        }
+        // Phases 2+ need no extra ADR: their suites (below) fail closed on
+        // missing wiring (PLAN §9.5).
+        _ => {}
     }
+    run_suites(&phase_profile(phase), &mut rows)?;
 
     write_phase_report(&root, phase, &rows)?;
     tag_phase(&root, phase)?;
@@ -346,18 +413,23 @@ fn phase_gate(phase: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn run_suites(names: &[&str], rows: &mut Vec<(String, String)>) -> Result<(), String> {
-    for n in names {
-        let r = match *n {
+fn run_suites(suites: &[PhaseSuite], rows: &mut Vec<(String, String)>) -> Result<(), String> {
+    for s in suites {
+        let env: Vec<(String, String)> = s
+            .env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let r = match s.name {
             "bench" => dispatch::bench(&["--check".to_string()]),
             "upstream-watch" => dispatch::upstream_watch(),
-            other => dispatch::suite(&[other.to_string()]),
+            other => dispatch::suite_env(&[other.to_string()], &env),
         };
         match r {
-            Ok(()) => rows.push(((*n).to_string(), "PASS".into())),
+            Ok(()) => rows.push((s.name.to_string(), "PASS".into())),
             Err(e) => {
-                rows.push(((*n).to_string(), "FAIL".into()));
-                return Err(format!("suite {n}: {e}"));
+                rows.push((s.name.to_string(), "FAIL".into()));
+                return Err(format!("suite {}: {e}", s.name));
             }
         }
     }
@@ -424,4 +496,49 @@ fn tag_phase(root: &Path, phase: u32) -> Result<(), String> {
     }
     crate::paths::git(root, &["tag", &tag])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_two_keeps_its_three_suites() {
+        let p = phase_profile(2);
+        let names: Vec<_> = p.iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["fuzz-smoke", "mainnet-ro", "bench"]);
+        assert!(
+            p.iter().all(|s| s.env.is_empty()),
+            "phase 2 sets no suite env"
+        );
+    }
+
+    #[test]
+    fn phase_three_runs_the_four_suites() {
+        let p = phase_profile(3);
+        let names: Vec<_> = p.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            vec!["fuzz-smoke", "mainnet-ro", "mainnet-spend", "bench"]
+        );
+    }
+
+    #[test]
+    fn spend_var_is_scoped_to_the_mainnet_spend_run() {
+        for phase in [1u32, 2, 3, 4] {
+            for s in phase_profile(phase) {
+                if s.name == "mainnet-spend" {
+                    assert_eq!(s.env.len(), 1, "phase {phase}: mainnet-spend sets one var");
+                    assert_eq!(s.env[0].0, "RL_ALLOW_MAINNET_SPEND");
+                    assert_eq!(s.env[0].1, "1");
+                } else {
+                    assert!(
+                        s.env.is_empty(),
+                        "phase {phase}: env on non-spend suite `{}`",
+                        s.name
+                    );
+                }
+            }
+        }
+    }
 }

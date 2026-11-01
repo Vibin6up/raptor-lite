@@ -1,0 +1,7 @@
+# P3-B5-2 — phase-3 gate profile + secret scan
+xtask/src/gate.rs
+xtask/src/dispatch.rs
+crates/rl-wallet/tests/secret_scan.rs
+crates/rl-wallet/tests/secret_scan_allow.txt
+.cards/P3-B5-2.owns
+RETRY-NOTES-p3-b5-gate.md
