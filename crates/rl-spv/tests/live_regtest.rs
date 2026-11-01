@@ -804,12 +804,8 @@ fn live_reorg_across_restart() {
     restore_full_mode(mock_time);
     let _ = std::fs::remove_dir_all(&dir);
     println!(
-        "live reorg across restart ok: {} → {} → {} (forked_at {}) → {} (forked_at none)",
-        tip1.height,
-        tip2.height,
-        tip3.height,
-        format!("{:?}", tip3.forked_at),
-        tip4.height
+        "live reorg across restart ok: {} → {} → {} (forked_at {:?}) → {} (forked_at none)",
+        tip1.height, tip2.height, tip3.height, tip3.forked_at, tip4.height
     );
 }
 
