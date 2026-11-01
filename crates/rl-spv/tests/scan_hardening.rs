@@ -579,6 +579,153 @@ fn disagreement_warns_and_triggers_third_rescan() {
     }
 }
 
+/// P3-A4-10 false-positive fixture: a tx paying a DECOY hash160 (random
+/// 20 bytes) held in peer b's DEFENCE partition — a match the fresh
+/// defence filter really makes, touching no watched material. Built by
+/// replaying the scanner's seeded RNG exactly: initial load, then the
+/// defence load (both over peers [0, 1, 2] — the scanner owns the rng
+/// and `policy::load` is its only consumer).
+fn fp_tx_for(seed: u64) -> Option<RawTx> {
+    let watch = WatchSet {
+        hash160s: vec![Hash160::from_stored([9u8; 20])],
+        outpoints: Vec::new(),
+    };
+    let mut rng = StdRng::seed_from_u64(seed);
+    let init = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &mut rng).ok()?;
+    let defence = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &mut rng).ok()?;
+    for d in &defence.shares[1].decoys {
+        let fp = RawTx {
+            version: 3,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![TxOut {
+                value: 1,
+                script: p2pkh_script(d.as_bytes()),
+            }],
+            nlocktime: 0x4005,
+            extra_payload: Vec::new(),
+        };
+        // The main-scan generation must not match it (no decoy
+        // collision, no bloom FP), so the main scan never knows it.
+        if init.filters().iter().any(|f| filter_matches(f, &fp)) {
+            continue;
+        }
+        return Some(fp);
+    }
+    None
+}
+
+#[test]
+fn defence_false_positive_probe() {
+    let good: Vec<u64> = (1..=48u64).filter(|s| fp_tx_for(*s).is_some()).collect();
+    assert!(
+        !good.is_empty(),
+        "no seed in 1..=48 yields a defence-only false-positive tx"
+    );
+    println!("seeds with a usable FP tx: {good:?}");
+}
+
+/// P3-A4-10: a bloom false positive surfaced by the defence (a tx paying
+/// a decoy of the defence partition) touches no watched material, so it
+/// is counted (`defence_false_positives`) — no `ScanEvent::Warning`, no
+/// third-peer re-scan — while still being delivered exactly once at its
+/// true height. Contrast with
+/// `disagreement_warns_and_triggers_third_rescan` above, where a withheld
+/// WATCHED tx still earns one warning and the third re-scan.
+#[test]
+fn defence_false_positive_is_counted_not_warned() {
+    // Pinned by `defence_false_positive_probe` (seeds 1..=48 all work).
+    const SEED: u64 = 3;
+    let fp = fp_tx_for(SEED).expect("pinned seed: usable false-positive fixture");
+    let fp_id = fp.txid();
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); 8];
+    extras[5].push(fp.clone());
+    let header_blocks = chain_with_extras(8, &extras);
+    let (a, alog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let (b, blog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let (c, clog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let watch = WatchSet {
+        hash160s: vec![Hash160::from_stored([9u8; 20])],
+        outpoints: Vec::new(),
+    };
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&header_blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch,
+        StdRng::seed_from_u64(SEED),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    let events = &sink.0;
+
+    // No warning: the false positive touches no watched material.
+    let warnings = events
+        .iter()
+        .filter(|ev| matches!(ev, ScanEvent::Warning { .. }))
+        .count();
+    assert_eq!(warnings, 0, "an unrelated false positive warns nothing");
+
+    // It is still delivered exactly once (a matched tx is a matched tx),
+    // at its true height — counted as a false positive, not withheld.
+    let delivered: Vec<(Hash256, u64)> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Tx { tx, height, .. } => Some((tx.txid(), *height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        delivered.iter().filter(|(id, _)| *id == fp_id).count(),
+        1,
+        "the false-positive tx is delivered exactly once"
+    );
+    assert_eq!(delivered[0].1, 5, "delivered at its true height");
+    assert_eq!(
+        scanner.defence_false_positives(),
+        1,
+        "counted as a defence false positive"
+    );
+    assert!(scanner.withheld().is_empty(), "nothing was withheld");
+
+    // No third re-scan: c stays idle after pass 1 (one batch request,
+    // initial + defence filters only); b rescans once (the defence).
+    {
+        let g = clog.lock().unwrap();
+        assert_eq!(g.requested.len(), 1, "c: pass 1 only — no third re-scan");
+        assert_eq!(g.filters.len(), 2, "c: initial + defence reload");
+    }
+    {
+        let g = blog.lock().unwrap();
+        assert_eq!(g.requested.len(), 2, "b: pass 1 + defence window");
+        assert_eq!(g.filters.len(), 2, "b: initial + defence reload");
+    }
+    {
+        let g = alog.lock().unwrap();
+        assert_eq!(g.requested.len(), 1, "a: pass 1 only");
+    }
+
+    // The scan still covers every height exactly once and finishes.
+    let progressed: BTreeSet<u64> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progressed.len(), 8, "every height reported once");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, ScanEvent::Done))
+            .count(),
+        1,
+        "Done fires exactly once"
+    );
+}
+
 /// §5.8 growth: the watch set grows mid-scan — the new element goes out
 /// by `filteradd` to every live peer, and the range requested so far is
 /// re-scanned under a fresh load that sizes and partitions the grown

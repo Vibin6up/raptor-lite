@@ -362,6 +362,13 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     third_peer: Option<usize>,
     /// Txids the defence already warned about (once per txid).
     warned: HashSet<Hash256>,
+    /// Txids a defence peer's PMT listed that the main scan never
+    /// delivered. Whether each is a real disagreement is decided when
+    /// its full tx arrives (P3-A4-10) — until then it is only a debt.
+    defence_owed: HashSet<Hash256>,
+    /// Defence matches that turned out to be bloom false positives
+    /// (touch no watched material): counted, never warned (P3-A4-10).
+    defence_fp: u64,
 }
 
 impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
@@ -443,6 +450,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             defence_peers: Vec::new(),
             third_peer: None,
             warned: HashSet::new(),
+            defence_owed: HashSet::new(),
+            defence_fp: 0,
         };
 
         // Initial load: partition across all peers + fresh nTweak.
@@ -475,6 +484,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     #[must_use]
     pub fn unsolicited_txs(&self) -> u64 {
         self.unsolicited_tx
+    }
+
+    /// Defence matches that turned out to be bloom false positives —
+    /// matched by a defence peer but touching no watched material
+    /// (counted, never warned; P3-A4-10).
+    #[must_use]
+    pub fn defence_false_positives(&self) -> u64 {
+        self.defence_fp
     }
 
     /// Number of `filterload` passes (reload events) — the initial load
@@ -1264,28 +1281,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             }
         }
 
-        // Missing-tx defence (PLAN §5.8): a re-scanning peer matched
-        // a txid the main scan never delivered — warn once per txid,
-        // and (while the third has not been triggered) re-scan on a
-        // third peer. Only the defence's own peers count: an idle
-        // peer's stale PMT can carry nothing new (every one of its
-        // txids is already delivered), so the `delivered` check alone
-        // would stay quiet — the `defence_peers` gate makes that
-        // explicit.
+        // Missing-tx defence (PLAN §5.8, P3-A4-10): a re-scanning peer
+        // matched a txid the main scan never delivered. Whether that is
+        // a real disagreement is decided when the full tx arrives — a
+        // bloom false positive is harmless and, because false positives
+        // differ per filter, would warn on every ordinary scan if judged
+        // here. Record the debt; `handle_tx` warns (and triggers the
+        // third re-scan) only if the tx touches watched material. Only
+        // the defence's own peers count: an idle peer's stale PMT can
+        // carry nothing new (every one of its txids is already
+        // delivered), so the `delivered` check alone would stay quiet —
+        // the `defence_peers` gate makes that explicit.
         if self.phase == 3 && self.defence_peers.contains(&p) {
             for txid in &matches.txids {
-                if self.delivered.contains(txid) {
-                    continue;
-                }
-                if self.warned.insert(*txid) {
-                    sink.event(ScanEvent::Warning {
-                        message: format!(
-                            "defence: peer {p} matched txid {txid} at height {height} — the main scan never delivered it",
-                        ),
-                    });
-                }
-                if self.third_peer.is_none() {
-                    self.trigger_third_rescan()?;
+                if !self.delivered.contains(txid) {
+                    self.defence_owed.insert(*txid);
                 }
             }
         }
@@ -1352,11 +1362,40 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             }
         }
+        // Does this tx touch watched material? (P3-A4-10: the defence
+        // adjudication below needs it before `tx` moves into the event.)
+        let touches_watch = !mints.is_empty()
+            || tx.inputs.iter().any(|i| {
+                self.watch.outpoints.contains(&i.prev_out) || self.minted.contains(&i.prev_out)
+            });
         sink.event(ScanEvent::Tx {
             tx,
             height,
             block_hash,
         });
+        // Defence adjudication (PLAN §5.8, P3-A4-10): peer `p`'s fresh
+        // PMT matched this txid, but the main scan never delivered it.
+        // Judge by the full tx — a disagreement only if it touches
+        // watched material (pays a watched script, or spends a watched
+        // or minted outpoint): then warn once per txid and re-scan on a
+        // third peer. Anything else is a bloom false positive: count it
+        // and move on.
+        if self.phase == 3 && self.defence_owed.remove(&txid) {
+            if touches_watch {
+                if self.warned.insert(txid) {
+                    sink.event(ScanEvent::Warning {
+                        message: format!(
+                            "defence: peer {p} matched txid {txid} at height {height}, which touches watched material — the main scan never delivered it",
+                        ),
+                    });
+                }
+                if self.third_peer.is_none() {
+                    self.trigger_third_rescan()?;
+                }
+            } else {
+                self.defence_fp += 1;
+            }
+        }
         self.complete_if_done(height, sink);
         Ok(())
     }
@@ -1457,6 +1496,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             *c = c.saturating_sub(1);
         }
         self.withheld.push((txid, height));
+        // The defence debt is settled (the tx is gone, not merely
+        // undelivered) — no later copy can re-trigger the adjudication.
+        self.defence_owed.remove(&txid);
         self.complete_if_done(height, sink);
     }
 
