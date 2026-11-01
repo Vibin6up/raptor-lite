@@ -28,12 +28,12 @@ use rl_primitives::network::{Chain, Params};
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly};
-use tokio::sync::broadcast;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, DraftId, Event, RestoreSource, RestoreWallet, WalletInfo,
+    CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, WalletInfo,
 };
 use crate::core::{map_import, map_key, map_store};
+use crate::events::EventBus;
 
 /// The only account in v0 (BIP44 account 0).
 const DEFAULT_ACCOUNT: u32 = 0;
@@ -44,7 +44,7 @@ const CHAIN_INTERNAL: i64 = 1;
 
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
-    cfg: CoreConfig,
+    pub(crate) cfg: CoreConfig,
     pub(crate) params: Params,
     /// `<data_dir>/<chain>` (e.g. `~/.local/share/raptorlite/regtest`).
     chain_dir: PathBuf,
@@ -56,7 +56,7 @@ pub(crate) struct CoreRuntime {
     /// HD keychain rebuilt from the vault mnemonic (B2); `None` while locked.
     pub(crate) keychain: Option<Keychain>,
     /// WIF-imported keys (B2 pseudo-account, via B3); `None` while locked.
-    imported: Option<ImportedAccount>,
+    pub(crate) imported: Option<ImportedAccount>,
     /// Gap policy for the default account; feeds the scan window P3 wires.
     pub(crate) gap: GapPolicy,
     /// Drafts awaiting `confirm` (api.rs row 553 → 567): id → inputs +
@@ -70,16 +70,24 @@ pub(crate) struct CoreRuntime {
     pub(crate) broadcaster: Option<Arc<dyn crate::broadcast::Broadcaster>>,
     // Public material (survives lock — rebuildable from the xpub row).
     /// Account-xpub derived addresses (valid while locked).
-    watch_only: Option<WatchOnly>,
+    pub(crate) watch_only: Option<WatchOnly>,
     /// The open wallet database (B1) — `None` until a wallet exists.
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
     wallet_name: Option<String>,
-    /// Broadcast event stream (initial sync state published on start).
-    /// Receiver-side (`Core::subscribe`) lands with P3-B4; the sender is
-    /// needed now for the first sync state (PLAN §5.2) and P3-B3 broadcasts.
-    #[allow(dead_code)]
-    events: broadcast::Sender<Event>,
+    /// The shared event stream + cached snapshot (P3-B4-3): `Core::start`
+    /// publishes the first sync state through it, `Core::subscribe` hands
+    /// out receivers, `Core::snapshot` reads the cache, and the SPV
+    /// runtime emits every [`crate::api::Event`] through it (attached via
+    /// [`crate::spv::SpvRuntime::with_bus`]).
+    pub(crate) events: Arc<EventBus>,
+    /// The SPV side the runtime drives (PLAN §5.2, P3-B4-2); wired via
+    /// [`crate::spv::set_spv_side`] after `start` (same seam as the
+    /// broadcaster).
+    pub(crate) spv_side: Option<std::sync::Arc<dyn crate::spv::SpvSide>>,
+    /// The built SPV runtime (lazy: first `spv_*` call); `None` while no
+    /// SPV side is wired.
+    pub(crate) spv: Option<crate::spv::SpvRuntime>,
 }
 
 impl fmt::Debug for CoreRuntime {
@@ -104,6 +112,8 @@ impl fmt::Debug for CoreRuntime {
             .field("watch_only", &self.watch_only.is_some())
             .field("drafts", &self.drafts.len())
             .field("broadcaster", &self.broadcaster.is_some())
+            .field("spv_side", &self.spv_side.is_some())
+            .field("spv", &self.spv.as_ref().map(|s| s.tip().height))
             .finish()
     }
 }
@@ -118,7 +128,7 @@ impl CoreRuntime {
         wallets_dir: PathBuf,
         db: Option<WalletDb>,
         wallet_name: Option<String>,
-        events: broadcast::Sender<Event>,
+        events: Arc<EventBus>,
     ) -> Result<Self, CoreError> {
         let mut watch_only = None;
         if let Some(db) = &db
@@ -143,6 +153,8 @@ impl CoreRuntime {
             db,
             wallet_name,
             events,
+            spv_side: None,
+            spv: None,
         })
     }
 

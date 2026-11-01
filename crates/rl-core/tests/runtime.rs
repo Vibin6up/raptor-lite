@@ -1,0 +1,530 @@
+//! P3-B4-2 acceptance: the SPV runtime wiring (PLAN §5.2, §5.8, §5.9).
+//!
+//! Fakes stand in for the SPV side, the wallet gap window and the
+//! broadcaster; the ledger is B1's real SQLite ledger in a temp dir.
+//!
+//! - `startup_runs_phases_in_plan_order` — the §5.2 sequence
+//!   (headers → SML `tip−8` → sporks → ChainLock/live → scan → mempool →
+//!   steady), scan start from the newest checkpoint while no wallet txs.
+//! - `watchset_grows_on_new_used_address` — a used address extends the gap
+//!   window and the grown set reaches the side via `extend_watch` (spec 13,
+//!   A4).
+//! - `spv_events_reach_the_ledger` — each [`rl_core::spv::SpvEvent`] maps to
+//!   the right `LedgerEvent` (`status_of` walk: Unverified → Pending →
+//!   Instant → Confirmed → rolled back to Pending on reorg; the conflict
+//!   tx → Conflicted) and the API stream carries the `Tip`/`Sync`/
+//!   `BalanceChanged` facts.
+//! - `rebroadcasts_on_new_connections_and_drops_after_48h` — own txs are
+//!   rebroadcast on every new connection until mined (B3-2's
+//!   `Broadcaster`) and drop to `Dropped` after 48 h unseen.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rl_core::api::{CoreError, Event, SyncPhase};
+use rl_core::broadcast::Broadcaster;
+use rl_core::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, OWN_DROP_SECS, ScanPhase, SpvError, SpvEvent, SpvRuntime,
+    SpvSide, WalletWatch, WatchElement,
+};
+use rl_core::{Address, Chain, Params};
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_spv::bloom::policy::WatchSet;
+use rl_wallet::ledger::{Ledger, TxStatus};
+use tokio::sync::broadcast;
+
+// ---------------------------------------------------------------------------
+// fakes
+
+/// Records every SPV-side call (order, arguments) so the tests can assert
+/// the §5.2 phase order and the scan range without a peer.
+#[derive(Clone)]
+struct RecorderSide {
+    inner: Arc<Mutex<SideState>>,
+}
+
+#[derive(Default)]
+struct SideState {
+    calls: Vec<&'static str>,
+    sml_tip: Option<u64>,
+    scan_start: Option<u64>,
+    scan_watch: Option<WatchSet>,
+    extend_calls: usize,
+    last_extend: Option<WatchSet>,
+}
+
+impl RecorderSide {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(SideState::default())),
+        }
+    }
+}
+
+impl SpvSide for RecorderSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        self.inner.lock().unwrap().calls.push("headers");
+        Ok(HeaderPhase {
+            tip: 100,
+            hash: Hash256::of(&[1u8; 32]),
+            pow_verified_through: 100,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        let mut s = self.inner.lock().unwrap();
+        s.calls.push("sml");
+        s.sml_tip = Some(tip);
+        Ok(tip - 8)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        self.inner.lock().unwrap().calls.push("sporks");
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        self.inner.lock().unwrap().calls.push("chainlock");
+        Ok(ClPhase {
+            chainlocked_height: Some(100),
+            live: true,
+        })
+    }
+
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        let mut s = self.inner.lock().unwrap();
+        s.calls.push("scan");
+        s.scan_start = Some(start);
+        s.scan_watch = Some(watch.clone());
+        Ok(ScanPhase {
+            scanned: 100,
+            events: Vec::new(),
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        self.inner.lock().unwrap().calls.push("mempool");
+        Ok(MempoolPhase::default())
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        let mut s = self.inner.lock().unwrap();
+        s.extend_calls += 1;
+        s.last_extend = Some(watch.clone());
+        Ok(())
+    }
+}
+
+/// Fake wallet gap window: `watch()` hands out the current hash160s,
+/// `mark_used` appends one (simulating the spec-13 window growth).
+#[derive(Clone)]
+struct FakeWallet {
+    inner: Arc<Mutex<Vec<Hash160>>>,
+}
+
+impl FakeWallet {
+    fn with(hs: Vec<Hash160>) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(hs)),
+        }
+    }
+
+    fn current(&self) -> Vec<Hash160> {
+        self.inner.lock().unwrap().clone()
+    }
+}
+
+impl WalletWatch for FakeWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        Ok(WatchSet {
+            hash160s: self.inner.lock().unwrap().clone(),
+            outpoints: Vec::new(),
+        })
+    }
+
+    /// The window grows by one address per use: `0x40 + index` fills the
+    /// 20 bytes, so the test can predict the element exactly.
+    fn mark_used(&self, _internal: bool, index: u32) -> Result<(), SpvError> {
+        let mut ws = self.inner.lock().unwrap();
+        ws.push(Hash160::of(&[0x40u8 + index as u8; 20]));
+        Ok(())
+    }
+}
+
+/// Records every broadcasted txid (B3-2's `Broadcaster` seam).
+#[derive(Default)]
+struct FakeBroadcaster {
+    inner: Mutex<Vec<Txid>>,
+}
+
+impl FakeBroadcaster {
+    fn count(&self) -> usize {
+        self.inner.lock().unwrap().len()
+    }
+}
+
+impl Broadcaster for FakeBroadcaster {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
+    {
+        let id = tx.txid();
+        self.inner.lock().unwrap().push(id);
+        Box::pin(async move { Ok(id) })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-b42-{tag}-{}-{ts}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn p2pkh_script(h: &Hash160) -> Vec<u8> {
+    let mut s = vec![0x76u8, 0xa9, 0x14];
+    s.extend_from_slice(h.as_bytes());
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
+/// A synthetic funding tx paying `value` sats to the watched P2PKH; a
+/// distinct `tag` keeps each txid different.
+fn fund_tx(h: &Hash160, value: u64, tag: u8) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::from_stored([tag; 32]),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value,
+            script: p2pkh_script(h),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+/// A fresh B1 ledger in a temp dir with `h` recorded as a watched address
+/// (the `addresses` row is what makes our txs relevant to it).
+fn make_ledger(tag: &str, h: &Hash160) -> (PathBuf, Ledger) {
+    let dir = temp_dir(tag);
+    let path = dir.join("wallet.sqlite");
+    let ledger = Ledger::create(&path, Params::REGTEST).unwrap();
+    let addr = Address::p2pkh(*h).display(&Params::REGTEST);
+    ledger
+        .db()
+        .conn()
+        .execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address)\
+             VALUES (0, 0, 0, ?1)",
+            rusqlite::params![addr],
+        )
+        .unwrap();
+    (dir, ledger)
+}
+
+/// Read a tx status back through a second connection (the runtime owns the
+/// first ledger once constructed).
+fn status_is(path: &Path, txid: &Txid, want: TxStatus) {
+    let l = Ledger::open(path, Params::REGTEST)
+        .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
+    assert_eq!(l.status_of(txid).unwrap().unwrap(), want);
+}
+
+fn clock_fixed(v: u64) -> Box<dyn Fn() -> u64 + Send> {
+    Box::new(move || v)
+}
+
+// ---------------------------------------------------------------------------
+// (a) startup order
+
+#[test]
+fn startup_runs_phases_in_plan_order() {
+    let h1 = Hash160::of(&[7u8; 20]);
+    let side = Arc::new(RecorderSide::new());
+    let wallet = FakeWallet::with(vec![h1]);
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(Chain::Regtest, side.clone(), None, tx, clock_fixed(0), None);
+
+    rt.startup(&wallet).unwrap();
+
+    // Mirrors `SpvRuntime::scan_start`: no wallet txs ⇒ the newest
+    // checkpoint, clamped to height 1.
+    #[allow(clippy::unnecessary_min_or_max)]
+    // the runtime matches both chains; this test is regtest-only
+    let expected_start = rl_spv::params::REGTEST.newest_checkpoint_height.max(1);
+    let s = side.inner.lock().unwrap();
+    assert_eq!(
+        s.calls,
+        vec!["headers", "sml", "sporks", "chainlock", "scan", "mempool"],
+        "the §5.2 sequence runs in order"
+    );
+    assert_eq!(s.sml_tip, Some(100), "SML runs from the synced tip");
+    assert_eq!(
+        s.scan_start,
+        Some(expected_start),
+        "no wallet txs ⇒ scan from the checkpoint"
+    );
+    assert_eq!(s.scan_watch.as_ref().map(WatchSet::len), Some(1));
+    assert_eq!(s.extend_calls, 0, "no growth during a clean startup");
+    drop(s);
+
+    assert!(rt.is_started(), "reaches steady state");
+    assert_eq!(rt.sml_last(), 92, "SML verifies down to tip − 8");
+    assert!(rt.chainlock_live(), "best ChainLock is in the live window");
+    assert_eq!(rt.tip().height, 100);
+    assert_eq!(rt.tip().chainlocked_height, Some(100));
+    assert_eq!(rt.watch().hash160s, wallet.current());
+}
+
+// ---------------------------------------------------------------------------
+// (b) watch-set growth
+
+#[test]
+fn watchset_grows_on_new_used_address() {
+    let h1 = Hash160::of(&[7u8; 20]);
+    let side = Arc::new(RecorderSide::new());
+    let wallet = FakeWallet::with(vec![h1]);
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(Chain::Regtest, side.clone(), None, tx, clock_fixed(0), None);
+    rt.startup(&wallet).unwrap();
+    assert_eq!(side.inner.lock().unwrap().extend_calls, 0);
+
+    let added = rt.mark_address_used(&wallet, false, 5).unwrap();
+    let h2 = Hash160::of(&[0x45u8; 20]);
+    assert_eq!(
+        added,
+        vec![WatchElement::Hash160(h2)],
+        "only the new element is reported"
+    );
+
+    let s = side.inner.lock().unwrap();
+    assert_eq!(s.extend_calls, 1, "the grown set reaches the SPV side once");
+    assert_eq!(s.last_extend.as_ref().unwrap().hash160s, vec![h1, h2]);
+    drop(s);
+    assert_eq!(
+        rt.watch().hash160s,
+        vec![h1, h2],
+        "the runtime's watch set grew"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// (c) SPV events → ledger facts
+
+#[test]
+fn spv_events_reach_the_ledger() {
+    let h = Hash160::of(&[7u8; 20]);
+    let (dir, ledger) = make_ledger("events", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let (tx, mut rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        clock_fixed(1_000_000),
+        Some(ledger),
+    );
+
+    let tx1 = fund_tx(&h, 1_000, 1);
+    let t1 = tx1.txid();
+    let tx2 = fund_tx(&h, 2_000, 2);
+    let t2 = tx2.txid();
+
+    // tip 100, ChainLock'd
+    rt.on_event(SpvEvent::Tip {
+        height: 100,
+        hash: Hash256::of(&[1u8; 32]),
+        pow_verified_through: 100,
+        chainlocked_height: Some(100),
+    })
+    .unwrap();
+    // relayed by one peer, then a second ⇒ Unverified → Pending
+    rt.on_event(SpvEvent::Seen {
+        tx: tx1.clone(),
+        peers: 1,
+    })
+    .unwrap();
+    status_is(&path, &t1, TxStatus::Unverified);
+    rt.on_event(SpvEvent::Seen {
+        tx: tx1.clone(),
+        peers: 2,
+    })
+    .unwrap();
+    status_is(&path, &t1, TxStatus::Pending);
+    // instant-locked while pending ⇒ Instant; mined by the scan ⇒ Confirmed
+    rt.on_event(SpvEvent::Locked { txid: t1 }).unwrap();
+    status_is(&path, &t1, TxStatus::Instant);
+    rt.on_event(SpvEvent::ScanTx {
+        tx: tx1,
+        height: 101,
+        block_hash: Hash256::of(&[2u8; 32]),
+    })
+    .unwrap();
+    status_is(&path, &t1, TxStatus::Confirmed);
+    // a second tx of ours loses to a rival ⇒ Conflicted
+    rt.on_event(SpvEvent::Seen {
+        tx: tx2.clone(),
+        peers: 2,
+    })
+    .unwrap();
+    status_is(&path, &t2, TxStatus::Pending);
+    rt.on_event(SpvEvent::Conflict { txid: t2, by: t1 })
+        .unwrap();
+    status_is(&path, &t2, TxStatus::Conflicted);
+    // a reorg above height 100 rolls tx1 back to Pending; the new tip
+    // settles it (tx1 stays Pending until re-scanned/re-mined)
+    rt.on_event(SpvEvent::Reorg { fork_height: 100 }).unwrap();
+    status_is(&path, &t1, TxStatus::Pending);
+    rt.on_event(SpvEvent::Tip {
+        height: 101,
+        hash: Hash256::of(&[3u8; 32]),
+        pow_verified_through: 101,
+        chainlocked_height: None,
+    })
+    .unwrap();
+    status_is(&path, &t1, TxStatus::Pending);
+    status_is(&path, &t2, TxStatus::Conflicted);
+    assert_eq!(rt.tip().height, 101);
+
+    // The API stream carried the same facts: tips with the right flags,
+    // sync progress, and one balance movement per ledger fact applied.
+    let evs = {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut out = Vec::new();
+        runtime.block_on(async {
+            while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await
+            {
+                out.push(ev);
+            }
+        });
+        out
+    };
+    let tips: Vec<_> = evs
+        .iter()
+        .filter(|e| matches!(e, Event::Tip { .. }))
+        .collect();
+    assert!(tips.iter().any(|e| matches!(
+        e,
+        Event::Tip {
+            height: 100,
+            chainlocked: true,
+            ..
+        }
+    )));
+    assert!(tips.iter().any(|e| matches!(
+        e,
+        Event::Tip {
+            height: 101,
+            chainlocked: false,
+            ..
+        }
+    )));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::Sync(p) if p.phase == SyncPhase::SteadyState))
+    );
+    let balances = evs
+        .iter()
+        .filter(|e| matches!(e, Event::BalanceChanged(_)))
+        .count();
+    assert!(
+        balances >= 9,
+        "each applied ledger fact moves the balance once: got {balances}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// (d) rebroadcast + 48 h drop
+
+#[tokio::test]
+async fn rebroadcasts_on_new_connections_and_drops_after_48h() {
+    const T0: u64 = 1_000_000;
+    let h = Hash160::of(&[7u8; 20]);
+    let (dir, ledger) = make_ledger("drop", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let broadcaster = Arc::new(FakeBroadcaster::default());
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let clock = Arc::new(AtomicU64::new(T0));
+    let clock_for_rt = clock.clone();
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        Some(broadcaster.clone()),
+        tx,
+        Box::new(move || clock_for_rt.load(Ordering::SeqCst)),
+        Some(ledger),
+    );
+
+    let tx1 = fund_tx(&h, 1_000, 1);
+    let t1 = tx1.txid();
+    rt.register_own(&tx1).unwrap();
+    status_is(&path, &t1, TxStatus::Pending);
+    assert!(rt.own().is_tracked(t1));
+
+    // every new connection re-sends every unmined own tx …
+    assert_eq!(rt.on_new_peer().await.unwrap(), 1);
+    assert_eq!(rt.on_new_peer().await.unwrap(), 1);
+    assert_eq!(broadcaster.count(), 2);
+    // … a relay restarts the 48 h clock …
+    rt.on_event(SpvEvent::Seen {
+        tx: tx1.clone(),
+        peers: 1,
+    })
+    .unwrap();
+    // … and mining settles the tx: it leaves the rebroadcast set.
+    rt.on_event(SpvEvent::ScanTx {
+        tx: tx1,
+        height: 50,
+        block_hash: Hash256::of(&[9u8; 32]),
+    })
+    .unwrap();
+    status_is(&path, &t1, TxStatus::Confirmed);
+    assert!(
+        !rt.own().is_tracked(t1),
+        "a mined own tx stops being rebroadcast"
+    );
+    assert_eq!(rt.on_new_peer().await.unwrap(), 0);
+    assert_eq!(
+        broadcaster.count(),
+        2,
+        "nothing new is sent after the tx mined"
+    );
+
+    // an unconfirmed own tx unseen for 48 h is dropped (terminal)
+    let tx2 = fund_tx(&h, 2_000, 2);
+    let t2 = tx2.txid();
+    rt.register_own(&tx2).unwrap();
+    status_is(&path, &t2, TxStatus::Pending);
+    clock.store(T0 + OWN_DROP_SECS + 1, Ordering::SeqCst);
+    let dropped = rt.tick().unwrap();
+    assert_eq!(dropped, vec![t2]);
+    status_is(&path, &t2, TxStatus::Dropped);
+    assert!(rt.own().is_empty());
+}

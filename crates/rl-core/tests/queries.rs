@@ -1,0 +1,579 @@
+//! P3-B4-1 acceptance: the five query rows over B1's ledger (api.rs rows
+//! 526/531/536/541/574) + the TxStatus contract change.
+//!
+//! Unit paths (fake-free, no network): `history` filters and newest-first
+//! ordering, `tx_detail` fee math from known/unknown inputs, the futures
+//! countdown (maturity trigger), `assets` v0-empty, `set_settings`
+//! round-trip into the shared `settings` table, and the no-wallet shape
+//! (empty reads / typed `NoWallet` write).
+//!
+//! `Core` keeps one process-wide runtime slot, so every test takes the
+//! live lock (chainlock_live pattern) and shuts its core down.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rl_core::api::{
+    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, Settings, TxStatus,
+};
+use rl_core::{Address, Chain, Params};
+use rl_primitives::encoding::{Encodable, Encoder};
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_store::WalletDb;
+use rl_wallet::ledger::{Ledger, LedgerEvent};
+
+/// Serializes every test here: one `Core` runtime per process. A tokio
+/// mutex, not std: the guard is held across `.await` for the whole test.
+static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
+    LIVE_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
+fn fresh_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let d = std::env::temp_dir().join(format!("rl-queries-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Start a Core on a fresh temp data dir and create the wallet (locked).
+async fn start_wallet(tag: &str) -> (Core, PathBuf) {
+    let dir = fresh_dir(tag);
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.create_wallet(CreateWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        passphrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+    (core, dir)
+}
+
+/// A started Core WITHOUT a wallet (no `create_wallet`).
+async fn start_no_wallet(tag: &str) -> Core {
+    let cfg = CoreConfig {
+        data_dir: fresh_dir(tag),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"))
+}
+
+/// The wallet's ledger file (B1 layout: `<data>/<chain>/wallets/<name>.sqlite`).
+fn ledger_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("regtest").join("wallets").join("w.sqlite")
+}
+
+fn p2pkh_script(addr: &Address) -> Vec<u8> {
+    let h160 = match addr {
+        Address::P2pkh(h) => *h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    };
+    let mut script = vec![0x76u8, 0xa9, 0x14];
+    script.extend_from_slice(h160.as_bytes());
+    script.push(0x88);
+    script.push(0xac);
+    script
+}
+
+/// A synthetic funding tx paying `addr` (P2PKH) — feeds the ledger without
+/// a node.
+fn synthetic_funding(addr: &Address, amount_sats: u64) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: amount_sats,
+            script: p2pkh_script(addr),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    }
+}
+
+/// A type-7 future tx locking `amount_sats` to `addr` (vout 0) with the
+/// given triggers (`-1` disables a trigger).
+fn future_tx(addr: &Address, amount_sats: u64, maturity: i32, lock_time: i32) -> RawTx {
+    let payload = FutureTx {
+        version: 1,
+        maturity,
+        lock_time,
+        lock_output_index: 0,
+        fee: 0,
+        updatable_by_destination: false,
+        ex_chain_type: 0,
+        external_payout_script: vec![],
+        external_txid: Txid::ZERO,
+        external_confirmations: 0,
+        inputs_hash: Hash256::ZERO,
+    };
+    let mut enc = Encoder::new();
+    payload.encode(&mut enc).expect("encode FutureTx");
+    // spec 04: vExtraPayload is present only when `version == 3 && tx_type != 0`.
+    RawTx {
+        version: 3,
+        tx_type: 7,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: amount_sats,
+            script: p2pkh_script(addr),
+        }],
+        nlocktime: 0,
+        extra_payload: enc.finish(),
+    }
+}
+
+/// Open a ledger handle on the wallet file (B3-2 per-op pattern).
+fn open_ledger(data_dir: &Path) -> Ledger {
+    let path = ledger_path(data_dir);
+    Ledger::open(&path, Params::REGTEST)
+        .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()))
+}
+
+/// Record `tx` in the wallet ledger as mined at `height` (plus a tip
+/// covering it).
+fn feed_ledger(data_dir: &Path, tx: &RawTx, height: u64, block_hash: Hash256) {
+    let mut ledger = open_ledger(data_dir);
+    ledger
+        .apply(&LedgerEvent::Mined {
+            tx: tx.clone(),
+            height,
+            block_hash,
+        })
+        .unwrap_or_else(|e| panic!("apply Mined: {e}"));
+    ledger
+        .apply(&LedgerEvent::Tip {
+            height,
+            pow_verified_through: height,
+            chainlocked_height: None,
+        })
+        .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+}
+
+/// Relay `tx` unconfirmed by `peers` peers (2+ promotes Unverified →
+/// Pending; 1 keeps it Unverified).
+fn feed_unconfirmed(data_dir: &Path, tx: &RawTx, peers: u32) {
+    let mut ledger = open_ledger(data_dir);
+    ledger
+        .apply(&LedgerEvent::SeenUnconfirmed {
+            tx: tx.clone(),
+            peers,
+        })
+        .unwrap_or_else(|e| panic!("apply SeenUnconfirmed: {e}"));
+}
+
+/// We broadcast `tx` ourselves — counts as a second confirmation source
+/// (Unverified → Pending).
+fn feed_own_broadcast(data_dir: &Path, tx: &RawTx) {
+    let mut ledger = open_ledger(data_dir);
+    ledger
+        .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
+        .unwrap_or_else(|e| panic!("apply OwnBroadcast: {e}"));
+}
+
+/// Advance the ledger's tip (re-runs the §5.13 Final rule).
+fn advance_tip(data_dir: &Path, height: u64) {
+    let mut ledger = open_ledger(data_dir);
+    ledger
+        .apply(&LedgerEvent::Tip {
+            height,
+            pow_verified_through: height,
+            chainlocked_height: None,
+        })
+        .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+}
+
+/// Stored `transactions` times: txid → Unix seconds.
+fn stored_times(data_dir: &Path) -> HashMap<Txid, i64> {
+    let db = WalletDb::open(ledger_path(data_dir)).expect("open wallet db");
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT txid, time FROM transactions")
+        .expect("prepare");
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows");
+    rows.into_iter()
+        .map(|(b, t)| (Txid::from_stored(b.try_into().expect("32-byte txid")), t))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// 526 — history
+
+#[tokio::test]
+async fn history_filters_and_newest_first_ordering() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("hist").await;
+    let a_mom = core.receive_address(Some("Mom".to_string())).await;
+    let a_plain1 = core.receive_address(None).await;
+    let a_plain2 = core.receive_address(None).await;
+
+    // Three distinct wall-clock times: the ledger stores now_secs, so the
+    // feeds are spaced >1 s apart to make the windows deterministic.
+    let f1 = synthetic_funding(&a_mom, 100_000);
+    feed_ledger(&dir, &f1, 10, Hash256::of(b"block-10"));
+    std::thread::sleep(Duration::from_millis(1_100));
+    let f2 = synthetic_funding(&a_plain1, 50_000);
+    feed_ledger(&dir, &f2, 20, Hash256::of(b"block-20"));
+    std::thread::sleep(Duration::from_millis(1_100));
+    let f3 = synthetic_funding(&a_plain2, 25_000);
+    feed_unconfirmed(&dir, &f3, 1);
+    feed_own_broadcast(&dir, &f3);
+
+    // Default: all rows, newest first, statuses per §6.3 (tip 20 ⇒ f1 is
+    // PoW-final, f2 one confirmation, f3 our own broadcast pending).
+    let all = core.history(HistoryQuery::default()).await;
+    assert_eq!(all.len(), 3, "expected 3 rows: {all:?}");
+    assert_eq!(all[0].txid, f3.txid());
+    assert_eq!(all[1].txid, f2.txid());
+    assert_eq!(all[2].txid, f1.txid());
+    assert_eq!(
+        all[0].status,
+        TxStatus::Unconfirmed,
+        "own broadcast pending"
+    );
+    assert_eq!(all[1].status, TxStatus::Confirmed);
+    assert_eq!(all[2].status, TxStatus::Final, "11 confirmations ≥ 6");
+    assert_eq!(all[0].net_sats, 25_000);
+    assert_eq!(all[1].net_sats, 50_000);
+    assert_eq!(all[2].net_sats, 100_000);
+    assert_eq!(all[2].label.as_deref(), Some("Mom"));
+    assert_eq!(all[1].label, None);
+    assert_eq!(all[0].height, None); // mempool
+    assert_eq!(all[2].height, Some(10));
+
+    // Inclusive timestamp window: drop f1, keep f2 + f3.
+    let times = stored_times(&dir);
+    let t1 = times[&f1.txid()];
+    let t3 = times[&f3.txid()];
+    let mid = core
+        .history(HistoryQuery {
+            from: Some(t1 + 1),
+            to: Some(t3),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(mid.len(), 2, "window [t1+1, t3]: {mid:?}");
+    assert_eq!(mid[0].txid, f3.txid());
+    assert_eq!(mid[1].txid, f2.txid());
+
+    // A window past everything is empty.
+    let none = core
+        .history(HistoryQuery {
+            from: Some(t3 + 1),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert!(none.is_empty(), "past window: {none:?}");
+
+    // Label filter (exact match on the address-book label).
+    let mom = core
+        .history(HistoryQuery {
+            label: Some("Mom".into()),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(mom.len(), 1, "label Mom: {mom:?}");
+    assert_eq!(mom[0].txid, f1.txid());
+
+    // Row cap (newest first preserved).
+    let two = core
+        .history(HistoryQuery {
+            limit: Some(2),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(two.len(), 2, "limit 2: {two:?}");
+    assert_eq!(two[0].txid, f3.txid());
+    assert_eq!(two[1].txid, f2.txid());
+
+    // Asset filter: unknown asset matches nothing; base RTM (`None`)
+    // matched the three non-asset entries above.
+    let no_asset = core
+        .history(HistoryQuery {
+            asset_id: Some("00".repeat(32)),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert!(no_asset.is_empty(), "no asset entries: {no_asset:?}");
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 531 — tx_detail
+
+#[tokio::test]
+async fn tx_detail_fee_math_from_known_inputs() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("detail").await;
+    let a = core.receive_address(None).await;
+    let stranger = Address::p2pkh(Hash160::of(&[0x42u8; 20]));
+
+    // 100_000 in at h10, then our own spend: 60_000 out + 39_900 change ⇒
+    // fee 100.
+    let funding = synthetic_funding(&a, 100_000);
+    feed_ledger(&dir, &funding, 10, Hash256::of(b"block-10"));
+    let spend = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: funding.txid(),
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![
+            TxOut {
+                value: 60_000,
+                script: p2pkh_script(&stranger),
+            },
+            TxOut {
+                value: 39_900,
+                script: p2pkh_script(&a),
+            },
+        ],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_unconfirmed(&dir, &spend, 1);
+    feed_own_broadcast(&dir, &spend);
+
+    let d = core
+        .tx_detail(spend.txid())
+        .await
+        .unwrap_or_else(|| panic!("spend {} unknown", spend.txid()));
+    assert_eq!(d.summary.status, TxStatus::Unconfirmed);
+    assert_eq!(d.summary.height, None, "unconfirmed spend has no height");
+    assert_eq!(d.summary.net_sats, 39_900 - 100_000, "change − spent");
+    assert_eq!(d.summary.label, None);
+
+    // The known input: exact script from the stored funding raw, value and
+    // address resolved.
+    assert_eq!(d.inputs.len(), 1);
+    assert_eq!(d.inputs[0].value_sats, Some(100_000));
+    assert_eq!(d.inputs[0].address, Some(a.clone()));
+    assert!(d.inputs[0].is_ours);
+    assert_eq!(d.inputs[0].script, p2pkh_script(&a), "exact stored bytes");
+    assert_eq!(d.inputs[0].asset, None);
+
+    // Outputs: value, ours/stranger split.
+    assert_eq!(d.outputs.len(), 2);
+    assert_eq!(d.outputs[0].value_sats, Some(60_000));
+    assert_eq!(d.outputs[0].address, Some(stranger));
+    assert!(!d.outputs[0].is_ours);
+    assert_eq!(d.outputs[1].value_sats, Some(39_900));
+    assert!(d.outputs[1].is_ours);
+
+    // Fee math: sum(in) − sum(out) with every input known.
+    assert_eq!(d.miner_fee_sats, Some(100));
+    assert_eq!(d.special_fee_sats, None, "v0: no special fees");
+
+    // A tx the ledger never saw.
+    let ghost_id = Hash256::of(b"never-seen-by-the-ledger");
+    assert!(core.tx_detail(ghost_id).await.is_none());
+
+    // An unknown input ⇒ `miner_fee_sats` None, and the input is shown
+    // bare (no script/value).
+    let ghost = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Hash256::of(b"ghost-prevout-not-in-ledger"),
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: 10_000,
+            script: p2pkh_script(&a),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_unconfirmed(&dir, &ghost, 1);
+    let g = core
+        .tx_detail(ghost.txid())
+        .await
+        .unwrap_or_else(|| panic!("ghost {} unknown", ghost.txid()));
+    assert_eq!(g.summary.status, TxStatus::Unverified, "one relay only");
+    assert_eq!(g.summary.net_sats, 10_000, "received, spend untracked");
+    assert_eq!(g.inputs[0].value_sats, None);
+    assert_eq!(g.inputs[0].script, Vec::<u8>::new());
+    assert!(!g.inputs[0].is_ours);
+    assert_eq!(g.miner_fee_sats, None, "unknown input value");
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 541 — futures
+
+#[tokio::test]
+async fn futures_list_countdown_and_maturity_trigger() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("futures").await;
+    let a = core.receive_address(None).await;
+
+    let fut = future_tx(&a, 40_000, 5, -1); // block-count trigger only
+    feed_ledger(&dir, &fut, 10, Hash256::of(b"block-10"));
+
+    // Locked at tip 10: maturity 5 needs 6 blocks past h10.
+    let futs = core.futures().await;
+    assert_eq!(futs.len(), 1, "one future coin: {futs:?}");
+    let l = &futs[0];
+    assert_eq!(l.txid, fut.txid());
+    assert_eq!(l.amount_sats, 40_000);
+    assert_eq!(l.maturity, Some(5));
+    assert_eq!(l.lock_time, None, "-1 disables the time trigger");
+    assert_eq!(l.confirmed_height, Some(10));
+    assert!(l.confirmed_time.is_some());
+    assert!(!l.spendable, "tip 10 ⇒ 0 confirmations");
+
+    // Tip 16 ⇒ 6 confirmations ⇒ the maturity trigger fires.
+    advance_tip(&dir, 16);
+    let futs2 = core.futures().await;
+    assert_eq!(futs2.len(), 1);
+    assert!(futs2[0].spendable, "tip 16 ⇒ 6 confirmations ≥ 5");
+
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 536 — assets
+
+#[tokio::test]
+async fn assets_are_empty_in_v0() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("assets").await;
+    assert!(
+        core.assets().await.is_empty(),
+        "v0: assets arrive with P4-B2"
+    );
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// 574 — set_settings
+
+#[tokio::test]
+async fn set_settings_round_trips_the_shared_table() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("settings").await;
+
+    core.set_settings(Settings {
+        fee_rate_sats_per_vb: Some(7),
+        paranoid: true,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("set_settings: {e}"));
+    {
+        let db = WalletDb::open(ledger_path(&dir)).expect("open wallet db");
+        assert_eq!(
+            db.settings_get("settings/fee_rate").expect("read fee"),
+            Some("7".into()),
+            "draft_send reads this key"
+        );
+        assert_eq!(
+            db.settings_get("settings/paranoid").expect("read paranoid"),
+            Some("1".into())
+        );
+    }
+
+    // Clearing: fee back to the NORMAL preset (empty value = unset),
+    // paranoid off.
+    core.set_settings(Settings {
+        fee_rate_sats_per_vb: None,
+        paranoid: false,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("set_settings: {e}"));
+    {
+        let db = WalletDb::open(ledger_path(&dir)).expect("open wallet db");
+        assert_eq!(
+            db.settings_get("settings/fee_rate").expect("read fee"),
+            Some(String::new()),
+            "cleared fee reads back as unset"
+        );
+        assert_eq!(
+            db.settings_get("settings/paranoid").expect("read paranoid"),
+            Some("0".into())
+        );
+    }
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// no wallet
+
+#[tokio::test]
+async fn queries_without_a_wallet_read_empty_and_write_typed() {
+    let _lock = lock().await;
+    let core = start_no_wallet("nowallet").await;
+
+    // The four read rows have no error channel: no wallet reads as empty.
+    assert!(core.history(HistoryQuery::default()).await.is_empty());
+    assert!(core.tx_detail(Hash256::of(b"anything")).await.is_none());
+    assert!(core.assets().await.is_empty());
+    assert!(core.futures().await.is_empty());
+
+    // The write row keeps its typed error.
+    match core
+        .set_settings(Settings {
+            fee_rate_sats_per_vb: Some(3),
+            paranoid: true,
+        })
+        .await
+    {
+        Err(e) => assert!(matches!(e, rl_core::api::CoreError::NoWallet), "{e:?}"),
+        Ok(()) => panic!("set_settings without a wallet must fail"),
+    }
+    core.shutdown().await;
+}

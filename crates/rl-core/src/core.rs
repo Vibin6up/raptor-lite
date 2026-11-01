@@ -8,12 +8,13 @@
 //! PLAN §4.7: "CLI/GUI hold at most one instance" — enforced: a second
 //! `start` while one is up is a typed error, not a second runtime.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rl_primitives::network::Params;
 use rl_store::{StoreError, WalletDb};
 
 use crate::api::{CoreConfig, CoreError, Event, SyncPhase, SyncProgress};
+use crate::events::EventBus;
 use crate::wallet_runtime::CoreRuntime;
 
 /// The one process-wide slot; poisoned locks are recovered (a dropped
@@ -100,11 +101,12 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
         }
     };
 
-    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let events = Arc::new(EventBus::new(64));
 
     // First sync state (PLAN §5.2): idle until peers land (the P3 cards).
-    // Published before the sender moves into the runtime.
-    let _ = tx.send(Event::Sync(SyncProgress {
+    // Published through the bus before it moves into the runtime, so the
+    // cached snapshot (`Core::snapshot`) is current from `start` onward.
+    events.emit(Event::Sync(SyncProgress {
         phase: SyncPhase::Idle,
         height: 0,
         target_height: 0,
@@ -112,7 +114,7 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
         eta_secs: None,
     }));
 
-    let rt = CoreRuntime::new(cfg, params, chain_dir, wallets_dir, db, wallet_name, tx)?;
+    let rt = CoreRuntime::new(cfg, params, chain_dir, wallets_dir, db, wallet_name, events)?;
 
     slot.replace(rt);
     Ok(())

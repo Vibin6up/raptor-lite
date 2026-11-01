@@ -281,16 +281,29 @@ pub struct HistoryQuery {
 
 /// Confirmation status of a wallet tx (UI wording per §6.3: "Instant" for
 /// IS-locked, "Final" for ChainLocked).
+///
+/// Contract change (card P3-B4-1, approved decision 1): the three ledger
+/// states of §6.3 the frozen shape had dropped are back — `Unverified`,
+/// `Conflicted`, `Dropped`. `Unconfirmed` is the ledger's `Pending`;
+/// `Final` follows §5.13 (PoW-confirmed past the finality depth, or
+/// live-chainlocked). [`crate::queries`] holds the single ledger → api
+/// mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxStatus {
-    /// In the mempool, unconfirmed.
+    /// Never seen by a peer; only the wallet's own draft/echo.
+    Unverified,
+    /// "Pending" (§6.3): seen by the wallet but not yet mined.
     Unconfirmed,
     /// InstantSend-locked (`isdlock` verified).
     Instant,
     /// Mined with a merkle proof.
     Confirmed,
-    /// ChainLocked (irreversible).
+    /// ChainLocked (irreversible), or PoW-final per §5.13.
     Final,
+    /// Conflicted with another tx spending the same coin.
+    Conflicted,
+    /// Dropped from the mempool (stale).
+    Dropped,
 }
 
 /// One row of history (PLAN §4.7 `TxChanged(TxSummary)`).
@@ -489,13 +502,25 @@ impl Core {
     }
 
     /// A receiver on the broadcast event stream.
+    ///
+    /// Row 492 (P3-B4-3): the runtime emits `Sync`, `Tip`, `TxChanged`,
+    /// `BalanceChanged`, `PeersChanged` and `Warning` through the shared
+    /// bus ([`crate::events::EventBus`]). A never-started `Core` yields a
+    /// dead receiver (`recv()` → `Empty`) — the frozen signature has no
+    /// error path.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Event> {
-        unimplemented!()
+        crate::core::with_runtime(|rt| Ok(rt.events.subscribe()))
+            .unwrap_or_else(|_| crate::events::dead_receiver())
     }
 
     /// The cheap cached snapshot (balances, sync, tip, peers).
+    ///
+    /// Row 497 (P3-B4-3): a clone of the cache the runtime updates on
+    /// every emitted event — no DB or peer I/O on the call. Before a
+    /// start: the initial idle state.
     pub fn snapshot(&self) -> Snapshot {
-        unimplemented!()
+        crate::core::with_runtime(|rt| Ok(rt.events.snapshot()))
+            .unwrap_or_else(|_| crate::events::initial_snapshot())
     }
 
     // wallet lifecycle
@@ -526,23 +551,55 @@ impl Core {
     // queries
 
     /// Transaction history rows matching the filter.
-    pub async fn history(&self, _q: HistoryQuery) -> Vec<TxSummary> {
-        unimplemented!()
+    ///
+    /// Row 526 (P3-B4-1): rows over B1's ledger (no SPV yet) — the
+    /// [`HistoryQuery`] filters apply to the stored `time`, labels, assets
+    /// and row cap. The frozen signature carries no error channel: no
+    /// wallet means an empty history, any other failure (corrupt ledger
+    /// data) fails loudly with the typed message — never secret material,
+    /// as in [`Self::receive_address`].
+    pub async fn history(&self, q: HistoryQuery) -> Vec<TxSummary> {
+        match crate::core::with_runtime(|rt| crate::queries::history(rt, &q)) {
+            Ok(rows) => rows,
+            Err(CoreError::NoWallet) => Vec::new(),
+            Err(e) => panic!("history failed (ledger data): {e}"),
+        }
     }
 
     /// Full detail for one tx (`None` if unknown).
-    pub async fn tx_detail(&self, _txid: Txid) -> Option<TxDetail> {
-        unimplemented!()
+    ///
+    /// Row 531 (P3-B4-1): fee math from known inputs — `miner_fee_sats` is
+    /// `sum(inputs) − sum(outputs)` when every input value is ledger-known.
+    /// No wallet reads as "unknown" (`None`); corrupt data fails loudly.
+    pub async fn tx_detail(&self, txid: Txid) -> Option<TxDetail> {
+        match crate::core::with_runtime(|rt| crate::queries::tx_detail(rt, txid)) {
+            Ok(d) => d,
+            Err(CoreError::NoWallet) => None,
+            Err(e) => panic!("tx_detail failed (ledger data): {e}"),
+        }
     }
 
     /// Asset balances (spec 06).
+    ///
+    /// Row 536 (P3-B4-1): v0 is empty — asset balances arrive with P4-B2
+    /// (the ledger already records `FLAG_ASSET` coins for it to aggregate).
     pub async fn assets(&self) -> Vec<AssetBalance> {
-        unimplemented!()
+        let _ = crate::core::with_runtime(|_rt| Ok(()));
+        crate::queries::assets()
     }
 
     /// Future locks with countdown state (§6.7).
+    ///
+    /// Row 541 (P3-B4-1): v0 lists the ledger's unspent
+    /// `FLAG_FUTURE_LOCKED` coins — triggers decode from each coin's
+    /// creating future tx, `spendable` mirrors the ledger's
+    /// `validateFutureCoin` rule (either trigger fires, §3.5).
     pub async fn futures(&self) -> Vec<FutureLock> {
-        unimplemented!()
+        match crate::core::with_runtime(|rt| crate::queries::futures(rt)) {
+            Ok(list) => list,
+            Err(CoreError::NoWallet) => Vec::new(),
+            Err(e) => panic!("futures failed (ledger data): {e}"),
+        }
     }
 
     /// A fresh receive address for the default account.
@@ -596,8 +653,12 @@ impl Core {
     // settings
 
     /// Persist wallet settings.
-    pub async fn set_settings(&self, _s: Settings) -> Result<(), CoreError> {
-        unimplemented!()
+    ///
+    /// Row 574 (P3-B4-1): the fee rate lands on the shared
+    /// `settings/fee_rate` key `draft_send` reads (`None` clears it, so the
+    /// NORMAL preset applies again); `paranoid` on `settings/paranoid`.
+    pub async fn set_settings(&self, s: Settings) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| crate::queries::set_settings(rt, &s))
     }
 }
 

@@ -9,13 +9,37 @@
 pub mod api;
 pub mod broadcast;
 mod core;
+pub mod events;
+mod queries;
 mod send;
+pub mod spv;
 mod wallet_runtime;
 
 /// Wire the broadcaster [`api::Core::confirm`] broadcasts through (PLAN
 /// §5.9; api.rs row 567, P3-B3-2) — e.g.
 /// [`broadcast::P2pBroadcaster`] after `start`.
 pub use crate::core::set_broadcaster;
+
+/// Wire the SPV side (the `rl-spv` startup sequence, PLAN §5.2; P3-B4-2)
+/// after `start` — the same seam as [`set_broadcaster`].
+pub use crate::spv::set_spv_side;
+
+/// Run the PLAN §5.2 startup sequence (headers → SML → sporks → ChainLock
+/// → scan → mempool → steady state).
+pub use crate::spv::spv_startup;
+
+/// One steady-state pump (new tips, txs, locks).
+pub use crate::spv::spv_pump;
+
+/// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).
+pub use crate::spv::spv_on_new_peer;
+
+/// The 48 h drop sweep (PLAN §5.9); returns the dropped txids.
+pub use crate::spv::spv_tick;
+
+/// Mark an address used: extend the gap window + grow the watch set
+/// (spec 13). Returns the added elements.
+pub use crate::spv::spv_mark_address_used;
 
 /// The `rl-primitives` types the [`api`] surface names (plus `Params`,
 /// needed for `Address::display`), re-exported so consumers depend only
