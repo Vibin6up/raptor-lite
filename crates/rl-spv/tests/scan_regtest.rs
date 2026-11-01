@@ -306,7 +306,14 @@ fn run_scenario(nodes: &[Node], mock_start: u64) -> Result<Scenario, String> {
     let mut spent = 0.0f64;
     let mut payments = 0usize;
     let mut self_spends = Vec::new();
-    let mut mock_t = mock_start;
+    // The env's mocktime can lag the chain tip's block times; start the
+    // per-block mocktime ramp above the tip's time or the new blocks
+    // carry timestamps before the previous ones (P3-A4-12 / P3-B4-6).
+    let tip_hash = wallet.rpc("getbestblockhash", &[])?;
+    let tip_time = wallet.rpc("getblockheader", &[tip_hash])?["time"]
+        .as_u64()
+        .unwrap_or(0);
+    let mut mock_t = mock_start.max(tip_time) + 3600;
 
     for block in 1..=N_BLOCKS {
         // 1–3 payments to random watched addresses. These are

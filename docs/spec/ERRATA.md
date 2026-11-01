@@ -377,3 +377,27 @@ Action: `rl_spv::scan::Scanner` gives single-requester rescans (defence second,
         Multi-peer loads (pass 1, pass 2, growth, reassign) keep the disjoint
         partition unchanged. Privacy trade: the full set is disclosed to a peer
         that already participated in the scan, at most twice per scan.
+
+### 2026-11-01 — the defence re-scans with EVERY live peer; single-requester full-set loads are gone (card: P3-A4-12)
+Spec:  docs/spec/11-bloom.md (§5.8) describes the missing-tx defence as "a
+        second peer" re-scanning the last 2,000 blocks and a disagreement
+        sending "a third peer" out too — one re-requesting peer per rescan.
+Core:  Core has no SPV client to disagree with; the constraint comes from
+        `src/merkleblock.cpp:55` + `src/bloom.cpp:250` — a PMT matches a tx
+        only through the items in THAT peer's loaded filter. The P3-A4-11
+        single-requester full-set load still leaves one point of failure:
+        if the re-requesting peer's node serves a stale filter view — the
+        very failure mode the defence exists to catch — the whole rescan
+        sees nothing and the lost delivery is unrecoverable (no second
+        opinion exists).
+Action: `rl_spv::scan::Scanner::begin_defence` now re-requests the window
+        from EVERY live peer under a fresh disjoint partition
+        (`begin_rescan(lo, tip, 3, &live, &live)`); each element's holder
+        re-requests it, so a withheld tx always re-matches somewhere. A
+        match whose delivered tx touches watched material emits one
+        `ScanEvent::Warning` and queues AT MOST one extra pass of the same
+        kind (`third_pending`/`third_used`), after which the scan ends.
+        `Scanner::reload_full` and `rl_spv::bloom::policy::load_full` are
+        deleted — no single-requester full-set load remains. Cost: n× the
+        window traffic per defence pass (window ≤ 2,000 blocks, once per
+        scan end; peers already carry full-size filters).

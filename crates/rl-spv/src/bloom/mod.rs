@@ -300,14 +300,21 @@ impl BloomFilter {
         let n_hash_funcs = d.u32()?;
         let n_tweak = d.u32()?;
         let flags = d.u8()?;
-        Ok(Self {
+        let mut f = Self {
             data,
             n_hash_funcs,
             n_tweak,
             flags,
             is_full: false,
             is_empty: true,
-        })
+        };
+        // A decoded filter keeps its bit state: Core's filterload handler
+        // runs `pfrom->pfilter->UpdateEmptyFull()` right after
+        // deserializing (src/net_processing.cpp:3763), so the flags must be
+        // recomputed from the bytes or `contains` would deny every element
+        // of a non-empty filter.
+        f.update_empty_full();
+        Ok(f)
     }
 
     /// Build the rl-p2p `filterload` payload for this filter: `data` is the

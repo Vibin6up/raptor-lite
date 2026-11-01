@@ -366,66 +366,6 @@ pub fn load<I: Clone, R: RandomSource>(
     })
 }
 
-/// A full-set load for single-requester rescan passes (P3-A4-11): every
-/// listed peer receives a filter holding **all** of `set`'s elements — no
-/// disjoint split, so a lone re-requesting peer's PMT can match every
-/// watched element.
-///
-/// The defence and the third rescan each re-request their window from a
-/// single peer. Under [`partition`] that peer would carry only ~1/n of
-/// each element's landing spots, so a tx whose delivery was lost in an
-/// earlier pass could never re-match and recover — the recovery silently
-/// depended on which share the fresh split put the element on. Full-set
-/// disclosure to that peer is a deliberate, bounded privacy trade: the
-/// peer already took part in the scan, and these loads happen at most
-/// twice per scan (defence + third rescan, each over the ≤ 2000-block
-/// window).
-///
-/// Returns no [`PolicyError`]: a one-peer load is exactly what this
-/// exists for (the [`MIN_SCAN_PEERS`] privacy floor applies to disjoint
-/// splits). Shares are padded with decoys up to
-/// [`MIN_SCAN_FILTER_ELEMENTS`] so a small wallet's rescan filter stays
-/// *full* like any other load (P3-A4-8), drawn unique and never equal to
-/// a real element (same rule as [`partition`]). An empty `WatchSet`
-/// yields a load with no shares.
-#[must_use]
-pub fn load_full<I: Clone, R: RandomSource>(
-    set: &WatchSet,
-    peers: &[I],
-    rng: &mut R,
-) -> ScanLoad<I> {
-    if set.is_empty() {
-        return ScanLoad {
-            n_tweak: rng.next_u32(),
-            shares: Vec::new(),
-        };
-    }
-    let real = set.hash160s.len() + set.outpoints.len();
-    let target = real.max(MIN_SCAN_FILTER_ELEMENTS as usize);
-    let mut used: HashSet<[u8; 20]> = set.hash160s.iter().map(|h| *h.as_bytes()).collect();
-    let mut decoys: Vec<Hash160> = Vec::new();
-    while decoys.len() < target - real {
-        let mut b = [0u8; 20];
-        rng.fill_bytes(&mut b);
-        if used.insert(b) {
-            decoys.push(Hash160::from_stored(b));
-        }
-    }
-    let shares = peers
-        .iter()
-        .map(|p| Share {
-            peer: p.clone(),
-            hash160s: set.hash160s.clone(),
-            outpoints: set.outpoints.clone(),
-            decoys: decoys.clone(),
-        })
-        .collect();
-    ScanLoad {
-        n_tweak: rng.next_u32(),
-        shares,
-    }
-}
-
 /// Whether a new load is due: every [`RELOAD_EVERY_BLOCKS`] scanned blocks,
 /// and immediately on reconnect (PLAN §5.8).
 #[must_use]
