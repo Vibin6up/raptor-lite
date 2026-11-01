@@ -1,0 +1,50 @@
+# P3-A4-12 — defence without a full-set load
+# Inherits every line of .cards/P3-A4-11.owns (shared-lane scope); the
+# gate reads only this file, so the full union is repeated here:
+crates/rl-p2p/src/discovery.rs
+crates/rl-p2p/src/session.rs
+crates/rl-p2p/src/spork.rs
+crates/rl-p2p/src/cs.rs
+crates/rl-p2p/tests/**
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/tests/filteradd_live.rs
+docs/spec/ERRATA.md
+.cards/P3-A4-4D.owns
+crates/rl-spv/src/scan/**
+crates/rl-spv/src/bloom/**
+crates/rl-spv/tests/**
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/peer/transport.rs
+test-vectors/merkleblock/**
+test-vectors/LOCK.sha256
+.cards/P3-A4-3.owns
+.cards/P3-A4-4.owns
+.cards/P3-A4-4F.owns
+.cards/P3-A4-4A.owns
+.cards/P3-A4-4B.owns
+.cards/P3-A4-4C.owns
+crates/rl-spv/tests/scan_hardening.rs
+.cards/P3-A4-5.owns
+crates/rl-spv/src/electrumx.rs
+crates/rl-spv/src/bin/scan_probe.rs
+crates/rl-spv/Cargo.toml
+# rl-spv's dep list only (bitcoin/secp256k1 already in the lock via
+# rl-wallet — no new package versions added)
+Cargo.lock
+.cards/P3-A4-6.owns
+# P3-A4-8 additions
+# Probe data dir left by P3-A4-6's WIP (tracked in its WIP commit; this
+# card's gate diff includes it).
+sync-probe-dir/**
+# Stale handoff notes in the tree root.
+RETRY-NOTES-*.md
+.cards/P3-A4-7.owns
+.cards/P3-A4-8.owns
+.cards/P3-A4-9.owns
+# P3-A4-10 additions
+.cards/P3-A4-10.owns
+# P3-A4-11 additions
+.cards/P3-A4-11.owns
+# P3-A4-12 additions
+.cards/P3-A4-12.owns

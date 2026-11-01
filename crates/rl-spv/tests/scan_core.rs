@@ -1166,11 +1166,13 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
             .count(),
         1
     );
-    // Fresh filter on the live peers in pass 2 and again in the missing-tx
-    // defence (which reloads the whole live set with a fresh partition):
-    // three loads per peer, each with a new nTweak; the pass-2 range
-    // starts at the mint height (3), and only the defence's second peer
-    // (b) re-requests batches.
+    // Fresh filter on the live peers in pass 2; the missing-tx defence
+    // then re-requests the window from EVERY live peer under a fresh
+    // disjoint partition (P3-A4-12) — three loads each (pass 1 + pass 2
+    // + defence), each with a new nTweak; only the defence re-requests
+    // batches beyond the pass-1/pass-2 ranges, and its range is the last
+    // 2000 blocks (the whole chain here), while pass 2 starts at the
+    // mint height (3).
     {
         // One guard per block: two `log.lock()`s in a single expression
         // would self-deadlock (temporaries live to end of statement;
@@ -1190,10 +1192,11 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
             (3..8).collect::<Vec<_>>(),
             "a: pass 2 rescans from the mint height"
         );
+        assert_eq!(g.requested.len(), 3, "a: pass 1 + pass 2 + defence batches");
         assert_eq!(
-            g.requested.len(),
-            2,
-            "a: b is the defence's second peer, a stays idle"
+            g.requested[2],
+            (0..8).collect::<Vec<_>>(),
+            "a: the defence re-scans the last 2000 blocks (whole chain)"
         );
     }
     {
@@ -1265,35 +1268,22 @@ fn no_minted_outpoints_no_second_pass() {
     scanner.run(&mut sink).unwrap();
 
     // Pass 1 ends with one load per peer; the missing-tx defence then
-    // reloads both (fresh partition) and its second peer (b) re-scans the
-    // last 2000 blocks — the whole chain here. a stays idle in the defence.
-    {
-        let g = alog.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "a: pass 1 + defence reload");
+    // re-requests the last 2000 blocks (the whole chain here) from
+    // EVERY live peer under a fresh partition (P3-A4-12) — two loads
+    // and two batch requests each.
+    for (name, log) in [("a", &alog), ("b", &blog)] {
+        let g = log.lock().unwrap();
+        assert_eq!(g.filters.len(), 2, "{name}: pass 1 + defence");
         assert_ne!(
             g.filters[0], g.filters[1],
-            "a: the defence uses a fresh tweak"
+            "{name}: the defence uses a fresh tweak"
         );
-        assert_eq!(
-            g.requested.len(),
-            1,
-            "a: single batch, b is the defence's second peer"
-        );
-        assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
-    }
-    {
-        let g = blog.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "b: pass 1 + defence reload");
-        assert_ne!(
-            g.filters[0], g.filters[1],
-            "b: the defence uses a fresh tweak"
-        );
-        assert_eq!(g.requested.len(), 2, "b: pass 1 batch + defence batch");
+        assert_eq!(g.requested.len(), 2, "{name}: pass 1 batch + defence batch");
         assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
         assert_eq!(
             g.requested[1],
             (0..8).collect::<Vec<_>>(),
-            "b: the defence re-scans the last 2000 blocks (whole chain)"
+            "{name}: the defence re-scans the last 2000 blocks (whole chain)"
         );
     }
     assert!(
