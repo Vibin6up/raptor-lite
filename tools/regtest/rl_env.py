@@ -26,10 +26,10 @@ Verbs (dispatched by `cargo xtask regtest <verb>` — xtask/src/regtest.rs):
                       agrees (fail after 60 s)
   mode mainnet|full   mainnet = sporks 2+19 off (mainnet today); full = both
                       on (the default)
-  invalidate HASH     invalidateblock on node0, then wait until every node
-                      agrees on the tip (fail after 60 s)
-  reconsider HASH     reconsiderblock on node0, then wait until every node
-                      agrees on the tip (fail after 60 s)
+  invalidate HASH     invalidateblock on EVERY node, then wait until every
+                      node agrees on the tip (fail after 60 s)
+  reconsider HASH     reconsiderblock on EVERY node, then wait until every
+                      node agrees on the tip (fail after 60 s)
   rpc IDX METHOD [JSON...]
                       print the JSON result of a (read-mostly) RPC on node
                       IDX; stop/spork/invalidateblock/reconsiderblock are
@@ -788,6 +788,11 @@ def cmd_mine(args):
     envj = require_env_json()
     addr = faucet_rpc(envj, "getnewaddress")
     hashes = faucet_rpc(envj, "generatetoaddress", n, addr)
+    # generatetoaddress returns when node0 has the block; the rest of the mesh
+    # takes a couple of seconds to relay it, and a wallet sync racing that
+    # window stops at the old tip (P3-B4-10). Wait for whole-mesh convergence,
+    # as _reorg_verb does.
+    all_nodes_agree(envj, "getbestblockhash", label="mine %d" % n)
     log("mined %d block(s); tip=%s" % (n, hashes[-1]))
     print("mined %d blocks; tip=%s" % (n, hashes[-1]), flush=True)
     return 0
@@ -1001,10 +1006,14 @@ def _reorg_verb(args, verb, rpc_method):
         die("%s: blockhash must be 64 hex chars (got %r)" % (verb, args[0]))
     envj = require_env_json()
     log(
-        "%s %s on node0; waiting for all %d nodes to agree on the tip"
+        "%s %s on all %d nodes; waiting for the mesh to agree on the tip"
         % (rpc_method, h[:16], len(envj["nodes"]))
     )
-    faucet_rpc(envj, rpc_method, h)
+    # invalidateblock/reconsiderblock is per-node state: the mesh only
+    # converges once every node has processed it, so run the RPC on every
+    # node, not just the faucet (P3-B4-10).
+    for n in envj["nodes"]:
+        node_rpc(envj, n["idx"], rpc_method, h)
     tip = all_nodes_agree(envj, "getbestblockhash", label="%s %s" % (verb, h[:16]))
     print("%s %s — all %d nodes agree on tip %s" % (verb, h, len(envj["nodes"]), tip), flush=True)
     return 0

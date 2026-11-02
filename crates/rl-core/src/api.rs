@@ -518,9 +518,23 @@ impl Core {
     /// Row 497 (P3-B4-3): a clone of the cache the runtime updates on
     /// every emitted event — no DB or peer I/O on the call. Before a
     /// start: the initial idle state.
+    ///
+    /// P3-B4-11 item 5: when a wallet is loaded, the balance fields are
+    /// read from the ledger (the source of truth) instead of the event
+    /// cache — a one-shot `rl-cli balance` emits no events, so the cache
+    /// alone would print 0. No API change (same `Snapshot` shape).
     pub fn snapshot(&self) -> Snapshot {
-        crate::core::with_runtime(|rt| Ok(rt.events.snapshot()))
-            .unwrap_or_else(|_| crate::events::initial_snapshot())
+        crate::core::with_runtime(|rt| {
+            let mut snap = rt.events.snapshot();
+            if rt.db.is_some()
+                && let Ok(ledger) = crate::queries::open_ledger(rt)
+                && let Ok(b) = ledger.balances()
+            {
+                snap.balances = crate::queries::map_balances(b);
+            }
+            Ok(snap)
+        })
+        .unwrap_or_else(|_| crate::events::initial_snapshot())
     }
 
     // wallet lifecycle

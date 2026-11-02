@@ -76,7 +76,7 @@ pub(crate) fn map_balances(b: rl_wallet::ledger::Balances) -> crate::api::Balanc
 // shared plumbing
 
 /// Open a read-only [`Ledger`] on the wallet's WAL file (B3-2 pattern).
-fn open_ledger(rt: &CoreRuntime) -> Result<Ledger, CoreError> {
+pub(crate) fn open_ledger(rt: &CoreRuntime) -> Result<Ledger, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let path = db.path();
     Ledger::open(path, rt.params)
@@ -106,7 +106,7 @@ fn txid_from_bytes(bytes: &[u8]) -> Result<Txid, CoreError> {
 }
 
 /// Decode a stored `raw` blob; `None` when the column is NULL.
-fn decode_raw(raw: &Option<Vec<u8>>, txid: &Txid) -> Result<Option<RawTx>, CoreError> {
+pub(crate) fn decode_raw(raw: &Option<Vec<u8>>, txid: &Txid) -> Result<Option<RawTx>, CoreError> {
     match raw {
         None => Ok(None),
         Some(b) => RawTx::decode(&mut Decoder::new(b))

@@ -1,0 +1,1536 @@
+//! Live network side (P3-B4-6, PLAN §5.2 steps 3–6): the production
+//! `SpvSide` building blocks over real P2P peers — header sync, the
+//! simplified MN list, sporks and the best ChainLock.
+//!
+//! Layering (PLAN §4.3): rl-core may depend on rl-spv but not on rl-p2p
+//! (xtask deps-check), so the network code lives here and rl-core wraps it
+//! behind its `SpvSide` trait (`rl_core::live::LiveSide`).
+//!
+//! [`LiveNet`] owns a private tokio runtime: the public methods are sync
+//! and `block_on` on that runtime internally (PLAN §4.5) — callers never
+//! see futures. All five methods read and write the same chain directory
+//! (`chain.sqlite` + `headers.dat` in `chain_dir`; PLAN §4.3 makes the
+//! whole directory a disposable cache). The call order is the wallet's
+//! startup order: [`LiveNet::headers`] → [`LiveNet::sml`] →
+//! [`LiveNet::sporks`] → [`LiveNet::chainlock`] → [`LiveNet::scan`].
+//!
+//! Each method mirrors one of the sync probes one-for-one
+//! (`bin/sync_probe.rs`, `bin/sml_probe.rs`, `bin/cl_probe.rs`):
+//! - [`LiveNet::headers`] — handshake every endpoint concurrently, seed
+//!   the address book, then run the sync driver in passes. One call runs
+//!   up to [`MAX_PASSES`] passes; the resume point comes from the store,
+//!   so repeated calls converge (the second call on a caught-up store is
+//!   a single no-op pass). Before syncing, the fork probe (P3-B4-10,
+//!   PLAN §5.10) asks the connected peers where our stored tip went, so
+//!   a restart follows a reorg its fresh `TipState` cannot see
+//!   (`forked_at` on the returned tip).
+//! - [`LiveNet::sml`] — the mnlistdiff state at `tip − 8`
+//!   ([`crate::sml::FINALITY_DELAY`]), verified against the stored
+//!   headers.
+//! - [`LiveNet::sporks`] — the `getsporks` burst from the first peer that
+//!   answers, each message verified against the network's spork key
+//!   before insertion (Core `ProcessSpork`: an invalid message is
+//!   skipped, not fatal).
+//! - [`LiveNet::chainlock`] — the best `clsig` over the peers, verified
+//!   against the §3.9 quorum pool at `h − 8` through the guard chain
+//!   built from our stored headers. Finding no ChainLock is data, not an
+//!   error (`{ None, false }`).
+//! - [`LiveNet::scan`] — the BIP37 scan of `[start ..= tip]`
+//!   (`bin/scan_probe.rs`): up to four NODE_BLOOM peers, merkleblocks
+//!   validated against the stored headers ([`StoreHeaders`]).
+
+#![forbid(unsafe_code)]
+
+pub mod verifier;
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rand::rngs::StdRng;
+use rusqlite::params;
+use thiserror::Error;
+
+use rl_p2p::finality::Clsig;
+use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
+use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
+use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{Decodable, Decoder};
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::network::{Chain, Params};
+
+/// Owns the side's tokio [`Runtime`] with a non-blocking drop (P3-B4-9):
+/// the CLI drops the core from *inside* its own runtime (`CoreGuard` runs
+/// `block_on` for `Core::shutdown`), and dropping a `Runtime` from within
+/// an asynchronous context panics ("Cannot drop a runtime in a context
+/// where blocking is not allowed"). `Drop` therefore hands the runtime to
+/// `shutdown_background` — which takes ownership and lets the workers
+/// drain without blocking the dropping thread. `Deref` keeps the
+/// `self.rt.block_on(…)` call sites unchanged; `take` only runs in
+/// `Drop` (last use of the value), so `deref` never sees `None`.
+#[derive(Debug)]
+struct OwnRt(Option<tokio::runtime::Runtime>);
+
+impl std::ops::Deref for OwnRt {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        match self.0.as_ref() {
+            Some(rt) => rt,
+            None => unreachable!("OwnRt dereferenced after its Drop took the runtime"),
+        }
+    }
+}
+
+impl Drop for OwnRt {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+use crate::bloom::policy::{
+    MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, RandomSource, ScanLoad, Share, WatchSet,
+};
+use crate::chain::HeaderChain;
+use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
+use crate::gen_checkpoints::{self, MainnetTable};
+use crate::mempool::{MempoolEvent, MempoolWatcher};
+use crate::params::{MAINNET, NetworkParams, REGTEST};
+use crate::peers::SqliteAddressStore;
+use crate::pow::pool::{AuditPool, pool_size};
+use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
+use crate::scan::headers::HeaderProvider;
+use crate::scan::peer::ScanPeer;
+use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, Scanner, VecSink};
+use crate::scan::tcp::TcpScanPeer;
+use crate::sml::{
+    FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
+};
+use crate::sporks::fetch::fetch_sporks;
+use crate::store::{CheckpointTable, Store};
+use crate::sync::{
+    GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
+};
+
+/// Core's `MAX_HEADERS_RESULTS` (spec 10) — the fork-probe walk bound:
+/// a `getheaders` reply is at most 2000 headers long, so its first
+/// header's parent sits within 2000 records of the walk start in every
+/// case we must distinguish. (The constant lives in a private sync
+/// submodule; mirroring it here keeps the live module self-contained.)
+const FORK_WALK_MAX: u64 = 2000;
+
+/// Per-call budget for the header pass loop (sync_probe default: 300 s).
+const HEADERS_DEADLINE: Duration = Duration::from_secs(300);
+/// Pass cap per `headers()` call (sync_probe: 32).
+const MAX_PASSES: u32 = 32;
+/// Segment fetcher read timeout (sync_probe: 60 s).
+const SEGMENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Per-attempt connect/handshake budget (probes: 10 s).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
+/// multi-megabyte on mainnet).
+pub(crate) const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
+/// Total budget for the best-clsig exchange (cl_probe: 120 s).
+const CLSIG_DEADLINE: Duration = Duration::from_secs(120);
+/// Per-peer cap inside that total: the regtest controller runs a frozen
+/// mocktime, so Core's trickle gate (`net_processing.cpp`:
+/// `fSendTrickle` only re-opens when `nNextInvSend < now`) never re-fires
+/// and it never queues the CLSIG inv. Without a per-peer cap it would
+/// swallow the whole [`CLSIG_DEADLINE`] before a smartnode — the only
+/// peer kind that sends CLSIGs — got its turn.
+const CLSIG_PEER_BUDGET: Duration = Duration::from_secs(20);
+/// Budget for one peer's spork burst (the fetch's own settle window is
+/// 2 s; a slow peer gets the rest).
+const SPORK_DEADLINE: Duration = Duration::from_secs(30);
+/// The one-shot mempool call ends when nothing new has arrived for this
+/// long (PLAN §5.9 one-shot: the current view plus its locks).
+const MEMPOOL_QUIET_SECS: Duration = Duration::from_secs(3);
+/// ...or when the whole call has run this long (the hard cap).
+const MEMPOOL_TOTAL_SECS: Duration = Duration::from_secs(20);
+/// Poll interval of the mempool `step` loop (the peers drain
+/// non-blocking, so the gap only bounds event latency).
+const MEMPOOL_POLL_SECS: Duration = Duration::from_millis(100);
+/// Spork 2 (`SPORK_2_INSTANTSEND_ENABLE`) — A3's spork ids, spec 07.
+/// Core spork.h:37 puts it in the 10000-range, not 1..N.
+const SPORK_2_INSTANTSEND: i32 = 10001;
+/// Mainnet P2P port (network rule: 10226 only).
+const MAINNET_P2P_PORT: u16 = 10226;
+/// `checkpoints_mainnet.json` (P2-A5-2's committed output): the mainnet
+/// cold-start table with the §5.4 warm window embedded.
+const TABLE_JSON: &str = include_str!("../../checkpoints_mainnet.json");
+/// Embedded mainnet seeds (spec 01, 10226 only) — used when no endpoint
+/// is supplied, as in `bin/scan_probe.rs`.
+const EMBEDDED_SEEDS: &str = include_str!("../../../rl-p2p/seeds/mainnet.json");
+
+/// Errors of the live side. No variant carries key material (AGENTS.md
+/// rule 8).
+#[derive(Debug, Error)]
+pub enum LiveError {
+    /// The private runtime (or the audit pool) could not be built.
+    #[error("runtime: {0}")]
+    Runtime(String),
+    /// Nothing to dial: no endpoints supplied and the chain has no
+    /// embedded seeds (regtest without `--connect`).
+    #[error("no usable endpoints: {0}")]
+    NoEndpoints(String),
+    /// A user-supplied endpoint violates the network rules (a mainnet
+    /// peer off port 10226).
+    #[error("bad endpoint {0}")]
+    BadEndpoint(String),
+    /// The chain directory or its store could not be opened/created.
+    #[error("store: {0}")]
+    Store(String),
+    /// No endpoint completed a version handshake.
+    #[error("no peer completed a handshake")]
+    NoPeers,
+    /// The header phase failed (sync driver error, or a pass made no
+    /// progress at all).
+    #[error("header sync: {0}")]
+    Sync(String),
+    /// The SML phase failed.
+    #[error("sml: {0}")]
+    Sml(String),
+    /// The spork phase failed (no peer answered, or every message was
+    /// invalid).
+    #[error("sporks: {0}")]
+    Sporks(String),
+    /// The ChainLock phase failed (no bloom peer, store/headers missing).
+    #[error("chainlock: {0}")]
+    ChainLock(String),
+    /// The scan phase failed (peer handshake, merkle validation, the
+    /// scanner itself).
+    #[error("scan: {0}")]
+    Scan(String),
+    /// The mempool phase failed (no headers stored, the watcher's peers,
+    /// or an isdlock it could not verify).
+    #[error("mempool: {0}")]
+    Mempool(String),
+}
+
+/// Header-phase result (PLAN §5.2 step 3).
+#[derive(Clone, Copy, Debug)]
+pub struct LiveTip {
+    /// The local header-store tip after this call.
+    pub height: u64,
+    /// The tip's hash (internal byte order; display it via
+    /// `to_display_hex`).
+    pub hash: Hash256,
+    /// Every record at or below `height` passed the sync-time PoW gate
+    /// (diffbits + the tip-window GhostRider check); the background audit
+    /// pool keeps re-checking after the process exits.
+    pub pow_verified_through: u64,
+    /// Set by the fork probe (P3-B4-10, PLAN §5.10) when this call
+    /// followed a peer-agreed reorg across a restart: the height the
+    /// stored chain was truncated to. `None` when no fork was found (the
+    /// normal case).
+    pub forked_at: Option<u64>,
+}
+
+/// One connected peer's fork vote (P3-B4-10, PLAN §5.10), cast by the
+/// pre-sync `getheaders` probe with a locator built from the stored
+/// chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerForkVote {
+    /// The peer's active chain builds directly on our stored tip (or
+    /// extends it): no fork as far as this peer can see.
+    Extends,
+    /// Our stored tip is gone: the reply names the fork point — the
+    /// height at which the peer's active chain diverges from the stored
+    /// chain. An EMPTY reply (Core ignores a locator it does not know)
+    /// from a peer whose probed height is below ours votes `Fork(h_p)`,
+    /// which is exactly what `invalidateblock` looks like.
+    Fork(u64),
+    /// The probe failed (handshake, read timeout, reply that could not
+    /// be placed): this peer casts no vote.
+    Unknown,
+}
+
+/// Outcome of folding every connected peer's fork vote
+/// ([`fold_fork_votes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForkVerdict {
+    /// No fork reported: keep our chain and sync straight on (the
+    /// normal case).
+    None,
+    /// Every connected peer (at least 2) agrees on this fork point —
+    /// even when its chain has less work (`invalidateblock` gives no
+    /// heavier chain, and a wallet cannot outvote its peers): truncate
+    /// the header store below it, drop the SML state above it, and sync
+    /// the peers' chain.
+    Follow(u64),
+    /// A fork was reported but is NOT followed — peer disagreement, or
+    /// a fork below the stored ChainLock height ("never past a
+    /// ChainLock"): keep our chain and return the reason as a warning.
+    Refused(String),
+}
+
+/// PLAN §5.10's fork rule, decidable: follow a fork only if EVERY
+/// connected peer, at least 2, agrees on it, even when its chain has
+/// less work; never past a stored ChainLock. Peers whose probe failed
+/// ([`PeerForkVote::Unknown`]) cast no vote: they cannot block a
+/// unanimous fork, but they do not count towards the "at least 2".
+pub fn fold_fork_votes(votes: &[PeerForkVote], chainlock_height: Option<u64>) -> ForkVerdict {
+    let fork_votes = votes
+        .iter()
+        .filter(|v| matches!(v, PeerForkVote::Fork(_)))
+        .count();
+    let decisive = votes
+        .iter()
+        .filter(|v| matches!(v, PeerForkVote::Extends | PeerForkVote::Fork(_)))
+        .count();
+    let heights: BTreeSet<u64> = votes
+        .iter()
+        .filter_map(|v| match v {
+            PeerForkVote::Fork(h) => Some(*h),
+            _ => None,
+        })
+        .collect();
+    if heights.is_empty() {
+        return ForkVerdict::None;
+    }
+    if fork_votes < 2 || decisive != fork_votes || heights.len() != 1 {
+        return ForkVerdict::Refused(format!(
+            "peers do not unanimously agree on a fork ({} of {} decisive votes report one, {} distinct heights) — keeping our chain",
+            fork_votes,
+            decisive,
+            heights.len()
+        ));
+    }
+    let Some(fork) = heights.into_iter().next() else {
+        return ForkVerdict::None; // unreachable: heights non-empty
+    };
+    if let Some(cl) = chainlock_height
+        && fork < cl
+    {
+        return ForkVerdict::Refused(format!(
+            "fork {fork} is below the stored ChainLock height {cl} — refusing (PLAN §5.10: never past a ChainLock)"
+        ));
+    }
+    ForkVerdict::Follow(fork)
+}
+
+/// Locator heights for a stored tip: `tip, tip−1, tip−2, tip−4, …` down
+/// to (and including) the base — Core's `CChain::GetLocator`
+/// (chain.cpp:24).
+fn locator_heights(tip: u64, base: u64) -> Vec<u64> {
+    let mut out = vec![tip];
+    let mut step: u64 = 1;
+    while let Some(&last) = out.last() {
+        if last <= base {
+            break;
+        }
+        let h = last.saturating_sub(step).max(base);
+        if h == last {
+            break; // step underflow guard (cannot happen: last > base ≥ 0)
+        }
+        out.push(h);
+        step = step.saturating_mul(2);
+    }
+    out
+}
+
+/// P3-B4-10: place one peer's fork-probe reply against the stored chain
+/// (see [`LiveNet::resolve_fork`] for the semantics).
+fn classify_peer_reply(
+    reply: &[BlockHeader],
+    peer_height: u64,
+    tip: u64,
+    base: u64,
+    store: &mut Store,
+) -> PeerForkVote {
+    let Some(first) = reply.first() else {
+        // Empty reply: the peer's active chain shares none of our
+        // locator hashes (Core ignores an unknown locator — no genesis
+        // fallback, unlike Bitcoin). Below our tip, its fork point is
+        // its own height (the `invalidateblock` shape); level with our
+        // tip, it extends us from the tip; above it we cannot place it
+        // — cast no vote.
+        return match peer_height.cmp(&tip) {
+            std::cmp::Ordering::Less => PeerForkVote::Fork(peer_height),
+            std::cmp::Ordering::Equal => PeerForkVote::Extends,
+            std::cmp::Ordering::Greater => PeerForkVote::Unknown,
+        };
+    };
+    // A non-empty reply starts at the block AFTER the deepest locator
+    // hash the peer's chain contains — so the parent of the first
+    // header sits at or below min(tip, peer_height), and at or above
+    // `base`. Walk the stored chain down from there, bounded by
+    // Core's reply size (2000 records): a mismatch deeper than that
+    // casts no vote rather than guessing.
+    let mut h = tip.min(peer_height);
+    let mut walked: u64 = 0;
+    while h >= base && walked <= FORK_WALK_MAX {
+        if let Some(stored) = store.read_header(h)
+            && stored.hash() == first.prev_block
+        {
+            return if h == tip {
+                // The reply builds directly on our stored tip: the
+                // peer extends us — no fork.
+                PeerForkVote::Extends
+            } else {
+                // The fork parent is below our tip. Same stored
+                // block at h+1: the peer is merely BEHIND on our
+                // own chain (following it would drop our own
+                // blocks) — no fork. Different block: the fork
+                // point is h.
+                match store.read_header(h + 1) {
+                    Some(next) if next.hash() == first.hash() => PeerForkVote::Extends,
+                    _ => PeerForkVote::Fork(h),
+                }
+            };
+        }
+        h -= 1;
+        walked += 1;
+    }
+    PeerForkVote::Unknown
+}
+
+/// ChainLock-phase result (PLAN §5.2 step 6).
+#[derive(Clone, Copy, Debug)]
+pub struct LiveLock {
+    /// The best clsig's height, or `None` when no ChainLock was found —
+    /// not an error (fresh regtest chains lock quickly, mainnet always
+    /// has one).
+    pub height: Option<u64>,
+    /// Whether the chain is in live mode at our tip (an accepted lock
+    /// inside the 48-block window, PLAN §5.7).
+    pub live: bool,
+}
+
+/// Scan-phase result (PLAN §5.2 step 7, P3-B4-7).
+#[derive(Clone, Debug)]
+pub struct LiveScan {
+    /// The last fully-scanned height — the store's tip when the range
+    /// was non-empty (the whole `[start ..= tip]` was scanned); the
+    /// unchanged tip when `start` was already above it.
+    pub scanned: u64,
+    /// The scan events in delivery order (`Tx`, `Warning`, `Done`, plus
+    /// `Progress` from the scanner).
+    pub events: Vec<ScanEvent>,
+}
+
+/// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
+/// are recorded here and applied to the address book once the pass ends.
+#[derive(Default)]
+struct RecordedBans {
+    recorded: Mutex<Vec<(String, u64)>>,
+}
+
+impl PeerBanHook for RecordedBans {
+    fn ban(&self, peer: &str, height: u64) {
+        let Ok(mut rec) = self.recorded.lock() else {
+            return;
+        };
+        rec.push((peer.to_string(), height));
+    }
+}
+
+/// The live network side (PLAN §5.2). One instance per wallet; the
+/// runtime (tokio + audit pool) is built in [`LiveNet::new`] and the four
+/// phase methods below are the whole surface.
+pub struct LiveNet {
+    rt: OwnRt,
+    chain: Chain,
+    params: Params,
+    net: &'static NetworkParams,
+    /// The chain directory (`<data_dir>/<chain>`); holds `chain.sqlite` +
+    /// `headers.dat` directly (the probes' `--dir` convention).
+    store_dir: PathBuf,
+    endpoints: Vec<Endpoint>,
+    ban_hook: Arc<RecordedBans>,
+}
+
+/// Unix seconds (the probes' local helper; `u32` keeps checkpoint-`time`
+/// comparisons cast-free).
+fn now_unix() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32
+}
+
+/// Decode a 160-hex-char header stream (the checkpoint table's embedded
+/// warm-window encoding; `sync_probe` keeps its own copy of this).
+fn decode_hex160(s: &str) -> Result<Vec<u8>, LiveError> {
+    let b = s.as_bytes();
+    if b.len() != 160 {
+        return Err(LiveError::Sync(format!(
+            "header hex is {} chars, expected 160",
+            b.len()
+        )));
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(80);
+    for pair in b.chunks(2) {
+        let hi = nib(pair[0]);
+        let lo = pair.get(1).and_then(|c| nib(*c));
+        let (Some(hi), Some(lo)) = (hi, lo) else {
+            return Err(LiveError::Sync("header hex is not valid hex".to_string()));
+        };
+        out.push(hi * 16 + lo);
+    }
+    Ok(out)
+}
+
+/// The chain directory's stored headers as a [`HeaderProvider`] for the
+/// BIP37 scanner (P3-B4-7): on-demand reads over the mmap'd `headers.dat`
+/// instead of loading the whole range into a `MemoryHeaders`. The dat is
+/// offset (`base ..= tip`), so an in-memory provider would need ~1.35M
+/// dummy records on mainnet; the store already holds every header the
+/// sync driver fetched and verified, so the scanner validates against
+/// those directly (no re-fetch).
+struct StoreHeaders {
+    store: Store,
+}
+
+impl HeaderProvider for StoreHeaders {
+    fn header_at(&self, height: u64) -> Option<BlockHeader> {
+        let raw = self.store.dat.raw_at(height)?;
+        BlockHeader::decode(&mut Decoder::new(&raw)).ok()
+    }
+
+    fn tip(&self) -> Option<u64> {
+        self.store.dat.tip_height()
+    }
+}
+
+impl LiveNet {
+    /// Build the side over `chain_dir` (the directory holding
+    /// `chain.sqlite` + `headers.dat`, created if absent) and the given
+    /// endpoints. An empty list means the embedded seeds — mainnet's
+    /// `seeds/mainnet.json`, as in `bin/scan_probe.rs`; a chain without
+    /// embedded seeds (regtest) errors instead. User-supplied mainnet
+    /// endpoints must be on port 10226 (network rule).
+    pub fn new(
+        chain: Chain,
+        chain_dir: &Path,
+        endpoints: Vec<(String, u16)>,
+    ) -> Result<Self, LiveError> {
+        let rt = OwnRt(Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| LiveError::Runtime(e.to_string()))?,
+        ));
+        let params = Params::for_chain(chain);
+        let eps = if endpoints.is_empty() {
+            Self::embedded_seeds(chain)
+        } else {
+            endpoints
+                .into_iter()
+                .map(|(host, port)| {
+                    if chain == Chain::Mainnet && port != MAINNET_P2P_PORT {
+                        Err(LiveError::BadEndpoint(format!("{host}:{port}")))
+                    } else {
+                        Ok(Endpoint::new(host, port))
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if eps.is_empty() {
+            return Err(LiveError::NoEndpoints(format!(
+                "no endpoints supplied and {} has no embedded seeds",
+                chain.name()
+            )));
+        }
+        std::fs::create_dir_all(chain_dir)
+            .map_err(|e| LiveError::Store(format!("create {}: {e}", chain_dir.display())))?;
+        let net: &'static NetworkParams = match chain {
+            Chain::Mainnet => &MAINNET,
+            Chain::Regtest => &REGTEST,
+        };
+        Ok(Self {
+            rt,
+            chain,
+            params,
+            net,
+            store_dir: chain_dir.to_path_buf(),
+            endpoints: eps,
+            ban_hook: Arc::new(RecordedBans::default()),
+        })
+    }
+
+    /// The embedded seeds for `chain` (mainnet: the committed
+    /// `seeds/mainnet.json`, 10226 entries only; other chains: none).
+    fn embedded_seeds(chain: Chain) -> Vec<Endpoint> {
+        match chain {
+            Chain::Mainnet => {
+                let v: serde_json::Value = match serde_json::from_str(EMBEDDED_SEEDS) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("live: embedded seeds unreadable: {e}");
+                        return Vec::new();
+                    }
+                };
+                v.get("seeds")
+                    .and_then(|s| s.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| {
+                        let host = s.get("host")?.as_str()?.to_string();
+                        let port = s.get("port")?.as_u64()? as u16;
+                        (host.is_empty() || port != MAINNET_P2P_PORT)
+                            .then(|| {
+                                eprintln!("live: skipping embedded seed {host}:{port} (10226 only)")
+                            })
+                            .is_none()
+                            .then(|| Endpoint::new(host, port))
+                    })
+                    .collect()
+            }
+            Chain::Regtest => Vec::new(),
+        }
+    }
+
+    /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
+    /// sync in passes (resume-based), and report the store's tip. See
+    /// [`Self::headers_async`].
+    pub fn headers(&self) -> Result<LiveTip, LiveError> {
+        self.rt.block_on(self.headers_async())
+    }
+
+    /// Phase 2 (step 4): the SML state at `tip − [`FINALITY_DELAY`]`,
+    /// verified against the stored headers. Returns the SML height the
+    /// state covers.
+    pub fn sml(&self, tip: u64) -> Result<u64, LiveError> {
+        self.rt.block_on(async {
+            let mut store =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let target = tip.saturating_sub(FINALITY_DELAY);
+            // sml_probe's pattern: cross-check the diff against the one
+            // stored header it lands on (a single-pair SliceHeaders).
+            let header = store.read_header(target).ok_or_else(|| {
+                LiveError::Sml(format!("header at {target} missing from the store"))
+            })?;
+            let pairs = [(target, header)];
+            let headers = SliceHeaders::new(&pairs);
+            let fetcher =
+                TcpMnListFetcher::new(self.params.magic).with_read_timeout(SML_READ_TIMEOUT);
+            let sync = SmlSync::with_fetcher(fetcher);
+            let (state, fresh) = sync
+                .state_at(store.db(), &headers, target, &self.endpoints)
+                .await
+                .map_err(|e| LiveError::Sml(e.to_string()))?;
+            let height = state.height() as u64;
+            store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+            eprintln!("live: sml at {height} (target {target}, freshly fetched: {fresh})");
+            Ok(height)
+        })
+    }
+
+    /// Phase 3 (step 5): the `getsporks` burst from the first peer that
+    /// answers; every message is verified against the network's spork
+    /// key before `sporks::insert` (an invalid message is skipped, as in
+    /// Core `ProcessSpork`). Errors when no peer answers or nothing
+    /// verifies.
+    pub fn sporks(&self) -> Result<(), LiveError> {
+        self.rt.block_on(async {
+            let mut store =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let mut last_err = String::new();
+            for ep in &self.endpoints {
+                match fetch_sporks(
+                    &self.params,
+                    ep,
+                    Proxy::None,
+                    CONNECT_TIMEOUT,
+                    SPORK_DEADLINE,
+                )
+                .await
+                {
+                    Ok(sporks) => {
+                        let mut inserted = 0usize;
+                        for s in &sporks {
+                            match crate::sporks::verify(s, &self.params) {
+                                Ok(()) => {
+                                    if crate::sporks::insert(store.db(), s).is_ok() {
+                                        inserted += 1;
+                                    } else {
+                                        eprintln!(
+                                            "live: spork {} from {ep} failed to insert",
+                                            s.spork_id
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("live: skipping spork {} from {ep}: {e}", s.spork_id)
+                                }
+                            }
+                        }
+                        store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+                        if inserted > 0 {
+                            eprintln!("live: sporks: inserted {inserted} from {ep}");
+                            return Ok(());
+                        }
+                        last_err = format!("{ep}: no spork verified");
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                    }
+                }
+            }
+            store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+            Err(LiveError::Sporks(last_err))
+        })
+    }
+
+    /// The best `clsig` with a per-peer budget: unlike
+    /// [`fetch_best_clsig`] run over the whole list (where one peer may
+    /// hold the entire [`CLSIG_DEADLINE`]), each endpoint gets at most
+    /// [`CLSIG_PEER_BUDGET`] of what remains, so a silent bloom peer —
+    /// the regtest controller, frozen-mocktime, never sends the CLSIG inv —
+    /// cannot starve the smartnodes that do. Same error semantics as
+    /// [`fetch_best_clsig`]: the first delivered `clsig` wins; `NoBloomPeer`
+    /// counts an endpoint that never qualified, `DeadlineExceeded` one that
+    /// was asked (bloom) but stayed silent.
+    async fn fetch_clsigs(&self) -> Result<Clsig, ClsigFetchError> {
+        let started = Instant::now();
+        let mut bloom_peers = 0usize;
+        for ep in &self.endpoints {
+            let per = CLSIG_DEADLINE.saturating_sub(started.elapsed());
+            if per.is_zero() {
+                break;
+            }
+            let budget = per.min(CLSIG_PEER_BUDGET);
+            match fetch_best_clsig(
+                &self.params,
+                std::slice::from_ref(ep),
+                Proxy::None,
+                CONNECT_TIMEOUT,
+                budget,
+            )
+            .await
+            {
+                Ok(c) => return Ok(c),
+                Err(ClsigFetchError::NoBloomPeer(_)) => {}
+                Err(ClsigFetchError::DeadlineExceeded) => bloom_peers += 1,
+            }
+        }
+        if bloom_peers == 0 {
+            Err(ClsigFetchError::NoBloomPeer(self.endpoints.len()))
+        } else {
+            Err(ClsigFetchError::DeadlineExceeded)
+        }
+    }
+
+    /// Phase 4 (step 6): the best `clsig` over the peers, verified
+    /// through the guard chain built from our stored headers
+    /// (`h − 8..h`, `rl_bls::SIGN_HEIGHT_OFFSET`) against the §3.9
+    /// quorum pool, then the live-mode arithmetic at `tip`. No ChainLock
+    /// found is `{ None, false }`, not an error.
+    pub fn chainlock(&self, tip: u64) -> Result<LiveLock, LiveError> {
+        self.rt.block_on(async {
+            let clsig = match self.fetch_clsigs().await {
+                Ok(c) => c,
+                Err(ClsigFetchError::DeadlineExceeded) => {
+                    return Ok(LiveLock {
+                        height: None,
+                        live: false,
+                    });
+                }
+                Err(e) => return Err(LiveError::ChainLock(e.to_string())),
+            };
+            let h = clsig.height.max(0) as u64;
+            eprintln!(
+                "live: clsig height {h} hash {}",
+                clsig.block_hash.to_display_hex()
+            );
+            let mut store =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let store_tip = store.dat.tip_height().unwrap_or(0);
+            if h > store_tip {
+                return Err(LiveError::ChainLock(format!(
+                    "clsig height {h} is above the stored tip {store_tip}; run headers() first"
+                )));
+            }
+            let offset = rl_bls::SIGN_HEIGHT_OFFSET as u64;
+            if h < offset {
+                return Err(LiveError::ChainLock(format!(
+                    "clsig height {h} is below the sign-height offset {offset}"
+                )));
+            }
+            // Guard chain: h−8..h contiguous from the store (cl_probe's
+            // window; here sourced from our own synced headers).
+            let mut pairs = Vec::with_capacity(offset as usize + 1);
+            for hh in h - offset..=h {
+                let hdr = store
+                    .read_header(hh)
+                    .ok_or_else(|| LiveError::ChainLock(format!("no stored header at {hh}")))?;
+                pairs.push((hh, hdr));
+            }
+            let mut guard_chain = HeaderChain::new();
+            for (_, hdr) in &pairs {
+                guard_chain
+                    .connect(hdr)
+                    .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+            }
+            let mut guard = ChainLockGuard::<TcpMnListFetcher>::new(
+                self.net,
+                self.params.magic,
+                store,
+                guard_chain,
+            )
+            .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+            let src = SliceHeaders::new(&pairs);
+            let verified = match guard.check(&clsig, &src, &self.endpoints).await {
+                Ok(a) => {
+                    eprintln!(
+                        "live: chainlock accepted at {} (event {:?})",
+                        a.height, a.event
+                    );
+                    true
+                }
+                Err(e) => {
+                    eprintln!("live: chainlock verification failed: {e}");
+                    false
+                }
+            };
+            let live = verified && guard.is_live(tip);
+            Ok(LiveLock {
+                height: Some(h),
+                live,
+            })
+        })
+    }
+
+    /// BIP37-scan `[start ..= tip]` against the scan peers (PLAN §5.2
+    /// step 7, P3-B4-7) — the sync side of `bin/scan_probe.rs`: up to
+    /// [`MAX_SCAN_PEERS`] [`TcpScanPeer`]s (NODE_BLOOM only), one
+    /// [`Scanner`] run into a [`VecSink`].
+    ///
+    /// The scanner validates every merkleblock against the stored
+    /// headers ([`StoreHeaders`]) — no re-fetch: the dat already holds
+    /// the whole synced range. Returns at once when `start` is above the
+    /// tip (nothing to scan; `scanned` stays the tip). A `start` below
+    /// the store's base (a wallet older than this machine's disposable
+    /// header cache, PLAN §4.3) is clamped up to the base and reported
+    /// as a [`ScanEvent::Warning`] — the missing range cannot be scanned
+    /// here by design.
+    pub fn scan(&self, watch: &WatchSet, start: u64) -> Result<LiveScan, LiveError> {
+        let store = Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        let tip = match store.dat.tip_height() {
+            Some(t) => t,
+            None => {
+                return Err(LiveError::Scan(
+                    "store has no headers (run the header phase first)".into(),
+                ));
+            }
+        };
+        if start > tip {
+            return Ok(LiveScan {
+                scanned: tip,
+                events: Vec::new(),
+            });
+        }
+        let base = store.dat.base_height();
+        let (from, mut events) = if start < base {
+            eprintln!(
+                "live scan: start {start} predates the stored chain (base {base}); \
+                 scanning from {base} — older headers are not cached on this machine"
+            );
+            (
+                base,
+                vec![ScanEvent::Warning {
+                    message: format!(
+                        "scan start {start} predates the stored headers (base {base}); \
+                         the range below {base} is not cached and was not scanned"
+                    ),
+                }],
+            )
+        } else {
+            (start, Vec::new())
+        };
+        if from > tip {
+            return Ok(LiveScan {
+                scanned: tip,
+                events,
+            });
+        }
+        let magic = self.params.magic;
+        let provider = StoreHeaders { store };
+        let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+        for ep in &self.endpoints {
+            if peers.len() >= MAX_SCAN_PEERS {
+                break;
+            }
+            match TcpScanPeer::connect(magic, ep.clone(), &provider, from) {
+                Ok(p) => {
+                    eprintln!("live scan: peer up {ep}");
+                    peers.push(Box::new(p));
+                }
+                Err(e) => eprintln!("live scan: peer {ep}: {e}"),
+            }
+        }
+        let n = peers.len();
+        if n < MIN_SCAN_PEERS {
+            return Err(LiveError::Scan(format!(
+                "need at least {MIN_SCAN_PEERS} scan peers (NODE_BLOOM), connected {n}",
+            )));
+        }
+        // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
+        // `StdRng` from the OS (infallible for practical purposes).
+        let rng: StdRng = rand::make_rng();
+        let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
+        let mut scanner = Scanner::new(provider, peers, watch.clone(), rng, clock, from)
+            .map_err(|e| LiveError::Scan(e.to_string()))?;
+        let mut sink = VecSink(Vec::new());
+        scanner
+            .run(&mut sink)
+            .map_err(|e| LiveError::Scan(e.to_string()))?;
+        events.extend(sink.0);
+        Ok(LiveScan {
+            scanned: tip,
+            events,
+        })
+    }
+
+    /// Phase 6 (step 8, P3-B4-8): the one-shot mempool view — what the
+    /// peers hold NOW for `watch`, plus its InstantSend locks (PLAN
+    /// §5.9). Up to [`MAX_SCAN_PEERS`] [`TcpScanPeer`]s (NODE_BLOOM only,
+    /// as in [`Self::scan`]), each watched element on exactly TWO of
+    /// them — a second independent relay is what upgrades a tx to
+    /// `Verified` — then a [`MempoolWatcher`]: `mempool` to every peer,
+    /// and `step` until nothing new arrives for [`MEMPOOL_QUIET_SECS`]
+    /// or the [`MEMPOOL_TOTAL_SECS`] cap hits.
+    ///
+    /// `instant_send` is spork 2's STORED state (A3's
+    /// [`crate::sporks::is_active`] on this store): on, the watcher
+    /// fetches and verifies every `isdlock` through the shared
+    /// [`verifier::IsdLockVerifier`] (a verified lock emits
+    /// [`MempoolEvent::Locked`] — the "Instant" verdict); off, lock
+    /// frames are ignored and nothing waits. Returns every event of the
+    /// call (`Seen` / `Locked` / `Gone`) in delivery order; an empty
+    /// watch set yields none at once. Following new tips while running
+    /// is a later phase (the CLI is one-shot).
+    pub fn mempool(&self, watch: &WatchSet) -> Result<Vec<MempoolEvent>, LiveError> {
+        if watch.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut store =
+            Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        let tip = match store.dat.tip_height() {
+            Some(t) => t,
+            None => {
+                return Err(LiveError::Mempool(
+                    "store has no headers (run the header phase first)".into(),
+                ));
+            }
+        };
+        let base = store.dat.base_height();
+        // The (height, header) pairs: the verifier's SML header source
+        // reads them, and the cycle-hash → height map resolves an
+        // isdlock's `cycleHash`. Read before the store moves into the
+        // peers' height provider.
+        let mut pairs: Vec<(u64, BlockHeader)> = Vec::with_capacity((tip - base + 1) as usize);
+        for h in base..=tip {
+            let bh = store.read_header(h).ok_or_else(|| {
+                LiveError::Mempool(format!("header at {h} missing from the store"))
+            })?;
+            pairs.push((h, bh));
+        }
+        let cycle_map: Vec<(Hash256, u64)> = pairs.iter().map(|(h, bh)| (bh.hash(), *h)).collect();
+        // Spork 2's stored state — the InstantSend gate (the wallet ran
+        // the spork phase before this one; an id with no stored value is
+        // inactive, agreeing with Core's compile-time defaults).
+        let instant_send =
+            crate::sporks::is_active(store.db(), SPORK_2_INSTANTSEND, now_unix() as i64)
+                .map_err(|e| LiveError::Mempool(e.to_string()))?;
+        eprintln!(
+            "live mempool: {tip} stored headers, spork 2 {} ({} peers' filters)",
+            if instant_send { "active" } else { "inactive" },
+            MAX_SCAN_PEERS
+        );
+
+        let magic = self.params.magic;
+        let provider = StoreHeaders { store };
+        let mut peers: Vec<TcpScanPeer> = Vec::new();
+        for ep in &self.endpoints {
+            if peers.len() >= MAX_SCAN_PEERS {
+                break;
+            }
+            match TcpScanPeer::connect(magic, ep.clone(), &provider, 0) {
+                Ok(p) => {
+                    eprintln!("live mempool: peer up {ep}");
+                    peers.push(p);
+                }
+                Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
+            }
+        }
+        let n = peers.len();
+        if n < MIN_SCAN_PEERS {
+            return Err(LiveError::Mempool(format!(
+                "need at least {MIN_SCAN_PEERS} mempool peers (NODE_BLOOM), connected {n}",
+            )));
+        }
+        // PLAN §5.9's second-relay rule needs every element on TWO peers,
+        // not the §5.8 scan split's one: element `i` goes to peers `i`
+        // and `i + 1` (mod n). Decoys/sizing follow the scan load.
+        let mut rng: StdRng = rand::make_rng();
+        let load = Self::mempool_load(watch, n, &mut rng);
+        let filters = load.filters();
+        for (i, p) in peers.iter_mut().enumerate() {
+            p.load_filter(&filters[i])
+                .map_err(|e| LiveError::Mempool(format!("filterload peer {i}: {e}")))?;
+        }
+
+        let mut watcher = MempoolWatcher::new(peers, instant_send);
+        watcher.set_tip(tip);
+        watcher.with_cycle_lookup(move |hash| {
+            cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
+        });
+        if instant_send {
+            // A second store handle: the verifier keeps its own open
+            // connection for the SML quorum-history reads (the first is
+            // the peers' height provider).
+            let vstore =
+                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            let verifier = verifier::IsdLockVerifier::new(
+                magic,
+                vstore,
+                self.net.instant_send_llmq(),
+                Arc::new(RwLock::new(pairs)),
+                self.endpoints.clone(),
+            )
+            .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
+            watcher.with_verifier(Box::new(verifier));
+        }
+        watcher
+            .request_mempool()
+            .map_err(|e| LiveError::Mempool(e.to_string()))?;
+
+        // Drain until the view settles: nothing new for the quiet window,
+        // or the hard cap. `step` is non-blocking per peer, so the poll
+        // gap only bounds how late an event surfaces.
+        let start = Instant::now();
+        let mut last_event = start;
+        let mut events = Vec::new();
+        loop {
+            let ev = watcher
+                .step()
+                .map_err(|e| LiveError::Mempool(e.to_string()))?;
+            let now = Instant::now();
+            if !ev.is_empty() {
+                last_event = now;
+                events.extend(ev);
+            }
+            if now - last_event >= MEMPOOL_QUIET_SECS || now - start >= MEMPOOL_TOTAL_SECS {
+                break;
+            }
+            std::thread::sleep(MEMPOOL_POLL_SECS);
+        }
+        eprintln!(
+            "live mempool: settled after {:.1}s, {} events",
+            start.elapsed().as_secs_f32(),
+            events.len()
+        );
+        Ok(events)
+    }
+
+    // ------------------------------------------------------------- internal
+
+    /// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
+    /// [`crate::bloom::policy::partition`] EXCEPT every element lands on
+    /// exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the peer
+    /// count — because a tx only counts as `Pending` once TWO independent
+    /// relays have been seen (a §5.8 one-peer split can never satisfy that).
+    /// Decoy padding and the fresh `nTweak` follow the scan load.
+    fn mempool_load(watch: &WatchSet, n: usize, rng: &mut StdRng) -> ScanLoad<usize> {
+        let mut shares: Vec<Share<usize>> = (0..n)
+            .map(|i| Share {
+                peer: i,
+                hash160s: Vec::new(),
+                outpoints: Vec::new(),
+                decoys: Vec::new(),
+            })
+            .collect();
+        for (idx, h) in watch.hash160s.iter().enumerate() {
+            shares[idx % n].hash160s.push(*h);
+            shares[(idx + 1) % n].hash160s.push(*h);
+        }
+        for (idx, o) in watch.outpoints.iter().enumerate() {
+            shares[idx % n].outpoints.push(*o);
+            shares[(idx + 1) % n].outpoints.push(*o);
+        }
+        // Common element count = the fullest share's real elements, raised to
+        // [`MIN_SCAN_FILTER_ELEMENTS`] so the per-transaction budget holds
+        // (same rationale as the scan partition).
+        let target: usize = shares
+            .iter()
+            .map(Share::<usize>::element_count)
+            .max()
+            .unwrap_or(0)
+            .max(MIN_SCAN_FILTER_ELEMENTS as usize);
+        let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
+        for s in &mut shares {
+            while s.element_count() < target {
+                let mut b = [0u8; 20];
+                rng.fill_bytes(&mut b);
+                if used.insert(b) {
+                    s.decoys.push(Hash160::from_stored(b));
+                }
+            }
+        }
+        ScanLoad {
+            n_tweak: rng.next_u32(),
+            shares,
+        }
+    }
+
+    /// The base-resolution semantics of `sync_probe`'s mainnet branch:
+    /// the committed generated table, birthday base (newest checkpoint
+    /// ≤ now − 1 day), and the §5.4 warm window when the base is the
+    /// table's newest checkpoint. Regtest starts from genesis.
+    fn resolve_base(
+        &self,
+    ) -> Result<(SyncMode, Option<CheckpointTable>, u64, Vec<BlockHeader>), LiveError> {
+        match self.chain {
+            Chain::Regtest => Ok((SyncMode::Base(0), None, 0, Vec::new())),
+            Chain::Mainnet => {
+                let table: MainnetTable = serde_json::from_str(TABLE_JSON)
+                    .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                table
+                    .validate()
+                    .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                let rows = table
+                    .to_checkpoints()
+                    .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                let cps =
+                    CheckpointTable::load(&rows).map_err(|e| LiveError::Sync(e.to_string()))?;
+                let cutoff = now_unix().saturating_sub(86_400);
+                let base = cps
+                    .as_slice()
+                    .iter()
+                    .filter(|c| c.time <= cutoff)
+                    .map(|c| c.height)
+                    .max()
+                    .unwrap_or(0);
+                // Warm window (PLAN §5.4): the table embeds the 60 headers
+                // preceding its newest checkpoint; decode them so a cold
+                // start seeds the dat and the DGW window is full at the
+                // first diffbits gate.
+                let mut pre_headers = Vec::new();
+                if Some(base) == table.newest_checkpoint() && !table.headers.is_empty() {
+                    let decoded: Vec<Vec<u8>> = table
+                        .headers
+                        .iter()
+                        .map(|s| decode_hex160(s))
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                    let raw = decoded.concat();
+                    pre_headers = (0..decoded.len())
+                        .map(|i| gen_checkpoints::decode_header_at(&raw, i))
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
+                }
+                Ok((
+                    SyncMode::Birthday(now_unix() as u64),
+                    Some(cps),
+                    base,
+                    pre_headers,
+                ))
+            }
+        }
+    }
+
+    /// P3-B4-10 (PLAN §5.10): reorg across restarts. A new process
+    /// starts with an EMPTY `TipState`, so it cannot see that a block it
+    /// stored has gone; the only witness is the network. Before syncing,
+    /// ask every connected peer `getheaders` with a locator built from
+    /// the stored chain (Core `CChain::GetLocator` shape):
+    /// - a reply whose first header does NOT build on the stored tip
+    ///   names the fork block (its parent, looked up in the store);
+    /// - an EMPTY reply (Core's `FindForkInGlobalIndex` finds none of
+    ///   the locator hashes and sends an empty `headers` message,
+    ///   net_processing.cpp:3037–3042) from a peer whose probed height
+    ///   is BELOW ours puts the fork at that height — which is exactly
+    ///   what `invalidateblock` looks like.
+    ///
+    /// The votes fold via [`fold_fork_votes`]. A [`ForkVerdict::Follow`]
+    /// truncates the header store below the fork, drops the SML state
+    /// above it, and the sync then continues from the truncated tip;
+    /// the returned height is what `forked_at` reports. A refusal
+    /// (disagreement, or a fork below the stored ChainLock) keeps our
+    /// chain and returns `None` with a warning on stderr.
+    ///
+    /// With nothing stored yet (`tip_height` `None`, or a tip still
+    /// below `cold_base` — a fresh cold start with only pre-headers)
+    /// there is no block to have gone, so this is a no-op.
+    async fn resolve_fork(
+        &self,
+        fetcher: &TcpSegmentFetcher,
+        results: &[(Endpoint, Option<u64>, u64)],
+        store: &mut Store,
+        cold_base: u64,
+    ) -> Result<Option<u64>, LiveError> {
+        let Some(tip) = store.dat.tip_height() else {
+            return Ok(None);
+        };
+        if tip < cold_base {
+            return Ok(None);
+        }
+        let base = store.dat.base_height();
+        let mut locator: Vec<Hash256> = Vec::with_capacity(locator_heights(tip, base).len());
+        for h in locator_heights(tip, base) {
+            match store.read_header(h) {
+                Some(hdr) => locator.push(hdr.hash()),
+                None => {
+                    eprintln!("live: fork probe: stored header {h} is missing — no fork vote");
+                    return Ok(None);
+                }
+            }
+        }
+        let chainlock_height = match crate::chainlock::last_accepted_height(store) {
+            Ok(h) if h > 0 => Some(h as u64),
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!("live: fork probe: reading the stored ChainLock height: {e}");
+                None
+            }
+        };
+        let mut votes: Vec<PeerForkVote> = Vec::with_capacity(results.len());
+        for (ep, height, _ms) in results {
+            let Some(peer_height) = height else {
+                votes.push(PeerForkVote::Unknown);
+                continue;
+            };
+            let reply = match fetcher.probe_headers(ep, &locator, tip).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("live: fork probe {ep}: {e} — peer casts no vote");
+                    votes.push(PeerForkVote::Unknown);
+                    continue;
+                }
+            };
+            votes.push(classify_peer_reply(&reply, *peer_height, tip, base, store));
+        }
+        Ok(match fold_fork_votes(&votes, chainlock_height) {
+            ForkVerdict::None => None,
+            ForkVerdict::Follow(fork) => {
+                eprintln!(
+                    "live: all connected peers agree on a fork at height {fork} — truncating the stored chain below it (PLAN §5.10)"
+                );
+                let new_tip = store.truncate_below(fork + 1);
+                self.drop_sml_above(store, fork)?;
+                eprintln!(
+                    "live: header store truncated {tip} → {}",
+                    new_tip.unwrap_or(fork)
+                );
+                Some(fork)
+            }
+            ForkVerdict::Refused(msg) => {
+                eprintln!("live: {msg}");
+                None
+            }
+        })
+    }
+
+    /// P3-B4-10: after truncating below a followed fork, the SML
+    /// snapshot (the sliding `latest` row) may sit above it — re-anchor
+    /// it to the newest stored snapshot at or below the fork
+    /// ([`SmlStore::load_newest_at_or_below`]); when none reaches that
+    /// far down, the row is deleted (a fresh full diff rebuilds it).
+    fn drop_sml_above(&self, store: &Store, fork: u64) -> Result<(), LiveError> {
+        let db = store.db();
+        let Some(latest) = SmlStore::load_latest(db)
+            .map_err(|e| LiveError::Sml(format!("latest snapshot: {e}")))?
+        else {
+            return Ok(());
+        };
+        if (latest.height() as u64) <= fork {
+            return Ok(());
+        }
+        match SmlStore::load_newest_at_or_below(db, fork as i64)
+            .map_err(|e| LiveError::Sml(format!("re-anchoring at {fork}: {e}")))?
+        {
+            Some(state) => SmlStore::save(db, &state)
+                .map_err(|e| LiveError::Sml(format!("saving the re-anchored snapshot: {e}")))?,
+            None => {
+                db.execute(
+                    "DELETE FROM sml_snapshots WHERE height = ?",
+                    params![LATEST_SNAPSHOT_HEIGHT],
+                )
+                .map_err(|e| LiveError::Sml(format!("deleting the stale latest snapshot: {e}")))?;
+            }
+        }
+        eprintln!(
+            "live: SML snapshot above the fork dropped (was {})",
+            latest.height()
+        );
+        Ok(())
+    }
+
+    /// One `headers()` call: address book + base resolution, then the
+    /// pass loop (handshake → fork probe → store open/resume → driver
+    /// pass). The fork probe (P3-B4-10) runs before syncing, so a
+    /// restart learns about a reorg its fresh `TipState` cannot see.
+    /// Stops on a synced verdict, on the deadline, or once a pass made
+    /// no progress while sitting at (within 2 of) the best announced tip
+    /// — loopback clusters (one /16) never reach the §5.13 synced
+    /// verdict, so that condition is what makes repeated calls cheap.
+    async fn headers_async(&self) -> Result<LiveTip, LiveError> {
+        // Address book over the `peers` table (created alongside
+        // chain.sqlite by SqliteAddressStore::open).
+        let addr_store = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite"))
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        let mut mgr = PeerManager::new(addr_store);
+        mgr.add_candidates(&self.endpoints, CandidateSource::Seed);
+
+        let (mode, cps, cold_base, pre_headers) = self.resolve_base()?;
+        let cps_override: Option<&CheckpointTable> = cps.as_ref();
+        let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
+
+        // One pool + policy + driver per call, shared across passes
+        // (sync_probe's shape; the pool outlives each pass).
+        let pool = AuditPool::with_threads(
+            pool_size(std::thread::available_parallelism().map_or(4, |p| p.get())),
+            Arc::new(GhostRiderHasher),
+        )
+        .map_err(|e| LiveError::Runtime(format!("audit pool: {e}")))?;
+        let ban_hook = Arc::clone(&self.ban_hook);
+        let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban_hook)
+            .map_err(|e| LiveError::Runtime(format!("tip-window gate pool: {e}")))?;
+        let fetcher =
+            TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
+        let mut driver = SyncDriver::new(*self.net, policy, fetcher, self.params.genesis_hash);
+
+        let start = Instant::now();
+        let overall = start + HEADERS_DEADLINE;
+        // P3-B4-10: the fork height a pass's probe followed, if any —
+        // reported through `forked_at` on the returned tip.
+        let mut forked_at: Option<u64> = None;
+        // A separate fetcher for the fork probes (the driver owns its
+        // own): probes open a fresh connection per round-trip, so the
+        // two share nothing.
+        let probe_fetcher =
+            TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
+
+        for pass in 1..=MAX_PASSES {
+            let remaining = overall - start;
+            if remaining.is_zero() {
+                break;
+            }
+            let now = now_unix();
+            eprintln!(
+                "live: pass {pass}: handshaking {} peers",
+                self.endpoints.len()
+            );
+            let results = self.handshake_all().await;
+            let mut tips = Vec::new();
+            for (ep, height, ms) in &results {
+                if let Some(h) = height {
+                    // Bookkeeping only: a full slot never disqualifies a
+                    // good peer.
+                    let _ = mgr.mark_connected(ep, *ms, now);
+                    tips.push(PeerTip {
+                        endpoint: ep.clone(),
+                        height: *h,
+                    });
+                }
+            }
+            if tips.is_empty() {
+                return Err(LiveError::NoPeers);
+            }
+            let best_announced = tips.iter().map(|t| t.height).max().unwrap_or(0);
+
+            let mut store = match Store::open(&self.store_dir) {
+                Ok(s) => s,
+                // First pass: SqliteAddressStore already created
+                // chain.sqlite with no checkpoint rows — open_cold seeds
+                // them on a cold DB. With a non-empty warm window the dat
+                // opens 60 records below the base so the pre-headers
+                // precede the base record.
+                Err(_) => Store::open_cold(&self.store_dir, pre_window_base)
+                    .map_err(|e| LiveError::Store(e.to_string()))?,
+            };
+            // P3-B4-10 (PLAN §5.10): reorg across restarts — BEFORE
+            // syncing, ask the connected peers where our stored tip
+            // went (a fresh process's `TipState` cannot see an
+            // invalidated block). A followed fork truncates the store;
+            // the sync below then resumes from the truncated tip.
+            if let Some(fork) = self
+                .resolve_fork(&probe_fetcher, &results, &mut store, cold_base)
+                .await?
+            {
+                forked_at = Some(fork);
+            }
+            // Warm-window top-up (PLAN §5.4), idempotent across crashes:
+            // the dat's records are contiguous from record 0, so a
+            // partially seeded store resumes where it stopped. A dat
+            // whose base is not the pre-window base (another run's layout)
+            // is left untouched — the window then degenerates as in A5-1.
+            let dbase = store.dat.base_height();
+            if !pre_headers.is_empty() && dbase == pre_window_base {
+                let target = pre_headers.len() as u64;
+                let have = store
+                    .dat
+                    .tip_height()
+                    .map_or(0, |t| (t - dbase + 1).min(target));
+                for (i, hdr) in pre_headers.iter().enumerate().skip(have as usize) {
+                    let h = store
+                        .append(hdr)
+                        .map_err(|e| LiveError::Store(format!("pre-header seed: {e}")))?;
+                    let expect = dbase + i as u64;
+                    if h != expect {
+                        return Err(LiveError::Store(format!(
+                            "pre-header seed wrote height {h}, expected {expect}"
+                        )));
+                    }
+                }
+            }
+            // A freshly seeded store's tip sits below the base (the
+            // pre-headers only) — the driver still cold-starts from the
+            // base (it fetches and appends the base header as the next
+            // record). Any other tip below the base keeps the driver's
+            // ResumeBelowBase guard (foreign dat layout).
+            let resume_from = store.dat.tip_height().filter(|&t| t >= cold_base);
+            let pre_tip = store.dat.tip_height().unwrap_or(0);
+
+            let result = driver
+                .run(
+                    &mut store,
+                    &self.endpoints,
+                    &tips,
+                    &RunRequest {
+                        cps_override,
+                        mode,
+                        resume_from,
+                        deadline: Some(start + remaining),
+                    },
+                )
+                .await;
+
+            // Apply bans (sync gate + audit-pool hook) to the address
+            // book.
+            if let Ok(report) = &result {
+                for b in report.bans.entries() {
+                    let _ = mgr.ban(&b.endpoint, b.reason, now);
+                }
+                if let Ok(mut rec) = self.ban_hook.recorded.lock() {
+                    for (peer_str, _height) in rec.drain(..) {
+                        if let Ok(ep) = Endpoint::parse(&peer_str) {
+                            let _ = mgr.ban(&ep, BadData::InvalidPowTipWindow, now);
+                        }
+                    }
+                }
+                let _ = mgr.persist(now);
+            }
+
+            // The run closed the store; the tip is read back fresh.
+            let cur_tip = Store::open(&self.store_dir)
+                .map(|s| s.dat.tip_height().unwrap_or(0))
+                .unwrap_or(0);
+            match &result {
+                Ok(report) => {
+                    for w in &report.decision.warnings {
+                        eprintln!("live: warning: {w}");
+                    }
+                    eprintln!(
+                        "live: pass {pass}: tip={} target={} synced={} eta={:?}",
+                        report.progress.height,
+                        report.decision.target,
+                        report.decision.synced,
+                        report.progress.eta
+                    );
+                    if report.decision.synced {
+                        return self.tip_from(cur_tip, forked_at);
+                    }
+                }
+                Err(SyncError::Deadline) => {
+                    eprintln!("live: pass {pass}: deadline inside the run");
+                }
+                Err(e) => return Err(LiveError::Sync(e.to_string())),
+            }
+            // No progress while sitting at the announced tip: caught up.
+            // (A loopback-only cluster — one /16 — never reaches the
+            // §5.13 synced verdict, so this is what stops the loop.)
+            if cur_tip == pre_tip && cur_tip >= best_announced.saturating_sub(2) {
+                return self.tip_from(cur_tip, forked_at);
+            }
+        }
+
+        let tip = Store::open(&self.store_dir)
+            .map(|s| s.dat.tip_height().unwrap_or(0))
+            .unwrap_or(0);
+        if tip == 0 {
+            return Err(LiveError::Sync(
+                "no progress: no headers were stored".into(),
+            ));
+        }
+        self.tip_from(tip, forked_at)
+    }
+
+    /// The [`LiveTip`] for a stored tip height (the committed prefix was
+    /// sync-gated); `forked_at` carries the pass that followed a peer-
+    /// agreed reorg (P3-B4-10), `None` when no fork was found.
+    fn tip_from(&self, height: u64, forked_at: Option<u64>) -> Result<LiveTip, LiveError> {
+        let mut store =
+            Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        let hash = store
+            .read_header(height)
+            .ok_or_else(|| LiveError::Store(format!("no stored header at tip {height}")))?
+            .hash();
+        Ok(LiveTip {
+            height,
+            hash,
+            pow_verified_through: height,
+            forked_at,
+        })
+    }
+
+    /// Handshake every endpoint concurrently; return (endpoint, announced
+    /// height, per-peer wall ms). A failed handshake yields `height =
+    /// None` (sync_probe's `handshake_all`).
+    async fn handshake_all(&self) -> Vec<(Endpoint, Option<u64>, u64)> {
+        let cfg = HandshakeConfig::from_params(&self.params);
+        let mut handles = Vec::new();
+        for ep in &self.endpoints {
+            let ep = ep.clone();
+            let cfg = cfg.clone();
+            handles.push(tokio::spawn(async move {
+                let t0 = Instant::now();
+                let result = async {
+                    let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
+                    let mut hs = Handshake::new(transport, cfg);
+                    let info = hs.start(CONNECT_TIMEOUT).await?;
+                    Ok::<_, HandshakeError>(info)
+                }
+                .await;
+                let ms = t0.elapsed().as_millis() as u64;
+                (ep, result, ms)
+            }));
+        }
+        let mut out = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let (ep, result, ms) = handle.await.unwrap_or_else(|e| {
+                eprintln!("live: handshake task did not finish: {e}");
+                (
+                    Endpoint::new(String::new(), 0),
+                    Err(HandshakeError::Cancelled),
+                    0,
+                )
+            });
+            match result {
+                Ok(info) => {
+                    let height = info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0);
+                    out.push((ep, Some(height), ms));
+                }
+                Err(err) => {
+                    eprintln!("live: {ep}: {err}");
+                    out.push((ep, None, ms));
+                }
+            }
+        }
+        out
+    }
+}

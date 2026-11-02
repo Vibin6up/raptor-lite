@@ -332,7 +332,10 @@ impl<F: MnListFetcher> ChainLockGuard<F> {
 }
 
 /// Highest `chainlocks.height` (0 when the table is empty).
-fn last_accepted_height(store: &Store) -> Result<u32, ChainLockError> {
+///
+/// Public (P3-B4-10): the live side's fork probe refuses a peer-agreed
+/// fork below this height ("never past a ChainLock", PLAN §5.10).
+pub fn last_accepted_height(store: &Store) -> Result<u32, ChainLockError> {
     let height = store
         .db()
         .query_row("SELECT MAX(height) FROM chainlocks", (), |r| {

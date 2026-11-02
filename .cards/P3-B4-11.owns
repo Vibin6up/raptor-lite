@@ -1,0 +1,47 @@
+# P3-B4-11 — send: never re-spend, keep the change, real balance
+# Owns every line of .cards/P3-B4-10.owns plus the send-path fixes
+# (spent-coin filter, change persistence, mark_paid rows, ledger
+# balances in the snapshot) and this file. RETRY-NOTES shared via
+# P3-B4-10.owns; this card's copy is deleted before the final commit.
+crates/rl-cli/**
+xtask/src/gate.rs
+.cards/P3-B4-4.owns
+.cards/P3-B4-5.owns
+RETRY-NOTES-p3-b4-cli.md
+crates/rl-spv/src/live/**
+crates/rl-spv/src/lib.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/live_scan.rs
+Cargo.lock
+.cards/P3-B4-7.owns
+crates/rl-spv/tests/mempool_regtest.rs
+.cards/P3-B4-8.owns
+crates/rl-core/tests/spv_startup.rs
+crates/rl-core/tests/runtime.rs
+crates/rl-core/tests/events.rs
+.cards/P3-B4-9.owns
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/src/chainlock/mod.rs
+tools/regtest/rl_env.py
+tools/regtest/test_rl_env_review.py
+.cards/P3-B4-10.owns
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/send_change.rs
+# Shared-branch lineage: P3-B4-6 landed on this branch but B4-10's owns chain
+# skipped it (its gate predates the file), so the card gate's vs-main baseline
+# flags it; carried here explicitly.
+.cards/P3-B4-6.owns
+# The regtest tooling emits python bytecode under __pycache__ (gitignored,
+# but the gate's owned_check still enumerates ignored files, and the .gitignore
+# comment promises an exclusion the gate does not have — flagged for a gate
+# fix). The e2e suite imports rl_env.py mid-run, so the pyc exists whenever
+# the owned check runs; scoped here so the card can close.
+tools/regtest/__pycache__/**
+.cards/P3-B4-11.owns

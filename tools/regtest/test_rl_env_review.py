@@ -227,6 +227,7 @@ class _RpcRecorder:
     `getblock` gets a block-time answer so mock_bump (which reads
     tip["time"]) runs deterministically: its base is older than the fake env
     json's stored mocktime, so every bump is exactly stored+1.
+    `generatetoaddress` gets a hash list so cmd_mine's tip read runs.
     """
 
     def __init__(self):
@@ -234,7 +235,11 @@ class _RpcRecorder:
 
     def __call__(self, port, user, pw, method, *params, **kw):
         self.calls.append((port, method, list(params)))
-        return {"time": 1699999990} if method == "getblock" else {}
+        if method == "getblock":
+            return {"time": 1699999990}
+        if method == "generatetoaddress":
+            return ["ab" * 32] * int(params[0])
+        return {}
 
 
 def _expect_die(fn, fragment="") -> str:
@@ -366,6 +371,7 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
         assert rl_env.cmd_invalidate(["ab" * 32]) == 0
         assert rec.calls == [
             (1, "invalidateblock", ["ab" * 32]),
+            (2, "invalidateblock", ["ab" * 32]),
             (1, "getbestblockhash", []),
             (2, "getbestblockhash", []),
         ]
@@ -377,6 +383,21 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
         assert rl_env.cmd_reconsider(["cd" * 32]) == 0
         assert rec.calls[0] == (1, "reconsiderblock", ["cd" * 32])
         assert [c for c in rec.calls if c[1] == "getbestblockhash"] == [(1, "getbestblockhash", []), (2, "getbestblockhash", [])]
+
+    def t_cmd_mine():
+        # generatetoaddress returns when node0 has the block; callers must not
+        # race the mesh relay, so cmd_mine waits for whole-mesh convergence on
+        # the tip before returning (P3-B4-10).
+        _expect_die(lambda: rl_env.cmd_mine([]), "usage: mine")
+        _expect_die(lambda: rl_env.cmd_mine(["0"]), "N must be >= 1")
+        fresh_env()
+        assert rl_env.cmd_mine(["2"]) == 0
+        assert rec.calls == [
+            (1, "getnewaddress", []),
+            (1, "generatetoaddress", [2, {}]),
+            (1, "getbestblockhash", []),
+            (2, "getbestblockhash", []),
+        ]
 
     def t_cmd_rpc_refusals():
         for m in ("stop", "spork", "invalidateblock", "reconsiderblock", "STOP", "Spork", "InvalidateBlock"):
@@ -410,6 +431,7 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
         t_cmd_mode,
         t_cmd_invalidate,
         t_cmd_reconsider,
+        t_cmd_mine,
         t_cmd_rpc_refusals,
         t_cmd_rpc_index_validation,
         t_cmd_rpc_read_passthrough,

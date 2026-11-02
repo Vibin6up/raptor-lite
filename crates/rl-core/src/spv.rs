@@ -20,15 +20,21 @@
 //! until mined, drop 48 h after last sighting).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Chain;
 use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
-use rl_wallet::ledger::{Ledger, LedgerEvent};
+use rl_spv::store::Store;
+use rl_store::WalletDb;
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
+use rusqlite::{OptionalExtension, params};
 use tokio::sync::broadcast;
 
 use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProgress};
@@ -40,6 +46,12 @@ use crate::wallet_runtime::CoreRuntime;
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+/// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
+/// while the wallet's watch set grows (a delivered payment to a new own
+/// address extends the window). Bounded — a wallet whose window grows on
+/// every pass is a bug, not a wallet.
+const SCAN_GROWTH_MAX_PASSES: u64 = 8;
 
 // ---------------------------------------------------------------------------
 // errors + seams
@@ -130,6 +142,13 @@ pub struct HeaderPhase {
     pub hash: Hash256,
     /// Highest contiguous header with verified PoW (PLAN §5.5).
     pub pow_verified_through: u64,
+    /// P3-B4-10 (PLAN §5.10): the side followed a reorg across a restart
+    /// — every connected peer agreed that the stored tip was gone — and
+    /// truncated the header store to this fork height before syncing the
+    /// peers' chain. `None` when no fork was found (the normal case).
+    /// `startup` rolls the ledger back to it (a `Reorg` event BEFORE the
+    /// tip arrives) and caps the scan resume point at it.
+    pub forked_at: Option<u64>,
 }
 
 /// Result of phase 4 (best ChainLock + live mode, A2).
@@ -200,6 +219,14 @@ pub trait WalletWatch: Send + Sync {
     /// An address on `chain` at `index` is known-used: extend the gap
     /// window (spec 13).
     fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError>;
+    /// A delivered scan tx paid an own address (`hash`, a P2PKH hash160
+    /// from the tx's outputs): mark it used so the gap window grows
+    /// (P3-B4-7 item 4 — `ScanTx` itself never does this). Default no-op
+    /// for fakes that manage their own window; imported-only wallets have
+    /// nothing to grow.
+    fn mark_paid(&self, _hash: &Hash160) -> Result<(), SpvError> {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +393,13 @@ pub struct SpvRuntime {
     /// The wallet's ledger (`None` until a wallet exists; events still
     /// drive tip state without it).
     ledger: Option<Ledger>,
+    /// The wallet database path — the scan-start/resume settings table
+    /// (`scan_from`, `scanned_height`, `birthday`; P3-B4-7). `None` on
+    /// standalone test runtimes without a wallet.
+    wallet_db: Option<PathBuf>,
+    /// The chain directory (`headers.dat` + `chain.sqlite`) — birthday
+    /// resolution reads the stored headers from here (P3-B4-7).
+    chain_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,6 +444,8 @@ impl SpvRuntime {
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
             ledger,
+            wallet_db: None,
+            chain_dir: None,
         }
     }
 
@@ -420,6 +456,24 @@ impl SpvRuntime {
     /// they keep emitting through the plain sender from [`Self::new`].
     pub fn with_bus(mut self, bus: Arc<EventBus>) -> Self {
         self.bus = Some(bus);
+        self
+    }
+
+    /// The wallet database path (scan-start/resume settings: `scan_from`,
+    /// `scanned_height`, `birthday` — P3-B4-7). `ensure_spv` wires the
+    /// runtime's wallet db (absent → `None`); standalone runtimes (tests)
+    /// stay `None`.
+    #[must_use]
+    pub fn with_wallet_db(mut self, path: Option<PathBuf>) -> Self {
+        self.wallet_db = path;
+        self
+    }
+
+    /// The chain directory (`headers.dat` + `chain.sqlite`) — birthday
+    /// resolution reads the stored headers from here (P3-B4-7).
+    #[must_use]
+    pub fn with_chain_dir(mut self, path: PathBuf) -> Self {
+        self.chain_dir = Some(path);
         self
     }
 
@@ -483,6 +537,22 @@ impl SpvRuntime {
                 Phase::Headers => {
                     self.emit_sync(SyncPhase::Headers, 0, 0);
                     let h = self.side.headers().map_err(Self::map_side)?;
+                    // P3-B4-10 (PLAN §5.10): reorg across restarts. The
+                    // live side starts a fresh process with an EMPTY
+                    // TipState, so it cannot notice an invalidated tip
+                    // through a `Tip` event; it probed the connected
+                    // peers instead and reports the fork it followed.
+                    // Roll the ledger back to the fork BEFORE the tip
+                    // arrives (mined rows above it return to Pending),
+                    // and cap the persisted scan resume point so the
+                    // invalidated range is re-scanned.
+                    if let Some(fork) = h.forked_at {
+                        self.on_event(SpvEvent::Reorg { fork_height: fork })?;
+                        self.cap_scanned_height(fork);
+                        self.emit(Event::Warning(CoreWarning::Message(format!(
+                            "reorg across restarts: the connected peers agreed our stored tip was invalidated; truncated to the fork at height {fork} and resynced"
+                        ))));
+                    }
                     self.tip = TipState {
                         height: h.tip,
                         hash: h.hash,
@@ -517,24 +587,91 @@ impl SpvRuntime {
                         pow_verified_through: self.tip.pow_verified_through,
                         chainlocked_height: cl.chainlocked_height,
                     })?;
+                    // Publish the established tip to the snapshot cache and
+                    // the stream (P3-B4-9): startup is the only place the
+                    // tip is learned — the production side reports phases,
+                    // not `SpvEvent::Tip` — and `Core::snapshot` /
+                    // `sync --json` must report it. Without this,
+                    // `snap.tip_*` stayed at its zero default for the whole
+                    // run (the CLI printed "steady state at height 0").
+                    self.emit(Event::Tip {
+                        height: self.tip.height as u32,
+                        hash: self.tip.hash,
+                        chainlocked: cl.chainlocked_height == Some(self.tip.height),
+                    });
                     self.next_phase = Phase::Scan;
                 }
                 Phase::Scan => {
                     self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
-                    let watch = wallet.watch().map_err(Self::map_side)?;
-                    self.watch = watch;
-                    if self.watch.is_empty() {
+                    let mut watch = wallet.watch().map_err(Self::map_side)?;
+                    self.watch = watch.clone();
+                    if watch.is_empty() {
                         self.emit(Event::Warning(CoreWarning::Message(
                             "no watched addresses: scan and mempool phases skipped".into(),
                         )));
+                        // Still report steady state: the CLI poll decides
+                        // exit on `SteadyState`, and a wallet-less `sync`
+                        // must not time out (P3-B4-9).
+                        self.emit_sync(SyncPhase::SteadyState, self.tip.height, self.tip.height);
                         self.next_phase = Phase::Steady;
                         self.started = true;
                         continue;
                     }
                     let start = self.scan_start();
-                    let sc = self.side.scan(&self.watch, start).map_err(Self::map_side)?;
-                    for ev in sc.events {
-                        self.on_event(ev)?;
+                    // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
+                    // never marks its payee used, so the gap window can
+                    // only grow by *observing* a payment to an own
+                    // address. Mark every paid own address after each
+                    // pass and rescan the same range while the wallet's
+                    // watch set still grows.
+                    let mut scanned = u64::MAX;
+                    for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                        let sc = self.side.scan(&watch, start).map_err(Self::map_side)?;
+                        scanned = sc.scanned;
+                        for ev in &sc.events {
+                            self.on_event(ev.clone())?;
+                        }
+                        for ev in &sc.events {
+                            if let SpvEvent::ScanTx { tx, .. } = ev {
+                                let mut seen: Vec<Hash160> = Vec::new();
+                                for out in &tx.outputs {
+                                    if let Some(h) =
+                                        rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                                        && watch.hash160s.contains(&h)
+                                        && !seen.contains(&h)
+                                    {
+                                        seen.push(h);
+                                    }
+                                }
+                                for h in seen {
+                                    wallet.mark_paid(&h).map_err(Self::map_side)?;
+                                }
+                            }
+                        }
+                        let grown = wallet.watch().map_err(Self::map_side)?;
+                        if grown.len() > watch.len() {
+                            self.watch = grown.clone();
+                            watch = grown;
+                            if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                                return Err(CoreError::Other(format!(
+                                    "scan: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
+                                )));
+                            }
+                            continue; // rescan the same range, wider window
+                        }
+                        self.watch = grown;
+                        break;
+                    }
+                    // Clean scan: persist the resume point (best-effort —
+                    // a failure only means the next start rescans from an
+                    // older height, never skips).
+                    if let Some(path) = self.wallet_db.as_deref()
+                        && let Err(e) = WalletDb::open(path)
+                            .and_then(|db| db.settings_set("scanned_height", &scanned.to_string()))
+                    {
+                        eprintln!(
+                            "spv: persisting scanned_height failed: {e} (older resume = safe rescan)"
+                        );
                     }
                     self.next_phase = Phase::Mempool;
                 }
@@ -553,11 +690,46 @@ impl SpvRuntime {
         Ok(())
     }
 
-    /// PLAN §5.4 scan start: the wallet's oldest mined tx height, clamped
-    /// up to the newest embedded checkpoint (a fresh wallet starts at the
-    /// checkpoint; a restore never scans above its own data — the wallet
-    /// side refines this with the persisted birthday in a later card).
+    /// PLAN §5.4 scan start (P3-B4-7). Priority:
+    /// 1. `scanned_height` + 1 — resume after the last clean scan;
+    /// 2. an import's `birthday` — resolved to the highest stored header
+    ///    with `time ≤ birthday`;
+    /// 3. `scan_from` — written at wallet creation (newest checkpoint for
+    ///    a created wallet, 1 for a restore);
+    /// 4. neither key present → 1 (full scan).
+    ///
+    /// A runtime without a wallet db keeps the pre-P3-B4-7 fallback: the
+    /// wallet's oldest mined tx height, clamped up to the newest embedded
+    /// checkpoint.
     fn scan_start(&self) -> u64 {
+        if let Some(db_path) = self.wallet_db.as_deref() {
+            match WalletDb::open(db_path) {
+                Ok(db) => {
+                    let get = |key: &str| db.settings_get(key).ok().flatten();
+                    if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
+                        return h + 1;
+                    }
+                    // An import's birthday resolves to the newest stored
+                    // header with time ≤ birthday; a birthday older than
+                    // everything cached (or no headers to resolve
+                    // against) falls through to `scan_from`.
+                    if let Some(birthday) = get("birthday").and_then(|s| s.parse::<u64>().ok())
+                        && let Some(h) = self.birthday_height(birthday)
+                    {
+                        return h.max(1);
+                    }
+                    if let Some(f) = get("scan_from").and_then(|s| s.parse::<u64>().ok()) {
+                        return f.max(1);
+                    }
+                    return 1;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "spv: wallet db open for scan start failed ({e}); using the ledger fallback"
+                    );
+                }
+            }
+        }
         let cp = match self.chain {
             Chain::Mainnet => rl_spv::params::MAINNET.newest_checkpoint_height,
             Chain::Regtest => rl_spv::params::REGTEST.newest_checkpoint_height,
@@ -572,6 +744,76 @@ impl SpvRuntime {
             None => cp,
         };
         start.max(1)
+    }
+
+    /// P3-B4-10 (PLAN §5.10): after a restart-reorg, cap the persisted
+    /// scan resume point at the fork height. `scan_start` returns
+    /// `scanned_height + 1`, so the cap makes the Scan phase resume at
+    /// `fork + 1` and re-scan exactly the range the fork invalidated.
+    /// Best-effort: a write failure only means an older (safe) resume.
+    fn cap_scanned_height(&self, fork: u64) {
+        let Some(path) = self.wallet_db.as_deref() else {
+            return;
+        };
+        if let Err(e) = WalletDb::open(path).and_then(|db| {
+            let cur = db
+                .settings_get("scanned_height")
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok());
+            if cur.map(|c| c > fork).unwrap_or(false) {
+                db.settings_set("scanned_height", &fork.to_string())
+                    .map(|_| ())
+            } else {
+                Ok(())
+            }
+        }) {
+            eprintln!(
+                "spv: capping scanned_height at the fork failed: {e} (older resume = safe rescan)"
+            );
+        }
+    }
+
+    /// Resolve a persisted `birthday` (unix seconds) to a height: the
+    /// highest stored header whose `time ≤ birthday`. Binary search over
+    /// `[base ..= tip]` — block times are monotone non-decreasing per
+    /// Core's median-time-past rule (`CheckBlockHeader`). Returns `None`
+    /// when there is no chain dir / store, or no header predates the
+    /// birthday (the caller falls through the priority chain).
+    fn birthday_height(&self, birthday: u64) -> Option<u64> {
+        let dir = self.chain_dir.as_deref()?;
+        let store = Store::open(dir).ok()?;
+        let base = store.dat.base_height();
+        let tip = store.dat.tip_height()?;
+        if tip < base {
+            return None;
+        }
+        let time_at = |h: u64| -> Option<u32> {
+            let raw = store.dat.raw_at(h)?;
+            BlockHeader::decode(&mut Decoder::new(&raw))
+                .ok()
+                .map(|bh| bh.time)
+        };
+        let mut lo = base;
+        let mut hi = tip;
+        let mut best = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            match time_at(mid) {
+                Some(t) if (t as u64) <= birthday => {
+                    best = Some(mid);
+                    lo = mid + 1;
+                }
+                // Too new, or (shouldn't happen) missing header: go left.
+                Some(_) | None => {
+                    if mid == 0 {
+                        break;
+                    }
+                    hi = mid - 1;
+                }
+            }
+        }
+        best
     }
 
     // -- steady state --------------------------------------------------------
@@ -748,7 +990,56 @@ impl SpvRuntime {
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
             }
             SpvEvent::Locked { txid } => {
-                self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                // An IS lock only advances a live mempool row, and it can
+                // arrive while the row is not yet `Pending`: the quorum
+                // signs as soon as it sees the tx, so the second peer's
+                // `Seen` may still be behind (regtest delivers exactly
+                // that order). The quorum-verified lock counts as the
+                // second confirmation source — promote Unverified →
+                // Pending first. A row already past `Pending` (a later
+                // sync process re-delivers the lock for a tx still in the
+                // mempool) or no row at all (a bloom false positive never
+                // created one: `on_seen` drops it as not relevant) is
+                // noise, same as a re-relay after mining. After a restart
+                // the mempool cache is empty, so a replayed lock recovers
+                // the tx from the ledger's stored `raw` instead (P3-B4-F1:
+                // the row may be `Unverified` when process 1 exited after
+                // a single `Seen`).
+                let status = self
+                    .ledger
+                    .as_ref()
+                    .map(|l| l.status_of(&txid).map_err(map_ledger))
+                    .transpose()?;
+                match status {
+                    Some(Some(TxStatus::Unverified)) => {
+                        let tx = self
+                            .mempool_txs
+                            .get(&txid)
+                            .cloned()
+                            .or_else(|| self.replayed_raw(&txid));
+                        match tx {
+                            Some(tx) => {
+                                self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers: 2 })?;
+                                self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                            }
+                            None => {
+                                // No raw bytes to promote with (no row,
+                                // NULL/undecodable blob, failed read):
+                                // warn and skip — an error here would
+                                // make `cmd_sync` retry this lock forever
+                                // on a row that cannot be promoted from
+                                // this path.
+                                self.emit(Event::Warning(CoreWarning::Message(format!(
+                                    "lock {txid}: Unverified row has no stored raw tx; skipping the lock"
+                                ))));
+                            }
+                        }
+                    }
+                    Some(Some(TxStatus::Pending)) => {
+                        self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                    }
+                    _ => {}
+                }
             }
             SpvEvent::Gone { txid } => {
                 if let Some(tx) = self.mempool_txs.remove(&txid) {
@@ -811,6 +1102,29 @@ impl SpvRuntime {
             }
         }
         Ok(())
+    }
+
+    /// P3-B4-F1: the tx bytes a replayed `Locked` needs when this process
+    /// never saw the tx (`mempool_txs` is empty — an earlier process saved
+    /// the row and exited). Reads the `raw` column the ledger stored for
+    /// `txid`, decoded exactly as [`crate::queries::summary_for`] does.
+    /// `None` when no raw bytes exist (no row, NULL column) or the
+    /// read/decode fails: the caller warns and skips the lock — this path
+    /// must never surface an error (a red `cmd_sync` retry would spin
+    /// forever on a row that cannot be promoted here).
+    fn replayed_raw(&self, txid: &Txid) -> Option<RawTx> {
+        let conn = self.ledger.as_ref()?.db().conn();
+        let raw: Option<Vec<u8>> = conn
+            .prepare("SELECT raw FROM transactions WHERE txid = ?1")
+            .ok()
+            .and_then(|mut stmt| {
+                stmt.query_row(params![txid.as_bytes()], |r| r.get::<_, Option<Vec<u8>>>(0))
+                    .optional()
+                    .ok()
+            })
+            .flatten()
+            .flatten();
+        crate::queries::decode_raw(&raw, txid).ok().flatten()
     }
 
     /// The txids a reorg to `fork_height` will roll back to Pending
@@ -987,7 +1301,12 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
             Box::new(unix_now),
             ledger,
         )
-        .with_bus(rt.events.clone()),
+        .with_bus(rt.events.clone())
+        // Scan start / resume settings (P3-B4-7): the wallet's settings
+        // table plus the stored headers for birthday resolution — the
+        // same chain dir `wire_live_side` computes.
+        .with_wallet_db(rt.db.as_ref().map(|d| d.path().to_path_buf()))
+        .with_chain_dir(rt.cfg.data_dir.join(rt.cfg.network.name())),
     );
     Ok(())
 }
@@ -1057,16 +1376,33 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
 
 /// Run the PLAN §5.2 startup sequence against the running core
 /// (headers → SML → sporks → ChainLock → scan → mempool → steady).
+///
+/// The runtime is **taken out of the slot** for the duration of the
+/// sequence: [`RuntimeWatch::watch`] re-enters [`crate::core::with_runtime`]
+/// (it reads the gap policy and ledger from the slot), and the process-wide
+/// slot lock is not reentrant — holding it through `startup` would deadlock
+/// on the first `watch()`. It is put back on every exit path, success or
+/// failure. Call it from outside any tokio runtime: the production side
+/// (`rl-spv`'s `LiveNet`) blocks a runtime of its own (P3-B4-9: the CLI
+/// runs it on a plain `std::thread`).
 pub fn spv_startup() -> Result<(), CoreError> {
-    crate::core::with_runtime(|rt| {
+    let mut spv = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
-        let wallet = RuntimeWatch;
         let spv = rt
             .spv
-            .as_mut()
+            .take()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.startup(&wallet)
-    })
+        Ok(spv)
+    })?;
+    // No slot lock held here: `RuntimeWatch` re-locks it per `watch()`
+    // call, and `Core::snapshot` (the CLI poll) may interleave freely
+    // while the sequence runs.
+    let res = spv.startup(&RuntimeWatch);
+    crate::core::with_runtime(|rt| {
+        rt.spv = Some(spv);
+        Ok(())
+    })?;
+    res
 }
 
 /// One steady-state pump (phase 7).
@@ -1152,26 +1488,41 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 /// is handed to the broadcaster): ledger `OwnBroadcast` + rebroadcast
 /// registry. Errors are a soft fail (the send itself already succeeded);
 /// callers log the warning.
+///
+/// Offline commands (`send` wires a broadcaster but no SPV side) still
+/// write the `OwnBroadcast` row straight to the wallet db (P3-B4-9 item 4):
+/// the in-memory `OwnTxs` registry dies with the process, and the ledger
+/// row is what keeps the tx known to the next `sync`.
 pub(crate) fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
-        if rt.spv.is_none() && rt.spv_side.is_none() {
-            return Ok(()); // no SPV wiring: B3-2 behaviour unchanged
+        if rt.spv_side.is_some() {
+            ensure_spv(rt)?;
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            return spv.register_own(tx);
         }
-        ensure_spv(rt)?;
-        let spv = rt
-            .spv
-            .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.register_own(tx)
+        // No SPV wiring: no registry to join; persist the fact only.
+        let Some(db) = rt.db.as_ref() else {
+            return Ok(()); // no wallet: nothing to record
+        };
+        let mut ledger = Ledger::open(db.path(), rt.params)
+            .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
+        ledger
+            .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
+            .map_err(map_ledger)
     }) {
         // No slot / no core — nothing to record; the tx is still broadcast.
         eprintln!("spv_register_own: {e}");
     }
 }
 
-/// The production [`WalletWatch`]: a zero-sized token; it reads the
-/// slot's runtime via the helpers above.
-pub(crate) struct RuntimeWatch;
+/// The production [`WalletWatch`] for the process slot: watch/gap against
+/// the live runtime (its `db`, `watch_only`, `gap`). `mark_paid` also
+/// persists the resolved `addresses` row (P3-B4-11 item 4) so a restored
+/// wallet's scan can record the coin afterwards.
+pub struct RuntimeWatch;
 
 impl WalletWatch for RuntimeWatch {
     fn watch(&self) -> Result<WatchSet, SpvError> {
@@ -1182,6 +1533,61 @@ impl WalletWatch for RuntimeWatch {
     fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
         crate::core::with_runtime(|rt| {
             rt.gap.mark_used(internal, index);
+            Ok(())
+        })
+        .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        // Resolve the paid hash160 to (chain, index) within the current
+        // gap window and mark it used — that is what grows the window.
+        // Imported addresses are outside the gap policy: nothing to grow.
+        use rl_primitives::address::Address;
+        crate::core::with_runtime(|rt| {
+            let Some(wo) = rt.watch_only.as_ref() else {
+                return Ok(());
+            };
+            for internal in [false, true] {
+                for idx in rt.gap.window(internal) {
+                    let addr = wo
+                        .address(internal, idx, &rt.params)
+                        .map_err(|e| CoreError::Other(e.to_string()))?;
+                    let matches = match Address::parse(&addr, &rt.params) {
+                        Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => h == *hash,
+                        _ => false,
+                    };
+                    if matches {
+                        rt.gap.mark_used(internal, idx);
+                        // P3-B4-11 item 4: a restored wallet discovers a paid
+                        // address only through this callback — but
+                        // `upsert_mined_utxos` records a coin only for an
+                        // `addresses` row it has. Persist the row (idempotent
+                        // under `UNIQUE(address)`) before returning, so the
+                        // scan pass that follows can keep the coin.
+                        if let Some(db) = rt.db.as_ref() {
+                            let chain = if internal {
+                                crate::wallet_runtime::CHAIN_INTERNAL
+                            } else {
+                                crate::wallet_runtime::CHAIN_EXTERNAL
+                            };
+                            db.conn()
+                                .execute(
+                                    "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
+                                    rusqlite::params![
+                                        crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
+                                        chain,
+                                        idx as i64,
+                                        addr
+                                    ],
+                                )
+                                .map_err(|e| {
+                                    CoreError::Other(format!("persist paid address: {e}"))
+                                })?;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
             Ok(())
         })
         .map_err(|e| SpvError::Watch(e.to_string()))
@@ -1294,5 +1700,257 @@ mod tests {
         b.push(0); // empty scriptPubKey
         b.extend_from_slice(&0u32.to_le_bytes()); // locktime
         RawTx::decode(&mut Decoder::new(&b)).expect("minimal tx decodes")
+    }
+
+    /// A side whose phases are all no-ops — `on_event` never touches it.
+    struct NullSide;
+
+    impl SpvSide for NullSide {
+        fn headers(&self) -> Result<HeaderPhase, SpvError> {
+            Ok(HeaderPhase {
+                tip: 0,
+                hash: Hash256::of(&[0u8; 32]),
+                pow_verified_through: 0,
+                forked_at: None,
+            })
+        }
+
+        fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+            Ok(tip)
+        }
+
+        fn sporks(&self) -> Result<(), SpvError> {
+            Ok(())
+        }
+
+        fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+            Ok(ClPhase {
+                chainlocked_height: None,
+                live: false,
+            })
+        }
+
+        fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+            Ok(ScanPhase {
+                scanned: 0,
+                events: Vec::new(),
+            })
+        }
+
+        fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+            Ok(MempoolPhase { events: Vec::new() })
+        }
+
+        fn pump(&self) -> Vec<SpvEvent> {
+            Vec::new()
+        }
+
+        fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+            Ok(())
+        }
+    }
+
+    /// P3-B4-9 / P3-B4-F1: `Locked` only advances live rows. The regtest
+    /// harness delivers the IS lock before the second peer's `Seen` (the
+    /// row is still `Unverified`). A later `rl-cli sync` process re-delivers
+    /// the lock with a fresh runtime whose mempool cache is empty: the row
+    /// may be already `Instant` (the previous process locked it), or still
+    /// `Unverified` (it exited after a single `Seen`) — pre-fix that
+    /// replayed lock hit the ledger's `InvalidTransition` (cache miss
+    /// skipped the promotion) and the CLI's 5 s retry loop spun forever;
+    /// now it reads the stored raw tx and completes the promotion. It may
+    /// also belong to a bloom false positive that never created a row
+    /// (an `UnknownTx` pre-fix).
+    #[test]
+    fn locked_promotes_unverified_and_ignores_terminal_or_absent_rows() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-locked-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // A known receive address so an incoming tx is relevant
+        // (`on_seen` tracks it).
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        let paying_tx = |value: u64| -> RawTx {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&h);
+            script.extend_from_slice(&[0x88, 0xac]);
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        };
+
+        let (sender, _rx) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side.clone(),
+            None,
+            sender.clone(),
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        // 1. No row at all (bloom false positive: `on_seen` dropped it as
+        //    not relevant) → the lock is noise, not an `UnknownTx` error.
+        let stranger = Hash256::of(&[9u8; 32]);
+        rt.on_event(SpvEvent::Locked { txid: stranger })
+            .expect("no-row lock is a no-op");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&stranger)
+                .expect("status read"),
+            None,
+            "no row is created for an untracked tx"
+        );
+
+        // 2. The harness order: one `Seen` (row → Unverified), then the
+        //    lock before any second `Seen` → the quorum-verified lock
+        //    promotes Unverified → Pending, then Instant.
+        let tx1 = paying_tx(5000);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx1.clone(),
+            peers: 1,
+        })
+        .expect("one-peer seen applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx1.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified),
+            "one peer ⇒ Unverified before the lock"
+        );
+        rt.on_event(SpvEvent::Locked { txid: tx1.txid() })
+            .expect("lock on an Unverified row promotes and locks");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx1.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant)
+        );
+
+        // 3. Row at Pending (two peers saw it) → the lock lands as usual.
+        let tx2 = paying_tx(6000);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx2.clone(),
+            peers: 2,
+        })
+        .expect("two-peer seen applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx2.txid())
+                .expect("status read"),
+            Some(TxStatus::Pending)
+        );
+        rt.on_event(SpvEvent::Locked { txid: tx2.txid() })
+            .expect("lock on a Pending row");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx2.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant)
+        );
+
+        // 4. A later `rl-cli sync` process re-delivers the lock with the
+        //    tx still in the mempool (row already Instant) → no-op, not
+        //    `InvalidTransition`.
+        rt.on_event(SpvEvent::Locked { txid: tx1.txid() })
+            .expect("re-lock on a terminal row is a no-op");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx1.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant)
+        );
+
+        // 5. P3-B4-F1: process 1 exits after a single `Seen`, leaving
+        //    its row saved `Unverified`. One more one-peer `Seen` stages
+        //    exactly that shape (`tx5` → Unverified, cached only in this
+        //    runtime), then the process exits — dropping the runtime
+        //    takes the cache with it. The next `rl-cli sync` opens a
+        //    fresh runtime over the same ledger (`Ledger::open`, the
+        //    real restart path) and the watcher replays the IS lock with
+        //    no `Seen` behind it. Pre-fix the cache miss skipped the
+        //    promotion and `InstantLocked` hit the `Unverified` row →
+        //    `InvalidTransition`, which made `cmd_sync` retry the lock
+        //    forever. Now the lock reads the stored raw tx and ends
+        //    `Instant`.
+        let tx5 = paying_tx(7000);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx5.clone(),
+            peers: 1,
+        })
+        .expect("one-peer seen applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx5.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified),
+            "the row the previous process leaves behind is Unverified"
+        );
+        drop(rt);
+        let ledger2 = Ledger::open(dir.join("wallet.sqlite"), net).expect("reopened ledger loads");
+        let mut rt2 = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger2),
+        );
+        assert!(
+            !rt2.mempool_txs.contains_key(&tx5.txid()),
+            "the fresh runtime's mempool cache is empty"
+        );
+        rt2.on_event(SpvEvent::Locked { txid: tx5.txid() })
+            .expect("replayed lock on a saved Unverified row applies");
+        assert_eq!(
+            rt2.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx5.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant),
+            "replayed lock reads the stored raw tx and ends Instant"
+        );
     }
 }
