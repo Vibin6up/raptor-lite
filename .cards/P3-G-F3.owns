@@ -1,0 +1,6 @@
+# P3-G-F3 — spend suite: faucet floor and test-wallet birthday (tools-only)
+tools/suites/mainnet-spend.sh
+tools/suites/mainnet-ro.sh
+.cards/P3-G-F3.owns
+.cards/P3-G-F3.accept
+RETRY-NOTES-p3-suite-fix.md

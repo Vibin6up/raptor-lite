@@ -29,8 +29,11 @@
 #                  Wall time is always recorded; the PLAN §2.3 10-minute
 #                  full-history budget is ENFORCED only under --nightly. If
 #                  ~/.config/raptor-lite-tests/mainnet.env (written by
-#                  P3-B5-1) holds the test wallet's xpub, a birthday restore
-#                  of it runs too, its < 60 s budget always enforced.
+#                  P3-B5-1's mainnet-spend) holds the test wallet's xpub, a
+#                  birthday restore of it runs too — from RL_TEST_BIRTH
+#                  (the node height at wallet creation, P3-G-F3; a missing
+#                  birthday falls back to the 1-year-old row) — its
+#                  < 60 s budget always enforced.
 #   7. bloom       records the bloom privacy stats of the section-6 scan
 #                  (no threshold — record only).
 #
@@ -551,24 +554,31 @@ env_val() {
         | tr -d '"' | tr -d "'"
 }
 
-# First block height whose timestamp is >= $1 (unix secs): binary search over
-# the local node (getblockhash + getblocktime). Prints the height; non-zero
-# when the node cannot answer.
+# First block height whose timestamp is >= $1 (unix secs): binary search
+# over the local node (getblockhash + getblockheader .time — Core has no
+# getblocktime; the block header's .time is the block timestamp). Prints
+# the height; non-zero when the node cannot answer, with the failing RPC
+# named on stderr so the caller can report it in the skip reason.
+d2h_fail() {
+    printf 'date_to_height: node RPC %s failed\n' "$1" >&2
+    return 1
+}
+
 date_to_height() {
     D2H_T="$1"
     D2H_LO=1
     D2H_HI=$(rpc_call getblockcount '[]' | jq -r '.result // empty' 2>/dev/null)
     case "$D2H_HI" in
-        ''|*[!0-9]*) return 1 ;;
+        ''|*[!0-9]*) d2h_fail getblockcount ;;
     esac
-    [ "$D2H_HI" -lt 1 ] && return 1
+    [ "$D2H_HI" -lt 1 ] && d2h_fail getblockcount
     while [ "$D2H_LO" -lt "$D2H_HI" ]; do
         D2H_MID=$(( (D2H_LO + D2H_HI) / 2 ))
         D2H_HASH=$(rpc_call getblockhash "[$D2H_MID]" | jq -r '.result // empty' 2>/dev/null)
-        [ -z "$D2H_HASH" ] && return 1
-        D2H_BT=$(rpc_call getblocktime "[\"$D2H_HASH\"]" | jq -r '.result // empty' 2>/dev/null)
+        [ -z "$D2H_HASH" ] && d2h_fail getblockhash
+        D2H_BT=$(rpc_call getblockheader "[\"$D2H_HASH\"]" | jq -r '.result.time // empty' 2>/dev/null)
         case "$D2H_BT" in
-            ''|*[!0-9]*) return 1 ;;
+            ''|*[!0-9]*) d2h_fail getblockheader ;;
         esac
         if [ "$D2H_BT" -lt "$D2H_T" ]; then
             D2H_LO=$(( D2H_MID + 1 ))
@@ -716,9 +726,19 @@ section_watch() {
                         B_SKIP="birthday needs the local node for date->height (cookie absent)"
                     else
                         RPC_AUTH=$(tr -d '\n' < "$RPC_COOKIE")
-                        B_FROM=$(date_to_height "$B_TS" 2>/dev/null) || B_FROM=""
+                        B_D2H_ERR="$WORK/d2h.err"
+                        : > "$B_D2H_ERR"
+                        B_FROM=$(date_to_height "$B_TS" 2> "$B_D2H_ERR") || B_FROM=""
                         case "$B_FROM" in
-                            ''|*[!0-9]*) B_SKIP="date->height resolution failed (local node unreachable)" ;;
+                            ''|*[!0-9]*)
+                                # Name the RPC that failed (Core has no
+                                # getblocktime; getblockheader .time is what
+                                # date_to_height reads) instead of the old
+                                # blanket "local node unreachable".
+                                B_D2H_FAIL=$(sed -n '1p' "$B_D2H_ERR" 2>/dev/null \
+                                    | sed 's/^date_to_height: //')
+                                B_SKIP="date->height resolution failed (${B_D2H_FAIL:-node RPC failed})"
+                                ;;
                             *)
                                 # Clamp to the node tip: a future birthday
                                 # would otherwise start the scan past it.
