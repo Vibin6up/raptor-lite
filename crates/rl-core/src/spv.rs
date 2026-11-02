@@ -34,6 +34,7 @@ use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
+use rusqlite::{OptionalExtension, params};
 use tokio::sync::broadcast;
 
 use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProgress};
@@ -999,7 +1000,11 @@ impl SpvRuntime {
                 // sync process re-delivers the lock for a tx still in the
                 // mempool) or no row at all (a bloom false positive never
                 // created one: `on_seen` drops it as not relevant) is
-                // noise, same as a re-relay after mining.
+                // noise, same as a re-relay after mining. After a restart
+                // the mempool cache is empty, so a replayed lock recovers
+                // the tx from the ledger's stored `raw` instead (P3-B4-F1:
+                // the row may be `Unverified` when process 1 exited after
+                // a single `Seen`).
                 let status = self
                     .ledger
                     .as_ref()
@@ -1007,13 +1012,28 @@ impl SpvRuntime {
                     .transpose()?;
                 match status {
                     Some(Some(TxStatus::Unverified)) => {
-                        if let Some(tx) = self.mempool_txs.get(&txid) {
-                            self.apply_ledger(&LedgerEvent::SeenUnconfirmed {
-                                tx: tx.clone(),
-                                peers: 2,
-                            })?;
+                        let tx = self
+                            .mempool_txs
+                            .get(&txid)
+                            .cloned()
+                            .or_else(|| self.replayed_raw(&txid));
+                        match tx {
+                            Some(tx) => {
+                                self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers: 2 })?;
+                                self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
+                            }
+                            None => {
+                                // No raw bytes to promote with (no row,
+                                // NULL/undecodable blob, failed read):
+                                // warn and skip — an error here would
+                                // make `cmd_sync` retry this lock forever
+                                // on a row that cannot be promoted from
+                                // this path.
+                                self.emit(Event::Warning(CoreWarning::Message(format!(
+                                    "lock {txid}: Unverified row has no stored raw tx; skipping the lock"
+                                ))));
+                            }
                         }
-                        self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
                     }
                     Some(Some(TxStatus::Pending)) => {
                         self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
@@ -1082,6 +1102,29 @@ impl SpvRuntime {
             }
         }
         Ok(())
+    }
+
+    /// P3-B4-F1: the tx bytes a replayed `Locked` needs when this process
+    /// never saw the tx (`mempool_txs` is empty — an earlier process saved
+    /// the row and exited). Reads the `raw` column the ledger stored for
+    /// `txid`, decoded exactly as [`crate::queries::summary_for`] does.
+    /// `None` when no raw bytes exist (no row, NULL column) or the
+    /// read/decode fails: the caller warns and skips the lock — this path
+    /// must never surface an error (a red `cmd_sync` retry would spin
+    /// forever on a row that cannot be promoted here).
+    fn replayed_raw(&self, txid: &Txid) -> Option<RawTx> {
+        let conn = self.ledger.as_ref()?.db().conn();
+        let raw: Option<Vec<u8>> = conn
+            .prepare("SELECT raw FROM transactions WHERE txid = ?1")
+            .ok()
+            .and_then(|mut stmt| {
+                stmt.query_row(params![txid.as_bytes()], |r| r.get::<_, Option<Vec<u8>>>(0))
+                    .optional()
+                    .ok()
+            })
+            .flatten()
+            .flatten();
+        crate::queries::decode_raw(&raw, txid).ok().flatten()
     }
 
     /// The txids a reorg to `fork_height` will roll back to Pending
@@ -1707,13 +1750,17 @@ mod tests {
         }
     }
 
-    /// P3-B4-9: `Locked` only advances live rows. The regtest harness
-    /// delivers the IS lock before the second peer's `Seen` (the row is
-    /// still `Unverified`), and a later `rl-cli sync` process re-delivers
-    /// the lock for a tx still in the mempool (row already `Instant`) or
-    /// for a bloom false positive that never created a row at all. Pre-fix
-    /// those hit the ledger's `InvalidTransition` / `UnknownTx` errors and
-    /// the CLI's 5 s retry loop spun forever.
+    /// P3-B4-9 / P3-B4-F1: `Locked` only advances live rows. The regtest
+    /// harness delivers the IS lock before the second peer's `Seen` (the
+    /// row is still `Unverified`). A later `rl-cli sync` process re-delivers
+    /// the lock with a fresh runtime whose mempool cache is empty: the row
+    /// may be already `Instant` (the previous process locked it), or still
+    /// `Unverified` (it exited after a single `Seen`) — pre-fix that
+    /// replayed lock hit the ledger's `InvalidTransition` (cache miss
+    /// skipped the promotion) and the CLI's 5 s retry loop spun forever;
+    /// now it reads the stored raw tx and completes the promotion. It may
+    /// also belong to a bloom false positive that never created a row
+    /// (an `UnknownTx` pre-fix).
     #[test]
     fn locked_promotes_unverified_and_ignores_terminal_or_absent_rows() {
         use rl_primitives::address::Address;
@@ -1762,9 +1809,9 @@ mod tests {
         let side: Arc<dyn SpvSide> = Arc::new(NullSide);
         let mut rt = SpvRuntime::new(
             Chain::Regtest,
-            side,
+            side.clone(),
             None,
-            sender,
+            sender.clone(),
             Box::new(|| 1_000_000),
             Some(ledger),
         );
@@ -1851,6 +1898,59 @@ mod tests {
                 .status_of(&tx1.txid())
                 .expect("status read"),
             Some(TxStatus::Instant)
+        );
+
+        // 5. P3-B4-F1: process 1 exits after a single `Seen`, leaving
+        //    its row saved `Unverified`. One more one-peer `Seen` stages
+        //    exactly that shape (`tx5` → Unverified, cached only in this
+        //    runtime), then the process exits — dropping the runtime
+        //    takes the cache with it. The next `rl-cli sync` opens a
+        //    fresh runtime over the same ledger (`Ledger::open`, the
+        //    real restart path) and the watcher replays the IS lock with
+        //    no `Seen` behind it. Pre-fix the cache miss skipped the
+        //    promotion and `InstantLocked` hit the `Unverified` row →
+        //    `InvalidTransition`, which made `cmd_sync` retry the lock
+        //    forever. Now the lock reads the stored raw tx and ends
+        //    `Instant`.
+        let tx5 = paying_tx(7000);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx5.clone(),
+            peers: 1,
+        })
+        .expect("one-peer seen applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx5.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified),
+            "the row the previous process leaves behind is Unverified"
+        );
+        drop(rt);
+        let ledger2 = Ledger::open(dir.join("wallet.sqlite"), net).expect("reopened ledger loads");
+        let mut rt2 = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger2),
+        );
+        assert!(
+            !rt2.mempool_txs.contains_key(&tx5.txid()),
+            "the fresh runtime's mempool cache is empty"
+        );
+        rt2.on_event(SpvEvent::Locked { txid: tx5.txid() })
+            .expect("replayed lock on a saved Unverified row applies");
+        assert_eq!(
+            rt2.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx5.txid())
+                .expect("status read"),
+            Some(TxStatus::Instant),
+            "replayed lock reads the stored raw tx and ends Instant"
         );
     }
 }

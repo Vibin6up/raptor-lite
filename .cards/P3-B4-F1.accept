@@ -1,0 +1,5 @@
+# P3-B4-F1 acceptance — the replayed-lock regression test: a saved
+# Unverified row plus a fresh runtime (empty mempool cache) must end
+# Instant on the replayed lock, not InvalidTransition (cmd_sync's
+# forever-retry was the pre-fix symptom).
+cargo test -p rl-core --lib locked_promotes_unverified_and_ignores_terminal_or_absent_rows

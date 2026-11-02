@@ -106,7 +106,7 @@ fn txid_from_bytes(bytes: &[u8]) -> Result<Txid, CoreError> {
 }
 
 /// Decode a stored `raw` blob; `None` when the column is NULL.
-fn decode_raw(raw: &Option<Vec<u8>>, txid: &Txid) -> Result<Option<RawTx>, CoreError> {
+pub(crate) fn decode_raw(raw: &Option<Vec<u8>>, txid: &Txid) -> Result<Option<RawTx>, CoreError> {
     match raw {
         None => Ok(None),
         Some(b) => RawTx::decode(&mut Decoder::new(b))
