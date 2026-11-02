@@ -5,12 +5,17 @@
 # What it does (one run):
 #   0. refuses unless RL_ALLOW_MAINNET_SPEND=1 (PLAN §8.4; AGENTS.md rule 9 —
 #      only the phase gate sets it; build/review cards never run this suite);
-#   1. aborts unless the node faucet (node-wallet label rl-test-faucet, read
-#      with node RPC) holds >= 10 RTM;
+#   1. aborts unless the node wallet's label rl-test-faucet exists AND the
+#      wallet holds >= 10 RTM of confirmed spendable UTXOs (wallet-wide
+#      listunspent minconf 1 — sendtoaddress spends wallet-wide and puts
+#      change on a NEW unlabeled address, so the label's own balance is NOT
+#      the floor; the label-only read false-negatived P3-G5);
 #   2. first run: creates the Raptor Lite test wallet (rl-cli create, name
 #      rl-test, random password) in ~/.local/share/raptor-lite-tests/mainnet
 #      and writes ~/.config/raptor-lite-tests/mainnet.env (chmod 600) holding
-#      the password and the wallet's xpub; every later run reuses that file;
+#      the password, the wallet's xpub and RL_TEST_BIRTH (the node height at
+#      creation — the wallet's birthday for mainnet-ro's birthday restore);
+#      every later run reuses that file;
 #   3. receive test: the node sends 1 RTM to the test wallet (sendtoaddress);
 #      the CLI is polled (`sync` then `history`, sync is one-shot) until the
 #      tx shows Pending -> Confirmed -> Final (final at 6 confirmations,
@@ -26,9 +31,10 @@
 # Caps: at most 5 RTM moved per run (1 + 0.5 today; guarded before any send)
 # and a 40-minute run budget (checked at every poll). Secrets (the password,
 # the one-shot mnemonic) are never printed: the CLI stdout is captured,
-# parsed and discarded; mainnet.env holds only password + xpub (the mnemonic
-# is intentionally NOT stored — PLAN §8.4 residual-risk note, the wallet is
-# disposable and re-fundable from the faucet).
+# parsed and discarded; mainnet.env holds only password + xpub + birth
+# height (the mnemonic is intentionally NOT stored — PLAN §8.4
+# residual-risk note, the wallet is disposable and re-fundable from the
+# faucet).
 #
 # --dry-run: after the RL_ALLOW_MAINNET_SPEND check it prints the plan and
 # exits 0 WITHOUT any wallet RPC (no node call, no rl-cli call, no env file
@@ -36,14 +42,18 @@
 #
 # --selftest: runs the card's tests against a stub node RPC (python3 HTTP
 # server) and a stub rl-cli (python3 argv shim): refuses without the
-# variable (twice: unset, =0), refuses on an unfunded faucet, --dry-run
-# before any wallet RPC, a full receive+send happy path, and a reuse-path
-# run from a pre-seeded env file (the password must reach the CLI as
+# variable (twice: unset, =0), refuses on an unfunded faucet, the
+# wallet-wide faucet floor (P3-G-F3: label addresses hold nothing but the
+# wallet holds 50 RTM -> passes; wallet 5 RTM -> aborts), --dry-run before
+# any wallet RPC, a full receive+send happy path, and a reuse-path run from
+# a pre-seeded env file (the password must reach the CLI as
 # RL_VAULT_PASSWORD). It never touches the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
-# (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet holding
-# >= 10 RTM; rl-cli built and on PATH (or RL_SPEND_CLI pointing at it).
+# (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
+# of confirmed spendable UTXOs in the wallet (wallet-wide — the label's own
+# balance may sit lower, change included, see step 1); rl-cli built and on
+# PATH (or RL_SPEND_CLI pointing at it).
 #
 # Env:
 #   RL_ALLOW_MAINNET_SPEND  must be exactly "1" (the phase gate sets it)
@@ -137,12 +147,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
 FAUCET_RTM = float(sys.argv[2])
-STATE_DIR = sys.argv[3]
-LOG_FILE = sys.argv[4]
+CHANGE_RTM = float(sys.argv[3])
+STATE_DIR = sys.argv[4]
+LOG_FILE = sys.argv[5]
 
 RECV_TXID = "a1" * 32
 SEND_TXID = "b2" * 32
 FAUCET_ADDR = "RSTUBFaucetAddr0000000000000000000000000"
+CHANGE_ADDR = "RSTUBChangeAddr0000000000000000000000000"
 DEST_ADDR = "RSTUBDestAddr0000000000000000000000000"
 
 LOCK = threading.Lock()
@@ -170,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             BLOCKS += 1
             block = BLOCKS
         r = result(method, req.get("params") or [], block, STATE_DIR)
-        if "error" in r:
+        if isinstance(r, dict) and "error" in r:
             # wire shape matches Core: error is top-level, result null
             payload = json.dumps(
                 {"jsonrpc": "1.0", "id": req.get("id"),
@@ -192,9 +204,28 @@ def err(code, message):
 def result(method, params, block, state_dir):
     if method == "getaddressesbylabel":
         return {FAUCET_ADDR: "rl-test-faucet"}
+    if method == "getblockcount":
+        # The wallet's birthday height when the suite creates the test
+        # wallet (wallet_ensure reads it for RL_TEST_BIRTH).
+        return 1464000
     if method == "listunspent":
-        return [{"txid": "f0" * 32, "vout": 0, "address": FAUCET_ADDR,
-                 "amount": FAUCET_RTM, "confirmations": 100, "spendable": True}]
+        # Core returns only the UTXOs passing (minconf, maxconf, [addrs]).
+        # The stub honors the address filter so a label-only read sees
+        # exactly what the label holds, and a wallet-wide read (no filter)
+        # sees everything — the change balance sits on an unlabeled
+        # address, like sendtoaddress's real change outputs.
+        out = []
+        if FAUCET_RTM > 0:
+            out.append({"txid": "f0" * 32, "vout": 0, "address": FAUCET_ADDR,
+                        "amount": FAUCET_RTM, "confirmations": 100,
+                        "spendable": True})
+        if CHANGE_RTM > 0:
+            out.append({"txid": "f1" * 32, "vout": 0, "address": CHANGE_ADDR,
+                        "amount": CHANGE_RTM, "confirmations": 100,
+                        "spendable": True})
+        if len(params) >= 3 and isinstance(params[2], list):
+            out = [u for u in out if u["address"] in params[2]]
+        return out
     if method == "sendtoaddress":
         return RECV_TXID
     if method == "getnewaddress":
@@ -377,8 +408,10 @@ STUB_CLI_PY
     }
 
     start_node() {
-        # $1 = pid file, $2 = port, $3 = faucet RTM, $4 = state dir, $5 = rpc log
-        python3 "$WORK/stub_node.py" "$2" "$3" "$4" "$5" &
+        # $1 = pid file, $2 = port, $3 = faucet label RTM, $4 = wallet-wide
+        # extra RTM on an unlabeled change address, $5 = state dir,
+        # $6 = rpc log
+        python3 "$WORK/stub_node.py" "$2" "$3" "$4" "$5" "$6" &
         echo $! > "$1"
     }
 
@@ -400,14 +433,14 @@ STUB_CLI_PY
     }
 
     preseed_env() {
-        # $1 = wallet name, $2 = password, $3 = xprub, $4 = env file path.
-        # Writes the env file exactly the way a prior run's wallet_ensure
-        # would have (umask 077 subshell, born 0600) so scenario E seeds the
-        # reuse path.
+        # $1 = wallet name, $2 = password, $3 = xprub, $4 = env file path,
+        # $5 = birth height. Writes the env file exactly the way a prior
+        # run's wallet_ensure would have (umask 077 subshell, born 0600)
+        # so scenario E seeds the reuse path.
         (
             umask 077
-            printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\n' \
-                "$1" "$2" "$3" > "$4"
+            printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\nRL_TEST_BIRTH=%s\n' \
+                "$1" "$2" "$3" "$5" > "$4"
         ) || fail_top "could not pre-seed env file $4"
     }
 
@@ -421,7 +454,7 @@ STUB_CLI_PY
     for spec in "unset|18791" "zero|18792"; do
         MODE=${spec%%|*}
         PORT=${spec##*|}
-        start_node "$WORK/node-$MODE.pid" "$PORT" 25 "$WORK/A-$MODE-state" "$WORK/A-$MODE-rpc.log"
+        start_node "$WORK/node-$MODE.pid" "$PORT" 25 0 "$WORK/A-$MODE-state" "$WORK/A-$MODE-rpc.log"
         wait_port "$PORT" || fail_top "stub node (port $PORT) did not come up"
         if [ "$MODE" = "unset" ]; then
             env -u RL_ALLOW_MAINNET_SPEND \
@@ -447,7 +480,7 @@ STUB_CLI_PY
     done
 
     printf 'mainnet-spend: selftest — scenario B (refuses on an unfunded faucet)\n'
-    start_node "$WORK/node-B.pid" 18793 5 "$WORK/B-state" "$WORK/B-rpc.log"
+    start_node "$WORK/node-B.pid" 18793 5 0 "$WORK/B-state" "$WORK/B-rpc.log"
     wait_port 18793 || fail_top "stub node (port 18793) did not come up"
     env RL_ALLOW_MAINNET_SPEND=1 \
         RL_RPC_URL="http://127.0.0.1:18793" RL_RPC_COOKIE="$COOK" \
@@ -466,7 +499,7 @@ STUB_CLI_PY
     stop_node "$WORK/node-B.pid"
 
     printf 'mainnet-spend: selftest — scenario C (--dry-run stops before any wallet RPC)\n'
-    start_node "$WORK/node-C.pid" 18794 25 "$WORK/C-state" "$WORK/C-rpc.log"
+    start_node "$WORK/node-C.pid" 18794 25 0 "$WORK/C-state" "$WORK/C-rpc.log"
     wait_port 18794 || fail_top "stub node (port 18794) did not come up"
     env RL_ALLOW_MAINNET_SPEND=1 \
         RL_RPC_URL="http://127.0.0.1:18794" RL_RPC_COOKIE="$COOK" \
@@ -482,7 +515,7 @@ STUB_CLI_PY
     stop_node "$WORK/node-C.pid"
 
     printf 'mainnet-spend: selftest — scenario D (full receive+send happy path on stubs)\n'
-    start_node "$WORK/node-D.pid" 18795 25 "$WORK/D-state" "$WORK/D-rpc.log"
+    start_node "$WORK/node-D.pid" 18795 25 0 "$WORK/D-state" "$WORK/D-rpc.log"
     wait_port 18795 || fail_top "stub node (port 18795) did not come up"
     env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/D-state" \
         RL_RPC_URL="http://127.0.0.1:18795" RL_RPC_COOKIE="$COOK" \
@@ -504,10 +537,11 @@ STUB_CLI_PY
         check "D: JSON line carries all six fields with consistent timing" $?
         if [ "$(stat -c %a "$WORK/D-env" 2>/dev/null)" = "600" ]; then RC=0; else RC=1; fi
         check "D: env file is chmod 600" "$RC"
-        if [ "$(grep -c '^RL_' "$WORK/D-env" 2>/dev/null)" = "3" ]; then RC=0; else RC=1; fi
-        check "D: env file holds exactly three RL_ keys" "$RC"
+        if [ "$(grep -c '^RL_' "$WORK/D-env" 2>/dev/null)" = "4" ]; then RC=0; else RC=1; fi
+        check "D: env file holds exactly four RL_ keys (wallet, password, xpub, birth)" "$RC"
         grep -q '^RL_TEST_XPUB=' "$WORK/D-env"; check "D: env file holds the xpub" $?
         grep -q '^RL_TEST_PASSWORD=' "$WORK/D-env"; check "D: env file holds the password" $?
+        grep -q '^RL_TEST_BIRTH=1464000$' "$WORK/D-env"; check "D: env file holds the birth height (node tip at create)" $?
         grep -qi 'mnemonic' "$WORK/D-env"; check "D: mnemonic never lands in the env file" $((1 - $?))
         grep -q '^create$' "$WORK/D-cli.log"; check "D: rl-cli create ran" $?
         grep -q '^receive$' "$WORK/D-cli.log"; check "D: rl-cli receive ran" $?
@@ -526,12 +560,12 @@ STUB_CLI_PY
     stop_node "$WORK/node-D.pid"
 
     printf 'mainnet-spend: selftest — scenario E (reuse path: a pre-seeded env file must reach the CLI as RL_VAULT_PASSWORD)\n'
-    start_node "$WORK/node-E.pid" 18796 25 "$WORK/E-state" "$WORK/E-rpc.log"
+    start_node "$WORK/node-E.pid" 18796 25 0 "$WORK/E-state" "$WORK/E-rpc.log"
     wait_port 18796 || fail_top "stub node (port 18796) did not come up"
     # Pre-seed the env file exactly as a prior run's wallet_ensure would have
     # (umask 077 subshell, mode 600) so this run takes the reuse path.
     preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
-        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/E-env"
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/E-env" 1464000
     env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/E-state" \
         RL_RPC_URL="http://127.0.0.1:18796" RL_RPC_COOKIE="$COOK" \
         RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/E-data" \
@@ -543,6 +577,8 @@ STUB_CLI_PY
         grep -q '^{"recv_txid":' "$WORK/E.out"; check "E: JSON result line printed" $?
         grep -q '^RL_TEST_PASSWORD=selftest-reuse-pw-0123456789$' "$WORK/E-env"; \
             check "E: env file was reused, not rewritten" $?
+        grep -q '^RL_TEST_BIRTH=1464000$' "$WORK/E-env"; \
+            check "E: birth line kept on the reuse path" $?
         grep -q '^create$' "$WORK/E-cli.log"; check "E: no wallet create on the reuse path" $((1 - $?))
         grep -q '^receive$' "$WORK/E-cli.log"; check "E: rl-cli receive ran" $?
         grep -q '^send$' "$WORK/E-cli.log"; check "E: rl-cli send ran" $?
@@ -554,6 +590,50 @@ STUB_CLI_PY
         printf '  FAIL E: skipping detail checks (run failed)\n' >&2
     fi
     stop_node "$WORK/node-E.pid"
+
+    printf 'mainnet-spend: selftest — scenario F (P3-G-F3: wallet-wide floor — label addresses hold nothing, wallet 50 RTM -> passes)\n'
+    start_node "$WORK/node-F.pid" 18797 0 50 "$WORK/F-state" "$WORK/F-rpc.log"
+    wait_port 18797 || fail_top "stub node (port 18797) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/F-state" \
+        RL_RPC_URL="http://127.0.0.1:18797" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/F-data" \
+        RL_SPEND_ENV_FILE="$WORK/F-env" STUB_CLI_LOG="$WORK/F-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/F.out" 2> "$WORK/F.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "F: full run exits 0 with the label empty and 50 RTM wallet-wide (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep -q '^getaddressesbylabel$' "$WORK/F-rpc.log"; check "F: label-exists check ran" $?
+        grep -q '^listunspent$' "$WORK/F-rpc.log"; check "F: wallet-wide balance read ran" $?
+        grep -q '^getblockcount$' "$WORK/F-rpc.log"; check "F: birth height read on wallet create" $?
+        grep -q 'confirmed spendable wallet-wide' "$WORK/F.out"; \
+            check "F: pass message reports the wallet-wide total" $?
+        grep -q '^RL_TEST_BIRTH=1464000$' "$WORK/F-env"; \
+            check "F: env file written with the birth height" $?
+    else
+        sed 's/^/  /' "$WORK/F.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL F: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-F.pid"
+
+    printf 'mainnet-spend: selftest — scenario G (P3-G-F3: wallet-wide floor — wallet 5 RTM below the 10 RTM floor -> aborts)\n'
+    start_node "$WORK/node-G.pid" 18798 0 5 "$WORK/G-state" "$WORK/G-rpc.log"
+    wait_port 18798 || fail_top "stub node (port 18798) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 \
+        RL_RPC_URL="http://127.0.0.1:18798" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/G-data" \
+        RL_SPEND_ENV_FILE="$WORK/G-env" STUB_CLI_LOG="$WORK/G-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/G.out" 2> "$WORK/G.err"
+    RC=$?
+    [ "$RC" -ne 0 ]; check "G: exits non-zero with the wallet below the floor (rc=$RC)" $?
+    grep -q 'faucet' "$WORK/G.err"; check "G: abort message names the faucet floor" $?
+    grep -q '^getaddressesbylabel$' "$WORK/G-rpc.log"; check "G: label check ran before the floor read" $?
+    grep -q '^listunspent$' "$WORK/G-rpc.log"; check "G: wallet-wide balance read happened" $?
+    grep -Eq '^(sendtoaddress|getnewaddress|gettransaction)$' "$WORK/G-rpc.log"; \
+        check "G: no send-side node RPC attempted" $((1 - $?))
+    [ ! -s "$WORK/G-cli.log" ]; check "G: zero rl-cli calls made" $?
+    [ ! -e "$WORK/G-env" ]; check "G: no env file created" $?
+    stop_node "$WORK/node-G.pid"
 
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
@@ -634,9 +714,17 @@ rpc_error() {
     fi
 }
 
-# 1. faucet floor (read-only node RPC, wallet label rl-test-faucet)
+# 1. faucet floor (read-only node RPC). The label rl-test-faucet must exist
+# (the operator labeled the faucet address), and the FLOOR counts the
+# wallet's confirmed spendable UTXOs (listunspent minconf 1, no address
+# filter) — the same coins sendtoaddress spends. Not the label's own
+# balance: sendtoaddress spends wallet-wide and puts change on a NEW
+# unlabeled address, so after the first funded send the label holds nothing
+# while the wallet still holds almost everything — the label-only read
+# false-negatived P3-G5 ("node faucet holds 0 sats" with ~499 RTM in the
+# wallet).
 check_faucet() {
-    printf '%s: faucet: checking node label %s holds >= %s RTM\n' \
+    printf '%s: faucet: checking label %s exists and the node wallet holds >= %s RTM of confirmed spendable coins\n' \
         "$SUITE" "$FAUCET_LABEL" "$((FAUCET_FLOOR_SATS / 100000000))"
     RESP=$(rpc_call getaddressesbylabel "[\"$FAUCET_LABEL\"]")
     rpc_error getaddressesbylabel "$RESP"
@@ -644,19 +732,16 @@ check_faucet() {
     if [ "${N_ADDRS:-0}" -eq 0 ]; then
         fail_top "faucet label $FAUCET_LABEL has no addresses in the node wallet — operator must label the faucet address"
     fi
-    ADDRS=$(printf '%s' "$RESP" | jq -r '.result | keys[]')
-    ADDRS_ARR=$(printf '%s\n' "$ADDRS" | jq -n -R '[inputs]')
-    PARAMS=$(jq -n -c --argjson a "$ADDRS_ARR" '[0, 99999999, $a]')
-    RESP=$(rpc_call listunspent "$PARAMS")
+    RESP=$(rpc_call listunspent '[1, 99999999]')
     rpc_error listunspent "$RESP"
     SATS=$(printf '%s' "$RESP" | jq '[.result[]?.amount * 100000000 | round] | add // 0')
     if [ "${SATS:-0}" -lt "$FAUCET_FLOOR_SATS" ]; then
-        printf '%s: abort — node faucet holds %s sats (< %s sats floor); no wallet action taken\n' \
-            "$SUITE" "$SATS" "$FAUCET_FLOOR_SATS" >&2
+        printf '%s: abort — node wallet holds %s sats of confirmed spendable coins (< %s sats floor for faucet label %s); no wallet action taken\n' \
+            "$SUITE" "$SATS" "$FAUCET_FLOOR_SATS" "$FAUCET_LABEL" >&2
         exit 1
     fi
-    printf '%s: faucet: %s sats across %s address(es) — above the %s RTM floor\n' \
-        "$SUITE" "$SATS" "$N_ADDRS" "$((FAUCET_FLOOR_SATS / 100000000))"
+    printf '%s: faucet: %s sats confirmed spendable wallet-wide (label %s has %s address(es); change may sit on unlabeled ones) — above the %s RTM floor\n' \
+        "$SUITE" "$SATS" "$FAUCET_LABEL" "$N_ADDRS" "$((FAUCET_FLOOR_SATS / 100000000))"
 }
 
 # --- wallet (first run: create; later: reuse the env file) --------------------
@@ -688,13 +773,19 @@ wallet_ensure() {
     if [ "$(printf '%s' "$OUT" | jq -r '.ok // false')" != "true" ] || [ -z "$XPUB" ]; then
         fail_top "rl-cli create produced no usable xpub"
     fi
+    # Birth (P3-G-F3): the node height at creation. mainnet-ro restores the
+    # wallet's history from it instead of the 1-year-old fallback.
+    BIRTH=$(rpc_call getblockcount '[]' | jq -r '.result // empty')
+    case "$BIRTH" in
+        ''|*[!0-9]*) fail_top "getblockcount returned no usable height for RL_TEST_BIRTH (local node unreachable?)" ;;
+    esac
     # umask 077 in a subshell: the file is created 0600, so the password
     # never exists on disk at the default 0644 mode between creation and
     # the chmod below (kept as a belt-and-braces).
     (
         umask 077
-        printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\n' \
-            "$WALLET_NAME" "$PW" "$XPUB" > "$ENV_FILE"
+        printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\nRL_TEST_BIRTH=%s\n' \
+            "$WALLET_NAME" "$PW" "$XPUB" "$BIRTH" > "$ENV_FILE"
     ) || fail_top "writing $ENV_FILE failed"
     chmod 600 "$ENV_FILE" || fail_top "chmod 600 $ENV_FILE failed"
     printf '%s: wallet: created %s; env file written (%s, mode 600)\n' "$SUITE" "$WALLET_NAME" "$ENV_FILE"

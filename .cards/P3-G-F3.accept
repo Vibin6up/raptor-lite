@@ -1,0 +1,13 @@
+# P3-G-F3 acceptance — the card's checks, in order:
+#   1. bash -n on both suites (POSIX syntax)
+#   2. mainnet-spend --selftest: scenarios A-E plus the two new faucet-floor
+#      cases (F: label addresses hold nothing but the wallet 50 RTM ->
+#      passes; G: wallet 5 RTM -> aborts)
+#   3. live-node checks (operator, read-only RPC, no mainnet spend):
+#      a. date_to_height for 2026-11-02 00:00 UTC against the real node,
+#         checked with getblockheader on the result and the block before
+#      b. section_watch's birthday restore on its own (--xpub from the env
+#         file, --gap 20 --from 1464000): ms vs the 60,000 ms budget
+bash -n tools/suites/mainnet-spend.sh
+bash -n tools/suites/mainnet-ro.sh
+sh tools/suites/mainnet-spend.sh --selftest
