@@ -18,15 +18,19 @@
 #      every later run reuses that file;
 #   3. receive test: the node sends 1 RTM to the test wallet (sendtoaddress);
 #      the CLI is polled (`sync` then `history`, sync is one-shot) until the
-#      tx shows Pending -> Confirmed -> Final (final at 6 confirmations,
-#      cross-checked against the node's gettransaction);
+#      tx shows confirmed/instant/final in the CLI history AND the node's
+#      gettransaction reports >= SUCCESS_CONFS (2) confirmations — success
+#      at 2 confirmations (Michael 11-02, for testing purposes and time
+#      management); a CLI `final` is recorded if seen, never waited for;
 #   4. send test: the test wallet sends 0.5 RTM to a fresh node address
-#      (rl-cli send); the node's gettransaction confirms the receipt and the
-#      CLI shows the tx reach Final;
+#      (rl-cli send); the same success rule applies, and the node's
+#      gettransaction must show the 0.5 RTM receipt (amount check);
 #   5. prints one JSON line:
-#        {"recv_txid":…,"send_txid":…,"pending_s":…,"confirmed_s":…,"final_s":…,"fees_sats":…}
-#      pending_s/confirmed_s/final_s = seconds since run start when the
-#      received tx first showed that status in the CLI history.
+#        {"recv_txid":…,"send_txid":…,"pending_s":…,"confirmed_s":…,"final_s":…,"success_confs":…,"recv_success_s":…,"send_success_s":…,"fees_sats":…}
+#      pending_s/confirmed_s = seconds since run start when the received tx
+#      first showed that status in the CLI history; final_s is null when
+#      Final wasn't seen; recv_success_s/send_success_s = seconds since run
+#      start when each tx succeeded (CLI success level + node >= 2 confs).
 #
 # Caps: at most 5 RTM moved per run (1 + 0.5 today; guarded before any send)
 # and a 90-minute run budget (checked at every poll). Secrets (the password,
@@ -45,9 +49,14 @@
 # variable (twice: unset, =0), refuses on an unfunded faucet, the
 # wallet-wide faucet floor (P3-G-F3: label addresses hold nothing but the
 # wallet holds 50 RTM -> passes; wallet 5 RTM -> aborts), --dry-run before
-# any wallet RPC, a full receive+send happy path, and a reuse-path run from
-# a pre-seeded env file (the password must reach the CLI as
-# RL_VAULT_PASSWORD). It never touches the network or a real wallet.
+# any wallet RPC, a full receive+send happy path (success at 2
+# confirmations: the CLI at confirmed/instant/final plus the node's
+# gettransaction at >= 2; a CLI final is recorded, never waited for), the
+# CLI capped at confirmed so Final is never seen (PASS with final_s null),
+# the node reporting 1 confirmation for the first polls then 2 (success
+# only after it reads 2), and a reuse-path run from a pre-seeded env file
+# (the password must reach the CLI as RL_VAULT_PASSWORD). It never touches
+# the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
@@ -79,7 +88,11 @@ SEND_SATS=50000000             # 0.5 RTM send test
 MAX_MOVED_SATS=500000000       # <= 5 RTM moved per run (PLAN §8.4)
 RUN_DEADLINE_S=5400            # 90-minute run budget
 SYNC_STEP_S=20                 # per-`sync` timeout cap (exit 5 tolerated)
-FINAL_CONFS=6                  # Final at 6 confirmations (PLAN §9.4)
+FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9.4); the suite no longer
+                               # waits for it
+SUCCESS_CONFS=2                # success at 2 confirmations (Michael 11-02: for testing purposes and time
+                               # management)
+
 
 RPC_URL="${RL_RPC_URL:-http://127.0.0.1:18776}"
 RPC_COOKIE="${RL_RPC_COOKIE:-$HOME/.cache/raptor-lite/p0-04-node/.cookie}"
@@ -233,8 +246,27 @@ def result(method, params, block, state_dir):
     if method == "gettransaction":
         txid = params[0] if params else ""
         if txid == RECV_TXID:
-            # mined at genesis: confirmations grow with every node call
-            return {"amount": 1.0, "fee": 0.0, "confirmations": block,
+            # mined at genesis: confirmations grow with every node call.
+            # Scenario I: the first STUB_NODE_CONF_DELAY reads report exactly
+            # 1 confirmation, later reads exactly 2 — the suite must succeed
+            # only once it has read 2.
+            cpath = os.path.join(state_dir, "recv_gt_calls")
+            try:
+                with open(cpath) as fh:
+                    calls = int(fh.read() or "0")
+            except (OSError, ValueError):
+                calls = 0
+            calls += 1
+            with open(cpath, "w") as fh:
+                fh.write(str(calls))
+            delay = int(os.environ.get("STUB_NODE_CONF_DELAY", "0") or "0")
+            if delay and calls <= delay:
+                confs = 1
+            elif delay:
+                confs = 2
+            else:
+                confs = block
+            return {"amount": 1.0, "fee": 0.0, "confirmations": confs,
                     "blockhash": "cc" * 32}
         if txid == SEND_TXID:
             if not os.path.exists(os.path.join(state_dir, "sent")):
@@ -345,14 +377,23 @@ def main():
         log_cmd("history")
         rows = []
         n = st["history_calls"]
-        recv_status = "pending" if n <= 1 else ("confirmed" if n == 2 else "final")
+        # Scenario H caps the CLI at confirmed (never final): the suite must
+        # succeed at 2 confirmations without ever seeing Final.
+        top = os.environ.get("STUB_CLI_MAX_STATUS", "final")
+        def status_for(calls):
+            if calls <= 1:
+                return "pending"
+            if calls == 2:
+                return "confirmed"
+            return top
+        recv_status = status_for(n)
         rows.append({"txid": RECV_TXID,
                      "height": 100 if recv_status == "final" else None,
                      "timestamp": 0, "status": recv_status,
                      "net_sats": 100000000, "label": None})
         if st["sent"]:
             m = st["send_history_calls"]
-            send_status = "pending" if m <= 1 else ("confirmed" if m == 2 else "final")
+            send_status = status_for(m)
             rows.append({"txid": SEND_TXID,
                          "height": 101 if send_status == "final" else None,
                          "timestamp": 0, "status": send_status,
@@ -533,8 +574,15 @@ STUB_CLI_PY
              and (.fees_sats > 0)
              and (.pending_s >= 0)
              and (.confirmed_s >= .pending_s)
-             and (.final_s >= .confirmed_s)' >/dev/null 2>&1
-        check "D: JSON line carries all six fields with consistent timing" $?
+             and (.success_confs == 2)
+             and (.recv_success_s >= .confirmed_s)
+             and (.send_success_s >= .confirmed_s)
+             and (.final_s == null or .final_s >= .confirmed_s)' >/dev/null 2>&1
+        check "D: JSON line carries all fields with consistent timing (final_s null when Final unseen)" $?
+        if [ "$(grep -c 'reached 2 confirmations at' "$WORK/D.out")" -ge 2 ]; then RC=0; else RC=1; fi
+        check "D: both txs succeeded at 2 confirmations" $RC
+        grep -q 'reached final in the CLI history' "$WORK/D.out"; \
+            check "D: a CLI final was recorded, not waited for" $?
         if [ "$(stat -c %a "$WORK/D-env" 2>/dev/null)" = "600" ]; then RC=0; else RC=1; fi
         check "D: env file is chmod 600" "$RC"
         if [ "$(grep -c '^RL_' "$WORK/D-env" 2>/dev/null)" = "4" ]; then RC=0; else RC=1; fi
@@ -635,6 +683,59 @@ STUB_CLI_PY
     [ ! -e "$WORK/G-env" ]; check "G: no env file created" $?
     stop_node "$WORK/node-G.pid"
 
+    printf 'mainnet-spend: selftest — scenario H (P3-G-F5: success at 2 confirmations — CLI capped at confirmed, node >= 2, never final -> PASS with final_s null)\n'
+    start_node "$WORK/node-H.pid" 18799 25 0 "$WORK/H-state" "$WORK/H-rpc.log"
+    wait_port 18799 || fail_top "stub node (port 18799) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/H-state" \
+        STUB_CLI_MAX_STATUS=confirmed \
+        RL_RPC_URL="http://127.0.0.1:18799" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/H-data" \
+        RL_SPEND_ENV_FILE="$WORK/H-env" STUB_CLI_LOG="$WORK/H-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/H.out" 2> "$WORK/H.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "H: full run exits 0 with the CLI never reaching final (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep '^{"recv_txid":' "$WORK/H.out" | tail -n1 | jq -e \
+            '(.final_s == null)
+             and (.success_confs == 2)
+             and (.recv_success_s >= .confirmed_s)
+             and (.send_success_s >= .confirmed_s)' >/dev/null 2>&1
+        check "H: PASS with final_s null and both success times present" $?
+        grep -q 'reached 2 confirmations at .* (CLI: confirmed, node: [0-9]*)' "$WORK/H.out"; \
+            check "H: success logged at CLI confirmed plus node confs" $?
+        grep -q 'reached final' "$WORK/H.out"; \
+            check "H: Final was never seen and never waited for" $((1 - $?))
+    else
+        sed 's/^/  /' "$WORK/H.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL H: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-H.pid"
+
+    printf 'mainnet-spend: selftest — scenario I (P3-G-F5: the node reports 1 confirmation for the first polls, then 2 — success only after it reads 2)\n'
+    STUB_NODE_CONF_DELAY=1 start_node "$WORK/node-I.pid" 18800 25 0 "$WORK/I-state" "$WORK/I-rpc.log"
+    wait_port 18800 || fail_top "stub node (port 18800) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/I-state" \
+        RL_RPC_URL="http://127.0.0.1:18800" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/I-data" \
+        RL_SPEND_ENV_FILE="$WORK/I-env" STUB_CLI_LOG="$WORK/I-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/I.out" 2> "$WORK/I.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "I: full run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep -q 'has 1 confirmation(s) on the node' "$WORK/I.out"; \
+            check "I: the 1-confirmation polls were seen and waited out" $?
+        grep -q 'reached 2 confirmations at .* (CLI: [a-z]*, node: 2)' "$WORK/I.out"; \
+            check "I: success only once the node read 2 confirmations" $?
+        if [ "$(grep -c '^gettransaction$' "$WORK/I-rpc.log")" -ge 3 ]; then RC=0; else RC=1; fi
+        check "I: the node was re-polled until it read 2 (>= 3 gettransaction calls)" $RC
+    else
+        sed 's/^/  /' "$WORK/I.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL I: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-I.pid"
+
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
         return 0
@@ -674,13 +775,21 @@ fi
 if [ "$DRY_RUN" -eq 1 ]; then
     printf '%s: dry-run — no wallet RPC, no sends, nothing created\n' "$SUITE"
     printf '%s:   would: ensure test wallet %s at %s (env %s)\n' "$SUITE" "$WALLET_NAME" "$DATA_DIR" "$ENV_FILE"
-    printf '%s:   would: receive %s sats from the node faucet, watch Pending -> Confirmed -> Final (%s confs)\n' "$SUITE" "$RECV_SATS" "$FINAL_CONFS"
-    printf '%s:   would: send %s sats to a fresh node address, watch Final\n' "$SUITE" "$SEND_SATS"
+    printf '%s:   would: receive %s sats from the node faucet, until the CLI shows confirmed/instant/final and the node reports >= %s confirmations\n' \
+        "$SUITE" "$RECV_SATS" "$SUCCESS_CONFS"
+    printf '%s:   would: send %s sats to a fresh node address, same success rule (plus the %s-sat receipt check)\n' \
+        "$SUITE" "$SEND_SATS" "$SEND_SATS"
     printf '%s:   planned move %s sats (budget %s sats per run, %s-second run budget)\n' \
         "$SUITE" "$((RECV_SATS + SEND_SATS))" "$MAX_MOVED_SATS" "$RUN_DEADLINE_S"
     printf '%s: dry-run complete — no wallet RPC issued\n' "$SUITE"
     exit 0
 fi
+
+# The success rule for this run (P3-G-F5): SUCCESS_CONFS confirmations on
+# the node plus a CLI success level; the CLI's Final rule (FINAL_CONFS) is
+# recorded if seen, never waited for.
+printf "%s: success at %s confirmations (the CLI's Final rule is %s confirmations; never waited for)\n" \
+    "$SUITE" "$SUCCESS_CONFS" "$FINAL_CONFS"
 
 # --- required tooling -------------------------------------------------------
 for tool in curl jq timeout mktemp; do
@@ -805,15 +914,27 @@ sync_once() {
     fi
 }
 
-# Wait until the CLI history reports $1 as final; records the seconds since
-# run start when each status was first seen in T_PENDING/T_CONFIRMED/T_FINAL.
-wait_final() {
-    WF_TX="$1"
+# Wait until $1 succeeds (P3-G-F5; Michael 11-02: 2 confirmations is a
+# success for testing purposes and time management): the CLI history shows
+# the tx as confirmed/instant/final AND the node's gettransaction reports
+# >= SUCCESS_CONFS confirmations. Both txs are in the node wallet (the
+# receive is the node's own send; the send pays a node address), so the node
+# is asked only once the CLI first shows one of those statuses. $2 (optional)
+# = the sats the node's gettransaction must show for $1 (the send's receipt
+# amount check); a different amount is a hard error. If the CLI shows final,
+# its time is recorded — never waited for. Records the seconds since run
+# start in T_PENDING/T_CONFIRMED/T_FINAL (each CLI status first seen) and
+# T_SUCCESS (when the node reached SUCCESS_CONFS).
+wait_success() {
+    WS_TX="$1"
+    WS_AMOUNT="${2:-}"
     T_PENDING=""
     T_CONFIRMED=""
     T_FINAL=""
+    T_SUCCESS=""
+    WS_ASKED=0
     while :; do
-        deadline_hit "waiting for $WF_TX to reach final"
+        deadline_hit "waiting for $WS_TX to reach $SUCCESS_CONFS confirmations"
         sync_once
         cli history --json > "$WORK/history.json" 2> "$WORK/history.err"
         ST=$?
@@ -823,36 +944,61 @@ wait_final() {
             fail_top "rl-cli history failed (exit $ST)"
         fi
         STATUS=$(printf '%s' "$(cat "$WORK/history.json")" \
-            | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .status] | first // "absent"')
+            | jq -r --arg t "$WS_TX" '[.transactions[]? | select(.txid == $t) | .status] | first // "absent"')
         NOW=$(( $(date +%s) - RUN_START ))
         case "$STATUS" in
             absent | unverified)
-                printf '%s: waiting: %s not visible/pending yet (elapsed %s s)\n' "$SUITE" "$WF_TX" "$NOW"
+                printf '%s: waiting: %s not visible/pending yet (elapsed %s s)\n' "$SUITE" "$WS_TX" "$NOW"
                 ;;
             pending)
                 [ -n "$T_PENDING" ] || T_PENDING=$NOW
-                printf '%s: waiting: %s pending (elapsed %s s)\n' "$SUITE" "$WF_TX" "$NOW"
+                printf '%s: waiting: %s pending (elapsed %s s)\n' "$SUITE" "$WS_TX" "$NOW"
                 ;;
             # instant = InstantSend-locked: at least confirmed for timing
-            # purposes; still wait for `final` (6 confs).
-            confirmed | instant)
+            # purposes. confirmed/instant/final are the success level: from
+            # here on the node's confirmation count decides.
+            confirmed | instant | final)
                 [ -n "$T_PENDING" ] || T_PENDING=$NOW
                 [ -n "$T_CONFIRMED" ] || T_CONFIRMED=$NOW
-                printf '%s: waiting: %s %s (elapsed %s s)\n' "$SUITE" "$WF_TX" "$STATUS" "$NOW"
-                ;;
-            final)
-                [ -n "$T_PENDING" ] || T_PENDING=$NOW
-                [ -n "$T_CONFIRMED" ] || T_CONFIRMED=$NOW
-                T_FINAL=$NOW
-                printf '%s: %s reached final in the CLI history at %s s (pending %s s, confirmed %s s)\n' \
-                    "$SUITE" "$WF_TX" "$NOW" "${T_PENDING:-?}" "${T_CONFIRMED:-?}"
-                return 0
+                if [ "$STATUS" = "final" ] && [ -z "$T_FINAL" ]; then
+                    T_FINAL=$NOW
+                    printf '%s: %s reached final in the CLI history at %s s (pending %s s, confirmed %s s)\n' \
+                        "$SUITE" "$WS_TX" "$NOW" "${T_PENDING:-?}" "${T_CONFIRMED:-?}"
+                fi
+                if [ "$WS_ASKED" -eq 0 ]; then
+                    WS_ASKED=1
+                    printf '%s: %s: the CLI shows %s — asking the node for confirmations\n' \
+                        "$SUITE" "$WS_TX" "$STATUS"
+                fi
+                RESP=$(rpc_call gettransaction "$(jq -n -c --arg t "$WS_TX" '[$t]')")
+                CONF=$(printf '%s' "$RESP" | jq -r '.result.confirmations // empty')
+                if [ -n "$WS_AMOUNT" ]; then
+                    AMT=$(printf '%s' "$RESP" | jq -r '(.result.amount * 100000000 | round) // empty')
+                    if [ -n "$AMT" ] && [ "$AMT" -ne "$WS_AMOUNT" ]; then
+                        fail_top "node gettransaction shows $AMT sats for $WS_TX, expected $WS_AMOUNT"
+                    fi
+                fi
+                if [ -n "$CONF" ] && [ "$CONF" -ge "$SUCCESS_CONFS" ]; then
+                    T_SUCCESS=$NOW
+                    printf '%s: %s reached %s confirmations at %s s (CLI: %s, node: %s)\n' \
+                        "$SUITE" "$WS_TX" "$SUCCESS_CONFS" "$NOW" "$STATUS" "$CONF"
+                    if [ -n "$WS_AMOUNT" ]; then
+                        printf '%s: %s: node confirms the receipt (%s sats)\n' "$SUITE" "$WS_TX" "$WS_AMOUNT"
+                    fi
+                    return 0
+                fi
+                if [ -n "$CONF" ]; then
+                    printf '%s: waiting: %s has %s confirmation(s) on the node (< %s) (elapsed %s s)\n' \
+                        "$SUITE" "$WS_TX" "$CONF" "$SUCCESS_CONFS" "$NOW"
+                else
+                    printf '%s: waiting: node does not report %s yet (elapsed %s s)\n' "$SUITE" "$WS_TX" "$NOW"
+                fi
                 ;;
             conflicted | dropped)
-                fail_top "$WF_TX: the CLI history reports the tx as $STATUS — not retrying"
+                fail_top "$WS_TX: the CLI history reports the tx as $STATUS — not retrying"
                 ;;
             *)
-                fail_top "unexpected history status '$STATUS' for $WF_TX"
+                fail_top "unexpected history status '$STATUS' for $WS_TX"
                 ;;
         esac
         sleep "$POLL_SECS"
@@ -878,24 +1024,16 @@ receive_test() {
     if [ -z "$RECV_TXID" ]; then
         fail_top "sendtoaddress returned no txid"
     fi
-    printf '%s: receive: watching %s go Pending -> Confirmed -> Final\n' "$SUITE" "$RECV_TXID"
-    wait_final "$RECV_TXID"
+    printf '%s: receive: watching %s for %s confirmations (CLI success level + node >= %s)\n' \
+        "$SUITE" "$RECV_TXID" "$SUCCESS_CONFS" "$SUCCESS_CONFS"
+    # Success at 2 confirmations: wait_success cross-checks the node's
+    # gettransaction (the faucet tx is the node's own send, so it is in the
+    # node wallet) once the CLI shows the success level.
+    wait_success "$RECV_TXID"
     RECV_PENDING_S=${T_PENDING:-0}
     RECV_CONFIRMED_S=${T_CONFIRMED:-0}
-    RECV_FINAL_S=${T_FINAL:-0}
-    # Cross-check finality against the node: the faucet tx must show
-    # >= FINAL_CONFS confirmations in the node wallet.
-    printf '%s: receive: cross-checking node gettransaction for %s confs\n' "$SUITE" "$FINAL_CONFS"
-    while :; do
-        deadline_hit "waiting for the node to confirm $RECV_TXID"
-        RESP=$(rpc_call gettransaction "$(jq -n -c --arg t "$RECV_TXID" '[$t]')")
-        CONF=$(printf '%s' "$RESP" | jq -r '.result.confirmations // empty')
-        if [ -n "$CONF" ] && [ "$CONF" -ge "$FINAL_CONFS" ]; then
-            printf '%s: receive: node confirms %s with %s confirmations\n' "$SUITE" "$RECV_TXID" "$CONF"
-            return 0
-        fi
-        sleep "$POLL_SECS"
-    done
+    RECV_FINAL_S=${T_FINAL:-null}
+    RECV_SUCCESS_S=${T_SUCCESS:-0}
 }
 
 # --- send test ----------------------------------------------------------------
@@ -928,24 +1066,13 @@ send_test() {
     fi
     FEES_SATS=$(printf '%s' "$OUT" | jq '(.draft.miner_fee_sats // 0) + (.draft.special_fee_sats // 0)')
     printf '%s: send: broadcast %s (fees %s sats)\n' "$SUITE" "$SEND_TXID" "$FEES_SATS"
-    printf '%s: send: watching %s reach Final in the CLI history\n' "$SUITE" "$SEND_TXID"
-    wait_final "$SEND_TXID"
-    # The node's gettransaction confirms the spend: it must show the 0.5 RTM
+    printf '%s: send: watching %s for %s confirmations (CLI success level + node >= %s)\n' \
+        "$SUITE" "$SEND_TXID" "$SUCCESS_CONFS" "$SUCCESS_CONFS"
+    # The node's gettransaction (asked once the CLI shows the success level)
+    # also carries the receipt amount check: the spend must show the 0.5 RTM
     # landing in the node wallet (the tx is a receive for the node).
-    printf '%s: send: cross-checking node gettransaction for the receipt\n' "$SUITE"
-    while :; do
-        deadline_hit "waiting for the node to see $SEND_TXID"
-        RESP=$(rpc_call gettransaction "$(jq -n -c --arg t "$SEND_TXID" '[$t]')")
-        AMT=$(printf '%s' "$RESP" | jq -r '(.result.amount * 100000000 | round) // empty')
-        if [ -n "$AMT" ]; then
-            if [ "$AMT" -ne "$SEND_SATS" ]; then
-                fail_top "node gettransaction shows $AMT sats for $SEND_TXID, expected $SEND_SATS"
-            fi
-            printf '%s: send: node confirms the receipt (%s sats)\n' "$SUITE" "$AMT"
-            return 0
-        fi
-        sleep "$POLL_SECS"
-    done
+    wait_success "$SEND_TXID" "$SEND_SATS"
+    SEND_SUCCESS_S=${T_SUCCESS:-0}
 }
 
 # ---------------------------------------------------------------------------
@@ -956,7 +1083,10 @@ wallet_ensure
 receive_test
 send_test
 
-printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"fees_sats":%s}\n' \
-    "$RECV_TXID" "$SEND_TXID" "$RECV_PENDING_S" "$RECV_CONFIRMED_S" "$RECV_FINAL_S" "$FEES_SATS"
-printf '%s: PASS — receive+send cycle complete within the %s s budget\n' "$SUITE" "$(( $(date +%s) - RUN_START ))"
+TOTAL_S=$(( $(date +%s) - RUN_START ))
+printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s}\n' \
+    "$RECV_TXID" "$SEND_TXID" "$RECV_PENDING_S" "$RECV_CONFIRMED_S" "$RECV_FINAL_S" \
+    "$SUCCESS_CONFS" "$RECV_SUCCESS_S" "$SEND_SUCCESS_S" "$FEES_SATS"
+printf '%s: PASS — receive+send cycle complete in %s s (budget %s s)\n' \
+    "$SUITE" "$TOTAL_S" "$RUN_DEADLINE_S"
 exit 0
