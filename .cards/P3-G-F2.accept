@@ -1,0 +1,10 @@
+# Card's own acceptance: the three card tests, each red with its fix
+# reverted (P3-G-F2 decision 7):
+#   1. endpoint choice (cli unit test: seeds without --connect, the list with it)
+#   2. dead 127.0.0.1:1 ahead of the regtest smartnodes still broadcasts
+#      (rl-spv lib harness test; skip-if-no-env — run with a live
+#      `cargo xtask regtest up` env, which G0 provides)
+#   3. confirm with no broadcaster adds no change-address row (rl-core lib test)
+cargo test -p rl-cli broadcaster_endpoints
+cargo test -p rl-spv --lib f2
+cargo test -p rl-core --lib f2

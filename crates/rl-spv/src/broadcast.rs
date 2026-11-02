@@ -1,9 +1,11 @@
 //! P2P transaction broadcast (PLAN §5.9) — P3-B3-2.
 //!
-//! [`broadcast_tx`] hands a signed raw tx to the first two endpoints and
-//! listens on the third until the txid comes back as an `inv` echo
-//! (independent propagation) or an InstantSend lock; a peer `reject` is a
-//! typed error. Rebroadcast and the 48 h mempool drop land with B4-2.
+//! [`broadcast_tx`] hands a signed raw tx to the first two endpoints that
+//! open and listens on the third open endpoint until the txid comes back
+//! as an `inv` echo (independent propagation) or an InstantSend lock; a
+//! peer `reject` is a typed error. A dead peer is skipped (one stderr
+//! line) so stale entries in a seed list cannot sink a send (P3-G-F2).
+//! Rebroadcast and the 48 h mempool drop land with B4-2.
 //!
 //! Built on A1's transport — `connect` + `Handshake` + frame framing, the
 //! same primitives `crate::sync::fetch` drives: there is no second codec
@@ -45,6 +47,13 @@ pub enum BroadcastError {
     #[error("broadcast needs 3 endpoints (two senders + one echo listener), got {n}")]
     TooFewEndpoints {
         /// How many endpoints were supplied.
+        n: usize,
+    },
+    /// Three or more endpoints were supplied but fewer than three could be
+    /// opened (each failed peer skipped with one stderr line).
+    #[error("could not open 3 endpoints (two senders + one echo listener): only {n} opened")]
+    NotEnoughOpen {
+        /// How many endpoints opened.
         n: usize,
     },
     /// The TCP connect to a peer failed.
@@ -104,10 +113,15 @@ async fn open(magic: [u8; 4], ep: &Endpoint, relay: bool) -> Result<Transport, B
     Ok(hs.into_inner())
 }
 
-/// Send `tx` to `endpoints[0]` and `endpoints[1]`, then wait on
-/// `endpoints[2]` for an `inv` echo of the txid or an `islock`.
+/// Send `tx` to the first two endpoints that **open**, then wait on the
+/// third open endpoint for an `inv` echo of the txid or an `islock`.
 ///
-/// At least three `host:port` endpoints are required. No `select!` over
+/// At least three `host:port` endpoints must be supplied. The list is
+/// walked in order and each failure is skipped (one stderr line) until
+/// three peers are open — the first two open are senders, the third open
+/// is the echo listener — so a dead peer ahead of live ones (stale seed
+/// entries, P3-G-F2) does not sink the send. Fewer than three open is
+/// [`BroadcastError::NotEnoughOpen`] with the count. No `select!` over
 /// `read_frame` (it is not cancel-safe): both sends go out first, then the
 /// listener is read sequentially until the deadline; `reject` is a typed
 /// error, any other frame (ping, addr, …) is skipped.
@@ -119,11 +133,6 @@ pub async fn broadcast_tx(
     if endpoints.len() < 3 {
         return Err(BroadcastError::TooFewEndpoints { n: endpoints.len() });
     }
-    let eps: Vec<Endpoint> = endpoints
-        .iter()
-        .take(3)
-        .map(|(h, p)| Endpoint::new(h.clone(), *p))
-        .collect();
 
     // The `tx` command payload: the raw tx's wire bytes (spec 10).
     let mut enc = Encoder::new();
@@ -139,16 +148,28 @@ pub async fn broadcast_tx(
     })?;
     let txid = tx.txid();
 
-    let mut peers = Vec::with_capacity(3);
-    for (i, ep) in eps.iter().enumerate() {
-        // Indices 0-1 are senders (relay: false per spec 10); index 2 is
-        // the echo listener (relay: true — see `open`).
-        peers.push(open(magic, ep, i == 2).await?);
+    // Walk the list in order until three peers are open. Open peers 0-1
+    // are senders (relay: false per spec 10); peer 2 is the echo listener
+    // (relay: true — see `open`).
+    let mut peers: Vec<(Endpoint, Transport)> = Vec::with_capacity(3);
+    for (host, port) in endpoints {
+        if peers.len() == 3 {
+            break;
+        }
+        let ep = Endpoint::new(host.clone(), *port);
+        let is_listener = peers.len() == 2;
+        match open(magic, &ep, is_listener).await {
+            Ok(t) => peers.push((ep, t)),
+            Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
+        }
+    }
+    if peers.len() < 3 {
+        return Err(BroadcastError::NotEnoughOpen { n: peers.len() });
     }
 
     // Send to the first two peers.
-    for (i, ep) in eps.iter().enumerate().take(2) {
-        let w = tokio::time::timeout(BROADCAST_TIMEOUT, peers[i].write_frame(&frame)).await;
+    for (ep, t) in peers.iter_mut().take(2) {
+        let w = tokio::time::timeout(BROADCAST_TIMEOUT, t.write_frame(&frame)).await;
         let res = match w {
             Ok(r) => r,
             Err(_) => {
@@ -164,8 +185,8 @@ pub async fn broadcast_tx(
         })?;
     }
 
-    // Listen on the third peer for the echo (or a lock / reject).
-    let listener_ep = eps[2].clone();
+    // Listen on the third open peer for the echo (or a lock / reject).
+    let listener_ep = peers[2].0.clone();
     let inv_cmd = Command::new("inv").map_err(|e| BroadcastError::Frame {
         reason: e.to_string(),
     })?;
@@ -177,7 +198,7 @@ pub async fn broadcast_tx(
     })?;
     let deadline = tokio::time::Instant::now() + BROADCAST_TIMEOUT;
     loop {
-        let raw = tokio::time::timeout_at(deadline, peers[2].read_frame())
+        let raw = tokio::time::timeout_at(deadline, peers[2].1.read_frame())
             .await
             .map_err(|_| BroadcastError::NoEcho {
                 secs: BROADCAST_TIMEOUT.as_secs(),
@@ -255,5 +276,249 @@ mod tests {
         };
         assert!(e.to_string().contains("minrelayfee"));
         assert!(e.to_string().contains("127.0.0.1:1"));
+    }
+
+    /// P3-G-F2 harness test (mirrors `rl-core/tests/send.rs`, a separate
+    /// test crate whose helpers are not importable here). Test helpers
+    /// panic on failure (clippy.toml intent).
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    mod f2 {
+        use super::*;
+        use rl_primitives::Decodable;
+        use rl_primitives::address::Address;
+        use rl_primitives::encoding::Decoder;
+        use rl_primitives::hash::Hash160;
+        use rl_primitives::sighash::{SighashFlags, legacy_sighash};
+        use rl_primitives::tx::{OutPoint, TxIn, TxOut};
+        use secp256k1::{Secp256k1, SecretKey};
+        use std::path::PathBuf;
+        use std::process::{Command, Output};
+
+        fn repo_root() -> PathBuf {
+            let mut d = std::env::current_dir().expect("cwd");
+            loop {
+                if d.join("tools/regtest").is_dir() {
+                    return d;
+                }
+                match d.parent() {
+                    Some(p) => d = p.to_path_buf(),
+                    None => panic!("no repo root with tools/regtest above {d:?}"),
+                }
+            }
+        }
+
+        /// `cargo xtask regtest <verb> <args…>` from the repo root.
+        fn xtask_regtest(verb: &str, extra: &[&str]) -> Output {
+            let mut args = vec!["run", "--package", "xtask", "--", "regtest", verb];
+            args.extend_from_slice(extra);
+            Command::new("cargo")
+                .args(&args)
+                .current_dir(repo_root())
+                .output()
+                .unwrap_or_else(|e| panic!("spawn cargo xtask regtest {verb}: {e}"))
+        }
+
+        fn parse_json(s: &str) -> serde_json::Value {
+            serde_json::from_slice(s.as_bytes()).unwrap_or_else(|e| panic!("json: {e}"))
+        }
+
+        fn hex_decode(s: &str) -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex byte"))
+                .collect()
+        }
+
+        /// The env description written by `regtest up` (faucet + nodes).
+        fn regtest_env() -> serde_json::Value {
+            let p = repo_root().join("tools/regtest/regtest-env.json");
+            let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+                panic!("read {}: {e} (run `cargo xtask regtest up`)", p.display())
+            });
+            parse_json(&raw)
+        }
+
+        fn mempool_ids() -> Vec<String> {
+            let m = xtask_regtest("rpc", &["0", "getrawmempool"]);
+            assert!(
+                m.status.success(),
+                "getrawmempool failed:\n{}",
+                String::from_utf8_lossy(&m.stderr)
+            );
+            let v = parse_json(&String::from_utf8_lossy(&m.stdout));
+            v.as_array()
+                .expect("mempool array")
+                .iter()
+                .map(|t| t.as_str().expect("txid").to_string())
+                .collect()
+        }
+
+        /// A P2PKH `scriptPubKey` for `h160` (76 a9 14 <20> 88 ac).
+        fn p2pkh_script(h160: &Hash160) -> Vec<u8> {
+            let mut s = vec![0x76u8, 0xa9, 0x14];
+            s.extend_from_slice(h160.as_bytes());
+            s.push(0x88);
+            s.push(0xac);
+            s
+        }
+
+        #[tokio::test]
+        async fn dead_peer_ahead_of_live_seeds_still_broadcasts() {
+            // P3-G-F2 decision 7: a dead peer listed AHEAD of the live
+            // regtest smartnodes must not sink the broadcast — the walk
+            // skips it (one stderr line) and the first two OPEN endpoints
+            // send, the third open listens. Reverting the skip (take(3)
+            // of the listed endpoints) turns this red: the connect to
+            // 127.0.0.1:1 fails before any live peer is tried.
+            //
+            // Uses the EXISTING harness — the gate's precondition is a fresh
+            // `cargo xtask regtest up` env before G0. Like the other live
+            // tests, this one does not own the harness lifecycle: it skips
+            // when no env is up and leaves it as found (the card's finish
+            // step runs the final `regtest down`). Funding detection is a
+            // mempool DIFF (before/after), so stale mempool entries do not
+            // affect it.
+            let st = xtask_regtest("status", &[]);
+            let v = if st.status.success() {
+                serde_json::from_slice(&st.stdout).unwrap_or_default()
+            } else {
+                serde_json::Value::Null
+            };
+            if v["up"].as_bool() != Some(true) {
+                eprintln!("SKIPPED: no live regtest env (run `cargo xtask regtest up`)");
+                return;
+            }
+            let env = regtest_env();
+            let smart: Vec<(String, u16)> = env["nodes"]
+                .as_array()
+                .expect("env nodes")
+                .iter()
+                .filter(|n| n["role"] == "smartnode")
+                .take(3)
+                .map(|n| {
+                    (
+                        "127.0.0.1".to_string(),
+                        n["p2p_port"].as_u64().expect("p2p") as u16,
+                    )
+                })
+                .collect();
+            assert!(
+                smart.len() == 3,
+                "the env needs three smartnodes for the broadcast: {env}"
+            );
+
+            // Fund our own P2PKH address from the faucet (1 RTM) + mine one
+            // block.
+            let secp = Secp256k1::new();
+            let sk = SecretKey::from_slice(&[7u8; 32]).expect("test key");
+            let pk33 = sk.public_key(&secp).serialize();
+            let h160 = Hash160::of(&pk33);
+            let own_script = p2pkh_script(&h160);
+            let addr = Address::p2pkh(h160).display(&Params::REGTEST);
+            let before = mempool_ids();
+            let f = xtask_regtest("fund", &[&addr, "1"]);
+            assert!(
+                f.status.success(),
+                "fund failed:\n{}",
+                String::from_utf8_lossy(&f.stderr)
+            );
+            let after = mempool_ids();
+            let new: Vec<String> = after
+                .iter()
+                .filter(|t| !before.contains(t))
+                .cloned()
+                .collect();
+            assert_eq!(
+                new.len(),
+                1,
+                "expected exactly one new mempool tx after funding: before={before:?} after={after:?}"
+            );
+            let funding_txid = new[0].clone();
+            let m = xtask_regtest("mine", &["1"]);
+            assert!(
+                m.status.success(),
+                "mine failed:\n{}",
+                String::from_utf8_lossy(&m.stderr)
+            );
+
+            // The funding tx; find the vout paying our script.
+            let raw = xtask_regtest("rpc", &["0", "getrawtransaction", &funding_txid, "true"]);
+            assert!(
+                raw.status.success(),
+                "getrawtransaction failed:\n{}",
+                String::from_utf8_lossy(&raw.stderr)
+            );
+            let txv = parse_json(&String::from_utf8_lossy(&raw.stdout));
+            let bytes = hex_decode(txv["hex"].as_str().expect("funding tx hex"));
+            let funding: RawTx = RawTx::decode(&mut Decoder::new(&bytes))
+                .unwrap_or_else(|e| panic!("decode funding tx: {e}"));
+            let (vout, value) = funding
+                .outputs
+                .iter()
+                .enumerate()
+                .find(|(_, o)| o.script == own_script)
+                .map(|(i, o)| (i as u32, o.value))
+                .expect("funding pays our P2PKH script");
+
+            // Hand-build the signed spend mirroring the suite's shape:
+            // version 2, tx_type 0, one P2PKH input, 0.5 RTM to a second
+            // address, change back to us, 10 k sat fee.
+            let sk2 = SecretKey::from_slice(&[8u8; 32]).expect("dest key");
+            let dest_script = p2pkh_script(&Hash160::of(&sk2.public_key(&secp).serialize()));
+            const FEE: u64 = 10_000;
+            let mut spend = RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::from_display_hex(&funding_txid).expect("funding txid"),
+                        vout,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![
+                    TxOut {
+                        value: 50_000_000,
+                        script: dest_script,
+                    },
+                    TxOut {
+                        value: value - 50_000_000 - FEE,
+                        script: own_script.clone(),
+                    },
+                ],
+                nlocktime: 0,
+                extra_payload: vec![],
+            };
+            let digest = legacy_sighash(&spend, 0, &[&own_script], SighashFlags::ALL);
+            let sig = rl_primitives::ecdsa::sign(digest.as_bytes(), &sk).expect("sign");
+            let mut script_sig = Vec::new();
+            script_sig.push((sig.len() + 1) as u8);
+            script_sig.extend_from_slice(&sig);
+            script_sig.push(0x01); // SIGHASH_ALL
+            script_sig.push(pk33.len() as u8);
+            script_sig.extend_from_slice(&pk33);
+            spend.inputs[0].script_sig = script_sig;
+
+            // The dead peer goes FIRST: take(3) dies on it; the walk skips
+            // it and still opens the three smartnodes.
+            let mut endpoints: Vec<(String, u16)> = vec![("127.0.0.1".into(), 1)];
+            endpoints.extend_from_slice(&smart);
+            let txid = broadcast_tx(Params::REGTEST.magic, &endpoints, &spend)
+                .await
+                .unwrap_or_else(|e| panic!("broadcast with dead peer ahead: {e}"));
+            assert_eq!(txid, spend.txid());
+
+            // It really relayed: the node's mempool carries the txid.
+            let mem = mempool_ids();
+            assert!(
+                mem.contains(&spend.txid().to_display_hex()),
+                "mempool missing the broadcast txid: {mem:?}"
+            );
+
+            // Leave the harness as found (env up, full mode): the remaining
+            // live tests need it, and the card's finish step runs the final
+            // `cargo xtask regtest down`.
+        }
     }
 }

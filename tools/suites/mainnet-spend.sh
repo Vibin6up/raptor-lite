@@ -708,6 +708,7 @@ sync_once() {
     # exit 5 = "not synced yet" (the one-shot sync hit its own cap) — expected
     # mid-poll; any other non-zero is a hard error.
     if [ "$ST" -ne 0 ] && [ "$ST" -ne 5 ]; then
+        sed 's/^/  /' "$WORK/sync.json" >&2
         sed 's/^/  /' "$WORK/sync.err" >&2
         fail_top "rl-cli sync failed (exit $ST)"
     fi
@@ -726,6 +727,7 @@ wait_final() {
         cli history --json > "$WORK/history.json" 2> "$WORK/history.err"
         ST=$?
         if [ "$ST" -ne 0 ]; then
+            sed 's/^/  /' "$WORK/history.json" >&2
             sed 's/^/  /' "$WORK/history.err" >&2
             fail_top "rl-cli history failed (exit $ST)"
         fi
@@ -823,6 +825,7 @@ send_test() {
     OUT=$(cli send "$DEST" "$SEND_SATS" --yes --json 2> "$WORK/send.err")
     RC=$?
     if [ "$RC" -ne 0 ]; then
+        printf '%s\n' "$OUT" | sed 's/^/  /' >&2
         sed 's/^/  /' "$WORK/send.err" >&2
         fail_top "rl-cli send failed (exit $RC)"
     fi

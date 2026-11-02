@@ -40,7 +40,7 @@ use rl_core::{
         TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
-    set_broadcaster, stored_account_xpub,
+    embedded_seeds, set_broadcaster, stored_account_xpub,
 };
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
@@ -511,6 +511,28 @@ fn parse_endpoint(raw: &str) -> Result<(String, u16), String> {
     Ok((host.to_string(), port))
 }
 
+/// The broadcaster endpoints for `start_core` (P3-G-F2): the `--connect`
+/// list wins; otherwise the chain's embedded seeds (mainnet only —
+/// [`embedded_seeds`] keeps them 10226-only and non-empty there). Regtest
+/// without `--connect` yields an empty list, so the broadcaster stays
+/// unwired and `confirm` names `--connect` in its error.
+fn broadcaster_endpoints(
+    network: Network,
+    connect: &Option<Vec<(String, u16)>>,
+) -> Vec<(String, u16)> {
+    let connect = connect.as_deref().unwrap_or_default();
+    if !connect.is_empty() {
+        return connect.to_vec();
+    }
+    match network {
+        Network::Mainnet => embedded_seeds(network.chain())
+            .into_iter()
+            .map(|ep| (ep.host, ep.port))
+            .collect(),
+        Network::Regtest => Vec::new(),
+    }
+}
+
 /// Start a `Core` runtime for `data_dir`/`network` (frozen
 /// `Core::start(cfg)`).
 ///
@@ -787,7 +809,7 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -836,7 +858,7 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -911,7 +933,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1012,7 +1034,7 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1148,7 +1170,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
     ) {
         Ok(c) => c,
@@ -1289,7 +1311,7 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1345,7 +1367,7 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1434,7 +1456,7 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1504,7 +1526,7 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1564,7 +1586,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     let core = match start_core(
         &data_dir,
         cli.network,
-        cli.connect.as_ref().map_or(&[], Vec::as_slice),
+        &broadcaster_endpoints(cli.network, &cli.connect),
         false,
     ) {
         Ok(c) => c,
@@ -1757,6 +1779,25 @@ mod tests {
         assert_eq!(phase_name(SyncPhase::Headers), "headers");
         assert_eq!(phase_name(SyncPhase::Scanning), "scanning");
         assert_eq!(phase_name(SyncPhase::SteadyState), "steady_state");
+    }
+
+    #[test]
+    fn broadcaster_endpoints_prefers_connect_then_embedded_seeds() {
+        // P3-G-F2 decision 2: the --connect list wins over the embedded
+        // seeds; mainnet without --connect falls back to the seeds
+        // (10226-only, non-empty); regtest has no seeds, so an empty
+        // result leaves the broadcaster unwired.
+        let e = broadcaster_endpoints(Network::Mainnet, &Some(vec![("1.2.3.4".into(), 10226)]));
+        assert_eq!(e, vec![("1.2.3.4".to_string(), 10226)]);
+        let e = broadcaster_endpoints(Network::Mainnet, &None);
+        assert!(
+            !e.is_empty(),
+            "mainnet must fall back to the embedded seeds"
+        );
+        assert!(e.iter().all(|(_, p)| *p == 10226), "10226 only: {e:?}");
+        assert!(broadcaster_endpoints(Network::Regtest, &None).is_empty());
+        let e = broadcaster_endpoints(Network::Regtest, &Some(vec![("127.0.0.1".into(), 20226)]));
+        assert_eq!(e, vec![("127.0.0.1".to_string(), 20226)]);
     }
 
     #[test]
