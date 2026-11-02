@@ -657,14 +657,19 @@ fn parse_fund(out: &str) -> (String, bool) {
 
 #[test]
 fn regtest_wire_effect() {
-    // ---------- skip when the env is down ----------
-    if !env_json_path().exists() {
-        eprintln!(
-            "SKIP regtest_wire_effect: no env at {:?} — run `cargo xtask regtest up`",
-            env_json_path()
-        );
-        return;
-    }
+    // ---------- FRESH harness — never reuse a stale env (P3-I, G1) ----------
+    // The CLSIG assert below pins the node's best chainlock to the env
+    // json's `chainlock`, which is fixed at `regtest up`. Under the G1
+    // workspace gate's serial order the suites before this one (rl-cli
+    // e2e, rl-core send) mine blocks first, advancing the live CL past the
+    // recorded one and failing that assert deterministically. Same
+    // contract as send.rs's regtest_draft_confirm_broadcast_e2e: down + up.
+    let _ = xtask(&["regtest", "down"]);
+    let up_out = xtask(&["regtest", "up"]).expect("xtask regtest up");
+    assert!(
+        up_out.contains("regtest UP"),
+        "regtest up failed:\n{up_out}"
+    );
     let (nodes, env) = load_env().expect("load regtest env");
     let Some(smart) = nodes.iter().find(|n| n.role == "smartnode").cloned() else {
         eprintln!("SKIP regtest_wire_effect: env has no role:smartnode node");
