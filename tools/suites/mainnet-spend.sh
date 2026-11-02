@@ -29,7 +29,7 @@
 #      received tx first showed that status in the CLI history.
 #
 # Caps: at most 5 RTM moved per run (1 + 0.5 today; guarded before any send)
-# and a 40-minute run budget (checked at every poll). Secrets (the password,
+# and a 90-minute run budget (checked at every poll). Secrets (the password,
 # the one-shot mnemonic) are never printed: the CLI stdout is captured,
 # parsed and discarded; mainnet.env holds only password + xpub + birth
 # height (the mnemonic is intentionally NOT stored — PLAN §8.4
@@ -77,7 +77,7 @@ FAUCET_FLOOR_SATS=1000000000   # 10 RTM
 RECV_SATS=100000000            # 1 RTM receive test
 SEND_SATS=50000000             # 0.5 RTM send test
 MAX_MOVED_SATS=500000000       # <= 5 RTM moved per run (PLAN §8.4)
-RUN_DEADLINE_S=2400            # 40-minute run budget
+RUN_DEADLINE_S=5400            # 90-minute run budget
 SYNC_STEP_S=20                 # per-`sync` timeout cap (exit 5 tolerated)
 FINAL_CONFS=6                  # Final at 6 confirmations (PLAN §9.4)
 
@@ -698,7 +698,7 @@ DEADLINE=$((RUN_START + RUN_DEADLINE_S))
 
 deadline_hit() {
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-        fail_top "${RUN_DEADLINE_S}-minute run budget exceeded ($1)"
+        fail_top "$((RUN_DEADLINE_S / 60))-minute run budget exceeded ($1)"
     fi
 }
 

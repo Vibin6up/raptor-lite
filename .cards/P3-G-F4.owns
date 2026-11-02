@@ -1,0 +1,5 @@
+# P3-G-F4 — spend suite: a run budget that fits mainnet blocks (tools-only)
+tools/suites/mainnet-spend.sh
+.cards/P3-G-F4.owns
+.cards/P3-G-F4.accept
+RETRY-NOTES-p3-spend-budget.md
