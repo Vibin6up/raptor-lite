@@ -94,7 +94,7 @@ pub fn write_cs_bytes(e: &mut Encoder, v: &[u8]) {
 
 /// Read a compact-size-length-prefixed byte slice (inverse of
 /// [`write_cs_bytes`]). Rejects non-canonical prefixes the way Core throws
-/// on them (see [`read_compact_size`]).
+/// on them (see `read_compact_size`).
 pub fn read_cs_bytes(d: &mut Decoder) -> Result<Vec<u8>, DecodeError> {
     let n = read_compact_size(d)? as usize;
     Ok(d.bytes(n)?.to_vec())

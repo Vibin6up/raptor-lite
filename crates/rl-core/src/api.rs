@@ -286,7 +286,7 @@ pub struct HistoryQuery {
 /// states of §6.3 the frozen shape had dropped are back — `Unverified`,
 /// `Conflicted`, `Dropped`. `Unconfirmed` is the ledger's `Pending`;
 /// `Final` follows §5.13 (PoW-confirmed past the finality depth, or
-/// live-chainlocked). [`crate::queries`] holds the single ledger → api
+/// live-chainlocked). `crate::queries` holds the single ledger → api
 /// mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxStatus {

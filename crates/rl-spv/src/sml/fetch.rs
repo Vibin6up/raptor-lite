@@ -1,9 +1,9 @@
 //! SML fetcher (P3-A1-2) — PLAN §5.2 step 4: fetch an `mnlistdiff` from a
-//! peer over the P2P transport, in the style of [`crate::sync::fetch`].
+//! peer over the P2P transport, in the style of `crate::sync::fetch`.
 //!
 //! The request is Core's `getmnlistd(base, block)` message
-//! ([`Command::GETMNLISTD`] — note Core's 12-char spelling, ERRATA); the
-//! reply is the `mnlistdiff` message ([`Command::MNLISTDIFF`]). A peer that
+//! (`Command::GETMNLISTD` — note Core's 12-char spelling, ERRATA); the
+//! reply is the `mnlistdiff` message (`Command::MNLISTDIFF`). A peer that
 //! answers `reject` fails the attempt and the sync loop moves to the next
 //! peer; a peer that never answers within the read timeout is dropped the
 //! same way.
@@ -71,7 +71,7 @@ impl fmt::Debug for TcpMnListFetcher {
 
 impl TcpMnListFetcher {
     /// Direct-connection fetcher for `magic` (10 s connect / 30 s read
-    /// timeouts — the same defaults as [`crate::sync::fetch::TcpSegmentFetcher`]).
+    /// timeouts — the same defaults as `TcpSegmentFetcher`).
     pub fn new(magic: [u8; 4]) -> Self {
         Self {
             magic,

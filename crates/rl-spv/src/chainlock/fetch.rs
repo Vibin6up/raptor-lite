@@ -17,7 +17,7 @@
 //!    mempool inv) are skipped, not fatal; a `reject` ends the attempt on that
 //!    peer.
 //!
-//! No signature is verified here — that is [`super::ChainLockGuard::check`]'s
+//! No signature is verified here — that is [`crate::chainlock::ChainLockGuard::check`]'s
 //! job. This module only delivers the wire object.
 
 use std::time::{Duration, Instant};

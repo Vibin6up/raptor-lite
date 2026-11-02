@@ -52,7 +52,7 @@ pub const BLOOM_UPDATE_MASK: u8 = 3;
 /// MurmurHash3 x86_32 — a verbatim port of Core's `MurmurHash3`
 /// (src/hash.cpp @458a069), the x86_32 variant from the original
 /// smhasher implementation. `seed` is the hash seed; in
-/// [`BloomFilter::hash`] it is `n * 0xFBA4C795 + nTweak`.
+/// `BloomFilter::hash` it is `n * 0xFBA4C795 + nTweak`.
 #[must_use]
 pub fn murmur3_x86_32(seed: u32, data: &[u8]) -> u32 {
     let mut h1 = seed;
@@ -274,7 +274,7 @@ impl BloomFilter {
         self.n_tweak
     }
 
-    /// Wire `nFlags` (a [`BLOOM_UPDATE_*`] value).
+    /// Wire `nFlags` (a `BLOOM_UPDATE_*` value).
     #[must_use]
     pub fn flags(&self) -> u8 {
         self.flags
@@ -293,7 +293,7 @@ impl BloomFilter {
         e.finish()
     }
 
-    /// Inverse of [`to_bytes`] — the peer-side `vRecv >> filter`.
+    /// Inverse of [`BloomFilter::to_bytes`] — the peer-side `vRecv >> filter`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes);
         let data = read_cs_bytes(&mut d)?;

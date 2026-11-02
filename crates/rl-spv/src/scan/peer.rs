@@ -134,7 +134,7 @@ pub trait ScanPeer {
 pub trait MempoolPeer: ScanPeer {
     /// Send the empty `mempool` command; the peer replies with `inv`s of
     /// its unconfirmed txs, filtered by the installed bloom filter
-    /// (net_processing.cpp MEMPOOL). Call only after [`Self::load_filter`]
+    /// (net_processing.cpp MEMPOOL). Call only after `Self::load_filter`
     /// — Core disconnects non-NODE_BLOOM peers on the request and an
     /// unfiltered reply would be noise.
     fn request_mempool(&mut self) -> Result<(), PeerError>;
@@ -147,7 +147,7 @@ pub trait MempoolPeer: ScanPeer {
 
     /// Make blocks mined after this peer connected requestable: extend
     /// the peer's height index from `headers`. A peer that snapshots its
-    /// store at connect ([`TcpScanPeer`]) cannot resolve a new height
+    /// store at connect ([`crate::scan::tcp::TcpScanPeer`]) cannot resolve a new height
     /// without this; the default is an error so a custom transport can't
     /// silently accept unresolvable requests (reconnect it instead).
     fn extend_heights(&mut self, headers: &dyn HeaderProvider) -> Result<(), PeerError> {

@@ -197,7 +197,7 @@ pub fn select_signing_quorum_start<'a>(
 /// `ISLOCK_REQUESTID_PREFIX` (quorums_instantsend.cpp @ 458a069).
 pub const ISLOCK_REQUESTID_PREFIX: &[u8] = b"islock";
 
-/// One spent output of an [`IsdLock`]-protected transaction, in the wire/
+/// One spent output of an `IsdLock`-protected transaction, in the wire/
 /// internal byte order the lock carries (txid bytes as decoded; never
 /// display-reversed here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

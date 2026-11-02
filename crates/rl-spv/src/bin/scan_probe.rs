@@ -8,7 +8,7 @@
 //!
 //! Arguments:
 //!   --watch FILE        corpus JSON: {"addresses":[{"address":..., "txs":[
-//!                       {"block_hash":<display hex>, "vout":N,
+//!                       {"block_hash":(display hex), "vout":N,
 //!                        "value_satoshi":N}]}]}
 //!   --addresses FILE    one address per line (no corpus payments)
 //!   --xpub X            account xpub; derives external chain /0/i for i < --gap

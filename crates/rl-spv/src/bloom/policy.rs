@@ -1,33 +1,33 @@
 //! Scan privacy policy (P3-A4-2; PLAN §5.8) — pure functions on top of the
-//! BIP37 [`super::BloomFilter`].
+//! BIP37 [`crate::bloom::BloomFilter`].
 //!
 //! The wallet's watch set is split across **at least two** scan peers so no
 //! single peer ever sees the full element set:
 //!
-//! - [`WatchSet`] — the elements to watch: the hash160 of each watched
+//! - [`crate::bloom::policy::WatchSet`] — the elements to watch: the hash160 of each watched
 //!   pubkey plus our unspent outpoints (`txid ‖ vout`, wire bytes, 36 bytes).
 //!   rl-spv never sees rl-wallet; rl-core fills this in later.
-//! - [`partition`] — assigns each real element to exactly one of the given
+//! - [`crate::bloom::policy::partition`] — assigns each real element to exactly one of the given
 //!   peers and pads every share with random decoy hash160s, so all shares
 //!   carry the same element count and no two shares ever carry the same
 //!   full element set (reals are disjoint by construction; decoys are
 //!   drawn globally unique).
-//! - [`load`] — one full load: a partition plus a **fresh random nTweak**,
+//! - [`crate::bloom::policy::load`] — one full load: a partition plus a **fresh random nTweak**,
 //!   i.e. every load differs from the last even for an unchanged watch set.
-//! - [`reload_due`] — a reload is due every [`RELOAD_EVERY_BLOCKS`] (500)
+//! - [`crate::bloom::policy::reload_due`] — a reload is due every [`crate::bloom::policy::RELOAD_EVERY_BLOCKS`] (500)
 //!   scanned blocks and on reconnect.
 //!
-//! All randomness is caller-supplied ([`RandomSource`]), so the functions
+//! All randomness is caller-supplied ([`crate::bloom::policy::RandomSource`]), so the functions
 //! are pure and deterministic under a seeded rng.
 //!
-//! False-positive budget: [`DEFAULT_FP_RATE`] (2 %) is a **per-transaction**
+//! False-positive budget: [`crate::bloom::policy::DEFAULT_FP_RATE`] (2 %) is a **per-transaction**
 //! target — PLAN §5.8 wants well under one extra delivered tx per block.
 //! Core tests every item of a tx (txid, prevouts, every script push) against
 //! every peer's filter, and we union what the peers relay, so each filter is
 //! sized at the much lower per-element rate from
-//! [`per_element_fp_rate`] (P3-A4-8 measurement: a typical Raptoreum tx has
-//! ~[`TYPICAL_ITEMS_PER_TX`] items). Every share is padded with decoys to at
-//! least [`MIN_SCAN_FILTER_ELEMENTS`] and its filter is then *full* from the
+//! [`crate::bloom::policy::per_element_fp_rate`] (P3-A4-8 measurement: a typical Raptoreum tx has
+//! ~[`crate::bloom::policy::TYPICAL_ITEMS_PER_TX`] items). Every share is padded with decoys to at
+//! least [`crate::bloom::policy::MIN_SCAN_FILTER_ELEMENTS`] and its filter is then *full* from the
 //! first load — an under-filled filter realizes far below the design rate
 //! (P3-A4-8: sized-but-empty headroom starved the realized rate to ~0.04 %
 //! per tx, destroying the privacy cover; a tiny filter cannot reach the low

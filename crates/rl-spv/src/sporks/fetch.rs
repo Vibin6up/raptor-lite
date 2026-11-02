@@ -51,7 +51,7 @@ pub enum SporkFetchError {
 /// * `proxy` — routing (pass `Proxy::None` for direct).
 /// * `connect_timeout` — connect/handshake budget.
 /// * `deadline` — total wall-clock budget for the exchange; the result is
-///   returned early once the burst has settled (see [`SETTLE`]).
+///   returned early once the burst has settled (see `SETTLE`).
 pub async fn fetch_sporks(
     params: &Params,
     ep: &Endpoint,

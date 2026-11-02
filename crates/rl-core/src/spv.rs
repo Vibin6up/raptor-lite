@@ -1378,7 +1378,7 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
 /// (headers → SML → sporks → ChainLock → scan → mempool → steady).
 ///
 /// The runtime is **taken out of the slot** for the duration of the
-/// sequence: [`RuntimeWatch::watch`] re-enters [`crate::core::with_runtime`]
+/// sequence: [`RuntimeWatch::watch`] re-enters `crate::core::with_runtime`
 /// (it reads the gap policy and ledger from the slot), and the process-wide
 /// slot lock is not reentrant — holding it through `startup` would deadlock
 /// on the first `watch()`. It is put back on every exit path, success or

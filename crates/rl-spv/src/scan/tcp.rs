@@ -124,7 +124,7 @@ impl TcpScanPeer {
     /// if it advertises [`NODE_BLOOM`]. `headers` supplies the height →
     /// block-hash index for the scan range starting at `start`.
     ///
-    /// Uses the default session read timeout ([`READ_TIMEOUT`]): a peer
+    /// Uses the default session read timeout (`READ_TIMEOUT`): a peer
     /// that stops sending for longer than that is dropped with a
     /// `read timeout` error.
     pub fn connect(
@@ -780,7 +780,7 @@ impl TcpScanPeer {
 /// Fetch the full header chain (genesis through tip) from one node over a
 /// single P2P session: `getdata` the genesis block (first 80 bytes = its
 /// header), then `getheaders` in 2,000-header pages until the node goes
-/// quiet (PLAN §5.4 fetch shape; see [`crate::sync::fetch`]).
+/// quiet (PLAN §5.4 fetch shape; see `crate::sync::fetch`).
 pub fn fetch_headers(
     magic: [u8; 4],
     endpoint: Endpoint,

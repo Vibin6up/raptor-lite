@@ -71,7 +71,7 @@ pub fn preverify_isdlock(isd: &IsdLock) -> Result<(), IsdLockPreVerifyError> {
     Ok(())
 }
 
-/// Errors from a full isdlock check ([`check_isdlock`]).
+/// Errors from a full isdlock check ([`preverify_isdlock`]).
 #[derive(Debug, Error)]
 pub enum IsdLockError {
     /// The lock failed the structural preverify.

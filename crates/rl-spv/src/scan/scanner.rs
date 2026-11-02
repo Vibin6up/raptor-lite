@@ -32,7 +32,7 @@
 //!   filters (a new `nTweak`) holding the hash160s plus every minted
 //!   outpoint, so spends of coins that arrived while their batches were
 //!   already requested are still found (P3-A4-4C);
-//! - the watch set may grow mid-scan ([`Self::extend_watch`]): new
+//! - the watch set may grow mid-scan (`Self::extend_watch`): new
 //!   elements go out by `filteradd` to every live peer, and every
 //!   height whose batch was requested before the growth is re-scanned
 //!   as its own pass once the running one finishes (PLAN §5.8,
@@ -893,10 +893,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// out by `filteradd` to each live peer — its current filter gains
     /// the element immediately, so batches requested from here on
     /// already match it — and the affected range is queued for a rescan
-    /// ([`Self::begin_grow_pass`]): every height whose batch was
+    /// (`Self::begin_grow_pass`): every height whose batch was
     /// requested before the growth got its PMT under the pre-growth
     /// filter. The rescan starts as its own pass when the running one
-    /// finishes ([`Self::maybe_begin_next_pass`]).
+    /// finishes (`Self::maybe_begin_next_pass`).
     ///
     /// Call between [`Self::step`]s. On a finished scan the pending
     /// rescan is dropped — start a fresh scanner to re-scan.

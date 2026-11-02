@@ -71,7 +71,7 @@ const TX_TYPE_COINBASE: u16 = 5;
 const TX_TYPE_FUTURE: u16 = 7;
 
 /// Coin-flag bits in `utxos.flags` (PLAN §6.3, independent of tx state).
-/// `Immature` is maintained by the ledger (see [`refresh_coinbase_flags`]);
+/// `Immature` is maintained by the ledger (see `refresh_coinbase_flags`);
 /// `FutureLocked` is intrinsic (a type-7 payload's lock output); `Asset`
 /// marks an asset-transfer output; `Frozen` is user coin control.
 pub const FLAG_IMMATURE: u32 = 1;

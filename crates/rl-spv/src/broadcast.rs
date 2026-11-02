@@ -6,7 +6,7 @@
 //! typed error. Rebroadcast and the 48 h mempool drop land with B4-2.
 //!
 //! Built on A1's transport — `connect` + `Handshake` + frame framing, the
-//! same primitives [`crate::sync::fetch`] drives: there is no second codec
+//! same primitives `crate::sync::fetch` drives: there is no second codec
 //! (a private copy was rejected in the P3-B3-2 review after the P3-A4-4B
 //! wire-format fixes), and layering keeps all wire code below `rl-core`,
 //! which wraps this module behind its `Broadcaster` trait.

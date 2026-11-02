@@ -116,9 +116,9 @@ pub struct Coin {
     pub amount_sat: u64,
     /// State of the creating tx (PLAN §6.3).
     pub status: TxStatus,
-    /// Ledger coin-flag bitmask (PLAN §6.3): [`ledger::FLAG_IMMATURE`] |
-    /// [`ledger::FLAG_FUTURE_LOCKED`] | [`ledger::FLAG_ASSET`] |
-    /// [`ledger::FLAG_FROZEN`].
+    /// Ledger coin-flag bitmask (PLAN §6.3): [`crate::ledger::FLAG_IMMATURE`] |
+    /// [`crate::ledger::FLAG_FUTURE_LOCKED`] | [`crate::ledger::FLAG_ASSET`] |
+    /// [`crate::ledger::FLAG_FROZEN`].
     pub flags: u32,
 }
 

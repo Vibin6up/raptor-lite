@@ -18,7 +18,7 @@
 //! (`bin/sync_probe.rs`, `bin/sml_probe.rs`, `bin/cl_probe.rs`):
 //! - [`LiveNet::headers`] — handshake every endpoint concurrently, seed
 //!   the address book, then run the sync driver in passes. One call runs
-//!   up to [`MAX_PASSES`] passes; the resume point comes from the store,
+//!   up to `MAX_PASSES` passes; the resume point comes from the store,
 //!   so repeated calls converge (the second call on a caught-up store is
 //!   a single no-op pass). Before syncing, the fork probe (P3-B4-10,
 //!   PLAN §5.10) asks the connected peers where our stored tip went, so
@@ -37,7 +37,7 @@
 //!   error (`{ None, false }`).
 //! - [`LiveNet::scan`] — the BIP37 scan of `[start ..= tip]`
 //!   (`bin/scan_probe.rs`): up to four NODE_BLOOM peers, merkleblocks
-//!   validated against the stored headers ([`StoreHeaders`]).
+//!   validated against the stored headers (`StoreHeaders`).
 
 #![forbid(unsafe_code)]
 
@@ -595,7 +595,7 @@ impl LiveNet {
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
     /// sync in passes (resume-based), and report the store's tip. See
-    /// [`Self::headers_async`].
+    /// `Self::headers_async`.
     pub fn headers(&self) -> Result<LiveTip, LiveError> {
         self.rt.block_on(self.headers_async())
     }
@@ -810,7 +810,7 @@ impl LiveNet {
     /// [`Scanner`] run into a [`VecSink`].
     ///
     /// The scanner validates every merkleblock against the stored
-    /// headers ([`StoreHeaders`]) — no re-fetch: the dat already holds
+    /// headers (`StoreHeaders`) — no re-fetch: the dat already holds
     /// the whole synced range. Returns at once when `start` is above the
     /// tip (nothing to scan; `scanned` stays the tip). A `start` below
     /// the store's base (a wallet older than this machine's disposable
@@ -901,8 +901,8 @@ impl LiveNet {
     /// as in [`Self::scan`]), each watched element on exactly TWO of
     /// them — a second independent relay is what upgrades a tx to
     /// `Verified` — then a [`MempoolWatcher`]: `mempool` to every peer,
-    /// and `step` until nothing new arrives for [`MEMPOOL_QUIET_SECS`]
-    /// or the [`MEMPOOL_TOTAL_SECS`] cap hits.
+    /// and `step` until nothing new arrives for `MEMPOOL_QUIET_SECS`
+    /// or the `MEMPOOL_TOTAL_SECS` cap hits.
     ///
     /// `instant_send` is spork 2's STORED state (A3's
     /// [`crate::sporks::is_active`] on this store): on, the watcher

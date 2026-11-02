@@ -200,7 +200,7 @@ fn now_secs() -> i64 {
 
 impl SmlState {
     /// Serialize the state into the blob for `sml_snapshots.state`
-    /// (format version [`STATE_VERSION`]).
+    /// (format version `STATE_VERSION`).
     ///
     /// Layout: `u32 version | u32 height | 32B block hash (stored bytes) |
     /// varint n_entries × SmlEntry (151B) | varint n_types × (u8 llmq_type,

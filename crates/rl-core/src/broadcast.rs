@@ -1,6 +1,6 @@
 //! P2P broadcast seam (PLAN §5.9) — P3-B3-2.
 //!
-//! [`Core::confirm`] (api.rs row 567) hands the signed tx to a
+//! [`crate::api::Core::confirm`] (api.rs row 567) hands the signed tx to a
 //! [`Broadcaster`]: the tx goes to two peers, and success is an `inv` echo
 //! of its txid from a third peer (independent propagation) or an
 //! InstantSend lock; a peer `reject` is [`CoreError::BroadcastRejected`].
@@ -29,7 +29,7 @@ use crate::api::CoreError;
 /// Broadcasts signed transactions to the P2P network (PLAN §5.9).
 ///
 /// Dyn-compatible on purpose: the runtime stores `Arc<dyn Broadcaster>`
-/// and [`Core::confirm`] awaits the boxed future only after dropping the
+/// and [`crate::api::Core::confirm`] awaits the boxed future only after dropping the
 /// runtime's std-Mutex guard (never across `.await`).
 pub trait Broadcaster: Send + Sync {
     /// Broadcast `tx`; resolves to the tx's txid once propagation is
