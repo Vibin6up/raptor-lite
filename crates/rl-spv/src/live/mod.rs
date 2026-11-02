@@ -757,7 +757,7 @@ impl LiveNet {
     /// or its guard window is not fully stored (a fresh wallet cold-opens
     /// at the newest checkpoint, far above mainnet's live lock; a peer's
     /// bogus height stalls startup neither way). `height` is `Some` only
-    /// for a verified, live lock ([`pinned_height`]), so a forged clsig
+    /// for a verified, live lock (`pinned_height`), so a forged clsig
     /// can never carry the ledger's `cl_ok` pin.
     pub fn chainlock(&self, tip: u64) -> Result<LiveLock, LiveError> {
         self.rt.block_on(async {
