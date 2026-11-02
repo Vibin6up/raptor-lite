@@ -1,0 +1,4 @@
+# P3-G-F1 — a fresh mainnet wallet finishes startup (no-ChainLock mode)
+crates/rl-spv/src/live/mod.rs
+.cards/P3-G-F1.accept
+RETRY-NOTES-p3-g-fix.md

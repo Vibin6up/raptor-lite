@@ -392,9 +392,15 @@ fn classify_peer_reply(
 /// ChainLock-phase result (PLAN §5.2 step 6).
 #[derive(Clone, Copy, Debug)]
 pub struct LiveLock {
-    /// The best clsig's height, or `None` when no ChainLock was found —
-    /// not an error (fresh regtest chains lock quickly, mainnet always
-    /// has one).
+    /// The pinned ChainLock height — `Some` only when the best clsig was
+    /// verified **and** is live at our tip (the lock we actually pin).
+    /// `None` when no ChainLock was found (not an error — fresh regtest
+    /// chains lock quickly), when the lock did not verify, or when it
+    /// cannot be pinned at all because its guard window is not fully
+    /// stored (a fresh wallet cold-opens at the newest checkpoint, far
+    /// above mainnet's live lock → no-ChainLock mode). The ledger marks
+    /// every mined tx at or below this height Final (`cl_ok`), so an
+    /// unverified — possibly forged — clsig never carries a height.
     pub height: Option<u64>,
     /// Whether the chain is in live mode at our tip (an accepted lock
     /// inside the 48-block window, PLAN §5.7).
@@ -503,6 +509,24 @@ impl HeaderProvider for StoreHeaders {
     fn tip(&self) -> Option<u64> {
         self.store.dat.tip_height()
     }
+}
+
+/// PLAN §5.2 step 6: whether the clsig at `h` can be pinned — its guard
+/// window `h − offset..=h` sits fully inside the stored header range
+/// `[base, tip]`. A lock we cannot pin (fresh wallet: the store starts at
+/// the newest checkpoint, far above mainnet's live lock) means
+/// no-ChainLock mode, not an error. Pure: no I/O, no network, no store.
+fn guard_chain_stored(h: u64, offset: u64, base: u64, tip: u64) -> bool {
+    h >= offset && h.saturating_sub(offset) >= base && h <= tip
+}
+
+/// The height a clsig reports as the pinned ChainLock: `Some(h)` only
+/// when the lock is live at our tip — verified and inside the live
+/// window. The ledger marks every mined tx at or below the reported
+/// height Final (`cl_ok`), so an unverified (possibly forged) clsig must
+/// never carry a height. Pure: no I/O, no network, no store.
+fn pinned_height(height: u64, live: bool) -> Option<u64> {
+    live.then_some(height)
 }
 
 impl LiveNet {
@@ -728,7 +752,13 @@ impl LiveNet {
     /// through the guard chain built from our stored headers
     /// (`h − 8..h`, `rl_bls::SIGN_HEIGHT_OFFSET`) against the §3.9
     /// quorum pool, then the live-mode arithmetic at `tip`. No ChainLock
-    /// found is `{ None, false }`, not an error.
+    /// found is `{ None, false }`, not an error. A lock we cannot pin is
+    /// the same — no-ChainLock mode, never an error: it did not verify,
+    /// or its guard window is not fully stored (a fresh wallet cold-opens
+    /// at the newest checkpoint, far above mainnet's live lock; a peer's
+    /// bogus height stalls startup neither way). `height` is `Some` only
+    /// for a verified, live lock ([`pinned_height`]), so a forged clsig
+    /// can never carry the ledger's `cl_ok` pin.
     pub fn chainlock(&self, tip: u64) -> Result<LiveLock, LiveError> {
         self.rt.block_on(async {
             let clsig = match self.fetch_clsigs().await {
@@ -748,17 +778,20 @@ impl LiveNet {
             );
             let mut store =
                 Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
-            let store_tip = store.dat.tip_height().unwrap_or(0);
-            if h > store_tip {
-                return Err(LiveError::ChainLock(format!(
-                    "clsig height {h} is above the stored tip {store_tip}; run headers() first"
-                )));
-            }
             let offset = rl_bls::SIGN_HEIGHT_OFFSET as u64;
-            if h < offset {
-                return Err(LiveError::ChainLock(format!(
-                    "clsig height {h} is below the sign-height offset {offset}"
-                )));
+            let store_base = store.dat.base_height();
+            let store_tip = store.dat.tip_height().unwrap_or(0);
+            if !guard_chain_stored(h, offset, store_base, store_tip) {
+                // Not storable: no-ChainLock mode, not an error (PLAN
+                // §5.2 step 6). Close the store like `sml` does.
+                store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+                eprintln!(
+                    "live: clsig height {h} cannot be pinned (base {store_base}, tip {store_tip}); no-ChainLock mode"
+                );
+                return Ok(LiveLock {
+                    height: None,
+                    live: false,
+                });
             }
             // Guard chain: h−8..h contiguous from the store (cl_probe's
             // window; here sourced from our own synced headers).
@@ -798,7 +831,7 @@ impl LiveNet {
             };
             let live = verified && guard.is_live(tip);
             Ok(LiveLock {
-                height: Some(h),
+                height: pinned_height(h, live),
                 live,
             })
         })
@@ -959,7 +992,13 @@ impl LiveNet {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
-            match TcpScanPeer::connect(magic, ep.clone(), &provider, 0) {
+            // Index the height → hash map over `base..=tip` — the only
+            // range the store holds. The mempool view conceptually
+            // starts at genesis, but a fresh mainnet wallet cold-opens
+            // at the newest checkpoint (base far above 0), so the
+            // literal 0 made every peer fail the index build
+            // (`header store missing height 0`); clamp like `scan` does.
+            match TcpScanPeer::connect(magic, ep.clone(), &provider, base) {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
@@ -1532,5 +1571,47 @@ impl LiveNet {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P3-G-F1 regression: a fresh mainnet store cold-opens at the newest
+    /// checkpoint (base ≈ 1,459,940) while mainnet's live ChainLock sits
+    /// at 1,122,354 — the guard window `1122346..=1122354` is not stored,
+    /// so the wallet runs in no-ChainLock mode instead of erroring on
+    /// `no stored header at 1122346`.
+    #[test]
+    fn guard_chain_stored_fresh_wallet_lock_below_base() {
+        assert!(!guard_chain_stored(1_122_354, 8, 1_459_940, 1_463_932));
+    }
+
+    /// The window's bottom edge exactly at the store base is stored.
+    #[test]
+    fn guard_chain_stored_window_bottom_at_base() {
+        assert!(guard_chain_stored(1_122_354, 8, 1_122_346, 1_463_932));
+    }
+
+    /// A lock at the store tip pins; one above it does not.
+    #[test]
+    fn guard_chain_stored_at_and_above_tip() {
+        assert!(guard_chain_stored(1_463_932, 8, 1_122_346, 1_463_932));
+        assert!(!guard_chain_stored(1_463_933, 8, 1_122_346, 1_463_932));
+    }
+
+    /// A clsig below the sign-height offset never pins.
+    #[test]
+    fn guard_chain_stored_below_offset() {
+        assert!(!guard_chain_stored(7, 8, 0, 1_463_932));
+    }
+
+    /// `height` is `Some(h)` only when the lock is live — an unverified
+    /// (possibly forged) clsig must not carry the ledger's `cl_ok` pin.
+    #[test]
+    fn pinned_height_live_only() {
+        assert_eq!(pinned_height(1_122_354, true), Some(1_122_354));
+        assert_eq!(pinned_height(1_122_354, false), None);
     }
 }

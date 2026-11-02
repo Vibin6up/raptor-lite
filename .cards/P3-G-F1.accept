@@ -1,0 +1,3 @@
+# Card's own acceptance: the full rl-spv test suite (unit + regtest-harness
+# live tests, single-threaded per the gate's serial-order note).
+cargo test -p rl-spv -- --test-threads=1
