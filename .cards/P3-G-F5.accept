@@ -1,0 +1,9 @@
+# P3-G-F5 acceptance (the card's checks, in order):
+#   1. bash -n tools/suites/mainnet-spend.sh (POSIX syntax)
+#   2. mainnet-spend --selftest — scenarios A-I, no network, no real spend
+#      (no mainnet send, no RL_ALLOW_MAINNET_SPEND; stub node + stub CLI;
+#      the success rule is 2 confirmations: the CLI at confirmed/instant/
+#      final plus the node's gettransaction at >= SUCCESS_CONFS)
+#   3. G0 gate: cargo xtask gate card --card P3-G-F5 (this file's line is
+#      its acceptance step)
+bash -n tools/suites/mainnet-spend.sh && sh tools/suites/mainnet-spend.sh --selftest

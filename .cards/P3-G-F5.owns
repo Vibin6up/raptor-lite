@@ -1,0 +1,5 @@
+# P3-G-F5 — spend suite: success at 2 confirmations (tools-only)
+tools/suites/mainnet-spend.sh
+docs/cards/P3.md
+.cards/P3-G-F5.owns
+.cards/P3-G-F5.accept
