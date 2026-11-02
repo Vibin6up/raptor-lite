@@ -652,13 +652,34 @@ impl Core {
     /// before the draft is consumed), B3-1 build + `verify_signed`, then
     /// the wired [`crate::broadcast::Broadcaster`]. The runtime guard is
     /// dropped before the `.await` (never held across it).
+    ///
+    /// P3-G-F2: the broadcaster is fetched BEFORE `prepare_confirm`, so a
+    /// send that cannot go out (no broadcaster wired) signs and saves
+    /// nothing — the draft survives and no change-address row lands in the
+    /// ledger. On mainnet the CLI now wires the embedded seeds by default,
+    /// so this error names `--connect` (the regtest path without it).
     pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
+        let pw = password.to_string().into_bytes();
         let (tx, b) = crate::core::with_runtime(|rt| {
-            let pw = password.to_string().into_bytes();
-            let tx = crate::send::prepare_confirm(rt, draft, &pw)?;
+            // Unlock first: a wrong password fails with the frozen
+            // `WrongPassword` before any other check.
+            rt.unlock(&pw)?;
+            // Draft lookup before the broadcaster check (P3-G-F2): an
+            // unknown draft keeps its `UnknownDraft` error even on an
+            // unwired core. Same in-memory predicate `prepare_confirm`
+            // applies (`rt.drafts` is the per-session draft map).
+            if !rt.drafts.contains_key(&draft) {
+                return Err(CoreError::UnknownDraft);
+            }
+            // Broadcaster before signing (P3-G-F2): fail closed on the
+            // missing broadcaster instead of consuming the draft.
             let b = crate::send::broadcaster_of(rt).ok_or_else(|| {
-                CoreError::Other("no broadcaster wired (call rl_core::set_broadcaster)".into())
+                CoreError::Other(
+                    "no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)"
+                        .into(),
+                )
             })?;
+            let tx = crate::send::prepare_confirm(rt, draft, &pw)?;
             Ok((tx, b))
         })?;
         b.broadcast(&tx).await
@@ -679,6 +700,178 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_primitives::hash::Hash256;
+    use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+    use rl_wallet::ledger::{Ledger, LedgerEvent};
+    use std::path::{Path, PathBuf};
+
+    /// P3-G-F2 helpers mirror `tests/send.rs` (a separate test crate, so
+    /// its helpers are not importable here). Test helpers panic on failure
+    /// (clippy.toml intent).
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    mod f2 {
+        use super::*;
+
+        fn fresh_dir(tag: &str) -> PathBuf {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let d =
+                std::env::temp_dir().join(format!("rl-api-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        /// The wallet's ledger file (B1 layout: `<data>/<chain>/wallets/<name>.sqlite`).
+        fn ledger_path(data_dir: &Path) -> PathBuf {
+            data_dir.join("regtest").join("wallets").join("w.sqlite")
+        }
+
+        /// A synthetic funding tx paying `addr` (P2PKH) — feeds the ledger
+        /// without a node.
+        fn synthetic_funding(addr: &Address, amount_sats: u64) -> RawTx {
+            let h160 = match addr {
+                Address::P2pkh(h) => *h,
+                other => panic!("P2PKH-only test: {other:?}"),
+            };
+            let mut script = vec![0x76u8, 0xa9, 0x14];
+            script.extend_from_slice(h160.as_bytes());
+            script.push(0x88);
+            script.push(0xac);
+            RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![TxOut {
+                    value: amount_sats,
+                    script,
+                }],
+                nlocktime: 0,
+                extra_payload: vec![],
+            }
+        }
+
+        /// Record `tx` in the wallet ledger as mined at `height` (plus a
+        /// tip covering it) so coinselect can spend it.
+        fn feed_ledger(data_dir: &Path, tx: &RawTx, height: u64, block_hash: Hash256) {
+            let path = ledger_path(data_dir);
+            let mut ledger = Ledger::open(&path, rl_primitives::network::Params::REGTEST)
+                .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: tx.clone(),
+                    height,
+                    block_hash,
+                })
+                .unwrap_or_else(|e| panic!("apply Mined: {e}"));
+            ledger
+                .apply(&LedgerEvent::Tip {
+                    height,
+                    pow_verified_through: height,
+                    chainlocked_height: None,
+                })
+                .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+        }
+
+        #[tokio::test]
+        async fn confirm_without_broadcaster_saves_nothing() {
+            // P3-G-F2 decision 7: a confirm that cannot broadcast must not
+            // sign and save anything — no change-address row, no internal
+            // counter bump, and the draft survives the retry.
+            let dir = fresh_dir("noinfo");
+            let core = Core::start(CoreConfig {
+                data_dir: dir.clone(),
+                network: Chain::Regtest,
+                peer_limit: 8,
+                socks5: None,
+                electrum_enabled: false,
+                electrum_servers: vec![],
+                paranoid: false,
+            })
+            .unwrap_or_else(|e| panic!("Core::start: {e}"));
+            core.create_wallet(CreateWallet {
+                name: "w".into(),
+                password: SecretString::new("pw".to_string()),
+                passphrase: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+            let addr = core.receive_address(None).await;
+            feed_ledger(
+                &dir,
+                &synthetic_funding(&addr, 1_000_000_000),
+                100,
+                Hash256::of(b"synthetic-block"),
+            );
+            let dest = core.receive_address(None).await;
+            let draft = core
+                .draft_send(SendRequest {
+                    to: dest,
+                    amount_sats: 1_000_000,
+                    label: None,
+                    fee_rate_sats_per_vb: None,
+                    future: None,
+                })
+                .await
+                .unwrap_or_else(|e| panic!("draft_send: {e}"));
+
+            // No broadcaster wired: the typed error names --connect...
+            let e = core
+                .confirm(draft.id, SecretString::new("pw".to_string()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.contains("no broadcaster wired")),
+                "unexpected error: {e:?}"
+            );
+
+            // ...and nothing was saved: no change-address row, no internal
+            // counter.
+            let conn = rusqlite::Connection::open(ledger_path(&dir))
+                .unwrap_or_else(|e| panic!("open ledger: {e}"));
+            let rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM addresses WHERE chain = 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(
+                rows, 0,
+                "no-broadcaster confirm must not persist a change address"
+            );
+            let counter: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'counter/0/internal'",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            assert!(
+                counter.is_none(),
+                "no-broadcaster confirm must not bump the internal counter: {counter:?}"
+            );
+
+            // The draft survived: the retry fails on the broadcaster again,
+            // not UnknownDraft.
+            let e = core
+                .confirm(draft.id, SecretString::new("pw".to_string()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.contains("no broadcaster wired")),
+                "draft should have survived the failed confirm: {e:?}"
+            );
+
+            core.shutdown().await;
+        }
+    }
 
     #[test]
     fn core_error_display_never_leaks_secrets() {

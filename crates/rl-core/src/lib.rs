@@ -37,6 +37,12 @@ pub use crate::spv::set_spv_side;
 /// endpoint list means the embedded mainnet seeds.
 pub use crate::live::wire_live_side;
 
+/// Built-in seed endpoints for `chain` (mainnet: the committed
+/// `seeds/mainnet.json`, 10226 entries only; other chains: none) — the
+/// same list [`wire_live_side`] dials when given an empty list. The CLI
+/// builds its default broadcaster from these on mainnet (P3-G-F2).
+pub use rl_spv::live::embedded_seeds;
+
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks → ChainLock
 /// → scan → mempool → steady state).
 pub use crate::spv::spv_startup;

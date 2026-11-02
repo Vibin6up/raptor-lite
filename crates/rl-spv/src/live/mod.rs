@@ -529,6 +529,40 @@ fn pinned_height(height: u64, live: bool) -> Option<u64> {
     live.then_some(height)
 }
 
+/// The embedded seeds for `chain` (mainnet: the committed
+/// `seeds/mainnet.json`, 10226 entries only; other chains: none).
+/// Re-exported through `rl-core` (`rl_core::embedded_seeds`) so the CLI
+/// can wire a broadcaster on mainnet without `--connect` (P3-G-F2).
+pub fn embedded_seeds(chain: Chain) -> Vec<Endpoint> {
+    match chain {
+        Chain::Mainnet => {
+            let v: serde_json::Value = match serde_json::from_str(EMBEDDED_SEEDS) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("live: embedded seeds unreadable: {e}");
+                    return Vec::new();
+                }
+            };
+            v.get("seeds")
+                .and_then(|s| s.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|s| {
+                    let host = s.get("host")?.as_str()?.to_string();
+                    let port = s.get("port")?.as_u64()? as u16;
+                    (host.is_empty() || port != MAINNET_P2P_PORT)
+                        .then(|| {
+                            eprintln!("live: skipping embedded seed {host}:{port} (10226 only)")
+                        })
+                        .is_none()
+                        .then(|| Endpoint::new(host, port))
+                })
+                .collect()
+        }
+        Chain::Regtest => Vec::new(),
+    }
+}
+
 impl LiveNet {
     /// Build the side over `chain_dir` (the directory holding
     /// `chain.sqlite` + `headers.dat`, created if absent) and the given
@@ -549,7 +583,7 @@ impl LiveNet {
         ));
         let params = Params::for_chain(chain);
         let eps = if endpoints.is_empty() {
-            Self::embedded_seeds(chain)
+            embedded_seeds(chain)
         } else {
             endpoints
                 .into_iter()
@@ -583,38 +617,6 @@ impl LiveNet {
             endpoints: eps,
             ban_hook: Arc::new(RecordedBans::default()),
         })
-    }
-
-    /// The embedded seeds for `chain` (mainnet: the committed
-    /// `seeds/mainnet.json`, 10226 entries only; other chains: none).
-    fn embedded_seeds(chain: Chain) -> Vec<Endpoint> {
-        match chain {
-            Chain::Mainnet => {
-                let v: serde_json::Value = match serde_json::from_str(EMBEDDED_SEEDS) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("live: embedded seeds unreadable: {e}");
-                        return Vec::new();
-                    }
-                };
-                v.get("seeds")
-                    .and_then(|s| s.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| {
-                        let host = s.get("host")?.as_str()?.to_string();
-                        let port = s.get("port")?.as_u64()? as u16;
-                        (host.is_empty() || port != MAINNET_P2P_PORT)
-                            .then(|| {
-                                eprintln!("live: skipping embedded seed {host}:{port} (10226 only)")
-                            })
-                            .is_none()
-                            .then(|| Endpoint::new(host, port))
-                    })
-                    .collect()
-            }
-            Chain::Regtest => Vec::new(),
-        }
     }
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header

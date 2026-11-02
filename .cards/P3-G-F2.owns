@@ -1,0 +1,8 @@
+# P3-G-F2 — rl-cli send must broadcast on mainnet
+crates/rl-cli/src/cli.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/lib.rs
+tools/suites/mainnet-spend.sh
+.cards/P3-G-F2.accept
