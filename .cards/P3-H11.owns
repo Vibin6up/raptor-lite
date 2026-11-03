@@ -1,0 +1,13 @@
+# P3-H11 — bounded decoder allocations; chain lookup without panic (Fable F21, F19)
+
+crates/rl-p2p/src/mn.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/pmt.rs
+crates/rl-p2p/tests/alloc_bounds.rs
+crates/rl-spv/src/chainlock/mod.rs
+crates/rl-spv/src/chain/header_chain.rs
+# retry notes (deleted before the final commit)
+RETRY-NOTES-p3-h-decode.md
+# the owns file itself
+.cards/P3-H11.owns
