@@ -1065,14 +1065,8 @@ fn h3_run(
     hasher: Arc<dyn PowHasher>,
     drain_floor: Duration,
 ) -> rl_spv::sync::SyncReport {
-    let chain = h3_chain(base, tip);
+    let chain = Arc::new(h3_chain(base, tip));
     let table = h3_cps(&chain, base);
-    let mut store = Store::open_cold(dir, base).unwrap();
-    let resume = if store.dat.is_empty() {
-        None
-    } else {
-        store.dat.tip_height()
-    };
     let pool = AuditPool::with_threads(2, hasher).expect("audit pool builds");
     let policy = PowPolicy::new(
         PolicyEngine::new(false),
@@ -1080,13 +1074,45 @@ fn h3_run(
         Arc::new(RecordingBan::default()),
     )
     .unwrap();
+    h3_run_with(
+        h3_params(newest_cp),
+        base,
+        tip,
+        dir,
+        policy,
+        &chain,
+        &table,
+        drain_floor,
+    )
+}
+
+/// [`h3_run`] with explicit `params` and an externally built `policy`: its
+/// audit pool may be shared across passes (the pool outlives `run_inner` —
+/// P3-H3-F1's same-pool test).
+#[allow(clippy::too_many_arguments)] // test harness seam: one arg per pass input
+fn h3_run_with(
+    params: NetworkParams,
+    base: u64,
+    tip: u64,
+    dir: &std::path::Path,
+    policy: PowPolicy,
+    chain: &Arc<Vec<BlockHeader>>,
+    table: &CheckpointTable,
+    drain_floor: Duration,
+) -> rl_spv::sync::SyncReport {
+    let mut store = Store::open_cold(dir, base).unwrap();
+    let resume = if store.dat.is_empty() {
+        None
+    } else {
+        store.dat.tip_height()
+    };
     let fetcher = H3Fetcher {
         base,
-        chain: Arc::new(chain),
+        chain: Arc::clone(chain),
     };
-    let genesis = fetcher.chain[0].hash();
-    let mut driver = SyncDriver::with_fetcher(h3_params(newest_cp), policy, fetcher, genesis)
-        .with_drain_floor(drain_floor);
+    let genesis = chain[0].hash();
+    let mut driver =
+        SyncDriver::with_fetcher(params, policy, fetcher, genesis).with_drain_floor(drain_floor);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1096,7 +1122,7 @@ fn h3_run(
             &h3_endpoints(),
             &h3_tips(tip),
             &RunRequest {
-                cps_override: Some(&table),
+                cps_override: Some(table),
                 mode: SyncMode::Base(base),
                 resume_from: resume,
                 deadline: None,
@@ -1256,4 +1282,88 @@ fn nonzero_base_store_audit_mark_works() {
         "requeue spans (base, tip] — the mark sat at the base"
     );
     assert_eq!(r2.pow_audited_through, TIP);
+}
+
+/// P3-H3-R note 2 (P3-H3-F1): step 3b requeued stored headers with fresh
+/// batch ids even when the pool still held them from a previous pass whose
+/// drain timed out — the pool dedups by batch id only, so the same heights
+/// would be audited twice and the drain deadline would stretch. The
+/// requeue now skips heights the pool still holds: a timed-out drain
+/// followed by a second pass on the same pool queues each height once.
+#[test]
+fn same_pool_second_pass_queues_each_height_once() {
+    const TIP: u64 = 1000;
+    // The tip window shrinks to 4 headers: pass 2's requeue (and the
+    // 50 ms/item drain cap) then covers just the 4 window heights, while
+    // pass 1's timed-out drain leaves the 996 audit-class headers live in
+    // the shared pool — the window size does not change the behaviour.
+    let params = NetworkParams {
+        newest_checkpoint_height: 0,
+        tip_window: 4,
+        ..P
+    };
+    let dir = h3_tmp_dir("same-pool");
+    let chain = Arc::new(h3_chain(0, TIP));
+    let table = h3_cps(&chain, 0);
+    // Pass 1's pool hangs every audit after the 4-header gate (HangAfter's
+    // threshold = the gate's hash count), so its drain times out with all
+    // 996 audit-class headers still live; pass 2 reuses the same pool.
+    let pool = AuditPool::with_threads(2, Arc::new(HangAfter::new(4))).expect("audit pool builds");
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        pool,
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+    let r1 = h3_run_with(
+        params,
+        0,
+        TIP,
+        &dir,
+        policy.clone(),
+        &chain,
+        &table,
+        Duration::from_millis(250),
+    );
+    assert_eq!(
+        r1.audit.queued,
+        TIP - 4,
+        "every out-of-window header queued"
+    );
+    assert!(
+        r1.audit.unfinished > 0,
+        "the 250 ms floor ran out while audits were still queued ({} passed)",
+        r1.audit.passed
+    );
+    assert_eq!(
+        r1.pow_audited_through, 0,
+        "the mark sits below the lowest unfinished audit"
+    );
+    // Pass 2 on the same pool: the 996 heights are still live there, so
+    // step 3b requeues only the 4 window heights — each height is queued
+    // exactly once across both passes.
+    let r2 = h3_run_with(
+        params,
+        0,
+        TIP,
+        &dir,
+        policy.clone(),
+        &chain,
+        &table,
+        Duration::from_millis(250),
+    );
+    assert_eq!(
+        r2.audit.queued, 4,
+        "heights still live in the pool are not requeued — new items only"
+    );
+    assert_eq!(
+        r1.audit.queued + r2.audit.queued,
+        TIP,
+        "each stored height queued exactly once"
+    );
+    assert!(
+        r2.audit.unfinished > 0,
+        "the hung pool still holds pass 1's audits ({} passed)",
+        r2.audit.passed
+    );
 }

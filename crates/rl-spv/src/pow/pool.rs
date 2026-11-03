@@ -19,7 +19,7 @@
 //! failed verification, [`crate::pow::verify::PowPolicy`] fires that peer's ban
 //! hook (the P2-A1 seam — this crate only depends on the trait).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -100,9 +100,11 @@ struct LiveBatch {
     /// [`AuditPool::drop_range`] overlap).
     lo: u64,
     hi: u64,
-    /// Item count (for [`AuditPool::live_items`] — the drain's unfinished
-    /// count, P3-H2).
-    len: usize,
+    /// Exact heights held by this batch (for [`AuditPool::live_items`] —
+    /// the drain's unfinished count, P3-H2 — and [`AuditPool::live_heights`]:
+    /// the driver's stale-audit requeue skips heights the pool still holds,
+    /// P3-H3-F1).
+    heights: BTreeSet<u64>,
     /// Set by [`AuditPool::drop_range`]; the running job stops at the next
     /// item boundary and never publishes a result.
     cancel: AtomicBool,
@@ -199,16 +201,18 @@ impl AuditPool {
         }
         let mut lo = u64::MAX;
         let mut hi = 0u64;
+        let mut heights: BTreeSet<u64> = BTreeSet::new();
         for it in &items {
             lo = lo.min(it.height);
             hi = hi.max(it.height);
+            heights.insert(it.height);
         }
         inner.live.insert(
             id,
             Arc::new(LiveBatch {
                 lo,
                 hi,
-                len: items.len(),
+                heights,
                 cancel: AtomicBool::new(false),
             }),
         );
@@ -309,7 +313,7 @@ impl AuditPool {
     /// the audit drain's unfinished count (P3-H2).
     pub fn live_items(&self) -> usize {
         let inner = lock(&self.state);
-        inner.live.values().map(|b| b.len).sum()
+        inner.live.values().map(|b| b.heights.len()).sum()
     }
 
     /// Lowest height among live items — `None` when the pool is idle
@@ -317,6 +321,20 @@ impl AuditPool {
     pub fn lowest_live_height(&self) -> Option<u64> {
         let inner = lock(&self.state);
         inner.live.values().map(|b| b.lo).min()
+    }
+
+    /// Every height still live in the pool (queued, not yet settled),
+    /// sorted ascending (P3-H3-F1): the driver's stale-audit requeue
+    /// (step 3b) skips these — the pool dedups by batch id only, so fresh
+    /// ids for the same heights would audit them twice and stretch the
+    /// drain deadline.
+    pub fn live_heights(&self) -> Vec<u64> {
+        let inner = lock(&self.state);
+        let mut out: BTreeSet<u64> = BTreeSet::new();
+        for batch in inner.live.values() {
+            out.extend(batch.heights.iter().copied());
+        }
+        out.into_iter().collect()
     }
 
     /// Take every completed (uncancelled) outcome, completion order.
@@ -338,7 +356,7 @@ fn inner_live_id(state: &Mutex<Inner>, id: u64) -> Arc<LiveBatch> {
         Arc::new(LiveBatch {
             lo: 0,
             hi: 0,
-            len: 0,
+            heights: BTreeSet::new(),
             cancel: AtomicBool::new(true),
         })
     })

@@ -732,11 +732,12 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // A previous run's drain may have left Audit-class headers
         // unfinished: its persisted mark (meta `pow_audited_through`) sits
         // below the lowest of them. Re-audit every stored header above the
-        // mark — at or below the store base nothing is stored, and at or
-        // below the newest checkpoint the coverage is the checkpoint
-        // table's job (never unverified). The drain below settles them (or
-        // times out again, leaving the mark put); a failure among them
-        // rolls back exactly like the drain's (below).
+        // mark that the pool does not already hold (P3-H3-F1) — at or
+        // below the store base nothing is stored, and at or below the
+        // newest checkpoint the coverage is the checkpoint table's job
+        // (never unverified). The drain below settles them (or times out
+        // again, leaving the mark put); a failure among them rolls back
+        // exactly like the drain's (below).
         let mark = get_meta(store.db(), "pow_audited_through")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
@@ -744,8 +745,20 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             .max(self.params.newest_checkpoint_height)
             .max(store.dat.base_height());
         if lo < local {
+            // P3-H3-R note 2 (P3-H3-F1): a previous pass's timed-out drain
+            // may have left headers still settling in the pool. The pool
+            // dedups by batch id only, so fresh ids for the same heights
+            // would audit them twice and stretch this pass's drain deadline
+            // (50 ms per queued header). Skip what the pool still holds;
+            // count only the new items toward the deadline.
+            let live: BTreeSet<u64> = self.policy.live_heights().into_iter().collect();
             let mut requeue: Vec<AuditItem> = Vec::new();
+            let mut skipped_live = 0usize;
             for h in (lo + 1)..=local {
+                if live.contains(&h) {
+                    skipped_live += 1;
+                    continue; // still settling in the pool from an earlier pass
+                }
                 let hdr = store
                     .read_header(h)
                     .ok_or_else(|| SyncError::Store(format!("missing header at {h}")))?;
@@ -763,16 +776,19 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                     peer: "store".to_string(),
                 });
             }
-            for chunk in requeue.chunks(64) {
-                let _ = self.policy.audit(audit_seq, chunk.to_vec());
-                audit_seq += 1;
+            if !requeue.is_empty() {
+                for chunk in requeue.chunks(64) {
+                    let _ = self.policy.audit(audit_seq, chunk.to_vec());
+                    audit_seq += 1;
+                }
+                audit_queued += requeue.len() as u64;
+                eprintln!(
+                    "sync: requeuing {} stored header(s) above the audited mark \
+                     ({mark}) for background PoW ({} still live in the pool, skipped)",
+                    requeue.len(),
+                    skipped_live
+                );
             }
-            audit_queued += requeue.len() as u64;
-            eprintln!(
-                "sync: requeuing {} stored header(s) above the audited mark \
-                 ({mark}) for background PoW",
-                requeue.len()
-            );
         }
         if local < target {
             progress.transition_to(SyncPhase::HeaderSync);
