@@ -44,9 +44,9 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, RestoreSource,
-        RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase, TxStatus,
-        TxSummary, WalletInfo,
+        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery,
+        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase,
+        TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -137,6 +137,8 @@ pub enum Cmd {
     Sync(SyncArgs),
     /// Print the RTM balances (confirmed / unconfirmed / future-locked).
     Balance(BalanceArgs),
+    /// List per-asset holdings (id, name, decimals, amount, unique ranges).
+    Assets(AssetsArgs),
     /// Print the wallet's transaction history.
     History(HistoryArgs),
     /// Print the next unused receive address (v1 name; `address` stays).
@@ -254,6 +256,14 @@ pub struct SyncArgs {
 
 #[derive(Args, Debug)]
 pub struct BalanceArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `assets`: per-asset holdings (spec 06) — one row per held asset.
+#[derive(Args, Debug)]
+pub struct AssetsArgs {
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -392,6 +402,7 @@ fn dispatch(cli: &Cli) -> i32 {
         // v1 (card P3-B4-4).
         Cmd::Sync(a) => cmd_sync(cli, a),
         Cmd::Balance(a) => cmd_balance(cli, a),
+        Cmd::Assets(a) => cmd_assets(cli, a),
         Cmd::History(a) => cmd_history(cli, a),
         Cmd::Receive(a) => cmd_receive(cli, a),
         Cmd::Send(a) => cmd_send(cli, a),
@@ -1501,6 +1512,131 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     EXIT_OK
 }
 
+/// An asset's base-unit amount in the asset's decimals. Core's display scale
+/// (QT `assetsdialog` + `validateAmount`): the value is `base / 1e8`, shown
+/// with `decimals` digits after the point, so the smallest unit is
+/// `10^(8-decimals)` base. Unknown decimals (metadata not yet resolved —
+/// P4-A3) render the raw base integer.
+fn asset_amount(base: i64, decimals: Option<u8>) -> String {
+    let Some(d) = decimals else {
+        // Unknown decimals (metadata not yet resolved): raw base integer.
+        return base.to_string();
+    };
+    let d = d as usize;
+    let sign = if base < 0 { "-" } else { "" };
+    let b = base.unsigned_abs();
+    // value = base / 1e8 (Core's RTM-scale unit); `decimals` digits follow.
+    if d == 0 {
+        return format!("{sign}{}", b / 100_000_000u64);
+    }
+    let total = b / 10u64.pow((8 - d) as u32); // value × 10^d
+    let scale = 10u64.pow(d as u32);
+    format!(
+        "{sign}{}.{:0width$}",
+        total / scale,
+        total % scale,
+        width = d
+    )
+}
+
+/// The flat `[start, end, …]` unique-range pairs (end exclusive) in human
+/// form: each range as an inclusive `start-last`; a single id is just the id.
+fn format_ranges(flat: &[u64]) -> String {
+    let mut parts = Vec::with_capacity(flat.len() / 2);
+    for chunk in flat.chunks_exact(2) {
+        let (s, e) = (chunk[0], chunk[1]);
+        if e > s {
+            let last = e - 1;
+            parts.push(if last == s {
+                s.to_string()
+            } else {
+                format!("{s}-{last}")
+            });
+        }
+    }
+    parts.join(", ")
+}
+
+/// One asset row as a JSON object (spec 06). `name`/`decimals` are `null`
+/// until metadata is resolved (P4-A3); `amount` is the formatted string and
+/// `amount_base` the raw base units.
+fn asset_json(ab: &AssetBalance) -> Value {
+    json!({
+        "id": ab.asset_id,
+        "name": ab.meta.as_ref().map(|m| m.name.as_str()),
+        "decimals": ab.meta.as_ref().map(|m| m.decimals),
+        "unique": ab.meta.as_ref().map(|m| m.unique).unwrap_or(false),
+        "amount": asset_amount(ab.balance, ab.meta.as_ref().map(|m| m.decimals)),
+        "amount_base": ab.balance,
+        "unique_ids": ab.unique_ids,
+    })
+}
+
+/// `assets`: per-asset holdings (spec 06) through `Core::assets`. One row
+/// per held asset — the id, name/decimals when metadata is resolved (else
+/// "unknown"), the amount in the asset's decimals, and the merged unique-id
+/// ranges. No wallet means an empty list — the API has no error channel for
+/// this read.
+fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let assets = match guard.run(|c, rt| rt.block_on(c.assets())) {
+        Ok(list) => list,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if assets.is_empty() {
+        if a.json {
+            print_json_line(&json!({ "ok": true, "assets": [] }));
+        } else {
+            println!("no assets");
+        }
+        return EXIT_OK;
+    }
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "assets": assets.iter().map(asset_json).collect::<Vec<_>>(),
+        }));
+    } else {
+        for ab in &assets {
+            let name = ab
+                .meta
+                .as_ref()
+                .map(|m| m.name.as_str())
+                .unwrap_or("unknown");
+            let decimals = match ab.meta.as_ref().map(|m| m.decimals) {
+                Some(d) => d.to_string(),
+                None => "unknown".to_string(),
+            };
+            let amount = asset_amount(ab.balance, ab.meta.as_ref().map(|m| m.decimals));
+            println!("{}", ab.asset_id);
+            println!("  name:     {name}");
+            println!("  decimals: {decimals}");
+            println!("  amount:   {amount}");
+            if !ab.unique_ids.is_empty() {
+                println!("  ranges:   {}", format_ranges(&ab.unique_ids));
+            }
+        }
+    }
+    EXIT_OK
+}
+
 /// `history`: the ledger's tx rows through `Core::history` (no wallet ->
 /// empty list, per the frozen API). Human mode: one row per line; strict
 /// JSON: one object with a `transactions` array.
@@ -1921,6 +2057,38 @@ mod tests {
         assert_eq!(rtm(50_000_000), "0.50000000");
         assert_eq!(rtm(123_456_789), "1.23456789");
         assert_eq!(rtm(200_000_000), "2.00000000");
+    }
+
+    /// `asset_amount` follows Core's display scale (value = base/1e8 with
+    /// `decimals` digits after the point); unknown decimals render raw base.
+    #[test]
+    fn asset_amount_scales_to_the_assets_decimals() {
+        // decimals=4: value = base/1e8 with 4 digits (25.5 → "25.5000").
+        assert_eq!(asset_amount(2_550_000_000, Some(4)), "25.5000");
+        assert_eq!(asset_amount(10_000_000_000, Some(4)), "100.0000");
+        // decimals=2 (the NFT default): 1e10 base = 100 whole.
+        assert_eq!(asset_amount(10_000_000_000, Some(2)), "100.00");
+        // decimals=0: whole coins only.
+        assert_eq!(asset_amount(10_000_000_000, Some(0)), "100");
+        // Unknown decimals (None) → raw base integer (0 stays "0").
+        assert_eq!(asset_amount(2_550_000_000, None), "2550000000");
+        assert_eq!(asset_amount(0, None), "0");
+        // Zero at known decimals keeps the decimal width.
+        assert_eq!(asset_amount(0, Some(4)), "0.0000");
+        // A sub-whole amount at 4 decimals (0.0001 = 10^4 base).
+        assert_eq!(asset_amount(10_000, Some(4)), "0.0001");
+    }
+
+    /// `format_ranges` renders flat `[start,end,…]` pairs (end exclusive) as
+    /// inclusive `start-last`; a lone id is just the id; empty pairs drop.
+    #[test]
+    fn format_ranges_renders_inclusive_pairs() {
+        assert_eq!(format_ranges(&[0, 100]), "0-99");
+        assert_eq!(format_ranges(&[0, 1]), "0");
+        assert_eq!(format_ranges(&[0, 100, 250, 300]), "0-99, 250-299");
+        assert_eq!(format_ranges(&[]), "");
+        // A zero-length pair (start == end) contributes nothing.
+        assert_eq!(format_ranges(&[7, 7]), "");
     }
 
     #[test]

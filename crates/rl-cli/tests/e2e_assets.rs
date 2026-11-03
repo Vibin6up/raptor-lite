@@ -1,0 +1,609 @@
+//! Live regtest E2E for the `rl-cli assets` command (card P4-B2-2).
+//!
+//! Drives the built `rl-cli` binary against a live regtest harness
+//! (`tools/regtest`) with the operator flow PLAN §9.3 prescribes
+//! (`--network regtest --connect <harness node p2p ports>`). One scenario
+//! (the asset flow), in order:
+//!
+//! 1. Fresh wallet; `receive` → `fund` 10 RTM (full mode: IS-locked) →
+//!    `sync`; the confirmed RTM balance is 10 RTM.
+//! 2. The harness creates a FUNGIBLE asset (decimals 4) and a UNIQUE
+//!    (`--nft`) asset, mints each, and sends both to the wallet address.
+//!    Each step is mined by the faucet (`mine_until_confirmed` inside the
+//!    verb); the wallet learns the asset coins on the next `sync`.
+//! 3. `assets --json` reports exactly two assets — matched by the creation
+//!    txid (`asset_id` is the create txid, cf. `rl-primitives::script.rs`
+//!    `VECTOR_ASSET_ID`) — with the right base-unit amounts and unique-id
+//!    ranges: the fungible hold is 25.5 whole units (2.55e9 base, no
+//!    ranges); the unique hold is the minted batch (1e10 base, ids 0..100
+//!    → the merged range `[0, 100)`).
+//! 4. The RTM balance is unchanged by the asset receives: asset outputs
+//!    carry 0 RTM and the special-tx fee is paid by the faucet, so the
+//!    confirmed RTM stays at the 10 RTM fund.
+//!
+//! Harness resolution and the skip-if-no-harness contract mirror
+//! `e2e_regtest.rs`: `$RL_REGTEST_ENV` if set, else the harness default
+//! path; no env json (or a dead node) prints `SKIP (no harness)` and
+//! passes — bring one up with `cargo xtask regtest up`.
+//!
+//! PLAN §4.3 keeps this test crate on `rl-cli`'s own deps only (no
+//! `rl-spv`/`rl-p2p`): wallet-side observation goes through the binary
+//! (`create`, `receive`, `sync --connect`, `balance`, `assets`) and
+//! harness-side action through `cargo xtask regtest` verbs.
+
+// Clippy's `allow-unwrap-in-tests` (clippy.toml) only recognises
+// `#[cfg(test)]` code, not this integration-test crate. The file-level
+// allow restores that policy (same as e2e_regtest.rs).
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use assert_cmd::Command;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const PASSWORD: &str = "e2e-vault";
+/// Faucet funding per receive (RTM, decimal string for the `fund` verb).
+const FUND_RTM: &str = "10";
+/// `sync --timeout` cap for a live harness convergence.
+const SYNC_TIMEOUT: &str = "180s";
+
+// ---------------------------------------------------------------------------
+// harness plumbing (mirrors e2e_regtest.rs)
+
+/// Repo root (this file lives in `crates/rl-cli/tests/`).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The env json path: `$RL_REGTEST_ENV` or the harness default.
+fn env_json_path() -> PathBuf {
+    if let Ok(p) = std::env::var("RL_REGTEST_ENV")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    repo_root()
+        .join("tools")
+        .join("regtest")
+        .join("regtest-env.json")
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    idx: usize,
+    role: String,
+    p2p_port: u16,
+    rpc_port: u16,
+    rpc_user: String,
+    rpc_password: String,
+}
+
+/// Parse the env json (schema: `tools/regtest/rl_env.py write_env_json`).
+fn load_env() -> Result<(Vec<Node>, u64), String> {
+    let path = env_json_path();
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("no regtest env ({path:?}): {e} — run `cargo xtask regtest up`"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("bad env json: {e}"))?;
+    let mut nodes = Vec::new();
+    for n in v["nodes"].as_array().ok_or("env json: no nodes")? {
+        nodes.push(Node {
+            idx: n["idx"].as_u64().unwrap_or(0) as usize,
+            role: n["role"].as_str().unwrap_or_default().to_string(),
+            p2p_port: n["p2p_port"].as_u64().ok_or("env json: p2p_port")? as u16,
+            rpc_port: n["rpc_port"].as_u64().ok_or("env json: rpc_port")? as u16,
+            rpc_user: n["rpc_user"].as_str().unwrap_or_default().to_string(),
+            rpc_password: n["rpc_password"].as_str().unwrap_or_default().to_string(),
+        });
+    }
+    nodes.sort_by_key(|n| n.idx);
+    if nodes.is_empty() {
+        return Err("env json: zero nodes".into());
+    }
+    let mocktime = v["mocktime"].as_u64().ok_or("env json: no mocktime")?;
+    Ok((nodes, mocktime))
+}
+
+/// One JSON-RPC call against a node (credentials from the env json).
+/// Returns the `result` field; an RPC error (or transport failure) is an
+/// `Err`.
+fn rpc(node: &Node, method: &str, params: Value) -> Result<Value, String> {
+    let body = json!({ "method": method, "params": params });
+    let out = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-S",
+            "--max-time",
+            "60",
+            "-u",
+            &format!("{}:{}", node.rpc_user, node.rpc_password),
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &body.to_string(),
+            &format!("http://127.0.0.1:{}", node.rpc_port),
+        ])
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "rpc {method} on node {}: curl failed: {}",
+            node.idx,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "rpc {method} on node {}: bad reply ({e}): {}",
+            node.idx,
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })?;
+    if v.get("error").is_some_and(|e| !e.is_null()) {
+        return Err(format!("rpc {method} on node {}: {}", node.idx, v["error"]));
+    }
+    Ok(v["result"].clone())
+}
+
+/// `cargo xtask regtest <verb…>` from the repo root.
+fn xtask(verb: &[&str]) -> (i32, String, String) {
+    let mut args = vec!["run", "-q", "-p", "xtask", "--", "regtest"];
+    args.extend_from_slice(verb);
+    let out = std::process::Command::new("cargo")
+        .args(&args)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Run an xtask regtest verb that must succeed.
+fn xtask_ok(verb: &[&str]) -> String {
+    let (code, out, err) = xtask(verb);
+    assert_eq!(
+        code, 0,
+        "xtask regtest {verb:?} failed:\nstdout: {out}\nstderr: {err}"
+    );
+    out
+}
+
+/// Advance the mocked clock on every node.
+fn mocktime(secs: i64) {
+    xtask_ok(&["mocktime", &secs.to_string()]);
+}
+
+/// Mine `n` blocks (the harness `mine` verb; the faucet node mines).
+fn mine(n: i64) {
+    xtask_ok(&["mine", &n.to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// CLI plumbing (mirrors e2e_regtest.rs)
+
+/// The built `rl-cli` binary, hermetic (no ambient data-dir/password leak).
+fn cli(args: &[&str]) -> std::process::Output {
+    let mut c = Command::cargo_bin("rl-cli").expect("rl-cli binary is built by cargo test");
+    c.env_remove("RL_DATA_DIR");
+    c.env_remove("RL_VAULT_PASSWORD");
+    c.args(args);
+    c.output().unwrap()
+}
+
+/// `--json` stdout is strict: exactly one object on one line.
+fn json_stdout(out: &std::process::Output) -> Value {
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    serde_json::from_str(s.trim()).unwrap_or_else(|e| {
+        panic!("strict --json stdout is not one JSON object: {e}\nstdout: {s:?}");
+    })
+}
+
+/// A one-shot `sync --connect …` that must reach steady state (exit 0).
+fn sync(dir: &str, endpoints: &str) {
+    let out = cli(&[
+        "sync",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--connect",
+        endpoints,
+        "--timeout",
+        SYNC_TIMEOUT,
+        "--json",
+    ]);
+    eprintln!(
+        "[e2e-assets] sync --json: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "sync did not reach steady state:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("synced"), Some(&Value::Bool(true)), "{v}");
+}
+
+/// `receive --json` → the wallet address.
+fn receive(dir: &str) -> String {
+    let out = cli(&[
+        "receive",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "receive failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    v["address"]
+        .as_str()
+        .expect("receive json carries the address")
+        .to_string()
+}
+
+/// The confirmed RTM balance (sats) via `balance --json`.
+fn confirmed_sats(dir: &str) -> u64 {
+    let out = cli(&[
+        "balance",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "balance failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_stdout(&out)["confirmed_sats"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("balance json: {}", String::from_utf8_lossy(&out.stdout)))
+}
+
+/// `assets --json` → the `assets` array (one object per held asset).
+fn assets_list(dir: &str) -> Vec<Value> {
+    let out = cli(&[
+        "assets",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "assets failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_stdout(&out)["assets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "assets json has no array: {}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        })
+}
+
+/// Poll `sync` until the tip reports chainlocked (quorum signing runs on the
+/// mocked clock, so advance it before every run).
+fn wait_tip_chainlocked(dir: &str, endpoints: &str) {
+    for _ in 0..30 {
+        mocktime(3);
+        let out = cli(&[
+            "sync",
+            "--data-dir",
+            dir,
+            "--network",
+            "regtest",
+            "--connect",
+            endpoints,
+            "--timeout",
+            SYNC_TIMEOUT,
+            "--json",
+        ]);
+        assert!(
+            out.status.success(),
+            "sync during the chainlock wait failed (exit {:?}): stderr: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v = json_stdout(&out);
+        if v.get("synced") == Some(&Value::Bool(true)) && v["tip_chainlocked"] == Value::Bool(true)
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    panic!("tip not chainlocked after 30 syncs");
+}
+
+// ---------------------------------------------------------------------------
+// asset verb helpers
+
+/// Parse the send/create txid out of an asset-verb stdout line. `create-asset`
+/// and `mint-asset` print a bare `txid=<64hex>`; `send-asset` prints the raw
+/// RPC result as a Python dict repr — `txid={'txid': '<64hex>'}`. Scan after
+/// the LAST `txid=` marker for maximal hex runs and take the LAST run of >= 64
+/// chars: the dict form puts the key before the value, and the key `txid`
+/// itself contains hex digits (`d`), so a plain "first hex run" mis-parses it.
+fn parse_txid(out: &str) -> String {
+    let marker = "txid=";
+    let pos = out
+        .rfind(marker)
+        .unwrap_or_else(|| panic!("no txid= marker in asset-verb output:\n{out}"));
+    let rest = &out[pos + marker.len()..];
+    let mut runs: Vec<(usize, usize)> = Vec::new(); // (byte start, len)
+    let mut start: Option<usize> = None;
+    for (i, ch) in rest.char_indices() {
+        if ch.is_ascii_hexdigit() {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(s) = start.take() {
+            runs.push((s, i - s));
+        }
+    }
+    if let Some(s) = start {
+        runs.push((s, rest.len() - s));
+    }
+    for (s, len) in runs.into_iter().rev() {
+        if len >= 64 {
+            return rest[s..s + 64].to_string();
+        }
+    }
+    panic!("no 64-char txid after txid= in asset-verb output:\n{out}");
+}
+
+#[test]
+fn parse_txid_handles_bare_and_dict_forms() {
+    // create-asset / mint-asset print a bare `txid=<64hex>`.
+    let bare = "create-asset ok name=E2EFUN1 \
+                txid=019e2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8";
+    assert_eq!(
+        parse_txid(bare),
+        "019e2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8"
+    );
+    // send-asset prints the raw RPC result as a Python dict repr — run 2's
+    // exact failing output, with the 64-char asset id on an earlier line.
+    let dict = "[17:17:56] sent asset \
+                1c518007f917e976b4e739dee58fd47966d5d43bfd5c36ce8ca5acaf0502a93a x25.5 \
+                to yW3SZqWbk52PGSjmDdhvgSFXBLyNMkQzTH \
+                (txid={'txid': 'a4bdc183981ef192fa67a0176cd5c32bf387422ba8b57e4ee8d0476f73e9dcfb'})\n\
+                send-asset ok txid={'txid': 'a4bdc183981ef192fa67a0176cd5c32bf387422ba8b57e4ee8d0476f73e9dcfb'}";
+    assert_eq!(
+        parse_txid(dict),
+        "a4bdc183981ef192fa67a0176cd5c32bf387422ba8b57e4ee8d0476f73e9dcfb"
+    );
+}
+
+/// `create-asset NAME [--decimals D] [--nft] …` → the creation txid (the
+/// wallet's `asset_id`). The verb mines the create tx to confirmation.
+fn create_asset(name: &str, opts: &[&str]) -> String {
+    let mut verb = vec!["create-asset", name];
+    verb.extend_from_slice(opts);
+    let out = xtask_ok(&verb);
+    assert!(
+        out.contains("create-asset ok"),
+        "create-asset did not report ok:\n{out}"
+    );
+    parse_txid(&out)
+}
+
+/// `mint-asset ASSETID` (mint the distribution `amount` to the faucet).
+fn mint_asset(asset_id: &str) {
+    let out = xtask_ok(&["mint-asset", asset_id]);
+    assert!(out.contains("mint-asset ok"), "mint-asset:\n{out}");
+}
+
+/// `send-asset ASSETID QTY ADDRESS` → the send txid.
+fn send_asset(asset_id: &str, qty: &str, addr: &str) -> String {
+    let out = xtask_ok(&["send-asset", asset_id, qty, addr]);
+    assert!(out.contains("send-asset ok"), "send-asset:\n{out}");
+    parse_txid(&out)
+}
+
+/// Parse `fund ok txid=<64hex> instantlock=<bool>` from the verb stdout.
+fn parse_fund(out: &str) -> (String, bool) {
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("fund ok"))
+        .unwrap_or(out);
+    let mut txid = String::new();
+    let mut locked = false;
+    for tok in line.split_whitespace() {
+        if let Some(t) = tok.strip_prefix("txid=") {
+            txid = t.to_string();
+        } else if let Some(l) = tok.strip_prefix("instantlock=") {
+            locked = l.eq_ignore_ascii_case("true");
+        }
+    }
+    assert_eq!(txid.len(), 64, "fund stdout missing a 64-char txid: {line}");
+    (txid, locked)
+}
+
+// ---------------------------------------------------------------------------
+// the scenario
+
+/// The full asset flow against one live harness. Without a live env json the
+/// test prints `SKIP (no harness)` and passes.
+#[test]
+fn e2e_assets_flow() {
+    if !env_json_path().is_file() {
+        println!("SKIP (no harness)");
+        return;
+    }
+    let (nodes, _mocktime) = match load_env() {
+        Ok(v) => v,
+        Err(e) => {
+            println!("SKIP (no harness: {e})");
+            return;
+        }
+    };
+    // Liveness: node0 must answer. A stale env json is a skip, not a fail.
+    if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
+        println!("SKIP (no harness: node0 does not answer)");
+        return;
+    }
+
+    // Three smartnode P2P ports feed `--connect`.
+    let endpoints: Vec<String> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .take(3)
+        .map(|n| format!("127.0.0.1:{}", n.p2p_port))
+        .collect();
+    assert_eq!(endpoints.len(), 3, "the harness has five nodes: {nodes:?}");
+    let endpoints = endpoints.join(",");
+
+    // Fresh wallet data dir for this run (temp dirs are ours alone).
+    let dir_path = std::env::temp_dir().join(format!("rl-e2e-assets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_path);
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let dir = dir_path.to_str().unwrap();
+
+    // `create --json` prints the one-time mnemonic — never echo stdout.
+    let out = cli(&[
+        "create",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
+
+    // --- 1. fund 10 RTM (full mode: IS-locked) and confirm -----------------
+    let addr = receive(dir);
+    let out = xtask_ok(&["fund", &addr, FUND_RTM]);
+    let (_txid, locked) = parse_fund(&out);
+    assert!(locked, "full mode — the faucet fund must IS-lock: {out}");
+    sync(dir, &endpoints);
+    assert_eq!(
+        confirmed_sats(dir),
+        1_000_000_000,
+        "10 RTM credit after the first sync"
+    );
+
+    // --- 2. fungible asset: create (decimals 4) → mint → send 25.5 ---------
+    // Names are suffixed with the PID: the harness persists between runs and
+    // Core rejects a duplicate asset name, so each process mints fresh assets
+    // (the wallet data dir is per-PID too, so it only ever sees its own).
+    let pid = std::process::id();
+    let fungible_name = format!("E2EFUN{pid}");
+    let unique_name = format!("E2EUNQ{pid}");
+    println!("[e2e-assets] creating + minting + sending the fungible asset {fungible_name}");
+    let fungible_id = create_asset(&fungible_name, &["--decimals", "4"]);
+    mint_asset(&fungible_id);
+    send_asset(&fungible_id, "25.5", &addr);
+    sync(dir, &endpoints);
+
+    // --- 3. unique asset: create (--nft) → mint → send 100 -----------------
+    println!("[e2e-assets] creating + minting + sending the unique asset {unique_name}");
+    let unique_id = create_asset(&unique_name, &["--nft"]);
+    mint_asset(&unique_id);
+    send_asset(&unique_id, "100", &addr);
+    sync(dir, &endpoints);
+
+    // --- 4. `assets --json`: two assets, right amounts + ranges ------------
+    let assets = assets_list(dir);
+    assert_eq!(assets.len(), 2, "exactly two assets held:\n{assets:?}");
+
+    let fungible = assets
+        .iter()
+        .find(|a| a["id"] == Value::String(fungible_id.clone()))
+        .unwrap_or_else(|| panic!("fungible asset {fungible_id} not in assets:\n{assets:?}"));
+    assert_eq!(
+        fungible["amount_base"].as_i64(),
+        Some(2_550_000_000),
+        "25.5 whole units at decimals 4 = 2.55e9 base: {fungible}"
+    );
+    assert_eq!(
+        fungible["unique_ids"].clone(),
+        json!([]),
+        "a fungible hold has no unique ranges: {fungible}"
+    );
+
+    let unique = assets
+        .iter()
+        .find(|a| a["id"] == Value::String(unique_id.clone()))
+        .unwrap_or_else(|| panic!("unique asset {unique_id} not in assets:\n{assets:?}"));
+    assert_eq!(
+        unique["amount_base"].as_i64(),
+        Some(10_000_000_000),
+        "the minted unique batch = 1e10 base: {unique}"
+    );
+    assert_eq!(
+        unique["unique_ids"].clone(),
+        json!([0, 100]),
+        "the batch covers ids 0..100 (range [0,100)): {unique}"
+    );
+
+    // --- 5. RTM balance unchanged by the asset receives --------------------
+    assert_eq!(
+        confirmed_sats(dir),
+        1_000_000_000,
+        "asset outputs carry 0 RTM and the faucet pays the special fee — the wallet's confirmed RTM stays at the 10 RTM fund"
+    );
+
+    // --- 6. human-readable `assets` names both assets ----------------------
+    let out = cli(&["assets", "--data-dir", dir, "--network", "regtest"]);
+    assert!(
+        out.status.success(),
+        "assets (human) failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&fungible_id),
+        "fungible id in human output:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&unique_id),
+        "unique id in human output:\n{stdout}"
+    );
+    // Metadata is unresolved until P4-A3 (meta: None): decimals show
+    // "unknown" and amounts render as raw base units (not 25.5000).
+    assert!(
+        stdout.contains("2550000000"),
+        "fungible amount (raw base) in human output:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("10000000000"),
+        "unique amount (raw base) in human output:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("0-99"),
+        "unique range 0-99 in human output:\n{stdout}"
+    );
+
+    // Leave the harness as found: full mode, a fresh chainlocked block.
+    xtask_ok(&["mode", "full"]);
+    mocktime(60);
+    mine(1);
+    wait_tip_chainlocked(dir, &endpoints);
+    println!("e2e_assets green; harness restored to full mode");
+}
