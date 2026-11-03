@@ -386,13 +386,14 @@ fn check_balances(w: &World) {
                         inst += r.amount_sat;
                     }
                 }
-                TxStatus::Unverified | TxStatus::Pending => {
+                TxStatus::Pending => {
                     if oc {
                         avail += r.amount_sat;
                     } else {
                         pend += r.amount_sat;
                     }
                 }
+                // Unverified: one peer's word — counts nowhere (Fable F17).
                 _ => {}
             },
             Some(h) => {
@@ -414,14 +415,16 @@ fn check_balances(w: &World) {
                         avail += r.amount_sat;
                         inst += r.amount_sat;
                     }
-                    TxStatus::Unverified | TxStatus::Pending => {
+                    TxStatus::Pending => {
                         if oc {
                             avail += r.amount_sat;
                         } else {
                             pend += r.amount_sat;
                         }
                     }
-                    TxStatus::Conflicted | TxStatus::Dropped => {}
+                    // Unverified: one peer's word — counts nowhere
+                    // (Fable F17). Conflicted/Dropped: terminal.
+                    TxStatus::Unverified | TxStatus::Conflicted | TxStatus::Dropped => {}
                 }
             }
         }
@@ -456,9 +459,16 @@ fn check_conservation(w: &World) {
         })
         .map(|r| r.amount_sat)
         .sum();
+    // Unverified coins count in no balance bucket (Fable F17) but their
+    // value still exists: they get their own conservation term.
+    let unverified: u64 = rows
+        .iter()
+        .filter(|r| r.spent_by.is_none() && r.status == TxStatus::Unverified)
+        .map(|r| r.amount_sat)
+        .sum();
     assert_eq!(
         total,
-        b.available + b.pending + b.locked + spent + terminal,
+        b.available + b.pending + b.locked + spent + terminal + unverified,
         "coin value lost or double-counted"
     );
 }
