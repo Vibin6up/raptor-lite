@@ -604,10 +604,11 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
         "invalidated block ⇒ back to pending"
     );
     // The spend's change rolled back WITH it: it is back in the wallet as a
-    // pending OWN coin, and §6.3/§6.4 count own change as spend-safe
-    // (available), so the balance returns to the pre-send balance PLUS that
-    // pending change. (Before the change was recorded at all, it compared
-    // 0 with 0 — P3-B4-11 item 6.)
+    // pending OWN coin, and §6.4 counts own unconfirmed change in Available.
+    // But a rolled-back own spend keeps its input (F7, P3-H5 decision 4),
+    // which §6.4 does NOT count — so the balance is pre − input + change,
+    // not pre + change. (Before the change was recorded at all, this
+    // compared 0 with 0 — P3-B4-11 item 6.)
     let change: u64 = v["draft"]["outputs"]
         .as_array()
         .map(|os| {
@@ -617,16 +618,24 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
                 .sum()
         })
         .unwrap_or(0);
-    let expected = pre + change;
+    let input: u64 = v["draft"]["inputs"]
+        .as_array()
+        .map(|ins| {
+            ins.iter()
+                .filter_map(|i| i.get("value_sats").and_then(|n| n.as_u64()))
+                .sum()
+        })
+        .unwrap_or(0);
+    let expected = pre.saturating_sub(input).saturating_add(change);
     let got = confirmed_sats(dir);
     if got != expected {
         eprintln!(
-            "balance after invalidate: got {got}, expected {expected} (pre={pre} + change={change})"
+            "balance after invalidate: got {got}, expected {expected} (pre={pre} - input={input} + change={change})"
         );
     }
     assert_eq!(
         got, expected,
-        "the rolled-back spend must restore the confirmed balance, plus its pending change (PLAN §6.3)"
+        "a rolled-back own spend keeps its input (F7, P3-H5); the balance shows the pending change only (PLAN §6.4)"
     );
 
     // Reconsider: the nodes reconnect the block, tip returns.
