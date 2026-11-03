@@ -56,6 +56,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use rl_p2p::peer::manager::BadData;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
@@ -282,8 +283,8 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     tip: u64,
     /// Total batches in the range.
     nbatches: usize,
-    /// Per peer: `Some(unix)` while banned.
-    banned: Vec<Option<u32>>,
+    /// Per peer: `Some((unix expiry, reason))` while banned.
+    banned: Vec<Option<(u32, BadData)>>,
     /// Per peer: in-flight batches (front == oldest).
     inflight: Vec<VecDeque<Batch>>,
     /// Per peer: next batch index to request (one past the highest
@@ -495,7 +496,22 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Unix expiry of peer `p`'s ban, if it is currently banned.
     #[must_use]
     pub fn banned_until(&self, p: usize) -> Option<u32> {
-        self.banned.get(p).copied().flatten()
+        self.banned
+            .get(p)
+            .copied()
+            .flatten()
+            .map(|(until, _)| until)
+    }
+
+    /// The peers banned for bad data during this run, with their
+    /// reasons `(index, why)`. The in-process ban dies with the process;
+    /// the caller reports these so it can persist each one (the address
+    /// book — P3-H7, F22).
+    pub fn bans(&self) -> impl Iterator<Item = (usize, BadData)> + '_ {
+        self.banned
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.as_ref().copied().map(|(_, r)| (i, r)))
     }
 
     /// Matched txids no peer delivered even after one re-request.
@@ -1093,10 +1109,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// survivors' in-flight window already covers those heights. Only
     /// live peers can survive: a dead session cannot confirm and is
     /// retired separately (without a ban) by [`Self::retire_dead`].
-    fn ban(&mut self, p: usize, sink: &mut impl ScanSink) -> Result<(), ScanError> {
-        tlog!("TRACE ban peer={p}");
+    fn ban(
+        &mut self,
+        p: usize,
+        reason: BadData,
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
+        tlog!("TRACE ban peer={p} reason={}", reason.as_str());
         let now = (self.clock)();
-        self.banned[p] = Some(now.saturating_add(BAN_DURATION_SECS));
+        self.banned[p] = Some((now.saturating_add(BAN_DURATION_SECS), reason));
 
         let survivors = self.live_peers();
         if survivors.len() < policy::MIN_SCAN_PEERS {
@@ -1271,7 +1292,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // 1. The payload header must decode.
         let mut d = Decoder::new(&mb.header);
         let Ok(hdr) = BlockHeader::decode(&mut d) else {
-            return self.ban(p, sink);
+            return self.ban(p, BadData::MalformedMessage, sink);
         };
         // 2. It must be one of the heights we asked this peer for (its
         //    hash equals our stored header at that height).
@@ -1279,21 +1300,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             .iter()
             .find_map(|b| b.by_hash.get(&hdr.hash()).copied())
         else {
-            return self.ban(p, sink);
+            return self.ban(p, BadData::MalformedMessage, sink);
         };
         let Some(stored) = self.headers.header_at(height) else {
-            return self.ban(p, sink);
+            return self.ban(p, BadData::MalformedMessage, sink);
         };
         // 3. The PMT must extract cleanly and reproduce the stored
         //    merkle root (the proof the txids ride on).
         let Ok(prim) = decode_pmt(&mb.mtree) else {
-            return self.ban(p, sink);
+            return self.ban(p, BadData::InvalidPmt, sink);
         };
         let Ok(matches) = prim.extract_matches() else {
-            return self.ban(p, sink);
+            return self.ban(p, BadData::InvalidPmt, sink);
         };
         if matches.root != stored.merkle_root {
-            return self.ban(p, sink);
+            return self.ban(p, BadData::InvalidPmt, sink);
         }
 
         // 4. Record the confirmation under the current load.

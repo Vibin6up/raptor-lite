@@ -11,6 +11,7 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 
 use rl_p2p::MerkleBlock;
+use rl_p2p::peer::manager::BadData;
 use rl_p2p::pmt::PartialMerkleTree as WirePmt;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
@@ -460,6 +461,82 @@ fn forged_pmt_bans_peer_and_refetches() {
     assert_eq!(cl.requested, expected);
     assert!(bl.requested_txs.is_empty());
     assert_eq!(bl.requested[0].len(), BATCH_SIZE as usize);
+}
+
+/// P3-H7 (F22): the forged-PMT ban carries its reason — `Scanner::bans`
+/// is what the LiveScan reports (endpoint-mapped) so the caller
+/// persists it in the address book. The in-process ban alone dies with
+/// the process; the same peer would serve the next run.
+#[test]
+fn forged_pmt_ban_carries_its_reason() {
+    let n = 10u64;
+    let blocks = build_chain(n);
+
+    let (a, _alog) = MemPeer::new();
+    let (b, _blog) = MemPeer::new();
+    let (c, _clog) = MemPeer::new();
+    let (mut a, mut b, mut c) = (a, b, c);
+
+    // A: five good blocks, then a forged merkleblock (corrupt PMT hash).
+    for h in 0..5u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    a.enqueue(ScanMessage::MerkleBlock(corrupt(merkleblock(
+        &blocks[5],
+        &[],
+    ))));
+
+    // B and C: every block each (survivors of the ban — two must stay
+    // live: `MIN_SCAN_PEERS` is 2).
+    for h in 0..n {
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        c.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch_set(),
+        StdRng::seed_from_u64(9),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    // Exactly the forger is banned, for an invalid PMT.
+    assert_eq!(
+        scanner.bans().collect::<Vec<_>>(),
+        vec![(0, BadData::InvalidPmt)]
+    );
+    assert_eq!(scanner.banned_until(0), Some(NOW + BAN_DURATION_SECS));
+    assert_eq!(scanner.banned_until(1), None);
+    assert_eq!(scanner.banned_until(2), None);
+
+    // The scan still covered everything and finished (the survivors
+    // carried the forger's re-partitioned share).
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, (0..n).collect::<BTreeSet<_>>());
+    assert!(scanner.withheld().is_empty());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
 }
 
 /// A matched tx a peer never delivers is re-requested from another peer.

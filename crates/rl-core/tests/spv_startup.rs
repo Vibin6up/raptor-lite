@@ -50,6 +50,10 @@ use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 /// `None` in every pre-existing test. P3-H4 fields: `agreed` (the
 /// header-phase exit's agreement flag — `true` by default: an agreed
 /// tip) and `peers` (the count `headers` reported, default 3).
+/// P3-H7 fields: `scanned` (the scan phase's reported tip, default 42 —
+/// identical to the pre-P3-H7 hardcode) and `withheld` (the withheld
+/// payments the scan reported, empty by default: no pre-existing test
+/// exercises a non-empty list).
 #[derive(Clone)]
 struct FakeSide {
     headers_calls: Arc<Mutex<u32>>,
@@ -59,6 +63,8 @@ struct FakeSide {
     chainlocked: Option<u64>,
     agreed: bool,
     peers: usize,
+    scanned: u64,
+    withheld: Vec<(Hash256, u64)>,
 }
 
 impl Default for FakeSide {
@@ -71,6 +77,8 @@ impl Default for FakeSide {
             chainlocked: Some(40),
             agreed: true,
             peers: 3,
+            scanned: 42,
+            withheld: Vec::new(),
         }
     }
 }
@@ -106,8 +114,9 @@ impl SpvSide for FakeSide {
 
     fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
         Ok(ScanPhase {
-            scanned: 42,
+            scanned: self.scanned,
             events: Vec::<SpvEvent>::new(),
+            withheld: self.withheld.clone(),
         })
     }
 
@@ -248,6 +257,24 @@ struct EmptyWallet;
 impl WalletWatch for EmptyWallet {
     fn watch(&self) -> Result<WatchSet, SpvError> {
         Ok(WatchSet::default())
+    }
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// A one-address wallet: its non-empty watch set makes the scan phase
+/// run (P3-H7's resume-point test needs a real scan pass, not the
+/// empty-watch skip).
+#[derive(Clone)]
+struct WatchedWallet(Hash160);
+
+impl WalletWatch for WatchedWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        Ok(WatchSet {
+            hash160s: vec![self.0],
+            outpoints: Vec::new(),
+        })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
         Ok(())
@@ -544,4 +571,67 @@ fn unagreed_tip_still_finalizes_through_a_chainlock() {
         TxStatus::Final,
         "a ChainLock at the row's height finalizes it even under an unagreed tip"
     );
+}
+
+/// P3-H7 (Fable F20): a payment both peers withheld is not forgotten.
+/// The side reports it in `ScanPhase.withheld`; startup persists the
+/// resume point BELOW the withheld height (so the next `scan_start` —
+/// `scanned_height + 1` — starts at the payment's height and re-asks
+/// it) instead of the reported tip, and names the payment with exactly
+/// one warning.
+#[test]
+fn startup_withheld_payment_caps_the_persisted_resume_point() {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-p3h7-{ts}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("wallet.sqlite");
+    let ledger_path = dir.join("ledger.sqlite");
+    let db = rl_store::WalletDb::create(&db_path).unwrap();
+    drop(db);
+    let ledger = Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+
+    let payee = Hash160::from_stored([0x22; 20]);
+    let withheld_txid = Hash256::of(&[0x77; 32]);
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(FakeSide {
+            scanned: 42,
+            withheld: vec![(withheld_txid, 37)],
+            ..Default::default()
+        }),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    rt.startup(&WatchedWallet(payee)).unwrap();
+
+    // The side scanned to 42, but the payment withheld at 37 caps the
+    // persisted resume point at 36 — the next `scan_start` is 37, so
+    // the range that held the payment is re-asked.
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("36"),
+        "the resume point caps below the withheld height, not the tip"
+    );
+
+    // Exactly one warning names the withheld payment.
+    let mut warned = 0;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = &ev {
+            assert!(
+                m.contains(&format!("payment {withheld_txid} at height 37"))
+                    && m.contains("was withheld by peers"),
+                "the warning names the payment: {m}"
+            );
+            warned += 1;
+        }
+    }
+    assert_eq!(warned, 1, "exactly one warning per withheld txid");
 }

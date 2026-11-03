@@ -189,6 +189,11 @@ pub struct ScanPhase {
     pub scanned: u64,
     /// Events produced during the scan.
     pub events: Vec<SpvEvent>,
+    /// Matched payments no peer delivered even after one re-request
+    /// `(txid, height)` (P3-H7, F20) — a non-empty list caps the
+    /// persisted resume point below the lowest of them so the next
+    /// sync re-asks the payment's range.
+    pub withheld: Vec<(Hash256, u64)>,
 }
 
 /// Result of phase 6 (mempool + isdlock, A5).
@@ -669,9 +674,15 @@ impl SpvRuntime {
                     // pass and rescan the same range while the wallet's
                     // watch set still grows.
                     let mut scanned = u64::MAX;
+                    // The last pass's withheld list wins (a tx re-delivered
+                    // on a growth rescan drops off; one withheld on every
+                    // pass stays — that is the payment the peers keep
+                    // withholding).
+                    let mut withheld: Vec<(Hash256, u64)> = Vec::new();
                     for pass in 0..SCAN_GROWTH_MAX_PASSES {
                         let sc = self.side.scan(&watch, start).map_err(Self::map_side)?;
                         scanned = sc.scanned;
+                        withheld = sc.withheld;
                         for ev in &sc.events {
                             self.on_event(ev.clone())?;
                         }
@@ -706,12 +717,31 @@ impl SpvRuntime {
                         self.watch = grown;
                         break;
                     }
+                    // P3-H7 (Fable F20): a payment the peers withheld is
+                    // not forgotten — one warning per txid, and the
+                    // persisted resume point caps BELOW the lowest
+                    // withheld height. `scan_start` reads
+                    // `scanned_height + 1`, so the next sync starts at or
+                    // below the withheld range and re-asks it.
+                    if !withheld.is_empty() {
+                        for (txid, height) in &withheld {
+                            self.on_event(SpvEvent::ScanWarning {
+                                message: format!(
+                                    "payment {txid} at height {height} was withheld by peers; it will be re-asked next sync"
+                                ),
+                            })?;
+                        }
+                    }
+                    let resume = match withheld.iter().map(|(_, h)| *h).min() {
+                        Some(h) => h.saturating_sub(1),
+                        None => scanned,
+                    };
                     // Clean scan: persist the resume point (best-effort —
                     // a failure only means the next start rescans from an
                     // older height, never skips).
                     if let Some(path) = self.wallet_db.as_deref()
                         && let Err(e) = WalletDb::open(path)
-                            .and_then(|db| db.settings_set("scanned_height", &scanned.to_string()))
+                            .and_then(|db| db.settings_set("scanned_height", &resume.to_string()))
                     {
                         eprintln!(
                             "spv: persisting scanned_height failed: {e} (older resume = safe rescan)"
@@ -1788,6 +1818,7 @@ mod tests {
             Ok(ScanPhase {
                 scanned: 0,
                 events: Vec::new(),
+                withheld: Vec::new(),
             })
         }
 

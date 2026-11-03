@@ -98,6 +98,7 @@ impl SpvSide for ScriptedSide {
         Ok(ScanPhase {
             scanned: 0,
             events: Vec::new(),
+            withheld: Vec::new(),
         })
     }
 
