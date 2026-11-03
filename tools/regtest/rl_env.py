@@ -597,7 +597,18 @@ def cmd_serve():
 
     class RLEnv(RaptoreumTestFramework):
         def set_test_params(self):
-            self.set_raptoreum_test_params(NUM_NODES, MN_COUNT, fast_dip3_enforcement=True)
+            # P4-T2 decision 1: enforce Core's mainnet relay policy on every
+            # harness node. Regtest defaults to accepting non-standard txs
+            # (CRegTestParams fRequireStandard=false ⇒ -acceptnonstdtxn=1),
+            # which hid policy bugs until mainnet (P3-G-F2). init.cpp
+            # rejects -acceptnonstdtxn=0 only on RequireStandard (mainnet)
+            # chains, so this tightens regtest without breaking it.
+            self.set_raptoreum_test_params(
+                NUM_NODES,
+                MN_COUNT,
+                extra_args=[["-acceptnonstdtxn=0"] for _ in range(NUM_NODES)],
+                fast_dip3_enforcement=True,
+            )
 
         def run_test(self):
             run_env_test(self, p2p_ports, rpc_ports)
