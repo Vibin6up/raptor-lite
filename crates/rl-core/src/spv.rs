@@ -127,8 +127,16 @@ pub enum SpvEvent {
     },
     /// A verified deterministic lock arrived for `txid`.
     Locked { txid: Txid },
-    /// A tracked tx left the mempool (a verified merkleblock matched it).
-    Gone { txid: Txid },
+    /// A tracked tx left the mempool: a merkleblock PROVEN against one of
+    /// our stored headers matched it (P3-H1).
+    Gone {
+        /// The mined txid.
+        txid: Txid,
+        /// The height of the proven block (from our stored header).
+        height: u64,
+        /// The proven block hash (wire/internal byte order, AGENTS rule 7).
+        block_hash: Hash256,
+    },
     /// A conflict: `txid` lost to `by` (typically a mined tx).
     Conflict { txid: Txid, by: Txid },
 }
@@ -912,12 +920,12 @@ impl SpvRuntime {
     /// ledger (if one exists), and emit the matching API events.
     ///
     /// `Gone{txid}` maps to `Mined` only when the runtime holds the full
-    /// bytes from its `Seen` cache (height/block hash = current tip);
-    /// otherwise it is a no-op — the scanner confirms such txs at scan
-    /// time. A `Tip` that goes backwards (lower height, or a different
-    /// hash at the same height) rolls the ledger back to the fork first:
-    /// a side that omits the explicit `Reorg` cannot push the ledger past
-    /// an abandoned chain.
+    /// bytes from its `Seen` cache, at the PROVEN block's height/hash
+    /// (P3-H1: the stored header's — never the tip); otherwise it is a
+    /// no-op — the scanner confirms such txs at scan time. A `Tip` that
+    /// goes backwards (lower height, or a different hash at the same
+    /// height) rolls the ledger back to the fork first: a side that omits
+    /// the explicit `Reorg` cannot push the ledger past an abandoned chain.
     pub fn on_event(&mut self, ev: SpvEvent) -> Result<(), CoreError> {
         match ev {
             SpvEvent::Tip {
@@ -1041,13 +1049,21 @@ impl SpvRuntime {
                     _ => {}
                 }
             }
-            SpvEvent::Gone { txid } => {
+            SpvEvent::Gone {
+                txid,
+                height,
+                block_hash,
+            } => {
                 if let Some(tx) = self.mempool_txs.remove(&txid) {
                     self.own.mined(txid);
+                    // Book at the PROVEN block (P3-H1): the stored header's
+                    // height/hash — never the tip. A forged merkleblock
+                    // can no longer make a tx Confirmed (the watcher only
+                    // emits this for headers it has verified).
                     self.apply_ledger(&LedgerEvent::Mined {
                         tx,
-                        height: self.tip.height,
-                        block_hash: self.tip.hash,
+                        height,
+                        block_hash,
                     })?;
                 }
             }
@@ -1951,6 +1967,149 @@ mod tests {
                 .expect("status read"),
             Some(TxStatus::Instant),
             "replayed lock reads the stored raw tx and ends Instant"
+        );
+    }
+
+    /// P3-H1 (Fable F14): a `Gone` arrives for a tx proven mined in a
+    /// block BELOW the tip. Pre-fix the arm booked the row at `self.tip`
+    /// (height 100, the tip's hash); now it books the PROVEN block's
+    /// height/hash, as carried by the event.
+    #[test]
+    fn gone_below_tip_books_the_row_at_the_proven_height() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-gone-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // A known receive address so the incoming tx is relevant.
+        let h = [11u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        let mut script = vec![0x76, 0xa9, 0x14];
+        script.extend_from_slice(&h);
+        script.extend_from_slice(&[0x88, 0xac]);
+        let tx = RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![TxOut {
+                script,
+                value: 4200,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+        let txid = tx.txid();
+
+        let (sender, _rx) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender.clone(),
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        // Tip at 100 — far above the block that proves the tx.
+        let tip_hash = Hash256::of(&[100u8; 32]);
+        rt.on_event(SpvEvent::Tip {
+            height: 100,
+            hash: tip_hash,
+            pow_verified_through: 100,
+            chainlocked_height: None,
+        })
+        .expect("tip applies");
+        // Two peers saw it (Pending), then its merkleblock — proven
+        // against a stored header — says it mined at 42.
+        rt.on_event(SpvEvent::Seen {
+            tx: tx.clone(),
+            peers: 2,
+        })
+        .expect("two-peer seen applies");
+        let proven_hash = Hash256::of(&[42u8; 32]);
+        rt.on_event(SpvEvent::Gone {
+            txid,
+            height: 42,
+            block_hash: proven_hash,
+        })
+        .expect("gone books the row");
+
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&txid)
+                .expect("status read"),
+            Some(TxStatus::Confirmed),
+            "a tx proven below the tip is Confirmed (Final is the tip's job)"
+        );
+        // The row books the PROVEN block, not the tip: height 42 and the
+        // proven hash — pre-fix both were the tip's.
+        let (height, block_hash): (i64, Vec<u8>) = rt
+            .ledger
+            .as_ref()
+            .expect("ledger open")
+            .db()
+            .conn()
+            .query_row(
+                "SELECT height, block_hash FROM transactions WHERE txid = ?1",
+                rusqlite::params![txid.as_bytes().to_vec()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("row reads");
+        assert_eq!(height, 42, "the row books the proven height, not the tip");
+        assert_eq!(
+            block_hash,
+            proven_hash.as_bytes().to_vec(),
+            "the row books the proven block hash"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .confirms(&txid)
+                .expect("confirms read"),
+            Some(59),
+            "59 confirmations deep at tip 100 (a tip booking would say 1)"
+        );
+        // A later tip finalizes it (depth 59 ≥ 6, PoW frontier covers the
+        // 6th confirmation) — which a tip-booked row (confs 1) never
+        // would.
+        rt.on_event(SpvEvent::Tip {
+            height: 100,
+            hash: tip_hash,
+            pow_verified_through: 100,
+            chainlocked_height: None,
+        })
+        .expect("second tip applies");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&txid)
+                .expect("status read"),
+            Some(TxStatus::Final),
+            "the row at 42 is 59 deep — Final under the Final rule"
         );
     }
 }

@@ -130,7 +130,17 @@ impl SpvSide for LiveSide {
                     peers: peers.len() as u32,
                 },
                 rl_spv::mempool::MempoolEvent::Locked { txid } => SpvEvent::Locked { txid },
-                rl_spv::mempool::MempoolEvent::Gone { txid } => SpvEvent::Gone { txid },
+                // The proven block's height/hash (P3-H1) — booked as-is,
+                // never re-derived from the tip.
+                rl_spv::mempool::MempoolEvent::Gone {
+                    txid,
+                    height,
+                    block_hash,
+                } => SpvEvent::Gone {
+                    txid,
+                    height,
+                    block_hash,
+                },
             })
             .collect();
         Ok(MempoolPhase { events })

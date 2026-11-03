@@ -1,0 +1,9 @@
+# P3-H1 — mempool merkleblock: prove it against our headers (Fable F14)
+crates/rl-spv/src/mempool/watch.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-spv/tests/mempool_forged.rs
+.cards/P3-H1.*
+RETRY-NOTES-p3-h-trust.md
