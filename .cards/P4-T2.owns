@@ -1,0 +1,23 @@
+# P4-T2 — regtest enforces standardness; send without --connect
+
+# Harness: every node starts with -acceptnonstdtxn=0 (Core's mainnet relay
+# policy; regtest defaults to accepting non-standard txs).
+tools/regtest/rl_env.py
+# CLI: broadcaster_endpoints gains the address-book layer (handshake-passed
+# peers, best score first, <= 8) between --connect and the embedded seeds;
+# every start_core caller loads the book. Unit test extended.
+crates/rl-cli/src/cli.rs
+# E2E: new scenario 5 — sync --connect, then send WITHOUT --connect; the
+# node (standardness-enforced) accepts the tx.
+crates/rl-cli/tests/e2e_regtest.rs
+# Additive re-exports only (no Cargo.toml or layering-map change): PLAN
+# §4.3 (enforced by xtask deps-check) lets rl-cli depend on rl-core only and
+# rl-core on rl-spv (not rl-p2p), so the address-book API decision 2 reads
+# rides those two existing edges — rl-spv re-exports the rl-p2p types it
+# already imports, rl-core re-exports them for the CLI (same pattern as
+# lib.rs's existing embedded_seeds re-export). Scope addition beyond the
+# card's named files, documented in the commit body.
+crates/rl-spv/src/peers.rs
+crates/rl-core/src/lib.rs
+# Retry notes (deleted before the final commit).
+RETRY-NOTES-p4-standard.md
