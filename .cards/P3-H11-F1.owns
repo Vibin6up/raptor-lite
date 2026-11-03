@@ -1,0 +1,16 @@
+# P3-H11-F1 — pin the decoder allocation bound with a test (P3-H11-R finding 1)
+
+crates/rl-p2p/src/mn.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-p2p/src/finality.rs
+crates/rl-p2p/src/pmt.rs
+crates/rl-p2p/tests/alloc_bounds.rs
+# predecessor card P3-H11's changed files (the owned-files check diffs
+# merge-base(main, HEAD), which spans both commits on this branch)
+.cards/P3-H11.owns
+crates/rl-spv/src/chain/header_chain.rs
+crates/rl-spv/src/chainlock/mod.rs
+# retry notes (deleted before the final commit)
+RETRY-NOTES-p3-h-decode.md
+# the owns file itself
+.cards/P3-H11-F1.owns

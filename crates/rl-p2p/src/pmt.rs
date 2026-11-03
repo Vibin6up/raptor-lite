@@ -15,6 +15,7 @@ use rl_primitives::encoding::{Decodable, DecodeError, Decoder, Encodable, Encode
 use rl_primitives::hash::Hash256;
 
 use crate::cs::{read_compact_size, write_compact_size};
+use crate::mn::bounded_capacity;
 
 /// Upper bound on hashes in a single PMT. Far above any real block; bounds
 /// memory against a hostile peer.
@@ -65,7 +66,7 @@ impl Decodable for PartialMerkleTree {
             )));
         }
         // F21: bound by the frame (32-byte hashes).
-        let mut hashes = Vec::with_capacity((n_hashes as usize).min(d.remaining() / 32));
+        let mut hashes = Vec::with_capacity(bounded_capacity(n_hashes, d.remaining(), 32));
         for _ in 0..n_hashes {
             hashes.push(Hash256::from_stored(d.fixed::<32>()?));
         }
@@ -76,7 +77,7 @@ impl Decodable for PartialMerkleTree {
             )));
         }
         // F21: bound by the frame (flag bytes are 1 byte each).
-        let mut node_flags = Vec::with_capacity((n_flag_bytes as usize).min(d.remaining()));
+        let mut node_flags = Vec::with_capacity(bounded_capacity(n_flag_bytes, d.remaining(), 1));
         for _ in 0..n_flag_bytes {
             node_flags.push(d.u8()?);
         }

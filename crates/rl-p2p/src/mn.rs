@@ -31,7 +31,26 @@ const MAX_LIST_COUNT: u64 = 1_000_000;
 const MIN_HASH_BYTES: usize = 32;
 const MIN_SML_ENTRY_BYTES: usize = 151; // proReg 32 + confHash 32 + service 16 + port 2 + pubKeyOp 48 + keyIdVoting 20 + isValid 1
 const MIN_QUORUM_REF_BYTES: usize = 33; // llmqType 1 + quorumHash 32
-const MIN_FINAL_COMMITMENT_BYTES: usize = 309; // nVersion 2 + llmqType 1 + quorumHash 32 + signers 1 + validMembers 1 + pubKey 48 + vvecHash 32 + quorumSig 96 + membersSig 96
+// `CFinalCommitment` minimum wire size. v1: 309 (nVersion 2 + llmqType 1 +
+// quorumHash 32 + signers 1 + validMembers 1 + pubKey 48 + vvecHash 32 +
+// quorumSig 96 + membersSig 96). v2 (`CURRENT_VERSION = 2`) also carries
+// `quorumUpdateVotes`, serialized with a mandatory 3-byte `{0,0}` null
+// terminator (Core `quorums_commitment.h:58-61`,
+// `quorums_parameters.h:515-522`) — real commitments are v2, hence 312.
+const MIN_FINAL_COMMITMENT_BYTES: usize = 312;
+
+/// F21: cap a count-prefixed pre-allocation at what the frame can hold.
+///
+/// A hostile peer may announce a maximal `count` with no elements present, so
+/// the reservation is `count.min(remaining / min_elem)` rather than
+/// `count`: a 4 MiB frame then reserves at most ~4 MiB (one frame of
+/// elements), not hundreds of MB, before the first `Truncated`. Decoding
+/// results are unchanged — the element loop still runs `count` times and
+/// fails when the frame runs dry. `min_elem` is the element's minimum wire
+/// size in bytes (>= 1); see the `MIN_*_BYTES` constants above.
+pub(crate) fn bounded_capacity(count: u64, remaining: usize, min_elem: usize) -> usize {
+    count.min((remaining as u64) / min_elem as u64) as usize
+}
 
 /// Coinbase transaction embedded in `mnlistdiff` (Core `CMutableTransaction`,
 /// `raptoreum-src/src/primitives/transaction.h:281`).
@@ -119,7 +138,7 @@ impl Decodable for CbTx {
                 )));
             }
             // F21: bound by the frame (elements are 1 byte each).
-            let mut extra = Vec::with_capacity((n as usize).min(d.remaining()));
+            let mut extra = Vec::with_capacity(bounded_capacity(n, d.remaining(), 1));
             for _ in 0..n {
                 extra.push(d.u8()?);
             }
@@ -246,7 +265,7 @@ impl Decodable for DynamicBitset {
         }
         let n_bytes = n_bits.div_ceil(8);
         // F21: bound by the frame (elements are 1 byte each).
-        let mut bytes = Vec::with_capacity((n_bytes as usize).min(d.remaining()));
+        let mut bytes = Vec::with_capacity(bounded_capacity(n_bytes, d.remaining(), 1));
         for _ in 0..n_bytes {
             bytes.push(d.u8()?);
         }
@@ -306,7 +325,7 @@ impl Decodable for QuorumUpdateVoteVec {
             )));
         }
         // F21: bound by the frame (a vote is 3 bytes on the wire).
-        let mut out = Vec::with_capacity((n as usize).min(d.remaining() / 3));
+        let mut out = Vec::with_capacity(bounded_capacity(n, d.remaining(), 3));
         for _ in 0..n {
             out.push(QuorumUpdateVote::decode(d)?);
         }
@@ -502,7 +521,7 @@ impl Decodable for MnListDiff {
         }
         // F21: bound by the frame (32-byte hashes).
         let mut deleted_mns =
-            Vec::with_capacity((n_del as usize).min(d.remaining() / MIN_HASH_BYTES));
+            Vec::with_capacity(bounded_capacity(n_del, d.remaining(), MIN_HASH_BYTES));
         for _ in 0..n_del {
             deleted_mns.push(Hash256::from_stored(d.fixed::<32>()?));
         }
@@ -514,7 +533,7 @@ impl Decodable for MnListDiff {
         }
         // F21: bound by the frame.
         let mut mn_list =
-            Vec::with_capacity((n_mns as usize).min(d.remaining() / MIN_SML_ENTRY_BYTES));
+            Vec::with_capacity(bounded_capacity(n_mns, d.remaining(), MIN_SML_ENTRY_BYTES));
         for _ in 0..n_mns {
             mn_list.push(SmlEntry::decode(d)?);
         }
@@ -525,8 +544,11 @@ impl Decodable for MnListDiff {
             )));
         }
         // F21: bound by the frame.
-        let mut deleted_quorums =
-            Vec::with_capacity((n_delq as usize).min(d.remaining() / MIN_QUORUM_REF_BYTES));
+        let mut deleted_quorums = Vec::with_capacity(bounded_capacity(
+            n_delq,
+            d.remaining(),
+            MIN_QUORUM_REF_BYTES,
+        ));
         for _ in 0..n_delq {
             deleted_quorums.push(QuorumRef::decode(d)?);
         }
@@ -537,8 +559,11 @@ impl Decodable for MnListDiff {
             )));
         }
         // F21: bound by the frame.
-        let mut new_quorums =
-            Vec::with_capacity((n_newq as usize).min(d.remaining() / MIN_FINAL_COMMITMENT_BYTES));
+        let mut new_quorums = Vec::with_capacity(bounded_capacity(
+            n_newq,
+            d.remaining(),
+            MIN_FINAL_COMMITMENT_BYTES,
+        ));
         for _ in 0..n_newq {
             new_quorums.push(FinalCommitment::decode(d)?);
         }
@@ -552,5 +577,53 @@ impl Decodable for MnListDiff {
             deleted_quorums,
             new_quorums,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F21: the frame, not the announced count, caps the reservation.
+    #[test]
+    fn bounded_capacity_frame_caps_the_reserve() {
+        // The F21 headline: n_newq = 1,000,000 in a 4 MiB frame. Unbounded
+        // this reserves ~309 MiB; capped it is remaining / 312 elements.
+        assert_eq!(
+            bounded_capacity(1_000_000, 4 * 1024 * 1024, MIN_FINAL_COMMITMENT_BYTES),
+            4 * 1024 * 1024 / MIN_FINAL_COMMITMENT_BYTES
+        );
+        assert_eq!(
+            bounded_capacity(1_000_000, 4 * 1024 * 1024, MIN_QUORUM_REF_BYTES),
+            4 * 1024 * 1024 / MIN_QUORUM_REF_BYTES
+        );
+    }
+
+    #[test]
+    fn bounded_capacity_small_count_wins() {
+        assert_eq!(bounded_capacity(5, 1_000_000, 100), 5);
+        assert_eq!(bounded_capacity(10, 1_000_000, 100), 10); // exact fit
+    }
+
+    #[test]
+    fn bounded_capacity_zero_count_or_remaining() {
+        assert_eq!(bounded_capacity(0, 1_000, 1), 0);
+        assert_eq!(bounded_capacity(1_000_000, 0, 1), 0);
+    }
+
+    #[test]
+    fn bounded_capacity_one_byte_elements() {
+        assert_eq!(bounded_capacity(1_000_000, 4_096, 1), 4_096);
+    }
+
+    #[test]
+    fn bounded_capacity_element_larger_than_remaining() {
+        assert_eq!(bounded_capacity(1_000_000, 100, MIN_SML_ENTRY_BYTES), 0);
+    }
+
+    #[test]
+    fn bounded_capacity_huge_count_does_not_overflow() {
+        assert_eq!(bounded_capacity(u64::MAX, 1_000, 8), 1_000 / 8);
+        assert_eq!(bounded_capacity(u64::MAX, 0, 1), 0);
     }
 }

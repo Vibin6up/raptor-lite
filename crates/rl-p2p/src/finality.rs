@@ -5,6 +5,7 @@ use rl_primitives::hash::Hash256;
 use rl_primitives::tx::OutPoint;
 
 use crate::cs::{read_compact_size, write_compact_size};
+use crate::mn::bounded_capacity;
 
 /// Upper bound on inputs in one lock message (bounds memory against a hostile
 /// peer; far above any real transaction).
@@ -83,7 +84,7 @@ impl Decodable for IsLock {
             )));
         }
         // F21: bound by the frame (an OutPoint is 36 bytes on the wire).
-        let mut inputs = Vec::with_capacity((n as usize).min(d.remaining() / 36));
+        let mut inputs = Vec::with_capacity(bounded_capacity(n, d.remaining(), 36));
         for _ in 0..n {
             inputs.push(OutPoint::decode(d)?);
         }
@@ -140,7 +141,7 @@ impl Decodable for IsdLock {
             )));
         }
         // F21: bound by the frame (an OutPoint is 36 bytes on the wire).
-        let mut inputs = Vec::with_capacity((n as usize).min(d.remaining() / 36));
+        let mut inputs = Vec::with_capacity(bounded_capacity(n, d.remaining(), 36));
         for _ in 0..n {
             inputs.push(OutPoint::decode(d)?);
         }
