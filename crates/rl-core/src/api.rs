@@ -259,6 +259,16 @@ pub struct WalletInfo {
     pub words: Option<Vec<String>>,
     /// The default account's xpub (watch-only shareability).
     pub xpub: Option<String>,
+    /// Restore warning lines (dumpwallet source only): the accounts Core
+    /// reported missing ("Core reported account N missing") and the P2SH
+    /// script lines this wallet version cannot restore ("N P2SH scripts
+    /// not restored (v0 has no P2SH)"). Empty on create and on the
+    /// mnemonic / xpub / WIF restore sources.
+    ///
+    /// Contract change (card P3-H10, decision 2, verified): B3's
+    /// `ImportResult.warnings` reaches the CLI result through this field
+    /// (same pattern as the P3-B4-1 TxStatus contract change).
+    pub warnings: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

@@ -316,12 +316,20 @@ fn sighash_corpus_rebuilt_is_byte_identical() {
         paths.len()
     );
 
+    let mut kept = 0usize;
     for path in &paths {
         let fname = path.file_name().unwrap().to_string_lossy().into_owned();
         let v: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {fname}: {e}")),
         )
         .unwrap_or_else(|e| panic!("parse {fname}: {e}"));
+
+        // builder::sign_input signs SIGHASH_ALL only (this test asserts the
+        // hashtype byte 0x01); non-ALL vectors live in rl-primitives' sighash test.
+        if v["hashtype"] != 1 {
+            continue;
+        }
+        kept += 1;
 
         let unsigned = decode_tx(v["unsigned_raw_hex"].as_str().unwrap(), &fname);
         let signed = decode_tx(v["signed_raw_hex"].as_str().unwrap(), &fname);
@@ -394,4 +402,8 @@ fn sighash_corpus_rebuilt_is_byte_identical() {
             );
         }
     }
+    assert!(
+        kept >= 4,
+        "expected >= 4 SIGHASH_ALL sighash vectors, found {kept}"
+    );
 }

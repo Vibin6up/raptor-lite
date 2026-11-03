@@ -40,11 +40,17 @@ pub struct WatchOnly {
 impl WatchOnly {
     /// Import an account-level extended public key.
     ///
+    /// An account xpub sits exactly at `m/44'/<coin>'/<account>'` — depth
+    /// 3 with a hardened account child. A master xpub (depth 0) or any
+    /// other shape cannot seed the gap scan, so both are refused with an
+    /// error that names the expected key (card P3-H10, Fable F2).
+    ///
     /// # Errors
     ///
-    /// [`KeyError::XKey`] if the string is not a parseable extended public
-    /// key, [`KeyError::VersionPrefix`] if its version bytes belong to a
-    /// different chain than `params`.
+    /// [`KeyError::PrivateKey`] if the string is not a parseable extended
+    /// public key, [`KeyError::VersionPrefix`] if its version bytes belong
+    /// to a different chain than `params`, or if it is not an
+    /// account-level key (its `want` field then carries the expected key).
     pub fn from_xpub(s: &str, account: u32, params: &Params) -> Result<Self, KeyError> {
         let root: Xpub = s
             .parse()
@@ -55,6 +61,25 @@ impl WatchOnly {
                 chain: params.chain.name().to_string(),
                 got: format!("{:?}", root.network),
                 want: format!("{want:?}"),
+            });
+        }
+        // Fable F2: require the account-level shape — depth 3 and a
+        // hardened account child. A depth-0 master xpub carries
+        // child_number = normal 0, so the depth and hardening checks are
+        // each necessary on their own.
+        if root.depth != 3 || !root.child_number.is_hardened() {
+            let got = if root.depth != 3 {
+                format!("xpub at depth {}", root.depth)
+            } else {
+                "xpub with a non-hardened account child".to_string()
+            };
+            return Err(KeyError::VersionPrefix {
+                chain: params.chain.name().to_string(),
+                got,
+                want: format!(
+                    "the account xpub (m/44'/{coin}'/{account}'), as `rl-cli xpub` prints",
+                    coin = params.bip44_coin_type
+                ),
             });
         }
         Ok(Self { root, account })
@@ -209,5 +234,50 @@ mod tests {
         for a in ext.iter().chain(int.iter()) {
             assert!(a.len() >= 20 && a.len() <= 40, "odd address length: {a}");
         }
+    }
+
+    /// Fable F2: a master (depth-0) xpub cannot seed the gap scan —
+    /// refused, and the error names the key to pass instead.
+    #[test]
+    fn master_xpub_refused_names_expected_key() {
+        let kc = keychain_mainnet();
+        let master = kc.xprv();
+        let master_xpub = bitcoin::bip32::Xpub::from_priv(&secp256k1::Secp256k1::new(), &master);
+        let msg = WatchOnly::from_xpub(&master_xpub.to_string(), 0, &MAINNET)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("depth 0"), "got: {msg}");
+        assert!(
+            msg.contains("the account xpub (m/44'/200'/0')"),
+            "error must name the expected key, got: {msg}"
+        );
+        assert!(
+            msg.contains("as `rl-cli xpub` prints"),
+            "error must cite where the key comes from, got: {msg}"
+        );
+    }
+
+    /// Fable F2: an xpub at depth 3 whose account child is NOT hardened
+    /// (`m/44'/200'/0` without the `'`) is also not the account xpub.
+    #[test]
+    fn non_hardened_account_child_refused() {
+        let kc = keychain_mainnet();
+        let secp = secp256k1::Secp256k1::new();
+        let nums = [
+            ChildNumber::from_hardened_idx(44).unwrap(),
+            ChildNumber::from_hardened_idx(200).unwrap(),
+            ChildNumber::from_normal_idx(0).unwrap(),
+        ];
+        let path = DerivationPath::from(nums.as_slice());
+        let acc = kc.xprv().derive_priv(&secp, &path).unwrap();
+        let xpub = bitcoin::bip32::Xpub::from_priv(&secp, &acc);
+        let msg = WatchOnly::from_xpub(&xpub.to_string(), 0, &MAINNET)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("non-hardened"), "got: {msg}");
+        assert!(
+            msg.contains("the account xpub (m/44'/200'/0')"),
+            "got: {msg}"
+        );
     }
 }

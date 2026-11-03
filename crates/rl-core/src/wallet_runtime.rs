@@ -340,7 +340,12 @@ impl CoreRuntime {
                     })
                     .transpose()?;
                 self.activate(db, &req.name, keychain, Some(res.imported), secrets)?;
-                self.wallet_info(&req.name, None)
+                let mut info = self.wallet_info(&req.name, None)?;
+                // Fable F6 / card P3-H10 decision 2: surface the restore
+                // warning lines (missing accounts, un-restored P2SH
+                // scripts) in the CLI result.
+                info.warnings = res.warnings;
+                Ok(info)
             }
             RestoreSource::Wif(wif) => {
                 // B3's standalone WIF importer (full-history birthday: v0's
@@ -548,6 +553,7 @@ impl CoreRuntime {
             created_at: now_unix_secs(),
             words,
             xpub,
+            warnings: Vec::new(),
         })
     }
 }
