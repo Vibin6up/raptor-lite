@@ -42,10 +42,16 @@ use rand::Rng;
 use rand::seq::SliceRandom;
 use rusqlite::{Connection, params};
 
-use rl_p2p::peer::address::{AddressStore, AddressStoreError, PeerRecord, endpoint_key};
+use rl_p2p::peer::address::{AddressStoreError, endpoint_key};
 use rl_p2p::peer::manager::{ManagerConfig, sixteen_key};
-use rl_p2p::peer::transport::Endpoint;
+pub use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::special::SmlEntry;
+
+/// The rl-p2p address-book types, re-exported so the API boundary can reach
+/// them: PLAN §4.3 (xtask deps-check) lets `rl-core` depend on `rl-spv` but
+/// not on `rl-p2p`, and `rl-cli` on `rl-core` only — the CLI's broadcaster
+/// fallback (P4-T2 decision 2) reads this store through that chain.
+pub use rl_p2p::peer::address::{AddressStore, PeerRecord};
 
 use crate::store::migrations;
 

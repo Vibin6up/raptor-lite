@@ -43,6 +43,14 @@ pub use crate::live::wire_live_side;
 /// builds its default broadcaster from these on mainnet (P3-G-F2).
 pub use rl_spv::live::embedded_seeds;
 
+/// The address-book API (P4-T2 decision 2): the sqlite `SqliteAddressStore`
+/// over the `peers` table in `chain.sqlite`, plus the `rl-p2p` `PeerRecord`
+/// / `Endpoint` shapes and the store's `load` seam, re-exported so the CLI's
+/// broadcaster fallback reads them through the §4.3 boundary (rl-cli →
+/// rl-core → rl-spv; rl-cli may not depend on rl-p2p directly). Additive
+/// only: no new functions, no signature change.
+pub use rl_spv::peers::{AddressStore, Endpoint, PeerRecord, SqliteAddressStore};
+
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks → ChainLock
 /// → scan → mempool → steady state).
 pub use crate::spv::spv_startup;

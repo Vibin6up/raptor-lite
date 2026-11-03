@@ -1,0 +1,14 @@
+# P4-B1-1V — futures: the regtest vector with a real futures fee
+# Follow-up commit on swarm/p4-futures: the gate scopes merge-base(main, HEAD),
+# so the preceding [P4-B1-1] commit's files are listed alongside this card's own.
+tools/vectors/futures_vector.py
+test-vectors/futures/**
+test-vectors/LOCK.sha256
+crates/rl-wallet/tests/future_vector.rs
+RETRY-NOTES-p4-futures.md
+.cards/P4-B1-1V.*
+# [P4-B1-1] 630f7451 (predecessor on this branch)
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/future_build.rs
+.cards/P4-B1-1.owns

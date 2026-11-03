@@ -3,7 +3,7 @@
 //! Drives the built `rl-cli` binary against a live regtest harness
 //! (`tools/regtest`) with the operator flow PLAN §9.3 prescribes
 //! (`--network regtest --connect <harness node p2p ports>`). The card's
-//! four scenarios, in order (they share one live chain, so they run
+//! five scenarios, in order (they share one live chain, so they run
 //! sequentially in a single test — no parallelism):
 //!
 //! 1. Harness default (full mode): `receive` → Instant → Confirmed →
@@ -14,13 +14,16 @@
 //!    known to the next `sync` (separate process), then is mined.
 //! 4. Reorg: `invalidate <block with our tx>` puts it back to Pending and
 //!    rolls the balance back; `reconsider` makes it Confirmed again.
+//! 5. `send` WITHOUT `--connect` (P4-T2): after a `sync --connect`, the
+//!    broadcaster dials the address book's handshake-passed peers (best
+//!    score first, ≤ 8) and the node — running `-acceptnonstdtxn=0`, the
+//!    mainnet relay policy (P4-T2 decision 1) — accepts the tx.
 //!
-//! `$E2E_ONLY` ("1,2,3") narrows the run to a scenario subset; unset
-//! defaults to the card's acceptance set {1, 2, 3} (P3-B4-9). Scenario 4
-//! (reorg/reconsider) runs only on request (`E2E_ONLY=4`) until its feature
-//! and the harness `invalidate` converge step land. The scenarios share one
-//! live chain, so listed ones still run sequentially (3 needs 1/2's funds
-//! and 2's mainnet mode).
+//! `$E2E_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset; unset
+//! defaults to the acceptance set {1, 2, 3, 4, 5}. The scenarios share one
+//! live chain, so listed ones still run sequentially (3/5 need 1/2's funds
+//! and 2's mainnet mode; 4's mainnet round-trip leaves InstantSend
+//! unrecoverable on the same mesh).
 //!
 //! Harness resolution: `$RL_REGTEST_ENV` if set (G1's workspace gate sets
 //! it to `tools/regtest/regtest-env.json` after the harness smoke step),
@@ -665,6 +668,93 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
     xtask_ok(&["mode", "full"]);
 }
 
+fn scenario_5_send_without_connect(dir: &str, nodes: &[Node], endpoints: &str) {
+    println!(
+        "[scenario 5] send WITHOUT --connect: the address book (from sync --connect) is the broadcaster"
+    );
+    let node_addr = rpc(&nodes[0], "getnewaddress", json!([]))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "getnewaddress did not return a bare address string".to_string())
+        })
+        .expect("node0 answers getnewaddress");
+
+    let pre = confirmed_sats(dir);
+    assert!(
+        pre > 0,
+        "scenario 5 needs a funded wallet before the send (pre={pre} sats)"
+    );
+
+    // `sync --connect` writes the address book (chain.sqlite `peers` table):
+    // one record per dialed smartnode with last-handshake time + score.
+    sync(dir, endpoints);
+
+    // NO `--connect`: regtest has no embedded seeds, so the broadcaster
+    // must come from the address book (P4-T2 decision 2 + the 2026-11-03
+    // tier decision — handshooked rows first, then never-handshooked
+    // rows; the /16 bookkeeping cap leaves a loopback peer handshaken but
+    // recorded with `last_handshake = 0`, so the unhandshooked tier
+    // supplies the broadcaster's third endpoint). A successful broadcast
+    // therefore proves the book fallback wired the broadcaster. The node
+    // runs with `-acceptnonstdtxn=0` (P4-T2 decision 1), so acceptance
+    // also proves the wallet build is standard under the mainnet relay
+    // policy.
+    let out = cli(&[
+        "send",
+        &node_addr,
+        &SEND_SATS.to_string(),
+        "--yes",
+        "--password",
+        PASSWORD,
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "send without --connect failed (the address book must have carried it):\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("confirmed"), Some(&Value::Bool(true)), "{v}");
+    let txid = v["txid"]
+        .as_str()
+        .expect("send json carries the txid: {v}")
+        .to_string();
+    let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
+
+    // Node-side: the broadcast reached the node mempool (accepted as
+    // standard).
+    let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();
+    assert!(
+        mempool
+            .as_array()
+            .map(|a| a.iter().any(|t| t.as_str() == Some(txid.as_str())))
+            .unwrap_or(false),
+        "our tx {txid} must be in the node mempool: {mempool}"
+    );
+
+    // Same tail as scenario 3: age past the 600 s rule, mine, confirm.
+    mocktime(700);
+    mine(1);
+    sync(dir, endpoints);
+    assert_eq!(
+        row_status(dir, &txid),
+        "confirmed",
+        "the address-book-broadcast spend must be mined"
+    );
+    assert_eq!(
+        confirmed_sats(dir),
+        pre.saturating_sub(SEND_SATS + fee),
+        "confirmed balance = pre-send − spend − fee"
+    );
+}
+
 /// `receive --json` → the new address (HD derivation needs no unlock).
 fn receive(dir: &str) -> String {
     let out = cli(&[
@@ -767,7 +857,7 @@ fn e2e_regtest_scenarios() {
     );
     assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
 
-    let only = only_scenarios().or(Some(vec![1, 2, 3, 4]));
+    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5]));
     let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
     if want(1) {
         scenario_1_full_mode(dir, &endpoints);
@@ -781,6 +871,9 @@ fn e2e_regtest_scenarios() {
     if want(4) {
         scenario_4_reorg(dir, &nodes, &endpoints);
     }
+    if want(5) {
+        scenario_5_send_without_connect(dir, &nodes, &endpoints);
+    }
 
     // Leave the harness as found: full mode, a fresh chainlocked block.
     xtask_ok(&["mode", "full"]);
@@ -790,8 +883,8 @@ fn e2e_regtest_scenarios() {
     println!("scenarios {only:?} green; harness restored to full mode");
 }
 
-/// `$E2E_ONLY` ("1,2,3,4") narrows the run to a scenario subset. Unset
-/// (or unparseable) defaults to the card's acceptance set {1, 2, 3, 4}.
+/// `$E2E_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset. Unset
+/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5}.
 /// Scenario 4 (reorg across restarts) needs a FRESH harness per full run:
 /// its mainnet round-trip leaves InstantSend unrecoverable on the same
 /// mesh, so run `regtest down && up` between full runs.
