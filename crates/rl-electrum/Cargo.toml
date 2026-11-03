@@ -5,6 +5,30 @@ version.workspace = true
 license.workspace = true
 description = "Electrum 1.4 accelerator client; every result verified before use (PLAN §4.2)."
 
+[dependencies]
+# P4-A1-1: hash types + the scripthash definition (AGENTS.md rule 7; PLAN §4.3
+# layering: rl-electrum sits on rl-primitives; rl-spv keeps its own electrumx.rs
+# copy for gen_checkpoints/scan_probe — copied here, not moved).
+rl-primitives = { path = "../rl-primitives", version = "0.0.0" }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+# Newline-delimited JSON-RPC over TCP/TLS/SOCKS5 (PLAN §5.11). `time` is the
+# per-request read timeout; no runtime features — callers provide the runtime.
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+# TLS (port 50002): the server cert is accepted untrusted (every fact is
+# proven, A1-2) and its SHA-256 fingerprint is recorded in ServerInfo.
+# `rustls` itself is NOT allowlisted — reached only through this re-export.
+tokio-rustls = { workspace = true }
+# SOCKS5 when CoreConfig.socks5 is set: the target hostname is passed to the
+# proxy (ATYP 3) so DNS resolves there, matching rl-p2p's transport.
+tokio-socks = { workspace = true }
+
+[dev-dependencies]
+# Scripted TCP test servers (card decision 5): TcpListener + spawned handler
+# tasks; `macros` for #[tokio::test].
+tokio = { workspace = true, features = ["io-util", "net", "rt", "macros", "sync", "time"] }
+# The tests assert on the exact request JSON the client sends.
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
