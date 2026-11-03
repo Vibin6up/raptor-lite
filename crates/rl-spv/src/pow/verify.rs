@@ -516,6 +516,14 @@ impl PowPolicy {
         self.pool.lowest_live_height()
     }
 
+    /// Every height still live in the pool, sorted (P3-H3-F1): the driver's
+    /// stale-audit requeue (step 3b) skips these — re-enqueueing them with
+    /// fresh batch ids would duplicate GhostRider work and stretch the drain
+    /// deadline.
+    pub fn live_heights(&self) -> Vec<u64> {
+        self.pool.live_heights()
+    }
+
     /// Drain every settled batch — one outcome per batch, including clean
     /// ones (empty `failures`; their headers count in `passed`). For each
     /// header that failed PoW the ban hook fires exactly once (outcomes

@@ -111,6 +111,7 @@ use crate::sml::{
     FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
 };
 use crate::sporks::fetch::fetch_sporks;
+use crate::store::headers_dat;
 use crate::store::{CheckpointTable, Store};
 use crate::sync::{
     GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
@@ -219,9 +220,14 @@ pub struct LiveTip {
     /// The tip's hash (internal byte order; display it via
     /// `to_display_hex`).
     pub hash: Hash256,
-    /// Every record at or below `height` passed the sync-time PoW gate
-    /// (diffbits + the tip-window GhostRider check); the background audit
-    /// pool keeps re-checking after the process exits.
+    /// The highest stored height whose whole prefix is PoW-verified
+    /// (P3-H3): every record at or below it passed the synchronous
+    /// tip-window PoW gate (diffbits + GhostRider check) or a completed
+    /// background audit; records at or below the newest embedded
+    /// checkpoint count as verified. Can sit below `height` when a run's
+    /// audit drain left headers unfinished — the next run re-audits them
+    /// and the mark advances (persisted in the header store's meta,
+    /// `pow_audited_through`).
     pub pow_verified_through: u64,
     /// Set by the fork probe (P3-B4-10, PLAN §5.10) when this call
     /// followed a peer-agreed reorg across a restart: the height the
@@ -1527,9 +1533,10 @@ impl LiveNet {
         self.tip_from(tip, forked_at)
     }
 
-    /// The [`LiveTip`] for a stored tip height (the committed prefix was
-    /// sync-gated); `forked_at` carries the pass that followed a peer-
-    /// agreed reorg (P3-B4-10), `None` when no fork was found.
+    /// The [`LiveTip`] for a stored tip height; `pow_verified_through` is
+    /// the driver's honest mark (P3-H3), `forked_at` carries the pass that
+    /// followed a peer-agreed reorg (P3-B4-10), `None` when no fork was
+    /// found.
     fn tip_from(&self, height: u64, forked_at: Option<u64>) -> Result<LiveTip, LiveError> {
         let mut store =
             Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
@@ -1537,10 +1544,25 @@ impl LiveNet {
             .read_header(height)
             .ok_or_else(|| LiveError::Store(format!("no stored header at tip {height}")))?
             .hash();
+        // Honest bound (P3-H3): the run's driver persisted the highest
+        // fully PoW-verified height; it can sit below the tip when the
+        // drain left audits unfinished (the next run re-audits them).
+        // Absent (a store that predates P3-H3) reads as the checkpoint
+        // floor, as P3-H3 defined it — headers at or below the newest
+        // checkpoint count as verified (the checkpoint table's job), so
+        // the floor is `height.min(newest_checkpoint_height)`, the
+        // driver's own floor term.
+        let pow_verified_through = headers_dat::get_meta(store.db(), "pow_audited_through")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(self.net.newest_checkpoint_height)
+            .min(height);
+        if pow_verified_through < height {
+            eprintln!("live: pow verified through {pow_verified_through} of tip {height}");
+        }
         Ok(LiveTip {
             height,
             hash,
-            pow_verified_through: height,
+            pow_verified_through,
             forked_at,
         })
     }
@@ -1595,6 +1617,7 @@ impl LiveNet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_primitives::block::BlockHash;
 
     /// P3-G-F1 regression: a fresh mainnet store cold-opens at the newest
     /// checkpoint (base ≈ 1,459,940) while mainnet's live ChainLock sits
@@ -1631,5 +1654,82 @@ mod tests {
     fn pinned_height_live_only() {
         assert_eq!(pinned_height(1_122_354, true), Some(1_122_354));
         assert_eq!(pinned_height(1_122_354, false), None);
+    }
+
+    /// A fresh chain dir holding three fixture headers at
+    /// `base..=base + 2`, with `base` the newest mainnet checkpoint — the
+    /// shape of a fresh wallet's store (P3-H3-F1).
+    fn three_header_store(tag: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rl-spv-live-tipfrom-{}-{tag}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let base = MAINNET.newest_checkpoint_height;
+        let mut store = Store::open_cold(&dir, base).unwrap();
+        let mut prev = BlockHash::ZERO;
+        for _ in 0..3 {
+            let hdr = BlockHeader {
+                version: 0x04,
+                prev_block: prev,
+                merkle_root: BlockHash::ZERO,
+                time: 1_700_000_000,
+                bits: 0x2000_ffff,
+                nonce: 0,
+            };
+            prev = hdr.hash();
+            store.append(&hdr).unwrap();
+        }
+        store.close().unwrap();
+        dir
+    }
+
+    /// P3-H3-F1 (finding 1): `tip_from` must report the driver's persisted
+    /// audit mark, not the tip. A store whose mark sits below the tip (a
+    /// drain that left audits unfinished) must say so — reverting
+    /// `tip_from` to claim the tip passes every other test, so this pins
+    /// the read itself.
+    #[test]
+    fn tip_from_reports_persisted_mark_below_tip() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = three_header_store("mark");
+        let tip = base + 2;
+        // The previous run's mark: its drain left the tip header's audit
+        // unfinished, so the persisted mark sits one below the tip.
+        let mut store = Store::open(&dir).unwrap();
+        headers_dat::set_meta(store.db(), "pow_audited_through", &(base + 1).to_string()).unwrap();
+        store.close().unwrap();
+        let net = LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)]).unwrap();
+        let t = net.tip_from(tip, None).unwrap();
+        assert_eq!(t.height, tip);
+        assert_eq!(
+            t.pow_verified_through,
+            base + 1,
+            "the persisted mark — not the tip"
+        );
+        assert!(t.pow_verified_through < t.height);
+    }
+
+    /// P3-H3-F1 (finding 1, second case): a store without the mark (one
+    /// that predates P3-H3) reads as the checkpoint floor P3-H3 defined —
+    /// `min(tip, newest_checkpoint_height)` — not 0: headers at or below
+    /// the checkpoint count as verified, the checkpoint table's job.
+    #[test]
+    fn tip_from_without_mark_reads_checkpoint_floor() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = three_header_store("floor");
+        let tip = base + 2;
+        let net = LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)]).unwrap();
+        let t = net.tip_from(tip, None).unwrap();
+        assert_eq!(t.height, tip);
+        assert_eq!(
+            t.pow_verified_through, base,
+            "no mark: the checkpoint floor ({base}), not 0"
+        );
+        assert!(
+            t.pow_verified_through < t.height,
+            "the floor sits below the tip"
+        );
     }
 }

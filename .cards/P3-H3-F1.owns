@@ -1,0 +1,18 @@
+# P3-H3-F1 — pin tip_from to the audit mark; no double re-queue (P3-H3-R findings 1, 2)
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/src/pow/pool.rs
+# Declared extension beyond the body's "three files": the driver reaches the
+# pool only through PowPolicy (no accessor), so step 3b's "ask the pool for
+# its live heights" needs one passthrough method here — mirroring P3-H2's
+# pending_items / lowest_pending_height passthroughs (4 lines, verified below
+# in P3-H3-R2).
+crates/rl-spv/src/pow/verify.rs
+crates/rl-spv/tests/pow_policy.rs
+# Follow-up card: the branch diff vs main also carries P3-H3's own
+# tracking files (from base 50084d42); the gate's owned check sees the
+# whole branch, so both are declared here.
+.cards/P3-H3.owns
+.cards/P3-H3.accept
+.cards/P3-H3-F1.owns
+.cards/P3-H3-F1.accept
