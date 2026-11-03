@@ -20,11 +20,16 @@
 //    huge size_t (out-of-bounds read). Refuse it here (rc 2) instead of let
 //    it reach the vendored consensus code. Callers pass exactly 80-byte
 //    headers, so neither branch is reachable from `pow_hash`.
+//  * The length argument is `size_t`, which matches the Rust `usize` the FFI
+//    side passes on every target ABI: LP64 (Linux/macOS, 64-bit) and LLP64
+//    (Windows, where `unsigned long` would be only 32 bits and the call
+//    would work by accident at best — Fable F28).
 
 #include <hash.h>
 #include <uint256.h>
 
 #include <climits>
+#include <cstddef>
 #include <cstring>
 
 extern "C" {
@@ -32,11 +37,11 @@ extern "C" {
 /// Compute the GhostRider PoW hash of `header` into `out` (32 bytes, internal
 /// little-endian order).
 /// Returns 0 on success, 1 if `len < 36`, 2 if `len > INT_MAX`.
-int rl_gr_pow_hash(const unsigned char *header, unsigned long len,
+int rl_gr_pow_hash(const unsigned char *header, size_t len,
                    unsigned char out[32]) {
     if (header == nullptr || out == nullptr) return 3;
     if (len < 36) return 1;
-    if (len > static_cast<unsigned long>(INT_MAX)) return 2;
+    if (len > static_cast<size_t>(INT_MAX)) return 2;
 
     uint256 prev_block_hash;
     std::memcpy(prev_block_hash.begin(), header + 4, 32);

@@ -15,8 +15,10 @@
 use crate::hash::Hash256;
 
 // C shim: `int rl_gr_pow_hash(const unsigned char *header,
-// unsigned long len, unsigned char out[32])` — returns 0 on success,
+// size_t len, unsigned char out[32])` — returns 0 on success,
 // 1 if `len < 36`, 2 if `len > INT_MAX`, 3 on null pointers.
+// `size_t` matches this declaration's `usize` on every supported ABI
+// (LP64 and LLP64 Windows; Fable F28).
 unsafe extern "C" {
     fn rl_gr_pow_hash(header: *const u8, len: usize, out: *mut u8) -> i32;
 }
