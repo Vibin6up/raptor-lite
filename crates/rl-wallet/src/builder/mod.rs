@@ -158,6 +158,12 @@ pub enum BuildError {
     /// The second push is not a parseable 33/65-byte public key.
     #[error("input {0}: pubkey push is not a valid key")]
     BadPublicKey(usize),
+    /// The `scriptSig` pubkey's hash160 differs from the P2PKH prevout's 20
+    /// script-hash bytes: the signature is for another key and can never
+    /// spend this prevout (the script engine compares the same two hashes
+    /// at execution — F12).
+    #[error("input {0}: pubkey does not spend the prevout's P2PKH script")]
+    PubkeyDoesNotSpendPrevout(usize),
     /// The signature does not verify for its recomputed digest.
     #[error("input {0}: signature does not verify")]
     InvalidSignature(usize),
@@ -292,9 +298,12 @@ fn script_sig(sig_with_hashtype: &[u8], compressed_pubkey: &[u8]) -> Vec<u8> {
 /// signature against `prevouts` (positionally aligned with `tx.inputs`).
 ///
 /// Per input: the prev script must be P2PKH; the `scriptSig` must be exactly
-/// `<sig ‖ hashtype> <pubkey>` (two data pushes, no ops); the hashtype must
-/// be a legacy ALL/NONE/SINGLE ± ANYONECANPAY (Core rejects unknown bases in
-/// `CheckSignature`); the digest is recomputed with
+/// `<sig ‖ hashtype> <pubkey>` (two data pushes, no ops); the pubkey's hash160
+/// must equal the prev script's 20 hash bytes (a signature for another key
+/// can never spend the prevout — F12); the hashtype must pass Core's
+/// STRICTENC rule — stripping only the ANYONECANPAY bit (0x80) leaves the
+/// base in ALL/NONE/SINGLE (reserved bits like 0x41 are refused); the digest
+/// is recomputed with
 /// [`rl_primitives::sighash::legacy_sighash`] and checked with
 /// [`rl_primitives::ecdsa::verify`] (strict DER + low-S policy).
 ///
@@ -332,14 +341,26 @@ pub fn verify_signed(tx: &RawTx, prevouts: &[PrevOut]) -> Result<(), BuildError>
         }
         let (sig_with_ht, pubkey_bytes) =
             split_script_sig(&input.script_sig).ok_or(BuildError::BadScriptSig(index))?;
+        // F12(a): the pushed pubkey must be the key that owns this prevout —
+        // its hash160 must equal the P2PKH script's 20 hash bytes (the
+        // script engine computes the same comparison at execution). `prev`
+        // is P2PKH (checked above), so [3..23] is in bounds.
+        if hash160(pubkey_bytes).as_slice() != &prev.as_bytes()[3..23] {
+            return Err(BuildError::PubkeyDoesNotSpendPrevout(index));
+        }
         // `split_script_sig` only returns pushes of length ≥ 1 (a zero-length
         // push is an opcode and is rejected), so `last` is always `Some`.
         let hashtype = match sig_with_ht.last() {
             Some(b) => *b,
             None => return Err(BuildError::BadScriptSig(index)),
         };
-        let base = hashtype & 0x1F;
-        if !matches!(base, 1..=3) {
+        // F12(b): Core's STRICTENC rule (`IsDefinedHashtypeSignature`,
+        // src/script/interpreter.cpp:184-193 @458a069) — strip ONLY the
+        // SIGHASH_ANYONECANPAY bit (0x80); the base must be
+        // ALL/NONE/SINGLE. The old `& 0x1F` mask let reserved bits through
+        // (e.g. 0x41) which Core refuses.
+        let base = hashtype & !0x80;
+        if !(1..=3).contains(&base) {
             return Err(BuildError::BadHashtype { index, hashtype });
         }
         let flags = SighashFlags::from_bits(hashtype as u32);
@@ -513,6 +534,7 @@ mod tests {
                         | BuildError::BadScriptSig(_)
                         | BuildError::BadHashtype { .. }
                         | BuildError::BadPublicKey(_)
+                        | BuildError::PubkeyDoesNotSpendPrevout(_)
                         | BuildError::InvalidSignature(_)
                 ),
                 "flip at {i}: {err:?}"
@@ -621,7 +643,9 @@ mod tests {
         let signed = build(&[input], &outputs, &kc).expect("build");
 
         let wrong = p2pkh(&[0xAB; 20]);
-        assert!(matches!(
+        // F12(a): the pubkey's hash160 must equal the prev script's 20 hash
+        // bytes — a wrong prev script is caught there, before ECDSA.
+        assert_eq!(
             verify_signed(
                 &signed.tx,
                 &[PrevOut {
@@ -629,8 +653,8 @@ mod tests {
                     script: wrong
                 }]
             ),
-            Err(BuildError::InvalidSignature(0)) | Err(BuildError::VerifyEcdsa { .. })
-        ));
+            Err(BuildError::PubkeyDoesNotSpendPrevout(0))
+        );
         assert_eq!(
             verify_signed(&signed.tx, &[]),
             Err(BuildError::PrevoutCount { got: 0, want: 1 })

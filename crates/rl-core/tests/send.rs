@@ -288,6 +288,97 @@ async fn insufficient_funds_is_typed() {
     core.shutdown().await;
 }
 
+// P3-H9 (Fable F10): Core refuses an output below its dust threshold —
+// 546 sats for P2PKH (`GetDustThreshold`, src/policy/policy.cpp:18-33
+// @458a069) — so a sub-dust send must be refused before any state is
+// touched (no draft stored, no change index persisted), while the
+// boundary amount (546) drafts.
+#[tokio::test]
+async fn sub_dust_amounts_are_refused_before_state() {
+    for (amount, label) in [(0u64, "dustzero"), (545, "dust545")] {
+        let _lock = lock().await;
+        let (core, dir) = start_wallet(label).await;
+        core.unlock(SecretString::new("pw".to_string()))
+            .await
+            .unwrap();
+        let dest = core.receive_address(None).await;
+        let e = core
+            .draft_send(SendRequest {
+                to: dest,
+                amount_sats: amount,
+                label: None,
+                fee_rate_sats_per_vb: None,
+                future: None,
+            })
+            .await
+            .unwrap_err();
+        let want = format!("amount {amount} sats is below the dust threshold (546 sats)");
+        assert!(
+            matches!(e, CoreError::Other(ref m) if *m == want),
+            "unexpected error for {amount}: {e:?}"
+        );
+        // No change index was persisted: the internal counter setting is
+        // absent and no internal (change-chain) address row exists.
+        let db_path = dir.join("regtest").join("wallets").join("w.sqlite");
+        let conn = rusqlite::Connection::open(&db_path)
+            .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
+        let counter: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'counter/0/internal'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(
+            counter, None,
+            "internal counter persisted for a refused send: {counter:?}"
+        );
+        let internal_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM addresses WHERE chain = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or_else(|e| panic!("count internal addresses: {e}"));
+        assert_eq!(
+            internal_rows, 0,
+            "internal (change) address rows persisted for a refused send"
+        );
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn dust_boundary_amount_drafts() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("dust546").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"synthetic-block"),
+    );
+    let dest = core.receive_address(None).await;
+    let draft = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount_sats: 546,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    assert!(
+        draft.outputs.iter().any(|o| o.value_sats == Some(546)),
+        "payment output must carry the boundary amount: {:?}",
+        draft.outputs
+    );
+    core.shutdown().await;
+}
+
 #[tokio::test]
 async fn confirm_requires_a_wired_broadcaster() {
     let _lock = lock().await;
