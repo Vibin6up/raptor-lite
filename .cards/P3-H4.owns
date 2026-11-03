@@ -1,0 +1,16 @@
+# P3-H4 — mainnet tip needs peer agreement before Final by depth (Fable F16)
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/spv_startup.rs
+# Declared extension beyond the body's named files: adding `peers`/`agreed`
+# to `HeaderPhase` (P3-H4 decision 2-3 plumbing) forces the three other
+# test fakes' `HeaderPhase { … }` literals to carry the two new fields.
+# Mechanical field-fill only (`peers: 3, agreed: true` — an agreed tip,
+# preserving each fake's pre-P3-H4 behaviour exactly); no assertions,
+# values or invariants re-targeted.
+crates/rl-core/tests/events.rs
+crates/rl-core/tests/runtime.rs
+crates/rl-core/tests/live_scan.rs
+.cards/P3-H4.owns
+RETRY-NOTES-p3-h-trust.md

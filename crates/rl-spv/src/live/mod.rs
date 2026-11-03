@@ -234,6 +234,51 @@ pub struct LiveTip {
     /// stored chain was truncated to. `None` when no fork was found (the
     /// normal case).
     pub forked_at: Option<u64>,
+    /// Peers that handshaked and announced a tip on the last pass
+    /// (P3-H4) — the count behind [`Self::agreed`].
+    pub peers: usize,
+    /// Whether the returned tip is peer-agreed (P3-H4, Fable F16): true
+    /// on the §5.13 synced verdict, and — regtest only — on the
+    /// no-progress exit (a loopback cluster is one /16 and can never
+    /// reach the synced verdict). False on mainnet's no-progress and
+    /// pass-budget exits: a handful of peers' tips (possibly one) is not
+    /// agreement, and a wallet must not advance Final by depth on such a
+    /// tip (rl-core keeps the ledger's existing `pow_verified_through`).
+    pub agreed: bool,
+}
+
+/// Which exit left the header pass loop (P3-H4, Fable F16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadersExit {
+    /// The §5.13 synced verdict fired in a pass: ≥ 3 peers on ≥ 2
+    /// distinct /16 networks agreed on the tip.
+    Synced,
+    /// No progress while sitting at the announced tip — the stop a
+    /// one-/16 loopback cluster (regtest) always hits, and what a
+    /// mainnet run reaches when a handful of peers is all that connect.
+    NoProgress,
+    /// The pass budget (32) or the 300 s deadline ran out without a
+    /// synced verdict.
+    Budget,
+}
+
+impl HeadersExit {
+    /// The `agreed` flag this exit reports on the returned [`LiveTip`].
+    ///
+    /// The synced verdict is agreement by definition. The no-progress
+    /// exit is agreement ONLY on regtest: a loopback cluster is one /16,
+    /// so the §5.13 verdict is unreachable there and its caught-up stop
+    /// keeps its pre-P3-H4 behaviour. On mainnet the same exit means the
+    /// run saw a handful of peers (possibly ONE) and no consensus — the
+    /// tip is not agreed, and Final by depth must not advance on it.
+    /// The budget exit never saw a synced verdict, on any chain.
+    fn agreed(self, chain: Chain) -> bool {
+        match self {
+            HeadersExit::Synced => true,
+            HeadersExit::NoProgress => chain == Chain::Regtest,
+            HeadersExit::Budget => false,
+        }
+    }
 }
 
 /// One connected peer's fork vote (P3-B4-10, PLAN §5.10), cast by the
@@ -1372,6 +1417,9 @@ impl LiveNet {
         // P3-B4-10: the fork height a pass's probe followed, if any —
         // reported through `forked_at` on the returned tip.
         let mut forked_at: Option<u64> = None;
+        // Peers that handshaked on the last pass (P3-H4): the count the
+        // fallback exit reports when the loop leaves without one.
+        let mut last_peers = 0;
         // A separate fetcher for the fork probes (the driver owns its
         // own): probes open a fresh connection per round-trip, so the
         // two share nothing.
@@ -1404,6 +1452,7 @@ impl LiveNet {
             if tips.is_empty() {
                 return Err(LiveError::NoPeers);
             }
+            last_peers = tips.len();
             let best_announced = tips.iter().map(|t| t.height).max().unwrap_or(0);
 
             let mut store = match Store::open(&self.store_dir) {
@@ -1506,7 +1555,12 @@ impl LiveNet {
                         report.progress.eta
                     );
                     if report.decision.synced {
-                        return self.tip_from(cur_tip, forked_at);
+                        return self.tip_from(
+                            cur_tip,
+                            forked_at,
+                            tips.len(),
+                            HeadersExit::Synced.agreed(self.chain),
+                        );
                     }
                 }
                 Err(SyncError::Deadline) => {
@@ -1517,8 +1571,20 @@ impl LiveNet {
             // No progress while sitting at the announced tip: caught up.
             // (A loopback-only cluster — one /16 — never reaches the
             // §5.13 synced verdict, so this is what stops the loop.)
+            // P3-H4 (Fable F16): only regtest's exit is peer-agreed —
+            // on mainnet a handful of peers' tips (possibly one) is not
+            // agreement, and the tip reports `agreed: false`.
             if cur_tip == pre_tip && cur_tip >= best_announced.saturating_sub(2) {
-                return self.tip_from(cur_tip, forked_at);
+                eprintln!(
+                    "live: pass {pass}: no progress at {cur_tip} ({} peers, best announced {best_announced})",
+                    tips.len()
+                );
+                return self.tip_from(
+                    cur_tip,
+                    forked_at,
+                    tips.len(),
+                    HeadersExit::NoProgress.agreed(self.chain),
+                );
             }
         }
 
@@ -1530,14 +1596,27 @@ impl LiveNet {
                 "no progress: no headers were stored".into(),
             ));
         }
-        self.tip_from(tip, forked_at)
+        eprintln!("live: pass budget exhausted at tip {tip} (last pass saw {last_peers} peers)");
+        self.tip_from(
+            tip,
+            forked_at,
+            last_peers,
+            HeadersExit::Budget.agreed(self.chain),
+        )
     }
 
     /// The [`LiveTip`] for a stored tip height; `pow_verified_through` is
     /// the driver's honest mark (P3-H3), `forked_at` carries the pass that
     /// followed a peer-agreed reorg (P3-B4-10), `None` when no fork was
-    /// found.
-    fn tip_from(&self, height: u64, forked_at: Option<u64>) -> Result<LiveTip, LiveError> {
+    /// found; `peers`/`agreed` report the exit's peer-agreement fact
+    /// (P3-H4, Fable F16).
+    fn tip_from(
+        &self,
+        height: u64,
+        forked_at: Option<u64>,
+        peers: usize,
+        agreed: bool,
+    ) -> Result<LiveTip, LiveError> {
         let mut store =
             Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
         let hash = store
@@ -1564,6 +1643,8 @@ impl LiveNet {
             hash,
             pow_verified_through,
             forked_at,
+            peers,
+            agreed,
         })
     }
 
@@ -1701,7 +1782,7 @@ mod tests {
         headers_dat::set_meta(store.db(), "pow_audited_through", &(base + 1).to_string()).unwrap();
         store.close().unwrap();
         let net = LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)]).unwrap();
-        let t = net.tip_from(tip, None).unwrap();
+        let t = net.tip_from(tip, None, 3, true).unwrap();
         assert_eq!(t.height, tip);
         assert_eq!(
             t.pow_verified_through,
@@ -1709,6 +1790,8 @@ mod tests {
             "the persisted mark — not the tip"
         );
         assert!(t.pow_verified_through < t.height);
+        assert_eq!(t.peers, 3);
+        assert!(t.agreed);
     }
 
     /// P3-H3-F1 (finding 1, second case): a store without the mark (one
@@ -1721,7 +1804,7 @@ mod tests {
         let dir = three_header_store("floor");
         let tip = base + 2;
         let net = LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)]).unwrap();
-        let t = net.tip_from(tip, None).unwrap();
+        let t = net.tip_from(tip, None, 3, true).unwrap();
         assert_eq!(t.height, tip);
         assert_eq!(
             t.pow_verified_through, base,
@@ -1731,5 +1814,38 @@ mod tests {
             t.pow_verified_through < t.height,
             "the floor sits below the tip"
         );
+        assert_eq!(t.peers, 3);
+        assert!(t.agreed);
+    }
+
+    /// P3-H4 (Fable F16): the `agreed` flag each header-phase exit
+    /// reports. The hole: the no-progress exit was written for the
+    /// one-/16 regtest cluster and, left unflagged, accepted a single
+    /// connected mainnet peer as "synced" — letting Final by depth
+    /// advance on a tip no peers agreed on.
+    #[test]
+    fn headers_exit_agreed_flags() {
+        // Mainnet: only the §5.13 synced verdict is agreement.
+        assert!(
+            HeadersExit::Synced.agreed(Chain::Mainnet),
+            "the synced verdict is agreement by definition"
+        );
+        assert!(
+            !HeadersExit::NoProgress.agreed(Chain::Mainnet),
+            "mainnet no-progress exit: a handful of peers (possibly one) is not agreement"
+        );
+        assert!(
+            !HeadersExit::Budget.agreed(Chain::Mainnet),
+            "the pass-budget exit never saw a synced verdict"
+        );
+        // Regtest: the loopback cluster is one /16, so the synced verdict
+        // is unreachable and the no-progress stop keeps its pre-P3-H4
+        // (agreed) behaviour; the budget exit still never did.
+        assert!(HeadersExit::Synced.agreed(Chain::Regtest));
+        assert!(
+            HeadersExit::NoProgress.agreed(Chain::Regtest),
+            "regtest's caught-up stop stays agreed"
+        );
+        assert!(!HeadersExit::Budget.agreed(Chain::Regtest));
     }
 }
