@@ -1,0 +1,12 @@
+# P3-H5-F1 — a mined spend overrides an unmined hold (P3-H5-R finding 1)
+# Follow-up commit on swarm/p3-h-spent: the gate scopes main...HEAD, so the
+# preceding [P3-H5] commit's files are listed alongside this card's own.
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/ledger_own_broadcast.rs
+crates/rl-wallet/tests/review_repro_f7.rs
+# [P3-H5] 199eb473 (predecessor on this branch)
+crates/rl-wallet/tests/ledger_core.rs
+crates/rl-core/tests/send_change.rs
+.cards/P3-H5.owns
+.cards/P3-H5-F1.owns
+RETRY-NOTES-p3-h-spent.md

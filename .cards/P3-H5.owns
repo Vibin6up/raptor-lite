@@ -1,0 +1,5 @@
+# P3-H5 — own broadcast marks its inputs spent (Fable F7)
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/*
+crates/rl-core/tests/send_change.rs
+.cards/P3-H5.owns

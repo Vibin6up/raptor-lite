@@ -233,12 +233,13 @@ fn own_broadcast_fresh_is_pending() {
         ledger.status_of(&b.txid()).unwrap(),
         Some(TxStatus::Pending)
     );
-    // A.0 (5000, confirmed, unspent) + own unconfirmed change (1900) are
-    // available; nothing else is pending.
+    // A.0 is HELD by our own broadcast (Fable F7: we authored and signed
+    // it, so its inputs are marked spent at broadcast, not at mining);
+    // only the own unconfirmed change (1900) is available.
     assert_eq!(
         balances_of(&ledger),
         Balances {
-            available: 6900,
+            available: 1900,
             pending: 0,
             instant: 0,
             locked: 0
