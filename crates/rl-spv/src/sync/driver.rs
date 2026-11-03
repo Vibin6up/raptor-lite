@@ -56,7 +56,7 @@ use crate::params::NetworkParams;
 use crate::pow::HeaderMeta;
 use crate::pow::pool::AuditItem;
 use crate::pow::verify::{
-    HeaderClass, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes,
+    AuditSummary, HeaderClass, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes,
 };
 use crate::store::checkpoints::{Checkpoint, CheckpointTable};
 use crate::store::store::Store;
@@ -213,6 +213,9 @@ pub struct SyncReport {
     /// Bans collected during the run (sync-gate failures; pool failures go
     /// through the policy's ban hook instead).
     pub bans: PendingBans,
+    /// Background-audit result at the drain (PLAN §5.5; P3-H2 — feeds
+    /// P3-H3's honest `pow_verified_through`).
+    pub audit: AuditSummary,
     /// Wall-clock duration of the run.
     pub duration: Duration,
 }
@@ -520,11 +523,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 }
             }
         }
-        // All verified: commit the metas to the window and enqueue audits.
+        // All verified: commit the metas to the window. Every Audit-class
+        // header stays queued — PLAN §5.5 verifies them all in the
+        // background, newest first (no sampling, no truncation; Fable
+        // F15 / P3-H2).
         window.extend_from_slice(&prefix);
-        if audit_queue.len() > 61 * 4 {
-            audit_queue.drain(0..audit_queue.len() - 61);
-        }
         Ok(())
     }
 
@@ -692,6 +695,9 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // collide with settled ids and be silently dropped by the pool's
         // idempotent re-enqueue guard (P2-A4-F).
         let mut audit_seq = self.policy.next_audit_id();
+        // Audit-class headers enqueued this run (drain deadline + the
+        // run's audit summary; P3-H2).
+        let mut audit_queued = 0u64;
         if local < target {
             progress.transition_to(SyncPhase::HeaderSync);
             let dl_started = Instant::now();
@@ -765,6 +771,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                     // keeps serving corrupt data cannot hold
                                     // the run hostage in a refetch loop).
                                     stalls = 0;
+                                    audit_queued += audit_queue.len() as u64;
                                     for chunk in audit_queue.chunks(64) {
                                         let _ = self.policy.audit(audit_seq, chunk.to_vec());
                                         audit_seq += 1;
@@ -814,8 +821,15 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 5. audit drain --------------------------------------------
         progress.transition_to(SyncPhase::AuditDrain);
-        self.policy.wait_idle(Some(Duration::from_secs(30)));
+        // Wait for the whole Audit class to settle: until the pool is idle,
+        // bounded by a 30 s floor scaled up at 50 ms per queued header (a
+        // full 2,000-header batch gets 100 s; Fable F15 / P3-H2).
+        let drain_started = Instant::now();
+        let deadline =
+            Duration::from_secs(30).max(Duration::from_millis(audit_queued.saturating_mul(50)));
+        self.policy.wait_idle(Some(deadline));
         let mut audit_failures = 0u64;
+        let mut audit_passed = 0u64;
         let mut lowest_failed: Option<u64> = None;
         for outcome in self.policy.collect() {
             // The policy's ban hook has already fired per failed header (the
@@ -825,11 +839,26 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             // leave the bad-PoW prefix in `headers.dat`, and the next run
             // would resume from the stored tip (the ban stops the peer, not
             // the data — A5-1-ER F3).
+            audit_passed += outcome.passed as u64;
             for f in &outcome.failures {
                 audit_failures += 1;
                 lowest_failed = Some(lowest_failed.map_or(f.height, |m| m.min(f.height)));
             }
         }
+        let unfinished = self.policy.pending_items() as u64;
+        let lowest_unfinished = self.policy.lowest_pending_height();
+        eprintln!(
+            "audit: {audit_queued} queued, {audit_passed} passed, {audit_failures} failed, \
+             {unfinished} unfinished in {:.1} s",
+            drain_started.elapsed().as_secs_f64()
+        );
+        let audit_summary = AuditSummary {
+            queued: audit_queued,
+            passed: audit_passed,
+            failed: audit_failures,
+            unfinished,
+            lowest_unfinished,
+        };
         if let Some(low) = lowest_failed {
             // Drop the branch: roll the store back below the lowest failed
             // height (the base record is never dropped), so the failed
@@ -893,6 +922,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                     )
                     .is_ok()
                 {
+                    // Extra audits are queued for the next drain: the pool
+                    // outlives this run (the policy persists across passes),
+                    // so their results settle there (P3-H2 — `AuditSummary`
+                    // documents the split).
                     for chunk in audit_queue.chunks(64) {
                         let _ = self.policy.audit(audit_seq, chunk.to_vec());
                         audit_seq += 1;
@@ -918,6 +951,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             progress,
             decision,
             bans: std::mem::take(&mut self.bans),
+            audit: audit_summary,
             duration: started.elapsed(),
         })
     }
