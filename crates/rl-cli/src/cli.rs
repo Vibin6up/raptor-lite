@@ -23,6 +23,7 @@
 //! error text is user-safe `Display` text from the frozen API or this
 //! module's own messages).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -33,14 +34,24 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rl_core::{
-    Address, Chain, Params, RecordingBroadcaster,
+    Address,
+    // P4-T2 decision 2: the broadcaster's address-book fallback reads the
+    // `peers` table through the §4.3 boundary (re-exports, rl-core lib.rs).
+    AddressStore,
+    Chain,
+    Params,
+    PeerRecord,
+    RecordingBroadcaster,
+    SqliteAddressStore,
     api::{
         Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, RestoreSource,
         RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase, TxStatus,
         TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
-    embedded_seeds, set_broadcaster, stored_account_xpub,
+    embedded_seeds,
+    set_broadcaster,
+    stored_account_xpub,
 };
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
@@ -511,26 +522,147 @@ fn parse_endpoint(raw: &str) -> Result<(String, u16), String> {
     Ok((host.to_string(), port))
 }
 
-/// The broadcaster endpoints for `start_core` (P3-G-F2): the `--connect`
-/// list wins; otherwise the chain's embedded seeds (mainnet only —
-/// [`embedded_seeds`] keeps them 10226-only and non-empty there). Regtest
-/// without `--connect` yields an empty list, so the broadcaster stays
-/// unwired and `confirm` names `--connect` in its error.
+/// The p2p peer cap (PLAN §5.3): `CoreConfig::peer_limit` in [`start_core`]
+/// and the address-book fallback's dial list (P4-T2 decision 2).
+const PEER_LIMIT: usize = 8;
+
+/// The address book (`peers` table of `<data_dir>/<chain>/chain.sqlite`) —
+/// what an earlier `sync --connect` wrote: one record per dialed peer with
+/// its score and last successful handshake (P4-T2 decision 2).
+///
+/// An empty result means "no book": `SqliteAddressStore::open` CREATES a
+/// missing file (plus migrations), and `send` must not create chain files —
+/// the chain dir is disposable cache owned by the live side (PLAN §4.3).
+/// A read failure degrades to the empty book (the other fallback layers
+/// still apply); the warning goes to stderr so `--json` stdout stays one
+/// object.
+fn load_address_book(data_dir: &Path, network: Network) -> Vec<PeerRecord> {
+    let db = data_dir.join(network.chain_name()).join("chain.sqlite");
+    if !db.is_file() {
+        return Vec::new();
+    }
+    match SqliteAddressStore::open(&db) {
+        Ok(store) => store.load(),
+        Err(e) => {
+            eprintln!("warning: could not read the address book ({db:?}): {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// The broadcaster endpoints for `start_core` (P3-G-F2, P4-T2 decision 2
+/// and the 2026-11-03 tier decision), concatenated in order:
+/// 1. If a `--connect` list is given: that list alone, as before.
+/// 2. Otherwise: the address book's peers that passed a handshake
+///    (`last_handshake > 0`, not banned — `banned_until` unset or in the
+///    past), best score first, at most [`PEER_LIMIT`];
+/// 3. then the chain's embedded seeds (mainnet only — [`embedded_seeds`]
+///    keeps them 10226-only and non-empty there), skipping any already
+///    listed;
+/// 4. then the address book's never-handshaken peers
+///    (`last_handshake == 0`, not banned), best score first, at most
+///    [`PEER_LIMIT`], skipping any already listed.
+///
+/// Tier 4 exists because the p2p `/16` bookkeeping cap
+/// (`ManagerConfig::max_per_sixteen` = 2, PLAN §5.3) records at most two
+/// peers per address block: on a pure-loopback regtest every node shares
+/// one /16, so a third peer is handshaken successfully yet recorded with
+/// `last_handshake == 0`. Without tier 4 the book could never hand the
+/// broadcaster its third endpoint. It is safe because `broadcast_tx`
+/// performs a full handshake of every endpoint at send time, so a
+/// never-handshaken row adds no unverified trust; mainnet's trust order
+/// is unchanged — handshaken rows and the curated seeds still come
+/// before never-handshaken gossip rows.
+///
+/// An empty list leaves the broadcaster unwired and `confirm` names
+/// `--connect` in its error.
 fn broadcaster_endpoints(
     network: Network,
     connect: &Option<Vec<(String, u16)>>,
+    address_book: &[PeerRecord],
 ) -> Vec<(String, u16)> {
     let connect = connect.as_deref().unwrap_or_default();
     if !connect.is_empty() {
         return connect.to_vec();
     }
-    match network {
-        Network::Mainnet => embedded_seeds(network.chain())
-            .into_iter()
-            .map(|ep| (ep.host, ep.port))
-            .collect(),
-        Network::Regtest => Vec::new(),
+    let now = unix_secs();
+    let mut out: Vec<(String, u16)> = Vec::new();
+    let mut listed: HashSet<String> = HashSet::new();
+    let push =
+        |out: &mut Vec<(String, u16)>, listed: &mut HashSet<String>, host: String, port: u16| {
+            if listed.insert(format!("{host}:{port}")) {
+                out.push((host, port));
+            }
+        };
+    // Tier 2: handshooked book rows, best score first.
+    for r in best_score_first(
+        address_book
+            .iter()
+            .filter(|r| r.last_handshake > 0 && !is_banned(r, now))
+            .collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .take(PEER_LIMIT)
+    {
+        push(
+            &mut out,
+            &mut listed,
+            r.endpoint.host.clone(),
+            r.endpoint.port,
+        );
     }
+    // Tier 3: the embedded seeds (mainnet only), skipping duplicates.
+    if matches!(network, Network::Mainnet) {
+        for ep in embedded_seeds(network.chain()) {
+            push(&mut out, &mut listed, ep.host, ep.port);
+        }
+    }
+    // Tier 4: never-handshaken book rows (see the doc comment for why).
+    for r in best_score_first(
+        address_book
+            .iter()
+            .filter(|r| r.last_handshake == 0 && !is_banned(r, now))
+            .collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .take(PEER_LIMIT)
+    {
+        push(
+            &mut out,
+            &mut listed,
+            r.endpoint.host.clone(),
+            r.endpoint.port,
+        );
+    }
+    out
+}
+
+/// Unix seconds now (u32 — `banned_until`/`last_handshake` are u32 too;
+/// the overflow into year 2106 is far outside this project's window).
+fn unix_secs() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+/// A record is banned while `banned_until` lies in the future.
+fn is_banned(r: &PeerRecord, now: u32) -> bool {
+    r.banned_until.is_some_and(|until| until > now)
+}
+
+/// Book rows sorted by score, best first. `sort_by` is stable: equal scores
+/// keep the store's (endpoint-key) order. Scores are finite credits, so
+/// `partial_cmp` cannot hit NaN — the `Equal` fallback keeps a would-be NaN
+/// from reordering anything either way.
+fn best_score_first(rows: Vec<&PeerRecord>) -> Vec<&PeerRecord> {
+    let mut best = rows;
+    best.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    best
 }
 
 /// Start a `Core` runtime for `data_dir`/`network` (frozen
@@ -813,10 +945,11 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
             );
         }
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -862,10 +995,11 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
             EXIT_STORE,
         );
     }
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -937,10 +1071,11 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
             );
         }
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1038,10 +1173,11 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         }
         WalletState::One => {}
     }
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1174,10 +1310,11 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
     ) {
         Ok(c) => c,
@@ -1315,10 +1452,11 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1371,10 +1509,11 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1460,10 +1599,11 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1530,10 +1670,11 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1590,10 +1731,11 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
             );
         }
     };
+    let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect),
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
     ) {
         Ok(c) => c,
@@ -1769,6 +1911,7 @@ fn draft_json(d: &Draft, params: &Params) -> Value {
 mod tests {
     use super::*;
     use rl_core::BlockHash;
+    use rl_core::Endpoint;
     use rl_core::api::{Balances, DraftId, PeerSummary, SyncProgress};
 
     #[test]
@@ -1788,22 +1931,161 @@ mod tests {
         assert_eq!(phase_name(SyncPhase::SteadyState), "steady_state");
     }
 
-    #[test]
-    fn broadcaster_endpoints_prefers_connect_then_embedded_seeds() {
-        // P3-G-F2 decision 2: the --connect list wins over the embedded
-        // seeds; mainnet without --connect falls back to the seeds
-        // (10226-only, non-empty); regtest has no seeds, so an empty
-        // result leaves the broadcaster unwired.
-        let e = broadcaster_endpoints(Network::Mainnet, &Some(vec![("1.2.3.4".into(), 10226)]));
-        assert_eq!(e, vec![("1.2.3.4".to_string(), 10226)]);
-        let e = broadcaster_endpoints(Network::Mainnet, &None);
-        assert!(
-            !e.is_empty(),
-            "mainnet must fall back to the embedded seeds"
+    /// A synthetic book record: `handshake` = last successful handshake in
+    /// unix seconds (0 = never), `score` taken as-is.
+    fn book_rec(host: &str, port: u16, score: f64, handshake: u32) -> PeerRecord {
+        let mut r = PeerRecord::new(
+            Endpoint {
+                host: host.into(),
+                port,
+            },
+            handshake.max(1),
         );
-        assert!(e.iter().all(|(_, p)| *p == 10226), "10226 only: {e:?}");
-        assert!(broadcaster_endpoints(Network::Regtest, &None).is_empty());
-        let e = broadcaster_endpoints(Network::Regtest, &Some(vec![("127.0.0.1".into(), 20226)]));
+        r.score = score;
+        r.last_handshake = handshake;
+        r
+    }
+
+    /// A book record banned until `until` (unix seconds).
+    fn banned_rec(host: &str, port: u16, score: f64, handshake: u32, until: u32) -> PeerRecord {
+        let mut r = book_rec(host, port, score, handshake);
+        r.banned_until = Some(until);
+        r
+    }
+
+    #[test]
+    fn broadcaster_endpoints_tiers_connect_book_seeds_unhandshaken() {
+        // P3-G-F2 decision 2 + P4-T2 decision 2 + the 2026-11-03 tier
+        // decision: a `--connect` list wins outright; otherwise the tiers
+        // concatenate — handshooked book rows (best score first, ≤
+        // PEER_LIMIT) → embedded seeds (mainnet only) → never-handshooked
+        // book rows (best score first, ≤ PEER_LIMIT) — skipping duplicates.
+        // Banned rows (`banned_until` in the future) are left out of both
+        // book tiers.
+        let now = unix_secs();
+        let connect = Some(vec![("1.2.3.4".into(), 10226)]);
+        let book = vec![
+            book_rec("10.0.0.2", 20226, 5.0, 1_000),
+            book_rec("10.0.0.1", 20226, 9.0, 1_000),
+            book_rec("10.0.0.3", 20226, 7.0, 0), // never handshooked: tier 4
+        ];
+        // Tier 1: `--connect` wins over book and seeds on both networks.
+        let e = broadcaster_endpoints(Network::Mainnet, &connect, &book);
+        assert_eq!(e, vec![("1.2.3.4".to_string(), 10226)]);
+        let e = broadcaster_endpoints(Network::Regtest, &connect, &book);
+        assert_eq!(e, vec![("1.2.3.4".to_string(), 10226)]);
+        // The embedded seeds (mainnet): non-empty, 10226-only.
+        let seeds = embedded_seeds(Chain::Mainnet);
+        let seed_list: Vec<(String, u16)> =
+            seeds.iter().map(|ep| (ep.host.clone(), ep.port)).collect();
+        assert!(!seed_list.is_empty(), "mainnet seeds must be non-empty");
+        assert!(
+            seed_list.iter().all(|(_, p)| *p == 10226),
+            "10226 only: {seed_list:?}"
+        );
+        // Tiers 2+3(+4): handshooked book rows first (best score first),
+        // then the seeds, then the never-handshooked row — concatenated.
+        let expected: Vec<(String, u16)> = vec![
+            ("10.0.0.1".to_string(), 20226),
+            ("10.0.0.2".to_string(), 20226),
+        ]
+        .into_iter()
+        .chain(seed_list.iter().cloned())
+        .chain(std::iter::once(("10.0.0.3".to_string(), 20226)))
+        .collect();
+        let e = broadcaster_endpoints(Network::Mainnet, &None, &book);
+        assert_eq!(
+            e, expected,
+            "concat: handshooked > seeds > unhandshooked: {e:?}"
+        );
+        // Tier 4 on regtest (no seeds): the never-handshooked row supplies
+        // the third endpoint — the loopback /16-cap case (P4-T2 finding).
+        let e = broadcaster_endpoints(Network::Regtest, &None, &book);
+        assert_eq!(
+            e,
+            vec![
+                ("10.0.0.1".to_string(), 20226),
+                ("10.0.0.2".to_string(), 20226),
+                ("10.0.0.3".to_string(), 20226)
+            ],
+            "tier 4 fills in on regtest: {e:?}"
+        );
+        // Each book tier caps at PEER_LIMIT, best score first.
+        for handshake in [0u32, 1u32] {
+            let big: Vec<PeerRecord> = (0..PEER_LIMIT + 3)
+                .map(|i| book_rec("10.1.0.0", 20_000 + i as u16, i as f64, handshake))
+                .collect();
+            let e = broadcaster_endpoints(Network::Regtest, &None, &big);
+            assert_eq!(
+                e.len(),
+                PEER_LIMIT,
+                "handshake={handshake}: capped at the peer limit: {e:?}"
+            );
+            assert_eq!(
+                e[0],
+                ("10.1.0.0".to_string(), 20_000 + (PEER_LIMIT + 2) as u16),
+                "handshake={handshake}: highest score first: {e:?}"
+            );
+        }
+        // Banned rows are dropped from both book tiers; an expired ban
+        // (banned_until in the past) still qualifies.
+        let banned_book = vec![
+            book_rec("10.3.0.1", 20226, 9.0, 1_000),
+            banned_rec("10.3.0.2", 20226, 8.0, 1_000, now + 3_600), // tier 2 ban
+            book_rec("10.3.0.3", 20226, 7.0, 0),
+            banned_rec("10.3.0.4", 20226, 6.0, 0, now + 3_600), // tier 4 ban
+            banned_rec("10.3.0.5", 20226, 5.0, 0, 1_000_000_000), // expired ban
+        ];
+        let e = broadcaster_endpoints(Network::Regtest, &None, &banned_book);
+        assert_eq!(
+            e,
+            vec![
+                ("10.3.0.1".to_string(), 20226),
+                ("10.3.0.3".to_string(), 20226),
+                ("10.3.0.5".to_string(), 20226)
+            ],
+            "banned rows dropped, expired ban kept: {e:?}"
+        );
+        // Duplicates skipped: a book row equal to an embedded seed is
+        // listed once — a handshooked copy keeps its tier-2 position, an
+        // unhandshooked copy rides in at the seeds' position and is not
+        // repeated from tier 4.
+        let dup = seeds.first().cloned().expect("seeds non-empty");
+        let dup_host = dup.host.clone();
+        let e = broadcaster_endpoints(
+            Network::Mainnet,
+            &None,
+            &[book_rec(&dup_host, dup.port, 9.0, 1_000)],
+        );
+        assert_eq!(
+            e, seed_list,
+            "handshooked seed copy stays first, seed listed once: {e:?}"
+        );
+        let dup_book = vec![
+            book_rec(&dup_host, dup.port, 9.0, 0),
+            book_rec("10.4.0.9", 20226, 1.0, 0),
+        ];
+        let e = broadcaster_endpoints(Network::Mainnet, &None, &dup_book);
+        let expected: Vec<(String, u16)> = seed_list
+            .clone()
+            .into_iter()
+            .chain(std::iter::once(("10.4.0.9".to_string(), 20226)))
+            .collect();
+        assert_eq!(
+            e, expected,
+            "unhandshooked seed copy not repeated after tier 4: {e:?}"
+        );
+        // Empty book: mainnet falls back to the embedded seeds; a fresh
+        // regtest (no seeds) leaves the broadcaster unwired.
+        let e = broadcaster_endpoints(Network::Mainnet, &None, &[]);
+        assert_eq!(e, seed_list, "seeds only: {e:?}");
+        assert!(broadcaster_endpoints(Network::Regtest, &None, &[]).is_empty());
+        // Regtest `--connect` still wins outright.
+        let e = broadcaster_endpoints(
+            Network::Regtest,
+            &Some(vec![("127.0.0.1".into(), 20226)]),
+            &book,
+        );
         assert_eq!(e, vec![("127.0.0.1".to_string(), 20226)]);
     }
 
