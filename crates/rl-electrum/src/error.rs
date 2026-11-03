@@ -3,6 +3,8 @@
 
 use thiserror::Error;
 
+use crate::proof::Unproven;
+
 /// One failure mode of an [`crate::ElectrumClient`] operation.
 #[derive(Debug, Error)]
 pub enum ElectrumError {
@@ -37,6 +39,10 @@ pub enum ElectrumError {
     /// id, missing result, a field with the wrong shape).
     #[error("malformed electrum response: {0}")]
     Malformed(String),
+    /// A reply that failed verification against what we hold (PLAN §5.11,
+    /// A1-2): the fact is dropped — it never becomes a wallet event.
+    #[error("unproven electrum fact: {0}")]
+    Unproven(#[from] Unproven),
     /// The server returned a JSON-RPC error object.
     #[error("electrum rpc error (code {code}): {message}")]
     Rpc {

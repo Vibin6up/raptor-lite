@@ -1,0 +1,34 @@
+{
+  "block": {
+    "hash": "f089d8f5cbdd325b4bec1b2a336e6520024179978685c7eb55bca1d271684979",
+    "header": "000000205d36a8d654ca80c0403f5dc4f082dd5686b7b3ec2bb6556beb5094e6e55377f84f18cfccbd4ce39022adbbad318334d6e0ef856fca191448cd25a463512ec79462a2e26a469e061d190014a8",
+    "merkle_root": "94c72e5163a425cd481419ca6f85efe0d6348331adbbad2290e34cbdcccf184f",
+    "rpc_getblockhash": "f089d8f5cbdd325b4bec1b2a336e6520024179978685c7eb55bca1d271684979"
+  },
+  "card": "P4-A1-2",
+  "checkpoint": null,
+  "height": 1460996,
+  "name": "mainnet proof ABOVE the header store base (held-header path, decision 1)",
+  "note": "64-hex values are display order (as sent by server/RPC); the test folds them in internal order via Hash256::from_display_hex (AGENTS.md rule 7)",
+  "provenance": {
+    "banner": "ElectrumX 1.16.0",
+    "checkpoint_table": "crates/rl-spv/checkpoints_mainnet.json",
+    "held_header_source": "RPC getblockheader, local mainnet node 127.0.0.1:18776 (read-only)",
+    "recorded_at": 1793721706,
+    "recorded_by": "cargo run --example electrum_probe -- record (this card)",
+    "server": "x1.raptoreum.com:50001",
+    "tip_at_recording": 1464965
+  },
+  "tx": {
+    "block_tx_count": 2,
+    "merkle": {
+      "branch": [
+        "1e7d0384d4fe47969d46e658d72c11a3f504d46441e223681cffc736e152a190"
+      ],
+      "pos": 1
+    },
+    "raw": "020000000249c23bd5a71d6510af23f870885556f7d8f649a1b647c8e2c328628dff2d36c5000000006a47304402200acadcd0e402f0a45a3e5ab511e55dbf9bdab4fdef2f32ea6efe3b202aadbd6e0220229b08155b09efd01a6027fc897fa53fd69d16271233a4e95b444049678f922d0121036c7741f4d6572a5dba3ee77403b6e589030f4d5dc4911a1225dd88b142d7e16afeffffff49c23bd5a71d6510af23f870885556f7d8f649a1b647c8e2c328628dff2d36c5010000006b48304502210092a20f1e1bde4f05af9ae2203304fd3f10381aa088a1334455ba08862d3386640220256c1f9f0f692e1cc9a8fe3d57cd6cbd1f15605e1516d9430ab282eab9238de70121037c9540e6aac773318aa8660937839386ec5f323ba4978b56cb239841275e1874feffffff022e777e1e000000001976a91422c6456dc00d5424e22c557cda05ec8a1701378588ace7fbbbb2810100001976a9146667df0538a0f254ed0e12a2962a04548e5a95cc88ac024b1600",
+    "tx_index_in_block": 1,
+    "txid": "bc0a21d8cd80e15a8be3ab26504900fdc8af15045a3cec62c460d2421d621f64"
+  }
+}

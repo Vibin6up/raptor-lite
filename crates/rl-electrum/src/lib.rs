@@ -16,12 +16,12 @@
 //! not moved.
 //!
 //! **Every result is verified before use (PLAN §5.11, A1-2):** a
-//! transaction counts only after its merkle branch verifies against a
-//! header we hold (or, for old heights, against the header-merkle root
-//! embedded with each checkpoint via [`ElectrumClient::block_header_proof`]);
-//! a scripthash status hash is an oracle input compared with the P2P
-//! scan. This crate only transports and type-checks; it never trusts a
-//! reply's semantics.
+//! transaction counts only after its `get_merkle` branch verifies against
+//! a header we hold (`VerifiedEntry::prove`), or — for heights below the
+//! header store's base — against the header-merkle root embedded with the
+//! newest checkpoint (`CheckpointAnchor`, decision 2); a scripthash
+//! status hash is an oracle input compared with the P2P scan. This crate
+//! only transports and type-checks; it never trusts a reply's semantics.
 //!
 //! # Calls (protocol "1.4")
 //!
@@ -33,6 +33,8 @@
 //! * [`ElectrumClient::tx_get_raw`]
 //! * [`ElectrumClient::tx_get_merkle`]
 //! * [`ElectrumClient::block_header_proof`]
+//! * [`VerifiedEntry::prove`] / [`VerifiedHistory::prove_all`] — the
+//!   verified facts (merkle + checkpoint-branch proof, A1-2)
 //!
 //! # Errors
 //!
@@ -44,6 +46,7 @@
 mod client;
 mod endpoint;
 mod error;
+mod proof;
 mod scripthash;
 mod transport;
 
@@ -54,5 +57,9 @@ pub use client::{
 };
 pub use endpoint::{Endpoint, ProxyAddr, TransportKind};
 pub use error::ElectrumError;
+pub use proof::{
+    CheckpointAnchor, HeldHeaders, Unproven, UnprovenKind, VerifiedEntry, VerifiedHistory,
+    fold_branch, raw_tx_id, verify_checkpoint_header, verify_raw_tx_id, verify_tx_merkle,
+};
 pub use scripthash::scripthash_of_script;
 pub use transport::{CONNECT_TIMEOUT, READ_TIMEOUT, UntrustedServerCert, cert_fingerprint};
