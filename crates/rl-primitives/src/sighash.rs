@@ -213,8 +213,10 @@ fn write_preimage(
     write_compact_size(buf, n_outputs as u64);
     for k in 0..n_outputs {
         if single && k != n_in {
-            // empty CTxOut: zero value + empty script
-            buf.extend_from_slice(&0u64.to_le_bytes());
+            // blanked output: Core serializes a DEFAULT `CTxOut()` whose
+            // `SetNull` leaves `nValue = -1` (primitives/transaction.h:150),
+            // so the value bytes are ff×8 — NOT zero — plus an empty script.
+            buf.extend_from_slice(&u64::MAX.to_le_bytes());
             buf.push(0x00);
         } else {
             let out = &tx.outputs[k];

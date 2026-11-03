@@ -1,0 +1,13 @@
+# P3-H8 — sighash SINGLE blank value + secp256k1 order constants (Fable F8, F9)
+
+crates/rl-primitives/src/sighash.rs
+crates/rl-primitives/src/ecdsa.rs
+# vector card (AGENTS.md rule 2): the whole sighash vector directory,
+# including generate.py, README.md and the captured JSON corpus
+test-vectors/sighash/**
+# the vector test lives in sighash.rs (mod vector_corpus) — same file
+# regenerating the corpus requires updating the corpus LOCK (P1-B3 precedent
+# in .cards/P1-B3.owns; xtask lock_unchanged allows it for test-vectors owners)
+test-vectors/LOCK.sha256
+# the owns file itself (P0-01 precedent)
+.cards/P3-H8.owns

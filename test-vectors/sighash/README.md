@@ -13,10 +13,18 @@ the expected sighash, and the produced signature.
 | `type0_multi_input.json` | type 0, 2 inputs → 1 output | exercises the non-signed-input branch (empty scriptSig, real sequence) of the preimage loop |
 | `type7_future.json` | v3 special, type 7 (CFutureTx), 1 input | `future_maturity=10, future_locktime=-1, future_amount=1.0`; `vExtraPayload` participates in the digest |
 | `type7_future2.json` | v3 special, type 7 (CFutureTx), 1 input | `future_maturity=5, future_amount=2.0`; second point on the special-tx path |
+| `single_2in_2out.json` | type 0, 2 inputs → 2 outputs | signed with `SINGLE`; records **input 1**'s sighash + signature — the blanked output at index 0 serializes as a `CTxOut()` with `nValue = -1` (ff×8) |
+| `none_2in_2out.json` | type 0, 2 inputs → 2 outputs | signed with `NONE` (zero outputs in the preimage); records input 1's sighash + signature |
+| `all_acp_2in_2out.json` | type 0, 2 inputs → 2 outputs | signed with `ALL\|ANYONECANPAY` (preimage carries only the signed input); records input 0's sighash + signature |
 
-All four are signed by regtest wallet keys, broadcast to regtest node0, IS-
-locked, and mined — so Raptoreum Core itself validated every signature
-end-to-end (`confirmed_in_block` is recorded per vector).
+The first four are signed by regtest wallet keys, broadcast to regtest
+node0, IS-locked, and mined — so Raptoreum Core itself validated those
+signatures end-to-end (`confirmed_in_block` is recorded per vector). The
+special-hashtype three are **not** broadcast: `SIGHASH_SINGLE` and
+`SIGHASH_NONE` transactions are non-standard (Core refuses to relay them),
+so they are offline captures — signed by node RPC and verified only by the
+Rust vector test (recompute + RFC 6979 re-sign + `ecdsa::verify`). Their
+`txid` / `confirmed_in_block` are `null`.
 
 ## Schema
 
@@ -37,7 +45,7 @@ end-to-end (`confirmed_in_block` is recorded per vector).
   "nlocktime": "nLockTime exactly as serialized (the fork never zeroes it)",
   "extra_payload_hex": "vExtraPayload bytes (empty for type 0)",
   "num_inputs": "input count",
-  "signing_input_index": "which input the signature covers (always 0 here)",
+  "signing_input_index": "which input the signature covers (0 for most; 1 for the SINGLE/NONE 2-in/2-out vectors)",
   "prev_script_0": "scriptPubKey of the UTXO spent by input 0 (scriptCode source)",
   "inputs": "[{txid, vout, prev_script_hex}] provenance list",
   "outputs": "[{value (int64 base units), script}] as serialized",
@@ -68,8 +76,10 @@ the local checkout):
    is data), sequence (real) — but the *unsigned* input gets an empty
    script, and under SIGHASH_NONE/SINGLE the *other* inputs also get
    zeroed sequences.
-2. Outputs — zero under NONE, `input_index+1` (with a 9-byte empty stub at
-   position `input_index`) under SINGLE, all under ALL.
+2. Outputs — zero under NONE, `input_index+1` under SINGLE (every index
+   OTHER than `input_index` serialized as a default `CTxOut()`: `nValue =
+   -1`, i.e. ff×8, plus an empty script — 9 bytes each, per Core
+   `transaction.h:150` `SetNull`), all under ALL.
 3. The REAL `nLockTime` LE — the RTM fork deliberately does not zero it the
    way upstream Bitcoin does.
 4. v3 special txs (`version == 3 && nType != 0`) append `vExtraPayload`
@@ -128,10 +138,20 @@ jump backwards, stranding the quorum session), mines one block
 records everything above. Checkpoints (`.ckpt_*.json`) make an interrupted
 run resumable; they are deleted on success.
 
-Note: this fork rejects the 4-arg `signrawtransactionwithkey` form
-("SIGHASH_ALL is not a valid sighash parameter") — the 2-arg form defaults
-to SIGHASH_ALL. This fork's `getaddressinfo` returns `scriptPubKey` as a
-plain hex string (not the dict upstream returns).
+Note: this fork's `signrawtransactionwithkey` 4-arg form accepts only the
+SHORT sighash names — `ALL`, `NONE`, `SINGLE` and the `|ANYONECANPAY`
+combinations (`ParseSighashString`, `src/core_read.cpp:141`); the legacy
+`SIGHASH_ALL` spelling is rejected ("…is not a valid sighash parameter"),
+so the generator passes the short names. This fork's `getaddressinfo`
+returns `scriptPubKey` as a plain hex string (not the dict upstream
+returns).
+
+The special-hashtype vectors are captured OFFLINE: they are signed via
+`signrawtransactionwithkey` but never broadcast (SIGHASH_SINGLE/NONE are
+non-standard), so a run does not extend the chain for them. The generator
+re-lists the faucet's UTXOs before every multi-input section
+(`refresh_utxos`) because the start-of-run snapshot goes stale once earlier
+vectors are mined.
 
 After regenerating: `cargo xtask vectors lock` (re-hashes the corpus incl.
 the new files) and the P1-B3 gate.
@@ -145,3 +165,9 @@ of the throwaway faucet; recording them is required by the card ("each
 recording: private key, expected sighash, produced signature, scriptSig")
 so the RFC 6979 re-sign oracle can run without node access. Never treat
 them as mainnet material.
+
+P3-H8 (2026-11-02) re-captured the corpus on the same pinned commit and
+added the three special-hashtype vectors (`single_2in_2out`,
+`none_2in_2out`, `all_acp_2in_2out`) after fixing the SINGLE blanked-output
+value (Core writes `nValue = -1`, not 0) and correcting the secp256k1
+order constants in `ecdsa.rs`.
