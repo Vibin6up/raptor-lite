@@ -27,6 +27,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use rl_core::api::{
     Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
@@ -603,6 +604,256 @@ async fn own_broadcast_holds_its_inputs_until_mined() {
     assert_ne!(
         draft2.inputs[0].address, draft.inputs[0].address,
         "the drafts' inputs must be disjoint"
+    );
+    release(&mut guard).await;
+}
+
+// ---------------------------------------------------------------------------
+// Fable F13 — drafts expire and are re-checked; one unlock per send
+
+/// The first free internal index per the persisted state — what
+/// `next_internal_index` computes (max(counter, highest stored index + 1)).
+fn internal_base_index(data_dir: &Path) -> u32 {
+    let db =
+        rl_store::WalletDb::open(ledger_path(data_dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+    let counter = db
+        .settings_get("counter/0/internal")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let max_index: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT MAX(derivation_index) FROM addresses WHERE account = 0 AND chain = 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    std::cmp::max(
+        counter,
+        max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
+    )
+}
+
+/// A draft's change address (the last output when a change output was
+/// built; a full spend has none).
+fn change_output_addr(d: &rl_core::api::Draft) -> Option<Address> {
+    d.outputs.last().and_then(|o| o.address.clone())
+}
+
+/// F13: a draft whose input was spent meanwhile (by a later mined tx) is
+/// refused when confirmed — `prepare_confirm` re-reads the ledger before
+/// signing, and every input must still be selectable.
+#[tokio::test]
+async fn stale_input_is_refused() {
+    let (mut guard, dir, _words) = start_wallet("stale").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let funding = synthetic_funding(&addr, RTM);
+    feed_ledger(&dir, &funding, 100, Hash256::of(b"synthetic-block"));
+
+    let cap = Arc::new(Capture::default());
+    rl_core::set_broadcaster(cap.clone()).unwrap();
+
+    // Build the draft, then have the coin it spends spent by a later mined
+    // tx — the input moved out from under the pending draft.
+    let draft = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    let spend = synthetic_spend(
+        OutPoint {
+            txid: funding.txid(),
+            vout: 0,
+        },
+        &foreign_addr(),
+        RTM,
+    );
+    feed_ledger(&dir, &spend, 101, Hash256::of(b"synthetic-block-2"));
+
+    // The re-read before signing must refuse the draft (F13): its input is
+    // no longer selectable.
+    let e = core.confirm(draft.id, pw()).await.unwrap_err();
+    assert!(
+        matches!(&e, CoreError::Other(m) if m == "draft is stale: inputs changed"),
+        "a draft whose input was spent meanwhile must be refused: {e:?}"
+    );
+    // A stale draft is dropped, never kept: it can never become valid, so
+    // a second confirm finds no draft at all (its reserved change index is
+    // released with it).
+    let e2 = core.confirm(draft.id, pw()).await.unwrap_err();
+    assert!(
+        matches!(e2, CoreError::UnknownDraft),
+        "a stale draft must be dropped, not kept: {e2:?}"
+    );
+    release(&mut guard).await;
+}
+
+/// F13: two drafts made before either confirm get different change
+/// indexes — the index is reserved per draft in memory (the persisted
+/// counter only advances on confirm), and confirming both persists rows
+/// at exactly the two reserved indexes.
+#[tokio::test]
+async fn two_drafts_get_different_change_indexes() {
+    let (mut guard, dir, _words) = start_wallet("two-drafts").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let funding = synthetic_funding(&addr, 2 * RTM);
+    feed_ledger(&dir, &funding, 100, Hash256::of(b"synthetic-block"));
+
+    let cap = Arc::new(Capture::default());
+    rl_core::set_broadcaster(cap.clone()).unwrap();
+
+    // The first free internal index for the fresh wallet (the base both
+    // drafts start from — nothing is persisted yet).
+    let base = internal_base_index(&dir);
+
+    // Two drafts before either confirm: the same coin, both with change.
+    // Pre-F13 both took the same change index (the counter only advances
+    // on confirm).
+    let d1 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft 1: {e}"));
+    let d2 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft 2: {e}"));
+    let ch1 = change_output_addr(&d1).expect("draft 1 has a change output");
+    let ch2 = change_output_addr(&d2).expect("draft 2 has a change output");
+    assert_ne!(
+        ch1, ch2,
+        "two drafts made before a confirm must not share a change index"
+    );
+
+    // Confirming both persists the change rows at exactly `base` and
+    // `base + 1`, and bumps the counter past both.
+    let t1 = core
+        .confirm(d1.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm 1: {e}"));
+    let t2 = core
+        .confirm(d2.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm 2: {e}"));
+    assert_ne!(t1, t2, "two confirmed sends are two txs");
+    let row1 = address_row(&dir, 1, base)
+        .expect("confirm 1 persists the change row at the first reserved index");
+    let row2 = address_row(&dir, 1, base + 1)
+        .expect("confirm 2 persists the change row at the next reserved index");
+    assert_eq!(
+        Address::parse(&row1, &Params::REGTEST).unwrap(),
+        ch1,
+        "the persisted change row is the reserved one"
+    );
+    assert_eq!(
+        Address::parse(&row2, &Params::REGTEST).unwrap(),
+        ch2,
+        "the persisted change row is the reserved one"
+    );
+    assert!(
+        address_row(&dir, 1, base + 2).is_none(),
+        "no change row exists beyond the two confirmed changes"
+    );
+    release(&mut guard).await;
+}
+
+/// Test-only KDF cost profile (the memory ceiling, one pass): the
+/// production profile (t = 3) would make every KDF run in this test take
+/// several seconds, blowing the counting window. The production constants
+/// stay untouched; B1's decode path uses the parameters recorded in the
+/// blob.
+const TEST_KDF: rl_store::vault::KdfParams = rl_store::vault::KdfParams {
+    m_kib: 262_144,
+    t: 1,
+    p: 1,
+};
+
+/// F13 (the counting test): one KDF run per send. `Core::confirm` unlocks
+/// once and `prepare_confirm` reuses the loaded keychain — pre-F13 the same
+/// send ran Argon2id three times (the CLI unlock, `confirm`'s unlock,
+/// `prepare_confirm`'s redundant unlock). The confirm's wall time is
+/// checked against a measured baseline for exactly one vault load.
+#[tokio::test]
+async fn one_kdf_run_per_send() {
+    let (mut guard, dir, words) = start_wallet("kdf-count").await;
+    let core = guard.as_ref().unwrap();
+
+    // Re-store the vault under the test cost profile so the counting
+    // window stays under a minute.
+    {
+        let db =
+            rl_store::WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+        let secrets = rl_store::VaultSecrets::new(words.join(" "), "", Vec::new());
+        db.store_vault_with_params(b"pw", &secrets, &TEST_KDF)
+            .unwrap_or_else(|e| panic!("re-store vault: {e}"));
+    }
+
+    // Baseline: the median cost of one vault load (one KDF run) under
+    // this profile.
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let db =
+            rl_store::WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+        let t0 = Instant::now();
+        db.load_vault(b"pw")
+            .unwrap_or_else(|e| panic!("load_vault: {e}"));
+        runs.push(t0.elapsed().as_secs_f64());
+    }
+    runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mu = runs[1];
+
+    // One send: unlock + draft, then a confirm on a LOCKED vault.
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let funding = synthetic_funding(&addr, 3 * RTM);
+    feed_ledger(&dir, &funding, 100, Hash256::of(b"synthetic-block"));
+    let cap = Arc::new(Capture::default());
+    rl_core::set_broadcaster(cap.clone()).unwrap();
+    let draft = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    core.lock().await;
+    let t0 = Instant::now();
+    let txid = core
+        .confirm(draft.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm: {e}"));
+    let elapsed = t0.elapsed().as_secs_f64();
+    let signed = cap
+        .last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("broadcaster captured the signed tx");
+    assert_eq!(signed.txid(), txid, "confirm returned the signed tx's id");
+
+    // Exactly one KDF run: between half the baseline and 1.5× the baseline.
+    // A re-added unlock inside prepare_confirm roughly doubles the cost.
+    assert!(
+        elapsed > mu * 0.5,
+        "confirm ran fewer than one KDF run ({elapsed:.0} ms vs baseline {mu:.0} ms)"
+    );
+    assert!(
+        elapsed < mu * 1.5,
+        "confirm ran more than one KDF run ({elapsed:.0} ms >= 1.5× baseline {mu:.0} ms)"
+    );
+
+    // The vault key stays unlocked across the call, as before: a further
+    // draft signs without another explicit unlock (the own change coin
+    // from the confirmed send funds it).
+    let d2 = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap_or_else(|e| panic!("post-confirm draft must find the vault unlocked: {e}"));
+    assert_eq!(
+        d2.inputs.len(),
+        1,
+        "the own change coin funds the post-confirm draft"
     );
     release(&mut guard).await;
 }
