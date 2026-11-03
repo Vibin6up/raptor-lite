@@ -275,9 +275,36 @@ pub struct AuditFailure {
 pub struct AuditOutcome {
     /// Batch id (as passed to [`PowPolicy::audit`]).
     pub id: u64,
+    /// Headers that passed PoW in this batch (P3-H2: the audit drain
+    /// counts them for its summary).
+    pub passed: usize,
     /// Failed headers (bans already fired). Non-empty ⇒ drop the branch
     /// and resync from another peer (the driver's job — P2-A5).
     pub failures: Vec<AuditFailure>,
+}
+
+/// The background-audit result of one sync run, captured at the audit
+/// drain (PLAN §5.5). The §5.13 disagreement-extra fetch happens *after*
+/// the drain: its audits settle at a later drain (in live mode the pool
+/// outlives each pass, so the next pass's drain covers them) and are not
+/// part of these counts.
+///
+/// P3-H3 consumes this to make `pow_verified_through` honest: when
+/// `failed == 0 && unfinished == 0` the run's tip is fully audited;
+/// otherwise the honest bound is below `lowest_unfinished`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditSummary {
+    /// Audit-class headers enqueued by this run (up to the drain).
+    pub queued: u64,
+    /// Headers that passed the background PoW in settled batches.
+    pub passed: u64,
+    /// Headers that failed PoW (the driver rolled the store back below
+    /// the lowest failing height).
+    pub failed: u64,
+    /// Queued headers still unverified at the drain deadline.
+    pub unfinished: u64,
+    /// Lowest still-unverified height (`None` when `unfinished == 0`).
+    pub lowest_unfinished: Option<u64>,
 }
 
 /// One header of a [`PowPolicy::verify_batch_sync`] batch: the header
@@ -477,31 +504,44 @@ impl PowPolicy {
         self.pool.wait_idle_timeout(timeout)
     }
 
-    /// Drain every settled batch. For each header that failed PoW the
-    /// ban hook fires exactly once (outcomes are drained, not polled).
-    /// Non-empty `failures` means: drop the branch, resync from another
-    /// peer (P2-A5).
+    /// Items still live in the pool (queued, not yet settled) — the
+    /// audit drain's unfinished count (P3-H2).
+    pub fn pending_items(&self) -> usize {
+        self.pool.live_items()
+    }
+
+    /// Lowest height among live items — `None` when the pool is idle
+    /// (P3-H2).
+    pub fn lowest_pending_height(&self) -> Option<u64> {
+        self.pool.lowest_live_height()
+    }
+
+    /// Drain every settled batch — one outcome per batch, including clean
+    /// ones (empty `failures`; their headers count in `passed`). For each
+    /// header that failed PoW the ban hook fires exactly once (outcomes
+    /// are drained, not polled). Non-empty `failures` means: drop the
+    /// branch, resync from another peer (P2-A5).
     pub fn collect(&self) -> Vec<AuditOutcome> {
         let mut outcomes = Vec::new();
         for batch in self.pool.drain_completed() {
-            let failures: Vec<AuditFailure> = batch
-                .items
-                .into_iter()
-                .filter(|it| it.result == ItemResult::BadPoW)
-                .map(|it| {
+            let mut passed = 0usize;
+            let mut failures: Vec<AuditFailure> = Vec::new();
+            for it in batch.items {
+                if it.result == ItemResult::BadPoW {
                     self.ban.ban(&it.item.peer, it.item.height);
-                    AuditFailure {
+                    failures.push(AuditFailure {
                         height: it.item.height,
                         peer: it.item.peer,
-                    }
-                })
-                .collect();
-            if !failures.is_empty() {
-                outcomes.push(AuditOutcome {
-                    id: batch.id,
-                    failures,
-                });
+                    });
+                } else {
+                    passed += 1;
+                }
             }
+            outcomes.push(AuditOutcome {
+                id: batch.id,
+                passed,
+                failures,
+            });
         }
         outcomes
     }

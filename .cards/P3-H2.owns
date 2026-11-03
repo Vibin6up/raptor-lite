@@ -1,0 +1,9 @@
+# P3-H2 — PoW audit: check every post-checkpoint header (Fable F15, part 1)
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/src/pow/verify.rs
+crates/rl-spv/src/pow/pool.rs
+crates/rl-spv/tests/pow_policy.rs
+crates/rl-spv/tests/sync_segments.rs
+.cards/P3-H2.owns
+.cards/P3-H2.accept
+RETRY-NOTES-p3-h-audit.md

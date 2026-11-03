@@ -1,0 +1,5 @@
+# P3-H2 acceptance (the card's checks, in order):
+#   1. agent-cli test pow_policy
+#   2. agent-cli test sync_segments
+#   3. G0 gate: cargo xtask gate card --crate rl-spv --card P3-H2
+agent-cli test pow_policy && agent-cli test sync_segments
