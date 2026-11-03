@@ -16,7 +16,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let phase: u32 = n
                 .parse()
                 .map_err(|_| format!("--phase must be a number, got `{n}`"))?;
-            phase_gate(phase)
+            // `--tag <name>`: re-gates (e.g. phase 3.1 after 3) tag `<name>`
+            // instead of `phase-<n>` and write `reports/PHASE_<name>_REPORT.md`.
+            let tag = crate::opt_flag(args, "--tag").map(String::from);
+            phase_gate(phase, tag)
         }
         other => Err(format!(
             "gate: unknown target `{other:?}` (card | workspace | phase)"
@@ -54,6 +57,35 @@ fn cargo(root: &Path, args: &[&str]) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // G0 — card
 
+/// RUSTDOCFLAGS for the card gate's doc step (same as G1's workspace doc).
+const DOC_FLAGS: &str = "-D warnings";
+
+/// `cargo doc` args for the card gate's doc step — the G1 workspace variant
+/// is the same with `--workspace` in place of `-p <crate>`.
+fn card_doc_args(crate_name: &str) -> Vec<String> {
+    vec![
+        "doc".into(),
+        "-p".into(),
+        crate_name.into(),
+        "--no-deps".into(),
+    ]
+}
+
+/// Crate-card doc step: `cargo doc -p <crate> --no-deps` with
+/// `RUSTDOCFLAGS="-D warnings"`, mirroring G1's workspace-wide doc gate.
+fn card_doc(root: &Path, crate_name: &str) -> Result<(), String> {
+    let st = Command::new("cargo")
+        .current_dir(root)
+        .env("RUSTDOCFLAGS", DOC_FLAGS)
+        .args(card_doc_args(crate_name))
+        .status()
+        .map_err(|e| format!("failed to run cargo doc: {e}"))?;
+    if !st.success() {
+        return Err("cargo doc failed".into());
+    }
+    Ok(())
+}
+
 fn card_gate(args: &[String]) -> Result<(), String> {
     let card = crate::flag(args, "--card")?.to_string();
     let root = checks::repo_root_alias()?;
@@ -82,6 +114,10 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             step("tests", || {
                 cargo(&root, &["test", "-p", &c, "--", "--test-threads=1"])
             })?;
+            // Same doc gate as G1's workspace-wide `doc -D warnings`, scoped
+            // to the crate: doc-comment breakage must not land on main.
+            // Tools-only cards (no --crate) skip it.
+            step("doc -D warnings", || card_doc(&root, &c))?;
             step("deps-check", checks::deps_check)?;
             step("unsafe-check", checks::unsafe_check)?;
             step("ignore/todo drift", || {
@@ -363,7 +399,7 @@ fn phase_profile(phase: u32) -> Vec<PhaseSuite> {
     }
 }
 
-fn phase_gate(phase: u32) -> Result<(), String> {
+fn phase_gate(phase: u32, tag: Option<String>) -> Result<(), String> {
     println!("G2 phase gate — phase {phase} (fail closed, PLAN §9.5)");
     let root = checks::repo_root_alias()?;
     workspace_gate()?;
@@ -405,21 +441,68 @@ fn phase_gate(phase: u32) -> Result<(), String> {
         // missing wiring (PLAN §9.5).
         _ => {}
     }
-    run_suites(&phase_profile(phase), &mut rows)?;
+    // Suites that shell out to rl-cli (mainnet-spend) locate it through
+    // RL_SPEND_CLI; an `RL_SPEND_CLI` already in the environment wins over
+    // the freshly built binary (P3's first gate failed on "rl-cli not on
+    // PATH"). `bench` builds rl-cli itself and needs no env; `upstream-watch`
+    // is not wired yet.
+    let existing = std::env::var_os("RL_SPEND_CLI").map(|v| v.to_string_lossy().into_owned());
+    if existing.is_none() {
+        step("build rl-cli (release)", || {
+            cargo(&root, &["build", "--release", "-p", "rl-cli"])
+        })?;
+    }
+    let spend_cli = spend_cli_env(&root, existing.as_deref());
+    run_suites(&phase_profile(phase), &[spend_cli], &mut rows)?;
 
-    write_phase_report(&root, phase, &rows)?;
-    tag_phase(&root, phase)?;
-    println!("G2 PASS (phase {phase}) — report written, tag phase-{phase} created");
+    let tag_name = tag.clone().unwrap_or_else(|| format!("phase-{phase}"));
+    let report = report_file_name(phase, tag.as_deref());
+    write_phase_report(&root, phase, &report, &rows)?;
+    tag_phase(&root, &tag_name)?;
+    println!("G2 PASS (phase {phase}) — report written ({report}), tag {tag_name} created");
     Ok(())
 }
 
-fn run_suites(suites: &[PhaseSuite], rows: &mut Vec<(String, String)>) -> Result<(), String> {
+/// The `RL_SPEND_CLI` value the phase suites receive: an `RL_SPEND_CLI`
+/// already exported by the operator wins (`Some`); otherwise the release
+/// binary the gate just built at `<root>/target/release/rl-cli`.
+fn spend_cli_env(root: &Path, existing: Option<&str>) -> (String, String) {
+    let value = match existing {
+        Some(v) => v.to_string(),
+        None => root
+            .join("target")
+            .join("release")
+            .join("rl-cli")
+            .display()
+            .to_string(),
+    };
+    ("RL_SPEND_CLI".to_string(), value)
+}
+
+/// Report filename for a phase gate: `PHASE_<n>_REPORT.md` without `--tag`,
+/// or `PHASE_<name>_REPORT.md` with it (dots and dashes become `_`, so the
+/// name is a safe file stem).
+fn report_file_name(phase: u32, tag: Option<&str>) -> String {
+    match tag {
+        Some(name) => format!("PHASE_{}_REPORT.md", name.replace(['.', '-'], "_")),
+        None => format!("PHASE_{phase}_REPORT.md"),
+    }
+}
+
+fn run_suites(
+    suites: &[PhaseSuite],
+    extra_env: &[(String, String)],
+    rows: &mut Vec<(String, String)>,
+) -> Result<(), String> {
     for s in suites {
-        let env: Vec<(String, String)> = s
+        let mut env: Vec<(String, String)> = s
             .env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        // Gate-provided vars (e.g. RL_SPEND_CLI) join the suite's own env;
+        // the key sets are disjoint (RL_SPEND_CLI vs RL_ALLOW_MAINNET_SPEND).
+        env.extend(extra_env.iter().cloned());
         let r = match s.name {
             "bench" => dispatch::bench(&["--check".to_string()]),
             "upstream-watch" => dispatch::upstream_watch(),
@@ -470,7 +553,12 @@ fn today_iso() -> Result<String, String> {
     Ok(format!("{y:04}-{m:02}-{d:02}"))
 }
 
-fn write_phase_report(root: &Path, phase: u32, rows: &[(String, String)]) -> Result<(), String> {
+fn write_phase_report(
+    root: &Path,
+    phase: u32,
+    file_name: &str,
+    rows: &[(String, String)],
+) -> Result<(), String> {
     let reports = root.join("reports");
     std::fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
     let date = today_iso()?;
@@ -483,18 +571,22 @@ fn write_phase_report(root: &Path, phase: u32, rows: &[(String, String)]) -> Res
     s += "\n## Open issues / blocked cards\n\n(none — phase gate is green)\n";
     s += "\n## Screenshots (P5+)\n\n(none)\n";
     s += "\n## What to try yourself (optional)\n\n    cargo xtask help\n";
-    std::fs::write(reports.join(format!("PHASE_{phase}_REPORT.md")), s)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(reports.join(file_name), s).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn tag_phase(root: &Path, phase: u32) -> Result<(), String> {
-    let tag = format!("phase-{phase}");
-    let existing = crate::paths::git(root, &["tag", "--list", &tag]).unwrap_or_default();
+/// Create the phase tag. `tag_name` is `phase-<n>` for the initial gate, or
+/// the `--tag <name>` value for re-gates (P3-G7 worked around the refusal by
+/// hand; now `gate phase --phase 3 --tag 3.1` does it). An existing tag of
+/// any name still refuses.
+fn tag_phase(root: &Path, tag_name: &str) -> Result<(), String> {
+    let existing = crate::paths::git(root, &["tag", "--list", tag_name]).unwrap_or_default();
     if !existing.trim().is_empty() {
-        return Err(format!("tag {tag} already exists — refusing to re-gate"));
+        return Err(format!(
+            "tag {tag_name} already exists — refusing to re-gate"
+        ));
     }
-    crate::paths::git(root, &["tag", &tag])?;
+    crate::paths::git(root, &["tag", tag_name])?;
     Ok(())
 }
 
@@ -540,5 +632,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn spend_cli_env_defaults_to_the_built_release_binary() {
+        let (k, v) = spend_cli_env(Path::new("/repo"), None);
+        assert_eq!(k, "RL_SPEND_CLI");
+        assert_eq!(v, "/repo/target/release/rl-cli");
+    }
+
+    #[test]
+    fn spend_cli_env_existing_export_wins() {
+        let (k, v) = spend_cli_env(Path::new("/repo"), Some("/opt/rl-cli"));
+        assert_eq!(k, "RL_SPEND_CLI");
+        assert_eq!(v, "/opt/rl-cli");
+    }
+
+    #[test]
+    fn re_gate_report_name_maps_dots_and_dashes() {
+        assert_eq!(report_file_name(3, None), "PHASE_3_REPORT.md");
+        assert_eq!(report_file_name(3, Some("3.1")), "PHASE_3_1_REPORT.md");
+        assert_eq!(
+            report_file_name(3, Some("phase-3.1")),
+            "PHASE_phase_3_1_REPORT.md"
+        );
+    }
+
+    #[test]
+    fn crate_card_doc_step_pins_doc_args_and_flags() {
+        assert_eq!(
+            card_doc_args("rl-cli"),
+            vec!["doc", "-p", "rl-cli", "--no-deps"]
+        );
+        assert_eq!(DOC_FLAGS, "-D warnings");
     }
 }

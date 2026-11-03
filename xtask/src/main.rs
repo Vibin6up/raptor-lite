@@ -9,7 +9,8 @@
 //!   gate card --crate `<c>` --card `<ID>`   G0 for one crate + the card's owned files
 //!   gate card --card `<ID>`               tools-only G0 (fmt/shellcheck/py-syntax + accept command)
 //!   gate workspace                      G1: G0 for all crates + doc + deny + suites
-//!   gate phase --phase N                G2: G1 + per-phase suites (fail closed)
+//!   gate phase --phase N [--tag NAME]  G2: G1 + per-phase suites (fail closed;
+//!                                       `--tag NAME` re-gates: tag NAME + reports/PHASE_NAME_REPORT.md)
 //!   deps-check                          dependency allowlist + layering (PLAN §4.4, §4.3)
 //!   unsafe-check                        FFI confinement + forbid(unsafe_code) (PLAN §9.6)
 //!   owned-check --card `<ID>`             changed files ⊆ .cards/`<ID>`.owns
