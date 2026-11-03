@@ -1,6 +1,6 @@
 //! P3-B4-11 acceptance: never re-spend, keep the change, real balance.
 //!
-//! Three tests, each red on the pre-fix tree:
+//! Four tests, each red on the pre-fix tree:
 //! 1. `spent_coins_are_never_selected` — a coin a later tx already spent is
 //!    never selected by `draft_send` (`Ledger::utxos()` keeps spent rows for
 //!    the watch; `Coin::from` drops `spent_by`, so the filter lives in
@@ -12,6 +12,10 @@
 //! 3. `restored_wallet_sees_the_change` — a wallet restored from the same
 //!    words has no `addresses` rows; the scan's `mark_paid` callback writes
 //!    them (item 4), and the mined change is recorded on delivery.
+//! 4. `own_broadcast_holds_its_inputs_until_mined` (Fable F7) — our own
+//!    broadcast marks its inputs spent immediately: with no mining, the
+//!    balance counts only the change (not the spent coin plus change), and
+//!    a second draft's inputs are disjoint from the first tx's.
 //!
 //! `Core` keeps one process-wide runtime slot, so every test takes the
 //! live lock (send.rs pattern) and shuts its cores down. No network: a
@@ -498,6 +502,107 @@ async fn restored_wallet_sees_the_change() {
         core_b.snapshot().balances.confirmed_sats,
         change,
         "snapshot must read the restored ledger's balance"
+    );
+    release(&mut guard).await;
+}
+
+// ---------------------------------------------------------------------------
+// 4 — own broadcast holds its inputs until mined (Fable F7)
+
+#[tokio::test]
+async fn own_broadcast_holds_its_inputs_until_mined() {
+    let (mut guard, dir, _words) = start_wallet("hold").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await; // external index 0
+    // Fund with 1 RTM (mined at height 100).
+    let funding = synthetic_funding(&addr, RTM);
+    feed_ledger(&dir, &funding, 100, Hash256::of(b"synthetic-block"));
+
+    let cap = Arc::new(Capture::default());
+    let broadcaster: Arc<dyn Broadcaster> = cap.clone();
+    rl_core::set_broadcaster(broadcaster).unwrap();
+
+    // Send 0.5 RTM and let NOTHING mine it.
+    let draft = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    assert_eq!(draft.inputs.len(), 1, "the funded coin funds the send");
+    assert_eq!(
+        draft.inputs[0].address,
+        Some(addr),
+        "the first send consumed the funding coin"
+    );
+    let txid = core
+        .confirm(draft.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm: {e}"));
+    let signed = cap
+        .last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("broadcaster captured the signed tx");
+    assert_eq!(signed.txid(), txid, "confirm returned the signed tx's id");
+
+    // This test core is B3-2-only (no SPV side), so its broadcaster is the
+    // raw Capture, not the [`rl_core::RecordingBroadcaster`] that would
+    // record the `OwnBroadcast` ledger fact (spv.rs `ensure_spv` wraps only
+    // when an SPV side is wired). Apply the fact exactly as the offline
+    // path does (P3-B4-9 item 4: write the row straight to the wallet db)
+    // before anything else reads the balance.
+    {
+        let mut ledger = Ledger::open(ledger_path(&dir), Params::REGTEST)
+            .unwrap_or_else(|e| panic!("ledger open: {e}"));
+        ledger
+            .apply(&LedgerEvent::OwnBroadcast { tx: signed.clone() })
+            .unwrap_or_else(|e| panic!("apply OwnBroadcast: {e}"));
+    }
+
+    // No block arrived. The broadcast holds its input: the balance counts
+    // only the change — NOT the spent coin plus the change (F7: pre-fix
+    // the coin stayed unspent in the ledger until the block landed, so a
+    // second send selected it again and was rejected).
+    let fee = RTM - signed.outputs.iter().map(|o| o.value).sum::<u64>();
+    assert_eq!(
+        fee, draft.miner_fee_sats,
+        "the signed tx pays the draft's fee"
+    );
+    let change = RTM / 2 - fee;
+    let snap = core.snapshot();
+    assert_eq!(
+        snap.balances.confirmed_sats, change,
+        "the balance must not double-count the held coin (F7)"
+    );
+    assert_eq!(
+        snap.balances.unconfirmed_sats, 0,
+        "no other pending coins exist"
+    );
+
+    // A second draft must not re-select the held coin: its inputs are
+    // disjoint from the first tx's (it can only use the change).
+    let draft2 = core
+        .draft_send(send_req(foreign_addr(), 10_000_000))
+        .await
+        .unwrap_or_else(|e| panic!("second draft_send: {e}"));
+    assert_eq!(
+        draft2.inputs.len(),
+        1,
+        "the change coin funds the second draft"
+    );
+    let change_row = address_row(&dir, 1, 0)
+        .expect("confirm must persist the change address row (internal index 0)");
+    let change_addr = Address::parse(&change_row, &Params::REGTEST)
+        .unwrap_or_else(|e| panic!("change row does not parse: {e}"));
+    assert_eq!(
+        draft2.inputs[0].address,
+        Some(change_addr),
+        "the second draft must use the change, disjoint from the first tx"
+    );
+    assert_ne!(
+        draft2.inputs[0].address, draft.inputs[0].address,
+        "the drafts' inputs must be disjoint"
     );
     release(&mut guard).await;
 }

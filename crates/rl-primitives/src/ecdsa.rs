@@ -30,10 +30,10 @@ use secp256k1::{
 };
 
 /// The secp256k1 group order n (big-endian), the well-known constant
-/// `FFFFFFFF…FEBAAE4D6027D2B6703DC55A8375DFE7D1`.
+/// `FFFFFFFF…FEBAAEDCE6AF48A03BBFD25E8CD0364141` (Core `src/key.cpp:119`).
 pub const ORDER: [u8; 32] = [
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
-    0xBA, 0xAE, 0x4D, 0x60, 0x27, 0xD2, 0xB6, 0x70, 0x3D, 0xC5, 0x5A, 0x83, 0x75, 0xDF, 0xE7, 0xD1,
+    0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
 ];
 
 /// floor(n / 2) — the maximum S value accepted by Core's low-S rule.
@@ -43,7 +43,7 @@ pub const ORDER: [u8; 32] = [
 /// `s > HALF_ORDER` are non-standard and rejected.
 pub const HALF_ORDER: [u8; 32] = [
     0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x5D, 0x57, 0x26, 0xB0, 0x13, 0xE9, 0x5B, 0x38, 0x1E, 0xE2, 0xAD, 0x41, 0xBA, 0xEF, 0xF3, 0xE8,
+    0x5D, 0x57, 0x6E, 0x73, 0x57, 0xA4, 0x50, 0x1D, 0xDF, 0xE9, 0x2F, 0x46, 0x68, 0x1B, 0x20, 0xA0,
 ];
 
 /// Errors for ECDSA operations. No error variant carries key or message
@@ -134,11 +134,8 @@ fn le_bytes_le(a: &[u8], b: &[u8]) -> bool {
 /// `n - s` (mod n) for big-endian 32-byte `s`, returned big-endian.
 /// Used to build the high-S twin of a low-S S for tamper tests.
 pub(crate) fn neg_mod_order(s: &[u8; 32]) -> [u8; 32] {
-    let order_le: [u8; 32] = [
-        0xD1, 0xE7, 0xDF, 0x75, 0x83, 0x5A, 0xC5, 0x3D, 0x70, 0xB6, 0xD2, 0x27, 0x60, 0x4D, 0xAE,
-        0xBA, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF,
-    ];
+    let mut order_le = ORDER;
+    order_le.reverse(); // big-endian constant → little-endian limbs
     let mut out = [0u8; 32];
     let mut borrow: u32 = 0;
     for i in 0..32 {
@@ -338,6 +335,21 @@ mod tests {
         }
         assert_eq!(c, 0);
         assert_eq!(plus1, ORDER);
+    }
+
+    #[test]
+    fn order_constants_are_the_true_secp256k1_curve_order() {
+        // Fable F9 guard: pin the constants against the crate's own curve
+        // constant, not merely the mutual ORDER/HALF_ORDER relationship —
+        // the two used to agree with each other while both were wrong.
+        let n = secp256k1::constants::CURVE_ORDER;
+        assert_eq!(ORDER, n, "ORDER must be the true curve order");
+        // n >> 1 (n is odd): shift each byte, carrying the previous LSB.
+        let mut half = [0u8; 32];
+        for (i, b) in half.iter_mut().enumerate() {
+            *b = (n[i] >> 1) | (if i > 0 { (n[i - 1] & 1) << 7 } else { 0 });
+        }
+        assert_eq!(half, HALF_ORDER, "HALF_ORDER must be n >> 1");
     }
 
     #[test]

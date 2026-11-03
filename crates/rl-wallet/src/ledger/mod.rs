@@ -9,7 +9,9 @@
 //!   tx is `Unverified` until a second peer or our own broadcast confirms it
 //!   (PLAN §6.3); from then on it is `Pending`.
 //! - [`LedgerEvent::OwnBroadcast`] — we broadcast the tx ourselves; it counts
-//!   as the second confirmation source immediately.
+//!   as the second confirmation source immediately. We authored and signed
+//!   it, so the inputs it consumes are marked `spent_by` at broadcast
+//!   (Fable F7), not at mining.
 //! - [`LedgerEvent::Mined`] — the tx was seen in a block; it becomes
 //!   `Confirmed(height)` (an `Instant` tx joins it there, §6.3).
 //! - [`LedgerEvent::Tip`] — new chain tip with the PoW-verified frontier and
@@ -19,12 +21,15 @@
 //!   (only while InstantSend is live — rl-spv owns live-mode detection and
 //!   emits this only then, §5.9).
 //! - [`LedgerEvent::Reorg`] — everything mined above the fork point rolls
-//!   back to Pending; coins those txs spent are un-spent; coinbase/future
+//!   back to Pending; a rolled-back tx is valid and signed (proven mined
+//!   once), so it keeps holding its inputs while Pending; coinbase/future
 //!   maturity recomputes from the new tip (§5.10).
 //! - [`LedgerEvent::Conflict`] — an unconfirmed tx lost a conflict to `by`
-//!   → Conflicted (the loser stays terminal).
+//!   → Conflicted (the loser stays terminal and releases the inputs it
+//!   held).
 //! - [`LedgerEvent::Dropped`] — an unconfirmed tx went 48 h unseen (the 48 h
-//!   clock is owned by the Broadcaster, P3-B3-2) → Dropped.
+//!   clock is owned by the Broadcaster, P3-B3-2) → Dropped (and releases
+//!   the inputs it held).
 //!
 //! **Final rule (PLAN §5.13):** a confirmed tx at height `h` is `Final` when
 //! it has at least [`FINALITY_DEPTH`] (6) confirmations and every header
@@ -165,9 +170,12 @@ pub enum LedgerEvent {
     InstantLocked { txid: Txid },
     /// A reorg (PLAN §5.10): everything mined above `fork_height` (the fork
     /// point) rolls back to `Pending`, including `Final` (a reorg never goes
-    /// past a ChainLock). Coins those txs spent are un-spent again, coinbase
-    /// and future maturity recompute from the new tip, and the chain context
-    /// drops to the fork point until the next [`LedgerEvent::Tip`].
+    /// past a ChainLock). A rolled-back tx was proven mined once — it is
+    /// valid and signed — so it keeps holding its inputs while `Pending`
+    /// (no un-spend); a conflicting tx settles them via [`LedgerEvent::Conflict`]
+    /// or the tx re-mines (`on_mined` is idempotent). Coinbase and future
+    /// maturity recompute from the new tip, and the chain context drops to
+    /// the fork point until the next [`LedgerEvent::Tip`].
     Reorg { fork_height: u64 },
     /// An unconfirmed tx (`txid`) lost a conflict: `by` (typically a mined
     /// tx) spends one of its inputs. The loser moves
@@ -203,9 +211,13 @@ impl ChainContext {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Balances {
     /// Confirmed + Final incoming + Instant incoming, plus our own
-    /// unconfirmed change. `instant` is included in this total.
+    /// unconfirmed change (own-change `Pending`; an `Unverified` coin — one
+    /// peer's word — counts nowhere, Fable F17). `instant` is included in
+    /// this total.
     pub available: u64,
-    /// Unverified + Pending incoming that is not our own change.
+    /// Pending incoming that is not our own change. An `Unverified` coin
+    /// (seen from exactly one peer) counts nowhere: it is one peer's word
+    /// and a forged spend must not inflate any balance (Fable F17).
     pub pending: u64,
     /// Instant incoming, a subtotal of `available` (PLAN §6.4 lists it
     /// inside Available so the UI can show it separately).
@@ -229,7 +241,8 @@ pub struct UtxoView {
     pub height: Option<u64>,
     /// The coin came from a coinbase output (100-block maturity).
     pub is_coinbase: bool,
-    /// Set once the spending tx is mined (who spent it).
+    /// Set once a spending tx holds the coin (our own broadcast marks it at
+    /// broadcast, Fable F7; peer-seen spends at mining) — who spent it.
     pub spent_by: Option<(Txid, u32)>,
     /// Coin-flag bitmask (PLAN §6.3): [`FLAG_IMMATURE`] |
     /// [`FLAG_FUTURE_LOCKED`] | [`FLAG_ASSET`] | [`FLAG_FROZEN`].
@@ -489,8 +502,9 @@ impl Ledger {
     }
 
     /// Current balances (PLAN §6.4): Available (Confirmed + Final + Instant
-    /// incoming + own unconfirmed change), Pending (Unverified + Pending
-    /// incoming), Locked (Immature coinbase + still-locked FutureLocked).
+    /// incoming + own unconfirmed change), Pending (foreign `Pending`
+    /// incoming — an `Unverified` coin counts nowhere, Fable F17), Locked
+    /// (Immature coinbase + still-locked FutureLocked).
     /// Assets are 0 RTM by consensus — they never contribute here.
     pub fn balances(&self) -> Result<Balances, LedgerError> {
         let conn = self.db.conn();
@@ -545,15 +559,17 @@ impl Ledger {
                             instant = instant.saturating_add(row.amount_sat);
                         }
                     }
-                    TxStatus::Unverified | TxStatus::Pending => {
+                    TxStatus::Pending => {
                         if self.is_own_change(&row, conn)? {
                             available = available.saturating_add(row.amount_sat);
                         } else {
                             pending = pending.saturating_add(row.amount_sat);
                         }
                     }
-                    // Conflicted/Dropped (and a stray mined-state row with no
-                    // height) count nowhere.
+                    // Unverified is one peer's word (Fable F17): it counts
+                    // nowhere — not even in `pending` — so a forged spend
+                    // cannot inflate any balance. Conflicted/Dropped (and a
+                    // stray mined-state row with no height) count nowhere.
                     _ => {}
                 }
                 continue;
@@ -578,13 +594,14 @@ impl Ledger {
                     available = available.saturating_add(row.amount_sat);
                     instant = instant.saturating_add(row.amount_sat);
                 }
-                TxStatus::Unverified | TxStatus::Pending => {
+                TxStatus::Pending => {
                     if self.is_own_change(&row, conn)? {
                         available = available.saturating_add(row.amount_sat);
                     } else {
                         pending = pending.saturating_add(row.amount_sat);
                     }
                 }
+                // Unverified: one peer's word — counts nowhere (Fable F17).
                 // Conflicted/Dropped: not counted.
                 _ => {}
             }
@@ -688,7 +705,47 @@ impl Ledger {
 
     /// Every tracked coin (including spent ones, for history).
     pub fn utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
+        Self::utxo_rows(self.db.conn())
+    }
+
+    /// The coins coin selection may spend (Fable F17). The ledger-side half
+    /// of the [`crate::coinselect::Coin::is_spendable`] state gate:
+    /// - unspent rows only — a coin a spending tx already holds is an orphan
+    ///   to consensus;
+    /// - `Unverified` — never: one peer's word;
+    /// - `Pending` — only when it is our own change. A foreign pending coin
+    ///   is a peer-delivered unsigned spend: every send built on one is
+    ///   rejected by the network and burns a change index;
+    /// - `Instant` — kept: its lock is quorum-verified;
+    /// - `Confirmed`/`Final` — as now;
+    /// - `Conflicted`/`Dropped` — never: terminal.
+    ///
+    /// Coin flags (`frozen`, `immature`, `future-locked`, `asset`) are still
+    /// enforced by `Coin::is_spendable` inside selection; this filters state
+    /// and spend status only.
+    pub fn selectable_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         let conn = self.db.conn();
+        let mut rows = Vec::new();
+        for row in Self::utxo_rows(conn)? {
+            if row.spent_by.is_some() {
+                continue;
+            }
+            let keep = match row.status {
+                TxStatus::Unverified => false,
+                TxStatus::Pending => self.is_own_change(&row, conn)?,
+                TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final => true,
+                TxStatus::Conflicted | TxStatus::Dropped => false,
+            };
+            if keep {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// All rows of the `utxos` table in `(txid, vout)` order — shared by
+    /// [`Ledger::utxos`] and [`Ledger::selectable_utxos`].
+    fn utxo_rows(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
         let mut stmt = conn.prepare(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id
              FROM utxos ORDER BY txid, vout",
@@ -924,6 +981,28 @@ impl Ledger {
         }
         upsert_incoming_utxos(conn, &self.params, tx, status)?;
         if status == TxStatus::Pending {
+            // Hold our inputs the moment we broadcast (Fable F7): we
+            // authored and signed this tx, so its spends are known valid —
+            // the coins it consumes must not stay spendable until the
+            // block arrives, or a second `send` would select them again
+            // and be rejected. Peer-seen spends keep the mined-only
+            // marking (a forged peer relay must not fake-spend our coins).
+            // `IS NULL` keeps a re-broadcast idempotent and never clobbers
+            // a spend a competing tx already recorded.
+            let spent = txid.as_bytes().to_vec();
+            for (vin, input) in tx.inputs.iter().enumerate() {
+                let po = input.prev_out;
+                conn.execute(
+                    "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = ?2
+                     WHERE txid = ?3 AND vout = ?4 AND spent_by_txid IS NULL",
+                    params![
+                        spent,
+                        vin as i64,
+                        po.txid.as_bytes().to_vec(),
+                        po.vout as i64
+                    ],
+                )?;
+            }
             sync_utxo_status(conn, &txid, TxStatus::Unverified, TxStatus::Pending)?;
         }
         Ok(())
@@ -1008,14 +1087,27 @@ impl Ledger {
             Some(_) => {}
         }
 
-        // Mark our coins as spent by this tx (only once mined — a conflicting
-        // unconfirmed spend never touches them).
+        // Mark our coins as spent by this tx. A mined spend is the final
+        // record, so it OVERRIDES any unmined hold: a tx still Unverified,
+        // Pending or Instant (height NULL) holds its inputs on faith, and
+        // the chain proves which spend actually landed — leaving the
+        // loser's hold in place would keep the coin unmarkable until a
+        // conflict/drop then wiped the winner's mark (P3-H5-R finding 1).
+        // The same-tx clause keeps a re-mine after a reorg idempotent.
+        // A hold by ANOTHER mined tx (height NOT NULL) is left alone —
+        // that is the reorg case on_reorg owns: it rolls the old winner
+        // back to Pending (height NULL) before a competing mined tx can
+        // land, at which point this override takes over.
         let spent = txid.as_bytes().to_vec();
         for (vin, input) in tx.inputs.iter().enumerate() {
             let po = input.prev_out;
             conn.execute(
                 "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = ?2
-                 WHERE txid = ?3 AND vout = ?4 AND spent_by_txid IS NULL",
+                 WHERE txid = ?3 AND vout = ?4
+                   AND (spent_by_txid IS NULL
+                        OR spent_by_txid = ?1
+                        OR (SELECT t.height FROM transactions t
+                            WHERE t.txid = utxos.spent_by_txid) IS NULL)",
                 params![
                     spent,
                     vin as i64,
@@ -1095,29 +1187,21 @@ impl Ledger {
         // 1. Every mined tx above the fork point, whatever its state
         //    (Confirmed, Final, Instant — a reorg never goes past a
         //    ChainLock, so a ChainLock'd Final tx is never above the fork).
-        let mut stmt = conn.prepare(
-            "SELECT txid, raw FROM transactions WHERE height IS NOT NULL AND height > ?1",
-        )?;
-        let rolled: Vec<(Vec<u8>, Option<Vec<u8>>)> = stmt
-            .query_map([fork_height as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let mut stmt =
+            conn.prepare("SELECT txid FROM transactions WHERE height IS NOT NULL AND height > ?1")?;
+        let rolled: Vec<Vec<u8>> = stmt
+            .query_map([fork_height as i64], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
 
-        // 2. Un-spend the coins those txs consumed — their spends lived in
-        //    the dropped branch and must not outlive it (the coin is usable
-        //    again once the re-mined branch settles it one way or the other).
-        for (txid_bytes, raw) in &rolled {
-            let raw = raw
-                .clone()
-                .ok_or_else(|| LedgerError::Corrupt("reorg tx row has no raw".into()))?;
-            let tx = decode_tx(&raw)?;
-            for (vin, _input) in tx.inputs.iter().enumerate() {
-                conn.execute(
-                    "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
-                     WHERE spent_by_txid = ?1 AND spent_by_vin = ?2",
-                    params![txid_bytes, vin as i64],
-                )?;
-            }
-        }
+        // 2. Deliberately do NOT un-spend the coins these txs consumed
+        //    (Fable F7 companion rule). A rolled-back tx was proven mined
+        //    once — it is a valid, signed tx — so it returns to Pending
+        //    STILL holding its inputs: releasing them now would make the
+        //    coins selectable by a second send while the original tx may
+        //    re-mine. The coins settle later — the tx re-mines (its spend
+        //    stands; on_mined is idempotent) or a conflicting tx mined in
+        //    the new branch lands on_conflict / on_drop, which releases
+        //    them.
 
         // 3. Roll the txs back to Pending (height/block_hash cleared).
         conn.execute(
@@ -1126,7 +1210,7 @@ impl Ledger {
             [fork_height as i64],
         )?;
         // 4. Roll back the coins those txs created.
-        for (txid_bytes, _raw) in &rolled {
+        for txid_bytes in &rolled {
             conn.execute(
                 "UPDATE utxos SET status = 'Pending', height = NULL
                  WHERE txid = ?1 AND status IN ('Confirmed', 'Final', 'Instant')",
@@ -1176,6 +1260,16 @@ impl Ledger {
                 format!("conflicted-by:{}", by.to_display_hex())
             ],
         )?;
+        // Release the inputs this tx held (Fable F7): it lost, so its
+        // spends no longer stand and the coins become usable again by the
+        // winning — or a later — tx. If a mined competitor already took
+        // the mark over (P3-H5-F1), the row no longer matches this txid
+        // and the winner's mark survives untouched.
+        conn.execute(
+            "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
+             WHERE spent_by_txid = ?1",
+            params![txid.as_bytes().to_vec()],
+        )?;
         sync_utxo_status(conn, txid, row.status, TxStatus::Conflicted)?;
         Ok(())
     }
@@ -1198,6 +1292,14 @@ impl Ledger {
         conn.execute(
             "UPDATE transactions SET memo = ?2 WHERE txid = ?1",
             params![txid.as_bytes().to_vec(), "dropped: 48 h unseen"],
+        )?;
+        // Release the inputs this tx held (Fable F7): it aged out of the
+        // mempool, so its spends no longer stand and the coins become
+        // usable again.
+        conn.execute(
+            "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
+             WHERE spent_by_txid = ?1",
+            params![txid.as_bytes().to_vec()],
         )?;
         sync_utxo_status(conn, txid, row.status, TxStatus::Dropped)?;
         Ok(())

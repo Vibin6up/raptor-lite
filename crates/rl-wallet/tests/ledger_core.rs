@@ -169,11 +169,13 @@ fn single_peer_is_unverified() {
     );
     let utxo = ledger.utxos().unwrap().pop().expect("one utxo");
     assert_eq!(utxo.status, TxStatus::Unverified);
+    // Fable F17: Unverified is one peer's word — it counts nowhere, not
+    // even in `pending`.
     assert_eq!(
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 5000,
+            pending: 0,
             instant: 0,
             locked: 0
         }
@@ -233,12 +235,13 @@ fn own_broadcast_fresh_is_pending() {
         ledger.status_of(&b.txid()).unwrap(),
         Some(TxStatus::Pending)
     );
-    // A.0 (5000, confirmed, unspent) + own unconfirmed change (1900) are
-    // available; nothing else is pending.
+    // A.0 is HELD by our own broadcast (Fable F7: we authored and signed
+    // it, so its inputs are marked spent at broadcast, not at mining);
+    // only the own unconfirmed change (1900) is available.
     assert_eq!(
         balances_of(&ledger),
         Balances {
-            available: 6900,
+            available: 1900,
             pending: 0,
             instant: 0,
             locked: 0
@@ -438,27 +441,27 @@ fn no_chainlock_and_shallow_pow_stays_confirmed() {
 fn balance_combination() {
     let (_dir, mut ledger) = make_ledger("combo");
     let a = incoming_tx();
-    // A: single peer → Unverified → pending 5000.
+    // A: single peer → Unverified → counts nowhere (Fable F17).
     ledger.apply(&seen(&a, 1)).unwrap();
     assert_eq!(
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 5000,
+            pending: 0,
             instant: 0,
             locked: 0
         }
     );
 
     // B: stranger pays our CHANGE address; not our tx (no input of ours) →
-    // incoming pending 2500.
+    // incoming pending 2500. A (Unverified) still counts nowhere.
     let b = tx(vec![foreign_input(0xcd)], vec![out_p2pkh(chg_hash(), 2500)]);
     ledger.apply(&seen(&b, 2)).unwrap();
     assert_eq!(
         balances_of(&ledger),
         Balances {
             available: 0,
-            pending: 7500,
+            pending: 2500,
             instant: 0,
             locked: 0
         }

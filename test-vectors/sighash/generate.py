@@ -4,12 +4,17 @@
 vectors). Provenance (commands + semantics) is documented in
 test-vectors/sighash/README.md.
 
-Produces test-vectors/sighash/{type0_normal,type7_future}.json: each records
-the private key (WIF), unsigned + signed raw hex, prev scripts, flags, the
-expected sighash (32 bytes fed to ECDSA, natural SHA256d order), the
-scriptSig, and the DER signature, for a type-0 payment tx and a type-7
-CFutureTx. Both are broadcast to regtest node0 and mined, so Core itself
-validated the signatures end-to-end.
+Produces test-vectors/sighash/*.json: type-0 payments (1-in and 2-in),
+type-7 CFutureTx (x2), and — since P3-H8 — 2-in/2-out shells signed with
+the special hashtypes SINGLE, NONE and ALL|ANYONECANPAY. Each vector
+records the private key (WIF), unsigned + signed raw hex, prev scripts,
+flags, the expected sighash (32 bytes fed to ECDSA, natural SHA256d
+order), the scriptSig, and the DER signature. The type-0 and type-7
+vectors are broadcast to regtest node0 and mined, so Core itself
+validated those signatures end-to-end; the special-hashtype vectors are
+NOT broadcast (SIGHASH_SINGLE/NONE are non-standard — Core refuses to
+relay them) and are verified offline by the Rust vector test instead
+(legacy_sighash recompute + RFC 6979 re-sign + ecdsa::verify).
 
 The expected sighash is computed HERE (independent Python implementation of
 Core's CTransactionSignatureSerializer, develop@458a069) and cross-checked
@@ -29,10 +34,12 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO = Path("/home/superinodez/src/raptor-lite/.worktrees/p1-b3")
-MAIN = Path("/home/superinodez/src/raptor-lite")
+# The corpus lives with the driver in whatever worktree runs it: derive
+# the repo root from the script location (P3-H8: the old hard-coded
+# p1-b3 path made regeneration write into the wrong tree).
+REPO = Path(__file__).resolve().parents[2]
 ENV_JSON = Path(os.environ.get(
-    "RAPTOR_LITE_ENV_JSON", str(MAIN / "tools" / "regtest" / "regtest-env.json")))
+    "RAPTOR_LITE_ENV_JSON", str(REPO / "tools" / "regtest" / "regtest-env.json")))
 OUT_DIR = REPO / "test-vectors" / "sighash"
 
 
@@ -144,8 +151,8 @@ def atomic_write(path, obj):
 
 def rl_env(*args):
     p = subprocess.run(
-        [sys.executable, str(MAIN / "tools" / "regtest" / "rl_env.py"), *args],
-        cwd=MAIN, capture_output=True, text=True,
+        [sys.executable, str(REPO / "tools" / "regtest" / "rl_env.py"), *args],
+        cwd=REPO, capture_output=True, text=True,
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
              "RAPTOR_LITE_ENV_JSON": str(ENV_JSON)})
     if p.returncode != 0:
@@ -279,7 +286,10 @@ def sighash_preimage(tx, input_index, prev_script, flags):
     buf += write_varint(n_outputs)
     for k in range(n_outputs):
         if single and k != input_index:
-            buf += b"\x00" * 8 + b"\x00"
+            # blanked output: Core serializes a DEFAULT CTxOut() whose
+            # SetNull leaves nValue = -1 (primitives/transaction.h:150),
+            # so the value bytes are ff*8, NOT zero, plus an empty script.
+            buf += b"\xff" * 8 + b"\x00"
         else:
             o = p["vout"][k]
             buf += struct.pack("<q", o["value"])
@@ -294,9 +304,12 @@ def sighash_preimage(tx, input_index, prev_script, flags):
 
 
 # ----------------------------------------------------------------- flow --
-def sign_with_key(rpc, shell, wif):
+def sign_with_key(rpc, shell, wif, ht="ALL"):
+    # The fork's ParseSighashString (src/core_read.cpp:141) accepts only
+    # the SHORT names (ALL / NONE / SINGLE / <base>|ANYONECANPAY) — the
+    # legacy "SIGHASH_ALL" spelling is rejected.
     try:
-        res = rpc.call("signrawtransactionwithkey", shell, [wif], [], "SIGHASH_ALL")
+        res = rpc.call("signrawtransactionwithkey", shell, [wif], [], ht)
     except RuntimeError as e:
         if "signrawtransactionwithkey" not in str(e):
             raise
@@ -375,6 +388,16 @@ def known_tx(rpc, signed_hex):
                         True) is not None
     except RuntimeError:
         return False
+
+
+def refresh_utxos(rpc, faucet_addr):
+    """Re-list the main faucet's spendable UTXOs (minconf=1). The snapshot
+    taken at the top of main() goes stale as soon as a previous vector is
+    mined, so each multi-input section re-lists before picking inputs
+    (P3-H8: the stale list otherwise re-uses an already-consumed UTXO and
+    the signature comes back incomplete)."""
+    return [u for u in rpc.call("listunspent")
+            if u.get("address") == faucet_addr]
 
 
 def input_owner(rpc, shell_hex, faucet_addr):
@@ -518,8 +541,7 @@ def main():
             signed0m, shell0m = ck["signed_raw_hex"], ck["unsigned_raw_hex"]
     if signed0m is None:
         # both inputs must be main-faucet-owned: single WIF signs them
-        tops = sorted((u for u in mine
-                       if u.get("address") == faucet_addr),
+        tops = sorted(refresh_utxos(rpc, faucet_addr),
                       key=lambda u: u["amount"], reverse=True)[:2]
         if len(tops) < 2:
             die("main faucet has <2 utxos for the multi-input vector")
@@ -616,6 +638,70 @@ def main():
         rec7.update({"unsigned_raw_hex": shell7, "signed_raw_hex": signed7})
         finalize("type7_future%s.json" % tag, ck7, rec7, shell7, signed7)
         vectors.append("type7_future%s.json" % tag)
+
+    # ---------------------------------- special hashtypes (P3-H8: F8) ----
+    # 2-in/2-out shells signed with SINGLE / NONE / ALL|ANYONECANPAY. These
+    # are NOT broadcast or mined: SIGHASH_SINGLE and SIGHASH_NONE txs are
+    # non-standard (Core refuses to relay them), so the acceptance oracle is
+    # offline — the Rust vector test recomputes legacy_sighash, re-signs
+    # byte-identical (RFC 6979), and runs ecdsa::verify on each recording.
+    # Both inputs are main-faucet-owned, so the one WIF signs every input;
+    # `signing_input_index` picks which input's digest + signature to
+    # record (1 for SINGLE/NONE — the signed input is NOT the first; 0 for
+    # ACP, whose preimage carries only that input).
+    print("== special hashtypes: 2-in/2-out ==", flush=True)
+    spec_tops = sorted(refresh_utxos(rpc, faucet_addr),
+                       key=lambda u: u["amount"], reverse=True)[:2]
+    if len(spec_tops) < 2:
+        die("main faucet has <2 utxos for the special-hashtype vectors")
+    spec_total = sum(u["amount"] for u in spec_tops)
+    spec_amt1 = round(spec_total * 0.4, 8)
+    spec_amt2 = round(spec_total - spec_amt1 - 0.0001, 8)
+    # (file, ParseSighashString name, wire hashtype, recorded input index)
+    for fname, ht_name, wire_ht, idx in (
+            ("single_2in_2out.json", "SINGLE", 3, 1),
+            ("none_2in_2out.json", "NONE", 2, 1),
+            ("all_acp_2in_2out.json", "ALL|ANYONECANPAY", 0x81, 0)):
+        print("== %s (%s) ==" % (fname, ht_name), flush=True)
+        dest1 = rpc.call("getnewaddress")
+        dest2 = rpc.call("getnewaddress")
+        shell = rpc.call("createrawtransaction",
+                         [{"txid": u["txid"], "vout": u["vout"]}
+                          for u in spec_tops],
+                         {dest1: spec_amt1, dest2: spec_amt2})
+        res = rpc.call("signrawtransactionwithkey", shell, [wif], [], ht_name)
+        if not res.get("complete"):
+            die("%s: signature incomplete: %s"
+                % (fname, json.dumps(res.get("errors"))))
+        signed = res["hex"]
+        p = parse_tx(bytes.fromhex(signed))
+        assert len(p["vin"]) == 2 and len(p["vout"]) == 2, \
+            "%s: expected 2-in/2-out, got %d-in/%d-out" % (
+                fname, len(p["vin"]), len(p["vout"]))
+        dh = sighash_preimage(bytes.fromhex(shell), idx, faucet_spk, wire_ht)
+        der, sig_ht, pub = split_scriptsig(p["vin"][idx]["script_sig"])
+        assert sig_ht == wire_ht and pub == faucet_pubkey, \
+            "%s: hashtype/pubkey mismatch (ht=%s)" % (fname, hex(sig_ht))
+        rec = common_rec(
+            "createrawtransaction (TWO faucet UTXOs → 2 fresh outputs) + "
+            "signrawtransactionwithkey(WIF from dumpprivkey, %s) — NOT "
+            "broadcast (non-standard sighash); verified offline by the "
+            "Rust vector test (regtest node0, raptoreumd develop@%s)"
+            % (ht_name, commit),
+            wif, faucet_pubkey, p, wire_ht, faucet_spk, dh, der, sig_ht)
+        rec["signing_input_index"] = idx
+        # both inputs are main-faucet-owned: same scriptPubKey for each
+        rec["prev_script_1"] = faucet_spk
+        rec["inputs"][1]["prev_script_hex"] = faucet_spk
+        rec.update({"unsigned_raw_hex": shell, "signed_raw_hex": signed,
+                    "txid": None, "confirmed_in_block": None})
+        path = OUT_DIR / fname
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(rec, indent=1) + "\n")
+        tmp.replace(path)
+        print("wrote %s (sighash=%s…)"
+              % (path, rec["expected_sighash"][:16]), flush=True)
+        vectors.append(fname)
 
     for cp in (OUT_DIR / ".ckpt_type0.json", OUT_DIR / ".ckpt_type0_multi.json",
                OUT_DIR / ".ckpt_type7.json", OUT_DIR / ".ckpt_type72.json"):
