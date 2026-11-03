@@ -1,0 +1,15 @@
+# P3-H12 — FFI length type, stricter deny.toml, restore sidecars, KDF ceiling
+# (Fable F28, F29, F5)
+
+crates/rl-ghostrider/vendor/rl_gr_shim.cpp
+crates/rl-ghostrider/src/ffi.rs
+# build.rs checks the vendored manifests; no manifest hashes rl_gr_shim.cpp
+# (verified: sha256 of the shim appears in neither vendor/*.sha256), so build.rs
+# is unchanged and listed here only as the card's named reference
+crates/rl-ghostrider/build.rs
+deny.toml
+crates/rl-store/src/backup/mod.rs
+crates/rl-store/src/vault/kdf.rs
+crates/rl-store/tests/backup.rs
+# the owns file itself
+.cards/P3-H12.owns

@@ -107,10 +107,20 @@ pub fn backup(db: &WalletDb, out_path: &Path) -> Result<usize, StoreError> {
 
 /// Restore a backup into `target_path`. The envelope is verified (magic,
 /// version, length, checksum) BEFORE any byte is written; a tampered file
-/// leaves the target untouched.
+/// leaves the target untouched. Before writing, the target's WAL sidecars
+/// (`<target>-wal`, `<target>-shm`) are removed: SQLite replays a stale WAL
+/// onto the restored image on the next open, so un-checkpointed rows from a
+/// previous life would leak back into the restored wallet (Fable F5) — the
+/// same sidecar handling `wallet_runtime.rs::discard_wallet_files` applies.
 pub fn restore(backup_path: &Path, target_path: &Path) -> Result<(), StoreError> {
     let data = std::fs::read(backup_path)?;
     let payload = decode(&data)?;
+    for p in [
+        target_path.with_extension("sqlite-wal"),
+        target_path.with_extension("sqlite-shm"),
+    ] {
+        let _ = std::fs::remove_file(p);
+    }
     std::fs::write(target_path, payload)?;
     Ok(())
 }

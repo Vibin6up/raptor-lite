@@ -35,13 +35,14 @@ pub const KEY_LEN: usize = 32;
 /// KDF salt length in bytes.
 pub const SALT_LEN: usize = 16;
 
-/// Memory-cost ceiling for blob-recorded parameters (1 GiB in KiB): a
-/// hostile blob must never be able to trigger a large allocation.
-const MAX_MEMORY_KIB: u32 = 1_048_576;
+/// Memory-cost ceiling for blob-recorded parameters (256 MiB in KiB): a
+/// hostile blob must never be able to trigger a large allocation before the
+/// tag check (Fable: tightened from 1 GiB — the defaults stay at 64 MiB).
+const MAX_MEMORY_KIB: u32 = 262_144;
 /// Iteration ceiling for blob-recorded parameters.
-const MAX_TIME: u32 = 16;
+const MAX_TIME: u32 = 8;
 /// Parallelism ceiling for blob-recorded parameters.
-const MAX_PARALLELISM: u32 = 16;
+const MAX_PARALLELISM: u32 = 4;
 
 /// The KDF parameters that produced a given key. The v2 blob envelope
 /// records these in its header so the wallet always decrypts with the
@@ -136,4 +137,72 @@ pub fn measure_unlock(runs: usize) -> (f64, f64) {
     let median = samples[samples.len() / 2];
     let max = samples[samples.len() - 1];
     (median, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fable: a tampered backup header must not force a large allocation
+    /// before the tag check. 512 MiB exceeds the 256 MiB ceiling and is
+    /// refused by `validate` — the same gate `derive_key_with` runs first —
+    /// so no key derivation ever starts for it.
+    #[test]
+    fn m_512_mib_is_refused_before_any_key_derivation() {
+        let hostile = KdfParams {
+            m_kib: 524_288, // 512 MiB
+            t: 3,
+            p: 1,
+        };
+        let err = hostile.validate().unwrap_err();
+        assert!(matches!(err, VaultError::KdfParams));
+        // The public derive path applies the same gate before any KDF run.
+        let salt = [7_u8; SALT_LEN];
+        let err = derive_key_with(&hostile, b"password", &salt).unwrap_err();
+        assert!(matches!(err, VaultError::KdfParams));
+    }
+
+    /// The tightened ceilings: 256 MiB / t = 8 / p = 4 are accepted, one
+    /// step past each is refused, and the defaults (64 MiB / 3 / 1) — what
+    /// existing vaults recorded — stay valid. `validate` only builds the
+    /// crate params (no KDF run), so boundary checks stay cheap.
+    #[test]
+    fn ceilings_are_256_mib_t8_p4_and_defaults_stay_valid() {
+        assert!(within_ceiling(KdfParams {
+            m_kib: MAX_MEMORY_KIB,
+            t: MAX_TIME,
+            p: MAX_PARALLELISM,
+        }));
+        assert!(!within_ceiling(KdfParams {
+            m_kib: MAX_MEMORY_KIB + 1,
+            t: 1,
+            p: 1,
+        }));
+        assert!(!within_ceiling(KdfParams {
+            m_kib: ARGON2_MEMORY_KIB,
+            t: MAX_TIME + 1,
+            p: 1,
+        }));
+        assert!(!within_ceiling(KdfParams {
+            m_kib: ARGON2_MEMORY_KIB,
+            t: 1,
+            p: MAX_PARALLELISM + 1,
+        }));
+        assert!(within_ceiling(KdfParams::current()));
+    }
+
+    /// `validate` accepts `p` exactly at the ceiling (the argon2 crate
+    /// accepts up to u32::MAX, so this pins OUR ceiling, not the crate's).
+    #[test]
+    fn p_at_ceiling_accepted() {
+        assert!(within_ceiling(KdfParams {
+            m_kib: ARGON2_MEMORY_KIB,
+            t: 1,
+            p: MAX_PARALLELISM,
+        }));
+    }
+
+    fn within_ceiling(params: KdfParams) -> bool {
+        params.validate().is_ok()
+    }
 }
