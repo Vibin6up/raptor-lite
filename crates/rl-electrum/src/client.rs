@@ -1,0 +1,691 @@
+//! The newline-delimited JSON-RPC client for one ElectrumX server
+//! (protocol 1.4).
+//!
+//! Framing (ElectrumX protocol): one JSON object per request line + `\n`;
+//! a reply carries the same `id`. The client is strictly sequential —
+//! one outstanding request at a time — so a reply line that is not the
+//! one requested (wrong `id`, an unsolicited notification while a request
+//! is pending) is a malformed response, never silently consumed.
+//!
+//! Request builders and result decoders are pure functions (unit-tested
+//! without a socket, like `rl-spv::electrumx`).
+
+use std::fmt;
+use std::time::Duration;
+
+use rl_primitives::hash::Hash256;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::time::timeout;
+
+use crate::endpoint::{Endpoint, TransportKind};
+use crate::error::ElectrumError;
+use crate::transport::{ErasedStream, READ_TIMEOUT};
+
+/// Client user agent for `server.version` (banner provenance).
+pub const USER_AGENT: &str = "RaptorLite/0.1";
+/// Protocol version advertised to `server.version`.
+pub const PROTOCOL: &str = "1.4";
+
+/// Provenance of one connected ElectrumX server (PLAN §5.11: every fact
+/// is proven — this records *who* the facts came from).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// Server host name as dialed.
+    pub host: String,
+    /// Server port as dialed.
+    pub port: u16,
+    /// How the socket was built.
+    pub transport: TransportKind,
+    /// The `server.version` banner (e.g. `"ElectrumX 1.16.0"`); `None`
+    /// until [`ElectrumClient::server_version`] is called.
+    pub version: Option<String>,
+    /// SHA-256 fingerprint (lowercase 64-hex) of the TLS leaf certificate;
+    /// `None` on plain-TCP endpoints. The certificate is accepted
+    /// untrusted (every fact is proven — A1-2), so the fingerprint is
+    /// provenance for a human / oracle mode, not a trust anchor.
+    pub cert_fingerprint: Option<String>,
+}
+
+/// One entry of a `blockchain.scripthash.get_history` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// The transaction's txid (display hex from the server decoded into
+    /// internal wire bytes — the sanctioned reversal site).
+    pub tx_hash: Hash256,
+    /// Block height of the entry, or `-1` for a mempool entry.
+    pub height: i64,
+}
+
+/// One entry of a `blockchain.scripthash.listunspent` result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Utxo {
+    /// Block height, or `-1` for a mempool UTXO.
+    pub height: i64,
+    /// The UTXO's txid.
+    pub tx_hash: Hash256,
+    /// Position of the output in the transaction (mempool: `0`).
+    pub tx_pos: u64,
+    /// Output value in satoshis.
+    pub value_sats: i64,
+}
+
+/// A decoded `blockchain.transaction.get_merkle` result: the branch
+/// connecting the tx's txid to the block's merkle root (the tx counts
+/// only after this verifies against a header we hold — A1-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MerkleProof {
+    /// The block the tx is included in.
+    pub block_height: u64,
+    /// The tx's position in the block (input to the branch computation).
+    pub pos: u64,
+    /// Branch digests (each a 32-byte hash in internal wire bytes).
+    pub merkle: Vec<Hash256>,
+}
+
+/// A decoded `blockchain.block.header(height, merkle_height)` result —
+/// the checkpoint-root proof (PLAN §5.11): the server reports the Merkle
+/// root over all headers `0..=merkle_height` (the `cp_height` convention,
+/// ERRATA 2026-10-30/P2-A5-2) plus the branch connecting the header at
+/// `height` to it.
+///
+/// The live Raptoreum ElectrumX uses two wire forms:
+///
+/// * **Object** (`merkle_height > 0`): `{"header": <160-hex>, "branch":
+///   [64-hex ...], "root": <64-hex display>}`.
+/// * **Plain** (`merkle_height == 0`): just the 160-hex raw header — a
+///   single-leaf Merkle tree has no root to report, so the caller
+///   derives it as `sha256d(header)` itself.
+///
+/// Both always carry the raw header, kept here as `header_hex` (wire
+/// byte order, exactly as sent) so the caller can cross-check it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderProof {
+    /// The requested height — the live server never sends a height field,
+    /// so this is the height the caller asked for (see
+    /// [`decode_header_proof`]).
+    pub height: u64,
+    /// The raw 80-byte block header as 160-char hex, exactly as sent by
+    /// the server (wire byte order).
+    pub header_hex: Option<String>,
+    /// The Merkle root over all headers `0..=merkle_height` that the
+    /// server reports — kept exactly as sent (a 64-char hex string,
+    /// display order), so the caller compares it byte-for-byte with the
+    /// table's stored root. `None` in the plain form (`merkle_height ==
+    /// 0`), where the server reports no root.
+    pub root: Option<String>,
+    /// Branch digests connecting the header to the root (empty in the
+    /// plain form; optional in the wire format).
+    pub branch: Vec<String>,
+}
+
+/// A newline-delimited JSON-RPC client for one ElectrumX server.
+///
+/// Construct with [`ElectrumClient::connect`]; then call
+/// [`ElectrumClient::server_version`] once (provenance) and the typed
+/// calls as needed. One outstanding request at a time.
+pub struct ElectrumClient {
+    info: ServerInfo,
+    writer: WriteHalf<ErasedStream>,
+    reader: BufReader<ReadHalf<ErasedStream>>,
+    next_id: u64,
+    read_timeout: Duration,
+}
+
+impl fmt::Debug for ElectrumClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Only the connection facts — the streams carry no printable
+        // state and no secrets.
+        f.debug_struct("ElectrumClient")
+            .field("info", &self.info)
+            .field("next_id", &self.next_id)
+            .field("read_timeout", &self.read_timeout)
+            .finish()
+    }
+}
+
+impl ElectrumClient {
+    /// Connect to `endpoint` (TCP / TLS / SOCKS5, see [`Endpoint`]) within
+    /// the transport's connect timeout. TLS connections accept any
+    /// certificate untrusted and record its fingerprint in
+    /// [`ServerInfo::cert_fingerprint`].
+    pub async fn connect(endpoint: &Endpoint) -> Result<Self, ElectrumError> {
+        let c = crate::transport::connect(endpoint).await?;
+        Ok(Self {
+            info: ServerInfo {
+                host: endpoint.host().to_string(),
+                port: endpoint.port(),
+                transport: c.kind,
+                version: None,
+                cert_fingerprint: c.fingerprint,
+            },
+            writer: c.writer,
+            reader: c.reader,
+            next_id: 1,
+            read_timeout: READ_TIMEOUT,
+        })
+    }
+
+    /// Override the per-request read timeout (default [`READ_TIMEOUT`],
+    /// the same bound the gen_checkpoints client uses). Tests drive it
+    /// short; production keeps the default.
+    #[must_use]
+    pub fn with_read_timeout(mut self, d: Duration) -> Self {
+        self.read_timeout = d;
+        self
+    }
+
+    /// Provenance of this connection (version once fetched, fingerprint
+    /// for TLS).
+    #[must_use]
+    pub fn server_info(&self) -> &ServerInfo {
+        &self.info
+    }
+
+    /// `host:port` as a display string (logs / provenance).
+    #[must_use]
+    pub fn server(&self) -> String {
+        format!("{}:{}", self.info.host, self.info.port)
+    }
+
+    /// `server.version` — the server's version banner, recorded in
+    /// [`ServerInfo::version`]. Advertisements are
+    /// [`USER_AGENT`] + [`PROTOCOL`].
+    pub async fn server_version(&mut self) -> Result<String, ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "server.version",
+            "params": [USER_AGENT, PROTOCOL],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        let banner = parse_version_result(&result).map_err(ElectrumError::Malformed)?;
+        self.info.version = Some(banner.clone());
+        Ok(banner)
+    }
+
+    /// `blockchain.scripthash.get_history(scripthash)` — the full
+    /// transaction history of a scripthash. `scripthash` is the 64-char
+    /// display-order hex of [`crate::scripthash_of_script`] — the single
+    /// SHA256 of the script, reversed for display, exactly as the Electrum
+    /// protocol defines it. Entries come back in the server's order
+    /// (chronological on a healthy server); `height == -1` marks a mempool
+    /// entry.
+    pub async fn scripthash_get_history(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<Vec<HistoryEntry>, ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.scripthash.get_history",
+            "params": [scripthash],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_history_result(&result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.scripthash.listunspent(scripthash)` — the unspent
+    /// outputs of a scripthash.
+    pub async fn scripthash_list_unspent(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<Vec<Utxo>, ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.scripthash.listunspent",
+            "params": [scripthash],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_listunspent(&result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.scripthash.subscribe(scripthash)` — the current status
+    /// hash of the scripthash (a hash over its history; compare against
+    /// the P2P scan in oracle mode). Follow-ups arrive as notifications —
+    /// read them with [`ElectrumClient::scripthash_notification`].
+    pub async fn scripthash_subscribe(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<String, ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.scripthash.subscribe",
+            "params": [scripthash],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_status(&result).map_err(ElectrumError::Malformed)
+    }
+
+    /// Wait for the next `blockchain.scripthash.subscribe` notification
+    /// for `scripthash` and return its new status hash.
+    ///
+    /// Notifications carry `"id": null` (no request behind them). This
+    /// client is strictly one-request-at-a-time, so any other line — a
+    /// numbered reply, another method, another scripthash — is a
+    /// [`ElectrumError::Malformed`].
+    pub async fn scripthash_notification(
+        &mut self,
+        scripthash: &str,
+    ) -> Result<String, ElectrumError> {
+        let line = self.read_line().await.map_err(read_end_error)?;
+        let v: Value = serde_json::from_str(&line).map_err(|e| {
+            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
+        })?;
+        if !v.get("id").is_some_and(Value::is_null) {
+            return Err(ElectrumError::Malformed(
+                "expected a null-id notification while waiting for a subscribe update".into(),
+            ));
+        }
+        if v.get("method").and_then(Value::as_str) != Some("blockchain.scripthash.subscribe") {
+            return Err(ElectrumError::Malformed(format!(
+                "unexpected notification method in {line}"
+            )));
+        }
+        let el = v
+            .get("params")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .ok_or_else(|| {
+                ElectrumError::Malformed("subscribe notification without a params entry".into())
+            })?;
+        let got_sh = el
+            .get("scripthash")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ElectrumError::Malformed("notification without a scripthash".into()))?;
+        if got_sh != scripthash {
+            return Err(ElectrumError::Malformed(format!(
+                "notification for {got_sh}, not {scripthash}"
+            )));
+        }
+        el.get("status")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| ElectrumError::Malformed("notification without a status".into()))
+    }
+
+    /// `blockchain.transaction.get(txid)` — the raw transaction bytes.
+    ///
+    /// The server answers with a hex string (no wrapper object); the
+    /// decoded bytes are returned as-is for the caller to parse.
+    pub async fn tx_get_raw(&mut self, txid: &Hash256) -> Result<Vec<u8>, ElectrumError> {
+        let id = self.next_id();
+        let txid_hex = txid.to_display_hex();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.transaction.get",
+            "params": [txid_hex],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_hex_string(&result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.transaction.get_merkle(txid, block_height)` — the
+    /// branch proving the tx is in the block's merkle tree
+    /// ([`MerkleProof`]; verify against a header we hold — A1-2).
+    pub async fn tx_get_merkle(
+        &mut self,
+        txid: &Hash256,
+        block_height: u64,
+    ) -> Result<MerkleProof, ElectrumError> {
+        let id = self.next_id();
+        let txid_hex = txid.to_display_hex();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.transaction.get_merkle",
+            "params": [txid_hex, block_height],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_merkle_result(&result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.block.header(height, merkle_height)` — the
+    /// checkpoint-root proof (PLAN §5.11, `cp_height` convention): the
+    /// server reports the Merkle root over all headers
+    /// `0..=merkle_height` plus the branch connecting the header at
+    /// `height` to it. The caller holds the raw 80 header bytes and
+    /// verifies the branch against them — and, for old heights it does
+    /// not hold, against the header-merkle root embedded with each
+    /// checkpoint.
+    pub async fn block_header_proof(
+        &mut self,
+        height: u64,
+        merkle_height: u64,
+    ) -> Result<HeaderProof, ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.block.header",
+            "params": [height, merkle_height],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_header_proof(&result, height).map_err(ElectrumError::Malformed)
+    }
+
+    /// The next request id (counting up from 1).
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Send one JSON line.
+    async fn write_line(&mut self, v: &Value) -> Result<(), ElectrumError> {
+        let mut line = v.to_string();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await?;
+        self.writer.flush().await?;
+        Ok(())
+    }
+
+    /// Read one non-empty line within the per-request timeout;
+    /// [`ReadEnd::Timeout`] on timeout, [`ReadEnd::Eof`] on close.
+    async fn read_line(&mut self) -> Result<String, ReadEnd> {
+        loop {
+            let mut line = String::new();
+            let n = match timeout(self.read_timeout, self.reader.read_line(&mut line)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => return Err(ReadEnd::Io(e)),
+                Err(_) => return Err(ReadEnd::Timeout),
+            };
+            if n == 0 {
+                return Err(ReadEnd::Eof);
+            }
+            if !line.trim().is_empty() {
+                return Ok(line);
+            }
+        }
+    }
+
+    /// Read the single-object reply for `id` and hand back its `result`
+    /// value; a JSON-RPC error object becomes [`ElectrumError::Rpc`].
+    async fn result(&mut self, id: u64) -> Result<Value, ElectrumError> {
+        let line = self.read_line().await.map_err(read_end_error)?;
+        let v: Value = serde_json::from_str(&line).map_err(|e| {
+            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
+        })?;
+        let got = v.get("id").and_then(Value::as_u64).unwrap_or(u64::MAX);
+        if got != id {
+            return Err(ElectrumError::Malformed(format!(
+                "id mismatch: sent {id}, got {got}"
+            )));
+        }
+        if let Some(err) = v.get("error") {
+            let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
+            let message = err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("<no message>")
+                .to_string();
+            return Err(ElectrumError::Rpc { code, message });
+        }
+        v.get("result")
+            .cloned()
+            .ok_or_else(|| ElectrumError::Malformed(format!("id {id}: neither result nor error")))
+    }
+}
+
+/// Why [`ElectrumClient::read_line`] ended without a line.
+#[derive(Debug)]
+enum ReadEnd {
+    /// The per-request timeout expired.
+    Timeout,
+    /// The server closed the connection (clean EOF).
+    Eof,
+    /// An I/O error on the socket.
+    Io(std::io::Error),
+}
+
+fn read_end_error(e: ReadEnd) -> ElectrumError {
+    match e {
+        ReadEnd::Timeout => ElectrumError::Timeout,
+        ReadEnd::Eof => ElectrumError::Disconnected,
+        ReadEnd::Io(e) => ElectrumError::Io(e),
+    }
+}
+
+/// Parse a `server.version` result value into the version banner.
+///
+/// Older ElectrumX returns a plain string (`"ElectrumX 1.16.0"`); current
+/// ElectrumX (≥ 1.16) returns the two-element array
+/// `["ElectrumX 1.16.0", "1.4"]` (version + protocol). Both are accepted;
+/// anything else is rejected.
+pub fn parse_version_result(v: &Value) -> Result<String, String> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Array(els) => els
+            .first()
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "version array without a leading string".to_string()),
+        other => Err(format!("result is neither a string nor an array: {other}")),
+    }
+}
+
+/// Decode a `blockchain.scripthash.get_history` result value: an array of
+/// `{tx_hash: <64-hex display>, height: i64}` objects (`height == -1` for
+/// mempool entries). The txid is decoded into its internal wire bytes via
+/// [`Hash256::from_display_hex`] (the only sanctioned reversal site).
+pub fn decode_history_result(v: &Value) -> Result<Vec<HistoryEntry>, String> {
+    let els = v
+        .as_array()
+        .ok_or_else(|| "scripthash.get_history result is not an array".to_string())?;
+    let mut out = Vec::with_capacity(els.len());
+    for el in els {
+        let obj = el
+            .as_object()
+            .ok_or_else(|| "history entry is not an object".to_string())?;
+        let txs = obj
+            .get("tx_hash")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "history entry without a tx_hash string".to_string())?;
+        let tx_hash = Hash256::from_display_hex(txs)
+            .map_err(|e| format!("history entry tx_hash {txs}: {e}"))?;
+        let height = obj
+            .get("height")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "history entry without an integer height".to_string())?;
+        out.push(HistoryEntry { tx_hash, height });
+    }
+    Ok(out)
+}
+
+/// Decode a `blockchain.scripthash.listunspent` result value: an array of
+/// `{height: i64, tx_hash: <64-hex display>, tx_pos: u64, value: i64}`
+/// objects.
+pub fn decode_listunspent(v: &Value) -> Result<Vec<Utxo>, String> {
+    let els = v
+        .as_array()
+        .ok_or_else(|| "scripthash.listunspent result is not an array".to_string())?;
+    let mut out = Vec::with_capacity(els.len());
+    for el in els {
+        let obj = el
+            .as_object()
+            .ok_or_else(|| "listunspent entry is not an object".to_string())?;
+        let height = obj
+            .get("height")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "listunspent entry without an integer height".to_string())?;
+        let txs = obj
+            .get("tx_hash")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "listunspent entry without a tx_hash string".to_string())?;
+        let tx_hash = Hash256::from_display_hex(txs)
+            .map_err(|e| format!("listunspent entry tx_hash {txs}: {e}"))?;
+        let tx_pos = obj
+            .get("tx_pos")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "listunspent entry without an integer tx_pos".to_string())?;
+        let value = obj
+            .get("value")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "listunspent entry without an integer value".to_string())?;
+        out.push(Utxo {
+            height,
+            tx_hash,
+            tx_pos,
+            value_sats: value,
+        });
+    }
+    Ok(out)
+}
+
+/// Decode a `blockchain.scripthash.subscribe` result value — the current
+/// status hash, a plain string.
+pub fn decode_status(v: &Value) -> Result<String, String> {
+    v.as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "subscribe result is not a status string".to_string())
+}
+
+/// Decode a `blockchain.transaction.get` result value — a hex string of
+/// the raw transaction bytes. `null`, a non-string, an odd length, or any
+/// non-hex pair is rejected.
+pub fn decode_hex_string(v: &Value) -> Result<Vec<u8>, String> {
+    let s = v
+        .as_str()
+        .ok_or_else(|| "result is not a hex string".to_string())?;
+    if s.len() % 2 != 0 {
+        return Err(format!("hex string is {} chars (odd)", s.len()));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let b = s.as_bytes();
+    for i in (0..b.len()).step_by(2) {
+        let hi = (b[i] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("non-hex at position {i}"))?;
+        let lo = (b[i + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("non-hex at position {}", i + 1))?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Ok(out)
+}
+
+/// Decode a `blockchain.transaction.get_merkle` result value:
+/// `{block_height: u64, pos: u64, merkle: [<64-hex display>]}`. Each
+/// branch digest is decoded into internal wire bytes via
+/// [`Hash256::from_display_hex`].
+pub fn decode_merkle_result(v: &Value) -> Result<MerkleProof, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "get_merkle result is not an object".to_string())?;
+    let block_height = obj
+        .get("block_height")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "merkle result without an integer block_height".to_string())?;
+    let pos = obj
+        .get("pos")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "merkle result without an integer pos".to_string())?;
+    let els = obj
+        .get("merkle")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "merkle result without a merkle array".to_string())?;
+    let mut merkle = Vec::with_capacity(els.len());
+    for el in els {
+        let s = el
+            .as_str()
+            .ok_or_else(|| "merkle branch entry is not a string".to_string())?;
+        merkle.push(
+            Hash256::from_display_hex(s).map_err(|e| format!("merkle branch entry {s}: {e}"))?,
+        );
+    }
+    Ok(MerkleProof {
+        block_height,
+        pos,
+        merkle,
+    })
+}
+
+/// Decode a `blockchain.block.header(height, merkle_height)` result value
+/// into the reported Merkle root (and the branch proof, when present).
+///
+/// Two wire forms (live Raptoreum ElectrumX, verified on
+/// x1.raptoreum.com:50001, card P4-A1-1):
+///
+/// * **Object** (`merkle_height > 0`): `{"header": <160-hex>, "branch":
+///   [hex ...], "root": <64-hex display>}`. The server sends no `height`
+///   field, so the decoded height falls back to `fallback_height` (the
+///   height the caller requested).
+/// * **Plain** (`merkle_height == 0`): the result is just the 160-hex raw
+///   header. A single-leaf tree has no root, so `root` is `None` and the
+///   caller derives `sha256d(header)` itself.
+///
+/// The reported `header`/`root` are kept exactly as the server sent them
+/// (hex strings; the root in display order), so the caller compares them
+/// byte-for-byte with stored values.
+pub fn decode_header_proof(v: &Value, fallback_height: u64) -> Result<HeaderProof, String> {
+    if let Some(s) = v.as_str() {
+        // Plain form: cp_height == 0 — the raw header, no Merkle proof.
+        let header = hex160(s, "header proof plain form")?;
+        return Ok(HeaderProof {
+            height: fallback_height,
+            header_hex: Some(header),
+            root: None,
+            branch: Vec::new(),
+        });
+    }
+    let header = match v.get("header").and_then(Value::as_str) {
+        Some(h) => Some(hex160(h, "header proof header")?),
+        None => None,
+    };
+    let root = match v.get("root").and_then(Value::as_str) {
+        Some(r) => Some(hex64(r, "header proof root")?),
+        None => None,
+    };
+    let branch = match v.get("branch") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(xs)) => xs
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| "header proof branch entry is not a string".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("header proof branch is not an array".to_string()),
+    };
+    Ok(HeaderProof {
+        height: fallback_height,
+        header_hex: header,
+        root,
+        branch,
+    })
+}
+
+/// Validate a 160-char (80-byte header) hex string; returned unchanged.
+fn hex160(s: &str, what: &str) -> Result<String, String> {
+    if s.len() != 160 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{what} is not 160 hex chars: {s}"));
+    }
+    Ok(s.to_string())
+}
+
+/// Validate a 64-char (32-byte hash) hex string; returned unchanged.
+fn hex64(s: &str, what: &str) -> Result<String, String> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{what} is not 64 hex chars: {s}"));
+    }
+    Ok(s.to_string())
+}
+
+/// Trim a log fragment to `n` chars (response fragments only — never a
+/// secret).
+fn truncate(s: &str, n: usize) -> String {
+    let t: String = s.chars().take(n).collect();
+    if t.len() >= n && s.len() > n {
+        format!("{t}…")
+    } else {
+        t
+    }
+}
