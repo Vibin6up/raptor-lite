@@ -1,0 +1,387 @@
+//! Verified Electrum facts (PLAN §5.11, card P4-A1-2).
+//!
+//! An Electrum reply is a *claim*, not a fact. A transaction counts only
+//! after its `get_merkle` branch — folded from the txid (decision 1) —
+//! equals the `merkle_root` of a header **we hold** at that height; for
+//! heights below the header store's base the header is first proven
+//! against the embedded checkpoint table's header-merkle root
+//! (decision 2), and only then is the tx branch checked against it. A
+//! mismatch anywhere is [`Unproven`]: the fact is dropped, and nothing
+//! partial is ever returned as proven (decision 3).
+//!
+//! Byte order (AGENTS.md rule 7, decision 5): Electrum hashes arrive in
+//! display order; the decoders already reversed them into internal
+//! (wire) bytes, so every fold here operates on stored bytes with
+//! [`Hash256::of`] as the natural double-SHA256 — nothing is reversed.
+
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{Decodable, Decoder};
+use rl_primitives::hash::Hash256;
+use thiserror::Error;
+
+use crate::client::{ElectrumClient, HeaderProof, HistoryEntry};
+use crate::decode_hex_string;
+use crate::error::ElectrumError;
+
+/// The failed check that made an Electrum fact unproven (decision 4's
+/// rejection cases, one per kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnprovenKind {
+    /// The `get_merkle` branch does not fold to the header's merkle root.
+    /// A tampered branch and a wrong `pos` both land here — one check
+    /// covers both (decision 4).
+    TxBranchMismatch,
+    /// No held header covers the claimed height: a store gap, a height
+    /// above the store's tip, or a mempool entry (`height == -1`).
+    HeaderNotHeld,
+    /// The below-base checkpoint proof failed: the server-reported root
+    /// differs from the checkpoint table's root, or the header branch
+    /// does not fold to the table's root (a forged `cp_height` root).
+    CheckpointRootMismatch,
+    /// The fetched raw transaction hashes to a different txid than the
+    /// one claimed.
+    RawTxIdMismatch,
+}
+
+/// An Electrum reply that failed verification against what we hold
+/// (PLAN §5.11). The fact is dropped — it never becomes a wallet event.
+/// Carries no secrets (rule 8): heights and hex digests only.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("unproven electrum fact ({kind:?}): {detail}")]
+pub struct Unproven {
+    /// Which verification failed.
+    pub kind: UnprovenKind,
+    /// A short diagnostic.
+    pub detail: String,
+}
+
+/// The headers we hold — the store-backed lookup the scanner uses
+/// (decision 1): a height inside `[base, tip]` is answered from the
+/// stored dat, anything else is `None`. The wallet wires the
+/// `rl-spv` store here; the proof never reaches into it directly
+/// (PLAN §4.3 layering).
+pub trait HeldHeaders: Send + Sync {
+    /// The lowest height we hold (the store's base).
+    fn base(&self) -> u64;
+    /// The highest height we hold.
+    fn tip(&self) -> u64;
+    /// The held header at `height`, if any.
+    fn header_at(&self, height: u64) -> Option<BlockHeader>;
+}
+
+/// The checkpoint anchor for heights below the header store's base
+/// (decision 2): the newest checkpoint's height and the embedded
+/// table's header-merkle root there (internal bytes). The wallet builds
+/// this from `checkpoints_mainnet.json`'s newest row — the value
+/// `checkpoint_prefix_root` produces over the full leaf prefix, pinned
+/// by the table and the vector LOCK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointAnchor {
+    /// The newest checkpoint height.
+    pub height: u64,
+    /// The table's header-merkle root at `height` (internal bytes).
+    pub root: Hash256,
+}
+
+/// One proven fact from a `scripthash.get_history` reply: the tx, where
+/// it sits, and the block it is included in — each independently
+/// verified (decisions 1–3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedEntry {
+    /// The transaction's txid (internal bytes).
+    pub txid: Hash256,
+    /// The block height the tx is included in.
+    pub height: u64,
+    /// The block's hash: the held header's hash (decision 1) or the
+    /// checkpoint-proven header's hash (decision 2).
+    pub block_hash: Hash256,
+    /// The raw transaction bytes, re-hashed to `txid` before use.
+    pub raw_tx: Vec<u8>,
+}
+
+/// Every mined entry of one `scripthash.get_history` reply, each
+/// proven — nothing partial is ever returned as proven (decision 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedHistory {
+    entries: Vec<VerifiedEntry>,
+}
+
+impl VerifiedHistory {
+    /// Prove every mined entry of one `get_history` reply.
+    ///
+    /// Mempool entries (`height == -1`) are excluded — they have no
+    /// block to prove against; the P2P scan owns them. Any mined entry
+    /// that fails fails the whole call.
+    pub async fn prove_all(
+        client: &mut ElectrumClient,
+        headers: &dyn HeldHeaders,
+        anchor: &CheckpointAnchor,
+        history: &[HistoryEntry],
+    ) -> Result<Self, ElectrumError> {
+        let mut entries = Vec::with_capacity(history.len());
+        for entry in history {
+            if entry.height < 0 {
+                continue;
+            }
+            entries.push(VerifiedEntry::prove(client, headers, anchor, entry).await?);
+        }
+        Ok(Self { entries })
+    }
+
+    /// The proven entries, in reply order.
+    #[must_use]
+    pub fn entries(&self) -> &[VerifiedEntry] {
+        &self.entries
+    }
+
+    /// The number of proven entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no entry proved (an empty history proves to empty).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Consume the history into its entries.
+    #[must_use]
+    pub fn into_entries(self) -> Vec<VerifiedEntry> {
+        self.entries
+    }
+}
+
+impl VerifiedEntry {
+    /// Prove one mined history entry end to end: the `get_merkle`
+    /// branch, the header (held at or above the store's base, or
+    /// checkpoint-proven below it), and the raw tx's own txid.
+    pub async fn prove(
+        client: &mut ElectrumClient,
+        headers: &dyn HeldHeaders,
+        anchor: &CheckpointAnchor,
+        entry: &HistoryEntry,
+    ) -> Result<Self, ElectrumError> {
+        if entry.height < 0 {
+            return Err(Unproven {
+                kind: UnprovenKind::HeaderNotHeld,
+                detail: format!(
+                    "mempool entry {} (height -1) has no block to prove against",
+                    entry.tx_hash.to_display_hex()
+                ),
+            }
+            .into());
+        }
+        let h = entry.height as u64;
+
+        // 1. The claimed branch — and the block it claims to sit in.
+        let merkle = client.tx_get_merkle(&entry.tx_hash, h).await?;
+        if merkle.block_height != h {
+            return Err(Unproven {
+                kind: UnprovenKind::TxBranchMismatch,
+                detail: format!(
+                    "get_merkle reported block_height {} for requested height {h}",
+                    merkle.block_height
+                ),
+            }
+            .into());
+        }
+
+        // 2. The header at `h`: held (decision 1) or checkpoint-proven
+        //    (decision 2, heights below the store's base).
+        let header = if h >= headers.base() {
+            headers.header_at(h).ok_or_else(|| Unproven {
+                kind: UnprovenKind::HeaderNotHeld,
+                detail: format!(
+                    "no held header at height {h} (store base {}, tip {})",
+                    headers.base(),
+                    headers.tip()
+                ),
+            })?
+        } else {
+            let proof = client.block_header_proof(h, anchor.height).await?;
+            checkpoint_proven_header(&proof, h, anchor)?
+        };
+
+        // 3. The branch must fold to the header's merkle root.
+        verify_tx_merkle(
+            &entry.tx_hash,
+            merkle.pos,
+            &merkle.merkle,
+            &header.merkle_root,
+        )?;
+
+        // 4. The raw tx must actually be the claimed tx.
+        let raw_tx = client.tx_get_raw(&entry.tx_hash).await?;
+        verify_raw_tx_id(&raw_tx, &entry.tx_hash)?;
+
+        Ok(Self {
+            txid: entry.tx_hash,
+            height: h,
+            block_hash: header.hash(),
+            raw_tx,
+        })
+    }
+}
+
+/// The pure heart of decision 1 (no I/O): fold the `get_merkle` branch
+/// from the txid and require the result to equal the held header's
+/// merkle root. A tampered branch and a wrong `pos` both fail here.
+pub fn verify_tx_merkle(
+    txid: &Hash256,
+    pos: u64,
+    branch: &[Hash256],
+    header_root: &Hash256,
+) -> Result<(), Unproven> {
+    let got = fold_branch(txid, pos, branch);
+    if got == *header_root {
+        Ok(())
+    } else {
+        Err(Unproven {
+            kind: UnprovenKind::TxBranchMismatch,
+            detail: format!(
+                "tx {}@{}: branch folds to {} but the header's merkle_root is {}",
+                txid.to_display_hex(),
+                pos,
+                got.to_display_hex(),
+                header_root.to_display_hex()
+            ),
+        })
+    }
+}
+
+/// The pure heart of decision 2 (no I/O): the header-proof branch must
+/// fold to the checkpoint table's root, and the server-reported root
+/// must equal that root byte-for-byte (a forged `cp_height` root).
+pub fn verify_checkpoint_header(
+    header_hash: &Hash256,
+    pos: u64,
+    branch: &[Hash256],
+    reported_root: &Hash256,
+    anchor: &CheckpointAnchor,
+) -> Result<(), Unproven> {
+    if *reported_root != anchor.root {
+        return Err(Unproven {
+            kind: UnprovenKind::CheckpointRootMismatch,
+            detail: format!(
+                "header proof root {} != checkpoint table root {} @ height {}",
+                reported_root.to_display_hex(),
+                anchor.root.to_display_hex(),
+                anchor.height
+            ),
+        });
+    }
+    let got = fold_branch(header_hash, pos, branch);
+    if got != anchor.root {
+        return Err(Unproven {
+            kind: UnprovenKind::CheckpointRootMismatch,
+            detail: format!(
+                "header {}@{} branch folds to {} but the checkpoint table root is {}",
+                header_hash.to_display_hex(),
+                pos,
+                got.to_display_hex(),
+                anchor.root.to_display_hex()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The txid of a raw transaction: double-SHA256 of the serialization
+/// (rule 7 — the natural digest, internal bytes).
+#[must_use]
+pub fn raw_tx_id(raw: &[u8]) -> Hash256 {
+    Hash256::of(raw)
+}
+
+/// The fetched raw tx must re-hash to the claimed txid.
+pub fn verify_raw_tx_id(raw: &[u8], claimed: &Hash256) -> Result<(), Unproven> {
+    let got = raw_tx_id(raw);
+    if got == *claimed {
+        Ok(())
+    } else {
+        Err(Unproven {
+            kind: UnprovenKind::RawTxIdMismatch,
+            detail: format!(
+                "sha256d(raw tx) = {} but the claimed txid is {}",
+                got.to_display_hex(),
+                claimed.to_display_hex()
+            ),
+        })
+    }
+}
+
+/// Fold a sibling branch into `leaf` starting at position `pos`: at
+/// level `i`, bit `i` of `pos` says which side the sibling sits on —
+/// 0: sibling right (pair `cur ‖ sib`), 1: sibling left (pair
+/// `sib ‖ cur`) — Core's pairing rule over raw bytes, no reversal
+/// anywhere (rule 7). Equivalent to
+/// `rl_primitives::merkle::MerkleProof::new(leaf, path).verify(root)`
+/// with `right = ((pos >> i) & 1) == 0` per level.
+#[must_use]
+pub fn fold_branch(leaf: &Hash256, pos: u64, branch: &[Hash256]) -> Hash256 {
+    let mut cur = *leaf;
+    for (level, sib) in branch.iter().enumerate() {
+        let buf = if (pos >> level) & 1 == 1 {
+            concat_hash(sib, &cur)
+        } else {
+            concat_hash(&cur, sib)
+        };
+        cur = Hash256::of(&buf);
+    }
+    cur
+}
+
+/// `left ‖ right` as 64 stored bytes (the `pair` rule in
+/// `rl-primitives::merkle`).
+fn concat_hash(left: &Hash256, right: &Hash256) -> [u8; 64] {
+    let mut buf = [0u8; 64];
+    buf[..32].copy_from_slice(left.as_bytes());
+    buf[32..].copy_from_slice(right.as_bytes());
+    buf
+}
+
+/// Decode a below-base `blockchain.block.header(h, cp_height)` reply
+/// into the proven header (decision 2): the header decodes to 80
+/// bytes, its branch folds to the checkpoint table's root, and the
+/// server-reported root equals that root byte-for-byte.
+fn checkpoint_proven_header(
+    proof: &HeaderProof,
+    h: u64,
+    anchor: &CheckpointAnchor,
+) -> Result<BlockHeader, ElectrumError> {
+    let header_hex = proof.header_hex.as_deref().ok_or_else(|| Unproven {
+        kind: UnprovenKind::CheckpointRootMismatch,
+        detail: format!("below-base header proof for height {h} carries no header"),
+    })?;
+    let raw = decode_hex_string(&serde_json::Value::String(header_hex.to_string()))
+        .map_err(ElectrumError::Malformed)?;
+    if raw.len() != 80 {
+        return Err(ElectrumError::Malformed(format!(
+            "below-base header for height {h} is {} bytes (want 80)",
+            raw.len()
+        )));
+    }
+    let header = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|e| {
+        ElectrumError::Malformed(format!(
+            "below-base header for height {h} does not decode: {e}"
+        ))
+    })?;
+    let reported = proof.root.as_deref().ok_or_else(|| Unproven {
+        kind: UnprovenKind::CheckpointRootMismatch,
+        detail: format!("below-base header proof for height {h} carries no root"),
+    })?;
+    let reported = Hash256::from_display_hex(reported)
+        .map_err(|e| ElectrumError::Malformed(format!("header proof root {reported}: {e}")))?;
+    let branch: Vec<Hash256> = proof
+        .branch
+        .iter()
+        .map(|s| {
+            Hash256::from_display_hex(s)
+                .map_err(|e| ElectrumError::Malformed(format!("header proof branch {s}: {e}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    verify_checkpoint_header(&header.hash(), h, &branch, &reported, anchor)?;
+    Ok(header)
+}

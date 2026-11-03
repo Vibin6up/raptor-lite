@@ -1,0 +1,8 @@
+# P4-A1-1 — rl-electrum: Electrum 1.4 client (TCP, TLS, SOCKS5)
+crates/rl-electrum/**
+.cards/P4-A1-1.*
+# Declared extension beyond the body's named files: tokio-rustls is
+# allowlisted (deps-allowlist.toml) and in [workspace.dependencies] but not
+# yet in Cargo.lock (no consumer so far), so first use records new lock
+# entries. No new dependency; version pin unchanged.
+Cargo.lock
