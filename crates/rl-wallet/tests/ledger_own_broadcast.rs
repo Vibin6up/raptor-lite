@@ -9,6 +9,10 @@
 //! releasing (it was proven mined once — valid and signed — and holds its
 //! inputs until a conflict lands or it re-mines).
 //!
+//! A mined spend OVERRIDES any unmined hold (P3-H5-F1): a competitor that
+//! lands in a block takes the mark over a pending tx's hold, so the loser's
+//! later conflict/drop release leaves the winner's mark untouched.
+//!
 //! Without the fix: until the block arrived, `balances` counted the spent
 //! coins plus the change, and a second `send` selected the same coins and
 //! was rejected.
@@ -109,6 +113,25 @@ fn spend_tx(a: &RawTx) -> RawTx {
                 script: p2pkh_script(chg_hash()),
             },
         ],
+    )
+}
+
+/// A competitor spending the SAME input as B (different outputs → different
+/// txid): the double-spend race we lose on chain.
+fn competitor(a: &RawTx) -> RawTx {
+    tx(
+        vec![TxIn {
+            prev_out: OutPoint {
+                txid: a.txid(),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        vec![TxOut {
+            value: 4000,
+            script: p2pkh_script([20; 20]),
+        }],
     )
 }
 
@@ -352,6 +375,159 @@ fn drop_releases_the_held_inputs() {
             instant: 0,
             locked: 0
         }
+    );
+}
+
+// ── a mined spend overrides an unmined hold (P3-H5-F1) ────────────────────
+//
+// P3-H5-R finding 1: while an unmined tx held a coin, a mined competitor
+// could not mark it (the old `IS NULL` guard), and the loser's later
+// conflict/drop release then left the coin UNMARKED although a mined tx
+// consumed it on chain — `available` over-reported and selection would
+// pick the coin again. A mined spend now takes the mark over any unmined
+// hold; the loser's release is then a no-op on that coin.
+
+#[test]
+fn mined_winner_spend_survives_the_loser_release() {
+    let (_dir, mut ledger) = make_ledger("race");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((b.txid(), 0)),
+        "precondition: our broadcast holds the coin"
+    );
+
+    // A competitor spends the same input and is relayed, then MINED (the
+    // miner picked C, not our B).
+    let c = competitor(&a);
+    ledger.apply(&seen(&c, 2)).unwrap();
+    ledger.apply(&mined(&c, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+
+    // A mined spend is final: the ledger must record C's spend even
+    // though our pending broadcast was holding the coin.
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((c.txid(), 0)),
+        "the mined winner must take the mark over the unmined hold"
+    );
+
+    // The conflict settles B; its release must not wipe the winner's mark.
+    ledger
+        .apply(&LedgerEvent::Conflict {
+            txid: b.txid(),
+            by: c.txid(),
+        })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Conflicted)
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((c.txid(), 0)),
+        "the release must not un-mark the mined winner's spend"
+    );
+    // A.0 is spent by C; B's change is Conflicted -> nothing spendable.
+    assert_eq!(
+        ledger.balances().unwrap(),
+        Balances {
+            available: 0,
+            pending: 0,
+            instant: 0,
+            locked: 0
+        },
+        "no spendable coins remain"
+    );
+}
+
+#[test]
+fn mined_spend_survives_the_dropped_losers_release() {
+    let (_dir, mut ledger) = make_ledger("drop-race");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((b.txid(), 0)),
+        "precondition: our broadcast holds the coin"
+    );
+
+    // A competitor spends the same input and is mined — no conflict
+    // event ever arrives for B, it simply ages out (48 h sweep).
+    let c = competitor(&a);
+    ledger.apply(&mined(&c, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((c.txid(), 0)),
+        "the mined winner must take the mark over the unmined hold"
+    );
+
+    ledger
+        .apply(&LedgerEvent::Dropped { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Dropped)
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((c.txid(), 0)),
+        "the drop must not un-mark the mined winner's spend"
+    );
+}
+
+#[test]
+fn reorg_competitor_mined_dropped_releases_winner_mark() {
+    let (_dir, mut ledger) = make_ledger("reorg-drop");
+    let a = fund(&mut ledger);
+    // Peer-seen spend S, mined in the old branch.
+    let s = spend_tx(&a);
+    ledger.apply(&seen(&s, 2)).unwrap();
+    ledger.apply(&mined(&s, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((s.txid(), 0)),
+        "precondition: mined spend recorded"
+    );
+
+    // Reorg above 100: S rolls back to Pending, still holding A.0.
+    ledger
+        .apply(&LedgerEvent::Reorg { fork_height: 100 })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&s.txid()).unwrap(),
+        Some(TxStatus::Pending)
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((s.txid(), 0)),
+        "reorg keeps the hold (F7 companion rule)"
+    );
+
+    // New branch: a competitor C spends A.0 and is mined. S is now
+    // unmined (height NULL), so C's mined spend takes the mark over.
+    let c = competitor(&a);
+    ledger.apply(&mined(&c, 101)).unwrap();
+    ledger.apply(&tip(101, 101, None)).unwrap();
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((c.txid(), 0)),
+        "the MINED winner's spend must be recorded over the rolled-back hold"
+    );
+
+    // S ages out (48 h sweep) -> Dropped.
+    ledger
+        .apply(&LedgerEvent::Dropped { txid: s.txid() })
+        .unwrap();
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((c.txid(), 0)),
+        "the drop must not un-mark the mined winner's spend"
     );
 }
 

@@ -1039,17 +1039,27 @@ impl Ledger {
             Some(_) => {}
         }
 
-        // Mark our coins as spent by this tx. A mined spend is final
-        // record; the `IS NULL` guard keeps this idempotent — own
-        // broadcasts already hold their inputs (Fable F7), so a re-mine
-        // after a reorg must not move the mark, and a conflicting
-        // unconfirmed spend never touches the coin either.
+        // Mark our coins as spent by this tx. A mined spend is the final
+        // record, so it OVERRIDES any unmined hold: a tx still Unverified,
+        // Pending or Instant (height NULL) holds its inputs on faith, and
+        // the chain proves which spend actually landed — leaving the
+        // loser's hold in place would keep the coin unmarkable until a
+        // conflict/drop then wiped the winner's mark (P3-H5-R finding 1).
+        // The same-tx clause keeps a re-mine after a reorg idempotent.
+        // A hold by ANOTHER mined tx (height NOT NULL) is left alone —
+        // that is the reorg case on_reorg owns: it rolls the old winner
+        // back to Pending (height NULL) before a competing mined tx can
+        // land, at which point this override takes over.
         let spent = txid.as_bytes().to_vec();
         for (vin, input) in tx.inputs.iter().enumerate() {
             let po = input.prev_out;
             conn.execute(
                 "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = ?2
-                 WHERE txid = ?3 AND vout = ?4 AND spent_by_txid IS NULL",
+                 WHERE txid = ?3 AND vout = ?4
+                   AND (spent_by_txid IS NULL
+                        OR spent_by_txid = ?1
+                        OR (SELECT t.height FROM transactions t
+                            WHERE t.txid = utxos.spent_by_txid) IS NULL)",
                 params![
                     spent,
                     vin as i64,
@@ -1204,7 +1214,9 @@ impl Ledger {
         )?;
         // Release the inputs this tx held (Fable F7): it lost, so its
         // spends no longer stand and the coins become usable again by the
-        // winning — or a later — tx.
+        // winning — or a later — tx. If a mined competitor already took
+        // the mark over (P3-H5-F1), the row no longer matches this txid
+        // and the winner's mark survives untouched.
         conn.execute(
             "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
              WHERE spent_by_txid = ?1",
