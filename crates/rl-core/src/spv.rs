@@ -157,6 +157,19 @@ pub struct HeaderPhase {
     /// `startup` rolls the ledger back to it (a `Reorg` event BEFORE the
     /// tip arrives) and caps the scan resume point at it.
     pub forked_at: Option<u64>,
+    /// Peers that handshaked and announced a tip for this call (P3-H4) —
+    /// the count behind [`Self::agreed`].
+    pub peers: usize,
+    /// Whether the tip is peer-agreed (P3-H4, Fable F16): the §5.13
+    /// synced verdict (≥ 3 peers on ≥ 2 distinct /16 networks), or —
+    /// regtest only — the no-progress exit a one-/16 loopback cluster
+    /// always stops on. On mainnet's no-progress and pass-budget exits
+    /// this is `false`, and `startup` must not let such a tip advance
+    /// Final by depth: it passes the ledger the `pow_verified_through`
+    /// the ledger already holds, warns, and leaves Confirmed rows
+    /// Confirmed until an agreed tip carries the frontier past their 6th
+    /// confirmation (ChainLock Final is unaffected).
+    pub agreed: bool,
 }
 
 /// Result of phase 4 (best ChainLock + live mode, A2).
@@ -561,15 +574,38 @@ impl SpvRuntime {
                             "reorg across restarts: the connected peers agreed our stored tip was invalidated; truncated to the fork at height {fork} and resynced"
                         ))));
                     }
+                    // P3-H4 (Fable F16): an unagreed tip (a no-progress or
+                    // pass-budget exit — on mainnet a handful of peers'
+                    // tips, possibly one, was all we saw) must not advance
+                    // Final by depth. Pass the ledger the
+                    // `pow_verified_through` it already holds, not the new
+                    // one: Confirmed rows stay Confirmed until an agreed
+                    // tip carries the frontier past their 6th confirmation.
+                    // Confirmed and ChainLock Final are otherwise
+                    // unchanged (the ChainLock pin below still applies).
+                    let pow_verified_through = if h.agreed {
+                        h.pow_verified_through
+                    } else {
+                        let held = self
+                            .ledger
+                            .as_ref()
+                            .map_or(0, |l| l.chain().pow_verified_through);
+                        let unit = if h.peers == 1 { "peer" } else { "peers" };
+                        self.emit(Event::Warning(CoreWarning::Message(format!(
+                            "tip not confirmed by peer agreement ({n} {unit}); Final by depth paused",
+                            n = h.peers
+                        ))));
+                        held
+                    };
                     self.tip = TipState {
                         height: h.tip,
                         hash: h.hash,
-                        pow_verified_through: h.pow_verified_through,
+                        pow_verified_through,
                         chainlocked_height: None,
                     };
                     self.apply_ledger(&LedgerEvent::Tip {
                         height: h.tip,
-                        pow_verified_through: h.pow_verified_through,
+                        pow_verified_through,
                         chainlocked_height: None,
                     })?;
                     self.next_phase = Phase::Sml;
@@ -1728,6 +1764,8 @@ mod tests {
                 hash: Hash256::of(&[0u8; 32]),
                 pow_verified_through: 0,
                 forked_at: None,
+                peers: 0,
+                agreed: false,
             })
         }
 

@@ -33,7 +33,7 @@ use rl_core::spv::{
 };
 use rl_core::{
     Address, Chain, Params,
-    api::{Core, CoreConfig, Event, SyncPhase},
+    api::{Core, CoreConfig, CoreWarning, Event, SyncPhase},
     set_spv_side, spv_startup,
 };
 use rl_primitives::hash::{Hash160, Hash256};
@@ -42,15 +42,37 @@ use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::{ForkVerdict, PeerForkVote, fold_fork_votes};
 use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 
-/// A trivial side: fixed tip 42, SML to tip − 8, spork-free, one chainlock
-/// at height 40, live. `headers` sleeps 1.5 s so the snapshot poll below
-/// is guaranteed to tick while the sequence runs. `forked_at` (P3-B4-10)
-/// is what a side reports after it followed a peer-agreed reorg across a
-/// restart — `None` in every pre-existing test.
-#[derive(Clone, Default)]
+/// A trivial side: tip 42 (default; overridable), SML to tip − 8,
+/// spork-free, one chainlock at height 40 (default; overridable), live.
+/// `headers` sleeps 1.5 s so the snapshot poll below is guaranteed to
+/// tick while the sequence runs. `forked_at` (P3-B4-10) is what a side
+/// reports after it followed a peer-agreed reorg across a restart —
+/// `None` in every pre-existing test. P3-H4 fields: `agreed` (the
+/// header-phase exit's agreement flag — `true` by default: an agreed
+/// tip) and `peers` (the count `headers` reported, default 3).
+#[derive(Clone)]
 struct FakeSide {
     headers_calls: Arc<Mutex<u32>>,
     forked_at: Option<u64>,
+    tip: u64,
+    pow_verified_through: u64,
+    chainlocked: Option<u64>,
+    agreed: bool,
+    peers: usize,
+}
+
+impl Default for FakeSide {
+    fn default() -> Self {
+        Self {
+            headers_calls: Arc::new(Mutex::new(0)),
+            forked_at: None,
+            tip: 42,
+            pow_verified_through: 42,
+            chainlocked: Some(40),
+            agreed: true,
+            peers: 3,
+        }
+    }
 }
 
 impl SpvSide for FakeSide {
@@ -58,10 +80,12 @@ impl SpvSide for FakeSide {
         *self.headers_calls.lock().unwrap() += 1;
         std::thread::sleep(Duration::from_millis(1500));
         Ok(HeaderPhase {
-            tip: 42,
+            tip: self.tip,
             hash: Hash256::of(&[7u8; 32]),
-            pow_verified_through: 42,
+            pow_verified_through: self.pow_verified_through,
             forked_at: self.forked_at,
+            peers: self.peers,
+            agreed: self.agreed,
         })
     }
 
@@ -75,8 +99,8 @@ impl SpvSide for FakeSide {
 
     fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
         Ok(ClPhase {
-            chainlocked_height: Some(40),
-            live: true,
+            chainlocked_height: self.chainlocked,
+            live: self.chainlocked.is_some(),
         })
     }
 
@@ -403,4 +427,121 @@ fn startup_follows_a_forked_side_rolling_the_ledger_back() {
     }
     assert!(seen_rolled, "no TxChanged for the rolled-back tx");
     assert!(got_tip, "no Tip after the reorg");
+}
+
+// ---------------------------------------------------------------------------
+// P3-H4 (Fable F16): an unagreed tip must not advance Final by depth
+// ---------------------------------------------------------------------------
+
+/// P3-H4 setup: a fresh wallet holding a tx mined at height 10, then
+/// `startup` against a side reporting the UNAGREED tip — height 15
+/// (the row sits at exactly depth 6), PoW frontier audited to 15, one
+/// peer handshaked, `agreed: false` (the mainnet no-progress exit's
+/// shape). `chainlocked` pins the ChainLock pin (none or at the row's
+/// height). Returns the ledger path, the events emitted, and the mined
+/// tx's txid.
+fn unagreed_run(tag: &str, chainlocked: Option<u64>) -> (PathBuf, Vec<Event>, Txid) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-p3h4-{tag}-{ts}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ledger_path = dir.join("ledger.sqlite");
+    Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+
+    let payee = Hash160::from_stored([0x22; 20]);
+    let tx = pay_tx(&payee, 0x42);
+    {
+        let mut l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+        let addr = Address::p2pkh(payee).display(&Params::REGTEST);
+        l.db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address)\
+                 VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr],
+            )
+            .unwrap();
+        l.apply(&LedgerEvent::Mined {
+            tx: tx.clone(),
+            height: 10,
+            block_hash: Hash256::of(&[0xCC; 32]),
+        })
+        .unwrap();
+    }
+    let txid = tx.txid();
+
+    let side = FakeSide {
+        tip: 15,
+        pow_verified_through: 15,
+        chainlocked,
+        agreed: false,
+        peers: 1,
+        ..Default::default()
+    };
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(Ledger::open(&ledger_path, Params::REGTEST).unwrap()),
+    );
+    rt.startup(&EmptyWallet).unwrap();
+
+    let mut events = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        events.push(ev);
+    }
+    (ledger_path, events, txid)
+}
+
+/// P3-H4 (Fable F16): a `!agreed` tip at depth 6 leaves the row
+/// Confirmed. The run's audit verified the PoW frontier to the tip
+/// (15 covers the row's 6th confirmation), but no peers agreed on the
+/// tip — startup passes the ledger the `pow_verified_through` it already
+/// held (0: a fresh wallet), not the new one. Without the gate the row
+/// would go Final; with it, it stays Confirmed until an agreed tip
+/// arrives.
+#[test]
+fn unagreed_tip_at_depth_six_leaves_the_row_confirmed() {
+    let (ledger_path, events, txid) = unagreed_run("conf", None);
+
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&txid).unwrap().unwrap(),
+        TxStatus::Confirmed,
+        "an unagreed tip must not finalize by depth"
+    );
+
+    // And the pause was announced, with the peer count.
+    let warned = events.iter().any(|ev| match ev {
+        Event::Warning(CoreWarning::Message(m)) => {
+            m.contains("tip not confirmed by peer agreement (1 peer)")
+                && m.contains("Final by depth paused")
+        }
+        _ => false,
+    });
+    assert!(
+        warned,
+        "no unagreed-tip warning in the emitted events: {events:?}"
+    );
+}
+
+/// P3-H4 companion: the gate pauses Final by depth ONLY — a ChainLock
+/// at the row's height still finalizes it under an unagreed tip (the
+/// pin path is unchanged; over-gating that would break live-mode
+/// wallets).
+#[test]
+fn unagreed_tip_still_finalizes_through_a_chainlock() {
+    let (ledger_path, _, txid) = unagreed_run("cl", Some(10));
+
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&txid).unwrap().unwrap(),
+        TxStatus::Final,
+        "a ChainLock at the row's height finalizes it even under an unagreed tip"
+    );
 }
