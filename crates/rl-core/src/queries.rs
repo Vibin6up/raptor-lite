@@ -39,6 +39,15 @@ const TX_TYPE_FUTURE: u16 = 7;
 /// rate key is [`FEE_RATE_KEY`] in `crate::send` (shared with the reader).
 pub(crate) const PARANOID_KEY: &str = "settings/paranoid";
 
+/// The `settings/services/*` keys persisted by [`set_settings`]
+/// (P4-B4-1 contract change; PLAN §6.10). One key per `ServicesSettings`
+/// field, the same shape as the fee/paranoid keys above.
+pub(crate) const SERVICE_FIAT_PRICE_KEY: &str = "settings/services/fiat_price";
+pub(crate) const SERVICE_FIAT_CURRENCY_KEY: &str = "settings/services/fiat_currency";
+pub(crate) const SERVICE_UPDATE_CHECK_KEY: &str = "settings/services/update_check";
+pub(crate) const SERVICE_IPFS_PREVIEWS_KEY: &str = "settings/services/ipfs_previews";
+pub(crate) const SERVICE_IPFS_GATEWAY_KEY: &str = "settings/services/ipfs_gateway";
+
 // ---------------------------------------------------------------------------
 // mapping (contract change)
 
@@ -629,7 +638,10 @@ fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, Cor
 /// [`FEE_RATE_KEY`] — `None` clears it (an empty value is read back as
 /// "no setting" by `draft_send`'s `settings_fee`, so the NORMAL preset
 /// applies again); the `paranoid` flag lands on [`PARANOID_KEY`] (read by
-/// the PoW policy, P3-A).
+/// the PoW policy, P3-A). The outbound-service settings (P4-B4-1 contract
+/// change) land on the five `settings/services/*` keys — one per
+/// `ServicesSettings` field, always written (no clearing concept: the
+/// wallet always has a complete `ServicesSettings`).
 pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let fee = s
@@ -638,6 +650,23 @@ pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), Cor
         .unwrap_or_default();
     db.settings_set(FEE_RATE_KEY, &fee).map_err(map_store)?;
     db.settings_set(PARANOID_KEY, if s.paranoid { "1" } else { "0" })
+        .map_err(map_store)?;
+    let sv = &s.services;
+    db.settings_set(
+        SERVICE_FIAT_PRICE_KEY,
+        if sv.fiat_price { "1" } else { "0" },
+    )
+    .map_err(map_store)?;
+    db.settings_set(SERVICE_FIAT_CURRENCY_KEY, &sv.fiat_currency)
+        .map_err(map_store)?;
+    db.settings_set(
+        SERVICE_UPDATE_CHECK_KEY,
+        if sv.update_check { "1" } else { "0" },
+    )
+    .map_err(map_store)?;
+    db.settings_set(SERVICE_IPFS_PREVIEWS_KEY, sv.ipfs_previews.as_str())
+        .map_err(map_store)?;
+    db.settings_set(SERVICE_IPFS_GATEWAY_KEY, &sv.ipfs_gateway)
         .map_err(map_store)?;
     Ok(())
 }

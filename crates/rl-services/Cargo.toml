@@ -5,6 +5,20 @@ version.workspace = true
 license.workspace = true
 description = "Fiat price, update check, IPFS preview fetcher; one SOCKS5-aware HTTP client (PLAN §4.2)."
 
+[dependencies]
+# Decision 1 (P4-B4-1, verified 11-02): ONE reqwest client for all outbound
+# services — rustls + socks (remote DNS via socks5h), 10 s timeout, one
+# retry. `default-features = false` keeps the default `default-tls`
+# (native-tls/OpenSSL) out of the build: the allowlist pins exactly the
+# rustls+socks feature set, and nothing else in the wallet uses OpenSSL.
+reqwest = { workspace = true, default-features = false, features = ["rustls", "socks"] }
+# Typed errors for library code (AGENTS.md rule 5).
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Unit tests run a mock HTTP server on 127.0.0.1 and need a tokio runtime
+# for #[tokio::test] (zero network beyond localhost, PLAN §6.10).
+tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
 
 [lints]
 workspace = true

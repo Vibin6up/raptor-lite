@@ -13,6 +13,10 @@
 
 use std::path::PathBuf;
 
+// P4-B4-1 contract change: the outbound-service settings (PLAN §6.10) live
+// in rl-services; re-exported so `Settings` names them without a qualifier.
+pub use rl_services::{IpfsPreviews, ServicesSettings};
+
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
 use rl_primitives::network::Chain;
@@ -458,6 +462,8 @@ pub struct Settings {
     pub fee_rate_sats_per_vb: Option<u32>,
     /// Paranoia: verify every header with GhostRider (§5.5).
     pub paranoid: bool,
+    /// Outbound service toggles (PLAN §6.10) — P4-B4-1 contract change.
+    pub services: ServicesSettings,
 }
 
 // ---------------------------------------------------------------------------
@@ -981,6 +987,7 @@ mod tests {
         let s = Settings {
             fee_rate_sats_per_vb: Some(5),
             paranoid: false,
+            services: ServicesSettings::default(),
         };
         assert_eq!(s.fee_rate_sats_per_vb, Some(5));
     }
