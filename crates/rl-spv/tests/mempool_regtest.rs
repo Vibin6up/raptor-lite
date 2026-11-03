@@ -669,6 +669,20 @@ fn mempool_watcher_instant_lock() {
     watcher.with_cycle_lookup(move |hash| {
         cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
     });
+    // The merkleblock proof (P3-H1): reads the same shared storage as the
+    // verifier's header source, so the mined step extends both views with
+    // the new header before the peer's merkleblock can be proved.
+    {
+        let pairs = Arc::clone(&hdr_pairs);
+        watcher.with_header_lookup(move |hash| {
+            pairs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(_, bh)| bh.hash() == *hash)
+                .map(|(h, bh)| (*h, bh.merkle_root))
+        });
+    }
     watcher.with_verifier(Box::new(verifier));
     watcher
         .request_mempool()
@@ -824,7 +838,7 @@ fn mempool_watcher_instant_lock() {
 fn saw_gone(events: &[MempoolEvent], txid: &Hash256) -> bool {
     events
         .iter()
-        .any(|e| matches!(e, MempoolEvent::Gone { txid: t } if *t == *txid))
+        .any(|e| matches!(e, MempoolEvent::Gone { txid: t, .. } if *t == *txid))
 }
 
 /// The acceptance JSON for the card comment (one file, latest run wins per
@@ -885,12 +899,27 @@ fn mempool_watcher_no_lock_mode_mainnet() {
     // 2. Two peers (two distinct smartnodes): a tx seen from one is
     //    Unverified; the second distinct peer upgrades it to Verified —
     //    WITHOUT any lock.
-    let (store, _pairs, tip) = headers_to_tip(&nodes, height_of(&faucet).expect("height"))
+    let (store, pairs, tip) = headers_to_tip(&nodes, height_of(&faucet).expect("height"))
         .unwrap_or_else(|e| panic!("headers: {e}"));
     let (addr, h160) = new_watched_address(&faucet);
     let (mut peers, _eps) = connect_scan_peers(&nodes, &store, 2).expect("connect 2 peers");
     install_filter(&mut peers, h160).expect("filterload");
+    // The merkleblock proof (P3-H1): a header view the mine step extends
+    // with the new blocks before their merkleblocks can be proved.
+    let hdr_pairs: Arc<RwLock<Vec<(u64, rl_primitives::block::BlockHeader)>>> =
+        Arc::new(RwLock::new(pairs));
     let mut watcher = MempoolWatcher::new(peers, false); // InstantSend OFF
+    {
+        let pairs = Arc::clone(&hdr_pairs);
+        watcher.with_header_lookup(move |hash| {
+            pairs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(_, bh)| bh.hash() == *hash)
+                .map(|(h, bh)| (*h, bh.merkle_root))
+        });
+    }
     watcher.set_tip(tip);
     watcher
         .request_mempool()
@@ -964,7 +993,14 @@ fn mempool_watcher_no_lock_mode_mainnet() {
     //    drains; the block's merkleblock marks the tx mined.
     let new_tip = mine_harness(&faucet).expect("mine_harness");
     assert!(new_tip > tip, "expected a new block");
-    extend_headers(&nodes, &store, new_tip).expect("extend headers");
+    // The peer's shared header view was built pre-mine; extend it with the
+    // new blocks so their merkleblocks can be proved (P3-H1), then
+    // advance the peer's height index and the watcher's tip.
+    let new_pairs = extend_headers(&nodes, &store, new_tip).expect("extend headers");
+    {
+        let mut g = hdr_pairs.write().unwrap_or_else(|e| e.into_inner());
+        g.extend(new_pairs);
+    }
     watcher
         .extend_heights(&store)
         .unwrap_or_else(|e| panic!("extend heights: {e}"));

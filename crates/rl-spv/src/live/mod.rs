@@ -975,6 +975,13 @@ impl LiveNet {
             pairs.push((h, bh));
         }
         let cycle_map: Vec<(Hash256, u64)> = pairs.iter().map(|(h, bh)| (bh.hash(), *h)).collect();
+        // The merkleblock proof (P3-H1, Fable F14): block hash →
+        // (height, stored merkle root), from the same stored headers a
+        // merkleblock must match before it may mark anything mined.
+        let header_map: Vec<(Hash256, u64, Hash256)> = pairs
+            .iter()
+            .map(|(h, bh)| (bh.hash(), *h, bh.merkle_root))
+            .collect();
         // Spork 2's stored state — the InstantSend gate (the wallet ran
         // the spork phase before this one; an id with no stored value is
         // inactive, agreeing with Core's compile-time defaults).
@@ -1029,6 +1036,15 @@ impl LiveNet {
         watcher.set_tip(tip);
         watcher.with_cycle_lookup(move |hash| {
             cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
+        });
+        // Prove merkleblocks against the stored headers (P3-H1): only a
+        // PMT whose root equals the stored header's merkle root may mark
+        // its txids mined.
+        watcher.with_header_lookup(move |hash| {
+            header_map
+                .iter()
+                .find(|(bh, _, _)| bh == hash)
+                .map(|(_, h, root)| (*h, *root))
         });
         if instant_send {
             // A second store handle: the verifier keeps its own open
