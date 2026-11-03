@@ -82,7 +82,8 @@ impl Decodable for IsLock {
                 "islock input count {n} exceeds bound"
             )));
         }
-        let mut inputs = Vec::with_capacity(n as usize);
+        // F21: bound by the frame (an OutPoint is 36 bytes on the wire).
+        let mut inputs = Vec::with_capacity((n as usize).min(d.remaining() / 36));
         for _ in 0..n {
             inputs.push(OutPoint::decode(d)?);
         }
@@ -138,7 +139,8 @@ impl Decodable for IsdLock {
                 "isdlock input count {n} exceeds bound"
             )));
         }
-        let mut inputs = Vec::with_capacity(n as usize);
+        // F21: bound by the frame (an OutPoint is 36 bytes on the wire).
+        let mut inputs = Vec::with_capacity((n as usize).min(d.remaining() / 36));
         for _ in 0..n {
             inputs.push(OutPoint::decode(d)?);
         }

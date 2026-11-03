@@ -22,6 +22,17 @@ use crate::pmt::PartialMerkleTree;
 /// hostile peer; far above any real list diff).
 const MAX_LIST_COUNT: u64 = 1_000_000;
 
+/// F21: minimum wire size of the elements a count prefix can name. A hostile
+/// peer may send a maximal count with zero elements present, so every
+/// pre-allocation is capped at `count.min(d.remaining() / MIN_*_BYTES)`: a
+/// 4 MiB frame then reserves at most the frame itself, not hundreds of MB,
+/// before the first `Truncated`. Decoding results are unchanged — the element
+/// loop still runs `count` times and fails when the frame runs dry.
+const MIN_HASH_BYTES: usize = 32;
+const MIN_SML_ENTRY_BYTES: usize = 151; // proReg 32 + confHash 32 + service 16 + port 2 + pubKeyOp 48 + keyIdVoting 20 + isValid 1
+const MIN_QUORUM_REF_BYTES: usize = 33; // llmqType 1 + quorumHash 32
+const MIN_FINAL_COMMITMENT_BYTES: usize = 309; // nVersion 2 + llmqType 1 + quorumHash 32 + signers 1 + validMembers 1 + pubKey 48 + vvecHash 32 + quorumSig 96 + membersSig 96
+
 /// Coinbase transaction embedded in `mnlistdiff` (Core `CMutableTransaction`,
 /// `raptoreum-src/src/primitives/transaction.h:281`).
 ///
@@ -107,7 +118,8 @@ impl Decodable for CbTx {
                     "extra payload length {n} exceeds bound"
                 )));
             }
-            let mut extra = Vec::with_capacity(n as usize);
+            // F21: bound by the frame (elements are 1 byte each).
+            let mut extra = Vec::with_capacity((n as usize).min(d.remaining()));
             for _ in 0..n {
                 extra.push(d.u8()?);
             }
@@ -233,7 +245,8 @@ impl Decodable for DynamicBitset {
             )));
         }
         let n_bytes = n_bits.div_ceil(8);
-        let mut bytes = Vec::with_capacity(n_bytes as usize);
+        // F21: bound by the frame (elements are 1 byte each).
+        let mut bytes = Vec::with_capacity((n_bytes as usize).min(d.remaining()));
         for _ in 0..n_bytes {
             bytes.push(d.u8()?);
         }
@@ -292,7 +305,8 @@ impl Decodable for QuorumUpdateVoteVec {
                 "vote count {n} exceeds bound"
             )));
         }
-        let mut out = Vec::with_capacity(n as usize);
+        // F21: bound by the frame (a vote is 3 bytes on the wire).
+        let mut out = Vec::with_capacity((n as usize).min(d.remaining() / 3));
         for _ in 0..n {
             out.push(QuorumUpdateVote::decode(d)?);
         }
@@ -486,7 +500,9 @@ impl Decodable for MnListDiff {
                 "deletedMNs count {n_del} exceeds bound"
             )));
         }
-        let mut deleted_mns = Vec::with_capacity(n_del as usize);
+        // F21: bound by the frame (32-byte hashes).
+        let mut deleted_mns =
+            Vec::with_capacity((n_del as usize).min(d.remaining() / MIN_HASH_BYTES));
         for _ in 0..n_del {
             deleted_mns.push(Hash256::from_stored(d.fixed::<32>()?));
         }
@@ -496,7 +512,9 @@ impl Decodable for MnListDiff {
                 "mnList count {n_mns} exceeds bound"
             )));
         }
-        let mut mn_list = Vec::with_capacity(n_mns as usize);
+        // F21: bound by the frame.
+        let mut mn_list =
+            Vec::with_capacity((n_mns as usize).min(d.remaining() / MIN_SML_ENTRY_BYTES));
         for _ in 0..n_mns {
             mn_list.push(SmlEntry::decode(d)?);
         }
@@ -506,7 +524,9 @@ impl Decodable for MnListDiff {
                 "deletedQuorums count {n_delq} exceeds bound"
             )));
         }
-        let mut deleted_quorums = Vec::with_capacity(n_delq as usize);
+        // F21: bound by the frame.
+        let mut deleted_quorums =
+            Vec::with_capacity((n_delq as usize).min(d.remaining() / MIN_QUORUM_REF_BYTES));
         for _ in 0..n_delq {
             deleted_quorums.push(QuorumRef::decode(d)?);
         }
@@ -516,7 +536,9 @@ impl Decodable for MnListDiff {
                 "newQuorums count {n_newq} exceeds bound"
             )));
         }
-        let mut new_quorums = Vec::with_capacity(n_newq as usize);
+        // F21: bound by the frame.
+        let mut new_quorums =
+            Vec::with_capacity((n_newq as usize).min(d.remaining() / MIN_FINAL_COMMITMENT_BYTES));
         for _ in 0..n_newq {
             new_quorums.push(FinalCommitment::decode(d)?);
         }

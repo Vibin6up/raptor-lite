@@ -64,7 +64,8 @@ impl Decodable for PartialMerkleTree {
                 "PMT with {n_hashes} hashes exceeds the {MAX_PMT_HASHES} bound"
             )));
         }
-        let mut hashes = Vec::with_capacity(n_hashes as usize);
+        // F21: bound by the frame (32-byte hashes).
+        let mut hashes = Vec::with_capacity((n_hashes as usize).min(d.remaining() / 32));
         for _ in 0..n_hashes {
             hashes.push(Hash256::from_stored(d.fixed::<32>()?));
         }
@@ -74,7 +75,8 @@ impl Decodable for PartialMerkleTree {
                 "PMT with {n_flag_bytes} flag bytes exceeds the bound"
             )));
         }
-        let mut node_flags = Vec::with_capacity(n_flag_bytes as usize);
+        // F21: bound by the frame (flag bytes are 1 byte each).
+        let mut node_flags = Vec::with_capacity((n_flag_bytes as usize).min(d.remaining()));
         for _ in 0..n_flag_bytes {
             node_flags.push(d.u8()?);
         }

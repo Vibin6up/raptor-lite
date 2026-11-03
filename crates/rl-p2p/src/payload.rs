@@ -277,7 +277,9 @@ fn read_headers(d: &mut Decoder) -> Result<Vec<rl_primitives::block::BlockHeader
             "unreasonably many headers ({n}); max is 1000000"
         )));
     }
-    let mut out = Vec::with_capacity(n as usize);
+    // F21: bound by the frame (an entry is 80 header bytes + at least the
+    // 1-byte compact-size nTx).
+    let mut out = Vec::with_capacity((n as usize).min(d.remaining() / 81));
     for i in 0..n {
         let h = rl_primitives::block::BlockHeader::decode(d)?;
         let ntx = read_compact_size(d)?;
