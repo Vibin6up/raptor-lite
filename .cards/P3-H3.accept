@@ -1,0 +1,5 @@
+# P3-H3 acceptance (the card's checks, in order):
+#   1. agent-cli test pow_policy
+#   2. agent-cli test live_regtest (regtest harness must be up first)
+#   3. G0 gate: cargo xtask gate card --crate rl-spv --card P3-H3
+agent-cli test pow_policy && agent-cli test live_regtest

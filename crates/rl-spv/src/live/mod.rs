@@ -111,6 +111,7 @@ use crate::sml::{
     FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
 };
 use crate::sporks::fetch::fetch_sporks;
+use crate::store::headers_dat;
 use crate::store::{CheckpointTable, Store};
 use crate::sync::{
     GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
@@ -219,9 +220,14 @@ pub struct LiveTip {
     /// The tip's hash (internal byte order; display it via
     /// `to_display_hex`).
     pub hash: Hash256,
-    /// Every record at or below `height` passed the sync-time PoW gate
-    /// (diffbits + the tip-window GhostRider check); the background audit
-    /// pool keeps re-checking after the process exits.
+    /// The highest stored height whose whole prefix is PoW-verified
+    /// (P3-H3): every record at or below it passed the synchronous
+    /// tip-window PoW gate (diffbits + GhostRider check) or a completed
+    /// background audit; records at or below the newest embedded
+    /// checkpoint count as verified. Can sit below `height` when a run's
+    /// audit drain left headers unfinished — the next run re-audits them
+    /// and the mark advances (persisted in the header store's meta,
+    /// `pow_audited_through`).
     pub pow_verified_through: u64,
     /// Set by the fork probe (P3-B4-10, PLAN §5.10) when this call
     /// followed a peer-agreed reorg across a restart: the height the
@@ -1527,9 +1533,10 @@ impl LiveNet {
         self.tip_from(tip, forked_at)
     }
 
-    /// The [`LiveTip`] for a stored tip height (the committed prefix was
-    /// sync-gated); `forked_at` carries the pass that followed a peer-
-    /// agreed reorg (P3-B4-10), `None` when no fork was found.
+    /// The [`LiveTip`] for a stored tip height; `pow_verified_through` is
+    /// the driver's honest mark (P3-H3), `forked_at` carries the pass that
+    /// followed a peer-agreed reorg (P3-B4-10), `None` when no fork was
+    /// found.
     fn tip_from(&self, height: u64, forked_at: Option<u64>) -> Result<LiveTip, LiveError> {
         let mut store =
             Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
@@ -1537,10 +1544,22 @@ impl LiveNet {
             .read_header(height)
             .ok_or_else(|| LiveError::Store(format!("no stored header at tip {height}")))?
             .hash();
+        // Honest bound (P3-H3): the run's driver persisted the highest
+        // fully PoW-verified height; it can sit below the tip when the
+        // drain left audits unfinished (the next run re-audits them).
+        // Absent (a store that predates P3-H3) reads as 0 — nothing is
+        // verified until a run audits the prefix.
+        let pow_verified_through = headers_dat::get_meta(store.db(), "pow_audited_through")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(height);
+        if pow_verified_through < height {
+            eprintln!("live: pow verified through {pow_verified_through} of tip {height}");
+        }
         Ok(LiveTip {
             height,
             hash,
-            pow_verified_through: height,
+            pow_verified_through,
             forked_at,
         })
     }

@@ -1,0 +1,7 @@
+# P3-H3 — honest `pow_verified_through`, kept across runs (Fable F15, part 2)
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/tests/pow_policy.rs
+.cards/P3-H3.owns
+.cards/P3-H3.accept

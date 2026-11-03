@@ -15,15 +15,22 @@
 //! - a smoke test runs the **real** `rl_ghostrider::pow_hash` on three
 //!   real mainnet headers (Core-computed vectors) to prove the
 //!   `PowHasher` seam is honest — the fake shims below prove the policy
-//!   wiring (the real ~30 ms/hash path is too slow for unit tests).
+//!   wiring (the real ~30 ms/hash path is too slow for unit tests);
+//! - honest `pow_verified_through` across runs (P3-H3, Fable F15 part 2):
+//!   a timed-out audit drain leaves the mark below the unfinished
+//!   headers, the next run re-audits them, and a non-zero store base
+//!   never drops the mark.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rl_primitives::block::BlockHeader;
+use rl_p2p::peer::transport::Endpoint;
+use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::hash::Hash256;
 use rl_spv::params::{MAINNET, NetworkParams};
 use rl_spv::pow::pool::{AuditItem, AuditPool, pool_size, tip_window_threads};
@@ -32,6 +39,8 @@ use rl_spv::pow::verify::{
     SyncContext, header_bytes, pow_within_target,
 };
 use rl_spv::pow::{HeaderMeta, ItemResult, PowParams, next_work_required};
+use rl_spv::store::{Checkpoint, CheckpointTable, MAINNET as CORE_CPS, Store, U256};
+use rl_spv::sync::{PeerTip, RunRequest, SegmentFetcher, SyncDriver, SyncError, SyncMode};
 
 /// The network under test (the only network with embedded checkpoints +
 /// shipped difficulty params, P2-A3).
@@ -833,4 +842,418 @@ fn tip_window_pool_is_capped_at_four_threads() {
         (1..=4).contains(&n),
         "tip-window pool must use min(4, available_parallelism), got {n}"
     );
+}
+
+// --------------------------------------------------------------------------
+// P3-H3 — honest `pow_verified_through`, kept across runs (Fable F15
+// part 2)
+// --------------------------------------------------------------------------
+
+/// P3-H3 rig params: the fixture chain sits far below MAINNET's newest
+/// embedded checkpoint, so override it to `newest_cp` (a header at or
+/// below it is pre-checkpoint — the checkpoint table's job, never
+/// audited).
+fn h3_params(newest_cp: u64) -> NetworkParams {
+    NetworkParams {
+        newest_checkpoint_height: newest_cp,
+        ..P
+    }
+}
+
+/// MAINNET's powLimit compact (the fixture's difficulty floor).
+const H3_POW_LIMIT: u32 = 0x2000_ffff;
+
+/// Fixture chain `base..=tip` with per-height nBits the A3 engine expects
+/// (the difficulty window never reaches before `base` — the sync_segments
+/// P3-H2 pattern).
+fn h3_chain(base: u64, tip: u64) -> Vec<BlockHeader> {
+    let mut headers = Vec::with_capacity((tip - base + 1) as usize);
+    let mut metas: Vec<HeaderMeta> = Vec::new();
+    let mut prev = BlockHash::ZERO;
+    for h in base..=tip {
+        // `metas` is positional (index `x − base` holds height `x`); the
+        // difficulty window is the up-to-61 stored headers before `h`.
+        let start = ((h - base) as usize).saturating_sub(61);
+        let bits = if h <= base {
+            H3_POW_LIMIT
+        } else {
+            next_work_required(&metas[start..(h - base) as usize], &PowParams::MAINNET).0
+        };
+        let time = 1_700_000_000 + h as u32 * 10;
+        let hdr = BlockHeader {
+            version: 0x04,
+            prev_block: prev,
+            merkle_root: BlockHash::ZERO,
+            time,
+            bits,
+            nonce: h as u32,
+        };
+        prev = hdr.hash();
+        headers.push(hdr);
+        metas.push(HeaderMeta {
+            height: h,
+            time,
+            bits,
+        });
+    }
+    headers
+}
+
+/// One checkpoint row from a fixture header.
+fn h3_cp(height: u64, header: &BlockHeader) -> Checkpoint {
+    Checkpoint {
+        height,
+        hash: header.hash(),
+        nbits: H3_POW_LIMIT,
+        time: header.time,
+        chainwork: U256::from_limbs([0; 4]),
+        merkle_root: header.hash(),
+    }
+}
+
+/// Synthetic table: the base row (`SyncMode::Base` requires it) plus the
+/// five Core rows `CheckpointTable::load` demands.
+fn h3_cps(chain: &[BlockHeader], base: u64) -> CheckpointTable {
+    let mut entries = vec![h3_cp(base, &chain[0])];
+    entries.extend_from_slice(CORE_CPS);
+    entries.sort_by_key(|c| c.height);
+    CheckpointTable::load(&entries).expect("synthetic checkpoint table loads")
+}
+
+/// Serves a fixed chain: `getheaders` returns `start_height..=(start + max
+/// − 1)` clipped to the chain (empty past its tip); `getblock` serves by
+/// hash.
+#[derive(Clone)]
+struct H3Fetcher {
+    /// Store base height of `chain[0]` (the vector is positional).
+    base: u64,
+    chain: Arc<Vec<BlockHeader>>,
+}
+
+impl SegmentFetcher for H3Fetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+        _locator: BlockHash,
+        start_height: u64,
+        max: usize,
+        _stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let base = self.base;
+        let chain = Arc::clone(&self.chain);
+        Box::pin(async move {
+            let tip_h = base + chain.len() as u64 - 1;
+            let last = start_height
+                .saturating_add(max as u64)
+                .saturating_sub(1)
+                .min(tip_h);
+            if start_height > last {
+                return Ok(Vec::new());
+            }
+            Ok(chain[(start_height - base) as usize..=(last - base) as usize].to_vec())
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let chain = Arc::clone(&self.chain);
+        Box::pin(async move {
+            chain
+                .iter()
+                .find(|h| h.hash() == hash)
+                .copied()
+                .ok_or_else(|| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: "stub chain has no such header".to_string(),
+                })
+        })
+    }
+}
+
+/// Passes every PoW (zero hash ≤ any target) until the process-wide call
+/// count reaches `threshold`, then parks the calling thread forever —
+/// models an audit drain that runs out of time (P3-H3). The synchronous
+/// gate hashes exactly the tip-window count before any audit is enqueued,
+/// so `threshold = tip-window count` lets the whole gate through and hangs
+/// every audit (the parked pool dies with the test process).
+#[derive(Clone)]
+struct HangAfter {
+    threshold: usize,
+    count: Arc<AtomicUsize>,
+}
+
+impl HangAfter {
+    fn new(threshold: usize) -> Self {
+        Self {
+            threshold,
+            count: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl PowHasher for HangAfter {
+    fn pow_hash(&self, _header: &[u8; 80]) -> [u8; 32] {
+        if self.count.fetch_add(1, Ordering::SeqCst) >= self.threshold {
+            loop {
+                // No unparker exists: the thread sleeps forever.
+                std::thread::park();
+            }
+        }
+        [0u8; 32]
+    }
+}
+
+/// Passes every PoW (zero hash ≤ any target) — the catch-up runs' fast
+/// auditor.
+struct ZeroHasher;
+
+impl PowHasher for ZeroHasher {
+    fn pow_hash(&self, _header: &[u8; 80]) -> [u8; 32] {
+        [0u8; 32]
+    }
+}
+
+const H3_PEERS: [&str; 3] = ["10.1.0.1:10226", "10.2.0.1:10226", "10.3.0.1:10226"];
+
+fn h3_endpoints() -> Vec<Endpoint> {
+    H3_PEERS
+        .iter()
+        .map(|p| Endpoint::parse(p).unwrap())
+        .collect()
+}
+
+/// Three peers all announcing `tip` (tip agreement: 3 on 3 /16s → synced).
+fn h3_tips(tip: u64) -> Vec<PeerTip> {
+    H3_PEERS
+        .iter()
+        .map(|p| PeerTip {
+            endpoint: Endpoint::parse(p).unwrap(),
+            height: tip,
+        })
+        .collect()
+}
+
+fn h3_tmp_dir(tag: &str) -> std::path::PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "rl-spv-pow-policy-{}-{}-{tag}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// One driver pass against the stub peers in `dir`. `hasher` is the audit
+/// pool's hasher (`HangAfter` times the drain out; `ZeroHasher` catches
+/// up); `drain_floor` shortens the 30 s production floor (P3-H3 test
+/// seam). A non-empty store resumes from its stored tip.
+fn h3_run(
+    newest_cp: u64,
+    base: u64,
+    tip: u64,
+    dir: &std::path::Path,
+    hasher: Arc<dyn PowHasher>,
+    drain_floor: Duration,
+) -> rl_spv::sync::SyncReport {
+    let chain = h3_chain(base, tip);
+    let table = h3_cps(&chain, base);
+    let mut store = Store::open_cold(dir, base).unwrap();
+    let resume = if store.dat.is_empty() {
+        None
+    } else {
+        store.dat.tip_height()
+    };
+    let pool = AuditPool::with_threads(2, hasher).expect("audit pool builds");
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        pool,
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+    let fetcher = H3Fetcher {
+        base,
+        chain: Arc::new(chain),
+    };
+    let genesis = fetcher.chain[0].hash();
+    let mut driver = SyncDriver::with_fetcher(h3_params(newest_cp), policy, fetcher, genesis)
+        .with_drain_floor(drain_floor);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(driver.run(
+            &mut store,
+            &h3_endpoints(),
+            &h3_tips(tip),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(base),
+                resume_from: resume,
+                deadline: None,
+            },
+        ))
+        .expect("h3 sync run succeeds")
+}
+
+/// A drain that runs out of time leaves the mark below the lowest
+/// unfinished audit (Fable F15 part 2): `pow_verified_through` must not
+/// claim headers whose background PoW never finished.
+#[test]
+fn timed_out_drain_leaves_mark_below_unfinished() {
+    const TIP: u64 = 1000;
+    // Tip window (TIP − 720, TIP]: 721..=1000 → the gate hashes exactly
+    // 720 headers; every fetched header at or below 280 is Audit class
+    // (280 of them — the base record at 0 is never audited).
+    let dir = h3_tmp_dir("timeout");
+    let report = h3_run(
+        0,
+        0,
+        TIP,
+        &dir,
+        Arc::new(HangAfter::new(720)),
+        Duration::from_millis(250),
+    );
+    assert_eq!(
+        report.audit.queued, 280,
+        "every out-of-window header queued"
+    );
+    assert!(
+        report.audit.unfinished > 0,
+        "the 250 ms floor ran out while audits were still queued ({} passed)",
+        report.audit.passed
+    );
+    let lowest = report
+        .audit
+        .lowest_unfinished
+        .expect("unfinished has a lowest height");
+    assert!(
+        report.pow_audited_through < lowest,
+        "mark {} must sit below the lowest unfinished audit {lowest}",
+        report.pow_audited_through
+    );
+}
+
+/// The mark survives the process: the next run re-audits the stored
+/// headers above it and the mark reaches the tip (Fable F15 part 2).
+/// Run 3 — a caught-up pass — requeues nothing: that only happens if
+/// run 2's mark actually persisted to the store's meta.
+#[test]
+fn next_run_reaudits_and_mark_reaches_tip() {
+    const TIP: u64 = 1000;
+    let dir = h3_tmp_dir("resume");
+    // Run 1: the drain times out — the mark sits below the unfinished
+    // prefix (see timed_out_drain_leaves_mark_below_unfinished).
+    let r1 = h3_run(
+        0,
+        0,
+        TIP,
+        &dir,
+        Arc::new(HangAfter::new(720)),
+        Duration::from_millis(250),
+    );
+    assert!(
+        r1.audit.unfinished > 0,
+        "run 1's drain left audits unfinished"
+    );
+    let mark1 = r1.pow_audited_through;
+    // Run 2: a fresh pool (the previous one is hung) re-audits the stored
+    // headers above the persisted mark and verifies them all.
+    let r2 = h3_run(
+        0,
+        0,
+        TIP,
+        &dir,
+        Arc::new(ZeroHasher),
+        Duration::from_millis(250),
+    );
+    assert_eq!(
+        r2.audit.queued,
+        TIP - mark1,
+        "run 2 must requeue exactly the stored headers above the persisted mark"
+    );
+    assert_eq!(
+        r2.audit.unfinished, 0,
+        "the catch-up drain settles everything"
+    );
+    assert_eq!(
+        r2.pow_audited_through, TIP,
+        "the mark reaches the tip once the gap is audited"
+    );
+    // Run 3: caught up, nothing to requeue — the persisted mark held.
+    let r3 = h3_run(
+        0,
+        0,
+        TIP,
+        &dir,
+        Arc::new(ZeroHasher),
+        Duration::from_millis(250),
+    );
+    assert_eq!(
+        r3.audit.queued, 0,
+        "no stored header sits above the persisted mark"
+    );
+    assert_eq!(r3.pow_audited_through, TIP);
+}
+
+/// A store with a non-zero base (the mainnet birthday path that bit
+/// P3-G-F1): the mark never drops below the base, and the requeue spans
+/// (base, tip].
+#[test]
+fn nonzero_base_store_audit_mark_works() {
+    const TIP: u64 = 1100;
+    const BASE: u64 = 100;
+    let dir = h3_tmp_dir("nonzero-base");
+    // Tip window (TIP − 720, TIP]: 381..=1100 → the gate hashes exactly
+    // 720; 101..=380 is Audit class (280 of them).
+    let r1 = h3_run(
+        0,
+        BASE,
+        TIP,
+        &dir,
+        Arc::new(HangAfter::new(720)),
+        Duration::from_millis(250),
+    );
+    assert_eq!(r1.audit.queued, 280, "every out-of-window header queued");
+    assert!(
+        r1.audit.unfinished > 0,
+        "the floor ran out while audits were queued"
+    );
+    assert!(
+        r1.pow_audited_through >= BASE,
+        "mark {} must never drop below the store base {BASE}",
+        r1.pow_audited_through
+    );
+    let lowest = r1
+        .audit
+        .lowest_unfinished
+        .expect("unfinished has a lowest height");
+    assert!(
+        r1.pow_audited_through < lowest,
+        "mark {} must sit below the lowest unfinished audit {lowest}",
+        r1.pow_audited_through
+    );
+    let r2 = h3_run(
+        0,
+        BASE,
+        TIP,
+        &dir,
+        Arc::new(ZeroHasher),
+        Duration::from_millis(250),
+    );
+    assert_eq!(
+        r2.audit.queued,
+        TIP - BASE,
+        "requeue spans (base, tip] — the mark sat at the base"
+    );
+    assert_eq!(r2.pow_audited_through, TIP);
 }
