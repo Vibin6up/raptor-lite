@@ -107,6 +107,7 @@ impl SpvSide for RecorderSide {
         Ok(ScanPhase {
             scanned: 100,
             events: Vec::new(),
+            withheld: Vec::new(),
         })
     }
 

@@ -113,6 +113,9 @@ impl SpvSide for LiveSide {
         Ok(ScanPhase {
             scanned: sc.scanned,
             events,
+            // P3-H7 (F20): the withheld payments ride through — the
+            // runtime caps the persisted resume point below the lowest.
+            withheld: sc.withheld.clone(),
         })
     }
 

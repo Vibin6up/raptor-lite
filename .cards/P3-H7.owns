@@ -1,0 +1,24 @@
+# P3-H7 — withheld payments and scan bans are not forgotten (Fable F20, F22)
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-spv/tests/scan_core.rs
+# Declared extension beyond the body's named files: adding `withheld` to
+# `ScanPhase` (P3-H7 decisions 3-5 plumbing) forces the three other
+# rl-core test fakes' `ScanPhase { … }` literals to carry the new field.
+# Mechanical field-fill only (`withheld: Vec::new()` — an empty list,
+# preserving each fake's pre-P3-H7 behaviour exactly); no assertions,
+# values or invariants re-targeted.
+crates/rl-core/tests/events.rs
+crates/rl-core/tests/runtime.rs
+crates/rl-core/tests/live_scan.rs
+# `spv_startup.rs` hosts the card's rl-core acceptance test (a withheld
+# entry caps the persisted `scanned_height`); its shared `FakeSide` gains
+# the two overridable scan fields the test drives (`scanned`, `withheld` —
+# defaults identical to the pre-P3-H7 hardcode/absence, so every
+# pre-existing test keeps its exact behaviour), plus a one-address
+# `WatchedWallet` helper (an empty watch set skips the scan phase).
+crates/rl-core/tests/spv_startup.rs
+.cards/P3-H7.owns
+RETRY-NOTES-p3-h-trust.md

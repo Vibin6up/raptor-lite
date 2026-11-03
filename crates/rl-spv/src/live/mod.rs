@@ -468,6 +468,15 @@ pub struct LiveScan {
     /// The scan events in delivery order (`Tx`, `Warning`, `Done`, plus
     /// `Progress` from the scanner).
     pub events: Vec<ScanEvent>,
+    /// Matched payments no peer delivered even after one re-request
+    /// `(txid, height)` (P3-H7, F20) — the caller caps the persisted
+    /// resume point below the lowest of them so the next sync
+    /// re-asks the payment's range.
+    pub withheld: Vec<(Hash256, u64)>,
+    /// The peers banned for bad data this run, by endpoint (P3-H7,
+    /// F22) — the caller persists each one in the address book so the
+    /// offender does not serve the next run.
+    pub banned: Vec<(Endpoint, BadData)>,
 }
 
 /// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
@@ -484,6 +493,18 @@ impl PeerBanHook for RecordedBans {
         };
         rec.push((peer.to_string(), height));
     }
+}
+
+/// P3-H7 (F22): map the scanner's positional bans (peer index → reason)
+/// onto the endpoints that actually connected, for [`LiveScan::banned`].
+/// A slot that never connected has no endpoint and is dropped.
+fn banned_endpoints(
+    bans: impl IntoIterator<Item = (usize, BadData)>,
+    endpoints: &[Endpoint],
+) -> Vec<(Endpoint, BadData)> {
+    bans.into_iter()
+        .filter_map(|(i, r)| endpoints.get(i).map(|e| (e.clone(), r)))
+        .collect()
 }
 
 /// The live network side (PLAN §5.2). One instance per wallet; the
@@ -917,6 +938,8 @@ impl LiveNet {
             return Ok(LiveScan {
                 scanned: tip,
                 events: Vec::new(),
+                withheld: Vec::new(),
+                banned: Vec::new(),
             });
         }
         let base = store.dat.base_height();
@@ -941,11 +964,17 @@ impl LiveNet {
             return Ok(LiveScan {
                 scanned: tip,
                 events,
+                withheld: Vec::new(),
+                banned: Vec::new(),
             });
         }
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
         let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+        // The connected endpoints in peer-slot order — the scanner sees
+        // its peers positionally, so slot i's ban belongs to endpoint i
+        // (P3-H7, F22).
+        let mut peer_eps: Vec<Endpoint> = Vec::new();
         for ep in &self.endpoints {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
@@ -954,6 +983,7 @@ impl LiveNet {
                 Ok(p) => {
                     eprintln!("live scan: peer up {ep}");
                     peers.push(Box::new(p));
+                    peer_eps.push(ep.clone());
                 }
                 Err(e) => eprintln!("live scan: peer {ep}: {e}"),
             }
@@ -975,9 +1005,40 @@ impl LiveNet {
             .run(&mut sink)
             .map_err(|e| LiveError::Scan(e.to_string()))?;
         events.extend(sink.0);
+        // P3-H7 (F20): the withheld payments ride out on the result —
+        // the caller caps the persisted resume point below the lowest,
+        // so the next sync re-asks them instead of forgetting them.
+        let withheld = scanner.withheld().to_vec();
+        // P3-H7 (F22): the scanner's bad-data bans live in-process only;
+        // persist each one to the address book the header driver reads
+        // (its shape: `mgr.ban` per offender), so the same peer does not
+        // serve the next run.
+        let banned = banned_endpoints(scanner.bans(), &peer_eps);
+        if !banned.is_empty() {
+            let now = now_unix();
+            match SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+                Ok(addr) => {
+                    let mut mgr = PeerManager::new(addr);
+                    for (ep, reason) in &banned {
+                        if let Err(e) = mgr.ban(ep, *reason, now) {
+                            eprintln!("live scan: persisting ban for {ep} failed: {e}");
+                        }
+                    }
+                    eprintln!(
+                        "live scan: persisted {} ban(s) to the address book",
+                        banned.len()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("live scan: address book open failed, bans not persisted: {e}")
+                }
+            }
+        }
         Ok(LiveScan {
             scanned: tip,
             events,
+            withheld,
+            banned,
         })
     }
 
@@ -1847,5 +1908,29 @@ mod tests {
             "regtest's caught-up stop stays agreed"
         );
         assert!(!HeadersExit::Budget.agreed(Chain::Regtest));
+    }
+
+    /// P3-H7 (F22): a scanner ban is positional (peer index) — the
+    /// LiveScan maps it back to the endpoint that actually connected so
+    /// the caller persists it in the address book. A slot that never
+    /// connected has no endpoint and is dropped.
+    #[test]
+    fn scan_ban_maps_to_the_connected_endpoint() {
+        let eps = vec![
+            Endpoint::parse("10.9.0.1:10226").unwrap(),
+            Endpoint::parse("10.9.0.2:10226").unwrap(),
+        ];
+        assert_eq!(
+            banned_endpoints(vec![(1, BadData::InvalidPmt)], &eps),
+            vec![(eps[1].clone(), BadData::InvalidPmt)]
+        );
+        assert!(
+            banned_endpoints(Vec::<(usize, BadData)>::new(), &eps).is_empty(),
+            "no bans: nothing to persist"
+        );
+        assert!(
+            banned_endpoints(vec![(9, BadData::MalformedMessage)], &eps).is_empty(),
+            "a slot that never connected has no endpoint"
+        );
     }
 }

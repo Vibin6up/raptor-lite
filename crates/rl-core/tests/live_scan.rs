@@ -135,6 +135,7 @@ impl SpvSide for ScanSide {
         Ok(ScanPhase {
             scanned: 100,
             events,
+            withheld: Vec::new(),
         })
     }
 
