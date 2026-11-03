@@ -91,7 +91,14 @@ wildcards = "deny"
 # zbus_names, zvariant* are transitive deps of winit/accesskit with no alternative
 # in Phase 0; upstream-watch (P2) tracks replacements.
 unmaintained = "workspace"
-yanked = "warn"
+# A yanked crate can disappear from crates.io at any time, breaking clean
+# rebuilds — deny it (Fable F29; PLAN §8.3: crates.io only).
+yanked = "deny"
 
 [sources]
 unknown-registry = "deny"
+# Git sources are not part of the supply chain (PLAN §8.3 says crates.io
+# only), and none is allowed: an empty `allow-git` list rejects every
+# git dependency (Fable F29).
+unknown-git = "deny"
+allow-git = []

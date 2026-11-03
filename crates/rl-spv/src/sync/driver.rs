@@ -36,6 +36,14 @@
 //! 5. **Flush** — `Store::close()` (flush + WAL checkpoint); report a
 //!    [`SyncReport`].
 //!
+//! The run also persists the honest `pow_verified_through` mark (P3-H3,
+//! meta `pow_audited_through`): the highest stored height whose whole prefix
+//! passed the synchronous tip-window PoW gate or a completed background
+//! audit — headers at or below the newest checkpoint count as verified.
+//! Audits the drain left unfinished pin the mark below their lowest height;
+//! the next run requeues the stored headers above the mark (its step 3b) and
+//! the mark advances.
+//!
 //! **Tip-height semantics** (operator note 2026-10-29): `SyncContext.tip_height`
 //! is the best-known *network* height — the consensus height once tip
 //! agreement reaches consensus, otherwise the *lowest* announced height.
@@ -59,6 +67,7 @@ use crate::pow::verify::{
     AuditSummary, HeaderClass, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes,
 };
 use crate::store::checkpoints::{Checkpoint, CheckpointTable};
+use crate::store::headers_dat::{get_meta, set_meta};
 use crate::store::store::Store;
 
 use super::fetch::{MAX_HEADERS_RESULTS, TcpSegmentFetcher};
@@ -216,6 +225,13 @@ pub struct SyncReport {
     /// Background-audit result at the drain (PLAN §5.5; P3-H2 — feeds
     /// P3-H3's honest `pow_verified_through`).
     pub audit: AuditSummary,
+    /// The honest PoW-verification bound this run persisted (P3-H3): the
+    /// highest stored height whose whole prefix passed the synchronous
+    /// tip-window PoW gate or a completed background audit (headers at or
+    /// below the newest checkpoint count as verified). Sits below the run's
+    /// tip when the drain left audits unfinished — the next run requeues
+    /// them (run step 3b) and the mark advances.
+    pub pow_audited_through: u64,
     /// Wall-clock duration of the run.
     pub duration: Duration,
 }
@@ -241,6 +257,10 @@ pub struct SyncDriver<F: SegmentFetcher = TcpSegmentFetcher> {
     genesis: BlockHash,
     /// Bans collected across runs (the probe re-applies them).
     bans: PendingBans,
+    /// Audit-drain floor override (test seam, P3-H3): production uses the
+    /// 30 s floor; tests set a few hundred ms so a hung pool times out the
+    /// drain without burning a minute of wall time.
+    drain_floor: Option<Duration>,
 }
 
 impl<F: SegmentFetcher> std::fmt::Debug for SyncDriver<F> {
@@ -312,7 +332,17 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             agreement: TipAgreement::new(MIN_TIP_PEERS),
             genesis,
             bans: PendingBans::default(),
+            drain_floor: None,
         }
+    }
+
+    /// Override the audit-drain floor (test seam, P3-H3): production uses a
+    /// 30 s floor, far beyond a test's budget; a rig sets a few hundred ms
+    /// so a hung pool times out the drain quickly.
+    #[must_use]
+    pub fn with_drain_floor(mut self, floor: Duration) -> Self {
+        self.drain_floor = Some(floor);
+        self
     }
 
     /// Override the minimum agreeing-peer count (tests).
@@ -698,6 +728,68 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // Audit-class headers enqueued this run (drain deadline + the
         // run's audit summary; P3-H2).
         let mut audit_queued = 0u64;
+        // ---- 3b. stale-audit requeue (P3-H3, Fable F15 part 2) ----------
+        // A previous run's drain may have left Audit-class headers
+        // unfinished: its persisted mark (meta `pow_audited_through`) sits
+        // below the lowest of them. Re-audit every stored header above the
+        // mark that the pool does not already hold (P3-H3-F1) — at or
+        // below the store base nothing is stored, and at or below the
+        // newest checkpoint the coverage is the checkpoint table's job
+        // (never unverified). The drain below settles them (or times out
+        // again, leaving the mark put); a failure among them rolls back
+        // exactly like the drain's (below).
+        let mark = get_meta(store.db(), "pow_audited_through")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let lo = mark
+            .max(self.params.newest_checkpoint_height)
+            .max(store.dat.base_height());
+        if lo < local {
+            // P3-H3-R note 2 (P3-H3-F1): a previous pass's timed-out drain
+            // may have left headers still settling in the pool. The pool
+            // dedups by batch id only, so fresh ids for the same heights
+            // would audit them twice and stretch this pass's drain deadline
+            // (50 ms per queued header). Skip what the pool still holds;
+            // count only the new items toward the deadline.
+            let live: BTreeSet<u64> = self.policy.live_heights().into_iter().collect();
+            let mut requeue: Vec<AuditItem> = Vec::new();
+            let mut skipped_live = 0usize;
+            for h in (lo + 1)..=local {
+                if live.contains(&h) {
+                    skipped_live += 1;
+                    continue; // still settling in the pool from an earlier pass
+                }
+                let hdr = store
+                    .read_header(h)
+                    .ok_or_else(|| SyncError::Store(format!("missing header at {h}")))?;
+                let bytes = header_bytes(&hdr).map_err(|e| SyncError::Gate {
+                    height: h,
+                    reason: e.to_string(),
+                })?;
+                requeue.push(AuditItem {
+                    height: h,
+                    header: bytes,
+                    bits: hdr.bits,
+                    // No peer served this header (it came from the store):
+                    // on a PoW failure the ban hook's endpoint parse skips
+                    // it — there is nothing to ban.
+                    peer: "store".to_string(),
+                });
+            }
+            if !requeue.is_empty() {
+                for chunk in requeue.chunks(64) {
+                    let _ = self.policy.audit(audit_seq, chunk.to_vec());
+                    audit_seq += 1;
+                }
+                audit_queued += requeue.len() as u64;
+                eprintln!(
+                    "sync: requeuing {} stored header(s) above the audited mark \
+                     ({mark}) for background PoW ({} still live in the pool, skipped)",
+                    requeue.len(),
+                    skipped_live
+                );
+            }
+        }
         if local < target {
             progress.transition_to(SyncPhase::HeaderSync);
             let dl_started = Instant::now();
@@ -822,11 +914,15 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // ---- 5. audit drain --------------------------------------------
         progress.transition_to(SyncPhase::AuditDrain);
         // Wait for the whole Audit class to settle: until the pool is idle,
-        // bounded by a 30 s floor scaled up at 50 ms per queued header (a
-        // full 2,000-header batch gets 100 s; Fable F15 / P3-H2).
+        // bounded by a floor scaled up at 50 ms per queued header (a full
+        // 2,000-header batch gets 100 s; Fable F15 / P3-H2). The floor is
+        // 30 s in production; `with_drain_floor` shortens it (P3-H3 test
+        // seam).
         let drain_started = Instant::now();
-        let deadline =
-            Duration::from_secs(30).max(Duration::from_millis(audit_queued.saturating_mul(50)));
+        let deadline = self
+            .drain_floor
+            .unwrap_or_else(|| Duration::from_secs(30))
+            .max(Duration::from_millis(audit_queued.saturating_mul(50)));
         self.policy.wait_idle(Some(deadline));
         let mut audit_failures = 0u64;
         let mut audit_passed = 0u64;
@@ -942,6 +1038,30 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         }
 
         // ---- 7. finish ----------------------------------------------------
+        // Honest `pow_verified_through` (P3-H3, Fable F15 part 2): the
+        // highest stored height whose whole prefix is PoW-verified. A
+        // stored header counts as verified once it passed the synchronous
+        // tip-window gate, once its background audit settled, or while it
+        // sits at or below the newest checkpoint. Audits the drain left
+        // unfinished (plus the §5.13 extras' unsettled ones) pin the mark
+        // below their lowest height; the next run requeues them (step 3b)
+        // and the mark advances. Persisted in the store's meta so it
+        // survives the process (`tip_from` reports it to the ledger).
+        let mut mark = match self.policy.lowest_pending_height() {
+            Some(lowest) => lowest.saturating_sub(1).min(local),
+            None => local,
+        };
+        if mark < local.min(self.params.newest_checkpoint_height) {
+            mark = local.min(self.params.newest_checkpoint_height);
+        }
+        set_meta(store.db(), "pow_audited_through", &mark.to_string())
+            .map_err(|e| SyncError::Store(e.to_string()))?;
+        if mark < local {
+            eprintln!(
+                "sync: pow verified through {mark} of tip {local} — the next run \
+                 re-audits the gap"
+            );
+        }
         if decision.synced && local >= target {
             progress.transition_to(SyncPhase::Synced);
             progress.update_eta(0.0);
@@ -952,6 +1072,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             decision,
             bans: std::mem::take(&mut self.bans),
             audit: audit_summary,
+            pow_audited_through: mark,
             duration: started.elapsed(),
         })
     }

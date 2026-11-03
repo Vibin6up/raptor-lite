@@ -514,6 +514,9 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
 
 #[test]
 fn restore_xpub_variant_reaches_runtime_and_stores_row() {
+    // F2 (card P3-H10): only the account-level xpub is accepted —
+    // `rl-cli xpub` prints `m/44'/200'/0'`, and a master (depth-0) xpub
+    // must be refused with an error naming the expected key.
     let dir = TmpDir::new("restore-xpub");
     let out = run(&[
         "restore",
@@ -527,6 +530,27 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
         M12_XPUB,
         "--json",
     ]);
+    assert!(!out.status.success(), "master xpub must be refused (F2)");
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    let err = v.get("error").and_then(Value::as_str).unwrap_or_default();
+    assert!(
+        err.contains("the account xpub (m/44'/200'/0')"),
+        "error must name the expected key, got: {err}"
+    );
+
+    let out = run(&[
+        "restore",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "mainnet",
+        "--password",
+        "pw",
+        "--xpub",
+        M12_ACCOUNT_XPUB,
+        "--json",
+    ]);
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -535,7 +559,10 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
     let v = json_stdout(&out);
     assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
     assert_eq!(v.get("mnemonic"), Some(&Value::Null));
-    assert_eq!(v.get("xpub"), Some(&Value::String(M12_XPUB.to_string())));
+    assert_eq!(
+        v.get("xpub"),
+        Some(&Value::String(M12_ACCOUNT_XPUB.to_string()))
+    );
     // The stored xpub row is readable through the v0 shortcut.
     let out = run(&[
         "xpub",
@@ -551,7 +578,10 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v = json_stdout(&out);
-    assert_eq!(v.get("xpub"), Some(&Value::String(M12_XPUB.to_string())));
+    assert_eq!(
+        v.get("xpub"),
+        Some(&Value::String(M12_ACCOUNT_XPUB.to_string()))
+    );
 }
 
 #[test]

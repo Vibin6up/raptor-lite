@@ -8,6 +8,7 @@
 //!
 //! The vectors are mainnet-mode test wallets — see the README in the
 //! vectors dir; the addresses are never funded.
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::path::Path;
 
@@ -436,4 +437,188 @@ fn readme_carries_never_fund_warning() {
         readme.to_lowercase().contains("never fund"),
         "README missing never-fund warning"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P3-H10 (Fable F1 / F6): restore keeps every key; restore warning lines.
+// Synthetic dumps are built from the published vectors' prefixes; every key
+// is derived at runtime from the vectors' seeds (no literal secrets — the
+// secret scan hashes content, AGENTS rule 8).
+// ---------------------------------------------------------------------------
+mod p3_h10 {
+    use bitcoin::bip32::{ChildNumber, DerivationPath};
+    use rl_primitives::address::{Address, wif_encode};
+    use rl_primitives::hash::{Hash160, hash160};
+    use rl_primitives::network::Params;
+    use rl_wallet::import::{import_dump, parse_dumpwallet};
+    use rl_wallet::keys::Keychain;
+    use secp256k1::Secp256k1;
+
+    use super::read;
+
+    /// The dump prefix up to (not including) the first key line: header +
+    /// HD block (when the vector has one) + chain counters.
+    fn dump_prefix(name: &str) -> Vec<u8> {
+        let data = read(name);
+        let mut out = Vec::new();
+        for line in data.split(|&b| b == b'\n') {
+            if !line.is_empty() && !line.starts_with(b"#") {
+                break;
+            }
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// One mainnet key line (`<WIF> <ISO> reserve=1 # addr=…[ hdkeypath=…]`)
+    /// for the key derived at `path` (each entry `(index, hardened)`) from
+    /// `seed` — the WIF is compressed, matching the address it prints.
+    fn key_line(seed: &[u8], path: &[(u32, bool)], hdkeypath: Option<&str>) -> String {
+        let params = Params::MAINNET;
+        let kc = Keychain::from_seed(seed, &params).unwrap();
+        let secp = Secp256k1::new();
+        let nums: Vec<ChildNumber> = path
+            .iter()
+            .map(|(idx, h)| {
+                if *h {
+                    ChildNumber::from_hardened_idx(*idx).unwrap()
+                } else {
+                    ChildNumber::from_normal_idx(*idx).unwrap()
+                }
+            })
+            .collect();
+        let leaf = kc
+            .xprv()
+            .derive_priv(&secp, &DerivationPath::from(nums.as_slice()))
+            .unwrap();
+        let pk = secp256k1::PublicKey::from_secret_key(&secp, &leaf.private_key);
+        let addr = Address::p2pkh(Hash160::from_stored(hash160(&pk.serialize()))).display(&params);
+        let wif = wif_encode(leaf.private_key.as_ref(), true, &params);
+        let suffix = hdkeypath
+            .map(|p| format!(" hdkeypath={p}"))
+            .unwrap_or_default();
+        format!("{wif} 2026-10-29T16:15:12Z reserve=1 # addr={addr}{suffix}")
+    }
+
+    /// F1: a dump with a valid HD block plus one key at `m/44'/1'/1'/0/0`
+    /// (coin 1 ≠ 200, account 1 ≠ 0 — rl-core derives only account 0 of
+    /// coin 200): the key is imported, not skipped.
+    #[test]
+    fn hd_dump_non_default_path_key_is_imported() {
+        let params = &Params::MAINNET;
+        let f = parse_dumpwallet(&read("hd_passphrase.txt")).unwrap();
+        let hd = f.hd.clone().unwrap();
+        let mut text = dump_prefix("hd_passphrase.txt");
+        text.extend_from_slice(
+            key_line(
+                &hd.seed,
+                &[(44, true), (1, true), (1, true), (0, false), (0, false)],
+                Some("m/44'/1'/1'/0/0"),
+            )
+            .as_bytes(),
+        );
+        text.extend_from_slice(b"\n# End of dump\n");
+
+        let r = import_dump(&text, params).unwrap();
+        assert_eq!(
+            r.imported.len(),
+            1,
+            "the key on m/44'/1'/1'/0/0 must be imported"
+        );
+        assert!(r.warnings.is_empty());
+    }
+
+    /// F1: a key whose `hdkeypath` is exactly what the restored seed
+    /// regenerates (default account 0, chain 1, index 7) is still skipped.
+    /// (The full `hd_passphrase.txt` import pins the same rule at scale:
+    /// all 2003 hdkeypath lines are skipped, `hd_passphrase_import`.)
+    #[test]
+    fn hd_dump_matching_account_zero_key_still_skipped() {
+        let params = &Params::MAINNET;
+        let f = parse_dumpwallet(&read("hd_passphrase.txt")).unwrap();
+        let hd = f.hd.clone().unwrap();
+        let mut text = dump_prefix("hd_passphrase.txt");
+        text.extend_from_slice(
+            key_line(
+                &hd.seed,
+                &[(44, true), (200, true), (0, true), (1, false), (7, false)],
+                Some("m/44'/200'/0'/1/7"),
+            )
+            .as_bytes(),
+        );
+        text.extend_from_slice(b"\n# End of dump\n");
+
+        let r = import_dump(&text, params).unwrap();
+        assert_eq!(
+            r.imported.len(),
+            0,
+            "an account-0 key the seed regenerates must stay skipped"
+        );
+    }
+
+    /// F1: an `hdkeypath` line in a dump with no HD block is imported —
+    /// nothing covers it.
+    #[test]
+    fn hdkeypath_without_hd_block_is_imported() {
+        let params = &Params::MAINNET;
+        let mut text = dump_prefix("legacy_wif.txt");
+        text.extend_from_slice(
+            key_line(
+                &[0u8; 64],
+                &[(44, true), (200, true), (0, true), (0, false), (0, false)],
+                Some("m/44'/200'/0'/0/0"),
+            )
+            .as_bytes(),
+        );
+        text.extend_from_slice(b"\n# End of dump\n");
+
+        let r = import_dump(&text, params).unwrap();
+        assert_eq!(
+            r.imported.len(),
+            1,
+            "a keyed path with no HD block to cover it must be imported"
+        );
+        assert!(r.warnings.is_empty());
+    }
+
+    /// F6: Core's `# WARNING: ACCOUNT 1 IS MISSING!` line becomes a restore
+    /// warning line.
+    #[test]
+    fn missing_account_flag_becomes_warning() {
+        let params = &Params::MAINNET;
+        let f = parse_dumpwallet(&read("hd_passphrase.txt")).unwrap();
+        let hd = f.hd.clone().unwrap();
+        let mut text = dump_prefix("hd_passphrase.txt");
+        text.extend_from_slice(b"# WARNING: ACCOUNT 1 IS MISSING!\n");
+        text.extend_from_slice(
+            key_line(
+                &hd.seed,
+                &[(44, true), (200, true), (0, true), (0, false), (0, false)],
+                Some("m/44'/200'/0'/0/0"),
+            )
+            .as_bytes(),
+        );
+        text.extend_from_slice(b"\n# End of dump\n");
+
+        let r = import_dump(&text, params).unwrap();
+        assert_eq!(r.hd.as_ref().unwrap().missing_accounts, vec![1]);
+        assert_eq!(
+            r.warnings,
+            vec!["Core reported account 1 missing".to_string()]
+        );
+    }
+
+    /// F6: the `script=1` lines (parsed, then dropped — v0 has no P2SH)
+    /// become a restore warning line; the vector has exactly one.
+    #[test]
+    fn script_lines_become_warning() {
+        let params = &Params::MAINNET;
+        let r = import_dump(&read("hd_passphrase.txt"), params).unwrap();
+        assert_eq!(r.scripts.len(), 1);
+        assert_eq!(
+            r.warnings,
+            vec!["1 P2SH scripts not restored (v0 has no P2SH)".to_string()]
+        );
+    }
 }

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::types::Value;
+use rusqlite::{OptionalExtension, types::Value};
 
 use rl_store::backup;
 use rl_store::testing;
@@ -240,4 +240,84 @@ fn encode_decode_round_trips_payloads_of_all_lengths() {
             backup::decode(&encoded).unwrap_or_else(|e| panic!("decode failed for n={n}: {e:?}"));
         assert_eq!(decoded, payload.as_slice(), "round-trip mismatch at n={n}");
     }
+}
+
+/// Child half of the stale-WAL test: the parent spawns this same test
+/// binary filtered to exactly this test, with `P3_H12_STALE_WAL_TARGET` set.
+/// It opens the target, commits one more row into the WAL and then forgets
+/// the handle — like a crash. `mem::forget` skips the drop glue, so SQLite
+/// never runs its close-time checkpoint-and-delete; the kernel closes the
+/// open file descriptor at process exit without WAL recovery, leaving the
+/// sidecars on disk with the post-backup row and no connection open.
+#[test]
+fn stale_wal_writer_child() {
+    let Some(dir_str) = std::env::var_os("P3_H12_STALE_WAL_TARGET") else {
+        return; // not spawned as the child — nothing to do in a plain run
+    };
+    let dir = std::path::PathBuf::from(dir_str);
+    let db = WalletDb::open(dir.join("wallet.sqlite")).unwrap();
+    db.settings_set("late_row", "post-backup").unwrap();
+    // Committed to the WAL. Leak the handle instead of dropping it: no
+    // close-time checkpoint, the sidecars remain (crash simulation).
+    std::mem::forget(db);
+}
+
+#[test]
+fn restore_over_a_target_with_stale_wal_gives_the_backups_rows_only() {
+    // Fable F5: SQLite replays an un-checkpointed WAL onto whatever image
+    // sits under it on the next open. Restore must remove the target's
+    // `-wal`/`-shm` sidecars BEFORE writing, or post-backup rows would leak
+    // back into the restored wallet (or corrupt the restored image).
+    let dir = testing::temp_dir("stalewal");
+    let db_path = dir.join("wallet.sqlite");
+    let db = WalletDb::create(&db_path).unwrap();
+    populate(&db).unwrap();
+
+    let backup_path = dir.join("wallet-backup.rtbak");
+    backup::backup(&db, &backup_path).unwrap();
+    let before = row_snapshot(&db).unwrap();
+    drop(db);
+
+    // Crash simulation: the child commits one row into the WAL and dies
+    // with it on disk (see stale_wal_writer_child). No connection to the
+    // target stays open — restore runs against a dead writer, as in a
+    // recovery flow.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "stale_wal_writer_child"])
+        .env("P3_H12_STALE_WAL_TARGET", dir.as_os_str())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "the crash-simulation child must run cleanly"
+    );
+    assert!(
+        db_path.with_extension("sqlite-wal").exists(),
+        "precondition: the crashed writer must have left a stale WAL behind"
+    );
+
+    backup::restore(&backup_path, &db_path).unwrap();
+
+    // Open the restored target: only the backup's rows, and the WAL replay
+    // must not bring the post-backup row back.
+    let restored = WalletDb::open(&db_path).unwrap();
+    let late: Option<String> = restored
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'late_row'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(
+        late, None,
+        "the stale sidecar must be removed before the write — no WAL replay"
+    );
+    assert_eq!(
+        row_snapshot(&restored).unwrap(),
+        before,
+        "restore must yield exactly the backup's rows and nothing else"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
