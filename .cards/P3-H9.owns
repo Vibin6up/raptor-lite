@@ -1,0 +1,10 @@
+# P3-H9 — refuse dust sends; strict verify_signed (Fable F10, F12)
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-core/tests/send.rs
+crates/rl-wallet/tests/verify_strict.rs
+# Added: F12(a) adds a typed failure (PubkeyDoesNotSpendPrevout) that the
+# existing flip-every-byte corpus sweep now hits on pubkey-byte flips.
+crates/rl-wallet/tests/builder.rs
+.cards/P3-H9.*
+RETRY-NOTES-p3-h-sendcheck.md

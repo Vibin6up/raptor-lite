@@ -63,6 +63,19 @@ pub(crate) struct StoredDraft {
 /// Build a spend draft (api.rs row 553). Requires an unlocked wallet (the
 /// key paths are derived from the keychain — see the module doc).
 pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
+    // P3-H9 (Fable F10): Core refuses an output below its dust threshold —
+    // 546 sats for P2PKH (`GetDustThreshold`, src/policy/policy.cpp:18-33
+    // @458a069) — so a sub-dust request must die here, before any state is
+    // touched (no ledger open, no draft stored, no change index persisted):
+    // otherwise the send would sign, persist a change index, broadcast and
+    // exit 3 on the node's rejection.
+    if req.amount_sats < coinselect::DUST_P2PKH {
+        return Err(CoreError::Other(format!(
+            "amount {} sats is below the dust threshold ({dust} sats)",
+            req.amount_sats,
+            dust = coinselect::DUST_P2PKH
+        )));
+    }
     // Futures are a P4 surface (card body): refuse before touching state.
     if req.future.is_some() {
         return Err(CoreError::Other("futures arrive in P4".into()));
@@ -120,13 +133,9 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let keymap = keymap(keychain, rt)?;
 
     // 5. Inputs: match each selected coin to its derived key.
+    // Sub-dust payment outputs are refused at the top of this function
+    // (P3-H9), so no dust warning can occur here.
     let mut warnings: Vec<String> = Vec::new();
-    if req.amount_sats < coinselect::DUST_P2PKH {
-        warnings.push(format!(
-            "output below the P2PKH dust threshold ({dust} sats)",
-            dust = coinselect::DUST_P2PKH
-        ));
-    }
     let mut inputs = Vec::with_capacity(sel.coins.len());
     let mut input_views = Vec::with_capacity(sel.coins.len());
     for c in &sel.coins {

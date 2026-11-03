@@ -168,6 +168,7 @@ fn verify_signed_fails_on_every_flipped_byte() {
                     | BuildError::BadScriptSig(_)
                     | BuildError::BadHashtype { .. }
                     | BuildError::BadPublicKey(_)
+                    | BuildError::PubkeyDoesNotSpendPrevout(_)
                     | BuildError::InvalidSignature(_)
             ),
             "flip at {i}: {err:?}"
