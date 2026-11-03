@@ -100,6 +100,9 @@ struct LiveBatch {
     /// [`AuditPool::drop_range`] overlap).
     lo: u64,
     hi: u64,
+    /// Item count (for [`AuditPool::live_items`] — the drain's unfinished
+    /// count, P3-H2).
+    len: usize,
     /// Set by [`AuditPool::drop_range`]; the running job stops at the next
     /// item boundary and never publishes a result.
     cancel: AtomicBool,
@@ -205,6 +208,7 @@ impl AuditPool {
             Arc::new(LiveBatch {
                 lo,
                 hi,
+                len: items.len(),
                 cancel: AtomicBool::new(false),
             }),
         );
@@ -301,6 +305,20 @@ impl AuditPool {
         }
     }
 
+    /// Number of items still live in the pool (queued, not yet settled) —
+    /// the audit drain's unfinished count (P3-H2).
+    pub fn live_items(&self) -> usize {
+        let inner = lock(&self.state);
+        inner.live.values().map(|b| b.len).sum()
+    }
+
+    /// Lowest height among live items — `None` when the pool is idle
+    /// (P3-H2).
+    pub fn lowest_live_height(&self) -> Option<u64> {
+        let inner = lock(&self.state);
+        inner.live.values().map(|b| b.lo).min()
+    }
+
     /// Take every completed (uncancelled) outcome, completion order.
     pub fn drain_completed(&self) -> Vec<BatchOutcome> {
         let mut inner = lock(&self.state);
@@ -320,6 +338,7 @@ fn inner_live_id(state: &Mutex<Inner>, id: u64) -> Arc<LiveBatch> {
         Arc::new(LiveBatch {
             lo: 0,
             hi: 0,
+            len: 0,
             cancel: AtomicBool::new(true),
         })
     })

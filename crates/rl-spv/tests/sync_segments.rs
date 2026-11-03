@@ -33,7 +33,10 @@ use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_spv::params::{MAINNET, NetworkParams};
 use rl_spv::pow::pool::{AuditPool, pool_size};
-use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowHasher, PowPolicy, header_bytes};
+use rl_spv::pow::verify::{
+    HeaderClass, PeerBanHook, PolicyEngine, PowHasher, PowPolicy, SyncContext, header_bytes,
+};
+use rl_spv::pow::{HeaderMeta, PowParams, next_work_required};
 use rl_spv::store::MAINNET as CORE_CPS;
 use rl_spv::store::U256;
 use rl_spv::store::{Checkpoint, CheckpointTable, Store};
@@ -65,6 +68,43 @@ fn build_chain(tip: u64) -> Vec<BlockHeader> {
         };
         prev = hdr.hash();
         headers.push(hdr);
+    }
+    headers
+}
+
+/// Fixture chain whose nBits are *correct per height* (P3-H2's 2,000-header
+/// batch runs past `nPowDGWHeight`, where `next_work_required` is no longer
+/// the fail-closed `powLimit`): for every `h > 4` the bits are what the
+/// driver computes for the header at `h` — the difficulty engine over the
+/// same prior window the driver builds (store base 4, so the window never
+/// reaches earlier than 4 and is shorter than 61 until `h >= 64`).
+fn build_chain_pow(tip: u64) -> Vec<BlockHeader> {
+    let mut headers = Vec::with_capacity(tip as usize + 1);
+    let mut metas: Vec<HeaderMeta> = Vec::new();
+    let mut prev = BlockHash::ZERO;
+    for h in 0..=tip {
+        let start = (h as usize).saturating_sub(61).max(4).min(h as usize);
+        let bits = if h <= 4 {
+            POW_LIMIT
+        } else {
+            next_work_required(&metas[start..h as usize], &PowParams::MAINNET).0
+        };
+        let time = 1_700_000_000 + h as u32 * 10;
+        let hdr = BlockHeader {
+            version: 0x04,
+            prev_block: prev,
+            merkle_root: BlockHash::ZERO,
+            time,
+            bits,
+            nonce: h as u32,
+        };
+        prev = hdr.hash();
+        headers.push(hdr);
+        metas.push(HeaderMeta {
+            height: h,
+            time,
+            bits,
+        });
     }
     headers
 }
@@ -227,6 +267,20 @@ struct ZeroHasher;
 
 impl PowHasher for ZeroHasher {
     fn pow_hash(&self, _header: &[u8; 80]) -> [u8; 32] {
+        [0u8; 32]
+    }
+}
+
+/// A [`PowHasher`] that records every preimage it hashes (P3-H2: the set of
+/// background `pow_hash` calls must be exactly the Audit class).
+#[derive(Clone, Default)]
+struct CountingHasher {
+    seen: Arc<Mutex<HashSet<[u8; 80]>>>,
+}
+
+impl PowHasher for CountingHasher {
+    fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32] {
+        self.seen.lock().unwrap().insert(*header);
         [0u8; 32]
     }
 }
@@ -1015,5 +1069,201 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
         "pass 2's first audit batch reached the pool (next id {} -> {}; pre-fix the reuse of id 0 was silently dropped)",
         next_after_pass1,
         next_after_pass2
+    );
+}
+
+// --------------------------------------------------------------------------
+// P3-H2 (Fable F15, part 1): every post-checkpoint header is audited
+// --------------------------------------------------------------------------
+
+/// Fixture-chain tip for the full-batch tests: one `getheaders` reply of
+/// 2,000 headers (Core's MAX_HEADERS_RESULTS) at base 4.
+const TIP2K: u64 = 2004;
+
+fn tips2k() -> Vec<PeerTip> {
+    PEERS_AUDIT
+        .iter()
+        .map(|p| PeerTip {
+            endpoint: ep(p),
+            height: TIP2K,
+        })
+        .collect()
+}
+
+/// P3-H2 (Fable F15, part 1): the driver used to keep only the last 61
+/// Audit-class headers of each batch — `validate_batch` drained the queue
+/// past 61 — so in a full 2,000-header batch ~1,940 post-checkpoint headers
+/// were never PoW-checked and their claimed chainwork was forgeable. Now
+/// every Audit-class header is queued and the drain waits for the whole
+/// class: with `tip_window: 0` every batch header is Audit class and every
+/// `pow_hash` call is a background call, so the counted preimage set must
+/// be exactly the Audit class the policy computes — no header left behind,
+/// no extra calls.
+#[test]
+fn full_batch_of_two_thousand_is_background_audited_wholesale() {
+    let good = build_chain_pow(TIP2K);
+    let dir = tmp_dir("audit-2k");
+    let table = cps4(&good);
+    let params = NetworkParams {
+        newest_checkpoint_height: 4,
+        tip_window: 0,
+        ..MAINNET
+    };
+
+    // The class split the driver will compute for this run (announced tip
+    // = TIP2K, zero window → every post-checkpoint header is Audit).
+    let engine = PolicyEngine::new(false);
+    let expected: HashSet<[u8; 80]> = (5..=TIP2K)
+        .filter(|&h| {
+            let prior = [HeaderMeta {
+                height: h - 1,
+                time: good[(h - 1) as usize].time,
+                bits: good[(h - 1) as usize].bits,
+            }];
+            engine.classify(&SyncContext {
+                params: &params,
+                prior: &prior,
+                tip_height: TIP2K,
+            }) == HeaderClass::Audit
+        })
+        .map(|h| header_bytes(&good[h as usize]).expect("header serializes"))
+        .collect();
+    assert_eq!(
+        expected.len(),
+        TIP2K as usize - 4,
+        "zero window: the whole batch is Audit class"
+    );
+
+    let counting = Arc::new(CountingHasher::default());
+    let hook = Arc::new(RecordingHook::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), counting.clone()).expect("audit pool builds"),
+        hook.clone(),
+    )
+    .unwrap();
+    let fetcher = StubFetcher::new(good.clone(), Poison::default());
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips2k(),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("the full batch must sync");
+
+    assert!(report.decision.synced, "the full batch reaches the tip");
+    assert_eq!(report.decision.consensus, Some(TIP2K));
+
+    // The drain's summary: every batch header queued, all of them passed,
+    // nothing unfinished (before the fix only 61 were even queued).
+    assert_eq!(report.audit.queued, TIP2K - 4, "every batch header queued");
+    assert_eq!(report.audit.failed, 0);
+    assert_eq!(report.audit.passed, expected.len() as u64);
+    assert_eq!(report.audit.unfinished, 0);
+    assert_eq!(report.audit.lowest_unfinished, None);
+
+    // And the pool hashed exactly the Audit-class preimage set — the hole
+    // is gone, not just the log line.
+    assert_eq!(*counting.seen.lock().unwrap(), expected);
+    assert!(hook.bans.lock().unwrap().is_empty(), "nothing banned");
+
+    // The store holds the whole batch.
+    assert_eq!(reopened(&dir).dat.tip_height(), Some(TIP2K));
+}
+
+/// P3-H2: a bad-PoW header deep inside a full 2,000-header batch (height
+/// 1,000) is caught by the background drain, bans the serving peer, and
+/// rolls the store back below it — F3's semantics at batch scale. With
+/// `tip_window: 0` the fork header is Audit class (past the synchronous
+/// gate, like any post-checkpoint header), so only the background pass
+/// catches it.
+#[test]
+fn bad_pow_mid_batch_fails_the_run_and_rolls_back_below_it() {
+    let good = build_chain_pow(TIP2K);
+    let fork = fork_after(&good, 1000);
+    let fail_bytes = header_bytes(&fork[1000]).expect("fork header serializes");
+    let dir = tmp_dir("audit-2k-fail");
+    let table = cps4(&good);
+    let params = NetworkParams {
+        newest_checkpoint_height: 4,
+        tip_window: 0,
+        ..MAINNET
+    };
+    let hook = Arc::new(RecordingHook::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ForkFailHasher { fail: fail_bytes }))
+            .expect("audit pool builds"),
+        hook.clone(),
+    )
+    .unwrap();
+    // Rotation puts the cold-start base on 10.1 and the first (and only)
+    // segment on 10.2 — the bad peer serves its coherent fork.
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips2k(),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("the run completes (not synced)");
+
+    assert!(
+        !report.decision.synced,
+        "the pass ends not-synced so the next pass refetches"
+    );
+    assert_eq!(report.progress.phase, SyncPhase::AuditDrain);
+
+    // The summary reports the single failure out of the full 2,000.
+    assert_eq!(report.audit.queued, TIP2K - 4);
+    assert_eq!(report.audit.failed, 1, "the fork header failed");
+    assert_eq!(report.audit.passed, TIP2K - 5);
+    assert_eq!(report.audit.unfinished, 0);
+    assert_eq!(
+        *hook.bans.lock().unwrap(),
+        vec![("10.2.0.1:10226".to_string(), 1000)],
+        "the policy banned the serving peer for the failed height"
+    );
+
+    // The store was rolled back below the failed height: reopened, the bad
+    // height is unreadable and the prefix is intact.
+    let mut store = reopened(&dir);
+    assert_eq!(
+        store.dat.tip_height(),
+        Some(999),
+        "tip sits just below the failed height"
+    );
+    assert!(
+        store.read_header(1000).is_none(),
+        "the bad height is not readable"
+    );
+    assert_eq!(
+        store.read_header(999).unwrap().hash(),
+        good[999].hash(),
+        "prefix intact"
     );
 }

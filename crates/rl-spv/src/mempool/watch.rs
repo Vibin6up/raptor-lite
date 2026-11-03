@@ -61,11 +61,16 @@ pub enum MempoolEvent {
         /// The locked txid.
         txid: Hash256,
     },
-    /// The tx left the mempool: a verified merkleblock matched it, so it
-    /// is mined ([`TxConfirmState::Mined`]).
+    /// The tx left the mempool: a merkleblock PROVEN against one of our
+    /// stored headers matched it, so it is mined
+    /// ([`TxConfirmState::Mined`]).
     Gone {
         /// The mined txid.
         txid: Hash256,
+        /// The height of the proven block (from our stored header).
+        height: u64,
+        /// The proven block hash (wire/internal byte order, AGENTS rule 7).
+        block_hash: Hash256,
     },
 }
 
@@ -164,6 +169,11 @@ pub enum MempoolError {
 /// `cycleHash → height` resolution (the header lookup).
 pub type CycleLookup = Box<dyn Fn(&Hash256) -> Option<u64>>;
 
+/// `block hash → (height, stored merkle_root)` resolution: how a
+/// merkleblock's header is proved against the chain we stored (P3-H1,
+/// Fable F14).
+pub type HeaderLookup = Box<dyn Fn(&Hash256) -> Option<(u64, Hash256)>>;
+
 /// A tracked tx's state.
 #[derive(Debug)]
 struct Tracked {
@@ -191,6 +201,13 @@ pub struct MempoolWatcher<P: MempoolPeer> {
     tip: u64,
     /// `cycleHash → height` resolution (the header lookup).
     cycle_lookup: Option<CycleLookup>,
+    /// `block hash → (height, stored merkle_root)`: a merkleblock is
+    /// trusted only when its header is here and its PMT root equals the
+    /// stored merkle root (P3-H1, Fable F14).
+    header_lookup: Option<HeaderLookup>,
+    /// Merkleblocks whose header we stored but whose PMT root mismatched
+    /// the stored merkle root (Fable F14's forged proof, rejected).
+    forged_merkle_blocks: usize,
     /// The lock verifier (needed only when `instant_send` is on).
     verifier: Option<Box<dyn LockVerifier>>,
     /// Tracked txids (unconfirmed + confirmed).
@@ -217,6 +234,8 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             instant_send,
             tip: 0,
             cycle_lookup: None,
+            header_lookup: None,
+            forged_merkle_blocks: 0,
             verifier: None,
             tracked: HashMap::new(),
             mined_at: HashMap::new(),
@@ -234,6 +253,21 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
     /// lookup; `None` → [`MempoolError::CycleBlockUnknown`]).
     pub fn with_cycle_lookup(&mut self, f: impl Fn(&Hash256) -> Option<u64> + 'static) {
         self.cycle_lookup = Some(Box::new(f));
+    }
+
+    /// How a merkleblock's header is proved against the chain we stored
+    /// (P3-H1): `block hash → (height, stored merkle_root)`. Without it,
+    /// no merkleblock can prove anything — every one is ignored (the next
+    /// sync's scan still proves real blocks).
+    pub fn with_header_lookup(&mut self, f: impl Fn(&Hash256) -> Option<(u64, Hash256)> + 'static) {
+        self.header_lookup = Some(Box::new(f));
+    }
+
+    /// How many merkleblocks arrived with a header we stored but a PMT
+    /// root that does not match its stored merkle root — Fable F14's
+    /// forged proof, rejected and counted (the caller scores the peer).
+    pub fn forged_merkle_blocks(&self) -> usize {
+        self.forged_merkle_blocks
     }
 
     /// The verifier for deterministic locks (required when InstantSend is
@@ -317,7 +351,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                     ScanMessage::Inv(invs) => self.on_inv(p, &invs)?,
                     ScanMessage::IsLock(lock) => self.on_lock(p, lock, &mut events)?,
                     ScanMessage::Tx(tx) => self.on_tx(p, tx, &mut events),
-                    ScanMessage::MerkleBlock(mb) => self.on_merkle_block(mb, &mut events)?,
+                    ScanMessage::MerkleBlock(mb) => self.on_merkle_block(p, mb, &mut events)?,
                     // A getdata'd tx/lock the peer will not deliver —
                     // forget the request (a re-announce may retry it);
                     // no state change: absence proves nothing.
@@ -523,9 +557,18 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
         Ok(())
     }
 
-    /// A `merkleblock`: its PMT match marks the listed txids mined.
+    /// A `merkleblock` from peer `p`: PROVE it against our stored headers
+    /// (Fable F14) before it may mark anything mined. A merkleblock whose
+    /// header we have not stored — or no lookup is wired at all — is
+    /// ignored: no `mined_at`, no `Gone`; the next sync's scan proves a
+    /// real block. A stored header whose stored merkle root does not match
+    /// the PMT's recomputed root is a forged proof: ignore it, log the
+    /// peer index, count it — and NEVER abort `step` (today any step error
+    /// ends the whole mempool phase). Only a proven match marks its PMT
+    /// txids mined, at the stored header's height and hash (never the tip).
     fn on_merkle_block(
         &mut self,
+        p: usize,
         mb: rl_p2p::MerkleBlock,
         events: &mut Vec<MempoolEvent>,
     ) -> Result<(), MempoolError> {
@@ -537,13 +580,38 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
         let matches = prim
             .extract_matches()
             .map_err(|e| MempoolError::BadMerkleBlock(format!("pmt matches: {e}")))?;
+        // The proof: look the header up in the chain we stored.
+        let Some((height, stored_root)) = self
+            .header_lookup
+            .as_deref()
+            .and_then(|lookup| lookup(&header.hash()))
+        else {
+            // Unknown header (or no lookup wired): unprovable — ignore.
+            return Ok(());
+        };
+        if matches.root != stored_root {
+            // The tree proves a different block than the header names —
+            // Fable F14's forgery. Reject and count it; keep stepping.
+            self.forged_merkle_blocks += 1;
+            eprintln!(
+                "live mempool: forged merkleblock from peer {p}: header {} (PMT root {} != stored root {})",
+                header.hash().to_display_hex(),
+                matches.root.to_display_hex(),
+                stored_root.to_display_hex()
+            );
+            return Ok(());
+        }
         for txid in matches.txids {
             self.mined_at.insert(txid, header.hash());
             if let Some(t) = self.tracked.get_mut(&txid)
                 && t.state != TxConfirmState::Mined
             {
                 t.state = TxConfirmState::Mined;
-                events.push(MempoolEvent::Gone { txid });
+                events.push(MempoolEvent::Gone {
+                    txid,
+                    height,
+                    block_hash: header.hash(),
+                });
             }
         }
         Ok(())

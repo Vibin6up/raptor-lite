@@ -342,7 +342,9 @@ fn out_of_window_bad_pow_bans_peer_and_flags_branch_drop() {
         &[("192.0.2.7:10226".to_string(), OUT_OF_WINDOW)]
     );
 
-    // A clean batch drains without an outcome and without any ban.
+    // A clean batch settles too, and now reports: P3-H2 collects every
+    // settled batch (the driver counts its passed headers for the run's
+    // audit summary) — still without any ban.
     let peer = "192.0.2.8:10226";
     let ok_item = AuditItem {
         height: OUT_OF_WINDOW + 1,
@@ -352,10 +354,12 @@ fn out_of_window_bad_pow_bans_peer_and_flags_branch_drop() {
     };
     assert!(policy.audit(2, vec![ok_item]));
     assert!(policy.wait_idle(Some(Duration::from_secs(10))));
-    assert!(
-        policy.collect().is_empty(),
-        "clean batch produces no outcome"
-    );
+    let outcomes = policy.collect();
+    assert_eq!(outcomes.len(), 1, "clean batch reports too");
+    assert_eq!(outcomes[0].id, 2);
+    assert!(outcomes[0].failures.is_empty());
+    assert_eq!(outcomes[0].passed, 1, "the clean header is counted");
+    assert!(policy.collect().is_empty(), "nothing left");
     assert_eq!(ban.calls.lock().unwrap().len(), 1, "no extra bans");
 }
 
