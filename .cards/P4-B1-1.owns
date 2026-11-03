@@ -1,0 +1,6 @@
+# P4-B1-1 — type-7 futures builder and the special fee (§3.5, §6.7)
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/future_build.rs
+RETRY-NOTES-p4-futures.md
+.cards/P4-B1-1.*

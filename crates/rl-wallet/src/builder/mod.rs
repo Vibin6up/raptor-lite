@@ -14,6 +14,11 @@
 //!   compressed 33-byte pubkey) — the shape Core's script engine expects for
 //!   P2PKH spends.
 //!
+//! `build_future` adds the type-7 future path (spec 05 §3.5): `nVersion 3`,
+//! `nType 7`, and the serialized `CFutureTx` payload (trigger pair, special
+//! fee in whole RTM, `inputs_hash`) — the sighash already folds in
+//! `vExtraPayload`, so there is no separate future signing path.
+//!
 //! `verify_signed` is the local guard B3-2's confirm step refuses on: it
 //! re-serializes the tx, re-parses it with `RawTx::decode`, and re-verifies
 //! every input signature against the supplied prev-outs. A byte flipped in
@@ -42,7 +47,7 @@ use rl_primitives::hash::hash160;
 use rl_primitives::script::Script;
 use rl_primitives::sighash::SighashFlags;
 use rl_primitives::sighash::legacy_sighash;
-use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, TxType, Txid, inputs_hash};
 use secp256k1::{PublicKey, SecretKey};
 
 use crate::keys::derivation::Keychain;
@@ -59,6 +64,27 @@ const FINAL_SEQUENCE: u32 = 0xFFFF_FFFF;
 
 /// Core's default `nVersion` for new transactions (`CTransaction` ctor).
 const DEFAULT_VERSION: u32 = 2;
+
+/// `nVersion` of special transactions: Core's `SendMoney`/`CreateTransaction`
+/// sets `txNew.nVersion = 3` for every special type, futures included
+/// (wallet.cpp:4261, 458a069).
+const FUTURE_VERSION: u32 = 3;
+
+/// The trigger pair and special fee of a type-7 future (spec 05 §3.5) —
+/// the `CFutureTx` creation fields of Core's `SendMoney` path
+/// (wallet.cpp:4263-4267) and `createrawtransaction`
+/// (rawtransaction_util.cpp:141-169).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FutureParams {
+    /// Block-count maturity trigger; `-1` disables it (Core `maturity`).
+    pub maturity: i32,
+    /// Seconds lock-time trigger; `-1` disables it (Core `lockTime`).
+    pub lock_time: i32,
+    /// The special fee in whole RTM (`fee × COIN` satoshi) — the caller's
+    /// spork-22 value (Core `getFutureFees`, fee.cpp:25). The wallet cannot
+    /// read sporks, so the value is a parameter.
+    pub fee: u16,
+}
 
 /// A BIP44 key path in the wallet keychain:
 /// `m/{44'}/{coin'}/{account'}/{chain}/{index}` (coin type is fixed by the
@@ -118,6 +144,15 @@ pub enum BuildError {
     /// spends).
     #[error("transaction has no outputs")]
     EmptyOutputs,
+    /// `lock_output_index` (the future's locked output) does not exist in
+    /// the tx's outputs.
+    #[error("lock output index {index} out of range ({outputs} outputs)")]
+    LockOutputIndex {
+        /// The rejected index.
+        index: u16,
+        /// The number of outputs in the tx.
+        outputs: usize,
+    },
     /// The input's prev script is not the 25-byte P2PKH shape.
     #[error("input {0}: prev script is not P2PKH")]
     NotP2pkh(usize),
@@ -173,6 +208,10 @@ pub enum BuildError {
     /// Re-serialization + `RawTx::decode` did not round-trip.
     #[error("the serialized transaction does not re-decode")]
     ReDecode,
+    /// Encoding the `CFutureTx` payload failed (the fixed 84-byte layout
+    /// cannot overflow its buffer — defensive, never expected).
+    #[error("future payload encode failed: {0}")]
+    PayloadEncode(String),
 }
 
 /// Assemble and sign a standard type-0 P2PKH payment.
@@ -181,7 +220,7 @@ pub enum BuildError {
 /// prev script; otherwise a typed error is returned before anything is
 /// signed. The resulting tx is `nVersion = 2`, `nType = 0`,
 /// `nLockTime = 0`, all sequences final (`0xFFFFFFFF`) — Core's defaults for
-/// a normal send; special (v3) txs are out of scope for this builder.
+/// a normal send; type-7 futures use [`build_future`].
 ///
 /// Signatures are computed against the complete tx skeleton (all inputs
 /// present, scriptSigs empty), which is exactly the preimage
@@ -193,6 +232,28 @@ pub fn build(
     outputs: &[TxOut],
     keychain: &Keychain,
 ) -> Result<SignedTx, BuildError> {
+    build_impl(
+        inputs,
+        outputs,
+        keychain,
+        DEFAULT_VERSION,
+        TxType::Normal.to_u8() as u16,
+        Vec::new(),
+    )
+}
+
+/// Skeleton-sign core shared by [`build`] and [`build_future`]: assemble the
+/// `RawTx` from `version`/`tx_type`/`extra_payload`, check every input is
+/// P2PKH with a keychain leaf that spends its script, then sign all inputs
+/// in place.
+fn build_impl(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    keychain: &Keychain,
+    version: u32,
+    tx_type: u16,
+    extra_payload: Vec<u8>,
+) -> Result<SignedTx, BuildError> {
     if inputs.is_empty() {
         return Err(BuildError::EmptyInputs);
     }
@@ -202,8 +263,8 @@ pub fn build(
 
     let prev_scripts: Vec<Vec<u8>> = inputs.iter().map(|i| i.prev_script.clone()).collect();
     let mut tx = RawTx {
-        version: DEFAULT_VERSION,
-        tx_type: 0,
+        version,
+        tx_type,
         inputs: inputs
             .iter()
             .map(|i| TxIn {
@@ -214,7 +275,7 @@ pub fn build(
             .collect(),
         outputs: outputs.to_vec(),
         nlocktime: 0,
-        extra_payload: Vec::new(),
+        extra_payload,
     };
 
     for (index, input) in inputs.iter().enumerate() {
@@ -245,6 +306,98 @@ pub fn build(
     }
 
     Ok(SignedTx { tx })
+}
+
+/// Serialize the type-7 `CFutureTx` payload (spec 05 §3.5) from the trigger
+/// pair, the special fee, the locked output's index, and the tx's final
+/// `vins` — a byte-for-byte copy of Core's `CFutureTx` layout
+/// (providertx.h:204-225, 458a069):
+/// `version 1`, the caller's `maturity`/`lockTime` (`-1` disables a
+/// trigger), `lockOutputIndex`, `fee` in whole RTM, `updatableByDestination
+/// false`, `exChainType 0`, an empty `externalPayoutScript`, a zero
+/// `externalTxid`, `externalConfirmations 0`, and `inputsHash` —
+/// `CalcTxInputsHash`, SHA256d over the serialized prevouts
+/// (specialtx_utilities.h:108-110). Core's wallet sets the same defaults
+/// (wallet.cpp:4258-4286); the RPC path fills them per request
+/// (rawtransaction_util.cpp:141-183).
+///
+/// `inputs_hash` depends only on the prev-outs, so the result is identical
+/// whether the `vins` are signed or not. Fixed 84-byte layout.
+pub fn future_payload(
+    params: &FutureParams,
+    lock_output_index: u16,
+    vins: &[TxIn],
+) -> Result<Vec<u8>, BuildError> {
+    let payload = FutureTx {
+        version: 1,
+        maturity: params.maturity,
+        lock_time: params.lock_time,
+        lock_output_index,
+        fee: params.fee,
+        updatable_by_destination: false,
+        ex_chain_type: 0,
+        external_payout_script: Vec::new(),
+        external_txid: Txid::ZERO,
+        external_confirmations: 0,
+        inputs_hash: inputs_hash(vins),
+    };
+    let mut e = Encoder::new();
+    payload
+        .encode(&mut e)
+        .map_err(|e| BuildError::PayloadEncode(e.to_string()))?;
+    Ok(e.finish())
+}
+
+/// Assemble and sign a type-7 future (spec 05 §3.5, §6.7): `nVersion 3`,
+/// `nType 7`, `nLockTime 0`, and the `CFutureTx` payload locking
+/// `outputs[lock_output_index]` with the trigger pair and the special fee
+/// ([`future_payload`]). Core's wallet builds the same shape
+/// (wallet.cpp:4258-4286); the RPC path points `lockOutputIndex` at the
+/// future's destination output (rawtransaction_util.cpp:160) — pass that
+/// index here.
+///
+/// An out-of-range `lock_output_index` fails with
+/// [`BuildError::LockOutputIndex`] before any key material is touched;
+/// inputs are otherwise checked exactly as in [`build`] (P2PKH + key match).
+/// The miner fee on top of `fee × COIN` is the caller's sizing decision —
+/// [`crate::coinselect::select_future`] sizes it on the full tx including
+/// the payload bytes (spec 05 §3.5, `checkSpecialTxFee`).
+///
+/// No separate signing path: `legacy_sighash` already folds in
+/// `vExtraPayload`, so `sign_input` signs type-7 inputs unchanged.
+pub fn build_future(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    lock_output_index: u16,
+    params: &FutureParams,
+    keychain: &Keychain,
+) -> Result<SignedTx, BuildError> {
+    if (lock_output_index as usize) >= outputs.len() {
+        return Err(BuildError::LockOutputIndex {
+            index: lock_output_index,
+            outputs: outputs.len(),
+        });
+    }
+    let payload = future_payload(
+        params,
+        lock_output_index,
+        &inputs
+            .iter()
+            .map(|i| TxIn {
+                prev_out: i.outpoint,
+                script_sig: Vec::new(),
+                sequence: FINAL_SEQUENCE,
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    build_impl(
+        inputs,
+        outputs,
+        keychain,
+        FUTURE_VERSION,
+        TxType::Future.to_u8() as u16,
+        payload,
+    )
 }
 
 /// Sign one input of `tx` with a direct key pair — the key-level core of

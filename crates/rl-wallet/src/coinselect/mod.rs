@@ -12,6 +12,11 @@
 //! `FutureLocked`, `Immature`, `Frozen` and `Unverified` coins, and those
 //! never enter a [`Selection`].
 //!
+//! [`select_future`] (type-7 futures, spec 05 §3.5) is the same machinery
+//! with the fee sized on the full tx — P2PKH bytes **plus** the serialized
+//! `CFutureTx` payload — and `target` carrying the payment *and* the
+//! futures fee (`fee × COIN`).
+//!
 //! Change goes to a fresh internal-chain address — the caller supplies the
 //! index (`GapPolicy::next_address_index(true)`) as `change`. Change below
 //! dust ([`DUST_P2PKH`] — 546 sat for P2PKH at the 3,000 sat/kB dust relay
@@ -102,6 +107,19 @@ pub fn fee_for_size(rate: FeeRate, size: usize) -> u64 {
 #[inline]
 pub fn p2pkh_tx_size(n_in: usize, n_out: usize) -> usize {
     n_in * INPUT_SIZE_P2PKH + n_out * OUTPUT_SIZE_P2PKH + TX_OVERHEAD
+}
+
+/// Length in bytes of the compact-size varint prefix that encodes `n`
+/// (Bitcoin varint: 1 byte below 0xFD, 3 below 2³², 5 otherwise).
+#[inline]
+pub fn compact_prefix_len(n: usize) -> usize {
+    if n < 0xfd {
+        1
+    } else if (n as u32) <= 0xffff {
+        3
+    } else {
+        5
+    }
 }
 
 // ── Coins ───────────────────────────────────────────────────────────────────
@@ -259,6 +277,44 @@ pub fn select(
     fee_rate: FeeRate,
     change: Option<u32>,
 ) -> Result<Selection, SelectError> {
+    select_impl(coins, target, fee_rate, change, 0)
+}
+
+/// Select coins to fund a type-7 future (spec 05 §3.5, spec 04 §3.5).
+///
+/// `target` is the *total* funding requirement — the payment amount **plus**
+/// the futures fee in satoshi (`fee × COIN`, the value the caller read from
+/// spork 22 — the wallet cannot read sporks itself). The miner fee on top
+/// is sized on the full tx, i.e. `p2pkh_tx_size` **plus** the serialized
+/// `CFutureTx` payload (`payload_len`, 84 bytes for the standard payload)
+/// and its compact-size prefix — mirroring Core's `CreateTransaction`,
+/// which raises the min-relay floor by `nExtraPayloadSize` (wallet.cpp
+/// `SendMoney`/fee sizing).
+///
+/// Otherwise identical to [`select`] (same BnB + largest-first machinery,
+/// same errors). `payload_len` is the length of the payload bytes *after*
+/// the varint prefix; the prefix itself is added here.
+pub fn select_future(
+    coins: &[Coin],
+    target: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+    payload_len: usize,
+) -> Result<Selection, SelectError> {
+    let extra = payload_len.saturating_add(compact_prefix_len(payload_len));
+    select_impl(coins, target, fee_rate, change, extra)
+}
+
+/// Shared core of [`select`] and [`select_future`]: `extra` is the number
+/// of payload bytes (plus their varint prefix) added to every tx-size
+/// estimate, so the fee covers them.
+fn select_impl(
+    coins: &[Coin],
+    target: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+    extra: usize,
+) -> Result<Selection, SelectError> {
     let mut spendable: Vec<Coin> = coins.iter().filter(|c| c.is_spendable()).cloned().collect();
     spendable.sort_by(|a, b| {
         b.amount_sat
@@ -267,10 +323,10 @@ pub fn select(
             .then_with(|| a.outpoint.vout.cmp(&b.outpoint.vout))
     });
 
-    if let Some(sel) = branch_and_bound(&spendable, target, fee_rate) {
+    if let Some(sel) = branch_and_bound(&spendable, target, fee_rate, extra) {
         return Ok(sel);
     }
-    largest_first(&spendable, target, fee_rate, change)
+    largest_first(&spendable, target, fee_rate, change, extra)
 }
 
 /// Node budget for the branch-and-bound search; beyond it the search aborts
@@ -283,15 +339,19 @@ const BB_NODE_BUDGET: u64 = 4_000_000;
 const BB_MAX_COINS: usize = 4_096;
 
 /// `target` plus the fee of a no-change (single-output) tx of `n_in`
-/// inputs — what a branch-and-bound subset must reach exactly.
-fn required_no_change(target: u64, rate: FeeRate, n_in: usize) -> u64 {
-    target.saturating_add(fee_for_size(rate, p2pkh_tx_size(n_in, 1)))
+/// inputs and `extra` payload bytes — what a branch-and-bound subset must
+/// reach exactly.
+fn required_no_change(target: u64, rate: FeeRate, n_in: usize, extra: usize) -> u64 {
+    target.saturating_add(fee_for_size(
+        rate,
+        p2pkh_tx_size(n_in, 1).saturating_add(extra),
+    ))
 }
 
 /// Branch-and-bound over `coins` (largest first): find a subset whose sum is
 /// exactly `target + fee` (no change). Returns `None` when no exact match
 /// exists or the search hit [`BB_NODE_BUDGET`]/[`BB_MAX_COINS`].
-fn branch_and_bound(coins: &[Coin], target: u64, rate: FeeRate) -> Option<Selection> {
+fn branch_and_bound(coins: &[Coin], target: u64, rate: FeeRate, extra: usize) -> Option<Selection> {
     let n = coins.len();
     if n == 0 || n > BB_MAX_COINS {
         return None;
@@ -317,6 +377,7 @@ fn branch_and_bound(coins: &[Coin], target: u64, rate: FeeRate) -> Option<Select
         shrink: &shrink,
         target,
         rate,
+        extra,
         budget: BB_NODE_BUDGET,
         aborted: false,
         chosen: Vec::new(),
@@ -330,7 +391,7 @@ fn branch_and_bound(coins: &[Coin], target: u64, rate: FeeRate) -> Option<Select
     let idx = state.found.unwrap_or_default();
     let sel_coins: Vec<Coin> = idx.iter().map(|&i| coins[i].clone()).collect();
     let inputs: u64 = sel_coins.iter().map(|c| c.amount_sat).sum();
-    let size = p2pkh_tx_size(idx.len(), 1);
+    let size = p2pkh_tx_size(idx.len(), 1).saturating_add(extra);
     Some(Selection {
         coins: sel_coins,
         inputs_sat: inputs,
@@ -351,6 +412,8 @@ struct Bb<'a> {
     shrink: &'a [u64],
     target: u64,
     rate: FeeRate,
+    /// Extra payload bytes added to every size/fee estimate.
+    extra: usize,
     budget: u64,
     /// Set when the node budget ran out — the result is then invalid.
     aborted: bool,
@@ -375,7 +438,7 @@ impl<'a> Bb<'a> {
             return;
         }
 
-        let req = required_no_change(self.target, self.rate, n_in);
+        let req = required_no_change(self.target, self.rate, n_in, self.extra);
         if sum == req {
             self.found = Some(self.chosen.clone());
             return;
@@ -410,24 +473,34 @@ impl<'a> Bb<'a> {
 /// requirement, fall back to the smallest prefix covering the one-output
 /// requirement (no change output, surplus in `dropped_change_sat`); a real
 /// shortfall reports `InsufficientFunds` at the one-output requirement —
-/// the minimum — in both cases.
+/// the minimum — in both cases. Every size estimate includes `extra`
+/// payload bytes (0 for [`select`], the `CFutureTx` payload for
+/// [`select_future`]).
 fn largest_first(
     spendable: &[Coin],
     target: u64,
     rate: FeeRate,
     change: Option<u32>,
+    extra: usize,
 ) -> Result<Selection, SelectError> {
     let n_out = 1 + usize::from(change.is_some());
     let mut sum: u64 = 0;
     let mut k = 0usize;
     while k < spendable.len()
-        && sum < target.saturating_add(fee_for_size(rate, p2pkh_tx_size(k, n_out)))
+        && sum
+            < target.saturating_add(fee_for_size(
+                rate,
+                p2pkh_tx_size(k, n_out).saturating_add(extra),
+            ))
     {
         sum = sum.saturating_add(spendable[k].amount_sat);
         k += 1;
     }
 
-    let req = target.saturating_add(fee_for_size(rate, p2pkh_tx_size(k, n_out)));
+    let req = target.saturating_add(fee_for_size(
+        rate,
+        p2pkh_tx_size(k, n_out).saturating_add(extra),
+    ));
     if sum < req {
         // Every spendable coin taken and still short: no subset can do
         // better (every prefix fell short, and a subset never exceeds its
@@ -448,12 +521,19 @@ fn largest_first(
                 let mut sum1: u64 = 0;
                 let mut m = 0usize;
                 while m < spendable.len()
-                    && sum1 < target.saturating_add(fee_for_size(rate, p2pkh_tx_size(m, 1)))
+                    && sum1
+                        < target.saturating_add(fee_for_size(
+                            rate,
+                            p2pkh_tx_size(m, 1).saturating_add(extra),
+                        ))
                 {
                     sum1 = sum1.saturating_add(spendable[m].amount_sat);
                     m += 1;
                 }
-                let req1 = target.saturating_add(fee_for_size(rate, p2pkh_tx_size(m, 1)));
+                let req1 = target.saturating_add(fee_for_size(
+                    rate,
+                    p2pkh_tx_size(m, 1).saturating_add(extra),
+                ));
                 if sum1 < req1 {
                     // No prefix covers even the one-output requirement: a
                     // real shortfall, reported at that minimum.
@@ -469,7 +549,7 @@ fn largest_first(
                 // would have covered the two-output requirement), so it can
                 // never fund one. Change was allowed, not disabled, so
                 // `OvershootWithoutChange` never applies on this path.
-                let size = p2pkh_tx_size(m, 1);
+                let size = p2pkh_tx_size(m, 1).saturating_add(extra);
                 return Ok(Selection {
                     coins: spendable[..m].to_vec(),
                     inputs_sat: sum1,
@@ -489,8 +569,8 @@ fn largest_first(
     let no_change = |coins: Vec<Coin>, inputs: u64, excess: u64| Selection {
         coins,
         inputs_sat: inputs,
-        fee_sat: fee_for_size(rate, p2pkh_tx_size(k, 1)),
-        size_bytes: p2pkh_tx_size(k, 1),
+        fee_sat: fee_for_size(rate, p2pkh_tx_size(k, 1).saturating_add(extra)),
+        size_bytes: p2pkh_tx_size(k, 1).saturating_add(extra),
         change_sat: 0,
         change_index: None,
         dropped_change_sat: excess,
@@ -499,7 +579,7 @@ fn largest_first(
     match change {
         Some(idx) => {
             if excess >= DUST_P2PKH {
-                let size = p2pkh_tx_size(k, 2);
+                let size = p2pkh_tx_size(k, 2).saturating_add(extra);
                 Ok(Selection {
                     coins,
                     inputs_sat: sum,
