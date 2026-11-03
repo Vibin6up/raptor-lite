@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use rl_services::{IpfsPreviews, Service, ServiceClient, ServiceError, ServicesSettings};
+use rl_services::{
+    Cid, Endpoints, ImageFormat, IpfsPreviews, MAX_PREVIEW_BYTES, Service, ServiceClient,
+    ServiceError, ServicesSettings, detect_format, image_dimensions, release_is_newer,
+};
 
 /// A minimal single-threaded HTTP/1.1 mock on 127.0.0.1 (ephemeral port).
 ///
@@ -247,5 +250,570 @@ async fn ipfs_preview_uses_the_configured_gateway() {
     assert_eq!(
         *m.paths.lock().unwrap(),
         vec!["/QmPreview", "/QmPreview", "/QmPreview"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P4-B4-2: the routing mock (per-path status/body, binary bodies allowed)
+
+/// How the `Content-Length` header of a route's response is emitted.
+#[derive(Clone, Copy)]
+enum Cl {
+    /// The actual body length (the normal case).
+    Actual,
+    /// No header — the body ends at EOF (`Connection: close`).
+    Omit,
+    /// A lying declaration (the oversize-early test).
+    Declared(usize),
+}
+
+/// One route: exact path, status, content type, body, first-`flaky` hits
+/// answer 500, and the Content-Length mode.
+type RouteDef = (String, u16, &'static str, Vec<u8>, usize, Cl);
+
+/// A per-path mock server: each exact path gets its configured
+/// response; unknown paths get 404. Hit counts are tracked per path.
+struct Router {
+    base: String,
+    hits: std::collections::HashMap<String, Arc<AtomicUsize>>,
+}
+
+impl Router {
+    fn hit(&self, path: &str) -> usize {
+        self.hits
+            .get(path)
+            .map(|h| h.load(Ordering::SeqCst))
+            .unwrap_or(0)
+    }
+}
+
+fn start_router(routes: Vec<RouteDef>) -> Router {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits: std::collections::HashMap<String, Arc<AtomicUsize>> = routes
+        .iter()
+        .map(|(p, _, _, _, _, _)| (p.clone(), Arc::new(AtomicUsize::new(0))))
+        .collect();
+    let (routes_owned, hits_owned) = (routes, hits.clone());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 512];
+            while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(_) => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&buf);
+            let path = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            let (cl, ctype, body, status) = match routes_owned
+                .iter()
+                .position(|(p, _, _, _, _, _)| p == &path)
+            {
+                Some(i) => {
+                    let (p, s, c, b, flaky, clm) = &routes_owned[i];
+                    let n = hits_owned.get(p).unwrap().fetch_add(1, Ordering::SeqCst);
+                    let st = if n < *flaky { 500 } else { *s };
+                    (*clm, *c, b.as_slice(), st)
+                }
+                None => (Cl::Actual, "text/plain", &b"not found"[..], 404),
+            };
+            let len_header = match cl {
+                Cl::Actual => format!("Content-Length: {}\r\n", body.len()),
+                Cl::Omit => String::new(),
+                Cl::Declared(n) => format!("Content-Length: {n}\r\n"),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n{len}Connection: close\r\n\r\n",
+                reason = status_reason(status),
+                len = len_header,
+            );
+            if stream.write_all(resp.as_bytes()).is_err() {
+                continue;
+            }
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+        }
+    });
+    Router {
+        base: format!("http://{addr}"),
+        hits,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P4-B4-2: image-header builders (real header bytes, no decoders)
+
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut v = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    v.extend_from_slice(&13u32.to_be_bytes()); // IHDR chunk length
+    v.extend_from_slice(b"IHDR");
+    v.extend_from_slice(&width.to_be_bytes());
+    v.extend_from_slice(&height.to_be_bytes());
+    v.extend_from_slice(&[8, 0, 0, 0, 0, 0, 0, 0]); // bit depth et al.
+    v
+}
+
+fn jpeg_header(width: u16, height: u16) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xD8]; // SOI
+    // APP0 (JFIF): length 16 incl. itself, 14 payload bytes.
+    v.extend_from_slice(&[0xFF, 0xE0]);
+    v.extend_from_slice(&16u16.to_be_bytes());
+    v.extend_from_slice(b"JFIF\0");
+    v.extend_from_slice(&[1, 1, 0, 0, 1, 0, 1, 0, 0]);
+    // SOF0: length 17 incl. itself, precision 8, then h/w (u16 BE), nc=3.
+    v.extend_from_slice(&[0xFF, 0xC0]);
+    v.extend_from_slice(&17u16.to_be_bytes());
+    v.push(8);
+    v.extend_from_slice(&height.to_be_bytes());
+    v.extend_from_slice(&width.to_be_bytes());
+    v.push(3);
+    v.extend_from_slice(&[1, 0x11, 1, 2, 0x11, 1, 3, 0x11, 1]);
+    v
+}
+
+fn gif_header(width: u16, height: u16) -> Vec<u8> {
+    let mut v = b"GIF89a".to_vec();
+    v.extend_from_slice(&width.to_le_bytes());
+    v.extend_from_slice(&height.to_le_bytes());
+    v.push(0);
+    v
+}
+
+fn webp_vp8x_header(width: u32, height: u32) -> Vec<u8> {
+    let mut v = b"RIFF".to_vec();
+    v.extend_from_slice(&20u32.to_le_bytes()); // RIFF payload size
+    v.extend_from_slice(b"WEBPVP8X");
+    v.extend_from_slice(&16u32.to_le_bytes()); // VP8X chunk payload size
+    v.push(0); // flags
+    v.extend_from_slice(&[0; 3]); // reserved
+    let w = (width - 1).to_le_bytes();
+    let h = (height - 1).to_le_bytes();
+    v.extend_from_slice(&w[..3]);
+    v.extend_from_slice(&h[..3]);
+    v.extend_from_slice(&[0; 5]); // colour info et al.
+    v
+}
+
+/// Point both production endpoints at the mock (the test seam).
+fn mock_endpoints(base: &str) -> Endpoints {
+    Endpoints {
+        coingecko_simple_price: format!("{base}/coingecko"),
+        github_releases_latest: format!("{base}/github"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// decision 1: price (CoinGecko, 5-minute cache, failure → None)
+
+#[tokio::test]
+async fn price_fetches_parses_and_caches_for_5_minutes() {
+    let m = start_router(vec![(
+        "/coingecko?ids=raptoreum&vs_currencies=usd".into(),
+        200,
+        "application/json",
+        br#"{"raptoreum":{"usd":0.42}}"#.to_vec(),
+        0,
+        Cl::Actual,
+    )]);
+    let c =
+        ServiceClient::with_endpoints(None, ServicesSettings::default(), mock_endpoints(&m.base))
+            .unwrap();
+    let p1 = c.price().await.expect("price available");
+    assert_eq!(p1.price, 0.42);
+    assert_eq!(p1.currency, "usd");
+    let p2 = c.price().await.expect("second call");
+    assert_eq!(p2.price, 0.42);
+    assert_eq!(
+        m.hit("/coingecko?ids=raptoreum&vs_currencies=usd"),
+        1,
+        "5-minute cache: one request for two calls"
+    );
+    // A clone shares the same cache (one wallet run = one cache).
+    let p3 = c.clone().price().await.expect("clone shares the cache");
+    assert_eq!(p3.price, 0.42);
+    assert_eq!(m.hit("/coingecko?ids=raptoreum&vs_currencies=usd"), 1);
+}
+
+#[tokio::test]
+async fn price_off_returns_none_without_a_request() {
+    let m = start_router(vec![]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            fiat_price: false,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    assert!(
+        c.price().await.is_none(),
+        "toggle off → None (UI shows “—”)"
+    );
+    assert_eq!(m.hits.len(), 0, "no request at all");
+}
+
+#[tokio::test]
+async fn price_failure_returns_none_and_is_not_cached() {
+    // First two hits 500 (a check = one request + one retry): a failed
+    // price is NOT cached — the next call retries and succeeds.
+    let m = start_router(vec![(
+        "/coingecko?ids=raptoreum&vs_currencies=eur".into(),
+        200,
+        "application/json",
+        br#"{"raptoreum":{"eur":0.45}}"#.to_vec(),
+        2,
+        Cl::Actual,
+    )]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            fiat_currency: "eur".into(),
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    assert!(c.price().await.is_none(), "500/500 → None, no panic");
+    let p = c.price().await.expect("retry after the failure");
+    assert_eq!(p.price, 0.45);
+    assert_eq!(p.currency, "eur");
+    assert_eq!(m.hit("/coingecko?ids=raptoreum&vs_currencies=eur"), 3);
+}
+
+// ---------------------------------------------------------------------------
+// decision 2: update check (GitHub Releases, once per local day)
+
+const GITHUB_BODY: &[u8] =
+    br#"{"tag_name":"v0.9.1","html_url":"https://github.com/inodezRW/raptor-lite/releases/tag/v0.9.1"}"#;
+
+#[tokio::test]
+async fn update_info_caches_once_per_day_and_flags_newer() {
+    let m = start_router(vec![(
+        "/github".into(),
+        200,
+        "application/json",
+        GITHUB_BODY.to_vec(),
+        0,
+        Cl::Actual,
+    )]);
+    let c =
+        ServiceClient::with_endpoints(None, ServicesSettings::default(), mock_endpoints(&m.base))
+            .unwrap();
+    let u1 = c.update_info("0.9.0").await.expect("release found");
+    assert_eq!(u1.tag, "v0.9.1");
+    assert_eq!(
+        u1.url,
+        "https://github.com/inodezRW/raptor-lite/releases/tag/v0.9.1"
+    );
+    assert!(u1.newer, "v0.9.1 is newer than the 0.9.0 build");
+    // Within the 24 h window: the second call (even for another build
+    // version) serves the recorded result without touching the network.
+    let u2 = c.update_info("99.0.0").await.expect("cached entry");
+    assert_eq!(u2.tag, "v0.9.1");
+    assert_eq!(m.hit("/github"), 1, "at most once per local day");
+}
+
+#[tokio::test]
+async fn update_info_off_and_failure() {
+    // Toggle off: None without a request.
+    let m = start_router(vec![]);
+    let off = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            update_check: false,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    assert!(off.update_info("0.9.0").await.is_none());
+    assert_eq!(m.hits.len(), 0);
+
+    // A failed check is recorded as the day's result: the second call does
+    // not retry (one attempt per local day).
+    let m2 = start_router(vec![(
+        "/github".into(),
+        500,
+        "application/json",
+        Vec::new(),
+        usize::MAX,
+        Cl::Actual,
+    )]);
+    let flaky =
+        ServiceClient::with_endpoints(None, ServicesSettings::default(), mock_endpoints(&m2.base))
+            .unwrap();
+    assert!(flaky.update_info("0.9.0").await.is_none(), "500/500 → None");
+    assert!(
+        flaky.update_info("0.9.0").await.is_none(),
+        "recorded failure serves the day"
+    );
+    assert_eq!(
+        m2.hit("/github"),
+        2,
+        "exactly one check that day (one retry within it)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// decision 3: IPFS preview validation (magic bytes, caps, headers)
+
+#[tokio::test]
+async fn fetch_preview_reads_format_and_dimensions_from_headers() {
+    let png = png_header(100, 200);
+    let jpg = jpeg_header(640, 480);
+    let gif = gif_header(32, 32);
+    let wp = webp_vp8x_header(300, 400);
+    let m = start_router(vec![
+        ("/png".into(), 200, "image/png", png.clone(), 0, Cl::Actual),
+        ("/jpg".into(), 200, "image/jpeg", jpg.clone(), 0, Cl::Actual),
+        ("/gif".into(), 200, "image/gif", gif.clone(), 0, Cl::Actual),
+        ("/wp".into(), 200, "image/webp", wp.clone(), 0, Cl::Actual),
+    ]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    let img = c.fetch_preview("png").await.unwrap();
+    assert_eq!(
+        (img.format, img.width, img.height),
+        (ImageFormat::Png, 100, 200)
+    );
+    assert_eq!(img.bytes, png);
+    let img = c.fetch_preview("jpg").await.unwrap();
+    assert_eq!(
+        (img.format, img.width, img.height),
+        (ImageFormat::Jpeg, 640, 480)
+    );
+    let img = c.fetch_preview("gif").await.unwrap();
+    assert_eq!(
+        (img.format, img.width, img.height),
+        (ImageFormat::Gif, 32, 32)
+    );
+    let img = c.fetch_preview("wp").await.unwrap();
+    assert_eq!(
+        (img.format, img.width, img.height),
+        (ImageFormat::Webp, 300, 400)
+    );
+}
+
+#[tokio::test]
+async fn fetch_preview_refuses_oversize_declared_early() {
+    // A declared 3 MiB is refused before a body byte is read — even though
+    // the actual body is tiny (a lying header still stops the download).
+    let m = start_router(vec![(
+        "/big".into(),
+        200,
+        "image/jpeg",
+        vec![0xFF, 0xD8, 0xFF, 0xE0],
+        0,
+        Cl::Declared(3 * MAX_PREVIEW_BYTES),
+    )]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    assert!(matches!(
+        c.fetch_preview("big").await,
+        Err(ServiceError::ImageTooLarge(n)) if n == 3 * MAX_PREVIEW_BYTES
+    ));
+    assert_eq!(m.hit("/big"), 1);
+}
+
+#[tokio::test]
+async fn fetch_preview_refuses_oversize_by_capped_read() {
+    // No Content-Length header: the capped read itself stops a >2 MiB body.
+    let body = vec![0xABu8; MAX_PREVIEW_BYTES + 1000];
+    let m = start_router(vec![(
+        "/stream".into(),
+        200,
+        "application/octet-stream",
+        body.clone(),
+        0,
+        Cl::Omit,
+    )]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    assert!(matches!(
+        c.fetch_preview("stream").await,
+        Err(ServiceError::ImageTooLarge(_))
+    ));
+}
+
+#[tokio::test]
+async fn fetch_preview_never_serves_svg_or_html() {
+    let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>";
+    let html = b"<!DOCTYPE html><html><body><script>alert(1)</script></body></html>";
+    let m = start_router(vec![
+        (
+            "/svg".into(),
+            200,
+            "image/svg+xml",
+            svg.to_vec(),
+            0,
+            Cl::Actual,
+        ),
+        (
+            "/html".into(),
+            200,
+            "text/html",
+            html.to_vec(),
+            0,
+            Cl::Actual,
+        ),
+    ]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    for cid in ["svg", "html"] {
+        assert!(
+            matches!(
+                c.fetch_preview(cid).await,
+                Err(ServiceError::NotARasterImage(_))
+            ),
+            "`{cid}` must be refused (raster formats only)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fetch_preview_refuses_overdimension_headers() {
+    let wide = png_header(4000, 10);
+    let tall = jpeg_header(10, 3000);
+    let m = start_router(vec![
+        ("/wide".into(), 200, "image/png", wide, 0, Cl::Actual),
+        ("/tall".into(), 200, "image/jpeg", tall, 0, Cl::Actual),
+    ]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    assert!(matches!(
+        c.fetch_preview("wide").await,
+        Err(ServiceError::ImageTooBig {
+            width: 4000,
+            height: 10
+        })
+    ));
+    assert!(matches!(
+        c.fetch_preview("tall").await,
+        Err(ServiceError::ImageTooBig {
+            width: 10,
+            height: 3000
+        })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// pure functions: CID parsing, release comparison, date key
+
+#[test]
+fn cid_parse_accepts_v0_and_v1_and_refuses_bogus() {
+    // The card's live-check vector (Michael's RAPTOR_LITE JPEG, CIDv0).
+    let v0 = "QmWkhq4xH9FTbsHep79f61AVhJE6SNgQ2ovrhxCNxzq5BP";
+    let c = Cid::parse(v0).expect("CIDv0 parses");
+    assert_eq!(c.as_str(), v0);
+    // CIDv1 (base32, sha2-256 multihash): lowercase and uppercase forms.
+    let v1 = "baejcal3y67gxk77okkf2vbjpdidebua7jxrf4duth2phdsbuybl5cbyu";
+    assert_eq!(Cid::parse(v1).unwrap().as_str(), v1);
+    let v1_up = "BAEJCAL3Y67GXK77OKKF2VBJPDIDEBUA7JXRF4DUTH2PHDSBUYBL5CBYU";
+    assert_eq!(Cid::parse(v1_up).unwrap().as_str(), v1_up);
+    // Refusals: bad base58 char, wrong multihash shape, not a CID.
+    assert!(Cid::parse("Qm0OIl").is_err(), "base58 has no 0/O/I/l");
+    assert!(Cid::parse("not-a-cid").is_err());
+    assert!(Cid::parse("").is_err());
+    // A "Qm" string whose base58 payload is not a 0x12 0x20 multihash.
+    assert!(Cid::parse("Qm11111111111111111111111111111111111111111").is_err());
+}
+
+#[test]
+fn release_is_newer_matrix() {
+    assert!(release_is_newer("v0.9.1", "0.9.0"));
+    assert!(release_is_newer("v1.0.0", "0.9.10"));
+    assert!(release_is_newer("v2.0", "1.9.9"));
+    assert!(
+        !release_is_newer("v0.9.0", "0.9.0"),
+        "same version is not newer"
+    );
+    assert!(!release_is_newer("v0.8.0", "0.9.0"));
+    assert!(
+        !release_is_newer("v1.0.0", "1.0.0-rc1"),
+        "prerelease tail stops the compare"
+    );
+    assert!(release_is_newer("v1.0.1", "1.0.0-rc1"));
+}
+
+#[test]
+fn detect_format_and_dimensions_cover_the_four_rasters() {
+    assert_eq!(detect_format(&png_header(1, 1)), Some(ImageFormat::Png));
+    assert_eq!(detect_format(&jpeg_header(1, 1)), Some(ImageFormat::Jpeg));
+    assert_eq!(detect_format(&gif_header(1, 1)), Some(ImageFormat::Gif));
+    assert_eq!(
+        detect_format(&webp_vp8x_header(2, 2)),
+        Some(ImageFormat::Webp)
+    );
+    assert_eq!(detect_format(b"<svg></svg>"), None, "SVG is not a raster");
+    assert_eq!(detect_format(b"hello world"), None);
+    assert_eq!(
+        image_dimensions(ImageFormat::Png, &png_header(100, 200)),
+        Some((100, 200))
+    );
+    assert_eq!(
+        image_dimensions(ImageFormat::Png, b"\x89PNG\r\n\x1a\n"),
+        None,
+        "truncated PNG has no IHDR"
+    );
+    assert_eq!(
+        image_dimensions(ImageFormat::Jpeg, &jpeg_header(640, 480)),
+        Some((640, 480))
+    );
+    assert_eq!(
+        image_dimensions(ImageFormat::Gif, &gif_header(32, 32)),
+        Some((32, 32))
+    );
+    assert_eq!(
+        image_dimensions(ImageFormat::Webp, &webp_vp8x_header(300, 400)),
+        Some((300, 400))
     );
 }

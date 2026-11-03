@@ -5646,6 +5646,7 @@ name = "rl-services"
 version = "0.0.0"
 dependencies = [
  "reqwest",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
 ]
