@@ -43,7 +43,7 @@ use rand::seq::SliceRandom;
 use rusqlite::{Connection, params};
 
 use rl_p2p::peer::address::{AddressStoreError, endpoint_key};
-use rl_p2p::peer::manager::{ManagerConfig, sixteen_key};
+use rl_p2p::peer::manager::{ManagerConfig, PeerManager, sixteen_key};
 pub use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::special::SmlEntry;
 
@@ -334,8 +334,8 @@ fn order_slots<R: Rng>(cands: &[PeerSlot], rng: &mut R) -> Vec<usize> {
 }
 
 /// Pick up to `cfg.outbound_slots` endpoints from `cands` in connect order
-/// (see [`order_slots`]), enforcing PLAN §5.3's hard numbers (P4-A2-1
-/// decision 2):
+/// (see the private `order_slots`), enforcing PLAN §5.3's hard numbers
+/// (P4-A2-1 decision 2):
 ///
 /// - at most `cfg.outbound_slots` outbound peers (8);
 /// - at most `cfg.max_per_sixteen` per /16 (via [`sixteen_key`]) — a
@@ -395,6 +395,57 @@ pub fn pick_slots<R: Rng>(cands: &[PeerSlot], cfg: &ManagerConfig, rng: &mut R) 
         .into_iter()
         .map(|i| cands[i].endpoint.clone())
         .collect()
+}
+
+/// Fold one header pass's handshake results into the cumulative
+/// handshaken list — tier 1 of [`pick_slots`] (P4-A2-F1, fixing
+/// P4-A2-R1 F1).
+///
+/// Rules:
+/// - every peer that answered this pass's handshake
+///   (`height.is_some()`) stays in the list or enters it — whether
+///   [`PeerManager::mark_connected`] takes its slot (`Ok`) or already
+///   holds it (`AlreadyConnected`). Slot bookkeeping never disqualifies
+///   a good peer; the entry's score is the pool's score for that peer
+///   (the recorded one for `Ok`, the credited one from an earlier pass
+///   for `AlreadyConnected`);
+/// - earlier entries not tried this pass carry over untouched;
+/// - a peer tried this pass that fails its handshake is dropped.
+///
+/// `mark_connected` stays bookkeeping for new peers (slot, ban and /16
+/// checks, the address-store record) — its verdict only picks the score
+/// source.
+#[must_use]
+pub fn settle_handshaken<S: AddressStore>(
+    mgr: &mut PeerManager<S>,
+    carried: Vec<(Endpoint, f64)>,
+    results: &[(Endpoint, Option<u64>, u64)],
+    now: u32,
+) -> Vec<(Endpoint, f64)> {
+    let mut list = carried;
+    for (ep, height, ms) in results {
+        match *height {
+            Some(_) => {
+                let idx = list.iter().position(|(pe, _)| pe == ep);
+                let fresh = match mgr.mark_connected(ep, *ms, now) {
+                    Ok(cp) => Some(cp.score.value),
+                    Err(_) => mgr
+                        .connected()
+                        .iter()
+                        .find(|c| c.endpoint == *ep)
+                        .map(|c| c.score.value),
+                };
+                if let Some(score) = fresh {
+                    match idx {
+                        Some(i) => list[i] = (ep.clone(), score),
+                        None => list.push((ep.clone(), score)),
+                    }
+                }
+            }
+            None => list.retain(|(pe, _)| pe != ep),
+        }
+    }
+    list
 }
 
 #[cfg(test)]

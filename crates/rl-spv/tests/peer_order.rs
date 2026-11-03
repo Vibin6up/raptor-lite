@@ -5,18 +5,23 @@
 //! the per-run shuffle of equal scores, with a seeded RNG (Fable F24's
 //! peer half: the same seeds never always get the scan).
 //!
-//! Pure-function tests over [`rl_spv::peers::pick_slots`] and
-//! [`rl_spv::peers::smartnode_endpoint`]: no network, no store.
+//! Pure-function tests over [`rl_spv::peers::pick_slots`],
+//! [`rl_spv::peers::settle_handshaken`] (driven through an in-memory
+//! `PeerManager`) and [`rl_spv::peers::smartnode_endpoint`]: no
+//! network, no sqlite store.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use rl_p2p::peer::manager::{ManagerConfig, sixteen_key};
+use rl_p2p::peer::address::InMemoryAddressStore;
+use rl_p2p::peer::manager::{ManagerConfig, PeerManager, sixteen_key};
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::special::SmlEntry;
-use rl_spv::peers::{MIN_SIXTEENS, PeerSlot, PeerTier, pick_slots, smartnode_endpoint};
+use rl_spv::peers::{
+    MIN_SIXTEENS, PeerSlot, PeerTier, pick_slots, settle_handshaken, smartnode_endpoint,
+};
 
 fn ep(host: &str, port: u16) -> Endpoint {
     Endpoint::new(host.to_owned(), port)
@@ -250,6 +255,63 @@ fn score_beats_tie_order_within_tier() {
         let pos_5b = h.iter().position(|x| x == "10.7.0.1").unwrap_or(usize::MAX);
         assert!(pos_5a < pos_10 && pos_5b < pos_10, "seed {seed}: {h:?}");
     }
+}
+
+#[test]
+fn handshaken_list_cumulative_across_passes() {
+    // P4-A2-F1 (P4-A2-R1 F1): a peer that passes consecutive passes is
+    // still listed after the second and after the third pass. The old
+    // per-pass rebuild dropped it on its second pass — `mark_connected`
+    // then returns `AlreadyConnected`, and only an `Ok` result was
+    // added to the list. Distinct /16s so the 2-per-/16 cap never
+    // interferes.
+    let mut mgr = PeerManager::new(InMemoryAddressStore::new());
+    let a = ep("10.0.0.1", 10226);
+    let b = ep("10.1.0.1", 10226);
+    let c = ep("10.2.0.1", 10226);
+
+    // Pass 1: a and b answer their handshake.
+    let list = settle_handshaken(
+        &mut mgr,
+        Vec::new(),
+        &[(a.clone(), Some(100), 5), (b.clone(), Some(100), 6)],
+        1_000,
+    );
+    assert_eq!(list.len(), 2, "pass 1 lists both: {list:?}");
+
+    // Pass 2: the same two answer again (both already connected in the
+    // manager's pool → `AlreadyConnected`). The regression: they must
+    // stay listed.
+    let list = settle_handshaken(
+        &mut mgr,
+        list,
+        &[(a.clone(), Some(101), 5), (b.clone(), Some(101), 6)],
+        2_000,
+    );
+    assert_eq!(list.len(), 2, "pass 2 keeps both: {list:?}");
+
+    // Pass 3: a fails its handshake (dropped), b answers, c answers for
+    // the first time.
+    let list = settle_handshaken(
+        &mut mgr,
+        list,
+        &[
+            (a.clone(), None, 7),
+            (b.clone(), Some(102), 5),
+            (c.clone(), Some(102), 6),
+        ],
+        3_000,
+    );
+    let has = |host: &str| list.iter().any(|(e, _)| e.host == host);
+    assert!(
+        has("10.1.0.1") && has("10.2.0.1"),
+        "pass 3 keeps b, adds c: {list:?}"
+    );
+    assert!(!has("10.0.0.1"), "a failed pass 3's handshake: {list:?}");
+
+    // Pass 4: b alone answers; c was not tried and carries over.
+    let list = settle_handshaken(&mut mgr, list, &[(b.clone(), Some(103), 5)], 4_000);
+    assert_eq!(list.len(), 2, "pass 4 keeps the untried entry: {list:?}");
 }
 
 fn entry_v4(a: u8, b: u8, c: u8, d: u8, port: u16) -> SmlEntry {

@@ -521,10 +521,12 @@ pub struct LiveNet {
     store_dir: PathBuf,
     endpoints: Vec<Endpoint>,
     ban_hook: Arc<RecordedBans>,
-    /// Peers that passed the latest header-pass handshake — `(endpoint,
-    /// score)` — filled by `headers_async` per pass; the later phases
-    /// (`sporks`, `fetch_clsigs`, …) try them first, not the raw endpoint
-    /// list (P4-A2-1 decisions 1+3).
+    /// Peers that answered header-pass handshakes — `(endpoint, score)` —
+    /// cumulative across passes (P4-A2-F1): filled by `headers_async` via
+    /// `settle_handshaken`, carrying earlier entries over and dropping a
+    /// peer that fails a pass's handshake; the later phases (`sporks`,
+    /// `fetch_clsigs`, …) try them first, not the raw endpoint list
+    /// (P4-A2-1 decisions 1+3).
     handshaken: Mutex<Vec<(Endpoint, f64)>>,
 }
 
@@ -729,7 +731,7 @@ impl LiveNet {
         let now = now_unix();
         let mut slots: Vec<PeerSlot> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        // Tier 1: this run's handshaken peers.
+        // Tier 1: handshaken peers (cumulative across passes, P4-A2-F1).
         let handshaken = self.handshaken.lock().unwrap_or_else(|p| p.into_inner());
         for (ep, score) in handshaken.iter() {
             push_slot(
@@ -1614,18 +1616,17 @@ impl LiveNet {
             let eps = self.ordered_endpoints();
             eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
             let results = self.handshake_all(&eps).await;
+            // P4-A2-F1: the handshaken list is cumulative across passes —
+            // earlier entries are carried into `settle_handshaken`: every
+            // peer that answered this pass stays (or enters) regardless of
+            // `mark_connected`'s verdict, an entry not tried this pass
+            // carries over, a failed handshake drops its entry.
+            let carried =
+                std::mem::take(&mut *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()));
+            let passed = crate::peers::settle_handshaken(&mut mgr, carried, &results, now);
             let mut tips = Vec::new();
-            // Peers that passed this pass's handshake, with their
-            // accumulated scores — the next pass and the later phases try
-            // them first (P4-A2-1 decisions 1+3).
-            let mut passed = Vec::new();
-            for (ep, height, ms) in &results {
+            for (ep, height, _) in &results {
                 if let Some(h) = height {
-                    // Bookkeeping only: a full slot never disqualifies a
-                    // good peer.
-                    if let Ok(cp) = mgr.mark_connected(ep, *ms, now) {
-                        passed.push((ep.clone(), cp.score.value));
-                    }
                     tips.push(PeerTip {
                         endpoint: ep.clone(),
                         height: *h,
