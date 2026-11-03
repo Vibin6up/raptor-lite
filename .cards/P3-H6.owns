@@ -1,0 +1,15 @@
+# P3-H6 — coin selection takes no foreign unconfirmed coins (Fable F17)
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-core/src/send.rs
+crates/rl-wallet/tests/selectable_utxos.rs
+# Decision 3 changes balances semantics (Unverified counts nowhere): pre-existing
+# assertions/models that encoded the old `Unverified → pending` rule are
+# re-targeted (values/comments/invariant terms only, P3-H5 precedent).
+crates/rl-wallet/tests/ledger_core.rs
+crates/rl-wallet/tests/ledger_props.rs
+# Proptest appended the F17 minimal repro (seq = [Seen(0, 0)]) to the tracked
+# regression-seed file during a red pre-fix run; kept (file header: check in).
+crates/rl-wallet/tests/ledger_props.proptest-regressions
+.cards/P3-H6.*
+RETRY-NOTES-p3-h-spent.md

@@ -211,9 +211,13 @@ impl ChainContext {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Balances {
     /// Confirmed + Final incoming + Instant incoming, plus our own
-    /// unconfirmed change. `instant` is included in this total.
+    /// unconfirmed change (own-change `Pending`; an `Unverified` coin — one
+    /// peer's word — counts nowhere, Fable F17). `instant` is included in
+    /// this total.
     pub available: u64,
-    /// Unverified + Pending incoming that is not our own change.
+    /// Pending incoming that is not our own change. An `Unverified` coin
+    /// (seen from exactly one peer) counts nowhere: it is one peer's word
+    /// and a forged spend must not inflate any balance (Fable F17).
     pub pending: u64,
     /// Instant incoming, a subtotal of `available` (PLAN §6.4 lists it
     /// inside Available so the UI can show it separately).
@@ -498,8 +502,9 @@ impl Ledger {
     }
 
     /// Current balances (PLAN §6.4): Available (Confirmed + Final + Instant
-    /// incoming + own unconfirmed change), Pending (Unverified + Pending
-    /// incoming), Locked (Immature coinbase + still-locked FutureLocked).
+    /// incoming + own unconfirmed change), Pending (foreign `Pending`
+    /// incoming — an `Unverified` coin counts nowhere, Fable F17), Locked
+    /// (Immature coinbase + still-locked FutureLocked).
     /// Assets are 0 RTM by consensus — they never contribute here.
     pub fn balances(&self) -> Result<Balances, LedgerError> {
         let conn = self.db.conn();
@@ -554,15 +559,17 @@ impl Ledger {
                             instant = instant.saturating_add(row.amount_sat);
                         }
                     }
-                    TxStatus::Unverified | TxStatus::Pending => {
+                    TxStatus::Pending => {
                         if self.is_own_change(&row, conn)? {
                             available = available.saturating_add(row.amount_sat);
                         } else {
                             pending = pending.saturating_add(row.amount_sat);
                         }
                     }
-                    // Conflicted/Dropped (and a stray mined-state row with no
-                    // height) count nowhere.
+                    // Unverified is one peer's word (Fable F17): it counts
+                    // nowhere — not even in `pending` — so a forged spend
+                    // cannot inflate any balance. Conflicted/Dropped (and a
+                    // stray mined-state row with no height) count nowhere.
                     _ => {}
                 }
                 continue;
@@ -587,13 +594,14 @@ impl Ledger {
                     available = available.saturating_add(row.amount_sat);
                     instant = instant.saturating_add(row.amount_sat);
                 }
-                TxStatus::Unverified | TxStatus::Pending => {
+                TxStatus::Pending => {
                     if self.is_own_change(&row, conn)? {
                         available = available.saturating_add(row.amount_sat);
                     } else {
                         pending = pending.saturating_add(row.amount_sat);
                     }
                 }
+                // Unverified: one peer's word — counts nowhere (Fable F17).
                 // Conflicted/Dropped: not counted.
                 _ => {}
             }
@@ -697,7 +705,47 @@ impl Ledger {
 
     /// Every tracked coin (including spent ones, for history).
     pub fn utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
+        Self::utxo_rows(self.db.conn())
+    }
+
+    /// The coins coin selection may spend (Fable F17). The ledger-side half
+    /// of the [`crate::coinselect::Coin::is_spendable`] state gate:
+    /// - unspent rows only — a coin a spending tx already holds is an orphan
+    ///   to consensus;
+    /// - `Unverified` — never: one peer's word;
+    /// - `Pending` — only when it is our own change. A foreign pending coin
+    ///   is a peer-delivered unsigned spend: every send built on one is
+    ///   rejected by the network and burns a change index;
+    /// - `Instant` — kept: its lock is quorum-verified;
+    /// - `Confirmed`/`Final` — as now;
+    /// - `Conflicted`/`Dropped` — never: terminal.
+    ///
+    /// Coin flags (`frozen`, `immature`, `future-locked`, `asset`) are still
+    /// enforced by `Coin::is_spendable` inside selection; this filters state
+    /// and spend status only.
+    pub fn selectable_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         let conn = self.db.conn();
+        let mut rows = Vec::new();
+        for row in Self::utxo_rows(conn)? {
+            if row.spent_by.is_some() {
+                continue;
+            }
+            let keep = match row.status {
+                TxStatus::Unverified => false,
+                TxStatus::Pending => self.is_own_change(&row, conn)?,
+                TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final => true,
+                TxStatus::Conflicted | TxStatus::Dropped => false,
+            };
+            if keep {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// All rows of the `utxos` table in `(txid, vout)` order — shared by
+    /// [`Ledger::utxos`] and [`Ledger::selectable_utxos`].
+    fn utxo_rows(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
         let mut stmt = conn.prepare(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id
              FROM utxos ORDER BY txid, vout",

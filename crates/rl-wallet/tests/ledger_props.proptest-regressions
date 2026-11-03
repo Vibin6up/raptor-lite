@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc f00dc9a0e6dfc42768600e699390d885b2154baedb3f803ab809ecd54e4a0a3b # shrinks to seq = [Drop(0), Seen(0, 0)]
 cc 80156735637bc9da8599506da85c385ff4691a6eb25c8d8f4535c84620574c13 # shrinks to seq = [Mine(3), Tip(2), Reorg(2), Mine(3)]
+cc 42005e55e15c650be6a8c7c91e16c511fc83512cd6f5644890a8f716354db5e6 # shrinks to seq = [Seen(0, 0)]

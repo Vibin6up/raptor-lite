@@ -128,6 +128,12 @@ impl Coin {
     /// `Unverified`, and `Conflicted`/`Dropped` are terminal anyway) — and
     /// none of the exclusion flags (`Asset`, `FutureLocked`, `Immature`,
     /// `Frozen`) is set.
+    ///
+    /// This gate states that `Pending` is *live*, not who authored it:
+    /// foreign `Pending` coins (peer-delivered unsigned spends) never reach
+    /// selection — the ledger filters them in
+    /// [`crate::ledger::Ledger::selectable_utxos`] (Fable F17), so only
+    /// own-change `Pending` coins can ever be offered to `select`.
     #[inline]
     pub fn is_spendable(&self) -> bool {
         matches!(

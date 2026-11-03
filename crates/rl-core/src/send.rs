@@ -83,24 +83,22 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
 
-    // 1. Coins: the ledger's spendable utxos (read-only open on the same
+    // 1. Coins: the ledger's selectable utxos (read-only open on the same
     //    WAL file; the handle is dropped before any write path).
     let db_path = db.path();
     let ledger = Ledger::open(db_path, rt.params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
-    let views_all = ledger
-        .utxos()
-        .map_err(|e: LedgerError| CoreError::Other(format!("utxos: {e}")))?;
+    let views = ledger
+        .selectable_utxos()
+        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
     drop(ledger);
-    // P3-B4-11 item 2: `Ledger::utxos()` returns every row — including coins a
-    // later tx already spent (the watch keeps the full history). `Coin::from`
-    // drops `spent_by`, so selection must filter here: a spent coin is an
-    // orphan to consensus, Core stores it as an orphan, no echo comes and
-    // `send` exits 3. The ledger stays as-is (watch uses it).
-    let views: Vec<_> = views_all
-        .into_iter()
-        .filter(|v| v.spent_by.is_none())
-        .collect();
+    // P3-H6 (Fable F17): `Ledger::selectable_utxos` already excludes spent
+    // coins — a spent coin is an orphan to consensus, Core stores it as an
+    // orphan, no echo comes and `send` exits 3 (P3-B4-11 item 2) — AND the
+    // untrusted unconfirmed: a foreign `Pending` coin is a peer-delivered
+    // unsigned spend, so every send built on one is rejected by the network
+    // and burns a change index; `Unverified` is one peer's word. Own change
+    // (`Pending`) and `Instant` (quorum-verified lock) stay selectable.
     let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
 
     // 2. Fee rate (sat/vB): request > settings > NORMAL preset.
@@ -419,4 +417,138 @@ pub(crate) fn prepare_confirm(
 /// nothing was wired via [`crate::core::set_broadcaster`]).
 pub(crate) fn broadcaster_of(rt: &CoreRuntime) -> Option<Arc<dyn Broadcaster>> {
     rt.broadcaster.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Core, CoreConfig, CreateWallet, SecretString};
+    use crate::{Chain, Params};
+    use rl_primitives::hash::Hash256;
+    use rl_primitives::tx::{OutPoint, RawTx, TxIn};
+    use rl_wallet::ledger::{Ledger, LedgerEvent};
+    use std::path::PathBuf;
+
+    /// P3-H6 (Fable F17) helpers mirror the api.rs `f2` helpers (separate
+    /// modules — not importable across). Test helpers panic on failure
+    /// (clippy.toml intent).
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    mod f17 {
+        use super::*;
+
+        fn fresh_dir(tag: &str) -> PathBuf {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let d = std::env::temp_dir()
+                .join(format!("rl-send-f17-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        /// The wallet's ledger file (B1 layout: `<data>/<chain>/wallets/<name>.sqlite`).
+        fn ledger_path(data_dir: &std::path::Path) -> PathBuf {
+            data_dir.join("regtest").join("wallets").join("w.sqlite")
+        }
+
+        /// An unsigned spend paying `addr` (P2PKH) with a foreign input —
+        /// a peer-delivered tx we did not author.
+        fn foreign_funding(addr: &Address, amount_sats: u64) -> RawTx {
+            let h160 = match addr {
+                Address::P2pkh(h) => *h,
+                other => panic!("P2PKH-only test: {other:?}"),
+            };
+            let mut script = vec![0x76u8, 0xa9, 0x14];
+            script.extend_from_slice(h160.as_bytes());
+            script.push(0x88);
+            script.push(0xac);
+            RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![TxOut {
+                    value: amount_sats,
+                    script,
+                }],
+                nlocktime: 0,
+                extra_payload: vec![],
+            }
+        }
+
+        /// P3-H6 (Fable F17): the wallet's ONLY coin is a foreign `Pending`
+        /// one — an unsigned spend relayed by two peers. Selection must
+        /// ignore it: `draft_send` is a typed `InsufficientFunds`, not a
+        /// draft built on the fake coin that the network would reject on
+        /// broadcast (burning a change index per attempt).
+        #[tokio::test]
+        async fn foreign_pending_coin_yields_insufficient_funds() {
+            let dir = fresh_dir("foreign");
+            let core = Core::start(CoreConfig {
+                data_dir: dir.clone(),
+                network: Chain::Regtest,
+                peer_limit: 8,
+                socks5: None,
+                electrum_enabled: false,
+                electrum_servers: vec![],
+                paranoid: false,
+            })
+            .unwrap_or_else(|e| panic!("Core::start: {e}"));
+            core.create_wallet(CreateWallet {
+                name: "w".into(),
+                password: SecretString::new("pw".to_string()),
+                passphrase: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+            core.unlock(SecretString::new("pw".to_string()))
+                .await
+                .unwrap();
+            let dest = core.receive_address(None).await;
+
+            // Feed the one coin: relayed by two peers → Pending. No mining,
+            // no tip — it never lands in a block.
+            let path = ledger_path(&dir);
+            let mut ledger = Ledger::open(&path, Params::REGTEST)
+                .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
+            ledger
+                .apply(&LedgerEvent::SeenUnconfirmed {
+                    tx: foreign_funding(&dest, 1_000_000),
+                    peers: 2,
+                })
+                .unwrap_or_else(|e| panic!("apply SeenUnconfirmed: {e}"));
+            drop(ledger);
+
+            // 1_000_000 > 500_000 + fee: pre-F17, largest-first would have
+            // drafted on the fake coin. Now it is invisible to selection.
+            let e = core
+                .draft_send(SendRequest {
+                    to: dest,
+                    amount_sats: 500_000,
+                    label: None,
+                    fee_rate_sats_per_vb: None,
+                    future: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    CoreError::InsufficientFunds {
+                        available_sats: 0,
+                        ..
+                    }
+                ),
+                "unexpected error: {e:?}"
+            );
+            core.shutdown().await;
+        }
+    }
 }
