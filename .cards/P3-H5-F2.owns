@@ -1,0 +1,4 @@
+# P3-H5-F2 — E2E scenario 4 expects the F7 balance after a reorg (found by P3-G7)
+
+crates/rl-cli/tests/e2e_regtest.rs
+.cards/P3-H5-F2.owns
