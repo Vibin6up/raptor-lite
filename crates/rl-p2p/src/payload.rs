@@ -8,6 +8,7 @@ use crate::cmd::{Command, names};
 use crate::cs::{read_compact_size, write_compact_size};
 use crate::discovery::{FilterAdd, FilterLoad, GetBlocks, GetHeaders, Inv, MerkleBlock};
 use crate::finality::{Clsig, IsLock, IsLockPayload, IsdLock};
+use crate::mn::bounded_capacity;
 use crate::mn::{GetMnListD, MnListDiff};
 use crate::session::{Address, Reject, Version};
 use crate::spork::{GetSporks, Spork};
@@ -277,7 +278,9 @@ fn read_headers(d: &mut Decoder) -> Result<Vec<rl_primitives::block::BlockHeader
             "unreasonably many headers ({n}); max is 1000000"
         )));
     }
-    let mut out = Vec::with_capacity(n as usize);
+    // F21: bound by the frame (an entry is 80 header bytes + at least the
+    // 1-byte compact-size nTx).
+    let mut out = Vec::with_capacity(bounded_capacity(n, d.remaining(), 81));
     for i in 0..n {
         let h = rl_primitives::block::BlockHeader::decode(d)?;
         let ntx = read_compact_size(d)?;

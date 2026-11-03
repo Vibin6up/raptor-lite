@@ -275,9 +275,11 @@ impl HeaderChain {
         if self.nodes.contains_key(&h) {
             return Ok(h);
         }
-        // Normalize the wire-ordered `prev_block` into display byte order
-        // (see `crate::chain::hashes`); every other hash in this module is
-        // already in display order.
+        // `prev_block` (and every other hash in this module) holds Core's
+        // stored (wire) bytes — AGENTS.md rule 7 — so the parent lookup
+        // compares stored-order hashes directly; no display-order
+        // normalisation is performed here (F30: an earlier comment claimed
+        // one that the code never did).
         let prev = header.prev_block;
         let resolution = if prev == BlockHash::ZERO {
             // Null parent: only the genesis anchor may complete it.

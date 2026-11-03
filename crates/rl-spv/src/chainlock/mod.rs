@@ -132,10 +132,12 @@ impl SmlHeaderSource for ChainHeaderSource<'_> {
         let chain = self.chain.best_chain(); // tip first
         let tip = *chain.first()?;
         let tip_height = self.chain.node(tip)?.height?;
-        if height > tip_height {
-            return None;
-        }
-        let hash = chain[(tip_height - height) as usize];
+        // F19: a chain seeded from checkpoints starts above height 0 (every
+        // new mainnet wallet), so `height` may sit below the chain base. A
+        // checked subtraction plus a bounds-checked index return None there
+        // instead of panicking on an out-of-range element.
+        let offset = tip_height.checked_sub(height)?;
+        let hash = *chain.get(offset as usize)?;
         self.chain.header(hash).copied()
     }
 }
@@ -342,4 +344,66 @@ pub fn last_accepted_height(store: &Store) -> Result<u32, ChainLockError> {
             r.get::<_, Option<i64>>(0)
         })?;
     Ok(u32::try_from(height.unwrap_or(0)).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+    use super::*;
+    use crate::store::error::U256;
+    use rl_primitives::block::BlockHash;
+
+    fn hdr(prev: BlockHash, nonce: u32) -> BlockHeader {
+        BlockHeader {
+            version: 2,
+            prev_block: prev,
+            merkle_root: Hash256::of(&[nonce as u8]),
+            time: 1,
+            bits: 0x207fffff,
+            nonce,
+        }
+    }
+
+    /// A chain that starts above height 0 (F19): base anchor at 100 with two
+    /// headers on top — the shape of every new mainnet wallet, which seeds
+    /// from checkpoints rather than genesis.
+    fn chain_above_base() -> (HeaderChain, BlockHeader, BlockHeader) {
+        let mut chain = HeaderChain::with_minimum(0, U256::ZERO);
+        let base = Hash256::of(b"chain-base");
+        chain.seed_anchor(100, base, U256::from(1_000)).unwrap();
+        let h101 = hdr(base, 1);
+        let h101_hash = h101.hash();
+        chain.connect(&h101).unwrap();
+        let h102 = hdr(h101_hash, 2);
+        chain.connect(&h102).unwrap();
+        (chain, h101, h102)
+    }
+
+    #[test]
+    fn header_at_returns_headers_within_the_chain() {
+        let (chain, h101, h102) = chain_above_base();
+        let src = ChainHeaderSource::new(&chain);
+        assert_eq!(src.header_at(102), Some(h102));
+        assert_eq!(src.header_at(101), Some(h101));
+    }
+
+    #[test]
+    fn header_at_below_the_chain_base_returns_none() {
+        // F19: previously panicked (index out of range) — e.g. a clsig
+        // naming height 50 on a chain that starts at 100.
+        let (chain, _, _) = chain_above_base();
+        let src = ChainHeaderSource::new(&chain);
+        assert_eq!(src.header_at(50), None);
+        assert_eq!(src.header_at(0), None);
+    }
+
+    #[test]
+    fn header_at_at_and_above_the_tip_returns_none() {
+        let (chain, _, _) = chain_above_base();
+        let src = ChainHeaderSource::new(&chain);
+        // 100 is the base anchor: no stored header there.
+        assert_eq!(src.header_at(100), None);
+        assert_eq!(src.header_at(103), None);
+    }
 }
