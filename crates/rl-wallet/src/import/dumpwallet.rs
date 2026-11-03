@@ -1061,13 +1061,23 @@ pub struct ImportResult {
     /// keys) — `None` for legacy files. B4-1 feeds the mnemonic into B2's
     /// key layer.
     pub hd: Option<HdSection>,
-    /// Truly imported (non-HD-derived) WIF keys, already ingested into
-    /// B2's imported pseudo-account. HD-derived lines (carrying
-    /// `hdkeypath=`) are covered by the mnemonic restore and are NOT
-    /// ingested again.
+    /// Truly imported WIF keys, already ingested into B2's imported
+    /// pseudo-account. A line carrying `hdkeypath=` is skipped (covered by
+    /// the mnemonic restore) only when the restored seed provably
+    /// regenerates it — the HD block exists, the path has the default
+    /// account shape `m/44'/<coin>'/0'/{0,1}/<index>`, and the derived
+    /// leaf has the same public key; everything else is ingested here
+    /// (card P3-H10, Fable F1: restore keeps every key).
     pub imported: ImportedAccount,
     /// Watch-only script lines (`script=1`), carried for B4-1.
     pub scripts: Vec<DumpScript>,
+    /// Restore warning lines (card P3-H10, Fable F6): one per account Core
+    /// flagged `# WARNING: ACCOUNT <i> IS MISSING!` ("Core reported account
+    /// N missing") and, when script lines are present, the count of P2SH
+    /// scripts this wallet version cannot restore. User-safe: account
+    /// numbers and counts only. B4-1 carries them into the CLI result
+    /// (`WalletInfo.warnings`).
+    pub warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for ImportResult {
@@ -1081,6 +1091,7 @@ impl std::fmt::Debug for ImportResult {
             .field("hd", &self.hd)
             .field("imported", &self.imported)
             .field("scripts", &self.scripts)
+            .field("warnings", &self.warnings)
             .finish()
     }
 }
@@ -1098,6 +1109,9 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
 
     // HD cross-checks (only when present): the four HD lines must agree
     // with each other — mnemonic(+passphrase) → seed → master xprv → xpub.
+    // `seed_keychain` keeps the seed-derived keychain for the per-key
+    // coverage check below (card P3-H10, Fable F1).
+    let mut seed_keychain: Option<Keychain> = None;
     if let Some(hd) = &file.hd {
         let file_xprv: Xpriv =
             hd.xprv
@@ -1155,6 +1169,7 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
                     .into(),
             });
         }
+        seed_keychain = Some(from_seed);
     }
 
     for key in &file.keys {
@@ -1195,8 +1210,23 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
                 label: label.to_string(),
             });
         }
-        // Truly imported keys (no hdkeypath) go to B2's pseudo-account.
-        if key.hd_keypath.is_none() {
+        // Card P3-H10 (Fable F1): a key with an `hdkeypath` is skipped
+        // only when the restored mnemonic provably covers it — the HD
+        // block exists, the path has the default-account shape
+        // `m/44'/<coin>'/0'/{0,1}/<index>`, and the leaf derived from the
+        // restored seed has the same public key (compressed; an
+        // uncompressed WIF key therefore never matches and is kept).
+        // Anything else — another account, a non-BIP44 path, no HD block,
+        // a key the seed cannot regenerate — is ingested: restore keeps
+        // every key.
+        let covered = seed_keychain.as_ref().and_then(|kc| {
+            key.hd_keypath
+                .as_deref()
+                .and_then(|path| default_account_leaf(path, params.bip44_coin_type))
+                .and_then(|(internal, index)| kc.pubkey_at(0, internal, index).ok())
+                .map(|derived| derived == pk)
+        });
+        if covered != Some(true) {
             imported
                 .ingest(&key32, compressed)
                 .map_err(|e| ImportError::Wif {
@@ -1224,6 +1254,23 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
         .map(|h| h.accounts.clone())
         .unwrap_or_default();
 
+    // Fable F6 / card P3-H10 decision 2: restore warning lines for what
+    // this wallet version cannot carry — accounts Core flagged missing,
+    // and P2SH script lines (v0 has no P2SH). B4-1 surfaces them in the
+    // CLI result (`WalletInfo.warnings`).
+    let mut warnings = Vec::new();
+    if let Some(hd) = &file.hd {
+        for n in &hd.missing_accounts {
+            warnings.push(format!("Core reported account {n} missing"));
+        }
+    }
+    if !file.scripts.is_empty() {
+        warnings.push(format!(
+            "{} P2SH scripts not restored (v0 has no P2SH)",
+            file.scripts.len()
+        ));
+    }
+
     Ok(ImportResult {
         labels,
         scan_ranges,
@@ -1231,7 +1278,39 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
         hd: file.hd,
         imported,
         scripts: file.scripts,
+        warnings,
     })
+}
+
+/// Card P3-H10 (Fable F1): parse an `hdkeypath` value as the
+/// default-account leaf shape `m/44'/<coin>'/0'/{0,1}/<index>` — returns
+/// `(internal chain, index)`. Any other value (wrong coin, another
+/// account, hardened leaf steps, a non-numeric index, …) returns
+/// `None`: the restored seed cannot be assumed to cover the key, so the
+/// importer keeps it instead of skipping it. Core writes the `'`
+/// hardened suffix (develop@458a069 `rpcdump.cpp`, e.g.
+/// `m/44'/200'/0'/1/320`).
+fn default_account_leaf(path: &str, coin: u32) -> Option<(bool, u32)> {
+    let segs: Vec<&str> = path.split('/').collect();
+    if segs.len() != 6 {
+        return None;
+    }
+    if segs[0] != "m" || segs[1] != "44'" || segs[3] != "0'" {
+        return None;
+    }
+    if segs[2] != format!("{coin}'") {
+        return None;
+    }
+    let internal = match segs[4] {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let index = segs[5].parse::<u32>().ok()?;
+    if index >= 0x8000_0000 {
+        return None;
+    }
+    Some((internal, index))
 }
 
 // ---------------------------------------------------------------------------
@@ -1286,7 +1365,8 @@ mod tests {
 
     /// A valid HD dump: mnemonic (12-word vector), empty passphrase,
     /// matching seed/xprv/xpub (derived via B2), one counter pair, three
-    /// key lines (one truly imported), one script line.
+    /// key lines (all imported under F1: the two keyed ones are synthetic
+    /// keys the seed cannot regenerate), one script line.
     fn hd_dump() -> String {
         let m = Mnemonic::from_words(M12).expect("fixed vector");
         let kc = Keychain::from_mnemonic(&m, "", &Params::MAINNET).expect("derive");
@@ -1408,9 +1488,13 @@ mod tests {
         );
         assert_eq!(r.labels.len(), 1);
         assert_eq!(r.labels[0].label, "t one");
-        // two keys carry hdkeypath (HD-derived → not re-ingested); one is
-        // truly imported
-        assert_eq!(r.imported.len(), 1);
+        // F1 (card P3-H10): the two keys carrying `hdkeypath` have the
+        // default-account shape, BUT they are synthetic keys the restored
+        // seed cannot regenerate (their pubkeys don't match the derived
+        // leaves), so they are imported, not skipped — restore keeps every
+        // key. Only a key the seed actually regenerates would be skipped
+        // (covered by the `import_vectors` integration test).
+        assert_eq!(r.imported.len(), 3);
         assert!(r.hd.is_some());
         assert_eq!(r.scripts.len(), 1);
     }

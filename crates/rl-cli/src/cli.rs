@@ -690,10 +690,17 @@ fn print_wallet_result(kind: &str, info: &WalletInfo, json: bool) {
             "created_at": info.created_at,
             "mnemonic": words,
             "xpub": info.xpub,
+            "warnings": info.warnings,
         }));
         return;
     }
     println!("wallet {kind}: {}", info.name);
+    // Restore warning lines (card P3-H10, decision 2): e.g. "Core
+    // reported account 1 missing", "2 P2SH scripts not restored (v0 has
+    // no P2SH)". Never present on create.
+    for w in &info.warnings {
+        println!("{w}");
+    }
     if let Some(w) = words {
         println!("the mnemonic is shown once - store it safely, it will not be shown again:");
         println!("{w}");
