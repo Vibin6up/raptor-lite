@@ -1,0 +1,29 @@
+# P3-H10 — restore keeps every key; xpub depth check (Fable F1, F2, F6)
+crates/rl-wallet/src/import/dumpwallet.rs
+crates/rl-wallet/src/keys/watch_only.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-wallet/tests/import_vectors.rs
+# Contract change per decision 2 (WalletInfo.warnings → CLI result; the
+# P3-B4-1 precedent for card-decision-approved api.rs changes):
+crates/rl-core/src/api.rs
+crates/rl-cli/src/cli.rs
+# Decision 3 (F2) forces this: the existing CLI test asserted a master
+# (depth-0) xpub restores successfully — the exact bug F2 fixes. Updated
+# to restore the account xpub and to pin the master-xpub refusal
+# (decision 4: "a depth-0 xpub is refused"). No other card owns this file.
+crates/rl-cli/tests/cli.rs
+# Merged card P3-H8 left main red at this corpus test (its new vectors
+# record "txid": null; the pre-existing test unwrapped it unconditionally).
+# Minimal non-weakening update: compare the recorded txid only when the
+# vector records one; scriptSig byte-identity, verify_signed and
+# flip-must-fail coverage are unchanged. P3-B3-1/P3-B3-2/P3-H9 also listed
+# this file in their owns (all merged; their gates do not re-run against
+# this branch).
+crates/rl-wallet/tests/builder.rs
+# P3-H8 regenerated type7_future*.json with two new regtest capture keys;
+# their gate covered rl-primitives only, so the rl-wallet secret scan
+# (live repo scan) went red on main. Two reviewed sha256 entries added —
+# append-only shared file, only these two lines.
+crates/rl-wallet/tests/secret_scan_allow.txt
+.cards/P3-H10.*
+RETRY-NOTES-p3-h-restore.md
