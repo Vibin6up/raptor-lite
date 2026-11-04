@@ -250,15 +250,17 @@ fn wait_mempool(nodes: &[Node], txid: &str, what: &str) {
     for attempt in 0..120 {
         let m = rpc(&nodes[0], "getrawmempool", json!([]))
             .unwrap_or_else(|e| panic!("getrawmempool: {e}"));
-        if m.as_array().is_some_and(|v| v.iter().any(|t| t.as_str() == Some(txid))) {
+        if m.as_array()
+            .is_some_and(|v| v.iter().any(|t| t.as_str() == Some(txid)))
+        {
             return;
         }
         if attempt < 119 {
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
-    let m = rpc(&nodes[0], "getrawmempool", json!([]))
-        .unwrap_or_else(|e| panic!("getrawmempool: {e}"));
+    let m =
+        rpc(&nodes[0], "getrawmempool", json!([])).unwrap_or_else(|e| panic!("getrawmempool: {e}"));
     panic!("{what}: {txid} not in node0's mempool after 30 s: {m}");
 }
 
@@ -274,8 +276,8 @@ fn wait_mempool(nodes: &[Node], txid: &str, what: &str) {
 fn wait_islock(nodes: &[Node], txid: &str, what: &str) {
     let tip = rpc(&nodes[0], "getbestblockhash", json!([]))
         .unwrap_or_else(|e| panic!("getbestblockhash: {e}"));
-    let blk = rpc(&nodes[0], "getblock", json!([tip, true]))
-        .unwrap_or_else(|e| panic!("getblock: {e}"));
+    let blk =
+        rpc(&nodes[0], "getblock", json!([tip, true])).unwrap_or_else(|e| panic!("getblock: {e}"));
     let base: i64 = blk["time"]
         .as_i64()
         .unwrap_or_else(|| panic!("tip block has no time: {blk}"));
@@ -289,9 +291,8 @@ fn wait_islock(nodes: &[Node], txid: &str, what: &str) {
         // `fund` verb does) so the IS quorum can sign the lock.
         let target = base + 3 * i;
         for n in nodes {
-            rpc(n, "setmocktime", json!([target])).unwrap_or_else(|e| {
-                panic!("setmocktime on node {}: {e}", n.idx)
-            });
+            rpc(n, "setmocktime", json!([target]))
+                .unwrap_or_else(|e| panic!("setmocktime on node {}: {e}", n.idx));
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
@@ -813,8 +814,9 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &str)
     // tip − H ≥ 3 check. The node accepts the same explicit-input
     // spend at that boundary.
     mine_and_sync(2, Some(dir_a), None, endpoints);
-    let spent_txid = faucet_spend(nodes, &txid, vout, "9.90000000")
-        .unwrap_or_else(|e| panic!("mature spend must be accepted at the spendHeight boundary, got: {e}"));
+    let spent_txid = faucet_spend(nodes, &txid, vout, "9.90000000").unwrap_or_else(|e| {
+        panic!("mature spend must be accepted at the spendHeight boundary, got: {e}")
+    });
     let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();
     assert!(
         mempool
@@ -837,7 +839,8 @@ fn scenario_3_receive(nodes: &[Node], addr_b: &str) {
     // The faucet node creates and broadcasts the future (node-side
     // future send: spec 05's `sendtoaddress … {"future_maturity": 2,
     // "future_locktime": -1}`).
-    let args = json!([addr_b, rtm_str(FAUCET_FUTURE_SATS), {"future_maturity": 2, "future_locktime": -1}]);
+    let args =
+        json!([addr_b, rtm_str(FAUCET_FUTURE_SATS), {"future_maturity": 2, "future_locktime": -1}]);
     let v = rpc(&nodes[0], "sendtoaddress", args)
         .unwrap_or_else(|e| panic!("faucet future sendtoaddress failed: {e}"));
     let txid = v
@@ -893,7 +896,13 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     let own_addr = receive(dir_a);
 
     // A 10 RTM future to itself, maturing in 3 blocks.
-    let txid = future_send(nodes, dir_a, own_addr.as_str(), FUTURE_SATS, &["--after-blocks", "3"]);
+    let txid = future_send(
+        nodes,
+        dir_a,
+        own_addr.as_str(),
+        FUTURE_SATS,
+        &["--after-blocks", "3"],
+    );
     wait_mempool(nodes, &txid, "the S4 future send");
     mine(1);
     sync(dir_a, endpoints);
@@ -942,10 +951,8 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
         "locked future must keep the send unaffordable: stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let err_v: Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
-            panic!("strict --json stdout is not one JSON object: {e}")
-        });
+    let err_v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("strict --json stdout is not one JSON object: {e}"));
     assert_eq!(
         err_v["code"].as_i64(),
         Some(3), // cli::EXIT_STORE — store errors map to exit 3
@@ -978,7 +985,10 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // the F1 rule), nothing fabricated, nothing lost.
     let lock = lock_for(dir_a, &txid);
     assert_eq!(lock["maturity"].as_i64(), Some(3), "{lock}");
-    assert!(lock["spendable"].as_bool() == Some(false), "still unconfirmed: {lock}");
+    assert!(
+        lock["spendable"].as_bool() == Some(false),
+        "still unconfirmed: {lock}"
+    );
     assert_eq!(
         balance_field(dir_a, "confirmed_sats"),
         c0,

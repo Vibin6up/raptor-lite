@@ -609,6 +609,37 @@ async fn wrong_password_keeps_the_draft() {
 // ---------------------------------------------------------------------------
 // live E2E — the card's four acceptance steps
 
+/// Brings the harness down on every exit from the live E2E (P4-A2-F2,
+/// modelled on `live_regtest.rs`'s `RestoreFullMode`): the test restarts
+/// the env (down + up), so it must not leave a FRESH 5-node env running
+/// after the test — a red sibling card would then find an env nobody
+/// asked for (Claude 11-03 20:2x). On normal completion the down runs
+/// directly (a failure there still fails the test); while unwinding it
+/// is best-effort.
+struct HarnessDown;
+
+impl Drop for HarnessDown {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                xtask_regtest("down", &[]);
+            }))
+            .is_ok();
+            eprintln!(
+                "send e2e panicked; regtest down {} (env left as found)",
+                if ok { "ok" } else { "FAILED" }
+            );
+        } else {
+            let o = xtask_regtest("down", &[]);
+            assert!(
+                o.status.success(),
+                "regtest down failed:\n{}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn regtest_draft_confirm_broadcast_e2e() {
     let _lock = lock().await;
@@ -622,6 +653,10 @@ async fn regtest_draft_confirm_broadcast_e2e() {
         "regtest up failed:\n{}",
         String::from_utf8_lossy(&up.stderr)
     );
+    // P4-A2-F2: the test restarted the harness, so it owns it — bring it
+    // down on every exit (pass or panic), or every rl-core G0 leaves a
+    // 5-node env running for sibling cards.
+    let _env_down_on_exit = HarnessDown;
     let env = regtest_env();
 
     let (core, dir) = start_wallet("e2e").await;
