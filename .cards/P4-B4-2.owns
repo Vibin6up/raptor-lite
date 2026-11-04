@@ -1,0 +1,13 @@
+# P4-B4-2 — fiat price, update check, IPFS previews
+crates/rl-services/**
+crates/rl-core/src/api.rs
+crates/rl-cli/src/cli.rs
+.cards/P4-B4-2.owns
+# Predecessor P4-B4-1 files (same branch; merge-base(main, HEAD) diff counts them):
+crates/rl-core/Cargo.toml
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/queries.rs
+Cargo.lock
+Cargo.toml
+deps-allowlist.toml
+.cards/P4-B4-1.owns

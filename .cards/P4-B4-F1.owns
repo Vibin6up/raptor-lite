@@ -1,0 +1,20 @@
+# P4-B4-F1 — services: image headers never panic on short data
+# This card's own edits:
+crates/rl-services/**
+crates/rl-services/Cargo.toml
+crates/rl-services/src/lib.rs
+crates/rl-services/tests/services.rs
+#
+# Predecessor cards P4-B4-1 / P4-B4-2 live on the SAME swarm/p4-services branch.
+# The gate diffs merge-base(main, HEAD), so every file they changed counts toward
+# this card's owned set — list them here or owned-check fails.
+crates/rl-core/Cargo.toml
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/queries.rs
+crates/rl-cli/src/cli.rs
+Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+.cards/P4-B4-1.owns
+.cards/P4-B4-2.owns
