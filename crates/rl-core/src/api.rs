@@ -605,11 +605,19 @@ impl Core {
 
     /// Asset balances (spec 06).
     ///
-    /// Row 536 (P3-B4-1): v0 is empty — asset balances arrive with P4-B2
-    /// (the ledger already records `FLAG_ASSET` coins for it to aggregate).
+    /// Row 536 (P4-B2-1): one [`AssetBalance`] per held asset — the
+    /// ledger's unspent, live asset coins aggregated. `balance` sums base
+    /// units; for unique assets each coin contributes the range
+    /// `[unique_id, unique_id + amount/COIN)` and adjacent or overlapping
+    /// ranges merge (`unique_ids` is the merged ranges as flat
+    /// `[start, end, …]` pairs, end exclusive). `meta` stays `None` until
+    /// P4-A3 resolves asset metadata.
     pub async fn assets(&self) -> Vec<AssetBalance> {
-        let _ = crate::core::with_runtime(|_rt| Ok(()));
-        crate::queries::assets()
+        match crate::core::with_runtime(|rt| crate::queries::assets(rt)) {
+            Ok(list) => list,
+            Err(CoreError::NoWallet) => Vec::new(),
+            Err(e) => panic!("assets failed (ledger data): {e}"),
+        }
     }
 
     /// Future locks with countdown state (§6.7).
