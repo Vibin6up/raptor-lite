@@ -27,7 +27,7 @@ use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
 use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect};
-use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::block::{Block, BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 
 use crate::sync::driver::{SegmentFetcher, SyncError};
@@ -247,9 +247,12 @@ impl TcpSegmentFetcher {
         }
     }
 
-    /// One `getdata` round-trip for a single block; returns the first 80
-    /// bytes parsed as a [`BlockHeader`].
-    async fn fetch_block(&self, ep: &Endpoint, hash: BlockHash) -> Result<BlockHeader, SyncError> {
+    /// One `getdata` round-trip for a single block hash: write the
+    /// `getdata` frame, read frames until a `block` reply (or a `reject`),
+    /// and hand back the reply payload — the full serialized block from a
+    /// peer without a loaded filter. Both [`fetch_block`] (header-only
+    /// consumer) and [`fetch_full_block`] (full-block consumer) share this.
+    async fn fetch_raw_block(&self, ep: &Endpoint, hash: BlockHash) -> Result<Vec<u8>, SyncError> {
         let mut t = self.open(ep).await?;
 
         // Wire boundary (A5-1-ER F1): since P2-BO-2 the driver keeps stored
@@ -309,17 +312,7 @@ impl TcpSegmentFetcher {
                 reason: format!("frame decode: {e}"),
             })?;
             if f.command == block_cmd {
-                if f.payload.len() < 80 {
-                    return Err(SyncError::FetchBlock {
-                        hash: format!("{hash}"),
-                        reason: format!("block reply too short ({} bytes)", f.payload.len()),
-                    });
-                }
-                let mut dec = Decoder::new(&f.payload);
-                return BlockHeader::decode(&mut dec).map_err(|e| SyncError::FetchBlock {
-                    hash: format!("{hash}"),
-                    reason: format!("header decode: {e}"),
-                });
+                return Ok(f.payload);
             }
             if f.command == reject_cmd {
                 return Err(SyncError::FetchBlock {
@@ -328,6 +321,65 @@ impl TcpSegmentFetcher {
                 });
             }
         }
+    }
+
+    /// One `getdata` round-trip for a single block; returns the first 80
+    /// bytes parsed as a [`BlockHeader`].
+    async fn fetch_block(&self, ep: &Endpoint, hash: BlockHash) -> Result<BlockHeader, SyncError> {
+        let payload = self.fetch_raw_block(ep, hash).await?;
+        if payload.len() < 80 {
+            return Err(SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: format!("block reply too short ({} bytes)", payload.len()),
+            });
+        }
+        let mut dec = Decoder::new(&payload);
+        BlockHeader::decode(&mut dec).map_err(|e| SyncError::FetchBlock {
+            hash: format!("{hash}"),
+            reason: format!("header decode: {e}"),
+        })
+    }
+
+    /// One `getdata` round-trip for a FULL block (P4-B1-F4 decision 4): the
+    /// same request as `fetch_block` (header-only reply), but the reply must
+    /// decode as a
+    /// complete [`Block`] (header + every tx, Core `CBlock` serialization —
+    /// `Block::decode` rejects trailing bytes and a zero tx count) and its
+    /// header must hash to the requested `hash`.
+    ///
+    /// This is the fetch a filtered block cannot be: a peer with a loaded
+    /// filter answers a `getdata` of a block with a `merkleblock` that never
+    /// carries a v3 type-6..10 tx (`RawTx::hidden_from_filtered_blocks`),
+    /// while a plain `block` reply carries everything. The caller proves the
+    /// block against a stored header with
+    /// [`rl_primitives::block::verify_full_block`].
+    pub async fn fetch_full_block(
+        &self,
+        ep: &Endpoint,
+        hash: BlockHash,
+    ) -> Result<Block, SyncError> {
+        let payload = self.fetch_raw_block(ep, hash).await?;
+        if payload.len() < 80 {
+            return Err(SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: format!("block reply too short ({} bytes)", payload.len()),
+            });
+        }
+        let mut dec = Decoder::new(&payload);
+        let block = Block::decode(&mut dec).map_err(|e| SyncError::FetchBlock {
+            hash: format!("{hash}"),
+            reason: format!("block decode: {e}"),
+        })?;
+        if block.header.hash() != hash {
+            return Err(SyncError::FetchBlock {
+                hash: format!("{hash}"),
+                reason: format!(
+                    "replied header {} does not hash to the requested block hash",
+                    block.header.hash().to_display_hex()
+                ),
+            });
+        }
+        Ok(block)
     }
 }
 
