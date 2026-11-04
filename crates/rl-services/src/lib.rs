@@ -487,8 +487,8 @@ impl ServiceClient {
             return Err(ServiceError::Disabled(Service::FiatPrice));
         }
         let url = format!(
-            "{COINGECKO_SIMPLE_PRICE}?ids={coin_id}&vs_currencies={}",
-            self.settings.fiat_currency
+            "{}?ids={coin_id}&vs_currencies={}",
+            self.endpoints.coingecko_simple_price, self.settings.fiat_currency
         );
         self.fetch_text(&url).await
     }
@@ -502,7 +502,8 @@ impl ServiceClient {
         if !self.settings.update_check {
             return Err(ServiceError::Disabled(Service::UpdateCheck));
         }
-        self.fetch_text(GITHUB_RELEASES_LATEST).await
+        self.fetch_text(&self.endpoints.github_releases_latest)
+            .await
     }
 
     /// Fetch an asset preview from the configured gateway.
@@ -736,9 +737,12 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         let marker = bytes[pos + 1];
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            // SOFn: length(2), precision(1), height(2 BE), width(2 BE).
-            let h = be16(&bytes[pos + 5..pos + 7]) as u32;
-            let w = be16(&bytes[pos + 7..pos + 9]) as u32;
+            // SOFn: length(2), precision(1), height(2 BE), width(2 BE). The
+            // loop only guarantees pos..pos+4; the SOFn payload runs to pos+8,
+            // so a truncated SOFn is a malformed header (`None`), never a panic.
+            let payload = bytes.get(pos + 5..pos + 9)?;
+            let h = be16(&payload[0..2]) as u32;
+            let w = be16(&payload[2..4]) as u32;
             return Some((w, h));
         }
         match marker {

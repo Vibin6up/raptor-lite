@@ -564,6 +564,60 @@ async fn update_info_off_and_failure() {
 }
 
 // ---------------------------------------------------------------------------
+// R note 2 (P4-B4-F1): the raw-body forms use the configured endpoints too
+// (`self.endpoints`, like `price()`/`update_info()`), so the `Endpoints`
+// test seam is real — a `with_endpoints` mock is hit, not the hard-coded const.
+
+#[tokio::test]
+async fn fiat_price_goes_through_the_configured_endpoint() {
+    // If `fiat_price` still used the hard-coded `COINGECKO_SIMPLE_PRICE`, the
+    // mock below would never be contacted (no network in tests) and this
+    // would error or hang; instead the request lands on the seam endpoint.
+    let m = start_router(vec![(
+        "/coingecko?ids=btc&vs_currencies=usd".into(),
+        200,
+        "application/json",
+        br#"{"btc":{"usd":12345}}"#.to_vec(),
+        0,
+        Cl::Actual,
+    )]);
+    let c =
+        ServiceClient::with_endpoints(None, ServicesSettings::default(), mock_endpoints(&m.base))
+            .unwrap();
+    let body = c.fiat_price("btc").await.expect("fiat_price hits the mock");
+    assert_eq!(body, r#"{"btc":{"usd":12345}}"#);
+    assert_eq!(
+        m.hit("/coingecko?ids=btc&vs_currencies=usd"),
+        1,
+        "the request went to `self.endpoints.coingecko_simple_price`, not the const"
+    );
+}
+
+#[tokio::test]
+async fn update_check_goes_through_the_configured_endpoint() {
+    // Same seam for the GitHub latest-release fetch: `update_check` reads
+    // `self.endpoints.github_releases_latest`, so the mock endpoint is hit.
+    let m = start_router(vec![(
+        "/github".into(),
+        200,
+        "application/json",
+        GITHUB_BODY.to_vec(),
+        0,
+        Cl::Actual,
+    )]);
+    let c =
+        ServiceClient::with_endpoints(None, ServicesSettings::default(), mock_endpoints(&m.base))
+            .unwrap();
+    let body = c.update_check().await.expect("update_check hits the mock");
+    assert_eq!(body, std::str::from_utf8(GITHUB_BODY).unwrap());
+    assert_eq!(
+        m.hit("/github"),
+        1,
+        "the request went to `self.endpoints.github_releases_latest`, not the const"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // decision 3: IPFS preview validation (magic bytes, caps, headers)
 
 #[tokio::test]
@@ -816,4 +870,164 @@ fn detect_format_and_dimensions_cover_the_four_rasters() {
         image_dimensions(ImageFormat::Webp, &webp_vp8x_header(300, 400)),
         Some((300, 400))
     );
+}
+
+// ---------------------------------------------------------------------------
+// P4-B4-R: image headers never panic on short data (every read is
+// bounds-checked; a short/inconsistent header is a graceful `None`).
+
+#[test]
+fn truncated_prefixes_of_valid_headers_never_panic() {
+    // Feed EVERY truncated prefix (length 0..=full) of a valid header; each
+    // must give a well-defined Option and never panic. This is the regression
+    // net for the 6-byte-JPEG out-of-range read in the SOFn branch.
+    let cases: [(ImageFormat, Vec<u8>, u32, u32); 4] = [
+        (ImageFormat::Png, png_header(100, 200), 100, 200),
+        (ImageFormat::Jpeg, jpeg_header(640, 480), 640, 480),
+        (ImageFormat::Gif, gif_header(32, 32), 32, 32),
+        (ImageFormat::Webp, webp_vp8x_header(300, 400), 300, 400),
+    ];
+    for (format, header, w, h) in cases {
+        for n in 0..=header.len() {
+            let prefix = &header[..n];
+            // Both reads must not panic on any prefix length.
+            let detected = detect_format(prefix);
+            let dims = image_dimensions(format, prefix);
+            if n == header.len() {
+                assert_eq!(detected, Some(format), "full {format:?} header detects");
+                assert_eq!(
+                    dims,
+                    Some((w, h)),
+                    "full {format:?} header carries its dimensions"
+                );
+            } else if n == 0 {
+                assert!(detected.is_none(), "empty body is not a raster");
+                assert!(dims.is_none(), "empty body has no dimensions");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn b4_r_six_byte_jpeg_is_a_graceful_error() {
+    // P4-B4-R's exact repro: a 6-byte body `FF D8 FF C0 00 00`. The SOFn branch
+    // used to read `bytes[pos+5..pos+9]` out of range and PANIC; now the read is
+    // bounds-checked and yields `None` → a graceful `NotARasterImage`.
+    let body = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x00];
+    // Pure functions: detected as JPEG (magic `FF D8 FF`) but no dimensions.
+    assert_eq!(detect_format(&body), Some(ImageFormat::Jpeg));
+    assert_eq!(
+        image_dimensions(ImageFormat::Jpeg, &body),
+        None,
+        "a truncated SOFn is None, never a panic"
+    );
+    // The wallet-facing preview fetch is a graceful error, not a crash.
+    let m = start_router(vec![(
+        "/jpg".into(),
+        200,
+        "image/jpeg",
+        body.to_vec(),
+        0,
+        Cl::Actual,
+    )]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    let err = c.fetch_preview("jpg").await.unwrap_err();
+    assert!(
+        matches!(err, ServiceError::NotARasterImage(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn jpeg_segment_length_past_the_end_is_a_graceful_error() {
+    // A JPEG whose (non-SOFn) segment declares a length that runs past the end
+    // of the body: the walker skips it (jumping past the buffer) and reports
+    // `None` — a short/inconsistent header, never a panic.
+    let mut v = vec![0xFF, 0xD8]; // SOI
+    v.extend_from_slice(&[0xFF, 0xE0]); // APP0 marker
+    v.extend_from_slice(&0x7FFFu16.to_be_bytes()); // length runs past EOF
+    v.extend_from_slice(&[0u8; 4]); // a few payload bytes, then the end
+    assert_eq!(detect_format(&v), Some(ImageFormat::Jpeg));
+    assert_eq!(
+        image_dimensions(ImageFormat::Jpeg, &v),
+        None,
+        "a segment length past the end is None, never a panic"
+    );
+    let m = start_router(vec![("/jpg".into(), 200, "image/jpeg", v, 0, Cl::Actual)]);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    let err = c.fetch_preview("jpg").await.unwrap_err();
+    assert!(
+        matches!(err, ServiceError::NotARasterImage(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_format_a_magic_only_header_is_a_graceful_not_raster_error() {
+    // P4-B4-R, for every accepted format: a body carrying the magic bytes but
+    // too short to hold dimensions is a graceful `Err(NotARasterImage)` at the
+    // public API — never a panic.
+    let png = png_header(1, 1);
+    let gif = gif_header(1, 1);
+    let wp = webp_vp8x_header(1, 1);
+    let cases: [(&str, ImageFormat, Vec<u8>); 4] = [
+        ("/short/png", ImageFormat::Png, png[..8].to_vec()),
+        (
+            "/short/jpg",
+            ImageFormat::Jpeg,
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x00],
+        ),
+        ("/short/gif", ImageFormat::Gif, gif[..6].to_vec()),
+        ("/short/wp", ImageFormat::Webp, wp[..12].to_vec()),
+    ];
+    let routes = cases
+        .iter()
+        .map(|(p, _f, b)| {
+            (
+                p.to_string(),
+                200u16,
+                "image/octet-stream",
+                b.clone(),
+                0usize,
+                Cl::Actual,
+            )
+        })
+        .collect();
+    let m = start_router(routes);
+    let c = ServiceClient::with_endpoints(
+        None,
+        ServicesSettings {
+            ipfs_gateway: m.base.clone(),
+            ipfs_previews: IpfsPreviews::On,
+            ..Default::default()
+        },
+        mock_endpoints(&m.base),
+    )
+    .unwrap();
+    for (path, format, _body) in cases {
+        let cid = path.trim_start_matches('/');
+        let err = c.fetch_preview(cid).await.unwrap_err();
+        assert!(
+            matches!(err, ServiceError::NotARasterImage(_)),
+            "{format:?}: a magic-only header must be Err(NotARasterImage), got {err:?}"
+        );
+    }
 }
