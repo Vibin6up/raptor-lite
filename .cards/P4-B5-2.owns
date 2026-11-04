@@ -1,0 +1,6 @@
+# P4-B5-2 — drafts expire and are re-checked; one unlock per send (Fable F13)
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/send_change.rs
+.cards/P4-B5-2.owns
+RETRY-NOTES-p4-drafts.md

@@ -2,7 +2,9 @@
 //!
 //! Every query row reads B1's ledger state. `history` and `tx_detail`
 //! walk the `transactions`/`utxos` tables; `futures` lists the ledger's
-//! unspent `FLAG_FUTURE_LOCKED` coins; `assets` is v0-empty (P4-B2);
+//! unspent `FLAG_FUTURE_LOCKED` coins; `assets` aggregates the ledger's
+//! unspent, live asset coins into one `AssetBalance` per asset id
+//! (P4-B2-1);
 //! `set_settings` persists into the shared `settings` table that
 //! [`crate::send::draft_send`] reads. Each operation opens a read-only
 //! [`Ledger`] on the wallet's WAL file (the per-op pattern from
@@ -26,7 +28,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Address;
 use crate::api::{
-    CoreError, FutureLock, HistoryQuery, ScriptView, Settings, TxDetail, TxStatus, TxSummary,
+    AssetBalance, CoreError, FutureLock, HistoryQuery, ScriptView, Settings, TxDetail, TxStatus,
+    TxSummary,
 };
 use crate::core::map_store;
 use crate::send::FEE_RATE_KEY;
@@ -643,14 +646,77 @@ pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), Cor
 }
 
 // ---------------------------------------------------------------------------
-// 536 — assets (v0: empty until P4-B2)
+// 536 — assets (P4-B2-1)
 
-/// The frozen `Core::assets` body (api.rs row 536): v0 returns nothing —
-/// asset balances arrive with P4-B2 (the ledger already records
-/// `FLAG_ASSET` coins for P4 to aggregate). Kept here so the row's
-/// rationale sits next to its siblings.
-pub(crate) fn assets() -> Vec<crate::api::AssetBalance> {
-    Vec::new()
+/// Base units per whole RTM coin (Core `COIN`); a unique asset's `nAmount`
+/// counts ids as `nAmount / COIN` (spec 06 unique-ID ranges).
+const COIN: i64 = 100_000_000;
+
+/// Per-asset holdings (api.rs row 536, spec 06): the ledger's unspent,
+/// live asset coins — exactly the selectable set (unspent rows in a live
+/// state, Fable F17) — aggregated into one [`AssetBalance`] per asset id:
+/// `balance` sums the base-unit amounts; a unique coin contributes the
+/// range `[unique_id, unique_id + amount / COIN)` and adjacent or
+/// overlapping ranges merge. `unique_ids` is the merged ranges as flat
+/// `[start, end, …]` pairs (end exclusive). `meta` stays `None` until
+/// P4-A3 resolves asset metadata. Rows flagged `FLAG_ASSET` whose transfer
+/// does not parse contribute nothing (no id to hold).
+pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
+    let _db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    let ledger = open_ledger(rt)?;
+    let views = ledger.selectable_utxos().map_err(map_ledger)?;
+
+    let mut balances: HashMap<String, i64> = HashMap::new();
+    let mut ranges: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    for v in views.iter().filter(|v| v.is_asset()) {
+        let (Some(asset_id), Some(amount)) = (v.asset_id.clone(), v.asset_amount) else {
+            continue;
+        };
+        let held = balances.entry(asset_id.clone()).or_insert(0);
+        *held = held.saturating_add(amount);
+        if let Some(id) = v.asset_unique_id {
+            let len = (amount / COIN).max(0) as u64;
+            ranges
+                .entry(asset_id)
+                .or_default()
+                .push((id, id.saturating_add(len)));
+        }
+    }
+
+    let mut ids: Vec<String> = balances.keys().cloned().collect();
+    ids.sort();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let merged = merge_unique_ranges(ranges.remove(&id).unwrap_or_default());
+        let mut unique_ids = Vec::with_capacity(merged.len() * 2);
+        for (s, e) in merged {
+            unique_ids.push(s);
+            unique_ids.push(e);
+        }
+        let balance = balances.remove(&id).unwrap_or(0);
+        out.push(AssetBalance {
+            asset_id: id,
+            meta: None,
+            balance,
+            unique_ids,
+        });
+    }
+    Ok(out)
+}
+
+/// Merge unique-id ranges `[start, end)` (spec 06): adjacent (`start ==
+/// end`) or overlapping ranges fold into one; the result is ascending and
+/// disjoint.
+fn merge_unique_ranges(mut rs: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    rs.sort_by_key(|(s, _)| *s);
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(rs.len());
+    for (s, e) in rs {
+        match merged.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    merged
 }
 
 // ---------------------------------------------------------------------------

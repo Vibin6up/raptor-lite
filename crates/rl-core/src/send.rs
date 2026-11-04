@@ -7,11 +7,22 @@
 //! and the builder's inputs with their key paths. A future request is a
 //! typed refusal (futures arrive in P4).
 //!
-//! [`prepare_confirm`] unlocks with the supplied password (the "unlock
-//! check" — a wrong password is the frozen `WrongPassword`), removes the
-//! draft, signs through the B3-1 builder, re-verifies with
-//! `verify_signed`, and hands the signed tx to the caller, which then
+//! [`prepare_confirm`] is the sign half of the "unlock check": the
+//! [`crate::api::Core::confirm`] wrapper authenticates the password ONCE
+//! (Fable F13 — one KDF run per send; a wrong password is the frozen
+//! `WrongPassword`) and `prepare_confirm` reuses the loaded keychain
+//! instead of re-running the KDF. Before signing it re-reads the ledger
+//! (F13 staleness): every input must still be selectable — unspent, live,
+//! not spent by another tx nor held by our own unmined broadcast (P3-H5).
+//! It then removes the draft, signs through the B3-1 builder, re-verifies
+//! with `verify_signed`, and hands the signed tx to the caller, which then
 //! broadcasts it through the runtime's [`crate::broadcast::Broadcaster`].
+//!
+//! Drafts expire `DRAFT_TTL_SECS` after creation (F13): an expired id is
+//! refused as `UnknownDraft` and its reserved change index is released.
+//! Change indexes are reserved per draft IN MEMORY: two drafts made before
+//! either confirm take different indexes (the persisted counter only
+//! advances when a confirm persists its change).
 //!
 //! v0 key-path mapping: inputs are matched against addresses derived from
 //! the unlocked keychain (scan window = stored `addresses` rows + gap). A
@@ -42,6 +53,52 @@ const SCAN_GAP: u32 = 20;
 /// with the frozen `set_settings` row; `None`/absent = preset default).
 pub(crate) const FEE_RATE_KEY: &str = "settings/fee_rate";
 
+/// A draft is valid for ten minutes from creation (Fable F13): while it
+/// sits unconfirmed its inputs can move under it — a spend by another tx,
+/// our own unmined broadcast (the P3-H5 hold), a confirmation. An expired
+/// id is refused as `UnknownDraft`, and the change index the draft
+/// reserved is released so a fresh draft can take it again.
+pub(crate) const DRAFT_TTL_SECS: i64 = 600;
+
+/// Unit-test override for [`DRAFT_TTL_SECS`] (`-1` = use the constant).
+/// A unit test cannot wait ten minutes; with `0` a draft is expired the
+/// moment it is looked up. Integration tests never touch it.
+static DRAFT_TTL_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+
+/// The TTL in force right now (the test override, else the constant).
+fn draft_ttl_secs() -> i64 {
+    match DRAFT_TTL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        t if t >= 0 => t,
+        _ => DRAFT_TTL_SECS,
+    }
+}
+
+/// Unix seconds now (clock skew → 0; a timestamp, never a secret).
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Remove every expired draft, releasing the change indexes they reserved.
+/// Returns how many were removed. Called before a draft lookup
+/// (`Core::confirm`) and before a fresh reservation (`draft_send`).
+pub(crate) fn purge_expired_drafts(rt: &mut CoreRuntime) -> usize {
+    let now = now_unix_secs();
+    let ttl = draft_ttl_secs();
+    let expired: Vec<DraftId> = rt
+        .drafts
+        .iter()
+        .filter(|(_, d)| now.saturating_sub(d.created_at) >= ttl)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in &expired {
+        rt.drafts.remove(id);
+    }
+    expired.len()
+}
+
 /// A stored draft awaiting `confirm`: exactly what the B3-1 builder needs.
 #[derive(Debug)]
 pub(crate) struct StoredDraft {
@@ -55,6 +112,9 @@ pub(crate) struct StoredDraft {
     /// a crash after broadcast must not lose the change, and a rescan or a
     /// restored wallet can only record change for addresses it has a row for.
     pub change: Option<(u32, String)>,
+    /// Unix seconds the draft was made (Fable F13 expiry — a timestamp,
+    /// never a secret; AGENTS rule 8).
+    pub created_at: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -80,6 +140,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     if req.future.is_some() {
         return Err(CoreError::Other("futures arrive in P4".into()));
     }
+    // Fable F13: release the change indexes held by expired drafts before
+    // reserving a fresh one (an expired draft never signs, so its index is
+    // free again).
+    purge_expired_drafts(rt);
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
 
@@ -123,7 +187,21 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // `rt.gap.next_address_index(true)`, which is the END of the scan window,
     // so the old code paid one index outside the window, an address that is
     // never persisted, and whose change a rescan/restore cannot record.
-    let change_index = crate::wallet_runtime::next_internal_index(db)?;
+    // Fable F13: reserved PER DRAFT IN MEMORY — two drafts made before
+    // either confirm used to take the same index (the persisted counter only
+    // advances when a confirm persists its change). A draft holds its index
+    // until it is confirmed (the counter then covers it) or expires
+    // (`purge_expired_drafts` releases it).
+    let base_index = crate::wallet_runtime::next_internal_index(db)?;
+    let reserved: std::collections::BTreeSet<u32> = rt
+        .drafts
+        .values()
+        .filter_map(|d| d.change.as_ref().map(|(idx, _)| *idx))
+        .collect();
+    let mut change_index = base_index;
+    while reserved.contains(&change_index) {
+        change_index += 1;
+    }
     let sel = coinselect::select(&coins, req.amount_sats, rate, Some(change_index))
         .map_err(map_select)?;
 
@@ -219,6 +297,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             inputs: inputs.clone(),
             outputs: outputs.clone(),
             change: change_info,
+            created_at: now_unix_secs(),
         },
     );
 
@@ -361,17 +440,40 @@ fn keymap(
 // ---------------------------------------------------------------------------
 // 567 — confirm (the sign half; the broadcast half lives in api.rs)
 
-/// Unlock with `password`, remove the draft, sign and re-verify it.
-/// Leaves the runtime unlocked (the caller broadcasts next).
-pub(crate) fn prepare_confirm(
-    rt: &mut CoreRuntime,
-    draft: DraftId,
-    password: &[u8],
-) -> Result<RawTx, CoreError> {
-    // The unlock check: a wrong password is the frozen `WrongPassword`
-    // (load_vault authenticates every time, even when already unlocked).
-    rt.unlock(password)?;
+/// Sign half of `confirm` (the broadcast half lives in api.rs). The
+/// caller has authenticated ONCE already (Fable F13 — one KDF run per
+/// send), so this does not re-unlock: it reuses the loaded keychain.
+/// Before signing it re-reads the ledger (F13 staleness): every input
+/// must still be selectable — unspent, live, and not spent by another tx
+/// nor held by our own unmined broadcast (P3-H5) — otherwise the draft is
+/// dropped (a stale draft can never become valid) with
+/// `Other("draft is stale: inputs changed")`. Leaves the runtime unlocked
+/// (the caller broadcasts next).
+pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<RawTx, CoreError> {
     let stored = rt.drafts.remove(&draft).ok_or(CoreError::UnknownDraft)?;
+    // Fable F13 staleness re-check, BEFORE signing: re-read the ledger on
+    // the same WAL file (read-only open; the handle is dropped before any
+    // write path, as in `draft_send`). `selectable_utxos` is the exact
+    // filter the draft was built from: a coin a later tx holds is an
+    // orphan to consensus, a foreign pending coin is one peer's word, an
+    // own unmined broadcast's hold marks its inputs spent.
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    let ledger = Ledger::open(db.path(), rt.params)
+        .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+    let selectable = ledger
+        .selectable_utxos()
+        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
+    drop(ledger);
+    for input in &stored.inputs {
+        let live = selectable
+            .iter()
+            .any(|v| v.txid == input.outpoint.txid && v.vout == input.outpoint.vout);
+        if !live {
+            // The draft is already removed: it can never confirm, and its
+            // reserved change index is released with it.
+            return Err(CoreError::Other("draft is stale: inputs changed".into()));
+        }
+    }
     let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
 
     let prevouts: Vec<PrevOut> = stored
@@ -548,6 +650,207 @@ mod tests {
                 ),
                 "unexpected error: {e:?}"
             );
+            core.shutdown().await;
+        }
+    }
+
+    /// Fable F13: draft expiry — unit-level (the TTL override makes drafts
+    /// expire immediately; an integration test cannot wait ten minutes).
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    mod f13 {
+        use super::*;
+        use crate::api::Draft;
+        use rl_primitives::hash::Hash160;
+        use rl_store::VaultSecrets;
+        use rl_store::vault::KdfParams;
+        use std::sync::atomic::Ordering;
+
+        /// One RTM in satoshi.
+        const RTM: u64 = 100_000_000;
+
+        /// Test-only KDF cost profile (the memory ceiling, one pass): the
+        /// production profile (t = 3) would make every unlock in this test
+        /// take several seconds. The production constants stay untouched.
+        const TEST_KDF: KdfParams = KdfParams {
+            m_kib: 262_144,
+            t: 1,
+            p: 1,
+        };
+
+        fn fresh_dir(tag: &str) -> PathBuf {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let d = std::env::temp_dir()
+                .join(format!("rl-send-f13-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        fn ledger_path(data_dir: &std::path::Path) -> PathBuf {
+            data_dir.join("regtest").join("wallets").join("w.sqlite")
+        }
+
+        /// A synthetic funding tx paying `addr` (P2PKH) — feeds the ledger
+        /// without a node.
+        fn funding_tx(addr: &Address, amount_sats: u64) -> RawTx {
+            let h160 = match addr {
+                Address::P2pkh(h) => *h,
+                other => panic!("P2PKH-only test: {other:?}"),
+            };
+            let mut script = vec![0x76u8, 0xa9, 0x14];
+            script.extend_from_slice(h160.as_bytes());
+            script.push(0x88);
+            script.push(0xac);
+            RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![TxOut {
+                    value: amount_sats,
+                    script,
+                }],
+                nlocktime: 0,
+                extra_payload: vec![],
+            }
+        }
+
+        /// Record a funding tx in the ledger as mined at height 100.
+        fn feed_mined_funding(data_dir: &std::path::Path, addr: &Address, amount_sats: u64) {
+            let funding = funding_tx(addr, amount_sats);
+            let path = ledger_path(data_dir);
+            let mut ledger = Ledger::open(&path, Params::REGTEST)
+                .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: funding.clone(),
+                    height: 100,
+                    block_hash: Hash256::of(b"f13-block"),
+                })
+                .unwrap_or_else(|e| panic!("apply Mined: {e}"));
+            ledger
+                .apply(&LedgerEvent::Tip {
+                    height: 100,
+                    pow_verified_through: 100,
+                    chainlocked_height: None,
+                })
+                .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+        }
+
+        /// Start a Core, create the wallet, re-store its vault under the
+        /// test-only KDF cost profile (so the unlocks below are fast) and
+        /// unlock it. Returns the core + data dir.
+        async fn start_unlocked(tag: &str) -> (Core, PathBuf) {
+            let dir = fresh_dir(tag);
+            let core = Core::start(CoreConfig {
+                data_dir: dir.clone(),
+                network: Chain::Regtest,
+                peer_limit: 8,
+                socks5: None,
+                electrum_enabled: false,
+                electrum_servers: vec![],
+                paranoid: false,
+            })
+            .unwrap_or_else(|e| panic!("Core::start: {e}"));
+            let info = core
+                .create_wallet(CreateWallet {
+                    name: "w".into(),
+                    password: SecretString::new("pw".to_string()),
+                    passphrase: None,
+                })
+                .await
+                .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+            let words = info
+                .words
+                .clone()
+                .unwrap_or_else(|| panic!("create_wallet returned no words"));
+            {
+                let db =
+                    WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+                db.store_vault_with_params(
+                    b"pw",
+                    &VaultSecrets::new(words.join(" "), "", Vec::new()),
+                    &TEST_KDF,
+                )
+                .unwrap_or_else(|e| panic!("re-store vault: {e}"));
+            }
+            core.unlock(SecretString::new("pw".to_string()))
+                .await
+                .unwrap_or_else(|e| panic!("unlock: {e}"));
+            (core, dir)
+        }
+
+        fn foreign_addr() -> Address {
+            Address::p2pkh(Hash160::of(&[0xAB_u8; 20]))
+        }
+
+        fn send_req(to: Address, amount_sats: u64) -> SendRequest {
+            SendRequest {
+                to,
+                amount_sats,
+                label: None,
+                fee_rate_sats_per_vb: None,
+                future: None,
+            }
+        }
+
+        /// The draft's change address (the last output when a change
+        /// output was built) — equal addresses mean equal change indexes.
+        fn change_addr(d: &Draft) -> Address {
+            d.outputs
+                .last()
+                .and_then(|o| o.address.clone())
+                .expect("draft has a change output")
+        }
+
+        /// A draft older than the TTL is refused with `UnknownDraft`, and
+        /// the change index it reserved is released: the next draft takes
+        /// it again (the same change address).
+        #[tokio::test]
+        async fn expired_draft_is_refused_and_releases_its_index() {
+            let (core, dir) = start_unlocked("expired").await;
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 2 * RTM);
+
+            // Immediate expiry: a draft is stale the moment it is looked up.
+            DRAFT_TTL_OVERRIDE.store(0, Ordering::Relaxed);
+            let to = foreign_addr();
+            let d1 = core
+                .draft_send(send_req(to.clone(), RTM))
+                .await
+                .unwrap_or_else(|e| panic!("draft_send: {e}"));
+            // Confirm on the expired draft is `UnknownDraft` (the purge
+            // runs before the lookup, after the password check).
+            let e = core
+                .confirm(d1.id, SecretString::new("pw".to_string()))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, CoreError::UnknownDraft),
+                "an expired draft must be refused: {e:?}"
+            );
+            // The expired draft released its reserved index: the next
+            // draft takes it again (the same change address, since the
+            // counter was never persisted).
+            let d2 = core
+                .draft_send(send_req(to.clone(), RTM))
+                .await
+                .unwrap_or_else(|e| panic!("draft_send: {e}"));
+            assert_eq!(
+                change_addr(&d1),
+                change_addr(&d2),
+                "an expired draft must release its reserved change index"
+            );
+            // Restore the default TTL for any later test in this binary.
+            DRAFT_TTL_OVERRIDE.store(-1, Ordering::Relaxed);
             core.shutdown().await;
         }
     }
