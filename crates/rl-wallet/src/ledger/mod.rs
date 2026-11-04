@@ -59,7 +59,7 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{FutureTx, RawTx, TxOut, Txid};
+use rl_primitives::tx::{AssetTransfer, FutureTx, RawTx, TxOut, Txid};
 use rl_store::WalletDb;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -250,6 +250,13 @@ pub struct UtxoView {
     /// Present when the coin is an asset-transfer output: the asset id
     /// (txid hex, display order, of the creating NewAsset tx).
     pub asset_id: Option<String>,
+    /// Present when the coin is an asset-transfer output: the held amount
+    /// in base units (`CAssetTransfer.nAmount`; the output itself carries
+    /// 0 RTM, spec 06).
+    pub asset_amount: Option<i64>,
+    /// Present when the coin is a unique asset output: the first unique id
+    /// held (the range is `[id, id + nAmount / COIN)`, spec 06).
+    pub asset_unique_id: Option<u64>,
 }
 
 impl UtxoView {
@@ -331,17 +338,20 @@ fn output_address(script: &[u8], params: &Params) -> Option<String> {
 }
 
 /// Coin flags for output `vout` of `tx` (PLAN §6.3 coin flags):
-/// [`FLAG_ASSET`] on asset-transfer outputs (with the asset id recorded)
-/// and [`FLAG_FUTURE_LOCKED`] on a type-7 payload's designated lock output
+/// [`FLAG_ASSET`] on asset-transfer outputs (with the full
+/// [`AssetTransfer`] recorded — id, amount, unique id) and
+/// [`FLAG_FUTURE_LOCKED`] on a type-7 payload's designated lock output
 /// (spec 05 §3.5). A malformed type-7 payload marks nothing — it cannot
-/// lock anything, so no output is FutureLocked.
-fn output_flags(tx: &RawTx, vout: usize, out: &TxOut) -> (u32, Option<String>) {
+/// lock anything, so no output is FutureLocked. An output that looks like
+/// an asset script but whose transfer does not parse gets the flag without
+/// the data (the row stays out of asset balances until it can be read).
+fn output_flags(tx: &RawTx, vout: usize, out: &TxOut) -> (u32, Option<AssetTransfer>) {
     let s = Script::new(out.script.clone());
     let mut flags = 0u32;
-    let mut asset_id = None;
+    let mut transfer: Option<AssetTransfer> = None;
     if s.is_asset_script() {
         flags |= FLAG_ASSET;
-        asset_id = s.asset_transfer().ok().map(|t| t.asset_id);
+        transfer = s.asset_transfer().ok();
     }
     if tx.tx_type == TX_TYPE_FUTURE
         && let Ok(f) = FutureTx::decode(&mut Decoder::new(&tx.extra_payload))
@@ -349,7 +359,7 @@ fn output_flags(tx: &RawTx, vout: usize, out: &TxOut) -> (u32, Option<String>) {
     {
         flags |= FLAG_FUTURE_LOCKED;
     }
-    (flags, asset_id)
+    (flags, transfer)
 }
 
 fn decode_tx(raw: &[u8]) -> Result<RawTx, LedgerError> {
@@ -380,6 +390,8 @@ type UtxoListRow = (
     Option<i64>,
     u32,
     Option<String>,
+    Option<i64>,
+    Option<i64>,
 );
 
 /// A stored `transactions` row, as read before an update.
@@ -425,11 +437,14 @@ impl Ledger {
     }
 
     /// Open an existing ledger, migrating forward if needed and restoring
-    /// the persisted chain context.
+    /// the persisted chain context. Pre-v3 asset rows are back-filled from
+    /// their stored raw tx (migration v3 added the columns as `NULL`).
     pub fn open(path: impl AsRef<std::path::Path>, params: Params) -> Result<Self, LedgerError> {
         let db = WalletDb::open(path)?;
         let chain = load_chain(&db)?;
-        Ok(Self { db, params, chain })
+        let ledger = Self { db, params, chain };
+        backfill_asset_rows(ledger.db.conn())?;
+        Ok(ledger)
     }
 
     /// The underlying store (for other wallet modules that own their tables).
@@ -543,6 +558,8 @@ impl Ledger {
                 spent_by: None,
                 flags,
                 asset_id: None,
+                asset_amount: None,
+                asset_unique_id: None,
             };
             let tip = self.chain.tip_height;
             // Unmined coins settle by tx state; mined coins first check the
@@ -747,7 +764,7 @@ impl Ledger {
     /// [`Ledger::utxos`] and [`Ledger::selectable_utxos`].
     fn utxo_rows(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
         let mut stmt = conn.prepare(
-            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id
+            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id, asset_amount, asset_unique_id
              FROM utxos ORDER BY txid, vout",
         )?;
         let raw: Vec<UtxoListRow> = stmt
@@ -764,6 +781,8 @@ impl Ledger {
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -780,6 +799,8 @@ impl Ledger {
             spent_vin,
             flags,
             asset_id,
+            asset_amount,
+            asset_unique_id,
         ) in raw
         {
             let spent_by = match (spent_txid, spent_vin) {
@@ -798,6 +819,10 @@ impl Ledger {
                 spent_by,
                 flags,
                 asset_id,
+                asset_amount,
+                // `CHECK (asset_unique_id IS NULL OR asset_unique_id >= 0)`
+                // makes the widening safe.
+                asset_unique_id: asset_unique_id.map(|u| u as u64),
             });
         }
         Ok(rows)
@@ -1403,6 +1428,57 @@ fn hash_from_bytes(b: Vec<u8>, what: &str) -> Result<Txid, LedgerError> {
     }
 }
 
+/// Back-fill `asset_amount` / `asset_unique_id` on asset rows predating
+/// migration v3 (P4-B2-1): migration v3 adds both columns as `NULL`, and
+/// receiving fills them from now on ([`upsert_incoming_utxos`]). A pre-v3
+/// row is read back from its stored raw tx and re-parsed. A row whose raw
+/// is missing or does not decode fails the open — the ledger never keeps
+/// an asset balance it cannot re-derive from its own data. No-op when
+/// there is nothing to fill (the fresh-wallet case).
+fn backfill_asset_rows(conn: &Connection) -> Result<(), LedgerError> {
+    let pending: Vec<(Vec<u8>, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT txid, vout FROM utxos
+             WHERE asset_id IS NOT NULL AND asset_amount IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (txid_bytes, vout) in pending {
+        let txid = hash_from_bytes(txid_bytes, "utxos.txid")?;
+        let raw: Vec<u8> = conn
+            .query_row(
+                "SELECT raw FROM transactions WHERE txid = ?1",
+                params![txid.as_bytes().to_vec()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| LedgerError::Corrupt(format!("tx {txid} has no stored raw")))?;
+        let tx = RawTx::decode(&mut Decoder::new(&raw))
+            .map_err(|e| LedgerError::Corrupt(format!("tx {txid} raw does not decode: {e}")))?;
+        let out = tx
+            .outputs
+            .get(vout as usize)
+            .ok_or_else(|| LedgerError::Corrupt(format!("tx {txid} has no output {vout}")))?;
+        let t = Script::new(out.script.clone())
+            .asset_transfer()
+            .map_err(|e| {
+                LedgerError::Corrupt(format!("tx {txid}:{vout} is not an asset output: {e}"))
+            })?;
+        conn.execute(
+            "UPDATE utxos SET asset_amount = ?3, asset_unique_id = ?4
+             WHERE txid = ?1 AND vout = ?2",
+            params![
+                txid.as_bytes().to_vec(),
+                vout,
+                t.amount,
+                t.unique_id.map(|u| u as i64)
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn load_tx_row(conn: &Connection, txid: &Txid) -> Result<Option<TxRow>, LedgerError> {
     let row: Option<(String, i64)> = conn
         .query_row(
@@ -1497,7 +1573,7 @@ fn upsert_incoming_utxos(
         let Some(addr) = output_address(&out.script, params) else {
             continue;
         };
-        let (flags, asset_id) = output_flags(tx, vout, out);
+        let (flags, transfer) = output_flags(tx, vout, out);
         let known: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
@@ -1505,8 +1581,8 @@ fn upsert_incoming_utxos(
         )?;
         if known {
             conn.execute(
-                "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id)
-                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
+                "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     tx.txid().as_bytes().to_vec(),
                     vout as i64,
@@ -1515,7 +1591,9 @@ fn upsert_incoming_utxos(
                     status.db(),
                     flags as i64,
                     is_coinbase,
-                    asset_id
+                    transfer.as_ref().map(|t| t.asset_id.clone()),
+                    transfer.as_ref().map(|t| t.amount),
+                    transfer.as_ref().and_then(|t| t.unique_id.map(|u| u as i64)),
                 ],
             )?;
         }
@@ -1537,7 +1615,7 @@ fn upsert_mined_utxos(
         let Some(addr) = output_address(&out.script, params) else {
             continue;
         };
-        let (flags, asset_id) = output_flags(tx, vout, out);
+        let (flags, transfer) = output_flags(tx, vout, out);
         let known: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
@@ -1545,8 +1623,8 @@ fn upsert_mined_utxos(
         )?;
         if known {
             conn.execute(
-                "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', ?6, ?7, ?8)
+                "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(txid, vout) DO UPDATE SET status = 'Confirmed', height = excluded.height
                  WHERE utxos.status IN ('Unverified', 'Pending', 'Instant')",
                 params![
@@ -1557,7 +1635,9 @@ fn upsert_mined_utxos(
                     height as i64,
                     flags as i64,
                     is_coinbase,
-                    asset_id
+                    transfer.as_ref().map(|t| t.asset_id.clone()),
+                    transfer.as_ref().map(|t| t.amount),
+                    transfer.as_ref().and_then(|t| t.unique_id.map(|u| u as i64)),
                 ],
             )?;
         }

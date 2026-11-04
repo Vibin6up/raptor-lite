@@ -313,6 +313,8 @@ fn coin_from_utxo_view_lifts_ledger_row() {
         spent_by: None,
         flags: FLAG_FROZEN,
         asset_id: None,
+        asset_amount: None,
+        asset_unique_id: None,
     };
     let c: Coin = (&view).into();
     assert_eq!(c.outpoint.txid, Txid::from_stored([9; 32]));
