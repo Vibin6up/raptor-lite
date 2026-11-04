@@ -47,7 +47,8 @@ pub enum MempoolEvent {
     /// A full tx arrived (the `getdata` answer to an announced inv).
     /// `peers` is the cumulative set of distinct peers that delivered this
     /// tx — one entry means it is still [`TxConfirmState::Unverified`],
-    /// two or more mean the relay is independently confirmed.
+    /// two or more mean the relay is independently confirmed (different
+    /// /16s when the watcher has the peers' networks, F17's rest).
     Seen {
         /// The transaction as delivered.
         tx: RawTx,
@@ -79,8 +80,9 @@ pub enum MempoolEvent {
 pub enum TxConfirmState {
     /// Seen unconfirmed from exactly one peer — any peer could be lying.
     Unverified,
-    /// Two or more distinct peers relayed it — the relay is confirmed,
-    /// but it is not "Instant" (no verified lock).
+    /// Two or more distinct peers in different /16 networks relayed it
+    /// (PLAN §5.9; F17's rest, P4-A2-4) — the relay is confirmed, but it
+    /// is not "Instant" (no verified lock).
     Verified,
     /// A verified isdlock covers it — "Instant".
     Instant,
@@ -219,6 +221,13 @@ pub struct MempoolWatcher<P: MempoolPeer> {
     want_tx: Vec<HashSet<Hash256>>,
     /// Per peer: lock hashes already `getdata`'d.
     want_lock: Vec<HashSet<Hash256>>,
+    /// Per peer: the /16 network key of its endpoint (`sixteen_key` of
+    /// the host: IPv4/IPv6 first two octets, a hostname its own network)
+    /// — F17's rest (P4-A2-4). `None` when the caller gave no endpoints:
+    /// the legacy rule (any two distinct peers) then applies, so a caller
+    /// that KNOWS the endpoints must call
+    /// [`Self::with_peer_networks`] or the /16 gate silently does not run.
+    peer_networks: Option<Vec<u64>>,
 }
 
 impl<P: MempoolPeer> MempoolWatcher<P> {
@@ -241,6 +250,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             mined_at: HashMap::new(),
             want_tx: (0..n).map(|_| HashSet::new()).collect(),
             want_lock: (0..n).map(|_| HashSet::new()).collect(),
+            peer_networks: None,
         }
     }
 
@@ -274,6 +284,61 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
     /// on and a lock arrives).
     pub fn with_verifier(&mut self, v: Box<dyn LockVerifier>) {
         self.verifier = Some(v);
+    }
+
+    /// Give the watcher each peer's /16 network key, in peer-index order —
+    /// F17's rest (P4-A2-4). With keys set, the second-relay upgrade to
+    /// `Verified` fires only when the relaying peers sit in DIFFERENT /16s:
+    /// two peers in one /16 are one observer (one operator, one datacenter)
+    /// and cannot fake a second relay. Keys come from
+    /// `rl_p2p::peer::manager::sixteen_key` on each endpoint's host (IPv4/
+    /// IPv6: first two octets; a hostname is its own network). A peer whose
+    /// index has no key has an UNKNOWN /16 and can never establish the
+    /// diversity on its own.
+    ///
+    /// Without this call the legacy rule (any two distinct peers) applies —
+    /// a caller that knows the endpoints MUST call it (the live mempool
+    /// phase does, from the endpoints it dialed).
+    pub fn with_peer_networks(&mut self, networks: Vec<u64>) {
+        self.peer_networks = Some(networks);
+    }
+
+    /// Whether any two of `delivered` sit in different /16 networks (F17
+    /// rest, P4-A2-4). Without keys (`None`) the legacy rule applies —
+    /// any two distinct peers suffice.
+    fn different_networks(nets: Option<&[u64]>, delivered: &BTreeSet<usize>) -> bool {
+        let Some(nets) = nets else {
+            return true;
+        };
+        let mut first: Option<u64> = None;
+        for &q in delivered {
+            if let Some(net) = nets.get(q).copied() {
+                match first {
+                    None => first = Some(net),
+                    Some(f) if f != net => return true,
+                    Some(_) => {}
+                }
+            }
+            // a peer without a key has an unknown /16 and proves nothing
+        }
+        false
+    }
+
+    /// Would a delivery from peer `p` upgrade `txid` to `Verified` under
+    /// the /16 rule (F17 rest, P4-A2-4)? Computed BEFORE the `tracked`
+    /// entry's mutable borrow, which would overlap this read. Only
+    /// meaningful while the tx is `Unverified` and `p` has not delivered
+    /// it yet; anything else never upgrades.
+    fn upgrade_would_differ(&self, txid: &Hash256, p: usize) -> bool {
+        let Some(t) = self.tracked.get(txid) else {
+            return false; // first delivery: nothing to upgrade
+        };
+        if t.state != TxConfirmState::Unverified || t.peers.contains(&p) {
+            return false;
+        }
+        let mut joined = t.peers.clone();
+        joined.insert(p);
+        Self::different_networks(self.peer_networks.as_deref(), &joined)
     }
 
     /// Send `mempool` to every live peer (PLAN §5.9: after `filterload`).
@@ -452,6 +517,12 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             }
             return;
         }
+        // F17's rest (P4-A2-4): does this delivery establish a
+        // different-/16 relay pair? Decided BEFORE the entry borrow below
+        // (it reads `tracked` + `peer_networks`, which the mutable borrow
+        // would overlap). Only matters when the tx is already
+        // `Unverified` and `p` is a NEW deliverer.
+        let would_differ = self.upgrade_would_differ(&txid, p);
         match self.tracked.entry(txid) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
                 let t = e.get_mut();
@@ -462,12 +533,19 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                 // noise (Core re-relays on the next trickle window).
                 let fresh = t.peers.insert(p);
                 if fresh && t.state == TxConfirmState::Unverified && t.peers.len() >= 2 {
-                    // The second distinct peer upgraded it (PLAN §5.9).
-                    t.state = TxConfirmState::Verified;
-                    events.push(MempoolEvent::Seen {
-                        tx,
-                        peers: t.peers.iter().copied().collect(),
-                    });
+                    // The second distinct peer upgraded it (PLAN §5.9) —
+                    // under F17's rest (P4-A2-4) ONLY when the relaying
+                    // peers sit in different /16s (`would_differ`). A
+                    // same-/16 second delivery changes nothing observable:
+                    // the state stays Unverified and no event fires (a
+                    // later delivery from a different /16 still upgrades).
+                    if would_differ {
+                        t.state = TxConfirmState::Verified;
+                        events.push(MempoolEvent::Seen {
+                            tx,
+                            peers: t.peers.iter().copied().collect(),
+                        });
+                    }
                 }
             }
             std::collections::hash_map::Entry::Vacant(e) => {
