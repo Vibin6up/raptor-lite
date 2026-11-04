@@ -7,6 +7,7 @@
 //! reviewed by both lanes.
 
 pub mod api;
+pub mod asset_meta;
 pub mod broadcast;
 mod core;
 pub mod events;
@@ -77,6 +78,11 @@ pub use rl_primitives::address::Address;
 pub use rl_primitives::block::BlockHash;
 pub use rl_primitives::network::{Chain, Params};
 pub use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
+
+/// The asset metadata source (P4-A3, PLAN §6.8): which ladder rung —
+/// the proven NewAsset payload (`Verified`), an explorer reply
+/// (`Unverified`) or nothing (`Raw`) — produced a cached row.
+pub use crate::asset_meta::MetaSource;
 
 /// v0 xpub read (the `rl-cli xpub` path): one additive free function outside
 /// the frozen `Core` impl — it finds the wallet in `data_dir`, opens it

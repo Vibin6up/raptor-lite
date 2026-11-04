@@ -676,13 +676,31 @@ impl Core {
     /// units; for unique assets each coin contributes the range
     /// `[unique_id, unique_id + amount/COIN)` and adjacent or overlapping
     /// ranges merge (`unique_ids` is the merged ranges as flat
-    /// `[start, end, …]` pairs, end exclusive). `meta` stays `None` until
-    /// P4-A3 resolves asset metadata.
+    /// `[start, end, …]` pairs, end exclusive). `meta` is filled from the
+    /// resolver's cache (P4-A3); `None` for an asset with no resolved
+    /// row.
     pub async fn assets(&self) -> Vec<AssetBalance> {
         match crate::core::with_runtime(|rt| crate::queries::assets(rt)) {
             Ok(list) => list,
             Err(CoreError::NoWallet) => Vec::new(),
             Err(e) => panic!("assets failed (ledger data): {e}"),
+        }
+    }
+
+    /// The cached source of one asset's metadata (P4-A3, PLAN §6.8):
+    /// which ladder rung — the proven NewAsset payload (`Verified`), an
+    /// explorer reply (`Unverified`) or nothing (`Raw`) — produced the
+    /// row for the id; `None` when the wallet has no resolved row for it.
+    ///
+    /// `draft_asset_send` (P4-B3-2) consumes this: an asset send is
+    /// refused unless the source is `Verified` — sending an asset stays
+    /// disabled until its decimals come from a verified source
+    /// (PLAN §6.8).
+    pub async fn asset_meta_source(&self, asset_id: &str) -> Option<crate::asset_meta::MetaSource> {
+        match crate::core::with_runtime(|rt| crate::queries::asset_meta_source(rt, asset_id)) {
+            Ok(v) => v,
+            Err(CoreError::NoWallet) => None,
+            Err(e) => panic!("asset_meta_source failed (ledger data): {e}"),
         }
     }
 
