@@ -6,7 +6,8 @@
 //! contract is: what the predicates return and what `asset_transfer` yields
 //! (`CAssetTransfer`, spec 06).
 
-use crate::encoding::{DecodeError, Decoder};
+use crate::encoding::{DecodeError, Decoder, Encodable, Encoder};
+use crate::hash::Hash160;
 use crate::tx::AssetTransfer;
 
 /// A script (raw op-bytes) — `scriptPubKey` or `scriptSig` content.
@@ -97,7 +98,8 @@ impl Script {
     /// the output of Core `IsAssetScript(int &nIndex)`
     /// (src/script/script.cpp @458a069): `Some(30)` for the short-push
     /// layout (`OP_ASSET_ID <len> "rtm" <payload>`, marker at bytes 27..30),
-    /// `Some(31)` for the `PUSHDATA1 0x4d` layout (marker at bytes 28..31),
+    /// `Some(31)` for the `PUSHDATA1 (0x4c)` layout (marker at bytes
+    /// 28..31),
     /// `None` otherwise.
     fn asset_script_index(&self) -> Option<usize> {
         if self.0.len() > 31 && self.0[25] == 0xBC {
@@ -141,6 +143,60 @@ impl Script {
             unique_id,
             amount,
         })
+    }
+
+    /// Build the asset transfer script paying `h` (P2PKH) for `transfer`
+    /// (spec 06 §3.6): the 25-byte P2PKH frame followed by
+    /// `OP_ASSET_ID (0xbc) <push "rtm" ‖ CAssetTransfer> OP_DROP` —
+    /// byte-for-byte Core's `CAssetTransfer::BuildAssetTransaction`
+    /// (src/assets/assetstype.cpp @458a069), which pushes the whole
+    /// `"rtm" ‖ serialized-transfer` payload with
+    /// `CScript::operator<<(vector<unsigned char>)`.
+    ///
+    /// That operator uses a short push-length byte below 76 bytes and
+    /// `PUSHDATA1 (0x4c)` at 76 and above — note RTM's opcode numbering
+    /// differs from Bitcoin (script.h @458a069: `OP_PUSHDATA1 = 0x4c`,
+    /// `OP_PUSHDATA2 = 0x4d`, `OP_PUSHDATA4 = 0x4e`); those are exactly
+    /// the two marker positions [`Script::is_asset_script`] accepts
+    /// (index 27 vs 28). A payload of 256+ bytes would need
+    /// `PUSHDATA2 (0x4d)`, which `IsAssetScript` does *not* detect —
+    /// such a script could never round-trip, so it is refused with
+    /// [`DecodeError`] instead of emitted.
+    ///
+    /// The result round-trips through [`Script::is_asset_script`] and
+    /// [`Script::asset_transfer`]; `test-vectors/assets/asset_transfer.json`
+    /// (regtest capture, PUSHDATA1 form) pins the bytes.
+    pub fn p2pkh_asset_transfer(h: Hash160, t: &AssetTransfer) -> Result<Self, DecodeError> {
+        // The `CAssetTransfer` serialization via the frozen
+        // [`AssetTransfer::encode`] layout (var-string assetId | bool
+        // isUnique | [u64 uniqueId] | i64 amount).
+        let mut e = Encoder::new();
+        t.encode(&mut e)
+            .map_err(|e| DecodeError::Invalid(e.to_string()))?;
+        let transfer = e.finish();
+        let payload = 3 + transfer.len(); // "rtm" ‖ CAssetTransfer
+        if payload > 0xFF {
+            return Err(DecodeError::Invalid(format!(
+                "asset transfer payload is {payload} bytes; a PUSHDATA2 push is not detected by IsAssetScript"
+            )));
+        }
+        let mut b = Vec::with_capacity(25 + 2 + payload + 1);
+        // The 25-byte P2PKH frame paying `h`.
+        b.extend_from_slice(&[0x76, 0xA9, 0x14]);
+        b.extend_from_slice(h.as_bytes());
+        b.extend_from_slice(&[0x88, 0xAC]);
+        // OP_ASSET_ID, then the push.
+        b.push(0xBC);
+        if payload < 76 {
+            b.push(payload as u8);
+        } else {
+            b.push(0x4C); // RTM OP_PUSHDATA1 (Bitcoin's is 0x4d)
+            b.push(payload as u8);
+        }
+        b.extend_from_slice(b"rtm");
+        b.extend_from_slice(&transfer);
+        b.push(0x75); // OP_DROP
+        Ok(Self(b))
     }
 }
 
@@ -453,5 +509,82 @@ mod tests {
         // truncated payload (amount chopped off) rejects
         let trunc = &s[..s.len() - 9];
         assert!(Script::new(trunc.to_vec()).asset_transfer().is_err());
+    }
+
+    #[test]
+    fn p2pkh_asset_transfer_roundtrip_short_push() {
+        // A short asset id keeps the payload under 76 bytes → the short-push
+        // layout (marker at index 27).
+        let h = Hash160::from_stored([0x11; 20]);
+        let t = AssetTransfer {
+            asset_id: "AB".into(),
+            is_unique: false,
+            unique_id: None,
+            amount: 123_456,
+        };
+        let s = Script::p2pkh_asset_transfer(h, &t).expect("builds");
+        let b = s.as_bytes();
+        // 25-byte P2PKH frame paying [0x11;20].
+        assert_eq!(&b[..3], &[0x76, 0xA9, 0x14]);
+        assert_eq!(&b[3..23], &[0x11; 20]);
+        assert_eq!(&b[23..25], &[0x88, 0xAC]);
+        // OP_ASSET_ID + short push length (3 + 1 + 2 + 1 + 8 = 15) + "rtm" …
+        assert_eq!(b[25], 0xBC);
+        assert_eq!(b[26], 15);
+        assert_eq!(&b[27..30], b"rtm");
+        assert!(s.is_asset_script());
+        assert_eq!(s.asset_transfer().expect("round-trips"), t);
+    }
+
+    #[test]
+    fn p2pkh_asset_transfer_roundtrip_unique() {
+        // Unique transfer: isUnique 1 + u64 uniqueId in the payload.
+        let h = Hash160::from_stored([0x22; 20]);
+        let t = AssetTransfer {
+            asset_id: "AB".into(),
+            is_unique: true,
+            unique_id: Some(7),
+            amount: 100_000_000,
+        };
+        let s = Script::p2pkh_asset_transfer(h, &t).expect("builds");
+        assert!(s.is_asset_script());
+        assert_eq!(s.asset_transfer().expect("round-trips"), t);
+    }
+
+    #[test]
+    fn p2pkh_asset_transfer_matches_core_vector() {
+        // The regtest capture's vout[0] (PUSHDATA1 form: 64-char txid asset
+        // id → 77-byte payload ≥ 76): rebuild it byte-for-byte.
+        let (v0, _v1) = corpus_asset_scripts();
+        let payee: Vec<u8> = hex("3bfcbaf8314c7d2fe726998ee25fa79c0e2f456d");
+        let h = Hash160::from_stored(payee.try_into().expect("20-byte payee"));
+        let t = AssetTransfer {
+            asset_id: "019e0856aa0f114b9962b9e68a45724a7d90ab6635cf25c744db6ac593982314".into(),
+            is_unique: false,
+            unique_id: None,
+            amount: 150_000_000,
+        };
+        let s = Script::p2pkh_asset_transfer(h, &t).expect("builds");
+        assert_eq!(
+            s.as_bytes(),
+            &v0[..],
+            "bytes must equal Core's captured script"
+        );
+        assert!(s.is_asset_script());
+        assert_eq!(s.asset_transfer().expect("round-trips"), t);
+    }
+
+    #[test]
+    fn p2pkh_asset_transfer_refuses_pushdata2() {
+        // A 244-char id makes the payload 257 bytes → PUSHDATA2, which
+        // IsAssetScript cannot detect — refuse rather than emit it.
+        let h = Hash160::from_stored([0x33; 20]);
+        let t = AssetTransfer {
+            asset_id: "x".repeat(244),
+            is_unique: false,
+            unique_id: None,
+            amount: 1,
+        };
+        assert!(Script::p2pkh_asset_transfer(h, &t).is_err());
     }
 }
