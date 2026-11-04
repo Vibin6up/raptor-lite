@@ -1,0 +1,13 @@
+crates/rl-core/src/asset_meta.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/api.rs
+crates/rl-core/Cargo.toml
+crates/rl-core/tests/asset_meta.rs
+crates/rl-core/examples/asset_meta_live.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v4_asset_meta.rs
+crates/rl-store/tests/migrations.rs
+RETRY-NOTES-p4-asset-meta.md
+Cargo.lock
+.cards/P4-A3.*
