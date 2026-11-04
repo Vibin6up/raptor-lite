@@ -2069,6 +2069,8 @@ fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2114,6 +2116,8 @@ fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2172,6 +2176,8 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
