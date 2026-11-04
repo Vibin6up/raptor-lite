@@ -85,5 +85,5 @@ Teardown: mocktime(60)+mine(1); println green.
 start 320 (measured 2026-11-03, height 180) → top-up to 350 (+mine ≤2 batches of 10).
 out: fund 230 + S3 (100+5+fee) ≈ 335 + misc. Fits.
 
-## Status
+## Status — compiles clean (clippy 0) 11-03; first live run pending
 [update as you go]

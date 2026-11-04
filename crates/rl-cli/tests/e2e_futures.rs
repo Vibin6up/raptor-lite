@@ -332,10 +332,10 @@ fn future_locks(dir: &str) -> Vec<Value> {
 /// The lock entry for `txid` (panics with the whole list on a miss).
 fn lock_for(dir: &str, txid: &str) -> Value {
     let locks = future_locks(dir);
-    locks
-        .into_iter()
-        .find(|l| l["txid"].as_str() == Some(txid))
-        .unwrap_or_else(|| panic!("tx {txid} not in future list: {locks:?}"))
+    match locks.iter().find(|l| l["txid"].as_str() == Some(txid)) {
+        Some(l) => l.clone(),
+        None => panic!("tx {txid} not in future list: {locks:?}"),
+    }
 }
 
 /// `receive --json` → the fresh external address. For wallet B (WIF) this
@@ -398,6 +398,7 @@ fn fund(addr: &str, rtm: &str) {
 /// `future send` with `--yes --json` → the broadcast txid. Asserts the
 /// draft carried spork 22's 100 RTM special fee above the miner fee.
 fn future_send(dir: &str, to: &str, amount: u64, trigger: &[&str]) -> String {
+    let amount_s = amount.to_string();
     let mut args = vec![
         "future",
         "send",
@@ -408,7 +409,7 @@ fn future_send(dir: &str, to: &str, amount: u64, trigger: &[&str]) -> String {
         "--to",
         to,
         "--amount",
-        &amount.to_string(),
+        &amount_s,
         "--password",
         PASSWORD,
         "--yes",
@@ -438,7 +439,7 @@ fn future_send(dir: &str, to: &str, amount: u64, trigger: &[&str]) -> String {
 
 /// The faucet wallet's spendable balance in RTM.
 fn faucet_balance(nodes: &[Node]) -> f64 {
-    rpc(nodes[0], "getwalletinfo", json!([]))
+    rpc(&nodes[0], "getwalletinfo", json!([]))
         .and_then(|v| {
             v["balance"]
                 .as_f64()
@@ -472,29 +473,40 @@ fn top_up_faucet(nodes: &[Node]) {
 /// is where the consensus reject reason surfaces).
 fn faucet_spend(nodes: &[Node], txid: &str, vout: u32) -> Result<String, String> {
     let node = &nodes[0];
-    let addr = rpc(node, "getnewaddress", json!([]))
-        .and_then(|v| v.as_str().map(String::from))
-        .map_err(|e| format!("getnewaddress: {e}"))?;
-    let hex = rpc(
+    let addr_v = rpc(node, "getnewaddress", json!([])).map_err(|e| format!("getnewaddress: {e}"))?;
+    let addr = addr_v
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("getnewaddress returned no address: {addr_v}"))?;
+    let hex_v = rpc(
         node,
         "createrawtransaction",
-        json!([[txid, vout], [{addr, json!("9.90000000")}]]),
+        json!([[txid, vout], [{"address": addr, "amount": "9.90000000"}]]),
     )
-    .and_then(|v| v.as_str().map(String::from))
     .map_err(|e| format!("createrawtransaction: {e}"))?;
+    let hex = hex_v
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("createrawtransaction returned no hex: {hex_v}"))?;
     let signed = rpc(node, "signrawtransactionwithwallet", json!([hex]))
         .map_err(|e| format!("signrawtransactionwithwallet: {e}"))?;
     match signed["complete"].as_bool() {
         Some(true) => {}
         other => {
-            return Err(format!("signrawtransactionwithwallet incomplete: {other}: {signed}"));
+            return Err(format!(
+                "signrawtransactionwithwallet incomplete: {:?}: {signed}",
+                other
+            ));
         }
     }
     let signed_hex = signed["hex"]
         .as_str()
         .map(String::from)
         .ok_or_else(|| format!("signrawtransactionwithwallet: no hex: {signed}"))?;
-    rpc(node, "sendrawtransaction", json!([signed_hex])).map_err(|e| e)
+    let tx_v = rpc(node, "sendrawtransaction", json!([signed_hex])).map_err(|e| e)?;
+    tx_v.as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("sendrawtransaction returned no txid: {tx_v}"))
 }
 
 /// Assert the node rejected the spend with the consensus reason.
@@ -677,13 +689,15 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
 /// block-triggered future (spork-22 special fee paid by the faucet) and
 /// it lands in wallet B locked until tip − confirmed_height ≥ 2.
 fn scenario_3_receive(nodes: &[Node], dir_b: &str, addr_b: &str, endpoints: &str) {
-    let txid: String = rpc(
+    let addr_v = rpc(
         &nodes[0],
         "sendtoaddress",
-        json!([addr_b, json!((FAUCET_FUTURE_SATS as f64) / 1e8), {"future_maturity": 2, "future_locktime": -1}]),
+        json!([addr_b, json!("5.00000000"), {"future_maturity": 2, "future_locktime": -1}]),
     )
-    .and_then(|v| v.as_str().map(String::from))
     .unwrap_or_else(|e| panic!("faucet future sendtoaddress failed: {e}"));
+    let txid = addr_v.as_str().map(String::from).unwrap_or_else(|| {
+        panic!("faucet future sendtoaddress returned no txid: {addr_v}")
+    });
 
     sync(dir_b, endpoints);
     let lock = lock_for(dir_b, &txid);
