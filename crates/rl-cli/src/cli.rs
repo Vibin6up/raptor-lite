@@ -114,6 +114,12 @@ pub struct Cli {
     )]
     pub connect: Option<Vec<(String, u16)>>,
 
+    /// SOCKS5 proxy URL (`socks5://host:port`) — honoured by
+    /// `restore --fast`, which routes the Electrum connections through it
+    /// (P4-A1-3 decision 4); the v0 P2P side stays direct.
+    #[arg(long, global = true, value_name = "SOCKS5_URL")]
+    pub socks5: Option<String>,
+
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -192,6 +198,23 @@ pub struct RestoreArgs {
     /// An inline account xpub (watch-only).
     #[arg(long, group = "source", value_name = "XPUB")]
     pub xpub: Option<String>,
+    /// Fast restore (P4-A1-3): after restoring, drive startup-to-steady
+    /// with the verified-Electrum fast path — the scan takes its txs from
+    /// an Electrum server's proven history instead of a full P2P range
+    /// scan, and falls back to the P2P scan when the server can't prove
+    /// them (nothing the server said is then kept).
+    #[arg(long)]
+    pub fast: bool,
+    /// Override the curated Electrum servers for `--fast`: comma-separated
+    /// `host:port` (repeatable; port 50002 selects TLS, 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum: Vec<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -533,6 +556,19 @@ fn parse_endpoint(raw: &str) -> Result<(String, u16), String> {
     Ok((host.to_string(), port))
 }
 
+/// One `--electrum` entry (P4-A1-3): validated as `host:port` (bad input
+/// is a clap usage error — exit 1, like `--connect`) and kept as the raw
+/// string; the port selects TLS (50002) or plain TCP (50001) when
+/// `rl-core` builds the endpoint in the scan phase.
+fn parse_electrum_server(raw: &str) -> Result<String, String> {
+    parse_endpoint(raw)?;
+    Ok(raw.trim().to_string())
+}
+
+/// The curated Electrum servers behind `restore --fast` (P4-A1-3 decision
+/// 4): Raptoreum's two ElectrumX hosts on the TLS port.
+const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
+
 /// The p2p peer cap (PLAN §5.3): `CoreConfig::peer_limit` in [`start_core`]
 /// and the address-book fallback's dial list (P4-T2 decision 2).
 const PEER_LIMIT: usize = 8;
@@ -681,9 +717,11 @@ fn best_score_first(rows: Vec<&PeerRecord>) -> Vec<&PeerRecord> {
 ///
 /// Called **outside** any tokio runtime (card decision 2026-10-29): a later
 /// `rl-core` that builds its own runtime inside `start` must not be entered
-/// from inside one. Config values per PLAN: `peer_limit` 8 (§5.3), no
-/// SOCKS5 proxy, Electrum off (CLI v0 is local-only wallet work), paranoid
-/// off (PLAN line 700 default).
+/// Config values per PLAN: `peer_limit` 8 (§5.3), paranoid off (PLAN
+/// line 700 default). P4-A1-3 adds `electrum`/`socks5`: only `restore
+/// --fast` sets them (the curated or `--electrum` servers behind the
+/// verified-Electrum fast restore, optionally through a SOCKS5 proxy);
+/// every other command keeps them off — v0 stays local-only.
 ///
 /// When `endpoints` is non-empty (the `--connect` flag), wire
 /// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
@@ -703,14 +741,18 @@ fn start_core(
     network: Network,
     endpoints: &[(String, u16)],
     live_side: bool,
+    electrum: Option<&[String]>,
+    socks5: Option<&str>,
 ) -> Result<Core, CoreError> {
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
         network: network.chain(),
         peer_limit: 8,
-        socks5: None,
-        electrum_enabled: false,
-        electrum_servers: Vec::new(),
+        socks5: socks5.map(str::to_string),
+        // P4-A1-3: `restore --fast` turns the verified-Electrum fast
+        // restore on with its servers; every other command leaves it off.
+        electrum_enabled: electrum.is_some_and(|s| !s.is_empty()),
+        electrum_servers: electrum.map(<[String]>::to_vec).unwrap_or_default(),
         paranoid: false,
     };
     let core = Core::start(cfg)?;
@@ -962,6 +1004,8 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1012,6 +1056,8 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
@@ -1083,11 +1129,30 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         }
     };
     let address_book = load_address_book(&data_dir, cli.network);
+    // P4-A1-3 decision 4: `--fast` enables the verified-Electrum fast
+    // restore with the curated servers (or the `--electrum` overrides),
+    // routes the connections through `--socks5`, and drives the live side
+    // so the scan phase (and its Electrum fast path) actually runs.
+    let electrum_servers: Vec<String> = if a.fast {
+        if a.electrum.is_empty() {
+            CURATED_ELECTRUM_SERVERS
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            a.electrum.clone()
+        }
+    } else {
+        Vec::new()
+    };
     let core = match start_core(
         &data_dir,
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
-        false,
+        a.fast, // only `--fast` drives the live side (like `sync`)
+        a.fast.then_some(electrum_servers.as_slice()),
+        // `--socks5` rides along only with `--fast` (the v0 P2P side stays direct).
+        if a.fast { cli.socks5.as_deref() } else { None },
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1107,7 +1172,14 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     {
         Ok(info) => {
             print_wallet_result("restored", &info, a.json);
-            EXIT_OK
+            // P4-A1-3 decision 4: `--fast` keeps driving until steady
+            // state — the scan phase runs the Electrum fast path (with
+            // the P2P fallback) and persists the verified resume point.
+            if a.fast {
+                drive_to_steady(&guard, a.json, None)
+            } else {
+                EXIT_OK
+            }
         }
         Err(e) => report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     }
@@ -1190,6 +1262,8 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
@@ -1327,6 +1401,8 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1335,6 +1411,28 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
+    // P4-A1-3 (decision 4): the startup-to-steady driver is shared
+    // with `restore --fast` (`drive_to_steady`); `--timeout` caps
+    // the wait exactly as before.
+    drive_to_steady(&guard, a.json, a.timeout)
+}
+
+/// Drive the started core to steady state, printing progress as it goes
+/// (one line per change of phase/height/target/peers). Shared by `sync`
+/// and `restore --fast` (P4-A1-3 decision 4): both wire the live side and
+/// both need the same startup-to-steady driver.
+///
+/// The real startup (PLAN §5.2) runs on a plain `std::thread`, never
+/// inside this process's tokio runtime: the production side (`LiveNet`)
+/// calls `block_on` on a runtime of its own, which panics from within a
+/// runtime context (P3-B4-9 item 3). A failed phase retries every 5 s
+/// until `timeout`; the snapshot poll below decides the exit — steady
+/// state first, then the timeout — and the thread is joined before
+/// `Core::shutdown` (the guard drop) clears the slot. `timeout` `None`
+/// (the `restore --fast` case) waits indefinitely. Exit 5 when the
+/// timeout lands first; exit 0 once steady state is reached. Strict
+/// `--json` prints nothing until the end, then one object.
+fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> i32 {
     let started = Instant::now();
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
 
@@ -1368,7 +1466,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Err(e) => {
             return report_error(
                 &format!("cannot spawn the startup thread: {e}"),
-                a.json,
+                json,
                 EXIT_STORE,
             );
         }
@@ -1377,10 +1475,10 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     let code = loop {
         let snap = match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => s,
-            Err(e) => break report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+            Err(e) => break report_error(&e.to_string(), json, v1_exit_code(&e)),
         };
         let synced = snap.sync.phase == SyncPhase::SteadyState;
-        if !a.json {
+        if !json {
             let key = (
                 snap.sync.phase,
                 snap.sync.height,
@@ -1405,16 +1503,16 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
             }
         }
         if synced {
-            if a.json {
+            if json {
                 print_json_line(&sync_json(true, &snap));
             } else {
                 println!("synced: steady state at height {}", snap.tip_height);
             }
             break EXIT_OK;
         }
-        match a.timeout {
+        match timeout {
             Some(t) if started.elapsed() >= t => {
-                if a.json {
+                if json {
                     print_json_line(&sync_json(false, &snap));
                 } else {
                     println!(
@@ -1469,6 +1567,8 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1651,6 +1751,8 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1741,6 +1843,8 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1812,6 +1916,8 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1873,6 +1979,8 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),

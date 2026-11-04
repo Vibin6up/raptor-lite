@@ -19,22 +19,24 @@
 //! own-tx rebroadcast registry (PLAN §5.9: rebroadcast on new connections
 //! until mined, drop 48 h after last sighting).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, ProxyAddr, VerifiedHistory};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::{Hash160, Hash256};
-use rl_primitives::network::Chain;
+use rl_primitives::network::{Chain, Params};
 use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 use rusqlite::{OptionalExtension, params};
+use tokio::runtime::Builder;
 use tokio::sync::broadcast;
 
 use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProgress};
@@ -376,6 +378,75 @@ impl TipState {
     }
 }
 
+/// Electrum fast-restore configuration (P4-A1-3, PLAN §5.11 decision 4):
+/// the servers to try, in order, and the optional SOCKS5 proxy URL they
+/// are reached through. Mirrors `CoreConfig.{electrum_servers, socks5}`.
+#[derive(Clone, Debug)]
+pub struct ElectrumConfig {
+    /// `host:port` server entries, tried in order (the curated
+    /// `x1/x2.raptoreum.com:50002` behind `restore --fast`, or
+    /// `--electrum` overrides).
+    pub servers: Vec<String>,
+    /// SOCKS5 proxy URL (`socks5://host:port`); `None` connects direct.
+    pub socks5: Option<String>,
+}
+
+/// The header store as the proof layer's [`rl_electrum::HeldHeaders`]
+/// (decision 1): a height inside `[base, tip]` answers from
+/// `headers.dat`; anything else is `None`. Mutex-wrapped because the
+/// dat reads are `&mut`.
+struct StoreHeldHeaders {
+    store: std::sync::Mutex<Store>,
+}
+
+impl rl_electrum::HeldHeaders for StoreHeldHeaders {
+    fn base(&self) -> u64 {
+        self.store
+            .lock()
+            .ok()
+            .map(|s| s.dat.base_height())
+            .unwrap_or(0)
+    }
+
+    fn tip(&self) -> u64 {
+        match self.store.lock().ok().and_then(|s| s.dat.tip_height()) {
+            Some(t) => t,
+            None => self.base(),
+        }
+    }
+
+    fn header_at(&self, height: u64) -> Option<BlockHeader> {
+        self.store.lock().ok()?.dat.read_at(height)
+    }
+}
+
+/// Error classes of the Electrum exchange (P4-A1-3 decision 2). Every
+/// class yields the same outcome: a `CoreWarning::ElectrumDisagreement`
+/// and the P2P scan running as today — nothing Electrum said is kept.
+/// Carries no secrets (rule 8): server names, heights and digests.
+#[derive(Debug)]
+enum FastRestoreError {
+    /// Every configured server was unreachable (or unparseable).
+    Unreachable(String),
+    /// A reachable server's tip header disagrees with ours.
+    TipMismatch(String),
+    /// A reply failed verification against what we hold.
+    Unproven(rl_electrum::Unproven),
+    /// A transport, JSON or decode failure mid-exchange.
+    Exchange(String),
+}
+
+impl std::fmt::Display for FastRestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(d) => write!(f, "no reachable electrum server: {d}"),
+            Self::TipMismatch(d) => write!(f, "electrum tip disagreement: {d}"),
+            Self::Unproven(u) => write!(f, "{u}"),
+            Self::Exchange(d) => write!(f, "electrum exchange failed: {d}"),
+        }
+    }
+}
+
 /// One SPV runtime inside Core (PLAN §5.2).
 ///
 /// Construction is one instance per running [`crate::api::Core`]: the SPV
@@ -426,6 +497,10 @@ pub struct SpvRuntime {
     /// The chain directory (`headers.dat` + `chain.sqlite`) — birthday
     /// resolution reads the stored headers from here (P3-B4-7).
     chain_dir: Option<PathBuf>,
+    /// Electrum fast restore (P4-A1-3, PLAN §5.11): set by `ensure_spv`
+    /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
+    /// in tests. `None` keeps the P2P-only scan.
+    electrum: Option<ElectrumConfig>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,6 +547,7 @@ impl SpvRuntime {
             ledger,
             wallet_db: None,
             chain_dir: None,
+            electrum: None,
         }
     }
 
@@ -500,6 +576,17 @@ impl SpvRuntime {
     #[must_use]
     pub fn with_chain_dir(mut self, path: PathBuf) -> Self {
         self.chain_dir = Some(path);
+        self
+    }
+
+    /// Enable the verified-Electrum fast restore (P4-A1-3): a fresh
+    /// wallet (no persisted `scanned_height`) takes its scan from the
+    /// server's proven history instead of a full P2P range scan, with
+    /// the P2P scan as the fallback. `None` (the default) keeps the
+    /// P2P-only path.
+    #[must_use]
+    pub fn with_electrum(mut self, cfg: Option<ElectrumConfig>) -> Self {
+        self.electrum = cfg;
         self
     }
 
@@ -667,6 +754,29 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
+                    // P4-A1-3 (verified Electrum fast restore): a fresh
+                    // wallet (no persisted `scanned_height`) asks an
+                    // Electrum server for every watched scripthash's
+                    // history and proves each entry against the headers
+                    // we hold; each proven tx becomes the same
+                    // `SpvEvent::ScanTx` a P2P scan would emit, and the
+                    // resume point is the verified tip. Any unproven
+                    // item, unreachable server or tip disagreement emits
+                    // `ElectrumDisagreement` and the P2P scan below runs
+                    // as today — nothing Electrum said is kept.
+                    let fast = if self.electrum.is_some() && !self.has_scanned_height() {
+                        match self.electrum_fast_restore(wallet, &watch, start) {
+                            Ok(r) => Some(r),
+                            Err(e) => {
+                                self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
+                                    e.to_string(),
+                                )));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
                     // never marks its payee used, so the gap window can
                     // only grow by *observing* a payment to an own
@@ -679,43 +789,55 @@ impl SpvRuntime {
                     // pass stays — that is the payment the peers keep
                     // withholding).
                     let mut withheld: Vec<(Hash256, u64)> = Vec::new();
-                    for pass in 0..SCAN_GROWTH_MAX_PASSES {
-                        let sc = self.side.scan(&watch, start).map_err(Self::map_side)?;
-                        scanned = sc.scanned;
-                        withheld = sc.withheld;
-                        for ev in &sc.events {
+                    if let Some((resume, final_watch, events)) = fast {
+                        // Fast restore succeeded: apply the proven
+                        // events (its growth passes already marked the
+                        // paid addresses and grew the watch set) and
+                        // resume from the verified tip.
+                        self.watch = final_watch;
+                        for ev in &events {
                             self.on_event(ev.clone())?;
                         }
-                        for ev in &sc.events {
-                            if let SpvEvent::ScanTx { tx, .. } = ev {
-                                let mut seen: Vec<Hash160> = Vec::new();
-                                for out in &tx.outputs {
-                                    if let Some(h) =
-                                        rl_spv::scan::scanner::p2pkh_hash160(&out.script)
-                                        && watch.hash160s.contains(&h)
-                                        && !seen.contains(&h)
-                                    {
-                                        seen.push(h);
+                        scanned = resume;
+                    } else {
+                        for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                            let sc = self.side.scan(&watch, start).map_err(Self::map_side)?;
+                            scanned = sc.scanned;
+                            withheld = sc.withheld;
+                            for ev in &sc.events {
+                                self.on_event(ev.clone())?;
+                            }
+                            for ev in &sc.events {
+                                if let SpvEvent::ScanTx { tx, .. } = ev {
+                                    let mut seen: Vec<Hash160> = Vec::new();
+                                    for out in &tx.outputs {
+                                        if let Some(h) =
+                                            rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                                            && watch.hash160s.contains(&h)
+                                            && !seen.contains(&h)
+                                        {
+                                            seen.push(h);
+                                        }
+                                    }
+                                    for h in seen {
+                                        wallet.mark_paid(&h).map_err(Self::map_side)?;
                                     }
                                 }
-                                for h in seen {
-                                    wallet.mark_paid(&h).map_err(Self::map_side)?;
+                            }
+                            let grown = wallet.watch().map_err(Self::map_side)?;
+                            if grown.len() > watch.len() {
+                                self.watch = grown.clone();
+                                watch = grown;
+                                if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                                    return Err(CoreError::Other(format!(
+                                        "scan: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
+                                    )));
                                 }
+                                continue; // rescan the same range, wider window
                             }
+                            self.watch = grown;
+                            break;
                         }
-                        let grown = wallet.watch().map_err(Self::map_side)?;
-                        if grown.len() > watch.len() {
-                            self.watch = grown.clone();
-                            watch = grown;
-                            if pass + 1 == SCAN_GROWTH_MAX_PASSES {
-                                return Err(CoreError::Other(format!(
-                                    "scan: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
-                                )));
-                            }
-                            continue; // rescan the same range, wider window
-                        }
-                        self.watch = grown;
-                        break;
                     }
                     // P3-H7 (Fable F20): a payment the peers withheld is
                     // not forgotten — one warning per txid, and the
@@ -888,6 +1010,329 @@ impl SpvRuntime {
             }
         }
         best
+    }
+
+    // -- electrum fast restore (P4-A1-3) ------------------------------------
+
+    /// Whether a previous sync already persisted a clean-scan resume
+    /// point (`scanned_height`). Only a wallet without one — a fresh
+    /// restore, whose `scan_from` is 1 — takes the Electrum fast path
+    /// (decision 1); an incremental scan resumes from P2P as always.
+    fn has_scanned_height(&self) -> bool {
+        let Some(path) = self.wallet_db.as_deref() else {
+            return false;
+        };
+        WalletDb::open(path)
+            .ok()
+            .and_then(|db| db.settings_get("scanned_height").ok().flatten())
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some()
+    }
+
+    /// The checkpoint anchor for heights below the store's base
+    /// (decision 2): on mainnet the newest row of the embedded table —
+    /// the value `checkpoint_prefix_root` pins — and on regtest the
+    /// genesis itself (prefix `[0..=0]`; regtest embeds no checkpoint
+    /// table, so its store always starts at base 0).
+    fn electrum_anchor(chain: Chain) -> Option<CheckpointAnchor> {
+        match chain {
+            Chain::Mainnet => rl_spv::store::checkpoints::MAINNET
+                .iter()
+                .max_by_key(|c| c.height)
+                .map(|cp| CheckpointAnchor {
+                    height: cp.height,
+                    root: cp.merkle_root,
+                }),
+            Chain::Regtest => Some(CheckpointAnchor {
+                height: 0,
+                root: Params::REGTEST.genesis_hash,
+            }),
+        }
+    }
+
+    /// Decode a 160-hex-char header string, wire byte order — exactly as
+    /// the server sent it (rule 7: no reversal here).
+    fn electrum_header_bytes(hex: &str) -> Option<Vec<u8>> {
+        if hex.len() != 160 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(80);
+        for i in (0..160).step_by(2) {
+            let hi = (hex.as_bytes()[i] as char).to_digit(16)?;
+            let lo = (hex.as_bytes()[i + 1] as char).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+        }
+        Some(out)
+    }
+
+    /// The watch set's watched hash160s as Electrum scripthashes (display
+    /// hex) — the whole gap window, one p2pkh script per address
+    /// (decision 1: "both chains, the gap window").
+    fn electrum_scripthashes(watch: &WatchSet) -> Vec<(Hash160, String)> {
+        watch
+            .hash160s
+            .iter()
+            .map(|h| {
+                let mut script = vec![0x76u8, 0xa9, 0x14];
+                script.extend_from_slice(h.as_bytes());
+                script.extend_from_slice(&[0x88, 0xac]);
+                (
+                    *h,
+                    rl_electrum::scripthash_of_script(&script).to_display_hex(),
+                )
+            })
+            .collect()
+    }
+
+    /// One `host:port` server entry as an [`Endpoint`] (decision 4): port
+    /// 50002 is the TLS family (50001 plain TCP); a SOCKS5 URL routes the
+    /// connection through the proxy with the target host handed on (the
+    /// same shape `rl-p2p` uses for peer connections).
+    fn electrum_endpoint(server: &str, socks5: Option<&str>) -> Option<Endpoint> {
+        let (host, port) = server.rsplit_once(':')?;
+        if host.is_empty() {
+            return None;
+        }
+        let port = port.parse().ok()?;
+        let tls = port == 50002;
+        match socks5 {
+            Some(url) => {
+                let inner = url.strip_prefix("socks5://")?;
+                let (ph, pp) = inner.rsplit_once(':')?;
+                let pp = pp.parse().ok()?;
+                let proxy = ProxyAddr {
+                    host: ph.to_string(),
+                    port: pp,
+                };
+                if tls {
+                    Some(Endpoint::socks5_tls(&proxy, host, port))
+                } else {
+                    Some(Endpoint::socks5_tcp(&proxy, host, port))
+                }
+            }
+            None => {
+                if tls {
+                    Some(Endpoint::tls(host, port))
+                } else {
+                    Some(Endpoint::tcp(host, port))
+                }
+            }
+        }
+    }
+
+    /// The server must agree on our tip (decision 2): ask for the header
+    /// at our tip height in the plain form and require it to hash to our
+    /// tip hash. A missing or different header is a disagreement — the
+    /// caller tries the next server, then falls back to P2P.
+    async fn electrum_tip_check(
+        &self,
+        client: &mut ElectrumClient,
+    ) -> Result<(), FastRestoreError> {
+        let proof = client
+            .block_header_proof(self.tip.height, 0)
+            .await
+            .map_err(|e| FastRestoreError::Exchange(format!("block.header at our tip: {e}")))?;
+        let hex = proof.header_hex.ok_or_else(|| {
+            FastRestoreError::Exchange("tip header proof carried no header".into())
+        })?;
+        let raw = Self::electrum_header_bytes(&hex).ok_or_else(|| {
+            FastRestoreError::TipMismatch(format!(
+                "tip header is not 160 hex chars (got {})",
+                hex.len()
+            ))
+        })?;
+        let header = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|e| {
+            FastRestoreError::TipMismatch(format!("tip header does not decode: {e}"))
+        })?;
+        if header.hash() != self.tip.hash {
+            return Err(FastRestoreError::TipMismatch(format!(
+                "server's header at our tip height {} hashes to {} but ours is {}",
+                self.tip.height,
+                header.hash().to_display_hex(),
+                self.tip.hash.to_display_hex(),
+            )));
+        }
+        Ok(())
+    }
+
+    /// One Electrum exchange on a connected client (decisions 1+3): the
+    /// tip check, then the growth loop — every pass asks the
+    /// newly-marked scripthashes (those not yet queried this run) for
+    /// their history, proves each entry against the headers we hold, and
+    /// marks the paid addresses so the next pass sees a wider window.
+    /// The buffered events are returned only when the window is stable
+    /// and every asked scripthash proved; any failure discards them all.
+    async fn electrum_exchange_one(
+        &mut self,
+        client: &mut ElectrumClient,
+        wallet: &impl WalletWatch,
+        initial_watch: &WatchSet,
+        start: u64,
+    ) -> Result<(u64, WatchSet, Vec<SpvEvent>), FastRestoreError> {
+        self.electrum_tip_check(client).await?;
+        let dir = self
+            .chain_dir
+            .as_deref()
+            .ok_or_else(|| FastRestoreError::Exchange("no chain dir to hold headers".into()))?;
+        let store = Store::open(dir)
+            .map_err(|e| FastRestoreError::Exchange(format!("header store open: {e}")))?;
+        let held = StoreHeldHeaders {
+            store: std::sync::Mutex::new(store),
+        };
+        if rl_electrum::HeldHeaders::tip(&held) < self.tip.height {
+            return Err(FastRestoreError::TipMismatch(format!(
+                "header store tip {} is below our tip {} — cannot prove above it",
+                rl_electrum::HeldHeaders::tip(&held),
+                self.tip.height
+            )));
+        }
+        let anchor = Self::electrum_anchor(self.chain).ok_or_else(|| {
+            FastRestoreError::Exchange("no checkpoint anchor below the header store base".into())
+        })?;
+
+        let mut watch = initial_watch.clone();
+        let mut events: Vec<SpvEvent> = Vec::new();
+        let mut seen_txids: HashSet<Hash256> = HashSet::new();
+        let mut queried: HashSet<String> = HashSet::new();
+        for pass in 0..SCAN_GROWTH_MAX_PASSES {
+            for (_, sh) in Self::electrum_scripthashes(&watch) {
+                if !queried.insert(sh.clone()) {
+                    continue;
+                }
+                let history = client
+                    .scripthash_get_history(&sh)
+                    .await
+                    .map_err(|e| FastRestoreError::Exchange(format!("{sh}: {e}")))?;
+                let vh = VerifiedHistory::prove_all(client, &held, &anchor, &history)
+                    .await
+                    .map_err(|e| match e {
+                        rl_electrum::ElectrumError::Unproven(u) => FastRestoreError::Unproven(u),
+                        other => FastRestoreError::Exchange(format!("prove {sh}: {other}")),
+                    })?;
+                for entry in vh.entries() {
+                    if entry.height >= start
+                        && entry.height <= self.tip.height
+                        && seen_txids.insert(entry.txid)
+                    {
+                        let tx = RawTx::decode(&mut Decoder::new(&entry.raw_tx)).map_err(|e| {
+                            FastRestoreError::Exchange(format!(
+                                "tx {}: raw bytes do not decode: {e}",
+                                entry.txid.to_display_hex()
+                            ))
+                        })?;
+                        events.push(SpvEvent::ScanTx {
+                            tx,
+                            height: entry.height,
+                            block_hash: entry.block_hash,
+                        });
+                    }
+                }
+            }
+            // Grow the window like the P2P path (spec 13): mark every
+            // paid own address, then re-read the watch set.
+            let mut paid = HashSet::new();
+            for ev in &events {
+                if let SpvEvent::ScanTx { tx, .. } = ev {
+                    for out in &tx.outputs {
+                        if let Some(h) = rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                            && watch.hash160s.contains(&h)
+                        {
+                            paid.insert(h);
+                        }
+                    }
+                }
+            }
+            for h in &paid {
+                wallet
+                    .mark_paid(h)
+                    .map_err(|e| FastRestoreError::Exchange(format!("mark_paid: {e}")))?;
+            }
+            let grown = wallet
+                .watch()
+                .map_err(|e| FastRestoreError::Exchange(format!("watch: {e}")))?;
+            if grown.len() > watch.len() {
+                watch = grown;
+                if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                    return Err(FastRestoreError::Exchange(format!(
+                        "watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
+                    )));
+                }
+                continue; // wider window, same range
+            }
+            // Stable window, everything proved: the scan is done. Sort by
+            // mined order (height, then txid) like the P2P scanner's
+            // ascending-height delivery.
+            let key = |ev: &SpvEvent| match ev {
+                SpvEvent::ScanTx { tx, height, .. } => (*height, tx.txid().to_display_hex()),
+                _ => (0, String::new()),
+            };
+            events.sort_by_key(|a| key(a));
+            return Ok((self.tip.height, watch, events));
+        }
+        Err(FastRestoreError::Exchange("no scan pass completed".into()))
+    }
+
+    /// Drive the verified-Electrum fast restore (P4-A1-3 decision 1):
+    /// reach a server (in the configured order), prove the watched
+    /// scripthashes' histories, and return the events a P2P scan would
+    /// have emitted — or one of [`FastRestoreError`]'s classes, which the
+    /// scan phase turns into the fallback. The async exchange runs on a
+    /// short-lived current-thread runtime (this call site works from a
+    /// plain thread; the broadcaster side builds its own runtimes).
+    fn electrum_fast_restore(
+        &mut self,
+        wallet: &impl WalletWatch,
+        initial_watch: &WatchSet,
+        start: u64,
+    ) -> Result<(u64, WatchSet, Vec<SpvEvent>), FastRestoreError> {
+        let cfg = self
+            .electrum
+            .clone()
+            .ok_or_else(|| FastRestoreError::Unreachable("electrum fast path disabled".into()))?;
+        if cfg.servers.is_empty() {
+            return Err(FastRestoreError::Unreachable(
+                "no electrum servers configured".into(),
+            ));
+        }
+        let rt = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| FastRestoreError::Exchange(format!("tokio runtime: {e}")))?;
+        rt.block_on(async {
+            let mut last_unreachable = String::from("no servers tried");
+            let mut last_tip: Option<String> = None;
+            for server in &cfg.servers {
+                let endpoint = match Self::electrum_endpoint(server, cfg.socks5.as_deref()) {
+                    Some(e) => e,
+                    None => {
+                        last_unreachable = format!("{last_unreachable}; {server}: not a host:port");
+                        continue;
+                    }
+                };
+                let mut client = match ElectrumClient::connect(&endpoint).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        last_unreachable = format!("{last_unreachable}; {server}: {e}");
+                        continue;
+                    }
+                };
+                match self
+                    .electrum_exchange_one(&mut client, wallet, initial_watch, start)
+                    .await
+                {
+                    Ok(r) => return Ok(r),
+                    Err(e @ FastRestoreError::TipMismatch(_)) => {
+                        last_tip = Some(e.to_string());
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            match last_tip {
+                Some(d) => Err(FastRestoreError::TipMismatch(d)),
+                None => Err(FastRestoreError::Unreachable(last_unreachable)),
+            }
+        })
     }
 
     // -- steady state --------------------------------------------------------
@@ -1388,7 +1833,13 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
         // table plus the stored headers for birthday resolution — the
         // same chain dir `wire_live_side` computes.
         .with_wallet_db(rt.db.as_ref().map(|d| d.path().to_path_buf()))
-        .with_chain_dir(rt.cfg.data_dir.join(rt.cfg.network.name())),
+        .with_chain_dir(rt.cfg.data_dir.join(rt.cfg.network.name()))
+        // P4-A1-3: the verified-Electrum fast restore rides the scan
+        // phase when the process was started with it enabled.
+        .with_electrum(rt.cfg.electrum_enabled.then(|| ElectrumConfig {
+            servers: rt.cfg.electrum_servers.clone(),
+            socks5: rt.cfg.socks5.clone(),
+        })),
     );
     Ok(())
 }

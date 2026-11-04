@@ -5353,6 +5353,7 @@ dependencies = [
 name = "rl-core"
 version = "0.0.0"
 dependencies = [
+ "rl-electrum",
  "rl-primitives",
  "rl-spv",
  "rl-store",
