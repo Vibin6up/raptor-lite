@@ -1422,10 +1422,29 @@ impl SpvRuntime {
 
     // -- steady state --------------------------------------------------------
 
-    /// One steady-state pump: drain the side's new facts and apply them.
+    /// One steady-state pump: drain the side's new facts and apply them
+    /// exactly as the startup phases do (P4-A4-1: no new paths into the
+    /// ledger — the side returns [`SpvEvent`]s, each goes through
+    /// [`Self::on_event`]).
+    ///
+    /// A followed fork — the side's `Reorg` before its new `Tip`, or a
+    /// tip that moved below the previous one — caps the persisted
+    /// `scanned_height` at the fork, as the startup Headers phase does
+    /// (P3-B4-10): the invalidated range is re-scanned on the next scan
+    /// instead of staying booked above the fork.
     pub fn pump(&mut self) -> Result<(), CoreError> {
+        let prev_tip = self.tip.height;
+        let mut fork_at: Option<u64> = None;
         for ev in self.side.pump() {
+            if let SpvEvent::Reorg { fork_height } = &ev {
+                fork_at = Some(*fork_height);
+            }
             self.on_event(ev)?;
+        }
+        if let Some(f) = fork_at {
+            self.cap_scanned_height(f);
+        } else if self.tip.height < prev_tip {
+            self.cap_scanned_height(self.tip.height);
         }
         Ok(())
     }

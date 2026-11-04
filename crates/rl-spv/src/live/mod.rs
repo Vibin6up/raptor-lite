@@ -891,6 +891,41 @@ impl LiveNet {
             .collect()
     }
 
+    /// The chain directory (`<data_dir>/<chain>`): `chain.sqlite`,
+    /// `headers.dat` and the `wallets/` directory live here (P4-A4-1:
+    /// the pump reads its resume point and the wallet's partition key
+    /// out of it).
+    pub fn store_dir(&self) -> &Path {
+        &self.store_dir
+    }
+
+    /// The network parameters (P4-A4-1: the pump opens the wallet's
+    /// ledger read-only from the same directory).
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    /// The store's current header tip height, or 0 when no headers are
+    /// stored yet (P4-A4-1: the pump's scan range top and the "a peer
+    /// announced a new tip" comparison baseline).
+    pub fn tip_height(&self) -> u64 {
+        Store::open(&self.store_dir)
+            .map(|s| s.dat.tip_height().unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    /// A lightweight tip probe (P4-A4-1): handshake the ordered endpoints
+    /// and return the highest tip any peer ANNOUNCED (the version
+    /// message's starting height) — `None` when no peer answered. No
+    /// header fetch: the caller compares the result against
+    /// [`Self::tip_height`] and runs [`Self::headers`] only when a new
+    /// tip was announced or its fallback timer fired.
+    pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
+        let eps = self.ordered_endpoints();
+        let results = self.rt.block_on(self.handshake_all(&eps));
+        Ok(results.iter().filter_map(|(_, h, _)| *h).max())
+    }
+
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
     /// sync in passes (resume-based), and report the store's tip. See
     /// `Self::headers_async`.
@@ -1656,7 +1691,7 @@ impl LiveNet {
     /// so at most one `*.sqlite` is expected; anything else (no wallet —
     /// probe/regtest dirs — or a multi-wallet config error upstream)
     /// yields `None`.
-    fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
+    pub fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
         let dir = store_dir.join("wallets");
         let mut found: Vec<PathBuf> = Vec::new();
         for entry in std::fs::read_dir(&dir).ok()?.flatten() {
