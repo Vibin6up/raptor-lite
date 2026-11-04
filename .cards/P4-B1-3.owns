@@ -2,3 +2,12 @@
 crates/rl-cli/tests/e2e_futures.rs
 RETRY-NOTES-p4-futures.md
 .cards/P4-B1-3.*
+# P4-B1-2 files ride on this branch (unmerged into main; the gate's
+# merge-base..HEAD diff counts them — P3-H5-F1 precedent). send.rs also
+# carries P4-B1-3's spork-22 id fix ("22" → "10021", Core spork.h:43):
+# the e2e proved the lookup could never match the stored row.
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/send.rs
+.cards/P4-B1-2.owns

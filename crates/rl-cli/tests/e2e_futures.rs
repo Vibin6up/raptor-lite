@@ -69,9 +69,8 @@ use std::path::{Path, PathBuf};
 const PASSWORD: &str = "futures-vault";
 /// `sync --timeout` cap for a live harness convergence.
 const SYNC_TIMEOUT: &str = "180s";
-/// The harness opens spork 22 with fee 25600 → 100 RTM special future fee
-/// (`tools/regtest/rl_env.py` `SPORK22_FEE`; fee = value / 256 RTM).
-const SPORK22_FEE_SATS: u64 = 10_000_000_000;
+/// One whole RTM in satoshis.
+const COIN_SATS: u64 = 100_000_000;
 /// Future amount for the wallet-side sends (scenarios 1/2): 10 RTM.
 const FUTURE_SATS: u64 = 1_000_000_000;
 /// Future amount for the faucet-side future (scenario 3): 5 RTM.
@@ -189,7 +188,7 @@ fn rpc(node: &Node, method: &str, params: Value) -> Result<Value, String> {
         let err = &v["error"];
         return Err(format!(
             "{} {}",
-            err["code"].to_string(),
+            err["code"],
             err["message"].as_str().unwrap_or("?")
         ));
     }
@@ -400,8 +399,9 @@ fn fund(addr: &str, rtm: &str) {
 }
 
 /// `future send` with `--yes --json` → the broadcast txid. Asserts the
-/// draft carried spork 22's 100 RTM special fee above the miner fee.
-fn future_send(dir: &str, to: &str, amount: u64, trigger: &[&str]) -> String {
+/// draft carried the NODE's spork-22 futures fee (see
+/// `node_futures_fee_rt`) above the miner fee.
+fn future_send(nodes: &[Node], dir: &str, to: &str, amount: u64, trigger: &[&str]) -> String {
     let amount_s = amount.to_string();
     let mut args = vec![
         "future",
@@ -423,18 +423,20 @@ fn future_send(dir: &str, to: &str, amount: u64, trigger: &[&str]) -> String {
     let v = cli_json_ok(&args);
     assert_eq!(v.get("confirmed"), Some(&Value::Bool(true)), "{v}");
     let draft = &v["draft"];
+    let fee_rt = node_futures_fee_rt(nodes);
     assert_eq!(
         draft["special_fee_sats"].as_u64(),
-        Some(SPORK22_FEE_SATS),
-        "spork-22 special fee wrong: {draft}"
+        Some(fee_rt as u64 * COIN_SATS),
+        "draft special fee must match the node's spork-22 futures fee ({fee_rt} RTM): {draft}"
     );
-    draft["warnings"]
+    if !draft["warnings"]
         .as_array()
         .expect("draft carries warnings")
         .iter()
-        .any(|w| w.as_str().is_some_and(|w| w.contains("futures fee")))
-        .then(|| ())
-        .unwrap_or_else(|| panic!("draft warnings do not name the futures fee: {draft}"));
+        .any(|w| w.as_str().is_some_and(|w| w.contains("RTM in network fees")))
+    {
+        panic!("draft warnings do not name the futures fee: {draft}");
+    }
     v["txid"]
         .as_str()
         .expect("confirmed future send returns a txid")
@@ -450,6 +452,22 @@ fn faucet_balance(nodes: &[Node]) -> f64 {
                 .ok_or_else(|| "getwalletinfo has no balance".to_string())
         })
         .unwrap_or_else(|e| panic!("faucet getwalletinfo failed: {e}"))
+}
+
+/// The futures special fee (whole RTM) the NODE charges right now: the
+/// LOW byte of spork 22's value (Core `getFutureFees`, `src/future/fee.cpp`)
+/// read straight from the controller (`spork show`). The regtest harness
+/// opens spork 22 at 25600 = 0x6400 — the HIGH byte is the asset fee
+/// (100 RTM), the low byte the futures fee (0 RTM) — so the draft is
+/// asserted against whatever the node itself charges, not a hardcoded
+/// mainnet value (spec 05's 100 RTM live vector is 25700 = 0x6464).
+fn node_futures_fee_rt(nodes: &[Node]) -> u32 {
+    let v = rpc(&nodes[0], "spork", json!(["show"]))
+        .expect("spork show on the controller");
+    let value = v["SPARK_22_SPECIAL_TX_FEE"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("spork show lacks SPARK_22_SPECIAL_TX_FEE: {v}"));
+    (value & 0xff) as u32
 }
 
 /// Mine 10-block batches until the faucet's SPENDABLE balance covers the
@@ -471,11 +489,11 @@ fn top_up_faucet(nodes: &[Node]) {
 
 /// The faucet's raw-tx builder for a test-only spend of ONE outpoint,
 /// bypassing coin selection: `createrawtransaction` (explicit input only,
-/// output to a fresh faucet address 0.1 RTM smaller) →
+/// output of `out_rtm` to a fresh faucet address) →
 /// `signrawtransactionwithwallet` → `sendrawtransaction`. `Ok` carries the
 /// broadcast txid; `Err` carries the node's error message verbatim (that
 /// is where the consensus reject reason surfaces).
-fn faucet_spend(nodes: &[Node], txid: &str, vout: u32) -> Result<String, String> {
+fn faucet_spend(nodes: &[Node], txid: &str, vout: u32, out_rtm: &str) -> Result<String, String> {
     let node = &nodes[0];
     let addr_v = rpc(node, "getnewaddress", json!([])).map_err(|e| format!("getnewaddress: {e}"))?;
     let addr = addr_v
@@ -485,7 +503,7 @@ fn faucet_spend(nodes: &[Node], txid: &str, vout: u32) -> Result<String, String>
     let hex_v = rpc(
         node,
         "createrawtransaction",
-        json!([[txid, vout], [{"address": addr, "amount": "9.90000000"}]]),
+        json!([[txid, vout], [{"address": addr, "amount": out_rtm}]]),
     )
     .map_err(|e| format!("createrawtransaction: {e}"))?;
     let hex = hex_v
@@ -507,7 +525,7 @@ fn faucet_spend(nodes: &[Node], txid: &str, vout: u32) -> Result<String, String>
         .as_str()
         .map(String::from)
         .ok_or_else(|| format!("signrawtransactionwithwallet: no hex: {signed}"))?;
-    let tx_v = rpc(node, "sendrawtransaction", json!([signed_hex])).map_err(|e| e)?;
+    let tx_v = rpc(node, "sendrawtransaction", json!([signed_hex]))?;
     tx_v.as_str()
         .map(String::from)
         .ok_or_else(|| format!("sendrawtransaction returned no txid: {tx_v}"))
@@ -540,6 +558,7 @@ fn mine_and_sync(n: i64, dir_a: Option<&str>, dir_b: &str, endpoints: &str) {
 /// so the coin is spendable to B at once while the node still rejects).
 fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, endpoints: &str) {
     let txid = future_send(
+        nodes,
         dir_a,
         addr_b,
         FUTURE_SATS,
@@ -572,14 +591,14 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, e
     // NODE side (its mocked clock has not advanced 600 s past the
     // confirmed block): the spend is rejected — naming the reason.
     let vout = 0u32; // lockOutputIndex = the recipient output (single output here)
-    let err = faucet_spend(nodes, &txid, vout).expect_err("pre-maturity spend must be rejected");
+    let err = faucet_spend(nodes, &txid, vout, "9.90000000").expect_err("pre-maturity spend must be rejected");
     assert_premature_reject(&err);
 
     // Advance the node's clock past the confirmed block time + 600 s and
     // mine: the same explicit-input spend is now ACCEPTED.
     mocktime(601);
     mine_and_sync(1, Some(dir_a), dir_b, endpoints);
-    let spent_txid = faucet_spend(nodes, &txid, vout)
+    let spent_txid = faucet_spend(nodes, &txid, vout, "9.90000000")
         .unwrap_or_else(|e| panic!("post-mocktime spend must be accepted, got: {e}"));
     let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();
     assert!(
@@ -602,6 +621,7 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, e
 /// accepts the same spend.
 fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, endpoints: &str) {
     let txid = future_send(
+        nodes,
         dir_a,
         addr_b,
         FUTURE_SATS,
@@ -637,7 +657,7 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
 
     // Node rejects the premature spend (block trigger not met: depth 1 < 3).
     let vout = 0u32;
-    let err = faucet_spend(nodes, &txid, vout).expect_err("pre-maturity spend must be rejected");
+    let err = faucet_spend(nodes, &txid, vout, "9.90000000").expect_err("pre-maturity spend must be rejected");
     assert_premature_reject(&err);
 
     // Two more blocks: still 1 short — the wallet must stay locked.
@@ -680,7 +700,7 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
     );
 
     // The node now accepts the same explicit-input spend.
-    let spent_txid = faucet_spend(nodes, &txid, vout)
+    let spent_txid = faucet_spend(nodes, &txid, vout, "9.90000000")
         .unwrap_or_else(|e| panic!("post-maturity spend must be accepted, got: {e}"));
     mine_and_sync(1, Some(dir_a), dir_b, endpoints);
     assert_eq!(
@@ -706,12 +726,21 @@ fn scenario_3_receive(nodes: &[Node], dir_b: &str, addr_b: &str, endpoints: &str
         panic!("faucet future sendtoaddress returned no txid: {addr_v}")
     });
 
+    // Confirm it one block deep: still 1 short of maturity — the lock is
+    // observed on a CONFIRMED coin (unconfirmed mempool coins count in no
+    // balance bucket, so the locked-balance asserts stay unambiguous).
+    mine(1);
     sync(dir_b, endpoints);
     let lock = lock_for(dir_b, &txid);
     assert_eq!(lock["maturity"].as_u64(), Some(2), "{lock}");
     assert!(
         lock["spendable"].as_bool() == Some(false),
-        "received future locked at 0 confirmations: {lock}"
+        "received future locked 1 of 2 deep: {lock}"
+    );
+    assert_eq!(
+        lock["countdown"]["blocks_left"].as_u64(),
+        Some(1),
+        "one block short: {lock}"
     );
     assert_eq!(
         balance_field(dir_b, "future_locked_sats"),
@@ -741,7 +770,7 @@ fn scenario_3_receive(nodes: &[Node], dir_b: &str, addr_b: &str, endpoints: &str
     );
 
     // And the node accepts spending it, like any matured coin.
-    let spent_txid = faucet_spend(nodes, &txid, 0)
+    let spent_txid = faucet_spend(nodes, &txid, 0, "4.90000000")
         .unwrap_or_else(|e| panic!("post-maturity spend must be accepted, got: {e}"));
     mine_and_sync(1, None, dir_b, endpoints);
     assert_eq!(

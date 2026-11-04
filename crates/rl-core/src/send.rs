@@ -66,8 +66,11 @@ pub(crate) const COIN: u64 = 100_000_000;
 /// covers the payload bytes (P4-B1-1).
 pub(crate) const FUTURE_PAYLOAD_LEN: usize = 84;
 /// The `sporks` table row for spork 22 (the name column is the decimal
-/// spork id, matching Core's `mapSporksActive` string keys).
-const SPORK_SPECIAL_TX_FEE_ID: &str = "22";
+/// spork id, matching Core's `mapSporksActive` string keys). Raptoreum's
+/// ids are not `10000 + ordinal`: `SPORK_22_SPECIAL_TX_FEE = 10021`
+/// (Core `src/spork.h:43`, spec 07) — the live e2e (P4-B1-3) caught a
+/// lookup on `"22"` that can never match a stored row.
+const SPORK_SPECIAL_TX_FEE_ID: &str = "10021";
 /// Wallet-settings key carrying the default fee rate in sat/vB (shared
 /// with the frozen `set_settings` row; `None`/absent = preset default).
 pub(crate) const FEE_RATE_KEY: &str = "settings/fee_rate";

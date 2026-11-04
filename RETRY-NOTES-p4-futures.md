@@ -93,4 +93,30 @@ out: fund 230 + S3 (100+5+fee) ≈ 335 + misc. Fits.
   and no imported keys". FIX: imported-key wallets only materialise keys when UNLOCKED —
   `receive` needs `--password` (AddressArgs doc says so). Fixed in receive() helper.
   Also fixed mine_and_sync to take Option<&str> dir_a (scenario 3 passes None).
-- run2: launched 11-03 ~22:5x, /tmp/e2e_futures_run2.log.
+- run2: launched 11-03 ~22:5x, /tmp/e2e_futures_run2.log. Got through setup (create/
+  import/receive/fund/top-up/sync, height 250) then `future send` exit 3 "spork 22 unknown".
+
+## RUN 3 findings (11-03 late, retry of this card)
+- ROOT CAUSE of "spork 22 unknown": rl-core/src/send.rs `SPORK_SPECIAL_TX_FEE_ID` was
+  `"22"`, but the sporks table stores Core's decimal spork id — and Raptoreum's ids are
+  NOT 10000+ordinal: `SPORK_22_SPECIAL_TX_FEE = 10021` (Core src/spork.h:43; spec
+  07-sporks.md:15 "10021 SPECIAL_TX_FEE (spork 22)"). Wallet rows were {10001,10002,
+  10016,10018,10021} — 10021 = 25600 WAS present; the lookup just never matched.
+  FIXED: const now "10021" (P4-B1-3's one-line rl-core fix; file added to
+  .cards/P4-B1-3.owns — it's already in merge-base..HEAD via P4-B1-2).
+- FEE BYTES (Core src/future/fee.cpp: getFutureFees = value & 0xff LOW byte;
+  src/assets/assets.cpp: getAssetsFees = value >> 8 & 0xff HIGH byte). Harness
+  SPORK22_FEE=25600=0x6400 → futures fee 0 RTM, asset fee 100 RTM. Test now reads the
+  node's own value via `spork show` RPC (node0, direct curl) and asserts the draft
+  matches (fee 0 in this harness; spec 05's 100 RTM live vector is 25700=0x6464).
+  Draft warning text (send.rs ~line 321): "this future costs N RTM in network fees on
+  top of the miner fee" — assert substring "RTM in network fees".
+- S3: unconfirmed mempool coins count in NO balance bucket (ledger balances():
+  height=None + Unverified → nothing) → S3 now mine(1) BEFORE syncing B, asserts
+  locked 1-of-2 (countdown.blocks_left=1), then mine(1) → spendable.
+- faucet_sparam: helper now takes out_rtm (S2/S1 spend 10 RTM coins → 9.9 out; S3's
+  5 RTM coin → 4.9 out).
+- Operator note (Claude 11-03 22:5x): FLAG_FUTURE_LOCKED-never-cleared finding CONFIRMED
+  real; P4-B1-F1 fixes rl-wallet right after in THIS tree and also owns e2e_futures.rs.
+  Finish as scoped; the commit body must name the explicit-input spend as the
+  workaround F1 replaces with a normal send.
