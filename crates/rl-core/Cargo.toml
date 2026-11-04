@@ -8,7 +8,10 @@ description = "The API boundary for CLI/GUI: owns the tokio runtime, wires spv a
 [dependencies]
 # PLAN §4.7: subscribe() returns a tokio broadcast receiver; the runtime is
 # tokio-owned (§4.5). Allowlist entry pinned in P0-01 (tokio 1.54).
-tokio = { workspace = true, features = ["sync"] }
+# P4-A1-3 adds `rt`: the scan phase drives the Electrum client (rl-electrum,
+# async) on a short-lived current-thread runtime of its own; `net`/`time`/
+# `io-driver` arrive unified through rl-electrum's own tokio features.
+tokio = { workspace = true, features = ["sync", "rt"] }
 # PLAN §4.7: passwords cross the API as SecretString (Debug never leaks).
 zeroize = { workspace = true }
 # cargo-deny bans wildcard deps; a bare path dep reads as one — pin the
@@ -21,16 +24,21 @@ rl-store = { path = "../rl-store", version = "0.0.0" }
 # B1 exposes the raw connection for wallet-lane CRUD (rl-store db.rs);
 # rusqlite is the allowlisted workspace dep B1 pins — no new external crate.
 rusqlite = { workspace = true }
+# P4-B4-1 contract change: Settings carries ServicesSettings (§6.10); the
+# layering edge rl-core → rl-services is §4.3.
+rl-services = { path = "../rl-services", version = "0.0.0" }
 # P3-B3-2: the broadcast network side (PLAN §5.9). rl-core wraps it behind
 # its Broadcaster trait; layering allows rl-core → rl-spv (xtask deps-check).
 rl-spv = { path = "../rl-spv", version = "0.0.0" }
-# P4-A3: the asset metadata resolver's rung 2 — A1-2's verified Electrum
-# facts (`VerifiedEntry::prove`, PLAN §6.8; layering allows
-# rl-core → rl-electrum).
+# P4-A1-3: the verified-Electrum fast restore (PLAN §5.11) runs inside the
+# scan phase; rl-core → rl-electrum sits on rl-primitives like rl-spv does.
+# P4-A3 reuses it for the resolver's rung 2 (a proven `VerifiedEntry`).
 rl-electrum = { path = "../rl-electrum", version = "0.0.0" }
 # P4-A3: the resolver's explorer step (rung 3) — allowlisted workspace
 # dep, no new entry in deps-allowlist.toml.
 reqwest = { workspace = true }
+# P4-A3: the JSON the resolver's explorer step (rung 3) parses (workspace
+# dep, allowlisted).
 serde_json = { workspace = true }
 # P4-A3: typed errors for the resolver (workspace dep, allowlisted since P0-01).
 thiserror = { workspace = true }

@@ -13,10 +13,16 @@
 
 use std::path::PathBuf;
 
+// P4-B4-1 contract change: the outbound-service settings (PLAN §6.10) live
+// in rl-services; re-exported so `Settings` names them without a qualifier.
+pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, UpdateInfo};
+
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
+use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::network::Chain;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, RawTx, Txid};
+use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
 /// A secret value crossing the API (passwords, passphrases).
@@ -77,6 +83,11 @@ pub enum CoreError {
     BroadcastRejected(String),
     /// A draft id that does not exist (expired or never built).
     UnknownDraft,
+    /// The asset's `referenceHash` is not a CID (PLAN §6.10; P4-B4-2).
+    NotACid(String),
+    /// A service fetch failed (the string is a user-safe description;
+    /// PLAN §6.10; P4-B4-2).
+    Service(String),
     /// I/O failure (data dir, DB, network).
     Io(String),
     /// Anything else (the string is a user-safe description).
@@ -100,6 +111,8 @@ impl std::fmt::Display for CoreError {
             ),
             CoreError::BroadcastRejected(msg) => write!(f, "broadcast rejected: {msg}"),
             CoreError::UnknownDraft => write!(f, "unknown draft id"),
+            CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),
+            CoreError::Service(msg) => write!(f, "service error: {msg}"),
             CoreError::Io(msg) => write!(f, "I/O error: {msg}"),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
@@ -458,6 +471,8 @@ pub struct Settings {
     pub fee_rate_sats_per_vb: Option<u32>,
     /// Paranoia: verify every header with GhostRider (§5.5).
     pub paranoid: bool,
+    /// Outbound service toggles (PLAN §6.10) — P4-B4-1 contract change.
+    pub services: ServicesSettings,
 }
 
 // ---------------------------------------------------------------------------
@@ -490,9 +505,36 @@ pub enum Event {
 // ---------------------------------------------------------------------------
 // Core
 
+/// The outcome of one asset-preview request (`Core::asset_preview`,
+/// PLAN §6.10; P4-B4-2 decision 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewResult {
+    /// Previews are switched off (`ipfs_previews == off`) — nothing was
+    /// fetched, no network touched.
+    Disabled,
+    /// Previews are in `ask` mode: the caller shows the first-open
+    /// consent pop-up (the GUI, P5-A4; the CLI prints how to turn
+    /// previews on) before any fetch. Nothing was fetched.
+    NeedsConsent,
+    /// A validated preview (raster only, ≤ 2 MiB, ≤ 2048 px per side).
+    Image(PreviewImage),
+}
+
 /// The wallet runtime (PLAN §4.7). Owns the tokio runtime and every service;
 /// CLI/GUI hold at most one instance.
 pub struct Core {
+    /// SOCKS5 proxy from [`CoreConfig`] — service traffic honours it
+    /// (PLAN §5.3; P4-B4-2).
+    socks5: Option<String>,
+    /// Non-default service endpoints — the `start_with_endpoints` test
+    /// seam points the mock server at a local listener; production
+    /// always stays `None` (the default consts apply).
+    endpoints: Option<rl_services::Endpoints>,
+    /// The lazily-built outbound service client (PLAN §6.10; P4-B4-2):
+    /// built on first use with the wallet's persisted settings, rebuilt
+    /// only when they change (the 5-min / 24 h caches live in it).
+    /// `tokio` mutex: the guard is held across the fetch `.await`.
+    services: tokio::sync::Mutex<Option<rl_services::ServiceClient>>,
     /* runtime, services — internal; frozen surface only */
     _private: (),
 }
@@ -501,9 +543,33 @@ impl Core {
     /// Start the runtime: load config, open chain/wallet DBs, spawn peers.
     /// Returns once the first sync state is published (cached balances are
     /// available immediately, PLAN §5.2).
-    pub fn start(_cfg: CoreConfig) -> Result<Core, CoreError> {
-        crate::core::start(_cfg)?;
-        Ok(Core { _private: () })
+    pub fn start(cfg: CoreConfig) -> Result<Core, CoreError> {
+        let socks5 = cfg.socks5.clone();
+        crate::core::start(cfg)?;
+        Ok(Core {
+            socks5,
+            endpoints: None,
+            services: tokio::sync::Mutex::new(None),
+            _private: (),
+        })
+    }
+
+    /// Test seam: like [`Self::start`], but the service client is built
+    /// against `endpoints` (the local mock server) instead of the
+    /// production consts.
+    #[cfg(test)]
+    pub(crate) fn start_with_endpoints(
+        cfg: CoreConfig,
+        endpoints: rl_services::Endpoints,
+    ) -> Result<Core, CoreError> {
+        let socks5 = cfg.socks5.clone();
+        crate::core::start(cfg)?;
+        Ok(Core {
+            socks5,
+            endpoints: Some(endpoints),
+            services: tokio::sync::Mutex::new(None),
+            _private: (),
+        })
     }
 
     /// Stop cleanly (flush DBs, close peers). Consumes the runtime.
@@ -694,12 +760,26 @@ impl Core {
     /// nothing — the draft survives and no change-address row lands in the
     /// ledger. On mainnet the CLI now wires the embedded seeds by default,
     /// so this error names `--connect` (the regtest path without it).
+    ///
+    /// Fable F13: ONE derivation per send — the unlock authenticates the
+    /// password once (a wrong password is `WrongPassword` even when the
+    /// vault is already unlocked; `load_vault` re-runs the KDF either way)
+    /// and `prepare_confirm` reuses the loaded keychain instead of
+    /// re-unlocking. Expired drafts (older than the 10-minute TTL) are
+    /// purged before the lookup, so an expired id keeps its `UnknownDraft`
+    /// error and releases its reserved change index. The vault's at-rest
+    /// lock is untouched (nothing persists the key); the runtime is left
+    /// unlocked, as before.
     pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
         let pw = password.to_string().into_bytes();
         let (tx, b) = crate::core::with_runtime(|rt| {
             // Unlock first: a wrong password fails with the frozen
             // `WrongPassword` before any other check.
             rt.unlock(&pw)?;
+            // Fable F13: expired drafts are purged before the lookup — an
+            // expired id keeps its `UnknownDraft` error and releases its
+            // reserved change index.
+            crate::send::purge_expired_drafts(rt);
             // Draft lookup before the broadcaster check (P3-G-F2): an
             // unknown draft keeps its `UnknownDraft` error even on an
             // unwired core. Same in-memory predicate `prepare_confirm`
@@ -715,7 +795,9 @@ impl Core {
                         .into(),
                 )
             })?;
-            let tx = crate::send::prepare_confirm(rt, draft, &pw)?;
+            // Fable F13: one KDF run per send — the runtime is unlocked
+            // above; `prepare_confirm` signs without re-running the KDF.
+            let tx = crate::send::prepare_confirm(rt, draft)?;
             Ok((tx, b))
         })?;
         b.broadcast(&tx).await
@@ -730,6 +812,213 @@ impl Core {
     /// NORMAL preset applies again); `paranoid` on `settings/paranoid`.
     pub async fn set_settings(&self, s: Settings) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| crate::queries::set_settings(rt, &s))
+    }
+
+    /// The wallet's persisted settings (fee rate, paranoid, services) —
+    /// the read-modify-write half of a CLI `services set` (P4-B4-2).
+    pub async fn settings(&self) -> Result<Settings, CoreError> {
+        self.persisted_settings()
+    }
+
+    // outbound services (PLAN §6.10; P4-B4-2)
+
+    /// The RTM price in the wallet's fiat currency (decision 1: CoinGecko
+    /// simple-price, cached 5 minutes). `None` when the toggle is off,
+    /// the wallet has none, or the check failed — the UI shows "—".
+    pub async fn fiat_price(&self) -> Option<FiatPrice> {
+        let settings = match self.persisted_settings() {
+            Ok(s) => s.services,
+            Err(_) => return None,
+        };
+        let mut slot = self.services.lock().await;
+        if !slot.as_ref().is_some_and(|c| *c.settings() == settings) {
+            match self.build_service_client(&settings) {
+                Ok(c) => *slot = Some(c),
+                Err(_) => return None,
+            }
+        }
+        let client = match slot.as_ref() {
+            Some(c) => c,
+            None => return None,
+        };
+        client.price().await
+    }
+
+    /// The latest Raptor Lite release (decision 2: GitHub Releases, at
+    /// most once a day, cached). `None` when the toggle is off or the
+    /// check failed. Metadata only — nothing is ever downloaded.
+    pub async fn update_info(&self) -> Option<UpdateInfo> {
+        let settings = match self.persisted_settings() {
+            Ok(s) => s.services,
+            Err(_) => return None,
+        };
+        let mut slot = self.services.lock().await;
+        if !slot.as_ref().is_some_and(|c| *c.settings() == settings) {
+            match self.build_service_client(&settings) {
+                Ok(c) => *slot = Some(c),
+                Err(_) => return None,
+            }
+        }
+        let client = match slot.as_ref() {
+            Some(c) => c,
+            None => return None,
+        };
+        client.update_info(env!("CARGO_PKG_VERSION")).await
+    }
+
+    /// The asset's IPFS preview (decision 3). Flow: previews off →
+    /// [`PreviewResult::Disabled`] (no network); the creating tx's
+    /// `referenceHash` must parse as a CID (else [`CoreError::NotACid`]);
+    /// `ask` → [`PreviewResult::NeedsConsent`] (before any network);
+    /// `on` → fetch through the configured gateway (raster only,
+    /// ≤ 2 MiB, ≤ 2048 px per side) → [`PreviewResult::Image`].
+    pub async fn asset_preview(&self, asset_id: &str) -> Result<PreviewResult, CoreError> {
+        let settings = self.persisted_settings()?.services;
+        if settings.ipfs_previews == IpfsPreviews::Off {
+            return Ok(PreviewResult::Disabled);
+        }
+        let reference_hash = self.asset_reference_hash(asset_id)?;
+        let cid = rl_services::Cid::parse(&reference_hash)
+            .map_err(|_| CoreError::NotACid(reference_hash.clone()))?;
+        if settings.ipfs_previews == IpfsPreviews::Ask {
+            return Ok(PreviewResult::NeedsConsent);
+        }
+        let mut slot = self.services.lock().await;
+        if !slot.as_ref().is_some_and(|c| *c.settings() == settings) {
+            *slot = Some(self.build_service_client(&settings)?);
+        }
+        let Some(client) = slot.as_ref() else {
+            return Err(CoreError::Other("service client not built".into()));
+        };
+        let image = client
+            .fetch_preview(cid.as_str())
+            .await
+            .map_err(|e| CoreError::Service(e.to_string()))?;
+        Ok(PreviewResult::Image(image))
+    }
+
+    // service internals (P4-B4-2)
+
+    /// Build the outbound service client from the wallet's toggles (the
+    /// SOCKS5 proxy from `CoreConfig`, the test-endpoint seam when set,
+    /// default production endpoints otherwise).
+    fn build_service_client(
+        &self,
+        settings: &ServicesSettings,
+    ) -> Result<rl_services::ServiceClient, CoreError> {
+        rl_services::ServiceClient::with_endpoints(
+            self.socks5.clone(),
+            settings.clone(),
+            self.endpoints.clone().unwrap_or_default(),
+        )
+        .map_err(|e| CoreError::Service(e.to_string()))
+    }
+
+    /// The persisted settings (fee rate, paranoid, services) — read per
+    /// call from the wallet's shared `settings` table (absent = the
+    /// defaults; a corrupt boolean fails closed, an unparseable previews
+    /// policy falls back to `ask`).
+    fn persisted_settings(&self) -> Result<Settings, CoreError> {
+        crate::core::with_runtime(|rt| {
+            let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+            let get = |key: &str| -> Result<Option<String>, CoreError> {
+                db.settings_get(key).map_err(crate::core::map_store)
+            };
+            let fee = match get(crate::send::FEE_RATE_KEY)? {
+                None => None,
+                Some(v) if v.is_empty() => None,
+                Some(v) => v.parse::<u32>().ok().map(Some).ok_or_else(|| {
+                    CoreError::Other(format!("corrupt {} setting", crate::send::FEE_RATE_KEY))
+                })?,
+            };
+            let paranoid = match get(crate::queries::PARANOID_KEY)? {
+                None => false,
+                Some(v) if v == "1" => true,
+                Some(v) if v == "0" => false,
+                Some(other) => {
+                    return Err(CoreError::Other(format!(
+                        "corrupt {} setting: {other:?}",
+                        crate::queries::PARANOID_KEY
+                    )));
+                }
+            };
+            let mut sv = ServicesSettings::default();
+            if let Some(v) = get(crate::queries::SERVICE_FIAT_PRICE_KEY)? {
+                sv.fiat_price = match v.as_str() {
+                    "1" => true,
+                    "0" => false,
+                    other => {
+                        return Err(CoreError::Other(format!(
+                            "corrupt {} setting: {other:?}",
+                            crate::queries::SERVICE_FIAT_PRICE_KEY
+                        )));
+                    }
+                };
+            }
+            if let Some(v) = get(crate::queries::SERVICE_FIAT_CURRENCY_KEY)? {
+                sv.fiat_currency = v;
+            }
+            if let Some(v) = get(crate::queries::SERVICE_UPDATE_CHECK_KEY)? {
+                sv.update_check = match v.as_str() {
+                    "1" => true,
+                    "0" => false,
+                    other => {
+                        return Err(CoreError::Other(format!(
+                            "corrupt {} setting: {other:?}",
+                            crate::queries::SERVICE_UPDATE_CHECK_KEY
+                        )));
+                    }
+                };
+            }
+            if let Some(v) = get(crate::queries::SERVICE_IPFS_PREVIEWS_KEY)? {
+                sv.ipfs_previews = IpfsPreviews::parse(&v).unwrap_or(IpfsPreviews::Ask);
+            }
+            if let Some(v) = get(crate::queries::SERVICE_IPFS_GATEWAY_KEY)? {
+                sv.ipfs_gateway = v;
+            }
+            Ok(Settings {
+                fee_rate_sats_per_vb: fee,
+                paranoid,
+                services: sv,
+            })
+        })
+    }
+
+    /// The creating tx's `referenceHash` (CNewAssetTx head, spec 06):
+    /// `asset_id` is the create txid, its ledger `raw` row carries the
+    /// payload — the varstring right after [`AssetMeta`]'s head fields
+    /// (`nVersion name updatable unique maxMintCount decimalPoint`).
+    fn asset_reference_hash(&self, asset_id: &str) -> Result<String, CoreError> {
+        let txid = Txid::from_display_hex(asset_id)
+            .map_err(|e| CoreError::Other(format!("not a txid: {e}")))?;
+        crate::core::with_runtime(|rt| {
+            let ledger = crate::queries::open_ledger(rt)?;
+            let conn = ledger.db().conn();
+            let raw: Option<Vec<u8>> = conn
+                .prepare("SELECT raw FROM transactions WHERE txid = ?1")
+                .map_err(|e| CoreError::Io(e.to_string()))?
+                .query_row(params![txid.as_bytes()], |r| r.get(0))
+                .optional()
+                .map_err(|e| CoreError::Io(e.to_string()))?;
+            let raw = raw.ok_or_else(|| {
+                CoreError::Other(format!("no asset creation tx in the ledger for {asset_id}"))
+            })?;
+            let tx = RawTx::decode(&mut Decoder::new(&raw))
+                .map_err(|e| CoreError::Other(format!("tx {asset_id}: undecodable raw: {e}")))?;
+            if tx.tx_type != 8 {
+                return Err(CoreError::Other(format!(
+                    "tx {asset_id} is not an asset creation tx (type 8)"
+                )));
+            }
+            let mut d = Decoder::new(&tx.extra_payload);
+            AssetMeta::decode(&mut d)
+                .map_err(|e| CoreError::Other(format!("tx {asset_id}: bad asset payload: {e}")))?;
+            let bytes = d.var_bytes().map_err(|e| {
+                CoreError::Other(format!("tx {asset_id}: truncated referenceHash: {e}"))
+            })?;
+            String::from_utf8(bytes)
+                .map_err(|_| CoreError::Other(format!("tx {asset_id}: referenceHash is not UTF-8")))
+        })
     }
 }
 
@@ -909,6 +1198,451 @@ mod tests {
         }
     }
 
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    mod b42 {
+        use super::*;
+        use std::collections::HashMap;
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+
+        /// A canned-response mock server (no network deps): one std thread
+        /// accepts connections, routes by path prefix, records hit counts
+        /// (the cache assertions read them). A route may declare a
+        /// `Content-Length` larger than the body it sends (the oversize
+        /// early-refuse path).
+        type Route = (String, u16, Vec<u8>, Option<usize>);
+
+        struct Mock {
+            base: String,
+            hits: Arc<std::sync::Mutex<HashMap<String, u32>>>,
+        }
+
+        impl Mock {
+            fn hits(&self, path: &str) -> u32 {
+                self.hits
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(path)
+                    .copied()
+                    .unwrap_or(0)
+            }
+        }
+
+        fn mock_server(routes: Vec<Route>) -> Mock {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hits = Arc::new(std::sync::Mutex::new(HashMap::new()));
+            let routes = Arc::new(routes);
+            let hits_arc = hits.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let Ok((stream, _addr)) = listener.accept() else {
+                        break;
+                    };
+                    let (routes, hits) = (Arc::clone(&routes), Arc::clone(&hits_arc));
+                    std::thread::spawn(move || serve_one(stream, &routes, &hits));
+                }
+            });
+            Mock {
+                base: format!("http://{addr}"),
+                hits,
+            }
+        }
+
+        fn serve_one(
+            stream: std::net::TcpStream,
+            routes: &[Route],
+            hits: &Arc<std::sync::Mutex<HashMap<String, u32>>>,
+        ) {
+            let mut sock = stream;
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                match sock.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+            let request = String::from_utf8_lossy(&buf).into_owned();
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let key = match path.split_once('?') {
+                Some((k, _)) => k.to_string(),
+                None => path.to_string(),
+            };
+            *hits
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(key.clone())
+                .or_insert(0) += 1;
+            let (status, body, declared) = routes
+                .iter()
+                .find(|(prefix, _, _, _)| key.starts_with(prefix.as_str()))
+                .map(|(_, s, b, d)| (*s, b.clone(), *d))
+                .unwrap_or((404, b"not found".to_vec(), None));
+            let mut out = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                declared.unwrap_or(body.len())
+            )
+            .into_bytes();
+            out.extend_from_slice(&body);
+            let _ = sock.write_all(&out);
+        }
+
+        /// The card's live-check vector (Michael's RAPTOR_LITE JPEG CIDv0).
+        const CARD_CID: &str = "QmWkhq4xH9FTbsHep79f61AVhJE6SNgQ2ovrhxCNxzq5BP";
+
+        /// A minimal valid PNG (signature + IHDR): enough for the magic-byte
+        /// detection and the header dimension read, no pixels.
+        fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+            let mut b = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+            b.extend_from_slice(&4u32.to_be_bytes());
+            b.extend_from_slice(b"IHDR");
+            b.extend_from_slice(&w.to_be_bytes());
+            b.extend_from_slice(&h.to_be_bytes());
+            b.extend_from_slice(&[8, 2, 0, 0, 0]);
+            b.extend_from_slice(&[0u8; 4]);
+            b
+        }
+
+        fn fresh_dir(tag: &str) -> PathBuf {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let d = std::env::temp_dir()
+                .join(format!("rl-api-b42-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        fn ledger_path(data_dir: &Path) -> PathBuf {
+            data_dir.join("regtest").join("wallets").join("w.sqlite")
+        }
+
+        /// Start the core against the mock endpoints, create the wallet,
+        /// return the core and a receive address.
+        async fn test_core(dir: &Path, ep: rl_services::Endpoints) -> (Core, Address) {
+            let core = Core::start_with_endpoints(
+                CoreConfig {
+                    data_dir: dir.to_path_buf(),
+                    network: Chain::Regtest,
+                    peer_limit: 8,
+                    socks5: None,
+                    electrum_enabled: false,
+                    electrum_servers: vec![],
+                    paranoid: false,
+                },
+                ep,
+            )
+            .unwrap_or_else(|e| panic!("Core::start: {e}"));
+            core.create_wallet(CreateWallet {
+                name: "w".into(),
+                password: SecretString::new("pw".to_string()),
+                passphrase: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+            let addr = core.receive_address(None).await;
+            (core, addr)
+        }
+
+        fn endpoints(m: &Mock) -> rl_services::Endpoints {
+            rl_services::Endpoints {
+                coingecko_simple_price: format!("{}/simple/price", m.base),
+                github_releases_latest: format!("{}/releases/latest", m.base),
+            }
+        }
+
+        /// A synthetic type-8 asset-creation tx paying `addr` one satoshi:
+        /// the CNewAssetTx head (nVersion name updatable unique
+        /// maxMintCount decimalPoint) followed by the `referenceHash`
+        /// varstring — the fields [`Core::asset_preview`] reads back.
+        fn synthetic_asset_create(addr: &Address, reference_hash: &str) -> RawTx {
+            let h160 = match addr {
+                Address::P2pkh(h) => *h,
+                other => panic!("P2PKH-only test: {other:?}"),
+            };
+            let mut script = vec![0x76u8, 0xa9, 0x14];
+            script.extend_from_slice(h160.as_bytes());
+            script.push(0x88);
+            script.push(0xac);
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&1u16.to_le_bytes());
+            let name = b"A";
+            payload.push(name.len() as u8);
+            payload.extend_from_slice(name);
+            payload.push(1); // updatable
+            payload.push(0); // unique
+            payload.extend_from_slice(&0u16.to_le_bytes());
+            payload.push(0); // decimalPoint
+            let rh = reference_hash.as_bytes();
+            assert!(rh.len() < 0x80, "test CIDs fit one length byte");
+            payload.push(rh.len() as u8);
+            payload.extend_from_slice(rh);
+            RawTx {
+                version: 3,
+                tx_type: 8,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![TxOut { value: 1, script }],
+                nlocktime: 0,
+                extra_payload: payload,
+            }
+        }
+
+        /// Record the asset-create tx in the wallet ledger as mined (the
+        /// `raw` row is what `asset_preview` reads).
+        fn feed_asset_create(data_dir: &Path, tx: &RawTx) {
+            let path = ledger_path(data_dir);
+            let mut ledger = Ledger::open(&path, rl_primitives::network::Params::REGTEST)
+                .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: tx.clone(),
+                    height: 100,
+                    block_hash: Hash256::of(b"synthetic-block"),
+                })
+                .unwrap_or_else(|e| panic!("apply Mined: {e}"));
+            ledger
+                .apply(&LedgerEvent::Tip {
+                    height: 100,
+                    pow_verified_through: 100,
+                    chainlocked_height: None,
+                })
+                .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+        }
+
+        /// A started core with a wallet holding one asset whose creating
+        /// tx carries `reference_hash`; returns (core, dir, asset_id) —
+        /// the id is the create txid in display form (spec 06).
+        async fn preview_core(
+            mock: &Mock,
+            tag: &str,
+            reference_hash: &str,
+        ) -> (Core, PathBuf, String) {
+            let dir = fresh_dir(tag);
+            let (core, addr) = test_core(&dir, endpoints(mock)).await;
+            let tx = synthetic_asset_create(&addr, reference_hash);
+            feed_asset_create(&dir, &tx);
+            (core, dir, tx.txid().to_display_hex())
+        }
+
+        /// Previews on + the gateway pointed at the mock (read-modify-write
+        /// through the real settings round trip).
+        async fn enable_previews(core: &Core, mock: &Mock) {
+            let mut s = core.settings().await.expect("settings");
+            s.services.ipfs_previews = IpfsPreviews::On;
+            s.services.ipfs_gateway = mock.base.clone();
+            core.set_settings(s).await.expect("set_settings");
+        }
+
+        #[tokio::test]
+        async fn price_is_fetched_once_then_cached() {
+            let mock = mock_server(vec![
+                (
+                    "/simple/price".to_string(),
+                    200,
+                    br#"{"raptoreum":{"usd":0.25}}"#.to_vec(),
+                    None,
+                ),
+                ("/releases/latest".to_string(), 200, b"{}".to_vec(), None),
+            ]);
+            let (core, _addr) = test_core(&fresh_dir("price"), endpoints(&mock)).await;
+            let p1 = core.fiat_price().await;
+            let p2 = core.fiat_price().await;
+            assert_eq!(p1, p2);
+            assert_eq!(p1.as_ref().map(|p| p.price), Some(0.25));
+            assert_eq!(p1.as_ref().map(|p| p.currency.as_str()), Some("usd"));
+            assert_eq!(
+                mock.hits("/simple/price"),
+                1,
+                "the second read must come from the 5-minute cache"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn price_toggle_off_fetches_nothing() {
+            let mock = mock_server(vec![(
+                "/simple/price".to_string(),
+                200,
+                br#"{"raptoreum":{"usd":0.25}}"#.to_vec(),
+                None,
+            )]);
+            let (core, _addr) = test_core(&fresh_dir("priceoff"), endpoints(&mock)).await;
+            let mut s = core.settings().await.expect("settings");
+            assert!(s.services.fiat_price, "default: price on");
+            s.services.fiat_price = false;
+            core.set_settings(s).await.expect("set_settings");
+            assert!(core.fiat_price().await.is_none());
+            assert_eq!(
+                mock.hits("/simple/price"),
+                0,
+                "a disabled service must not touch the network"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn update_check_reports_latest_release_and_caches() {
+            let mock = mock_server(vec![
+                ("/releases/latest".to_string(),
+                 200,
+                 br#"{"tag_name":"v9.9.9","html_url":"https://example.test/releases/tag/v9.9.9"}"#
+                     .to_vec(),
+                 None),
+                ("/simple/price".to_string(), 200, b"{}".to_vec(), None),
+            ]);
+            let (core, _addr) = test_core(&fresh_dir("update"), endpoints(&mock)).await;
+            let u1 = core.update_info().await;
+            let u2 = core.update_info().await;
+            assert_eq!(u1, u2);
+            let Some(u) = u1 else {
+                panic!("update check should succeed");
+            };
+            assert_eq!(u.tag, "v9.9.9");
+            assert_eq!(u.url, "https://example.test/releases/tag/v9.9.9");
+            let build = env!("CARGO_PKG_VERSION");
+            assert_eq!(u.newer, rl_services::release_is_newer("v9.9.9", build));
+            assert_eq!(
+                mock.hits("/releases/latest"),
+                1,
+                "the daily cache allows at most one attempt"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_ask_returns_needs_consent_before_any_fetch() {
+            let mock = mock_server(vec![(
+                format!("/{CARD_CID}"),
+                200,
+                png_bytes(640, 480),
+                None,
+            )]);
+            let (core, _dir, asset_id) = preview_core(&mock, "ask", CARD_CID).await;
+            let r = core.asset_preview(&asset_id).await.expect("asset_preview");
+            assert_eq!(r, PreviewResult::NeedsConsent);
+            assert_eq!(
+                mock.hits(&format!("/{CARD_CID}")),
+                0,
+                "ask mode must not fetch before consent"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_refuses_a_reference_hash_that_is_not_a_cid() {
+            let mock = mock_server(Vec::new());
+            let (core, _dir, asset_id) = preview_core(&mock, "notacid", "not-a-cid").await;
+            let e = core
+                .asset_preview(&asset_id)
+                .await
+                .expect_err("a non-CID referenceHash must fail");
+            assert!(
+                matches!(&e, CoreError::NotACid(h) if h == "not-a-cid"),
+                "unexpected error: {e:?}"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_off_returns_disabled_without_fetching() {
+            let mock = mock_server(vec![(
+                format!("/{CARD_CID}"),
+                200,
+                png_bytes(640, 480),
+                None,
+            )]);
+            let (core, _dir, asset_id) = preview_core(&mock, "off", CARD_CID).await;
+            let mut s = core.settings().await.expect("settings");
+            s.services.ipfs_previews = IpfsPreviews::Off;
+            core.set_settings(s).await.expect("set_settings");
+            assert_eq!(
+                core.asset_preview(&asset_id).await.expect("preview"),
+                PreviewResult::Disabled
+            );
+            assert_eq!(mock.hits(&format!("/{CARD_CID}")), 0);
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_on_fetches_the_validated_raster() {
+            let body = png_bytes(640, 480);
+            let mock = mock_server(vec![(format!("/{CARD_CID}"), 200, body.clone(), None)]);
+            let (core, _dir, asset_id) = preview_core(&mock, "on", CARD_CID).await;
+            enable_previews(&core, &mock).await;
+            match core.asset_preview(&asset_id).await.expect("preview") {
+                PreviewResult::Image(img) => {
+                    assert_eq!(img.format, rl_services::ImageFormat::Png);
+                    assert_eq!((img.width, img.height), (640, 480));
+                    assert_eq!(img.bytes, body);
+                }
+                other => panic!("expected an image, got {other:?}"),
+            }
+            assert_eq!(mock.hits(&format!("/{CARD_CID}")), 1);
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_refuses_svg_even_with_a_valid_cid() {
+            // CIDv1 (base32, sha2-256 multihash of 32 zero bytes).
+            let svg_cid = "baejcaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let mock = mock_server(vec![(
+                format!("/{svg_cid}"),
+                200,
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+                None,
+            )]);
+            let (core, _dir, asset_id) = preview_core(&mock, "svg", svg_cid).await;
+            enable_previews(&core, &mock).await;
+            let e = core
+                .asset_preview(&asset_id)
+                .await
+                .expect_err("SVG must be refused");
+            assert!(
+                matches!(&e, CoreError::Service(m) if m.contains("not a raster image")),
+                "unexpected error: {e:?}"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_refuses_a_declared_oversize_body() {
+            // CIDv1 (base32, sha2-256 multihash of 32 0xAA bytes).
+            let big_cid = "baejcbkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvk";
+            let mock = mock_server(vec![(
+                format!("/{big_cid}"),
+                200,
+                vec![0u8; 16],
+                Some(rl_services::MAX_PREVIEW_BYTES + 1),
+            )]);
+            let (core, _dir, asset_id) = preview_core(&mock, "oversize", big_cid).await;
+            enable_previews(&core, &mock).await;
+            let e = core
+                .asset_preview(&asset_id)
+                .await
+                .expect_err("an oversize preview must be refused");
+            assert!(
+                matches!(&e, CoreError::Service(m) if m.contains("too large")),
+                "unexpected error: {e:?}"
+            );
+            core.shutdown().await;
+        }
+    }
+
     #[test]
     fn core_error_display_never_leaks_secrets() {
         assert_eq!(CoreError::WalletLocked.to_string(), "wallet is locked");
@@ -1007,6 +1741,7 @@ mod tests {
         let s = Settings {
             fee_rate_sats_per_vb: Some(5),
             paranoid: false,
+            services: ServicesSettings::default(),
         };
         assert_eq!(s.fee_rate_sats_per_vb, Some(5));
     }

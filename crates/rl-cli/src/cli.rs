@@ -44,9 +44,9 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery,
-        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase,
-        TxStatus, TxSummary, WalletInfo,
+        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, IpfsPreviews,
+        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings,
+        Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -114,6 +114,12 @@ pub struct Cli {
     )]
     pub connect: Option<Vec<(String, u16)>>,
 
+    /// SOCKS5 proxy URL (`socks5://host:port`) — honoured by
+    /// `restore --fast`, which routes the Electrum connections through it
+    /// (P4-A1-3 decision 4); the v0 P2P side stays direct.
+    #[arg(long, global = true, value_name = "SOCKS5_URL")]
+    pub socks5: Option<String>,
+
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -150,6 +156,13 @@ pub enum Cmd {
     Status(StatusArgs),
     /// Print connected peers, slot limit and /16-subnet diversity.
     Peers(PeersArgs),
+    // Outbound services (P4-B4-2, PLAN §6.10).
+    /// Print the raptoreum fiat price (CoinGecko; "—" when off or failed).
+    Price(PriceArgs),
+    /// Print the latest release (GitHub; nothing is ever downloaded).
+    UpdateCheck(UpdateCheckArgs),
+    /// Manage outbound-service settings (`services set <name> on|off|ask`).
+    Services(ServicesArgs),
 }
 
 #[derive(Args, Debug)]
@@ -192,6 +205,23 @@ pub struct RestoreArgs {
     /// An inline account xpub (watch-only).
     #[arg(long, group = "source", value_name = "XPUB")]
     pub xpub: Option<String>,
+    /// Fast restore (P4-A1-3): after restoring, drive startup-to-steady
+    /// with the verified-Electrum fast path — the scan takes its txs from
+    /// an Electrum server's proven history instead of a full P2P range
+    /// scan, and falls back to the P2P scan when the server can't prove
+    /// them (nothing the server said is then kept).
+    #[arg(long)]
+    pub fast: bool,
+    /// Override the curated Electrum servers for `--fast`: comma-separated
+    /// `host:port` (repeatable; port 50002 selects TLS, 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum: Vec<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -346,6 +376,44 @@ pub struct PeersArgs {
     pub json: bool,
 }
 
+// Outbound services (P4-B4-2, PLAN §6.10).
+
+#[derive(Args, Debug)]
+pub struct PriceArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateCheckArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ServicesArgs {
+    #[command(subcommand)]
+    pub action: ServicesAction,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServicesAction {
+    /// Set a service toggle. Names: `fiat-price`, `update-check`,
+    /// `ipfs-previews`; values `on`/`off` (`ask` only for ipfs-previews —
+    /// it makes the GUI ask on first open).
+    Set {
+        /// The service (`fiat-price | update-check | ipfs-previews`).
+        name: String,
+        /// The new value (`on | off | ask`).
+        value: String,
+    },
+}
+
 /// The two Raptoreum chains — mirrors `rl_core::Chain` (re-exported by
 /// `rl-core`; PLAN §4.3) so clap can name them; values map 1:1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -408,6 +476,10 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Send(a) => cmd_send(cli, a),
         Cmd::Status(a) => cmd_status(cli, a),
         Cmd::Peers(a) => cmd_peers(cli, a),
+        // Outbound services (P4-B4-2).
+        Cmd::Price(a) => cmd_price(cli, a),
+        Cmd::UpdateCheck(a) => cmd_update_check(cli, a),
+        Cmd::Services(a) => cmd_services(cli, a),
     }
 }
 
@@ -532,6 +604,19 @@ fn parse_endpoint(raw: &str) -> Result<(String, u16), String> {
         .map_err(|_| format!("`{raw}` has an invalid port"))?;
     Ok((host.to_string(), port))
 }
+
+/// One `--electrum` entry (P4-A1-3): validated as `host:port` (bad input
+/// is a clap usage error — exit 1, like `--connect`) and kept as the raw
+/// string; the port selects TLS (50002) or plain TCP (50001) when
+/// `rl-core` builds the endpoint in the scan phase.
+fn parse_electrum_server(raw: &str) -> Result<String, String> {
+    parse_endpoint(raw)?;
+    Ok(raw.trim().to_string())
+}
+
+/// The curated Electrum servers behind `restore --fast` (P4-A1-3 decision
+/// 4): Raptoreum's two ElectrumX hosts on the TLS port.
+const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
 
 /// The p2p peer cap (PLAN §5.3): `CoreConfig::peer_limit` in [`start_core`]
 /// and the address-book fallback's dial list (P4-T2 decision 2).
@@ -681,9 +766,11 @@ fn best_score_first(rows: Vec<&PeerRecord>) -> Vec<&PeerRecord> {
 ///
 /// Called **outside** any tokio runtime (card decision 2026-10-29): a later
 /// `rl-core` that builds its own runtime inside `start` must not be entered
-/// from inside one. Config values per PLAN: `peer_limit` 8 (§5.3), no
-/// SOCKS5 proxy, Electrum off (CLI v0 is local-only wallet work), paranoid
-/// off (PLAN line 700 default).
+/// Config values per PLAN: `peer_limit` 8 (§5.3), paranoid off (PLAN
+/// line 700 default). P4-A1-3 adds `electrum`/`socks5`: only `restore
+/// --fast` sets them (the curated or `--electrum` servers behind the
+/// verified-Electrum fast restore, optionally through a SOCKS5 proxy);
+/// every other command keeps them off — v0 stays local-only.
 ///
 /// When `endpoints` is non-empty (the `--connect` flag), wire
 /// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
@@ -703,14 +790,18 @@ fn start_core(
     network: Network,
     endpoints: &[(String, u16)],
     live_side: bool,
+    electrum: Option<&[String]>,
+    socks5: Option<&str>,
 ) -> Result<Core, CoreError> {
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
         network: network.chain(),
         peer_limit: 8,
-        socks5: None,
-        electrum_enabled: false,
-        electrum_servers: Vec::new(),
+        socks5: socks5.map(str::to_string),
+        // P4-A1-3: `restore --fast` turns the verified-Electrum fast
+        // restore on with its servers; every other command leaves it off.
+        electrum_enabled: electrum.is_some_and(|s| !s.is_empty()),
+        electrum_servers: electrum.map(<[String]>::to_vec).unwrap_or_default(),
         paranoid: false,
     };
     let core = Core::start(cfg)?;
@@ -962,6 +1053,8 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1012,6 +1105,8 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
@@ -1083,11 +1178,30 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         }
     };
     let address_book = load_address_book(&data_dir, cli.network);
+    // P4-A1-3 decision 4: `--fast` enables the verified-Electrum fast
+    // restore with the curated servers (or the `--electrum` overrides),
+    // routes the connections through `--socks5`, and drives the live side
+    // so the scan phase (and its Electrum fast path) actually runs.
+    let electrum_servers: Vec<String> = if a.fast {
+        if a.electrum.is_empty() {
+            CURATED_ELECTRUM_SERVERS
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            a.electrum.clone()
+        }
+    } else {
+        Vec::new()
+    };
     let core = match start_core(
         &data_dir,
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
-        false,
+        a.fast, // only `--fast` drives the live side (like `sync`)
+        a.fast.then_some(electrum_servers.as_slice()),
+        // `--socks5` rides along only with `--fast` (the v0 P2P side stays direct).
+        if a.fast { cli.socks5.as_deref() } else { None },
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1107,7 +1221,14 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     {
         Ok(info) => {
             print_wallet_result("restored", &info, a.json);
-            EXIT_OK
+            // P4-A1-3 decision 4: `--fast` keeps driving until steady
+            // state — the scan phase runs the Electrum fast path (with
+            // the P2P fallback) and persists the verified resume point.
+            if a.fast {
+                drive_to_steady(&guard, a.json, None)
+            } else {
+                EXIT_OK
+            }
         }
         Err(e) => report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     }
@@ -1190,6 +1311,8 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
@@ -1327,6 +1450,8 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1335,6 +1460,28 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
+    // P4-A1-3 (decision 4): the startup-to-steady driver is shared
+    // with `restore --fast` (`drive_to_steady`); `--timeout` caps
+    // the wait exactly as before.
+    drive_to_steady(&guard, a.json, a.timeout)
+}
+
+/// Drive the started core to steady state, printing progress as it goes
+/// (one line per change of phase/height/target/peers). Shared by `sync`
+/// and `restore --fast` (P4-A1-3 decision 4): both wire the live side and
+/// both need the same startup-to-steady driver.
+///
+/// The real startup (PLAN §5.2) runs on a plain `std::thread`, never
+/// inside this process's tokio runtime: the production side (`LiveNet`)
+/// calls `block_on` on a runtime of its own, which panics from within a
+/// runtime context (P3-B4-9 item 3). A failed phase retries every 5 s
+/// until `timeout`; the snapshot poll below decides the exit — steady
+/// state first, then the timeout — and the thread is joined before
+/// `Core::shutdown` (the guard drop) clears the slot. `timeout` `None`
+/// (the `restore --fast` case) waits indefinitely. Exit 5 when the
+/// timeout lands first; exit 0 once steady state is reached. Strict
+/// `--json` prints nothing until the end, then one object.
+fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> i32 {
     let started = Instant::now();
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
 
@@ -1368,7 +1515,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Err(e) => {
             return report_error(
                 &format!("cannot spawn the startup thread: {e}"),
-                a.json,
+                json,
                 EXIT_STORE,
             );
         }
@@ -1377,10 +1524,10 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     let code = loop {
         let snap = match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => s,
-            Err(e) => break report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+            Err(e) => break report_error(&e.to_string(), json, v1_exit_code(&e)),
         };
         let synced = snap.sync.phase == SyncPhase::SteadyState;
-        if !a.json {
+        if !json {
             let key = (
                 snap.sync.phase,
                 snap.sync.height,
@@ -1405,16 +1552,16 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
             }
         }
         if synced {
-            if a.json {
+            if json {
                 print_json_line(&sync_json(true, &snap));
             } else {
                 println!("synced: steady state at height {}", snap.tip_height);
             }
             break EXIT_OK;
         }
-        match a.timeout {
+        match timeout {
             Some(t) if started.elapsed() >= t => {
-                if a.json {
+                if json {
                     print_json_line(&sync_json(false, &snap));
                 } else {
                     println!(
@@ -1469,6 +1616,8 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1588,6 +1737,8 @@ fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1651,6 +1802,8 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1741,6 +1894,8 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1812,6 +1967,8 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1837,6 +1994,211 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
             "peers: {} of {} connected, {} distinct /16 subnets",
             p.connected, p.limit, p.distinct_subnets
         );
+    }
+    EXIT_OK
+}
+
+// ---------------------------------------------------------------------------
+// outbound services (P4-B4-2, PLAN §6.10)
+
+/// A parsed `services set` target (card decision 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServiceTarget {
+    FiatPrice(bool),
+    UpdateCheck(bool),
+    IpfsPreviews(IpfsPreviews),
+}
+
+impl ServiceTarget {
+    fn apply(&self, services: &mut ServicesSettings) {
+        match self {
+            Self::FiatPrice(v) => services.fiat_price = *v,
+            Self::UpdateCheck(v) => services.update_check = *v,
+            Self::IpfsPreviews(v) => services.ipfs_previews = *v,
+        }
+    }
+
+    fn shown(&self) -> &'static str {
+        match self {
+            Self::FiatPrice(v) | Self::UpdateCheck(v) => {
+                if *v {
+                    "on"
+                } else {
+                    "off"
+                }
+            }
+            Self::IpfsPreviews(v) => v.as_str(),
+        }
+    }
+}
+
+/// Parse `services set <name> <value>`; a typo is a usage error, checked
+/// before any runtime starts.
+fn parse_service_value(name: &str, value: &str) -> Result<ServiceTarget, String> {
+    match name {
+        "fiat-price" => bool_target(name, value).map(ServiceTarget::FiatPrice),
+        "update-check" => bool_target(name, value).map(ServiceTarget::UpdateCheck),
+        "ipfs-previews" => IpfsPreviews::parse(value)
+            .map(ServiceTarget::IpfsPreviews)
+            .ok_or_else(|| format!("unknown value {value:?} for {name} (on|off|ask)")),
+        other => Err(format!(
+            "unknown service {other:?} (fiat-price | update-check | ipfs-previews)"
+        )),
+    }
+}
+
+fn bool_target(name: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("unknown value {other:?} for {name} (on|off)")),
+    }
+}
+
+/// `price`: the raptoreum price in the configured fiat currency
+/// (default `usd`). Decision 1: a failure returns `None` → "—" in human
+/// mode, `null` in JSON.
+fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let currency = match guard.run(|c, rt| rt.block_on(c.settings())) {
+        Ok(Ok(s)) => s.services.fiat_currency,
+        Ok(Err(e)) | Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let price = match guard.run(|c, rt| rt.block_on(c.fiat_price())) {
+        Ok(p) => p,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "price": price.as_ref().map(|p| json!({
+                "price": p.price,
+                "currency": p.currency,
+            })),
+        }));
+    } else if let Some(p) = price {
+        println!("raptoreum/{}: {}", p.currency, p.price);
+    } else {
+        println!("raptoreum/{currency}: —");
+    }
+    EXIT_OK
+}
+
+/// `update-check`: the latest release (decision 2: GitHub Releases, at
+/// most once a day, cached; metadata only, nothing downloaded).
+fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let info = match guard.run(|c, rt| rt.block_on(c.update_info())) {
+        Ok(u) => u,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "update": info.as_ref().map(|u| json!({
+                "tag": u.tag,
+                "url": u.url,
+                "newer": u.newer,
+            })),
+        }));
+    } else if let Some(u) = info {
+        println!("latest release: {} ({})", u.tag, u.url);
+        if u.newer {
+            println!("newer than this build ({})", env!("CARGO_PKG_VERSION"));
+        } else {
+            println!("your build is up to date");
+        }
+    } else {
+        println!("no update information (service disabled or check failed)");
+    }
+    EXIT_OK
+}
+
+/// `services set <name> on|off|ask`: read-modify-write the persisted
+/// service settings (decision 4). Argument typos exit with usage before
+/// any runtime starts.
+fn cmd_services(cli: &Cli, a: &ServicesArgs) -> i32 {
+    match &a.action {
+        ServicesAction::Set { name, value } => set_service(cli, a.json, name, value),
+    }
+}
+
+fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
+    let target = match parse_service_value(name, value) {
+        Ok(t) => t,
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
+    };
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, json, EXIT_STORE),
+    };
+    let shown = match guard.run(|c, rt| {
+        let mut s = rt.block_on(c.settings())?;
+        target.apply(&mut s.services);
+        rt.block_on(c.set_settings(s))?;
+        Ok(target.shown().to_string())
+    }) {
+        Ok(Ok(shown)) => shown,
+        Ok(Err(e)) | Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    if json {
+        print_json_line(&json!({ "ok": true, "service": name, "value": shown }));
+    } else {
+        println!("{name}: {shown}");
     }
     EXIT_OK
 }
@@ -1873,6 +2235,8 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2371,5 +2735,48 @@ mod tests {
         );
         assert_eq!(v1_exit_code(&CoreError::Io("disk".into())), EXIT_STORE);
         assert_eq!(v1_exit_code(&CoreError::Other("misc".into())), EXIT_STORE);
+    }
+
+    /// P4-B4-2: `services set <name> <value>` parsing — typos are usage
+    /// errors before any runtime starts; `ask` is ipfs-previews-only.
+    #[test]
+    fn services_set_values_parse_and_reject_typos() {
+        assert_eq!(
+            parse_service_value("fiat-price", "on"),
+            Ok(ServiceTarget::FiatPrice(true))
+        );
+        assert_eq!(
+            parse_service_value("fiat-price", "off"),
+            Ok(ServiceTarget::FiatPrice(false))
+        );
+        assert_eq!(
+            parse_service_value("update-check", "on"),
+            Ok(ServiceTarget::UpdateCheck(true))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "ask"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::Ask))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "on"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::On))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "off"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::Off))
+        );
+        assert!(parse_service_value("fiat-price", "ask").is_err());
+        assert!(parse_service_value("fiat-price", "ASK").is_err());
+        assert!(parse_service_value("price", "on").is_err());
+        assert_eq!(
+            parse_service_value("ipfs-previews", "nope"),
+            Err("unknown value \"nope\" for ipfs-previews (on|off|ask)".to_string())
+        );
+        // apply/shown round trip
+        let mut s = ServicesSettings::default();
+        assert_eq!(s.ipfs_previews, IpfsPreviews::Ask);
+        ServiceTarget::IpfsPreviews(IpfsPreviews::On).apply(&mut s);
+        assert_eq!(s.ipfs_previews, IpfsPreviews::On);
+        assert_eq!(ServiceTarget::FiatPrice(false).shown(), "off");
     }
 }
