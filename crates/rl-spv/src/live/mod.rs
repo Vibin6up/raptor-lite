@@ -55,7 +55,7 @@ use thiserror::Error;
 use rl_p2p::finality::Clsig;
 use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
-use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager};
+use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager, sixteen_key};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
@@ -1237,6 +1237,7 @@ impl LiveNet {
         // raw endpoint order.
         let eps = self.ordered_endpoints();
         let mut peers: Vec<TcpScanPeer> = Vec::new();
+        let mut connected_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
@@ -1251,6 +1252,7 @@ impl LiveNet {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
+                    connected_eps.push(ep.clone());
                 }
                 Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
             }
@@ -1279,6 +1281,16 @@ impl LiveNet {
         }
 
         let mut watcher = MempoolWatcher::new(peers, instant_send);
+        // F17's rest (P4-A2-4): the second-relay upgrade needs the
+        // relaying peers in different /16s — the keys come from the
+        // endpoints just dialed (IPv4 first two octets; a hostname its
+        // own network).
+        watcher.with_peer_networks(
+            connected_eps
+                .iter()
+                .map(|ep| sixteen_key(&ep.host))
+                .collect(),
+        );
         watcher.set_tip(tip);
         watcher.with_cycle_lookup(move |hash| {
             cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)

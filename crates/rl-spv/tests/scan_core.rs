@@ -330,6 +330,103 @@ fn happy_path_two_peers() {
     assert!(scanner.is_done());
 }
 
+/// P4-A2-4: each `LoadTrace` records the bytes ACTUALLY SENT for that
+/// `filterload` (what the peer received on the wire — cs-prefixed data +
+/// nHashFuncs + nTweak + nFlags, NOT just the raw filter bits), the real
+/// / decoy element split, and the scanner attributes every delivered tx
+/// to the peer that matched its filter first (`delivered_peer`, for the
+/// probe's false-positive attribution).
+#[test]
+fn load_trace_records_wire_bytes_and_delivered_peer() {
+    let blocks = build_chain(7);
+    let t20 = blocks[2].txs[0].clone();
+    let t51 = blocks[5].txs[1].clone();
+
+    let (a, alog) = MemPeer::new();
+    let (b, blog) = MemPeer::new();
+    let (mut a, mut b) = (a, b);
+
+    // A matches block 2's first tx, B matches block 5's second.
+    for h in 0..7u64 {
+        let matched: &[usize] = if h == 2 { &[0] } else { &[] };
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            matched,
+        )));
+        if h == 2 {
+            a.enqueue(ScanMessage::Tx(t20.clone()));
+        }
+        let bmatch: &[usize] = if h == 5 { &[1] } else { &[] };
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            bmatch,
+        )));
+    }
+    b.enqueue(ScanMessage::Tx(t51.clone()));
+
+    let watch = watch_set();
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch.clone(),
+        PART_KEY,
+        StdRng::seed_from_u64(1),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    let traces = scanner.load_traces();
+    // No reconnects in this scan: exactly one load per peer.
+    let mut by_peer: std::collections::HashMap<usize, Vec<&rl_spv::scan::scanner::LoadTrace>> =
+        std::collections::HashMap::new();
+    for t in traces {
+        by_peer.entry(t.peer).or_default().push(t);
+    }
+    for (k, ts) in &by_peer {
+        assert_eq!(ts.len(), 1, "peer {k}: no reconnects ⇒ one load");
+        let t = &ts[0];
+        // The recorded bytes are what the peer actually received.
+        let wire = if *k == 0 {
+            alog.lock().unwrap().filters.clone()
+        } else {
+            blog.lock().unwrap().filters.clone()
+        };
+        assert_eq!(wire.len(), 1);
+        assert_eq!(
+            t.bytes as usize,
+            wire[0].len(),
+            "trace.bytes must be the full wire payload the peer received"
+        );
+        // The payload's trailing 9 bytes are nHashFuncs + nTweak + nFlags
+        // — the trace's nHashFuncs must match what went out, and the
+        // payload must carry the filter data, not just those trailers.
+        let hfs = u32::from_le_bytes(
+            wire[0][wire[0].len() - 9..wire[0].len() - 5]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(hfs, t.n_hash_funcs, "trace nHashFuncs vs wire payload");
+        assert!(t.bytes as usize >= 10 + t.elements as usize / 2);
+        assert_eq!(t.elements, t.real_elements + t.decoys);
+    }
+    // Every real element sits in exactly one peer's share.
+    let total_real: u32 = traces.iter().map(|t| t.real_elements).sum();
+    assert_eq!(
+        total_real as usize,
+        watch.hash160s.len() + watch.outpoints.len()
+    );
+
+    // FP attribution: each tx maps to the peer whose filter matched it
+    // FIRST; unknown txids map to nothing.
+    assert_eq!(scanner.delivered_peer(&t20.txid()), Some(0));
+    assert_eq!(scanner.delivered_peer(&t51.txid()), Some(1));
+    assert_eq!(scanner.delivered_peer(&Hash256::ZERO), None);
+}
+
 /// A peer forging a PMT is banned for 24 h; its range moves to the
 /// survivors under a fresh load and the scan still completes.
 #[test]

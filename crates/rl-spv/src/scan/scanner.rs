@@ -255,9 +255,20 @@ pub struct LoadTrace {
     /// The peer the filter was loaded onto (peer index).
     pub peer: usize,
     /// Element count the constructor was given — the share's padded
-    /// element count (≥ [`super::super::bloom::policy::MIN_SCAN_FILTER_ELEMENTS`]).
+    /// element count (reals + decoys, ≥
+    /// [`super::super::bloom::policy::MIN_SCAN_FILTER_ELEMENTS`]).
     pub elements: u32,
-    /// Filter data size in bytes ([`BloomFilter::data`](super::super::bloom::BloomFilter::data) length).
+    /// REAL elements in this share (hash160s + outpoints, decoys excluded)
+    /// — the per-peer privacy stat (P4-A2-4).
+    pub real_elements: u32,
+    /// Decoy elements in this share (padding only, never watch material) —
+    /// the per-peer privacy stat (P4-A2-4).
+    pub decoys: u32,
+    /// The wire bytes ACTUALLY SENT for this filterload (P4-A2-4): the whole
+    /// payload — compact-size-prefixed filter data plus `nHashFuncs`,
+    /// `nTweak`, `nFlags` (`BloomFilter::to_bytes`), byte-identical to what
+    /// `TcpScanPeer::load_filter` puts on the socket. Not just the raw
+    /// filter bits.
     pub bytes: u32,
     /// Hash functions per element ([`BloomFilter::n_hash_funcs`](super::super::bloom::BloomFilter::n_hash_funcs)).
     pub n_hash_funcs: u32,
@@ -308,6 +319,10 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     pending_from: HashMap<usize, Vec<Hash256>>,
     /// Txids delivered at least once (dedupes a second peer's copy).
     delivered: HashSet<Hash256>,
+    /// Each delivered txid → the peer that FIRST delivered it (P4-A2-4):
+    /// the probe attributes its false-positive census to the peer whose
+    /// filter matched each one.
+    delivered_by: HashMap<Hash256, usize>,
     /// Matched txids no peer delivered even on re-request
     /// (`txid, height`) — input for the missing-tx defence (later card).
     withheld: Vec<(Hash256, u64)>,
@@ -470,6 +485,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             expected: HashMap::new(),
             pending_from: HashMap::new(),
             delivered: HashSet::new(),
+            delivered_by: HashMap::new(),
             withheld: Vec::new(),
             unsolicited_tx: 0,
             remaining: HashMap::new(),
@@ -567,6 +583,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     #[must_use]
     pub fn load_traces(&self) -> &[LoadTrace] {
         &self.load_traces
+    }
+
+    /// The peer index that FIRST delivered `txid` (`None` when it was
+    /// never delivered) — per-peer attribution for the scan report's
+    /// false-positive census (P4-A2-4).
+    #[must_use]
+    pub fn delivered_peer(&self, txid: &Hash256) -> Option<usize> {
+        self.delivered_by.get(txid).copied()
     }
 
     /// Per peer: `filteradd`s sent since that peer's most recent filter
@@ -1147,10 +1171,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     // Record what this peer's filter actually is (P3-A4-8):
                     // the sizing element count plus the wire size and
                     // hash-function count, and reset its filteradd counter.
+                    // The bytes are the full payload actually SENT
+                    // (P4-A2-4), not just the raw filter bits.
                     self.load_traces.push(LoadTrace {
                         peer: i,
                         elements: load.shares[k].element_count() as u32,
-                        bytes: filters[k].data().len() as u32,
+                        real_elements: (load.shares[k].hash160s.len()
+                            + load.shares[k].outpoints.len())
+                            as u32,
+                        decoys: load.shares[k].decoys.len() as u32,
+                        bytes: filters[k].to_bytes().len() as u32,
                         n_hash_funcs: filters[k].n_hash_funcs(),
                     });
                     self.filteradds_since_load[i] = 0;
@@ -1490,6 +1520,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             e.delivered = true;
         }
         self.delivered.insert(txid);
+        self.delivered_by.insert(txid, p);
         if let Some(c) = self.remaining.get_mut(&height) {
             *c = c.saturating_sub(1);
         }

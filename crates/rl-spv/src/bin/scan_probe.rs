@@ -999,6 +999,42 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     } else {
         blocks_scanned as f64 / (ms as f64 / 1000.0)
     };
+    // Per-peer privacy stats (P4-A2-4): from each peer's LATEST load —
+    // real elements, decoys, and its share of the real set — plus the
+    // false-positive matches each peer's filter produced (a delivered tx
+    // that touches no watched material, attributed to the peer whose
+    // filter matched it first).
+    let mut latest_per_peer: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+    for t in scanner.load_traces() {
+        latest_per_peer.insert(t.peer, (t.real_elements, t.decoys));
+    }
+    let total_real: u64 = latest_per_peer.values().map(|(r, _)| *r as u64).sum();
+    let mut fp_by_peer: BTreeMap<usize, u64> = BTreeMap::new();
+    for (txid, _, _, _) in &txs {
+        let Some(p) = scanner.delivered_peer(txid) else {
+            continue;
+        };
+        if fp_set.contains(txid) {
+            *fp_by_peer.entry(p).or_insert(0) += 1;
+        }
+    }
+    let per_peer: Vec<serde_json::Value> = latest_per_peer
+        .iter()
+        .map(|(p, (real, decoys))| {
+            serde_json::json!({
+                "peer": p,
+                "elements": real,
+                "decoys": decoys,
+                "fp_matches": fp_by_peer.get(p).copied().unwrap_or(0),
+                "share_pct": if total_real == 0 {
+                    0.0
+                } else {
+                    *real as f64 / total_real as f64 * 100.0
+                },
+            })
+        })
+        .collect();
+
     let report = serde_json::json!({
         "addresses": watched.iter().map(|w| w.address.clone()).collect::<Vec<_>>(),
         "blocks_scanned": blocks_scanned,
@@ -1014,17 +1050,18 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             "reloads": reloads,
             "fp_observed": fp,
             "load_traces": scanner
-                .load_traces()
-                .iter()
-                .map(|t| {
-                    serde_json::json!({
-                        "peer": t.peer,
-                        "elements": t.elements,
-                        "bytes": t.bytes,
-                        "hashes": t.n_hash_funcs,
-                    })
+            .load_traces()
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "peer": t.peer,
+                    "elements": t.elements,
+                    "bytes": t.bytes,
+                    "hashes": t.n_hash_funcs,
                 })
-                .collect::<Vec<_>>(),
+            })
+            .collect::<Vec<_>>(),
+            "per_peer": per_peer,
             "filteradds_since_load": scanner.filteradds_since_load().to_vec(),
             "items_per_tx": {
                 "n": item_counts.len(),

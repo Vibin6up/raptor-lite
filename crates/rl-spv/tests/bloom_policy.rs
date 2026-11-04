@@ -689,3 +689,45 @@ fn scan_filters_sit_at_design_fill_on_load() {
         );
     }
 }
+
+/// P4-A2-4 (the `filterload_bytes` record): the bytes ACTUALLY SENT per
+/// `filterload` are the whole payload — the compact-size-prefixed filter
+/// data plus `nHashFuncs`, `nTweak`, `nFlags` — not the raw filter bits
+/// alone. This pins `BloomFilter::to_bytes` (what the scanner records in
+/// `LoadTrace.bytes`, and what `TcpScanPeer::load_filter` writes to the
+/// socket) on both sides of the 253-byte compact-size expansion point.
+#[test]
+fn filterload_wire_size_counts_every_sent_byte() {
+    // Wallet-sized share filters (data < 253 → one-byte cs prefix).
+    let set = fixed_set();
+    let peers = [0usize, 1];
+    let load = load(&set, &peers, &KEY, &mut seeded(3)).unwrap();
+    assert!(!load.filters().is_empty());
+    for f in load.filters() {
+        assert!(
+            f.data().len() < 253,
+            "wallet-sized share must stay under 253 data bytes ({} )",
+            f.data().len()
+        );
+        assert_eq!(
+            f.to_bytes().len(),
+            f.data().len() + 1 + 4 + 4 + 1,
+            "wire size = cs(1) + data + nHashFuncs + nTweak + nFlags"
+        );
+    }
+    // A filter sized past the expansion point (data ≥ 253 → 0xFD three-byte
+    // cs prefix): the extra two prefix bytes are part of what is sent.
+    let big = BloomFilter::new(300, DEFAULT_FP_RATE, 0, BLOOM_UPDATE_NONE);
+    let dl = big.data().len();
+    assert!(
+        (253..=0xFFFF).contains(&dl),
+        "n=300 @ {}% must land in the 0xFD prefix form, got {} data bytes",
+        DEFAULT_FP_RATE,
+        dl
+    );
+    assert_eq!(
+        big.to_bytes().len(),
+        dl + 3 + 4 + 4 + 1,
+        "wide filter: cs(0xFD, 2 bytes) + data + nHashFuncs + nTweak + nFlags"
+    );
+}
