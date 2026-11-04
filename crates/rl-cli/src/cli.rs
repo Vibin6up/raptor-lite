@@ -44,9 +44,9 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery,
-        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase,
-        TxStatus, TxSummary, WalletInfo,
+        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, FutureLock, FutureParams,
+        HistoryQuery, RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest,
+        Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -152,6 +152,10 @@ pub enum Cmd {
     /// Draft a spend, show it, then confirm (`--yes` or at the prompt) and
     /// broadcast.
     Send(SendArgs),
+    /// Future (type-7) operations (P4-B1-2): `future send` drafts a future
+    /// (spork-22 special fee, unlock rule) exactly like `send`; `future
+    /// list` prints the wallet's future locks with the unlock countdown.
+    Future(FutureArgs),
     /// Print tip, chainlock state, sync progress and live finality modes.
     Status(StatusArgs),
     /// Print connected peers, slot limit and /16-subnet diversity.
@@ -356,6 +360,70 @@ pub struct SendArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct FutureArgs {
+    #[command(subcommand)]
+    pub kind: FutureKind,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FutureKind {
+    /// Draft a future send (type-7 lock), show it, then confirm
+    /// (`--yes` or at the prompt) and broadcast. The special network fee
+    /// comes from spork 22 (the live value is 100 RTM) and is shown on
+    /// top of the miner fee before the confirm.
+    Send(FutureSendArgs),
+    /// List the wallet's future locks with the unlock countdown
+    /// (`queries::futures` at the current tip; a lock is spendable when
+    /// either trigger has fired).
+    List(FutureListArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct FutureSendArgs {
+    /// Destination address (P2PKH or P2SH).
+    #[arg(long, value_name = "ADDR")]
+    pub to: String,
+    /// Amount in satoshi (0.5 RTM = 50000000).
+    #[arg(long, value_name = "SAT")]
+    pub amount: u64,
+    /// Unlock after this many blocks (the maturity trigger). At least one
+    /// of `--after-blocks` / `--after-time` is required.
+    #[arg(long, value_name = "N")]
+    pub after_blocks: Option<u32>,
+    /// Unlock after this time (the lock-time trigger, in seconds): Unix
+    /// seconds, or an ISO-8601 date/time — naive values read as UTC
+    /// (`2026-12-01T12:00:00Z`, `2026-12-01 12:00`, `2026-12-01`). At
+    /// least one of `--after-blocks` / `--after-time` is required.
+    #[arg(long, value_name = "UNIX|ISO8601")]
+    pub after_time: Option<String>,
+    /// Label to attach to the destination.
+    #[arg(long, value_name = "LABEL")]
+    pub label: Option<String>,
+    /// Custom fee rate (satoshi/vB) for the MINER fee; default: the
+    /// wallet's setting or the NORMAL preset. The special future fee is
+    /// fixed by spork 22 and cannot be overridden.
+    #[arg(long, value_name = "SATS_PER_VB")]
+    pub fee_rate: Option<u32>,
+    /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
+    /// draft and confirming both need the unlocked keychain.
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Confirm and broadcast immediately (no prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct FutureListArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct StatusArgs {
     /// Strict JSON output.
     #[arg(long)]
@@ -429,6 +497,10 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::History(a) => cmd_history(cli, a),
         Cmd::Receive(a) => cmd_receive(cli, a),
         Cmd::Send(a) => cmd_send(cli, a),
+        Cmd::Future(a) => match &a.kind {
+            FutureKind::Send(s) => cmd_future_send(cli, s),
+            FutureKind::List(l) => cmd_future_list(cli, l),
+        },
         Cmd::Status(a) => cmd_status(cli, a),
         Cmd::Peers(a) => cmd_peers(cli, a),
     }
@@ -1688,6 +1760,8 @@ fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2047,6 +2121,419 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     }
 }
 
+/// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
+/// wrapper — the special fee comes from spork 22 (refused typed when the
+/// sporks phase hasn't run), the draft shows it on top of the miner fee,
+/// and the unlock rule is printed above the draft.
+fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let password = match vault_password(a.password.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let params = Params::for_chain(cli.network.chain());
+    let to = match Address::parse(&a.to, &params) {
+        Ok(x) => x,
+        Err(e) => {
+            return report_error(
+                &format!("invalid address {}: {e}", a.to),
+                a.json,
+                EXIT_USAGE,
+            );
+        }
+    };
+    // Unlock triggers: at least one is required — the API refuses a
+    // trigger-less future with a typed error (card test), so an absent
+    // pair just falls through to that error after the wallet starts.
+    // The lock-time trigger is i32 seconds (the builder's payload field),
+    // so times beyond 2038 are a usage error.
+    let maturity = a.after_blocks.map(|n| n as i32);
+    let lock_time: Option<i32> = match a.after_time.as_deref() {
+        None => None,
+        Some(s) => match parse_after_time(s) {
+            Some(t) if t <= i32::MAX as i64 => Some(t as i32),
+            Some(_) => {
+                return report_error(
+                    &format!(
+                        "invalid --after-time {s}: beyond 2038-01-19 (the v0 trigger is i32 seconds)"
+                    ),
+                    a.json,
+                    EXIT_USAGE,
+                );
+            }
+            None => {
+                return report_error(
+                    &format!("invalid --after-time {s} (Unix seconds or ISO-8601)"),
+                    a.json,
+                    EXIT_USAGE,
+                );
+            }
+        },
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // Unlock first: `draft_send` needs the keychain (wrong password ->
+    // exit 2 before any draft work).
+    match guard
+        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .flatten()
+    {
+        Ok(()) => {}
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+    let req = SendRequest {
+        to,
+        amount_sats: a.amount,
+        label: a.label.clone(),
+        fee_rate_sats_per_vb: a.fee_rate,
+        future: Some(FutureParams {
+            maturity,
+            lock_time,
+            updatable_by_destination: false,
+        }),
+    };
+    let draft = match guard.run(|c, rt| rt.block_on(c.draft_send(req))).flatten() {
+        Ok(d) => d,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if !a.json {
+        print_future_unlock_rule(a, lock_time);
+        print_draft_human(&draft, &params);
+    }
+    let confirmed = if a.yes { true } else { ask_confirm(a.json) };
+    if !confirmed {
+        if a.json {
+            print_json_line(&json!({
+                "ok": true,
+                "draft": draft_json(&draft, &params),
+                "confirmed": false,
+            }));
+        } else {
+            println!("future send not confirmed (pass --yes to confirm non-interactively)");
+        }
+        return EXIT_OK;
+    }
+    match guard
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .flatten()
+    {
+        Ok(txid) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "draft": draft_json(&draft, &params),
+                    "confirmed": true,
+                    "txid": txid.to_string(),
+                }));
+            } else {
+                println!("broadcast: {txid}");
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+}
+
+/// The unlock rule line(s) above the draft in human mode: the amount and
+/// each requested trigger (`None` triggers are omitted).
+fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>) {
+    println!("future to {}: {} sat ({})", a.to, a.amount, rtm(a.amount));
+    let mut rules: Vec<String> = Vec::new();
+    if let Some(n) = a.after_blocks {
+        rules.push(format!("{n} blocks (maturity)"));
+    }
+    if let Some(t) = lock_time {
+        rules.push(format!("{t} ({})", fmt_unix_utc(t as i64)));
+    }
+    if rules.is_empty() {
+        rules.push("(none — the API will refuse this draft)".into());
+    }
+    println!("  unlock:    after {}", rules.join(" or "));
+}
+
+/// `future list` (card P4-B1-2): the ledger's future locks at the current
+/// tip, each with its unlock countdown. Read-only: no vault password, no
+/// unlock — the same read path as `balance`.
+fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let snap = match guard.run(|c, _rt| c.snapshot()) {
+        Ok(s) => s,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let locks = match guard.run(|c, rt| rt.block_on(c.futures())) {
+        Ok(l) => l,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let now = now_unix();
+    let tip = snap.tip_height;
+    if a.json {
+        let rows: Vec<Value> = locks
+            .iter()
+            .map(|l| {
+                json!({
+                    "txid": l.txid.to_string(),
+                    "amount_sats": l.amount_sats,
+                    "amount_rtm": rtm(l.amount_sats),
+                    "maturity": l.maturity,
+                    "lock_time": l.lock_time,
+                    "confirmed_height": l.confirmed_height,
+                    "confirmed_time": l.confirmed_time,
+                    "spendable": l.spendable,
+                    "countdown": lock_countdown(l, tip, now),
+                })
+            })
+            .collect();
+        print_json_line(&json!({
+            "ok": true,
+            "tip_height": tip,
+            "locks": rows,
+        }));
+    } else if locks.is_empty() {
+        println!("no future locks");
+    } else {
+        println!("tip: {tip}");
+        for l in &locks {
+            println!(
+                "{}: {} sat ({}) locked",
+                l.txid,
+                l.amount_sats,
+                rtm(l.amount_sats)
+            );
+            let cd = lock_countdown(l, tip, now);
+            if cd.is_null() {
+                println!("  status:    spendable (a trigger has fired)");
+                continue;
+            }
+            let obj = cd.as_object().cloned().unwrap_or_default();
+            if obj.is_empty() {
+                println!("  status:    unknown trigger (stays locked)");
+                continue;
+            }
+            if let Some(b) = obj.get("blocks_left").and_then(Value::as_u64) {
+                println!(
+                    "  maturity:  {} blocks (confirmed @ {}) — {b} blocks left",
+                    l.maturity.unwrap_or(-1),
+                    l.confirmed_height
+                        .map(|h| h.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                );
+            }
+            if let Some(s) = obj.get("seconds_left").and_then(Value::as_i64) {
+                println!(
+                    "  time:      {} s (confirmed @ {}) — {s} s left",
+                    l.lock_time.unwrap_or(-1),
+                    l.confirmed_time
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                );
+            }
+        }
+    }
+    EXIT_OK
+}
+
+/// The per-lock countdown as a JSON object: `{"blocks_left": N}` and/or
+/// `{"seconds_left": N}` — one entry per enabled trigger that has not
+/// fired yet. `null` when the lock is already spendable (either trigger
+/// fired — `queries::futures` computed `spendable` at the tip) or when no
+/// trigger decoded (unknown payload: the lock stays locked, and no
+/// countdown can be shown).
+fn lock_countdown(l: &FutureLock, tip: u32, now: i64) -> Value {
+    if l.spendable {
+        return Value::Null;
+    }
+    let mut cd = serde_json::Map::new();
+    if let (Some(m), Some(h)) = (l.maturity, l.confirmed_height)
+        && m >= 0
+    {
+        let left = (h as u64 + m as u64).saturating_sub(tip as u64);
+        cd.insert("blocks_left".into(), Value::from(left));
+    }
+    if let (Some(t), Some(at)) = (l.lock_time, l.confirmed_time)
+        && t >= 0
+    {
+        let left = (at + t as i64).saturating_sub(now);
+        cd.insert("seconds_left".into(), Value::from(left.max(0)));
+    }
+    Value::Object(cd)
+}
+
+/// `--after-time` (card P4-B1-2): Unix seconds, or an ISO-8601
+/// date/time — naive values read as UTC. No date library in the dep
+/// allowlist, so the calendar is Howard Hinnant's days-from-civil walk
+/// (validated: `civil_from_days(0)` == 1970-01-01, see tests).
+fn parse_after_time(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        return t.parse::<i64>().ok().filter(|v| *v >= 0);
+    }
+    let (date_part, rest) = match t.split_once(['T', 't', ' ']) {
+        Some((d, r)) => (d, r),
+        None => (t, ""),
+    };
+    let mut dp = date_part.split('-');
+    let year = dp.next()?.parse::<i64>().ok()?;
+    let month = dp.next()?.parse::<u32>().ok()?;
+    let day = dp.next()?.parse::<u32>().ok()?;
+    if !(1..=12).contains(&month) || !((1..=days_in_month(year, month)).contains(&day)) {
+        return None;
+    }
+    let mut offset_secs = 0i64;
+    // `find` keeps the separator: the sign char is part of the offset
+    // ("-05:00"), while a `Z` marks an empty offset (junk after the `Z`
+    // is refused below).
+    let (clock, off) = match rest.find(['Z', 'z', '+', '-']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let off = if off.starts_with(['Z', 'z']) {
+        if off[1..].trim().is_empty() { "" } else { off }
+    } else {
+        off
+    };
+    let (h, mi, se) = if clock.is_empty() {
+        (0i64, 0i64, 0i64)
+    } else {
+        let mut cp = clock.split(':');
+        let h = cp.next()?.parse::<i64>().ok()?;
+        let mi = cp.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+        let se = cp
+            .next()
+            .and_then(|x| {
+                let whole = x.split_once('.').map(|(w, _f)| w).unwrap_or(x);
+                whole.parse::<i64>().ok()
+            })
+            .unwrap_or(0);
+        (h, mi, se)
+    };
+    if !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0..=59).contains(&se) {
+        return None;
+    }
+    if !off.is_empty() {
+        let neg = off.starts_with('-');
+        let od = off.trim_start_matches(['+', '-']);
+        let (oh, om) = match od.split_once(':') {
+            Some((a, b)) => (a.parse::<i64>().ok()?, b.parse::<i64>().ok()?),
+            None => (od.parse::<i64>().ok()?, 0),
+        };
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        offset_secs = oh * 3600 + om * 60;
+        if neg {
+            offset_secs = -offset_secs;
+        }
+    }
+    // A positive offset means local time runs ahead: 12:00+02:00 is
+    // 10:00Z. The civil math below treats the fields as UTC.
+    Some(
+        days_from_civil(year, month as i64, day as i64) * 86400 + h * 3600 + mi * 60 + se
+            - offset_secs,
+    )
+}
+
+/// Days since 1970-01-01 for a civil date (Hinnant `days_from_civil`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let mp = if m > 2 { m - 3 } else { m + 9 }; // [0, 11]
+    let doy = (153 * mp + 2) / 5 + (d - 1); // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146097 + doe - 719468
+}
+
+/// The civil date for a day count since 1970-01-01 (Hinnant
+/// `civil_from_days`).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+/// Unix seconds now (test helpers and the time-trigger countdown).
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A unix instant as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+fn fmt_unix_utc(ts: i64) -> String {
+    let days = ts.div_euclid(86400);
+    let rem = ts.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Days in a civil month (leap-aware) — validates `--after-time` dates.
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// The confirmation prompt (card P3-B4-4: "confirm with `--yes` or at a
 /// prompt"). Strict-JSON mode writes the prompt to stderr so stdout stays
 /// one object; otherwise it goes to stdout. The answer is read from stdin
@@ -2165,6 +2652,84 @@ mod tests {
         assert_eq!(rtm(50_000_000), "0.50000000");
         assert_eq!(rtm(123_456_789), "1.23456789");
         assert_eq!(rtm(200_000_000), "2.00000000");
+    }
+
+    /// `parse_after_time` (P4-B1-2): Unix seconds pass through; ISO-8601
+    /// with `Z`/offsets/naive-UTC all land on the same instant; invalid
+    /// dates and out-of-range fields refuse.
+    #[test]
+    fn parse_after_time_unix_and_iso8601() {
+        // Unix seconds.
+        assert_eq!(parse_after_time("1700000000"), Some(1_700_000_000));
+        assert_eq!(parse_after_time(" 1700000000 "), Some(1_700_000_000));
+        // ISO-8601 (Z / naive-UTC / space separator agree).
+        assert_eq!(
+            parse_after_time("2023-11-14T22:13:20Z"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(parse_after_time("2023-11-14 22:13:20"), Some(1_700_000_000));
+        assert_eq!(parse_after_time("2023-11-14T22:13:20"), Some(1_700_000_000));
+        // Date only = midnight UTC.
+        assert_eq!(parse_after_time("2023-11-14"), Some(1_699_920_000));
+        // Offsets: 12:00+02:00 is 10:00Z; 12:00-05:00 is 17:00Z.
+        assert_eq!(
+            parse_after_time("2026-01-01T12:00:00+02:00"),
+            parse_after_time("2026-01-01T10:00:00Z")
+        );
+        assert_eq!(
+            parse_after_time("2026-01-01T12:00:00-05:00"),
+            parse_after_time("2026-01-01T17:00:00Z")
+        );
+        // Hour-only offsets.
+        assert_eq!(
+            parse_after_time("2026-01-01T12:00:00+02"),
+            parse_after_time("2026-01-01T10:00:00Z")
+        );
+        // Fractional seconds are dropped (the trigger is second-granular).
+        assert_eq!(
+            parse_after_time("2023-11-14T22:13:20.750Z"),
+            Some(1_700_000_000)
+        );
+        // The civil math is anchored: epoch and 2000.
+        assert_eq!(parse_after_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_after_time("2000-01-01T00:00:00Z"), Some(946_684_800));
+        // Leap day is accepted in a leap year…
+        let leap = parse_after_time("2024-02-29T06:30:00Z");
+        assert_eq!(leap, parse_after_time("2024-02-29T06:30:00Z"));
+        assert!(leap.is_some());
+        // …and refused in a non-leap year.
+        assert_eq!(parse_after_time("2026-02-29T00:00:00Z"), None);
+        // Invalid dates / out-of-range fields.
+        assert_eq!(parse_after_time("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_after_time("2026-01-32T00:00:00Z"), None);
+        assert_eq!(parse_after_time("2026-01-01T24:00:00Z"), None);
+        assert_eq!(parse_after_time("2026-01-01T12:60:00Z"), None);
+        assert_eq!(parse_after_time("not-a-time"), None);
+        assert_eq!(parse_after_time(""), None);
+        assert_eq!(parse_after_time("-5"), None); // negative unix refused
+    }
+
+    /// `fmt_unix_utc` round-trips `parse_after_time` and handles
+    /// pre-epoch instants (Euclidean day split).
+    #[test]
+    fn fmt_unix_utc_round_trips() {
+        let ts = 1_700_000_000i64;
+        let s = fmt_unix_utc(ts);
+        assert_eq!(s, "2023-11-14T22:13:20Z");
+        assert_eq!(parse_after_time(&s), Some(ts));
+        assert_eq!(fmt_unix_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(fmt_unix_utc(946_684_800), "2000-01-01T00:00:00Z");
+        assert_eq!(fmt_unix_utc(-86_400), "1969-12-31T00:00:00Z");
+    }
+
+    /// The Hinnant civil-date walk round-trips over 40 years from the
+    /// epoch — the calendar behind `--after-time` and the countdown.
+    #[test]
+    fn civil_days_round_trip_over_forty_years() {
+        for d in 0..=40 * 366 {
+            let (y, m, dd) = civil_from_days(d);
+            assert_eq!(days_from_civil(y, m as i64, dd as i64), d);
+        }
     }
 
     /// `asset_amount` follows Core's display scale (value = base/1e8 with

@@ -4,8 +4,12 @@
 //! and shapes the draft per the frozen `Draft` contract: fee from the
 //! request or the wallet settings (both sat/vB; default
 //! [`rl_wallet::coinselect::FeeRate::NORMAL`]), P2PKH payment (+ change),
-//! and the builder's inputs with their key paths. A future request is a
-//! typed refusal (futures arrive in P4).
+//! and the builder's inputs with their key paths. A future request (P4-B1-2,
+//! PLAN §6.7) wraps the payment in a type-7 lock: the special fee comes from
+//! spork 22 in the SPV chain store (`select_future` sizes the miner fee on
+//! the full tx incl. the 84-byte `CFutureTx` payload), the draft carries
+//! `special_fee_sats` and a warning naming the fee, and `prepare_confirm`
+//! signs through the builder's `build_future`.
 //!
 //! [`prepare_confirm`] is the sign half of the "unlock check": the
 //! [`crate::api::Core::confirm`] wrapper authenticates the password ONCE
@@ -39,6 +43,7 @@ use rl_wallet::builder::{self, BuildError, PrevOut, SpendInput};
 use rl_wallet::coinselect::{self, Coin, FeeRate};
 use rl_wallet::keys::Keychain;
 use rl_wallet::ledger::{Ledger, LedgerError};
+use rusqlite::{Connection, params};
 
 use crate::Address;
 use crate::api::{CoreError, Draft, DraftId, SendRequest};
@@ -49,6 +54,20 @@ use crate::wallet_runtime::CoreRuntime;
 const ACCOUNT: u32 = 0;
 /// Scan window beyond the highest stored address index (spec 13 gap).
 const SCAN_GAP: u32 = 20;
+/// One RTM in satoshi (spec 01: 100,000,000 sat).
+pub(crate) const COIN: u64 = 100_000_000;
+/// The serialized size of the STANDARD type-7 `CFutureTx` payload
+/// (spec 05 §3.5 layout: nVersion u16, maturity i32, lockTime i32,
+/// lockOutputIndex u16, fee u16, updatableByDestination bool, exChainType
+/// u16, empty externalPayoutScript (1-byte varint), externalTxid (32),
+/// externalConfirmations u16, inputsHash (32) = 84 bytes — the builder's
+/// `future_payload` documents the fixed layout). `select_future` adds it
+/// (+ its varint prefix) to every size/fee estimate so the miner fee
+/// covers the payload bytes (P4-B1-1).
+pub(crate) const FUTURE_PAYLOAD_LEN: usize = 84;
+/// The `sporks` table row for spork 22 (the name column is the decimal
+/// spork id, matching Core's `mapSporksActive` string keys).
+const SPORK_SPECIAL_TX_FEE_ID: &str = "22";
 /// Wallet-settings key carrying the default fee rate in sat/vB (shared
 /// with the frozen `set_settings` row; `None`/absent = preset default).
 pub(crate) const FEE_RATE_KEY: &str = "settings/fee_rate";
@@ -115,6 +134,11 @@ pub(crate) struct StoredDraft {
     /// Unix seconds the draft was made (Fable F13 expiry — a timestamp,
     /// never a secret; AGENTS rule 8).
     pub created_at: i64,
+    /// The type-7 future wrapper (P4-B1-2) — present when the send wraps
+    /// the payment in a future. `prepare_confirm` then signs through
+    /// `build_future`, locking the FIRST output (the payment — step 6
+    /// builds it first; `lockOutputIndex = 0`).
+    pub future: Option<rl_wallet::builder::FutureParams>,
 }
 
 // ---------------------------------------------------------------------------
@@ -136,10 +160,44 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             dust = coinselect::DUST_P2PKH
         )));
     }
-    // Futures are a P4 surface (card body): refuse before touching state.
-    if req.future.is_some() {
-        return Err(CoreError::Other("futures arrive in P4".into()));
-    }
+    // Futures (P4-B1-2, PLAN §6.7): refuse BEFORE touching state when the
+    // request cannot be honoured — no unlock trigger at all, a trigger the
+    // v0 builder cannot honour (`updatableByDestination` is hardcoded
+    // `false`, spec 05 §3.5), or the network's futures fee is unknown
+    // (spork 22 has no stored value yet — the sporks phase, PLAN §5.2 step
+    // 5, hasn't run). Core's `checkSpecialTxFee` would reject a built tx
+    // whose fee doesn't match the active spork anyway (spec 05 §3.5).
+    let (special_fee_sats, future_params) = match &req.future {
+        Some(p) => {
+            if p.maturity.is_none() && p.lock_time.is_none() {
+                return Err(CoreError::Other(
+                    "future send needs at least one unlock trigger (--after-blocks or --after-time)"
+                        .into(),
+                ));
+            }
+            if p.updatable_by_destination {
+                return Err(CoreError::Other(
+                    "destination-updatable futures are not supported yet (the v0 builder hardcodes updatableByDestination=false)".into(),
+                ));
+            }
+            let fee_rt = spork22_futures_fee_rt(rt).ok_or_else(|| {
+                CoreError::Other(
+                    "future send refused: spork 22 (the futures fee) is unknown — run `sync` so the sporks phase lands first"
+                        .into(),
+                )
+            })?;
+            // `fee_rt` is `value & 0xff` (≤ 255), so the `u16` fits exactly.
+            (
+                Some(fee_rt as u64 * COIN),
+                Some(rl_wallet::builder::FutureParams {
+                    maturity: p.maturity.unwrap_or(-1),
+                    lock_time: p.lock_time.unwrap_or(-1),
+                    fee: fee_rt as u16,
+                }),
+            )
+        }
+        None => (None, None),
+    };
     // Fable F13: release the change indexes held by expired drafts before
     // reserving a fresh one (an expired draft never signs, so its index is
     // free again).
@@ -202,8 +260,21 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     while reserved.contains(&change_index) {
         change_index += 1;
     }
-    let sel = coinselect::select(&coins, req.amount_sats, rate, Some(change_index))
-        .map_err(map_select)?;
+    // For a future, `target` = payment + special fee (satoshi): the built
+    // tx's `inputs − outputs` must cover `fee × COIN` PLUS the miner fee
+    // (`checkSpecialTxFee`, spec 05 §3.5), and `select_future` sizes that
+    // fee on the full tx incl. the 84-byte payload (P4-B1-1).
+    let sel = match special_fee_sats {
+        Some(sf) => coinselect::select_future(
+            &coins,
+            req.amount_sats.saturating_add(sf),
+            rate,
+            Some(change_index),
+            FUTURE_PAYLOAD_LEN,
+        ),
+        None => coinselect::select(&coins, req.amount_sats, rate, Some(change_index)),
+    }
+    .map_err(map_select)?;
 
     // 4. Key-path map for the scan window (unlocked keychain derivation).
     let keymap = keymap(keychain, rt)?;
@@ -244,6 +315,12 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         warnings.push(format!(
             "sub-dust change {} sats absorbed into the fee",
             sel.dropped_change_sat
+        ));
+    }
+    if let Some(sf) = special_fee_sats {
+        warnings.push(format!(
+            "this future costs {} RTM in network fees on top of the miner fee",
+            sf / COIN
         ));
     }
 
@@ -298,8 +375,18 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             outputs: outputs.clone(),
             change: change_info,
             created_at: now_unix_secs(),
+            future: future_params,
         },
     );
+
+    // The MINER fee: `inputs − target − change`, where the future's
+    // target includes the special fee (it is burned, not an output —
+    // `checkSpecialTxFee` subtracts it from `inputs − outputs` before the
+    // min-relay check).
+    let fee_target = match special_fee_sats {
+        Some(sf) => req.amount_sats.saturating_add(sf),
+        None => req.amount_sats,
+    };
 
     Ok(Draft {
         id,
@@ -323,11 +410,34 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
                 asset: None,
             })
             .collect(),
-        miner_fee_sats: sel.actual_fee(req.amount_sats),
-        special_fee_sats: None,
+        miner_fee_sats: sel.actual_fee(fee_target),
+        special_fee_sats,
         size_bytes: sel.size_bytes as u32,
         warnings,
     })
+}
+
+/// The network's futures special fee in whole RTM — spork 22's
+/// `futures_fee_rtm`, decoded from the SPV chain store's `sporks` table
+/// (`<data_dir>/<chain>/chain.sqlite`, written by the sporks phase, PLAN
+/// §5.2 step 5). Read-only open: a missing store (no sync yet) or a
+/// missing row is `None` (the caller refuses the future send) — never a
+/// created file or a side effect (AGENTS rule 5).
+fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
+    let db = rt
+        .cfg
+        .data_dir
+        .join(rt.cfg.network.name())
+        .join("chain.sqlite");
+    let conn = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let value: i64 = conn
+        .query_row(
+            "SELECT value FROM sporks WHERE name = ?1",
+            params![SPORK_SPECIAL_TX_FEE_ID],
+            |r| r.get(0),
+        )
+        .ok()?;
+    Some(rl_spv::sporks::decode_special_tx_fee(value).futures_fee_rtm)
 }
 
 /// A scratch output/input view assembled before lifting to `ScriptView`
@@ -484,7 +594,15 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
             script: i.prev_script.clone(),
         })
         .collect();
-    let signed = builder::build(&stored.inputs, &stored.outputs, keychain).map_err(map_build)?;
+    // P4-B1-2: a future draft signs through `build_future` (type 7,
+    // `CFutureTx` payload, nVersion 3) — the locked output is the FIRST
+    // one: draft_send builds the payment first and the change last, so
+    // `lockOutputIndex = 0` names the payment exactly.
+    let signed = match stored.future {
+        Some(fp) => builder::build_future(&stored.inputs, &stored.outputs, 0, &fp, keychain),
+        None => builder::build(&stored.inputs, &stored.outputs, keychain),
+    }
+    .map_err(map_build)?;
     // Re-parse + re-verify guard (B3-1): a tx that does not round-trip or
     // whose signatures do not check fails here, before broadcast.
     builder::verify_signed(&signed.tx, &prevouts).map_err(map_build)?;
