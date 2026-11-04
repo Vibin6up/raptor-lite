@@ -17,7 +17,6 @@
 //! ledger's `Pending` is the api's `Unconfirmed`.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash160;
@@ -101,13 +100,6 @@ fn db_err(e: rusqlite::Error) -> CoreError {
 
 fn map_ledger(e: LedgerError) -> CoreError {
     CoreError::Other(e.to_string())
-}
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 /// A stored `transactions.txid` blob (32 raw bytes, stored order) → [`Txid`].
@@ -523,18 +515,20 @@ fn prev_script(
 // 541 — futures (v0: the ledger's FutureLocked coins)
 
 /// Future locks with countdown state (api.rs row 541, §6.7). v0 is the
-/// ledger's unspent `FLAG_FUTURE_LOCKED` coins: triggers decode from each
-/// coin's creating future tx (`-1` disables a trigger → `None`), and
-/// `spendable` follows the ledger's `validateFutureCoin` rule — either
-/// trigger fires (PLAN §3.5). An unknown payload stays locked
-/// (conservative: Locked is the safe side).
+/// ledger's unspent `FLAG_FUTURE_LOCKED` coins: the triggers decode from
+/// each coin's creating future tx (`-1` disables a trigger → `None`), while
+/// `spendable` and the countdown's time input come straight from
+/// [`Ledger::future_lock`] — the ONE rule the balances and coin selection
+/// run (Core `validateFutureCoin`, spec 05 §3.5, P4-B1-F3). The old copy of
+/// the rule here used the pre-F1 `tip − h ≥ m` block trigger and the wall
+/// clock, so `future list` said "locked" one block after `send` could
+/// already spend the coin; no copy of the rule remains in rl-core. An
+/// unknown payload stays locked (conservative: Locked is the safe side).
 pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
     let conn = db.conn();
-    let tip = ledger.chain().tip_height;
     let views = ledger.utxos().map_err(map_ledger)?;
-    let now = now_unix_secs();
 
     let mut out = Vec::new();
     for v in views {
@@ -542,58 +536,33 @@ pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
             continue;
         }
         let t = future_triggers(conn, &v.txid)?;
-        let (maturity, lock_time, raw_triggers) = (t.maturity, t.lock_time, t.raw);
-        let confirmed_time: Option<i64> = conn
-            .query_row(
-                "SELECT time FROM transactions WHERE txid = ?1",
-                params![v.txid.as_bytes().to_vec()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-        let spendable = match raw_triggers {
-            Some((m, l)) => {
-                let mut ok = false;
-                // Mirrors `Ledger::future_unlocked`: both triggers need the
-                // coin's confirmed height; the time trigger additionally
-                // needs the confirmed time.
-                if m >= 0
-                    && let (Some(h), Some(tip_h)) = (v.height, tip)
-                {
-                    ok = tip_h.saturating_sub(h) >= m as u64;
-                }
-                if !ok
-                    && l >= 0
-                    && let Some(at) = confirmed_time
-                {
-                    ok = now.saturating_sub(at) >= l as i64;
-                }
-                ok
-            }
-            None => false,
-        };
+        // Same rule, same inputs as the ledger's balances and coin
+        // selection (P4-B1-F3 decision 1): `future_lock` ran
+        // `future_mature` with the recorded header time when known, else
+        // the stored time, against `effective_now`.
+        let state = ledger.future_lock(&v).map_err(map_ledger)?;
         out.push(FutureLock {
             txid: v.txid,
             amount_sats: v.amount_sat,
-            maturity,
-            lock_time,
+            maturity: t.maturity,
+            lock_time: t.lock_time,
             confirmed_height: v.height.map(|h| h as u32),
-            confirmed_time,
-            spendable,
+            confirmed_time: state.confirmed_time,
+            spendable: state.spendable,
         });
     }
     out.sort_by(|a, b| a.txid.as_bytes().cmp(b.txid.as_bytes()));
     Ok(out)
 }
 
-/// Decoded future triggers for one coin. `None` fields mean "trigger
-/// disabled" (`-1`); `raw` is `Some` only when a well-formed type-7
-/// payload decoded (otherwise the coin stays locked — conservative).
+/// Decoded future triggers for one coin: `None` means "trigger disabled"
+/// (`-1` or nothing decoded — a coin whose payload can't be read shows no
+/// triggers; its spendable state comes from [`Ledger::future_lock`], which
+/// keeps such coins locked, conservative).
 #[derive(Debug)]
 struct FutureTriggers {
     maturity: Option<i32>,
     lock_time: Option<i32>,
-    raw: Option<(i32, i32)>,
 }
 
 impl FutureTriggers {
@@ -601,11 +570,10 @@ impl FutureTriggers {
     const DISABLED: Self = Self {
         maturity: None,
         lock_time: None,
-        raw: None,
     };
 }
 
-/// `(maturity, lock_time, raw triggers)` for a coin's creating tx.
+/// `(maturity, lock_time)` for a coin's creating tx.
 fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, CoreError> {
     let raw: Option<Vec<u8>> = conn
         .query_row(
@@ -628,7 +596,6 @@ fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, Cor
         Ok(p) => Ok(FutureTriggers {
             maturity: (p.maturity >= 0).then_some(p.maturity),
             lock_time: (p.lock_time >= 0).then_some(p.lock_time),
-            raw: Some((p.maturity, p.lock_time)),
         }),
         Err(_) => Ok(FutureTriggers::DISABLED),
     }
