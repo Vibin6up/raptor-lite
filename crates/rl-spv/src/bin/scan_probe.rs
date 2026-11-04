@@ -70,6 +70,11 @@ const MAX_SEGMENT_HEADERS: usize = 2_000_000;
 /// (bloom report) is bit-identical to what the scanner actually sent.
 const RNG_SEED: u64 = 42;
 
+// P4-A2-3: a fixed partition key for the probe — like RNG_SEED it makes
+// the shares deterministic run-to-run (a real wallet's key comes from its
+// DB settings; the probe's data dir has none). 0x2a == RNG_SEED.
+const PROBE_PARTITION_KEY: [u8; 32] = [0x2au8; 32];
+
 /// One watched address plus its corpus payments (if any).
 struct Watched {
     address: String,
@@ -812,6 +817,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         store,
         peers,
         watch,
+        PROBE_PARTITION_KEY,
         StdRng::seed_from_u64(RNG_SEED),
         clock,
         args.from,
@@ -868,7 +874,12 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         outpoints: Vec::new(),
     };
     let ids: Vec<usize> = (0..n_peers).collect();
-    let load = policy::load(&watch_stats, &ids, &mut StdRng::seed_from_u64(RNG_SEED))?;
+    let load = policy::load(
+        &watch_stats,
+        &ids,
+        &PROBE_PARTITION_KEY,
+        &mut StdRng::seed_from_u64(RNG_SEED),
+    )?;
     let elements: usize = load
         .shares
         .iter()

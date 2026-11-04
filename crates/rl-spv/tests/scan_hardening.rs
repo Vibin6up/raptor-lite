@@ -8,7 +8,8 @@
 //!    [`ScanEvent::Warning`] once and runs one more pass of the same
 //!    kind (at most once per scan).
 //! 2. **Growth rescan** — the watch set grows mid-scan (`extend_watch`):
-//!    the new elements go out by `filteradd` to every live peer and the
+//!    the new elements go out by `filteradd` to the one peer whose share
+//!    holds each (P4-A2-3 — not every live peer) and the
 //!    affected range is re-scanned under a fresh load.
 //! 3. **Reload cadence** — filters reload with a fresh `nTweak` every
 //!    [`rl_spv::bloom::policy::RELOAD_EVERY_BLOCKS`] scanned blocks.
@@ -44,6 +45,9 @@ use rl_spv::bloom::BLOOM_UPDATE_NONE;
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, WatchSet};
 use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, VecSink};
+// P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
+// work; the tests exercise stability of the split, not secrecy of the key.
+const PART_KEY: [u8; 32] = [7u8; 32];
 
 /// Unix clock used by the tests.
 const NOW: u32 = 1_700_000_000;
@@ -388,6 +392,7 @@ fn run_disagreement(seed: u64) -> (usize, bool, usize) {
         mem_headers(&header_blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(seed),
         Box::new(|| NOW),
         0,
@@ -478,6 +483,7 @@ fn disagreement_warns_and_triggers_extra_pass() {
         mem_headers(&header_blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(seed),
         Box::new(|| NOW),
         0,
@@ -576,16 +582,30 @@ fn disagreement_warns_and_triggers_extra_pass() {
     }
 
     // Delivering the special tx minted its outpoint (it pays a watched
-    // hash160): the 36-byte filteradd went to every live peer.
-    for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
+    // hash160): the 36-byte filteradd went to exactly ONE live peer —
+    // the peer whose current-load share holds the element (P4-A2-3,
+    // Fable F25), never to every live peer.
+    let mut got: Vec<&str> = Vec::new();
+    for (idx, (name, log)) in [("a", &alog), ("b", &blog), ("c", &clog)]
+        .into_iter()
+        .enumerate()
+    {
         let g = log.lock().unwrap();
-        assert_eq!(
-            g.added.len(),
-            1,
-            "{name}: one filteradd (the minted outpoint)"
-        );
-        assert_eq!(g.added[0].len(), 36, "{name}: outpoint wire size");
+        if let [elem] = g.added.as_slice() {
+            assert_eq!(elem.len(), 36, "{name}: outpoint wire size");
+            assert_eq!(
+                rl_spv::bloom::policy::share_of(&PART_KEY, elem, 3),
+                idx,
+                "{name}: filteradd went to the wrong share peer"
+            );
+            got.push(name);
+        }
     }
+    assert_eq!(
+        got.len(),
+        1,
+        "the minted outpoint must reach exactly one peer, got {got:?}"
+    );
 }
 
 /// §5.8 partition invariant (P3-A4-12): partitioning exists so that no
@@ -642,6 +662,7 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
         mem_headers(&header_blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(SEED),
         Box::new(|| NOW),
         0,
@@ -726,8 +747,8 @@ fn fp_tx_for(seed: u64) -> Option<RawTx> {
         outpoints: Vec::new(),
     };
     let mut rng = StdRng::seed_from_u64(seed);
-    let init = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &mut rng).ok()?;
-    let defence = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &mut rng).ok()?;
+    let init = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &PART_KEY, &mut rng).ok()?;
+    let defence = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &PART_KEY, &mut rng).ok()?;
     for share in &defence.shares {
         for d in &share.decoys {
             let fp = RawTx {
@@ -789,6 +810,7 @@ fn defence_false_positive_is_counted_not_warned() {
         mem_headers(&header_blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(SEED),
         Box::new(|| NOW),
         0,
@@ -875,6 +897,7 @@ fn growth_filteradd_and_rescan() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(11),
         Box::new(|| NOW),
         0,
@@ -912,19 +935,28 @@ fn growth_filteradd_and_rescan() {
         1
     );
 
-    // Every live peer got the new element by filteradd (20 raw
-    // hash160 bytes), and reloaded after the initial load: each peer
-    // once more for the growth rescan and once more for the defence
-    // (P3-A4-12 — every live peer reloads) → three loads apiece.
+    // The growth element went by filteradd to the ONE peer whose share
+    // holds it (P4-A2-3, Fable F25), and every peer reloaded after the
+    // initial load: once more for the growth rescan and once more for
+    // the defence (P3-A4-12 — every live peer reloads) → three loads
+    // apiece.
+    let mut got: Vec<&str> = Vec::new();
     for (name, log, loads) in [("a", &alog, 3usize), ("b", &blog, 3), ("c", &clog, 3)] {
         let g = log.lock().unwrap();
-        assert_eq!(g.added.len(), 1, "{name}: one filteradd");
-        assert_eq!(g.added[0], vec![4u8; 20], "{name}: the new element");
+        if let [elem] = g.added.as_slice() {
+            assert_eq!(elem, &[4u8; 20], "{name}: the new element");
+            got.push(name);
+        }
         assert_eq!(g.filters.len(), loads, "{name}: {loads} loads");
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "{name}: every load a fresh tweak");
         }
     }
+    assert_eq!(
+        got.len(),
+        1,
+        "the growth element must reach exactly one peer, got {got:?}"
+    );
     // Requested: pass 1 (all) → growth rescan 0..7 (all) → defence
     // (all, P3-A4-12).
     for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
@@ -959,6 +991,7 @@ fn reload_cadence_every_500_blocks() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(13),
         Box::new(|| NOW),
         0,

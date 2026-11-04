@@ -23,6 +23,9 @@ use rl_primitives::{Decodable, Encodable};
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::scan::{BAN_DURATION_SECS, BATCH_SIZE, ScanEvent, ScanMessage, ScanPeer, VecSink};
+// P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
+// work; the tests exercise stability of the split, not secrecy of the key.
+const PART_KEY: [u8; 32] = [7u8; 32];
 
 /// Unix clock used by the tests.
 const NOW: u32 = 1_700_000_000;
@@ -268,6 +271,7 @@ fn happy_path_two_peers() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(1),
         Box::new(|| NOW),
         0,
@@ -374,6 +378,7 @@ fn forged_pmt_bans_peer_and_refetches() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(2),
         Box::new(|| NOW),
         0,
@@ -506,6 +511,7 @@ fn forged_pmt_ban_carries_its_reason() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(9),
         Box::new(|| NOW),
         0,
@@ -566,6 +572,7 @@ fn withheld_tx_is_rerequested() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(3),
         Box::new(|| NOW),
         0,
@@ -621,6 +628,7 @@ fn double_withhold_is_recorded() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(4),
         Box::new(|| NOW),
         0,
@@ -672,6 +680,7 @@ fn scan_resumes_from_height() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(5),
         Box::new(|| NOW),
         0,
@@ -700,6 +709,7 @@ fn scan_resumes_from_height() {
         mem_headers(&blocks),
         vec![Box::new(a2), Box::new(b2)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(6),
         Box::new(|| NOW),
         5,
@@ -748,6 +758,7 @@ fn dead_peer_repartitions_across_two_survivors() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b), Box::new(c)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(7),
         Box::new(|| NOW),
         0,
@@ -815,6 +826,7 @@ fn dead_peer_of_two_returns_typed_error() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(8),
         Box::new(|| NOW),
         0,
@@ -883,6 +895,7 @@ fn unsolicited_tx_is_dropped_not_banned() {
         mem_headers(&blocks),
         vec![Box::new(a), Box::new(b)],
         watch_set(),
+        PART_KEY,
         StdRng::seed_from_u64(9),
         Box::new(|| NOW),
         0,
@@ -914,6 +927,7 @@ fn constructor_edges() {
             mem_headers(&blocks),
             vec![Box::new(a)],
             watch_set(),
+            PART_KEY,
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
@@ -937,6 +951,7 @@ fn constructor_edges() {
                 Box::new(e)
             ],
             watch_set(),
+            PART_KEY,
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
@@ -954,6 +969,7 @@ fn constructor_edges() {
                 hash160s: Vec::new(),
                 outpoints: Vec::new()
             },
+            PART_KEY,
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
@@ -968,6 +984,7 @@ fn constructor_edges() {
             mem_headers(&blocks),
             vec![Box::new(a), Box::new(b)],
             watch_set(),
+            PART_KEY,
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             10,
@@ -982,6 +999,7 @@ fn constructor_edges() {
             rl_spv::scan::MemoryHeaders::new(),
             vec![Box::new(a), Box::new(b)],
             watch_set(),
+            PART_KEY,
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
@@ -1182,6 +1200,7 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
         mem_headers(&header_blocks),
         vec![Box::new(a), Box::new(b)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(7),
         Box::new(|| NOW),
         0,
@@ -1300,7 +1319,9 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
         );
     }
     // Pass 1's filteradd stays: the minted outpoint (36-byte wire form)
-    // was pushed to the live peers even though pass 1 could not use it.
+    // was pushed even though pass 1 could not use it. P4-A2-3 (Fable F25):
+    // it goes to the ONE peer whose current-load share holds it — not to
+    // every live peer.
     let mut e = Encoder::new();
     OutPoint {
         txid: funding.txid(),
@@ -1310,11 +1331,19 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
     .unwrap();
     let wire = e.finish();
     assert_eq!(wire.len(), 36);
-    assert!(
-        alog.lock().unwrap().added.contains(&wire),
-        "a: filteradd carried the minted outpoint"
+    let a_got = alog.lock().unwrap().added.contains(&wire);
+    let b_got = blog.lock().unwrap().added.contains(&wire);
+    assert_eq!(
+        a_got as u32 + b_got as u32,
+        1,
+        "the minted outpoint must reach exactly one peer, not both"
     );
-    assert!(blog.lock().unwrap().added.contains(&wire), "b: ditto");
+    let share = rl_spv::bloom::policy::share_of(&PART_KEY, &wire, 2);
+    if share == 0 {
+        assert!(a_got, "a: filteradd carried the minted outpoint");
+    } else {
+        assert!(b_got, "b: filteradd carried the minted outpoint");
+    }
 }
 
 /// No minted outpoints → no second pass (P3-A4-4C): the wallet watched a
@@ -1336,6 +1365,7 @@ fn no_minted_outpoints_no_second_pass() {
         mem_headers(&build_chain(8)),
         vec![Box::new(a), Box::new(b)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(9),
         Box::new(|| NOW),
         0,

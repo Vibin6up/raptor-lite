@@ -26,8 +26,10 @@
 //!   [`ScanEvent::Progress`] per fully-scanned height, then
 //!   [`ScanEvent::Done`]; a new [`Scanner`] at a higher `start` resumes;
 //! - a delivered tx that pays a watched hash160 mints a wallet outpoint:
-//!   its 36 wire bytes are `filteradd`ed to the live peers, and the
-//!   outpoint is recorded. If pass 1 minted anything, a **second pass**
+//!   its 36 wire bytes are `filteradd`ed to the ONE peer whose current-load
+//!   share holds the outpoint (the same HMAC split as the load — never to
+//!   every live peer, P4-A2-3); if that peer is gone the element waits for
+//!   the next reload. The outpoint is recorded. If pass 1 minted anything, a **second pass**
 //!   then rescans from the lowest mint height to the tip with fresh
 //!   filters (a new `nTweak`) holding the hash160s plus every minted
 //!   outpoint, so spends of coins that arrived while their batches were
@@ -273,6 +275,11 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     peers: Vec<Box<dyn ScanPeer>>,
     /// The wallet's watch set (re-partitioned on every load).
     watch: WatchSet,
+    /// The per-wallet partition key (P4-A2-3): every element's share is
+    /// HMAC-SHA256(this key, element) mod the peer count, so the split is
+    /// stable across loads and runs; only the nTweak and decoys are random
+    /// per load.
+    partition_key: policy::PartitionKey,
     /// Policy randomness source (caller-supplied, seeded by the driver).
     rng: R,
     /// Unix-time source for ban expiry.
@@ -366,6 +373,11 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// reload. Probes and tests read this to verify a filter's size
     /// against its false-positive budget (P3-A4-8).
     load_traces: Vec<LoadTrace>,
+    /// The peer indices the most recent [`Self::reload`] partitioned
+    /// across — the share positions of a minted outpoint's `filteradd`
+    /// target resolve against THIS list (P4-A2-3: the element goes to the
+    /// one peer whose current-load share holds it).
+    last_load_peers: Vec<usize>,
     /// The missing-tx defence's re-scanning peers (PLAN §5.8, P3-A4-5,
     /// P3-A4-12) — every live peer when the pass began: under the
     /// defence's fresh disjoint partition each element sits in exactly
@@ -398,15 +410,19 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
 impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Build a scanner over `headers`, scanning `[start ..= tip]` (the
     /// store's tip) with `peers` (2–4), the wallet's `watch` set, the
-    /// policy `rng`, and `clock` (unix seconds; ban expiry).
+    /// per-wallet `partition_key` (P4-A2-3 — the stable HMAC split; see
+    /// [`policy::PartitionKey`]), the policy `rng`, and `clock` (unix
+    /// seconds; ban expiry).
     ///
-    /// Loads the initial filter partition onto every peer (fresh random
-    /// `nTweak`, decoys per [`policy::load`]) and requests the first
+    /// Loads the initial filter partition onto every peer (stable element
+    /// split under the key, fresh random `nTweak`, decoys per
+    /// [`policy::load`]) and requests the first
     /// [`MAX_INFLIGHT_BATCHES`] batches from each.
     pub fn new(
         headers: H,
         peers: Vec<Box<dyn ScanPeer>>,
         watch: WatchSet,
+        partition_key: policy::PartitionKey,
         rng: R,
         clock: Box<dyn Fn() -> u32>,
         start: u64,
@@ -440,6 +456,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             headers,
             peers,
             watch,
+            partition_key,
             rng,
             clock,
             start,
@@ -471,6 +488,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             defense_done: false,
             filteradds_since_load: vec![0u64; n],
             load_traces: Vec::new(),
+            last_load_peers: Vec::new(),
             defence_peers: Vec::new(),
             third_pending: false,
             third_used: false,
@@ -906,9 +924,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
     /// Grows the watch set mid-scan (PLAN §5.8, P3-A4-5): every hash160
     /// and outpoint in `new` not already watched joins the set and goes
-    /// out by `filteradd` to each live peer — its current filter gains
-    /// the element immediately, so batches requested from here on
-    /// already match it — and the affected range is queued for a rescan
+    /// out by `filteradd` to the ONE peer whose current-load share holds
+    /// each element (P4-A2-3 — the same stable split as the load, never
+    /// every live peer), so that peer's filter gains the element
+    /// immediately and batches requested from here on already match it —
+    /// and the affected range is queued for a rescan
     /// (`Self::begin_grow_pass`): every height whose batch was
     /// requested before the growth got its PMT under the pre-growth
     /// filter. The rescan starts as its own pass when the running one
@@ -942,22 +962,71 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if added.is_empty() {
             return Ok(());
         }
-        for &i in &self.live_peers() {
-            match self.peers[i].add_elements(&added) {
-                Ok(()) => {
-                    self.filteradds_since_load[i] += added.len() as u64;
-                }
-                // Session died between the liveness check and the send
-                // — `retire_dead` retires it; the remaining peers still
-                // receive the element.
-                Err(PeerError::Dead(_)) => {}
-                Err(e) => return Err(ScanError::from(e)),
-            }
-        }
+        self.send_to_share_peers(&added, true)?;
         // Affected range: everything requested before the growth — a
         // requested PMT was computed under the pre-growth filter.
         if !self.done && self.max_requested >= self.base_start {
             self.grow_pending = Some((self.base_start, self.max_requested));
+        }
+        Ok(())
+    }
+
+    /// P4-A2-3 (Fable F25): send `elems` out by `filteradd`, each element
+    /// to the ONE peer whose current-load share holds it — the same
+    /// HMAC split as the load, resolved against `last_load_peers` (the
+    /// peer list the latest reload partitioned across) — never to every
+    /// live peer, so a peer never sees an element outside its 1/n share.
+    /// An element whose share peer is gone is not sent now; the next
+    /// reload (a peer death re-partitions across what remains) carries
+    /// it. `count_filteradds` folds the send into the per-peer
+    /// `filteradds_since_load` budget (growth yes; minted outpoints were
+    /// never counted, and stay uncounted — P3-A4-8).
+    fn send_to_share_peers(
+        &mut self,
+        elems: &[Vec<u8>],
+        count_filteradds: bool,
+    ) -> Result<(), ScanError> {
+        let live = self.live_peers();
+        let n = self.last_load_peers.len();
+        if n == 0 {
+            return Ok(());
+        }
+        let mut buckets: Vec<Vec<Vec<u8>>> = vec![Vec::new(); n];
+        for e in elems {
+            buckets[policy::share_of(&self.partition_key, e, n)].push(e.clone());
+        }
+        for (pos, bucket) in buckets.into_iter().enumerate() {
+            if bucket.is_empty() {
+                continue;
+            }
+            let i = self.last_load_peers[pos];
+            if !live.contains(&i) {
+                tlog!(
+                    "TRACE filteradd peer={i} gen={} GONE: {} element(s) wait for the next reload",
+                    self.filter_loads,
+                    bucket.len()
+                );
+                continue;
+            }
+            match self.peers[i].add_elements(&bucket) {
+                Ok(()) => {
+                    if count_filteradds {
+                        self.filteradds_since_load[i] += bucket.len() as u64;
+                    }
+                    tlog!(
+                        "TRACE filteradd to peer={i} gen={} adds={} ok",
+                        self.filter_loads,
+                        bucket.len()
+                    );
+                }
+                // Session died between the liveness check and the send —
+                // `retire_dead` retires it; the retire's fresh load
+                // re-splits the element.
+                Err(PeerError::Dead(_)) => {
+                    tlog!("TRACE filteradd to peer={i} gen={} DEAD", self.filter_loads);
+                }
+                Err(e) => return Err(ScanError::from(e)),
+            }
         }
         Ok(())
     }
@@ -1056,15 +1125,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         Ok(())
     }
 
-    /// Build a fresh load (re-partition + fresh random `nTweak`) and send
-    /// each share's filter to `ids`. Resets the reload counter.
+    /// Build a fresh load (stable partition under the wallet key + fresh
+    /// random `nTweak`, P4-A2-3) and send each share's filter to `ids`.
+    /// Resets the reload counter.
     fn reload(&mut self, ids: &[usize]) -> Result<(), ScanError> {
         // One reload *event* regardless of how many peers receive it
         // (the spec's cadence is global per scanned block).
         self.filter_loads += 1;
-        let load = policy::load(&self.watch, ids, &mut self.rng).map_err(|e| match e {
-            policy::PolicyError::TooFewPeers { have, min } => ScanError::TooFewPeers { have, min },
-        })?;
+        let load = policy::load(&self.watch, ids, &self.partition_key, &mut self.rng).map_err(
+            |e| match e {
+                policy::PolicyError::TooFewPeers { have, min } => {
+                    ScanError::TooFewPeers { have, min }
+                }
+            },
+        )?;
+        self.last_load_peers = ids.to_vec();
         let filters = load.filters();
         for (k, &i) in ids.iter().enumerate() {
             match self.peers[i].load_filter(&filters[k]) {
@@ -1423,10 +1498,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         tlog!("TRACE tx-delivered peer={p} txid={txid} height={height}");
         // A delivered tx that pays a watched hash160 mints a new outpoint
-        // (PLAN §5.8): `filteradd` its 36 wire bytes to every live peer so
-        // later spends of it are caught by their filters, and record the
-        // outpoint — if pass 1 minted anything, pass 2 rescans from the
-        // lowest mint height with them in the filter (P3-A4-4C).
+        // (PLAN §5.8): `filteradd` its 36 wire bytes to the one peer whose
+        // current-load share holds it (P4-A2-3) so later spends of it are
+        // caught by its filter, and record the outpoint — if pass 1 minted
+        // anything, pass 2 rescans from the lowest mint height with them
+        // in the filter (P3-A4-4C).
         let mints = watched_outpoint_values(&tx, &self.watch);
         if !mints.is_empty() {
             tlog!(
@@ -1444,23 +1520,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             }
             let adds = watched_outpoints(&tx, &self.watch);
-            for i in self.live_peers() {
-                match self.peers[i].add_elements(&adds) {
-                    Ok(()) => {
-                        tlog!(
-                            "TRACE filteradd to peer={i} gen={} adds={} ok",
-                            self.filter_loads,
-                            adds.len()
-                        );
-                    }
-                    // Session died between the liveness check and the
-                    // send — `retire_dead` retires it; the remaining
-                    // peers still receive the element.
-                    Err(PeerError::Dead(_)) => {
-                        tlog!("TRACE filteradd to peer={i} gen={} DEAD", self.filter_loads);
-                    }
-                    Err(e) => return Err(ScanError::from(e)),
-                }
+            // P4-A2-3 (Fable F25): the minted outpoints go by `filteradd` to
+            // the ONE peer whose current-load share holds each one — never to
+            // every live peer (see `send_to_share_peers`).
+            if !adds.is_empty() {
+                self.send_to_share_peers(&adds, false)?;
             }
         }
         // Does this tx touch watched material? (P3-A4-10: the defence
