@@ -2625,9 +2625,23 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
 /// The per-lock countdown as a JSON object: `{"blocks_left": N}` and/or
 /// `{"seconds_left": N}` — one entry per enabled trigger that has not
 /// fired yet. `null` when the lock is already spendable (either trigger
-/// fired — `queries::futures` computed `spendable` at the tip) or when no
-/// trigger decoded (unknown payload: the lock stays locked, and no
-/// countdown can be shown).
+/// fired — `queries::futures` reads `spendable` from the ledger's one
+/// rule, P4-B1-F3) or when no trigger decoded (unknown payload: the lock
+/// stays locked, and no countdown can be shown).
+///
+/// `blocks_left` is `(h + m) − (tip + 1)`, saturating at 0: the
+/// ledger's block trigger `(tip + 1) − h ≥ m` counted down, so it hits 0
+/// exactly on the block the ledger matures the coin — one block less
+/// than the pre-F3 formula `h + m − tip`, which ran one block high.
+/// `seconds_left` is `confirmed_time + lock_time − now` (saturating at
+/// 0) with the same `confirmed_time` the ledger uses (the recorded
+/// header time when known, else the stored time). `now` is the wall
+/// clock: the ledger additionally caps it by its newest recorded header
+/// time (`effective_now`), but that cap is not reachable from the CLI
+/// through the frozen api.rs surface, so the display runs on the raw
+/// clock. When the two disagree (a chain whose recorded times run
+/// behind the wall clock), the spendable flag — which comes from the
+/// ledger — still decides when the countdown turns `null`.
 fn lock_countdown(l: &FutureLock, tip: u32, now: i64) -> Value {
     if l.spendable {
         return Value::Null;
@@ -2636,7 +2650,7 @@ fn lock_countdown(l: &FutureLock, tip: u32, now: i64) -> Value {
     if let (Some(m), Some(h)) = (l.maturity, l.confirmed_height)
         && m >= 0
     {
-        let left = (h as u64 + m as u64).saturating_sub(tip as u64);
+        let left = (h as u64 + m as u64).saturating_sub((tip as u64).saturating_add(1));
         cd.insert("blocks_left".into(), Value::from(left));
     }
     if let (Some(t), Some(at)) = (l.lock_time, l.confirmed_time)
@@ -2897,6 +2911,7 @@ mod tests {
     use super::*;
     use rl_core::BlockHash;
     use rl_core::Endpoint;
+    use rl_core::Txid;
     use rl_core::api::{Balances, DraftId, PeerSummary, SyncProgress};
 
     #[test]
@@ -3341,5 +3356,58 @@ mod tests {
         ServiceTarget::IpfsPreviews(IpfsPreviews::On).apply(&mut s);
         assert_eq!(s.ipfs_previews, IpfsPreviews::On);
         assert_eq!(ServiceTarget::FiatPrice(false).shown(), "off");
+    }
+
+    /// `lock_countdown` (P4-B1-F3) runs the ledger's block trigger
+    /// `(tip + 1) − h ≥ m` in reverse: `blocks_left = (h + m) − (tip + 1)`.
+    /// A coin confirmed at `h = 10` with `maturity = 3` matures at
+    /// `tip = 12` (`(12 + 1) − 10 ≥ 3`); one block earlier (`tip = 11`)
+    /// the ledger still locks it and the countdown says 1. The pre-F3
+    /// formula `h + m − tip` would have said 2 at `tip = 11` and 1 on the
+    /// maturity block itself — one block high the whole way down.
+    #[test]
+    fn lock_countdown_counts_down_to_the_ledger_maturity_block() {
+        let lock = FutureLock {
+            txid: Txid::ZERO,
+            amount_sats: 1_000_000_000,
+            maturity: Some(3),
+            lock_time: None,
+            confirmed_height: Some(10),
+            confirmed_time: Some(1_700_000_000),
+            spendable: false,
+        };
+        // One block before maturity: (10 + 3) − (11 + 1) = 1.
+        assert_eq!(lock_countdown(&lock, 11, 0), json!({"blocks_left": 1}));
+        // Three blocks before: 13 − (9 + 1) = 3.
+        assert_eq!(lock_countdown(&lock, 9, 0), json!({"blocks_left": 3}));
+        // On the maturity block the ledger has unlocked the coin, so the
+        // countdown is null — and the formula saturates at 0 below it.
+        let matured = FutureLock {
+            spendable: true,
+            ..lock
+        };
+        assert_eq!(lock_countdown(&matured, 12, 0), Value::Null);
+        assert_eq!(lock_countdown(&lock, 12, 0), json!({"blocks_left": 0}));
+        assert_eq!(lock_countdown(&lock, 30, 0), json!({"blocks_left": 0}));
+
+        // `seconds_left` counts the same way on the time axis:
+        // `confirmed_time + lock_time − now`, saturating at 0.
+        let timed = FutureLock {
+            txid: Txid::ZERO,
+            amount_sats: 1_000_000_000,
+            maturity: None,
+            lock_time: Some(600),
+            confirmed_height: Some(10),
+            confirmed_time: Some(1_700_000_000),
+            spendable: false,
+        };
+        assert_eq!(
+            lock_countdown(&timed, 12, 1_700_000_100),
+            json!({"seconds_left": 500})
+        );
+        assert_eq!(
+            lock_countdown(&timed, 12, 1_700_000_700),
+            json!({"seconds_left": 0})
+        );
     }
 }

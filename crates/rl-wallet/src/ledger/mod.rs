@@ -370,6 +370,28 @@ fn decode_tx(raw: &[u8]) -> Result<RawTx, LedgerError> {
     RawTx::decode(&mut Decoder::new(raw)).map_err(|e| LedgerError::Decode(e.to_string()))
 }
 
+/// The type-7 payload of the tx behind `row`, if any: a non-future tx (or
+/// one without stored raw bytes) is `None`; a type-7 tx whose payload fails
+/// to decode is an error (the row keeps whatever flags it was stored with,
+/// but its state must not be guessed).
+fn future_payload(conn: &Connection, txid: &Txid) -> Result<Option<FutureTx>, LedgerError> {
+    let raw: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT raw FROM transactions WHERE txid = ?1",
+            params![txid.as_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let tx = decode_tx(&raw)?;
+    (tx.tx_type == TX_TYPE_FUTURE)
+        .then(|| FutureTx::decode(&mut Decoder::new(&tx.extra_payload)))
+        .transpose()
+        .map_err(|e| LedgerError::Decode(e.to_string()))
+}
+
 fn encode_tx(tx: &RawTx) -> Result<Vec<u8>, LedgerError> {
     let mut e = Encoder::new();
     tx.encode(&mut e)
@@ -602,7 +624,7 @@ impl Ledger {
                 locked = locked.saturating_add(row.amount_sat);
                 continue;
             }
-            if row.is_future_locked() && !self.future_unlocked(&row, conn)? {
+            if row.is_future_locked() && !self.future_unlocked(&row)? {
                 // A type-7 lock output whose triggers have not fired (§3.5).
                 locked = locked.saturating_add(row.amount_sat);
                 continue;
@@ -637,37 +659,17 @@ impl Ledger {
         })
     }
 
-    /// Has a type-7 lock output (`row`) become spendable yet? Delegates to
-    /// [`future_mature`] — the one rule the balances and the selectable list
-    /// share (Core `validateFutureCoin`, spec 05 §3.5). The confirming block
-    /// time is the recorded header time when known (via
-    /// [`Ledger::note_header_times`]; it also lands in `transactions.time`
-    /// at mining), else the stored tx time; `now` is `effective_now` (the
-    /// wall clock capped by the newest recorded header time).
-    /// Unknown/unparseable payload stays locked (conservative: Locked is a
-    /// safe side).
-    fn future_unlocked(&self, row: &UtxoView, conn: &Connection) -> Result<bool, LedgerError> {
-        let Some(height) = row.height else {
-            return Ok(false);
-        };
-        let raw: Option<Vec<u8>> = conn
-            .query_row(
-                "SELECT raw FROM transactions WHERE txid = ?1",
-                params![row.txid.as_bytes().to_vec()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(raw) = raw else {
-            return Ok(false);
-        };
-        let tx = decode_tx(&raw)?;
-        let Some(payload) = (tx.tx_type == TX_TYPE_FUTURE)
-            .then(|| FutureTx::decode(&mut Decoder::new(&tx.extra_payload)))
-            .transpose()
-            .map_err(|e| LedgerError::Decode(e.to_string()))?
-        else {
-            return Ok(false);
-        };
+    /// One type-7 lock output's full state for `future list` (P4-B1-F3):
+    /// the SAME maturity rule `future_unlocked` runs — `future_mature`
+    /// with the confirmed time (the recorded header time when known, via
+    /// `note_header_times`, else the stored tx time) and `effective_now` —
+    /// plus those inputs, so the CLI countdown (`blocks_left`/`seconds_left`)
+    /// and the spendable flag cannot drift apart (the old queries.rs copy
+    /// used the pre-F1 `tip − h ≥ m` rule and said "locked" one block past
+    /// maturity). An unconfirmed row is never spendable; unknown/unparseable
+    /// payload stays locked (conservative: Locked is a safe side).
+    pub fn future_lock(&self, row: &UtxoView) -> Result<FutureLockState, LedgerError> {
+        let conn = self.db.conn();
         let headers = load_header_times(conn)?;
         let stored: Option<i64> = conn
             .query_row(
@@ -676,14 +678,26 @@ impl Ledger {
                 |r| r.get(0),
             )
             .optional()?;
-        let confirmed_time = headers.get(&height).copied().or(stored);
-        Ok(future_mature(
-            &payload,
-            height,
-            self.chain.tip_height,
+        let confirmed_time = row.height.and_then(|h| headers.get(&h).copied()).or(stored);
+        let now = effective_now(&headers);
+        let spendable = match row.height {
+            Some(height) => future_payload(conn, &row.txid)?.is_some_and(|payload| {
+                future_mature(&payload, height, self.chain.tip_height, confirmed_time, now)
+            }),
+            None => false,
+        };
+        Ok(FutureLockState {
+            spendable,
             confirmed_time,
-            effective_now(&headers),
-        ))
+            now,
+        })
+    }
+
+    /// Has a type-7 lock output (`row`) become spendable yet? Delegates to
+    /// [`Self::future_lock`] — the one rule the balances and the selectable
+    /// list share (Core `validateFutureCoin`, spec 05 §3.5).
+    fn future_unlocked(&self, row: &UtxoView) -> Result<bool, LedgerError> {
+        Ok(self.future_lock(row)?.spendable)
     }
 
     /// The status of a tracked tx, if any.
@@ -764,7 +778,7 @@ impl Ledger {
             if !keep {
                 continue;
             }
-            if row.is_future_locked() && !self.future_unlocked(&row, conn)? {
+            if row.is_future_locked() && !self.future_unlocked(&row)? {
                 continue;
             }
             if row.is_future_locked() {
@@ -1456,6 +1470,24 @@ pub fn is_mature(row: &UtxoView, tip: Option<u64>) -> bool {
         return false;
     };
     t.saturating_sub(h) + 1 >= COINBASE_MATURITY
+}
+
+/// The display state of one type-7 lock output (P4-B1-F3): the outcome of
+/// the shared maturity rule (see [`future_mature`]) plus the two inputs it
+/// ran on — the confirmed time and `effective_now`. `Ledger::future_lock`
+/// is the single producer, so `future list`'s spendable flag and countdown
+/// (`blocks_left`/`seconds_left`) are computed from exactly the values the
+/// ledger used — the rule is never re-implemented outside this crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FutureLockState {
+    /// Either trigger has fired (the one rule).
+    pub spendable: bool,
+    /// The confirming block's recorded header time when known, else the
+    /// stored tx time (a mined row's `transactions.time`; a pending row's
+    /// relay time — its spendable is always `false` either way).
+    pub confirmed_time: Option<i64>,
+    /// The `effective_now` the rule ran against.
+    pub now: i64,
 }
 
 /// The ONE rule a type-7 lock output matures by (Core `validateFutureCoin`,

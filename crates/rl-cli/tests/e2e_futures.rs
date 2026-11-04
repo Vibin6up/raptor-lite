@@ -807,9 +807,26 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &st
 /// (`(tip + 1) − H ≥ 3`, i.e. the spend lands in the NEXT block)
 /// matures the coin one block earlier than the pre-F1 `tip − H ≥ 3`
 /// check — the node accepts the same spend at exactly that boundary
-/// (tip − H = 2). Scenario 4 pins the same boundary on the wallet
-/// side: the normal `send` flips from insufficient funds to selecting
-/// the coin.
+/// (tip − H = 2).
+///
+/// The wallet-side twin of that boundary: `future list` can only say
+/// `spendable` for a CONFIRMED row (the ledger's one rule, F1), and on
+/// the pinned Core the P2P SPV stack never confirms a type-7 future
+/// (scenario 4's `CMerkleBlock` note), so no wallet in this test has a
+/// confirmed future row — the `future list`-says-spendable assertion
+/// lands with P4-B1-F4/F5 (full-block confirmation). Until then the
+/// boundary is pinned where a confirmed row exists: the scripted
+/// ledger test `futures_list_countdown_and_maturity_trigger`
+/// (`crates/rl-core/tests/queries.rs`) — `futures()` spendable and a
+/// normal send selecting the coin at the boundary block, locked with
+/// `blocks_left` 1 one block before — plus scenario 4's pre-maturity
+/// half (decode, `spendable` false, insufficient funds, ledger stable
+/// at maturity depth). P4-B1-F3 removed the old-rule drift this card
+/// fixes: `queries::futures` used to re-implement the pre-F1
+/// `tip − h ≥ m` trigger on the stored tx time, so `future list` said
+/// "locked" one block after `send` could already spend the coin; it
+/// now reads `spendable` (and the countdown's time input) straight
+/// from the ledger's `Ledger::future_lock`.
 fn scenario_1_blocks(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &str) {
     let txid = future_send(nodes, dir_a, addr_b, FUTURE_SATS, &["--after-blocks", "3"]);
     wait_mempool(nodes, &txid, "the S1 future send");

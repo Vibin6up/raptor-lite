@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, ServicesSettings, Settings,
-    TxStatus,
+    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, SendRequest, ServicesSettings,
+    Settings, TxStatus,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::encoding::{Encodable, Encoder};
@@ -461,12 +461,16 @@ async fn tx_detail_fee_math_from_known_inputs() {
 async fn futures_list_countdown_and_maturity_trigger() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("futures").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
     let a = core.receive_address(None).await;
+    let b = core.receive_address(None).await;
 
     let fut = future_tx(&a, 40_000, 5, -1); // block-count trigger only
     feed_ledger(&dir, &fut, 10, Hash256::of(b"block-10"));
 
-    // Locked at tip 10: maturity 5 needs 6 blocks past h10.
+    // Locked at tip 10: (10 + 1) − 10 = 1 < 5.
     let futs = core.futures().await;
     assert_eq!(futs.len(), 1, "one future coin: {futs:?}");
     let l = &futs[0];
@@ -476,13 +480,56 @@ async fn futures_list_countdown_and_maturity_trigger() {
     assert_eq!(l.lock_time, None, "-1 disables the time trigger");
     assert_eq!(l.confirmed_height, Some(10));
     assert!(l.confirmed_time.is_some());
-    assert!(!l.spendable, "tip 10 ⇒ 0 confirmations");
+    assert!(!l.spendable, "tip 10 ⇒ (tip+1)−h = 1 < 5");
 
-    // Tip 16 ⇒ 6 confirmations ⇒ the maturity trigger fires.
-    advance_tip(&dir, 16);
+    // One block before the boundary, tip 13: (13 + 1) − 10 = 4 < 5 —
+    // `future list` says locked (the CLI's `blocks_left` is 1 there,
+    // (10 + 5) − (13 + 1)) and a normal send can't select the coin
+    // either: ONE rule, no copy in rl-core (P4-B1-F3).
+    advance_tip(&dir, 13);
+    assert!(
+        !core.futures().await[0].spendable,
+        "tip 13 ⇒ 4 < 5 ⇒ locked"
+    );
+    assert!(
+        core.draft_send(SendRequest {
+            to: b.clone(),
+            amount_sats: 10_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .is_err(),
+        "tip 13: the locked coin is not selectable"
+    );
+
+    // The boundary block, tip 14: (14 + 1) − 10 = 5 == maturity ⇒ the
+    // ledger matures the coin, and `futures()` agrees with coin
+    // selection — the pre-F3 old-rule copy said "locked" here.
+    advance_tip(&dir, 14);
     let futs2 = core.futures().await;
     assert_eq!(futs2.len(), 1);
-    assert!(futs2[0].spendable, "tip 16 ⇒ 6 confirmations ≥ 5");
+    assert!(
+        futs2[0].spendable,
+        "tip 14 ⇒ (tip+1)−h == m ⇒ spendable: {futs2:?}"
+    );
+    let d = core
+        .draft_send(SendRequest {
+            to: b,
+            amount_sats: 10_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("normal send of a matured future: {e}"));
+    assert_eq!(d.inputs.len(), 1, "only the future coin funds it: {d:?}");
+    assert_eq!(
+        d.inputs[0].value_sats,
+        Some(40_000),
+        "the single input IS the matured future outpoint"
+    );
 
     core.shutdown().await;
 }
