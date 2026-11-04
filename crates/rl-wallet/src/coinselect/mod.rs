@@ -147,6 +147,13 @@ impl Coin {
     /// none of the exclusion flags (`Asset`, `FutureLocked`, `Immature`,
     /// `Frozen`) is set.
     ///
+    /// A type-7 lock output (`FutureLocked`) only reaches selection through
+    /// [`crate::ledger::Ledger::selectable_utxos`], which evaluates the
+    /// triggers — the same rule the balances use (`future_mature`, spec 05
+    /// §3.5) — at the moment of listing and hands down a view with the flag
+    /// cleared once the lock is mature; a coin lifted straight from a raw
+    /// view (still flagged) stays excluded here.
+    ///
     /// This gate states that `Pending` is *live*, not who authored it:
     /// foreign `Pending` coins (peer-delivered unsigned spends) never reach
     /// selection — the ledger filters them in

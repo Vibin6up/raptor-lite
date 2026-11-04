@@ -1,6 +1,8 @@
 //! P3-B3-2 acceptance: draft/confirm + broadcast (api.rs rows 553/558/567).
+//! P4-B1-2: the future path — spork-22 special fee, fee split, and the
+//! typed refusals (no trigger, unknown spork, destination-updatable).
 //!
-//! Unit paths (fake-free, no network): future refusal, asset refusal,
+//! Unit paths (fake-free, no network): asset refusal,
 //! unknown draft, insufficient funds, wrong-password-keeps-the-draft,
 //! confirm-with-no-broadcaster. One live E2E drives the card's four
 //! acceptance steps against the P0-05 regtest env (the test expects the
@@ -182,25 +184,111 @@ fn mempool_ids() -> Vec<String> {
         .collect()
 }
 
+/// The `sporks` table row name for the futures fee — must stay equal to
+/// `SPORK_SPECIAL_TX_FEE_ID` in crates/rl-core/src/send.rs. Core's
+/// `SPORK_22_SPECIAL_TX_FEE = 10021` (src/spork.h:43): the id column is
+/// the decimal id, not the ordinal — P4-B1-3 renamed the reader's lookup
+/// from `"22"` (which can never match a stored row); this seed carried
+/// the old name and made `future_draft_covers_the_special_fee` fail with
+/// "spork 22 unknown" (Claude 11-04).
+const SPORK_SPECIAL_TX_FEE_ROW: &str = "10021";
+
+/// Seed spork 22 into the SPV chain store the way the sporks phase would
+/// (`<data>/<chain>/chain.sqlite`, `sporks` table — the name column is the
+/// decimal id): the future-draft path reads the futures fee from there
+/// (P4-B1-2). A bare file suffices — the draft reader only queries
+/// `sporks`.
+fn seed_spork22(data_dir: &Path, value: i64) {
+    let chain_dir = data_dir.join("regtest");
+    std::fs::create_dir_all(&chain_dir)
+        .unwrap_or_else(|e| panic!("create {}: {e}", chain_dir.display()));
+    let db = chain_dir.join("chain.sqlite");
+    let conn =
+        rusqlite::Connection::open(&db).unwrap_or_else(|e| panic!("open {}: {e}", db.display()));
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sporks (name TEXT PRIMARY KEY, value INTEGER NOT NULL);",
+    )
+    .unwrap_or_else(|e| panic!("create sporks table: {e}"));
+    conn.execute(
+        "INSERT OR REPLACE INTO sporks (name, value) VALUES (?1, ?2)",
+        rusqlite::params![SPORK_SPECIAL_TX_FEE_ROW, value],
+    )
+    .unwrap_or_else(|e| panic!("insert spork 22: {e}"));
+}
+
 // ---------------------------------------------------------------------------
 // unit paths (no network)
 
 #[tokio::test]
-async fn future_requests_are_refused_in_p3() {
+async fn future_draft_covers_the_special_fee() {
     let _lock = lock().await;
-    let (core, _dir) = start_wallet("future").await;
+    let (core, dir) = start_wallet("futurefee").await;
     core.unlock(SecretString::new("pw".to_string()))
         .await
         .unwrap();
+    // The live spork-22 value (spec 05 §3.5): futures fee 100 RTM.
+    seed_spork22(&dir, 25_700);
+    let dest = core.receive_address(None).await;
+    // 105 RTM in: the target is `payment + fee × COIN` = 0.5 + 100 RTM, so
+    // selection must top up past the plain-payment target by exactly the
+    // special fee (the miner fee covers the 84-byte payload, P4-B1-1).
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&dest, 105 * 100_000_000),
+        100,
+        Hash256::of(b"futurefee-block"),
+    );
+    let d = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount_sats: 50_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("future draft: {e}"));
+    const COIN: u64 = 100_000_000;
+    // The special fee is carried on the draft…
+    assert_eq!(d.special_fee_sats, Some(100 * COIN));
+    // …and named in a warning (PLAN §6.7: shown above the miner fee).
+    assert!(
+        d.warnings
+            .iter()
+            .any(|w| w == "this future costs 100 RTM in network fees on top of the miner fee"),
+        "warnings: {:?}",
+        d.warnings
+    );
+    // Fee split (`checkSpecialTxFee`, spec 05 §3.5): `inputs − outputs`
+    // covers `fee × COIN` plus the miner fee — nothing else.
+    let inputs: u64 = d.inputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    let outputs: u64 = d.outputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    assert_eq!(inputs - outputs, 100 * COIN + d.miner_fee_sats);
+    assert!(d.miner_fee_sats > 0);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn future_without_any_trigger_is_refused() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("futuretrig").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    seed_spork22(&dir, 25_700);
     let dest = core.receive_address(None).await;
     let e = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 1_000_000,
+            amount_sats: 50_000_000,
             label: None,
             fee_rate_sats_per_vb: None,
             future: Some(FutureParams {
-                maturity: Some(1),
+                maturity: None,
                 lock_time: None,
                 updatable_by_destination: false,
             }),
@@ -208,7 +296,72 @@ async fn future_requests_are_refused_in_p3() {
         .await
         .unwrap_err();
     assert!(
-        matches!(e, CoreError::Other(ref m) if m.contains("futures arrive in P4")),
+        matches!(e, CoreError::Other(ref m) if m.contains("unlock trigger")),
+        "unexpected error: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn future_updatable_by_destination_is_refused() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("futureupd").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    seed_spork22(&dir, 25_700);
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount_sats: 50_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                updatable_by_destination: true,
+            }),
+        })
+        .await
+        .unwrap_err();
+    // The v0 builder hardcodes `updatableByDestination = false` (spec 05
+    // §3.5): a request for the other value is a typed refusal, never a
+    // silent deviation.
+    assert!(
+        matches!(e, CoreError::Other(ref m) if m.contains("updatable")),
+        "unexpected error: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn future_is_refused_when_spork22_is_unknown() {
+    // Fresh data dir: no `chain.sqlite` — the sporks phase (PLAN §5.2
+    // step 5) has not run, so the futures fee is unknown. The refusal must
+    // land BEFORE any state is touched (no draft, no change index).
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("futurespork").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount_sats: 50_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::Other(ref m) if m.contains("spork 22")),
         "unexpected error: {e:?}"
     );
     core.shutdown().await;
@@ -465,6 +618,37 @@ async fn wrong_password_keeps_the_draft() {
 // ---------------------------------------------------------------------------
 // live E2E — the card's four acceptance steps
 
+/// Brings the harness down on every exit from the live E2E (P4-A2-F2,
+/// modelled on `live_regtest.rs`'s `RestoreFullMode`): the test restarts
+/// the env (down + up), so it must not leave a FRESH 5-node env running
+/// after the test — a red sibling card would then find an env nobody
+/// asked for (Claude 11-03 20:2x). On normal completion the down runs
+/// directly (a failure there still fails the test); while unwinding it
+/// is best-effort.
+struct HarnessDown;
+
+impl Drop for HarnessDown {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                xtask_regtest("down", &[]);
+            }))
+            .is_ok();
+            eprintln!(
+                "send e2e panicked; regtest down {} (env left as found)",
+                if ok { "ok" } else { "FAILED" }
+            );
+        } else {
+            let o = xtask_regtest("down", &[]);
+            assert!(
+                o.status.success(),
+                "regtest down failed:\n{}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn regtest_draft_confirm_broadcast_e2e() {
     let _lock = lock().await;
@@ -478,6 +662,10 @@ async fn regtest_draft_confirm_broadcast_e2e() {
         "regtest up failed:\n{}",
         String::from_utf8_lossy(&up.stderr)
     );
+    // P4-A2-F2: the test restarted the harness, so it owns it — bring it
+    // down on every exit (pass or panic), or every rl-core G0 leaves a
+    // 5-node env running for sibling cards.
+    let _env_down_on_exit = HarnessDown;
     let env = regtest_env();
 
     let (core, dir) = start_wallet("e2e").await;

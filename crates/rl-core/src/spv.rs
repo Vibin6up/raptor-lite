@@ -1553,6 +1553,10 @@ impl SpvRuntime {
                     })?;
                     self.emit_rolled(&rolled);
                 }
+                // P4-B1-F2: note the tip header's verified time before the
+                // ledger sees the tip — a mismatch (reorg at the same height
+                // vs the stored header) is a silent no-op.
+                self.note_verified_header_time(height, hash)?;
                 self.apply_ledger(&LedgerEvent::Tip {
                     height,
                     pow_verified_through,
@@ -1581,6 +1585,11 @@ impl SpvRuntime {
                 // A scan-delivered tx is mined by definition; it also
                 // settles any own broadcast of the same txid.
                 self.own.mined(tx.txid());
+                // P4-B1-F2: record the confirming block's verified time
+                // first, so the ledger's `Mined` stores it (a restore's
+                // time-locked coin then matures by chain clock, not wall
+                // clock).
+                self.note_verified_header_time(height, block_hash)?;
                 self.apply_ledger(&LedgerEvent::Mined {
                     tx,
                     height,
@@ -1656,6 +1665,10 @@ impl SpvRuntime {
                     // height/hash — never the tip. A forged merkleblock
                     // can no longer make a tx Confirmed (the watcher only
                     // emits this for headers it has verified).
+                    // P4-B1-F2: note that stored header's verified time
+                    // first (it hashes to `block_hash` by construction of
+                    // the proof — the check re-verifies it).
+                    self.note_verified_header_time(height, block_hash)?;
                     self.apply_ledger(&LedgerEvent::Mined {
                         tx,
                         height,
@@ -1675,6 +1688,52 @@ impl SpvRuntime {
     }
 
     // -- plumbing ------------------------------------------------------------
+
+    /// Record the verified header time for `height` in the ledger (P4-B1-F2,
+    /// decision 1): read the stored header at that height, and only when its
+    /// hash equals `expected` (the event's block id — i.e. we actually
+    /// verified THIS header) hand its `nTime` to
+    /// [`Ledger::note_header_times`]. Then the futures time trigger follows
+    /// the chain clock — `now` is capped by the newest recorded header time
+    /// (`effective_now`) and a `Mined` stores the block's time, not the
+    /// ingest wall clock — so on a regtest under `setmocktime` the wallet
+    /// matures a time-locked coin with the node's `validateFutureCoin`, and
+    /// after a restore a long-past lock does not re-lock for a full
+    /// `lock_time`.
+    ///
+    /// Silent no-op when there is no chain dir or ledger (standalone test
+    /// runtimes), when the store cannot be opened, when the height is not
+    /// stored yet, or when the stored header does not hash to `expected`
+    /// (stale or abandoned event — never trust an unverified header). A
+    /// ledger error propagates: a corrupt DB fails the next ledger apply
+    /// anyway, and failing sync loudly is the safe direction.
+    fn note_verified_header_time(
+        &mut self,
+        height: u64,
+        expected: Hash256,
+    ) -> Result<(), CoreError> {
+        let Some(dir) = self.chain_dir.clone() else {
+            return Ok(());
+        };
+        let Ok(store) = Store::open(&dir) else {
+            return Ok(());
+        };
+        let Some(raw) = store.dat.raw_at(height) else {
+            return Ok(());
+        };
+        let Ok(header) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
+            return Ok(());
+        };
+        if header.hash() != expected {
+            return Ok(());
+        }
+        let Some(ledger) = self.ledger.as_mut() else {
+            return Ok(());
+        };
+        ledger
+            .note_header_times(std::slice::from_ref(&(height, header.time as i64)))
+            .map_err(map_ledger)
+    }
 
     /// Apply one ledger event and emit its events (P3-B4-3):
     /// `BalanceChanged` after every apply (balances are always current),

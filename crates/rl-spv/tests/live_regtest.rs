@@ -194,6 +194,42 @@ fn height_of(node: &Node) -> Result<u64, String> {
         .ok_or_else(|| "getblockchaininfo: no `blocks` key".to_string())
 }
 
+/// Poll until every env node reports `tip` as its chain tip (P4-A2-F1):
+/// all nodes share the 127.0.0.1 /16, so the §5.3 cap (2 per /16) lets a
+/// sync pick any 2 of the 5 — a node still propagating a freshly mined
+/// block flapped the reorg test's second sync. Bounded at 30 s; on
+/// timeout fails with each node's height.
+fn settle_tip(nodes: &[Node], tip: u64) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut heights: Vec<u64> = Vec::with_capacity(nodes.len());
+        let mut settled = true;
+        for n in nodes {
+            match height_of(n) {
+                Ok(h) => {
+                    if h != tip {
+                        settled = false;
+                    }
+                    heights.push(h);
+                }
+                Err(e) => {
+                    eprintln!("settle_tip: node {}: {e}", n.idx);
+                    settled = false;
+                    heights.push(tip);
+                }
+            }
+        }
+        if settled {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "env did not settle at tip {tip} within 30s (heights: {heights:?})"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// The JSON result as a string (rpc addresses, txids, hashes).
 fn str_of(v: &Json) -> String {
     v.as_str().unwrap_or_default().to_string()
@@ -300,6 +336,31 @@ fn restore_full_mode(mock_floor: u64) {
             "no chainlock within 60s of mine in full mode (env unhealthy)"
         );
         std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// Restores the harness to full mode on every exit from a mode-switching
+/// test (P4-A2-F1): a panic mid-test must not leave the shared env in
+/// mainnet mode — the next binary's `mempool_watcher_instant_lock` needs
+/// a live-chainlock full-mode env. On normal completion the restore runs
+/// directly (a failure there still fails the test); while unwinding it is
+/// best-effort.
+struct RestoreFullMode(u64);
+
+impl Drop for RestoreFullMode {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                restore_full_mode(self.0);
+            }))
+            .is_ok();
+            eprintln!(
+                "reorg test panicked; restore_full_mode {} (env left as found)",
+                if ok { "ok" } else { "FAILED" }
+            );
+        } else {
+            restore_full_mode(self.0);
+        }
     }
 }
 
@@ -436,6 +497,11 @@ fn live_phases_regtest() {
 
     // ---- 1. headers reach the node's tip --------------------------------
     let node_tip = height_of(&nodes[0]).unwrap_or_else(|e| panic!("oracle getblockcount: {e}"));
+    // Settle before reading the tip (P4-A2-F2): a sibling that mined via
+    // raw `generatetoaddress` (this test itself, the reorg test,
+    // scan_regtest) can leave node 0 ahead of the others, and the /16 cap
+    // lets the first sync pick a stale peer — `tip1 == node_tip` would flake.
+    settle_tip(&nodes, node_tip);
     let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
     assert_eq!(
         tip1.height, node_tip,
@@ -583,6 +649,15 @@ fn live_phases_regtest() {
         "the payment must confirm before the scan (info: {tx_info})"
     );
 
+    // P4-A2-F2 (R1F's fix): the confirm loop mines via raw `generatetoaddress`
+    // and can mine MORE THAN ONE block (it retries until the mempool drains),
+    // so settle every env node to node 0's post-confirm height — never
+    // `start + 1`. Without it the /16 cap (2 of 5 peers) lets the re-sync
+    // pick a node still propagating the mined block and `tip2.height > start`
+    // flakes on a stale tip.
+    let post_tip = height_of(&nodes[0]).unwrap_or_else(|e| panic!("oracle getblockcount: {e}"));
+    settle_tip(&nodes, post_tip);
+
     // The store must reach the payment's block before the scan: re-sync
     // headers (resume point is the store tip, so only new blocks land).
     let tip2 = net
@@ -663,6 +738,9 @@ fn live_reorg_across_restart() {
     let Some((nodes, mock_time)) = skip_if_no_env() else {
         return;
     };
+    // P4-A2-F1: restore full mode even if this test panics, so one red
+    // can't fail `mempool_watcher_instant_lock` in the next binary.
+    let _restore = RestoreFullMode(mock_time);
     let dir = fresh_dir();
     let endpoints: Vec<(String, u16)> = nodes
         .iter()
@@ -717,7 +795,10 @@ fn live_reorg_across_restart() {
         tx_info["confirmations"].as_u64().unwrap_or(0) >= 1,
         "the payment must confirm before the invalidate (info: {tx_info})"
     );
-
+    // P4-A2-F1: settle before the second sync — all 5 env nodes share
+    // the 127.0.0.1 /16, so the §5.3 cap lets the sync pick any 2 of
+    // them; every node must hold the payment block first.
+    settle_tip(&nodes, tip1.height + 1);
     let tip2 = net
         .headers()
         .unwrap_or_else(|e| panic!("headers (post-payment): {e}"));
@@ -800,8 +881,8 @@ fn live_reorg_across_restart() {
     );
     assert!(tip4.forked_at.is_none(), "an extension is not a fork");
 
-    // Leave the harness as found: full mode, a fresh chainlocked block.
-    restore_full_mode(mock_time);
+    // Full-mode restore: the `_restore` drop guard (P4-A2-F1) runs it on
+    // every exit, panic included.
     let _ = std::fs::remove_dir_all(&dir);
     println!(
         "live reorg across restart ok: {} → {} → {} (forked_at {:?}) → {} (forked_at none)",
@@ -1018,13 +1099,20 @@ fn live_mempool_mode_mainnet() {
         .unwrap_or_else(|e| panic!("mempool: {e}"));
     let elapsed = started.elapsed();
 
-    // 5. Two distinct smartnodes relayed the tx (Verified), but NO lock
-    //    is ever verified with InstantSend off — and the call returned
-    //    within the cap.
+    // 5. This env's peers are all loopback, so the §5.3 2-per-/16 cap
+    //    leaves exactly TWO of them — and with two peers, Fable F26 puts
+    //    the watched h160 on ONE peer's stable share (both filters
+    //    holding it would leak the whole set). So the paid tx is Seen
+    //    from exactly that one peer — no lost receive, and the other
+    //    peer never saw the element — while NO lock is ever verified
+    //    with InstantSend off, and the call returned within the cap.
+    //    (The pre-F26 behaviour asserted Seen from exactly 2 peers; the
+    //    two-relay Verified upgrade is still covered by mempool_regtest,
+    //    which installs the filter on both peers.)
     let seen = max_seen_peers(&events, &paid);
     assert_eq!(
-        seen, 2,
-        "the paid tx must be Seen from exactly 2 peers (got {seen}; events: {events:?})"
+        seen, 1,
+        "F26: with 2 peers the paid tx must be Seen from exactly 1 peer (got {seen}; events: {events:?})"
     );
     assert!(
         !saw_lock(&events, &paid),

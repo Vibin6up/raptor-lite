@@ -43,22 +43,23 @@
 
 pub mod verifier;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
 use rl_p2p::finality::Clsig;
+use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
-use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
+use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager, sixteen_key};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
-use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::hash::Hash256;
 use rl_primitives::network::{Chain, Params};
 
 /// Owns the side's tokio [`Runtime`] with a non-blocking drop (P3-B4-9):
@@ -92,15 +93,13 @@ impl Drop for OwnRt {
     }
 }
 
-use crate::bloom::policy::{
-    MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, RandomSource, ScanLoad, Share, WatchSet,
-};
+use crate::bloom::policy::{MIN_SCAN_PEERS, RandomSource, WatchSet, mempool_load};
 use crate::chain::HeaderChain;
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
 use crate::mempool::{MempoolEvent, MempoolWatcher};
 use crate::params::{MAINNET, NetworkParams, REGTEST};
-use crate::peers::SqliteAddressStore;
+use crate::peers::{PeerSlot, PeerTier, SqliteAddressStore, pick_slots, smartnode_endpoint};
 use crate::pow::pool::{AuditPool, pool_size};
 use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
 use crate::scan::headers::HeaderProvider;
@@ -608,6 +607,13 @@ pub struct LiveNet {
     store_dir: PathBuf,
     endpoints: Vec<Endpoint>,
     ban_hook: Arc<RecordedBans>,
+    /// Peers that answered header-pass handshakes — `(endpoint, score)` —
+    /// cumulative across passes (P4-A2-F1): filled by `headers_async` via
+    /// `settle_handshaken`, carrying earlier entries over and dropping a
+    /// peer that fails a pass's handshake; the later phases (`sporks`,
+    /// `fetch_clsigs`, …) try them first, not the raw endpoint list
+    /// (P4-A2-1 decisions 1+3).
+    handshaken: Mutex<Vec<(Endpoint, f64)>>,
 }
 
 // P4-A6-2: the open scan session of the current thread (see
@@ -626,6 +632,25 @@ fn now_unix() -> u32 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as u32
+}
+
+/// Append a candidate to the slot list, deduping by endpoint key — the
+/// first (best-tier) occurrence wins (P4-A2-1).
+fn push_slot(
+    slots: &mut Vec<PeerSlot>,
+    seen: &mut BTreeSet<String>,
+    endpoint: Endpoint,
+    tier: PeerTier,
+    score: f64,
+) {
+    let key = endpoint_key(&endpoint);
+    if seen.insert(key) {
+        slots.push(PeerSlot {
+            endpoint,
+            tier,
+            score,
+        });
+    }
 }
 
 /// Decode a 160-hex-char header stream (the checkpoint table's embedded
@@ -785,7 +810,78 @@ impl LiveNet {
             store_dir: chain_dir.to_path_buf(),
             endpoints: eps,
             ban_hook: Arc::new(RecordedBans::default()),
+            handshaken: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The ordered endpoint list for a live phase (P4-A2-1 decisions 1+2):
+    /// the peers that passed this run's handshake (best score first), then
+    /// smartnode addresses from the stored SML (mainnet: 10226 only), then
+    /// the address book (score descending, banned peers skipped), then the
+    /// embedded seeds; PLAN §5.3 caps enforced by
+    /// [`pick_slots`] (8 slots, 2 per /16, ≥4 /16s when the pool allows),
+    /// equal scores shuffled per run (Fable F24's peer half — entropy-
+    /// seeded, so the same seeds never always get the scan).
+    fn ordered_endpoints(&self) -> Vec<Endpoint> {
+        let now = now_unix();
+        let mut slots: Vec<PeerSlot> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        // Tier 1: handshaken peers (cumulative across passes, P4-A2-F1).
+        let handshaken = self.handshaken.lock().unwrap_or_else(|p| p.into_inner());
+        for (ep, score) in handshaken.iter() {
+            push_slot(
+                &mut slots,
+                &mut seen,
+                ep.clone(),
+                PeerTier::Handshaken,
+                *score,
+            );
+        }
+        drop(handshaken);
+        // Tier 2: smartnodes, once the SML is stored.
+        for ep in self.smartnode_endpoints() {
+            push_slot(&mut slots, &mut seen, ep, PeerTier::Smartnode, 0.0);
+        }
+        // Tier 3: the address book.
+        if let Ok(addr) = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+            for r in addr.load() {
+                if r.banned_until.is_some_and(|u| u > now) {
+                    continue;
+                }
+                push_slot(&mut slots, &mut seen, r.endpoint, PeerTier::Book, r.score);
+            }
+        }
+        // Tier 4: the embedded seeds (last resort).
+        for ep in &self.endpoints {
+            push_slot(&mut slots, &mut seen, ep.clone(), PeerTier::Seed, 0.0);
+        }
+        let cfg = ManagerConfig::default();
+        let mut rng: StdRng = rand::make_rng();
+        pick_slots(&slots, &cfg, &mut rng)
+    }
+
+    /// Smartnode endpoints from the stored SML (P4-A2-1 decision 2): valid
+    /// entries only, and on mainnet 10226-only (network rule). Empty until
+    /// the SML phase has stored a snapshot.
+    fn smartnode_endpoints(&self) -> Vec<Endpoint> {
+        let Ok(mut store) = Store::open(&self.store_dir) else {
+            return Vec::new();
+        };
+        let state = match crate::sml::SmlStore::load_latest(store.db()) {
+            Ok(Some(state)) => state,
+            _ => {
+                store.close().ok();
+                return Vec::new();
+            }
+        };
+        store.close().ok();
+        state
+            .entries()
+            .values()
+            .filter(|e| e.is_valid)
+            .filter_map(smartnode_endpoint)
+            .filter(|ep| self.chain != Chain::Mainnet || ep.port == MAINNET_P2P_PORT)
+            .collect()
     }
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
@@ -813,8 +909,11 @@ impl LiveNet {
             let fetcher =
                 TcpMnListFetcher::new(self.params.magic).with_read_timeout(SML_READ_TIMEOUT);
             let sync = SmlSync::with_fetcher(fetcher);
+            // P4-A2-1: the ordered list (handshaken first), not the raw
+            // endpoint order.
+            let eps = self.ordered_endpoints();
             let (state, fresh) = sync
-                .state_at(store.db(), &headers, target, &self.endpoints)
+                .state_at(store.db(), &headers, target, &eps)
                 .await
                 .map_err(|e| LiveError::Sml(e.to_string()))?;
             let height = state.height() as u64;
@@ -834,7 +933,11 @@ impl LiveNet {
             let mut store =
                 Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
             let mut last_err = String::new();
-            for ep in &self.endpoints {
+            // P4-A2-1 decision 3: the handshaken list first, not the raw
+            // endpoint order (dead seeds used to burn the connect budget
+            // in order before the live peers).
+            let eps = self.ordered_endpoints();
+            for ep in &eps {
                 match fetch_sporks(
                     &self.params,
                     ep,
@@ -891,8 +994,12 @@ impl LiveNet {
     /// was asked (bloom) but stayed silent.
     async fn fetch_clsigs(&self) -> Result<Clsig, ClsigFetchError> {
         let started = Instant::now();
+        // P4-A2-1 decision 3: the handshaken list first, not the raw
+        // endpoint order — a silent seed no longer holds the per-peer
+        // budget ahead of live peers.
+        let eps = self.ordered_endpoints();
         let mut bloom_peers = 0usize;
-        for ep in &self.endpoints {
+        for ep in &eps {
             let per = CLSIG_DEADLINE.saturating_sub(started.elapsed());
             if per.is_zero() {
                 break;
@@ -913,7 +1020,7 @@ impl LiveNet {
             }
         }
         if bloom_peers == 0 {
-            Err(ClsigFetchError::NoBloomPeer(self.endpoints.len()))
+            Err(ClsigFetchError::NoBloomPeer(eps.len()))
         } else {
             Err(ClsigFetchError::DeadlineExceeded)
         }
@@ -947,6 +1054,9 @@ impl LiveNet {
                 "live: clsig height {h} hash {}",
                 clsig.block_hash.to_display_hex()
             );
+            // P4-A2-1: ordered list (handshaken first) for the guard's
+            // quorum-score fetches too.
+            let eps = self.ordered_endpoints();
             let mut store =
                 Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
             let offset = rl_bls::SIGN_HEIGHT_OFFSET as u64;
@@ -987,7 +1097,7 @@ impl LiveNet {
             )
             .map_err(|e| LiveError::ChainLock(e.to_string()))?;
             let src = SliceHeaders::new(&pairs);
-            let verified = match guard.check(&clsig, &src, &self.endpoints).await {
+            let verified = match guard.check(&clsig, &src, &eps).await {
                 Ok(a) => {
                     eprintln!(
                         "live: chainlock accepted at {} (event {:?})",
@@ -1265,9 +1375,11 @@ impl LiveNet {
         let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
         // The connected endpoints in peer-slot order — the scanner sees
         // its peers positionally, so slot i's ban belongs to endpoint i
-        // (P3-H7, F22).
+        // (P3-H7, F22). P4-A2-1: the ordered list (handshaken first, §5.3
+        // caps), not the raw endpoint order.
+        let eps = self.ordered_endpoints();
         let mut peer_eps: Vec<Endpoint> = Vec::new();
-        for ep in &self.endpoints {
+        for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
@@ -1288,10 +1400,23 @@ impl LiveNet {
         }
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
-        let rng: StdRng = rand::make_rng();
+        let mut rng: StdRng = rand::make_rng();
+        // P4-A2-3 (Fable F24): the wallet's partition key — read from the
+        // wallet DB settings (`bloom_partition_key`), generated + persisted
+        // on first use; a fresh run-local key when no wallet DB exists in
+        // this directory (probe/regtest dirs).
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
         let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
-        let scanner = Scanner::new(provider, peers, watch.clone(), rng, clock, from)
-            .map_err(|e| LiveError::Scan(e.to_string()))?;
+        let scanner = Scanner::new(
+            provider,
+            peers,
+            watch.clone(),
+            partition_key,
+            rng,
+            clock,
+            from,
+        )
+        .map_err(|e| LiveError::Scan(e.to_string()))?;
         let mut sess = ScanSession {
             store_dir: self.store_dir.clone(),
             endpoints: self.endpoints.clone(),
@@ -1378,8 +1503,12 @@ impl LiveNet {
 
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
+        // P4-A2-1: the ordered list (handshaken first, §5.3 caps), not the
+        // raw endpoint order.
+        let eps = self.ordered_endpoints();
         let mut peers: Vec<TcpScanPeer> = Vec::new();
-        for ep in &self.endpoints {
+        let mut connected_eps: Vec<Endpoint> = Vec::new();
+        for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
@@ -1393,6 +1522,7 @@ impl LiveNet {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
+                    connected_eps.push(ep.clone());
                 }
                 Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
             }
@@ -1405,9 +1535,15 @@ impl LiveNet {
         }
         // PLAN §5.9's second-relay rule needs every element on TWO peers,
         // not the §5.8 scan split's one: element `i` goes to peers `i`
-        // and `i + 1` (mod n). Decoys/sizing follow the scan load.
+        // and `i + 1` (mod n) — EXCEPT with exactly two peers, where the
+        // pair would be both peers (each filter the full set), so each
+        // element lands on its single stable share instead (P4-A2-3,
+        // Fable F26). Decoys/sizing follow the scan load.
         let mut rng: StdRng = rand::make_rng();
-        let load = Self::mempool_load(watch, n, &mut rng);
+        // P4-A2-3 (Fable F24): the same per-wallet key as the scan phase
+        // — the split stays stable across phases, loads and runs.
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
+        let load = mempool_load(watch, n, &partition_key, &mut rng);
         let filters = load.filters();
         for (i, p) in peers.iter_mut().enumerate() {
             p.load_filter(&filters[i])
@@ -1415,6 +1551,16 @@ impl LiveNet {
         }
 
         let mut watcher = MempoolWatcher::new(peers, instant_send);
+        // F17's rest (P4-A2-4): the second-relay upgrade needs the
+        // relaying peers in different /16s — the keys come from the
+        // endpoints just dialed (IPv4 first two octets; a hostname its
+        // own network).
+        watcher.with_peer_networks(
+            connected_eps
+                .iter()
+                .map(|ep| sixteen_key(&ep.host))
+                .collect(),
+        );
         watcher.set_tip(tip);
         watcher.with_cycle_lookup(move |hash| {
             cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
@@ -1439,7 +1585,7 @@ impl LiveNet {
                 vstore,
                 self.net.instant_send_llmq(),
                 Arc::new(RwLock::new(pairs)),
-                self.endpoints.clone(),
+                eps.clone(),
             )
             .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
             watcher.with_verifier(Box::new(verifier));
@@ -1478,52 +1624,129 @@ impl LiveNet {
 
     // ------------------------------------------------------------- internal
 
-    /// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
-    /// [`crate::bloom::policy::partition`] EXCEPT every element lands on
-    /// exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the peer
-    /// count — because a tx only counts as `Pending` once TWO independent
-    /// relays have been seen (a §5.8 one-peer split can never satisfy that).
-    /// Decoy padding and the fresh `nTweak` follow the scan load.
-    fn mempool_load(watch: &WatchSet, n: usize, rng: &mut StdRng) -> ScanLoad<usize> {
-        let mut shares: Vec<Share<usize>> = (0..n)
-            .map(|i| Share {
-                peer: i,
-                hash160s: Vec::new(),
-                outpoints: Vec::new(),
-                decoys: Vec::new(),
-            })
-            .collect();
-        for (idx, h) in watch.hash160s.iter().enumerate() {
-            shares[idx % n].hash160s.push(*h);
-            shares[(idx + 1) % n].hash160s.push(*h);
-        }
-        for (idx, o) in watch.outpoints.iter().enumerate() {
-            shares[idx % n].outpoints.push(*o);
-            shares[(idx + 1) % n].outpoints.push(*o);
-        }
-        // Common element count = the fullest share's real elements, raised to
-        // [`MIN_SCAN_FILTER_ELEMENTS`] so the per-transaction budget holds
-        // (same rationale as the scan partition).
-        let target: usize = shares
-            .iter()
-            .map(Share::<usize>::element_count)
-            .max()
-            .unwrap_or(0)
-            .max(MIN_SCAN_FILTER_ELEMENTS as usize);
-        let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
-        for s in &mut shares {
-            while s.element_count() < target {
-                let mut b = [0u8; 20];
-                rng.fill_bytes(&mut b);
-                if used.insert(b) {
-                    s.decoys.push(Hash160::from_stored(b));
-                }
+    // ------------------------------------------------------------------
+    // P4-A2-3 (Fable F24): the per-wallet bloom partition key
+    // ------------------------------------------------------------------
+
+    /// The wallet DB settings key holding the 32-byte partition key
+    /// (made once per wallet; NOT a secret — it only decorrelates the
+    /// stable element split across wallets and reloads).
+    const PARTITION_KEY_SETTING: &str = "bloom_partition_key";
+
+    /// The wallet database under `<store_dir>/wallets/`, if any. v0 runs
+    /// one wallet per data dir (rl-core's `start` rejects a second file),
+    /// so at most one `*.sqlite` is expected; anything else (no wallet —
+    /// probe/regtest dirs — or a multi-wallet config error upstream)
+    /// yields `None`.
+    fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
+        let dir = store_dir.join("wallets");
+        let mut found: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".sqlite") && !name.ends_with("-wal") && !name.ends_with("-shm") {
+                found.push(entry.path());
             }
         }
-        ScanLoad {
-            n_tweak: rng.next_u32(),
-            shares,
+        found.sort();
+        match found.len() {
+            1 => Some(found.remove(0)),
+            _ => None,
         }
+    }
+
+    /// Resolve this wallet's partition key (Fable F24): read it from the
+    /// wallet DB's `settings`, generating and persisting it on first use.
+    /// Without a wallet database — or when the DB cannot be read — return
+    /// a fresh key valid for this run only (the fallback keeps the scan
+    /// running; the log line names the path, never the key — rule 8).
+    fn partition_key(store_dir: &Path, rng: &mut StdRng) -> [u8; 32] {
+        let Some(path) = Self::wallet_db_path(store_dir) else {
+            let mut k = [0u8; 32];
+            rng.fill_bytes(&mut k);
+            return k;
+        };
+        match Self::wallet_partition_key(&path, rng) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!(
+                    "live: partition key from {}: {e}; using an ephemeral key (this run only)",
+                    path.display()
+                );
+                let mut k = [0u8; 32];
+                rng.fill_bytes(&mut k);
+                k
+            }
+        }
+    }
+
+    /// Read `PARTITION_KEY_SETTING` out of the wallet DB; absent or
+    /// corrupt values are regenerated and stored.
+    fn wallet_partition_key(path: &Path, rng: &mut StdRng) -> Result<[u8; 32], String> {
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![Self::PARTITION_KEY_SETTING],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match stored {
+            Some(value) => match Self::decode_partition_key(&value) {
+                Some(k) => Ok(k),
+                // A corrupt stored value: regenerate and overwrite it.
+                None => Self::generate_and_store(&conn, rng),
+            },
+            None => Self::generate_and_store(&conn, rng),
+        }
+    }
+
+    /// Generate a fresh 32-byte key and persist it as a hex setting.
+    fn generate_and_store(conn: &Connection, rng: &mut StdRng) -> Result<[u8; 32], String> {
+        let mut k = [0u8; 32];
+        rng.fill_bytes(&mut k);
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
+             ON CONFLICT(key) DO UPDATE SET\n\
+                 value      = excluded.value,\n\
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%Z','now')",
+            params![Self::PARTITION_KEY_SETTING, Self::hex_encode(&k)],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(k)
+    }
+
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    /// Lowercase hex encoding (plain bytes — never a hash display order).
+    fn hex_encode(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            s.push(Self::HEX_DIGITS[(b >> 4) as usize] as char);
+            s.push(Self::HEX_DIGITS[(b & 0xf) as usize] as char);
+        }
+        s
+    }
+
+    /// Strict lowercase/uppercase-hex decoding: even length, hex digits only.
+    fn hex_decode(s: &str) -> Option<Vec<u8>> {
+        let b = s.as_bytes();
+        if b.is_empty() || !b.len().is_multiple_of(2) || b.iter().any(|c| !c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(b.len() / 2);
+        let mut i = 0;
+        while i < b.len() {
+            let hi = (b[i] as char).to_digit(16)?;
+            let lo = (b[i + 1] as char).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            i += 2;
+        }
+        Some(out)
+    }
+
+    fn decode_partition_key(value: &str) -> Option<[u8; 32]> {
+        Self::hex_decode(value)?.as_slice().try_into().ok()
     }
 
     /// The base-resolution semantics of `sync_probe`'s mainnet branch:
@@ -1763,23 +1986,30 @@ impl LiveNet {
                 break;
             }
             let now = now_unix();
-            eprintln!(
-                "live: pass {pass}: handshaking {} peers",
-                self.endpoints.len()
-            );
-            let results = self.handshake_all().await;
+            // P4-A2-1: the per-run ordered list (handshaken first from
+            // pass 2 on, §5.3 caps, shuffled ties), not the raw endpoint
+            // order.
+            let eps = self.ordered_endpoints();
+            eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
+            let results = self.handshake_all(&eps).await;
+            // P4-A2-F1: the handshaken list is cumulative across passes —
+            // earlier entries are carried into `settle_handshaken`: every
+            // peer that answered this pass stays (or enters) regardless of
+            // `mark_connected`'s verdict, an entry not tried this pass
+            // carries over, a failed handshake drops its entry.
+            let carried =
+                std::mem::take(&mut *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()));
+            let passed = crate::peers::settle_handshaken(&mut mgr, carried, &results, now);
             let mut tips = Vec::new();
-            for (ep, height, ms) in &results {
+            for (ep, height, _) in &results {
                 if let Some(h) = height {
-                    // Bookkeeping only: a full slot never disqualifies a
-                    // good peer.
-                    let _ = mgr.mark_connected(ep, *ms, now);
                     tips.push(PeerTip {
                         endpoint: ep.clone(),
                         height: *h,
                     });
                 }
             }
+            *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = passed;
             if tips.is_empty() {
                 return Err(LiveError::NoPeers);
             }
@@ -1842,7 +2072,7 @@ impl LiveNet {
             let result = driver
                 .run(
                     &mut store,
-                    &self.endpoints,
+                    &eps,
                     &tips,
                     &RunRequest {
                         cps_override,
@@ -1979,13 +2209,13 @@ impl LiveNet {
         })
     }
 
-    /// Handshake every endpoint concurrently; return (endpoint, announced
-    /// height, per-peer wall ms). A failed handshake yields `height =
-    /// None` (sync_probe's `handshake_all`).
-    async fn handshake_all(&self) -> Vec<(Endpoint, Option<u64>, u64)> {
+    /// Handshake the ordered endpoint list concurrently; return (endpoint,
+    /// announced height, per-peer wall ms). A failed handshake yields
+    /// `height = None` (sync_probe's `handshake_all`).
+    async fn handshake_all(&self, eps: &[Endpoint]) -> Vec<(Endpoint, Option<u64>, u64)> {
         let cfg = HandshakeConfig::from_params(&self.params);
         let mut handles = Vec::new();
-        for ep in &self.endpoints {
+        for ep in eps {
             let ep = ep.clone();
             let cfg = cfg.clone();
             handles.push(tokio::spawn(async move {
