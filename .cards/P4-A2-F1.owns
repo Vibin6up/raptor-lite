@@ -1,0 +1,10 @@
+# P4-A2-F1 — peers: keep stable peers in the handshaken list; settle the reorg test
+# Shared branch with P4-A2-1 (not yet on main): superset owns, the gate diffs the
+# whole branch vs the merge-base with main (shared-branch group gate).
+crates/rl-p2p/src/peer/manager.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/peers.rs
+crates/rl-spv/tests/peer_order.rs
+crates/rl-spv/tests/live_regtest.rs
+.cards/P4-A2-1.owns
+.cards/P4-A2-F1.owns
