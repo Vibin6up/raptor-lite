@@ -1,0 +1,29 @@
+# P4-B1-F1 — futures: a matured future coin is spendable by a normal send
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/future_spend.rs
+# Oracle update: ledger_props' independent model encoded the pre-fix
+# trigger (tip-h ≥ maturity); decision 2 (Core spendHeight) is
+# (tip+1)-h ≥ maturity — one block looser. Non-weakening: the model
+# still recomputes balances independently; only its future rule moved.
+crates/rl-wallet/tests/ledger_props.rs
+# One reviewed allowlist line: the e2e_futures regtest throwaway WIF
+# (0xEF prefix, B1-3's WIP) is content-allowlisted for e2e_futures.rs
+# and RETRY-NOTES-p4-futures.md (kept for 3E).
+crates/rl-wallet/tests/secret_scan_allow.txt
+# e2e_futures.rs is in the card's Owns, but Claude moved decision 5 to
+# P4-B1-3E (comment 11-03 23:5x): listed for the gate, deliberately untouched.
+crates/rl-cli/tests/e2e_futures.rs
+# B1-3's notes (3E needs them — untouched) and mine (deleted before the
+# final commit):
+RETRY-NOTES-p4-futures.md
+RETRY-NOTES-p4-futures-F1.md
+.cards/P4-B1-F1.*
+# P4-B1-2/P4-B1-3 files ride on this branch unmerged (the gate diffs
+# merge-base(main, HEAD)..HEAD — P3-H5-F1 precedent).
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/send.rs
+.cards/P4-B1-2.owns
+.cards/P4-B1-3.owns

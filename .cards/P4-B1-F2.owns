@@ -1,0 +1,27 @@
+# P4-B1-F2 — futures: verified header times reach the ledger
+crates/rl-core/src/spv.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/future_spend.rs
+# One new rl-core test file (decision 3: ScanTx then Tip records header
+# times). Name pinned here when created.
+crates/rl-core/tests/header_times.rs
+# Test fix carried from P4-B1-3 (Claude 11-04): seed_spork22 seeded the
+# pre-rename row name "22"; the reader now wants SPORK_SPECIAL_TX_FEE_ID
+# ("10021") — future_draft_covers_the_special_fee failed without it.
+crates/rl-core/tests/send.rs
+crates/rl-cli/tests/e2e_futures.rs
+.cards/P4-B1-F2.*
+RETRY-NOTES-p4-futures-F2.md
+# Predecessor files ride on this branch (P4-B1-2, P4-B1-3's WIP, P4-B1-3E,
+# P4-B1-F1 — unmerged into main; the gate diffs merge-base(main, HEAD),
+# P3-H5-F1 precedent).
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-cli/src/cli.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/ledger_props.rs
+crates/rl-wallet/tests/secret_scan_allow.txt
+.cards/P4-B1-2.owns
+.cards/P4-B1-3.owns
+.cards/P4-B1-F1.owns
+.cards/P4-B1-3E.owns
