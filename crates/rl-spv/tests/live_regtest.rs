@@ -1099,20 +1099,23 @@ fn live_mempool_mode_mainnet() {
         .unwrap_or_else(|e| panic!("mempool: {e}"));
     let elapsed = started.elapsed();
 
-    // 5. This env's peers are all loopback, so the §5.3 2-per-/16 cap
-    //    leaves exactly TWO of them — and with two peers, Fable F26 puts
-    //    the watched h160 on ONE peer's stable share (both filters
-    //    holding it would leak the whole set). So the paid tx is Seen
-    //    from exactly that one peer — no lost receive, and the other
-    //    peer never saw the element — while NO lock is ever verified
-    //    with InstantSend off, and the call returned within the cap.
-    //    (The pre-F26 behaviour asserted Seen from exactly 2 peers; the
-    //    two-relay Verified upgrade is still covered by mempool_regtest,
-    //    which installs the filter on both peers.)
+    // 5. P4-A2-F3: on regtest the mempool phase dials the supplied
+    //    endpoints directly instead of §5.3's per-/16-capped ordering — a
+    //    single-/16 harness has no /16 diversity to order or cap, and
+    //    capping it at two peers would hand F26's two-peer single-share
+    //    split the wheel, relaying the payment from exactly one peer so
+    //    no relay could ever reach Pending (e2e scenario 2). With ≥3
+    //    peers the usual two-of-N split puts the watched h160 on TWO of
+    //    them, so the paid tx is Seen from exactly two peers (the legacy
+    //    two-distinct-peers upgrade — the /16 gate is off on regtest) —
+    //    no lost receive, while NO lock is ever verified with InstantSend
+    //    off, and the call returned within the cap. (The pre-P4-A2-F3
+    //    behaviour asserted Seen from exactly 1 peer under the §5.3 cap;
+    //    the two-relay upgrade is still covered by mempool_regtest.)
     let seen = max_seen_peers(&events, &paid);
     assert_eq!(
-        seen, 1,
-        "F26: with 2 peers the paid tx must be Seen from exactly 1 peer (got {seen}; events: {events:?})"
+        seen, 2,
+        "two-of-N relay split: the paid tx must be Seen from exactly 2 peers (got {seen}; events: {events:?})"
     );
     assert!(
         !saw_lock(&events, &paid),
