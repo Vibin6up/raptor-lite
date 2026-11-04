@@ -44,9 +44,9 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery,
-        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase,
-        TxStatus, TxSummary, WalletInfo,
+        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, IpfsPreviews,
+        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings,
+        Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -150,6 +150,13 @@ pub enum Cmd {
     Status(StatusArgs),
     /// Print connected peers, slot limit and /16-subnet diversity.
     Peers(PeersArgs),
+    // Outbound services (P4-B4-2, PLAN §6.10).
+    /// Print the raptoreum fiat price (CoinGecko; "—" when off or failed).
+    Price(PriceArgs),
+    /// Print the latest release (GitHub; nothing is ever downloaded).
+    UpdateCheck(UpdateCheckArgs),
+    /// Manage outbound-service settings (`services set <name> on|off|ask`).
+    Services(ServicesArgs),
 }
 
 #[derive(Args, Debug)]
@@ -346,6 +353,44 @@ pub struct PeersArgs {
     pub json: bool,
 }
 
+// Outbound services (P4-B4-2, PLAN §6.10).
+
+#[derive(Args, Debug)]
+pub struct PriceArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateCheckArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ServicesArgs {
+    #[command(subcommand)]
+    pub action: ServicesAction,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServicesAction {
+    /// Set a service toggle. Names: `fiat-price`, `update-check`,
+    /// `ipfs-previews`; values `on`/`off` (`ask` only for ipfs-previews —
+    /// it makes the GUI ask on first open).
+    Set {
+        /// The service (`fiat-price | update-check | ipfs-previews`).
+        name: String,
+        /// The new value (`on | off | ask`).
+        value: String,
+    },
+}
+
 /// The two Raptoreum chains — mirrors `rl_core::Chain` (re-exported by
 /// `rl-core`; PLAN §4.3) so clap can name them; values map 1:1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -408,6 +453,10 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Send(a) => cmd_send(cli, a),
         Cmd::Status(a) => cmd_status(cli, a),
         Cmd::Peers(a) => cmd_peers(cli, a),
+        // Outbound services (P4-B4-2).
+        Cmd::Price(a) => cmd_price(cli, a),
+        Cmd::UpdateCheck(a) => cmd_update_check(cli, a),
+        Cmd::Services(a) => cmd_services(cli, a),
     }
 }
 
@@ -1841,6 +1890,205 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
     EXIT_OK
 }
 
+// ---------------------------------------------------------------------------
+// outbound services (P4-B4-2, PLAN §6.10)
+
+/// A parsed `services set` target (card decision 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServiceTarget {
+    FiatPrice(bool),
+    UpdateCheck(bool),
+    IpfsPreviews(IpfsPreviews),
+}
+
+impl ServiceTarget {
+    fn apply(&self, services: &mut ServicesSettings) {
+        match self {
+            Self::FiatPrice(v) => services.fiat_price = *v,
+            Self::UpdateCheck(v) => services.update_check = *v,
+            Self::IpfsPreviews(v) => services.ipfs_previews = *v,
+        }
+    }
+
+    fn shown(&self) -> &'static str {
+        match self {
+            Self::FiatPrice(v) | Self::UpdateCheck(v) => {
+                if *v {
+                    "on"
+                } else {
+                    "off"
+                }
+            }
+            Self::IpfsPreviews(v) => v.as_str(),
+        }
+    }
+}
+
+/// Parse `services set <name> <value>`; a typo is a usage error, checked
+/// before any runtime starts.
+fn parse_service_value(name: &str, value: &str) -> Result<ServiceTarget, String> {
+    match name {
+        "fiat-price" => bool_target(name, value).map(ServiceTarget::FiatPrice),
+        "update-check" => bool_target(name, value).map(ServiceTarget::UpdateCheck),
+        "ipfs-previews" => IpfsPreviews::parse(value)
+            .map(ServiceTarget::IpfsPreviews)
+            .ok_or_else(|| format!("unknown value {value:?} for {name} (on|off|ask)")),
+        other => Err(format!(
+            "unknown service {other:?} (fiat-price | update-check | ipfs-previews)"
+        )),
+    }
+}
+
+fn bool_target(name: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("unknown value {other:?} for {name} (on|off)")),
+    }
+}
+
+/// `price`: the raptoreum price in the configured fiat currency
+/// (default `usd`). Decision 1: a failure returns `None` → "—" in human
+/// mode, `null` in JSON.
+fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let currency = match guard.run(|c, rt| rt.block_on(c.settings())) {
+        Ok(Ok(s)) => s.services.fiat_currency,
+        Ok(Err(e)) | Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let price = match guard.run(|c, rt| rt.block_on(c.fiat_price())) {
+        Ok(p) => p,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "price": price.as_ref().map(|p| json!({
+                "price": p.price,
+                "currency": p.currency,
+            })),
+        }));
+    } else if let Some(p) = price {
+        println!("raptoreum/{}: {}", p.currency, p.price);
+    } else {
+        println!("raptoreum/{currency}: —");
+    }
+    EXIT_OK
+}
+
+/// `update-check`: the latest release (decision 2: GitHub Releases, at
+/// most once a day, cached; metadata only, nothing downloaded).
+fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let info = match guard.run(|c, rt| rt.block_on(c.update_info())) {
+        Ok(u) => u,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "update": info.as_ref().map(|u| json!({
+                "tag": u.tag,
+                "url": u.url,
+                "newer": u.newer,
+            })),
+        }));
+    } else if let Some(u) = info {
+        println!("latest release: {} ({})", u.tag, u.url);
+        if u.newer {
+            println!("newer than this build ({})", env!("CARGO_PKG_VERSION"));
+        } else {
+            println!("your build is up to date");
+        }
+    } else {
+        println!("no update information (service disabled or check failed)");
+    }
+    EXIT_OK
+}
+
+/// `services set <name> on|off|ask`: read-modify-write the persisted
+/// service settings (decision 4). Argument typos exit with usage before
+/// any runtime starts.
+fn cmd_services(cli: &Cli, a: &ServicesArgs) -> i32 {
+    match &a.action {
+        ServicesAction::Set { name, value } => set_service(cli, a.json, name, value),
+    }
+}
+
+fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
+    let target = match parse_service_value(name, value) {
+        Ok(t) => t,
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
+    };
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, json, EXIT_STORE),
+    };
+    let shown = match guard.run(|c, rt| {
+        let mut s = rt.block_on(c.settings())?;
+        target.apply(&mut s.services);
+        rt.block_on(c.set_settings(s))?;
+        Ok(target.shown().to_string())
+    }) {
+        Ok(Ok(shown)) => shown,
+        Ok(Err(e)) | Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    if json {
+        print_json_line(&json!({ "ok": true, "service": name, "value": shown }));
+    } else {
+        println!("{name}: {shown}");
+    }
+    EXIT_OK
+}
+
 /// `send`: build the draft with `Core::draft_send`, show it, then confirm
 /// — `--yes` or the prompt — and broadcast with `Core::confirm`. The vault
 /// password is always required (building the draft needs the unlocked
@@ -2371,5 +2619,48 @@ mod tests {
         );
         assert_eq!(v1_exit_code(&CoreError::Io("disk".into())), EXIT_STORE);
         assert_eq!(v1_exit_code(&CoreError::Other("misc".into())), EXIT_STORE);
+    }
+
+    /// P4-B4-2: `services set <name> <value>` parsing — typos are usage
+    /// errors before any runtime starts; `ask` is ipfs-previews-only.
+    #[test]
+    fn services_set_values_parse_and_reject_typos() {
+        assert_eq!(
+            parse_service_value("fiat-price", "on"),
+            Ok(ServiceTarget::FiatPrice(true))
+        );
+        assert_eq!(
+            parse_service_value("fiat-price", "off"),
+            Ok(ServiceTarget::FiatPrice(false))
+        );
+        assert_eq!(
+            parse_service_value("update-check", "on"),
+            Ok(ServiceTarget::UpdateCheck(true))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "ask"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::Ask))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "on"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::On))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "off"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::Off))
+        );
+        assert!(parse_service_value("fiat-price", "ask").is_err());
+        assert!(parse_service_value("fiat-price", "ASK").is_err());
+        assert!(parse_service_value("price", "on").is_err());
+        assert_eq!(
+            parse_service_value("ipfs-previews", "nope"),
+            Err("unknown value \"nope\" for ipfs-previews (on|off|ask)".to_string())
+        );
+        // apply/shown round trip
+        let mut s = ServicesSettings::default();
+        assert_eq!(s.ipfs_previews, IpfsPreviews::Ask);
+        ServiceTarget::IpfsPreviews(IpfsPreviews::On).apply(&mut s);
+        assert_eq!(s.ipfs_previews, IpfsPreviews::On);
+        assert_eq!(ServiceTarget::FiatPrice(false).shown(), "off");
     }
 }

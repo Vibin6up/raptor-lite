@@ -402,7 +402,14 @@ impl ServiceClient {
                 Some(url)
             }
         };
-        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            // CoinGecko's CDN rejects the default reqwest User-Agent with a
+            // 403 ("add a descriptive User-Agent"); identify the wallet.
+            .user_agent(format!(
+                "RaptorLite/{} (https://github.com/inodezRW/raptor-lite)",
+                env!("CARGO_PKG_VERSION")
+            ));
         if let Some(url) = &proxy {
             builder = builder.proxy(reqwest::Proxy::all(url.clone()).map_err(ServiceError::Http)?);
         }
