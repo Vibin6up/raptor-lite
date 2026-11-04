@@ -10,6 +10,9 @@
 //!   delivered payment to a used index extends the gap window, so the scan
 //!   runs again from the same start and finds a payment that sat just past
 //!   the first window; `scanned_height` is persisted after the clean scan.
+//! - `interrupted_*` (P4-A6-2) — a scripted scan interrupted after batch 2
+//!   resumes at batch 3 with no duplicate rows, and its final ledger equals
+//!   an uninterrupted run.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -18,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide,
-    WalletWatch,
+    ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime,
+    SpvSide, WalletWatch,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::block::BlockHeader;
@@ -29,7 +32,7 @@ use rl_spv::bloom::policy::WatchSet;
 use rl_spv::scan::scanner::p2pkh_hash160;
 use rl_spv::store::Store;
 use rl_store::WalletDb;
-use rl_wallet::ledger::{Ledger, TxStatus};
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 use tokio::sync::broadcast;
 
 // ---------------------------------------------------------------------------
@@ -490,4 +493,418 @@ fn payment_past_first_gap_window_triggers_rescan_and_is_found() {
         db.settings_get("scanned_height").unwrap().as_deref(),
         Some("100")
     );
+}
+
+// ---------------------------------------------------------------------------
+// P4-A6-2: per-batch events; an interrupted restore resumes
+
+/// A scripted batch side (P4-A6-2): delivers queued payments in height
+/// batches of `batch_blocks` — a payment lands in the batch covering its
+/// height, when its payee is in that call's watch — and simulates a
+/// crashed restore by erroring on a given call number. One instance per
+/// process run: the resume point lives in the wallet db, never in the
+/// side (a restarted run gets a fresh side and the db's
+/// `scanned_height`).
+#[derive(Clone)]
+struct BatchSide {
+    inner: Arc<Mutex<BatchSideState>>,
+}
+
+struct BatchSideState {
+    tip: u64,
+    batch_blocks: u64,
+    /// Payments with their block height (delivered once, in the batch
+    /// that covers the height).
+    queued: Vec<(u64, RawTx)>,
+    /// The `start` of every `scan_batch` call, in order.
+    starts: Vec<u64>,
+    /// Error on this 1-indexed call number — the scripted crash.
+    fail_on_call: Option<usize>,
+    delivered: Vec<Txid>,
+}
+
+impl BatchSide {
+    fn new(tip: u64, batch_blocks: u64, fail_on_call: Option<usize>) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(BatchSideState {
+                tip,
+                batch_blocks,
+                queued: Vec::new(),
+                starts: Vec::new(),
+                fail_on_call,
+                delivered: Vec::new(),
+            })),
+        }
+    }
+
+    fn queue(&self, height: u64, payee: &Hash160, tag: u8) -> Txid {
+        let tx = pay_tx(payee, tag);
+        let id = tx.txid();
+        self.inner.lock().unwrap().queued.push((height, tx));
+        id
+    }
+
+    fn starts(&self) -> Vec<u64> {
+        self.inner.lock().unwrap().starts.clone()
+    }
+
+    fn delivered(&self) -> Vec<Txid> {
+        self.inner.lock().unwrap().delivered.clone()
+    }
+}
+
+impl SpvSide for BatchSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        let tip = self.inner.lock().unwrap().tip;
+        Ok(HeaderPhase {
+            tip,
+            hash: Hash256::of(&[1u8; 32]),
+            pow_verified_through: tip,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip - 8)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        let tip = self.inner.lock().unwrap().tip;
+        Ok(ClPhase {
+            chainlocked_height: Some(tip),
+            live: true,
+        })
+    }
+
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        let mut s = self.inner.lock().unwrap();
+        s.starts.push(start);
+        if let Some(n) = s.fail_on_call
+            && s.starts.len() >= n
+        {
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: "scripted crash".into(),
+            });
+        }
+        if start > s.tip {
+            return Ok(ScanBatch {
+                scanned: s.tip,
+                events: Vec::new(),
+                withheld: Vec::new(),
+                done: true,
+            });
+        }
+        let end = (start + s.batch_blocks - 1).min(s.tip);
+        let mut events = Vec::new();
+        let mut i = 0;
+        while i < s.queued.len() {
+            let h = s.queued[i].0;
+            let payees = s.queued[i]
+                .1
+                .outputs
+                .iter()
+                .filter_map(|o| p2pkh_hash160(&o.script))
+                .collect::<Vec<_>>();
+            if (start..=end).contains(&h) && payees.iter().any(|p| watch.hash160s.contains(p)) {
+                let tx = s.queued[i].1.clone();
+                let id = s.queued[i].1.txid();
+                s.queued.remove(i);
+                events.push(SpvEvent::ScanTx {
+                    block_hash: Hash256::of(&[9u8; 32]),
+                    height: h,
+                    tx,
+                });
+                s.delivered.push(id);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(ScanBatch {
+            scanned: end,
+            events,
+            withheld: Vec::new(),
+            done: end == s.tip,
+        })
+    }
+
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        // One-shot convenience over the batched scan (the runtime uses
+        // `scan_batch`; this keeps the trait's other entry point honest).
+        let mut batch = self.scan_batch(watch, start)?;
+        let mut events = Vec::new();
+        let mut withheld = Vec::new();
+        let mut scanned = batch.scanned;
+        events.extend(batch.events);
+        withheld.extend(batch.withheld);
+        while !batch.done {
+            batch = self.scan_batch(watch, batch.scanned + 1)?;
+            scanned = batch.scanned;
+            events.extend(batch.events);
+            withheld.extend(batch.withheld);
+        }
+        Ok(ScanPhase {
+            scanned,
+            events,
+            withheld,
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase::default())
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// Like `run_startup`, but returns the startup result instead of
+/// panicking — an interrupted run is an expected failure here.
+fn run_startup_res(
+    chain: Chain,
+    side: Arc<dyn SpvSide>,
+    wallet: impl WalletWatch,
+    wallet_db: Option<PathBuf>,
+    chain_dir: Option<PathBuf>,
+    ledger: Option<Ledger>,
+) -> Result<(), rl_core::api::CoreError> {
+    let (tx, _rx) = broadcast::channel::<rl_core::api::Event>(64);
+    let mut rt =
+        SpvRuntime::new(chain, side, None, tx, clock_fixed(0), ledger).with_wallet_db(wallet_db);
+    if let Some(dir) = chain_dir {
+        rt = rt.with_chain_dir(dir);
+    }
+    rt.startup(&wallet)
+}
+
+/// The `transactions` row count for one txid (a redelivered tx upserts,
+/// so exactly one row is the no-duplicate proof).
+fn tx_rows(ledger: &Ledger, txid: &Txid) -> i64 {
+    ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE txid = ?1",
+            rusqlite::params![txid.as_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Queue the four standard payments (one per batch of the 9,000-block
+/// chain: heights 1500/3500/5500/8500 → batches 1/2/3/4), all paying
+/// index 0 — marking index 0 paid keeps the 50-address window at
+/// 0+50, so no growth rescan passes.
+fn queue_payments(side: &BatchSide) -> [Txid; 4] {
+    let idx0 = GapWallet::address_at(0);
+    [
+        side.queue(1500, &idx0, 1),
+        side.queue(3500, &idx0, 2),
+        side.queue(5500, &idx0, 3),
+        side.queue(8500, &idx0, 4),
+    ]
+}
+
+/// A fresh wallet dir + ledger with the two payee addresses noted (the
+/// relevance check records a payment only to a known address).
+fn make_dir_with_payees(tag: &str) -> (PathBuf, PathBuf, Ledger) {
+    let (dir, _path) = make_wallet_db(tag, &[("scan_from", "1")]);
+    let ledger_path = dir.join("wallet.sqlite");
+    let ledger = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    note_address(&ledger, &GapWallet::address_at(0), 0);
+    note_address(&ledger, &GapWallet::address_at(1), 1);
+    (dir, ledger_path, ledger)
+}
+
+#[test]
+fn interrupted_restore_resumes_at_next_batch_no_duplicate_rows() {
+    // 9,000-block chain, 2,000-block batches → five batches:
+    // 1–2000, 2001–4000, 4001–6000, 6001–8000, 8001–9000.
+    let (dir, db_path, ledger_a) = make_dir_with_payees("p4a62-resume");
+
+    // Run A: the restore crashes on its third batch (start 4001) —
+    // batches 1 and 2 were applied to the ledger and persisted first.
+    let side_a = Arc::new(BatchSide::new(9000, 2000, Some(3)));
+    let ids = queue_payments(&side_a);
+    let r = run_startup_res(
+        Chain::Regtest,
+        side_a.clone(),
+        GapWallet::new(50),
+        Some(db_path.clone()),
+        None,
+        Some(ledger_a),
+    );
+    assert!(r.is_err(), "the scripted crash fails the startup");
+    assert_eq!(
+        side_a.starts(),
+        vec![1, 2001, 4001],
+        "batches 1 and 2 ran; the crash hit the third call"
+    );
+    assert_eq!(
+        side_a.delivered(),
+        vec![ids[0], ids[1]],
+        "only batches 1 and 2's payments were delivered before the crash"
+    );
+    let db = WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("4000"),
+        "the resume point persisted at batch 2's boundary"
+    );
+
+    // Run B: a restarted process — fresh side and ledger handle, same
+    // wallet db. It must resume at batch 3 and book only the payments
+    // the first run missed.
+    let ledger_b = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    let side_b = Arc::new(BatchSide::new(9000, 2000, None));
+    let ids_b = queue_payments(&side_b);
+    assert_eq!(ids, ids_b, "same tags → same txids across the restart");
+    let r = run_startup_res(
+        Chain::Regtest,
+        side_b.clone(),
+        GapWallet::new(50),
+        Some(db_path.clone()),
+        None,
+        Some(ledger_b),
+    );
+    assert!(r.is_ok(), "the resumed run completes: {r:?}");
+    assert_eq!(
+        side_b.starts(),
+        vec![4001, 6001, 8001],
+        "the resume starts at batch 3 — batches 1 and 2 are not re-scanned"
+    );
+    assert_eq!(
+        side_b.delivered(),
+        vec![ids[2], ids[3]],
+        "the resume delivers only the payments the first run missed"
+    );
+
+    // Every payment booked exactly once across both runs, and confirmed
+    // (a row booked by the first run is re-tipped by the second startup's
+    // headers phase and promoted Confirmed → Final — both are the
+    // confirmed class here; the depth/ChainLock rule is PLAN §5.13).
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    for id in ids {
+        assert_eq!(
+            tx_rows(&ledger, &id),
+            1,
+            "{id}: exactly one row after resume (no duplicates)"
+        );
+        match ledger.status_of(&id).unwrap().unwrap() {
+            TxStatus::Confirmed | TxStatus::Final => {}
+            other => panic!("{id}: {other:?} is not a confirmed status"),
+        }
+    }
+    let db = WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("9000"),
+        "the clean finish persisted the tip"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn interrupted_restore_final_ledger_equals_uninterrupted() {
+    // Uninterrupted: five batches in one run.
+    let (dir_u, _db_u, _l_u) = make_dir_with_payees("p4a62-cont");
+    let side_u = Arc::new(BatchSide::new(9000, 2000, None));
+    let ids = queue_payments(&side_u);
+    let ledger_u = Ledger::open(dir_u.join("wallet.sqlite"), Params::REGTEST).unwrap();
+    let r = run_startup_res(
+        Chain::Regtest,
+        side_u.clone(),
+        GapWallet::new(50),
+        Some(dir_u.join("wallet.sqlite")),
+        None,
+        Some(ledger_u),
+    );
+    assert!(r.is_ok(), "the uninterrupted run completes: {r:?}");
+    assert_eq!(
+        side_u.starts(),
+        vec![1, 2001, 4001, 6001, 8001],
+        "the uninterrupted scan drives all five batches"
+    );
+
+    // Interrupted: crash after batch 2, restart, resume at batch 3.
+    let (dir_i, db_i, ledger_i1) = make_dir_with_payees("p4a62-int");
+    let side_i1 = Arc::new(BatchSide::new(9000, 2000, Some(3)));
+    let _ = queue_payments(&side_i1);
+    let r = run_startup_res(
+        Chain::Regtest,
+        side_i1.clone(),
+        GapWallet::new(50),
+        Some(db_i.clone()),
+        None,
+        Some(ledger_i1),
+    );
+    assert!(r.is_err(), "the scripted crash fails the startup");
+    let ledger_i2 = Ledger::open(&db_i, Params::REGTEST).unwrap();
+    let side_i2 = Arc::new(BatchSide::new(9000, 2000, None));
+    let _ = queue_payments(&side_i2);
+    let r = run_startup_res(
+        Chain::Regtest,
+        side_i2.clone(),
+        GapWallet::new(50),
+        Some(db_i.clone()),
+        None,
+        Some(ledger_i2),
+    );
+    assert!(r.is_ok(), "the resumed run completes: {r:?}");
+
+    // The final ledgers are indistinguishable. One more `Tip` brings
+    // both to the same state (the interrupted run saw two startups'
+    // headers phases — its first run's rows were already promoted
+    // Confirmed → Final by the second one; PLAN §5.13 depth/ChainLock
+    // rule), exactly as the next sync would.
+    let mut lu = Ledger::open(dir_u.join("wallet.sqlite"), Params::REGTEST).unwrap();
+    let mut li = Ledger::open(&db_i, Params::REGTEST).unwrap();
+    for l in [&mut lu, &mut li] {
+        l.apply(&LedgerEvent::Tip {
+            height: 9000,
+            pow_verified_through: 8992,
+            chainlocked_height: Some(9000),
+        })
+        .unwrap();
+    }
+    for id in ids {
+        assert_eq!(
+            lu.status_of(&id).unwrap(),
+            li.status_of(&id).unwrap(),
+            "{id}: same status"
+        );
+        assert_eq!(
+            tx_rows(&lu, &id),
+            1,
+            "{id}: one row in the uninterrupted ledger"
+        );
+        assert_eq!(
+            tx_rows(&li, &id),
+            1,
+            "{id}: one row in the interrupted-then-resumed ledger"
+        );
+    }
+    assert_eq!(
+        lu.balances().unwrap(),
+        li.balances().unwrap(),
+        "identical balances"
+    );
+    assert_eq!(
+        lu.utxos().unwrap(),
+        li.utxos().unwrap(),
+        "identical UTXO sets"
+    );
+    let _ = std::fs::remove_dir_all(&dir_u);
+    let _ = std::fs::remove_dir_all(&dir_i);
 }

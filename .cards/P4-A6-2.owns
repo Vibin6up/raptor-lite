@@ -1,0 +1,14 @@
+# P4-A6-2 — scan events applied per batch; an interrupted restore resumes
+# Owns per the card body.
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/tests/live_scan.rs
+RETRY-NOTES-p4-scan.md
+.cards/P4-A6-2.*
+# Shared-branch group gate: P4-A6-1 (parent, 3cb36b5e) is not yet merged into
+# main, so this branch's diff vs merge-base carries its files. They are the
+# parent card's, already pushed and gated green — listed here so the group
+# gate passes (P3-B1 group-gate precedent).
+.cards/P4-A6-1.owns
+crates/rl-spv/src/bin/scan_probe.rs
