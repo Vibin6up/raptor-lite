@@ -658,9 +658,11 @@ const COIN: i64 = 100_000_000;
 /// `balance` sums the base-unit amounts; a unique coin contributes the
 /// range `[unique_id, unique_id + amount / COIN)` and adjacent or
 /// overlapping ranges merge. `unique_ids` is the merged ranges as flat
-/// `[start, end, …]` pairs (end exclusive). `meta` stays `None` until
-/// P4-A3 resolves asset metadata. Rows flagged `FLAG_ASSET` whose transfer
-/// does not parse contribute nothing (no id to hold).
+/// `[start, end, …]` pairs (end exclusive). `meta` is filled from the
+/// resolver's cache (P4-A3, the `asset_meta` table): a held asset with
+/// a cached row whose source carried decimals shows it; without a
+/// resolved row it stays `None`. Rows flagged `FLAG_ASSET` whose
+/// transfer does not parse contribute nothing (no id to hold).
 pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
     let _db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
@@ -685,6 +687,9 @@ pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
 
     let mut ids: Vec<String> = balances.keys().cloned().collect();
     ids.sort();
+    // P4-A3: fill `meta` from the resolver's cache (the `asset_meta`
+    // table, migration 4) — a row without decimals yields `None`.
+    let mut metas = load_asset_metas(_db.conn(), &ids)?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let merged = merge_unique_ranges(ranges.remove(&id).unwrap_or_default());
@@ -694,14 +699,88 @@ pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
             unique_ids.push(e);
         }
         let balance = balances.remove(&id).unwrap_or(0);
+        let meta = metas.remove(&id).and_then(|m| m.meta());
         out.push(AssetBalance {
             asset_id: id,
-            meta: None,
+            meta,
             balance,
             unique_ids,
         });
     }
     Ok(out)
+}
+
+/// The resolver's cached rows (P4-A3, migration 4) for the given asset
+/// ids — one `IN` query; ids without a cached row stay out of the map
+/// (their `AssetBalance.meta` stays `None`).
+fn load_asset_metas(
+    db: &Connection,
+    ids: &[String],
+) -> Result<HashMap<String, crate::asset_meta::CachedMeta>, CoreError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = (1..=ids.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT asset_id, name, decimals, is_unique, reference_hash, source \
+         FROM asset_meta WHERE asset_id IN ({placeholders})"
+    );
+    let mut stmt = db.prepare(&sql).map_err(db_err)?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params_from_iter(ids.iter().map(String::as_str)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .map_err(db_err)?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (asset_id, name, decimals, is_unique, reference_hash, source) = row.map_err(db_err)?;
+        let source = source
+            .parse::<crate::asset_meta::MetaSource>()
+            .map_err(|e: String| {
+                CoreError::Io(format!("corrupt asset_meta source {source:?}: {e}"))
+            })?;
+        out.insert(
+            asset_id.clone(),
+            crate::asset_meta::CachedMeta {
+                asset_id,
+                name,
+                decimals: decimals.map(|d| d as u8),
+                unique: is_unique != 0,
+                reference_hash: (!reference_hash.is_empty()).then_some(reference_hash),
+                source,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Row P4-A3 (PLAN §6.8): the cached ladder rung that produced the
+/// metadata row for one asset id — `None` when the wallet has no
+/// resolved row for it. [`crate::api::Core::draft_asset_send`] (P4-B3-2)
+/// consumes this: an asset send is refused unless the source is
+/// `Verified` (sending stays disabled until the decimals come from a
+/// verified source, PLAN §6.8).
+pub(crate) fn asset_meta_source(
+    rt: &CoreRuntime,
+    asset_id: &str,
+) -> Result<Option<crate::asset_meta::MetaSource>, CoreError> {
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    crate::asset_meta::cache_get(db.conn(), asset_id)
+        .map(|row| row.map(|m| m.source))
+        .map_err(|e| CoreError::Io(e.to_string()))
 }
 
 /// Merge unique-id ranges `[start, end)` (spec 06): adjacent (`start ==

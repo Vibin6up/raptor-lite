@@ -24,12 +24,20 @@ rusqlite = { workspace = true }
 # P3-B3-2: the broadcast network side (PLAN §5.9). rl-core wraps it behind
 # its Broadcaster trait; layering allows rl-core → rl-spv (xtask deps-check).
 rl-spv = { path = "../rl-spv", version = "0.0.0" }
+# P4-A3: the asset metadata resolver's rung 2 — A1-2's verified Electrum
+# facts (`VerifiedEntry::prove`, PLAN §6.8; layering allows
+# rl-core → rl-electrum).
+rl-electrum = { path = "../rl-electrum", version = "0.0.0" }
+# P4-A3: the resolver's explorer step (rung 3) — allowlisted workspace
+# dep, no new entry in deps-allowlist.toml.
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+# P4-A3: typed errors for the resolver (workspace dep, allowlisted since P0-01).
+thiserror = { workspace = true }
 
 [dev-dependencies]
 # P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-# P3-B3-2: the send E2E parses regtest RPC JSON.
-serde_json = { workspace = true }
 # P3-B3-2: the ledger test helper feeds funding txs (B1's store).
 rl-wallet = { path = "../rl-wallet", version = "0.0.0" }
 # P3-B3-2: wire types the ledger test helper constructs (RawTx & co).
