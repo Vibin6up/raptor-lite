@@ -17,7 +17,9 @@ use rl_spv::live::LiveNet;
 use rl_spv::scan::scanner::ScanEvent;
 
 use crate::api::CoreError;
-use crate::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
+use crate::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
+};
 
 /// The live SPV side: headers → SML → sporks → ChainLock → scan over real
 /// peers ([`LiveNet`]). One instance per `Core` process; the runtime
@@ -85,12 +87,37 @@ impl SpvSide for LiveSide {
     }
 
     fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        // P4-A6-2: one-shot convenience over `scan_batch` — drive the
+        // streaming scan to completion in a single call.
+        let mut batch = self.scan_batch(watch, start)?;
+        let mut events = Vec::new();
+        let mut withheld = Vec::new();
+        let mut scanned = batch.scanned;
+        events.extend(batch.events);
+        withheld.extend(batch.withheld);
+        while !batch.done {
+            batch = self.scan_batch(watch, batch.scanned + 1)?;
+            scanned = batch.scanned;
+            events.extend(batch.events);
+            withheld.extend(batch.withheld);
+        }
+        Ok(ScanPhase {
+            scanned,
+            events,
+            withheld,
+        })
+    }
+
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
         // Remember the last watch set (B4-8 needs it).
         {
             let mut g = self.last_watch.lock().unwrap_or_else(|p| p.into_inner());
             *g = watch.clone();
         }
-        let sc = self.net.scan(watch, start).map_err(|e| phase("scan", e))?;
+        let sc = self
+            .net
+            .scan_batch(watch, start)
+            .map_err(|e| phase("scan", e))?;
         // Progress ticks are scanner bookkeeping, not wallet facts.
         let events = sc
             .events
@@ -110,12 +137,13 @@ impl SpvSide for LiveSide {
                 ScanEvent::Progress { .. } => None,
             })
             .collect();
-        Ok(ScanPhase {
+        Ok(ScanBatch {
             scanned: sc.scanned,
             events,
             // P3-H7 (F20): the withheld payments ride through — the
             // runtime caps the persisted resume point below the lowest.
-            withheld: sc.withheld.clone(),
+            withheld: sc.withheld,
+            done: sc.done,
         })
     }
 

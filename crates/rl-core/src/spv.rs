@@ -198,6 +198,25 @@ pub struct ScanPhase {
     pub withheld: Vec<(Hash256, u64)>,
 }
 
+/// One batch of a streaming scan (P4-A6-2): the events of at most
+/// [`rl_spv::live::SCAN_BATCH_BLOCKS`] fully-scanned blocks. The
+/// runtime applies the batch and persists `scanned_height` = `scanned`,
+/// capped below any withheld txid (P3-H7), so an interrupted restore
+/// resumes at the next batch instead of the start of the range.
+#[derive(Clone, Debug)]
+pub struct ScanBatch {
+    /// The batch's highest fully-scanned height.
+    pub scanned: u64,
+    /// Events produced since the previous batch, in delivery order.
+    pub events: Vec<SpvEvent>,
+    /// Matched payments no peer delivered even after one re-request
+    /// `(txid, height)` (P3-H7, F20) whose height this batch covers —
+    /// the persisted resume point caps below the lowest of them.
+    pub withheld: Vec<(Hash256, u64)>,
+    /// The whole range is scanned.
+    pub done: bool,
+}
+
 /// Result of phase 6 (mempool + isdlock, A5).
 #[derive(Clone, Debug, Default)]
 pub struct MempoolPhase {
@@ -226,6 +245,24 @@ pub trait SpvSide: Send + Sync {
     fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError>;
     /// Phase 5: load filters + scan `[start ..= tip]` (step 7).
     fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError>;
+    /// Phase 5, batched (P4-A6-2): deliver the scan of
+    /// `[start ..= tip]` in height batches of at most
+    /// [`rl_spv::live::SCAN_BATCH_BLOCKS`] fully-scanned blocks, so the
+    /// runtime persists `scanned_height` per batch — an interrupted
+    /// restore resumes at the next batch, not the start of the range.
+    ///
+    /// The default implementation wraps [`Self::scan`] as a single
+    /// batch (one call, `done`), so a side without a streaming scanner
+    /// keeps working unchanged; the production side overrides it.
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        let ph = self.scan(watch, start)?;
+        Ok(ScanBatch {
+            scanned: ph.scanned,
+            events: ph.events,
+            withheld: ph.withheld,
+            done: true,
+        })
+    }
     /// Phase 6: `mempool` (+ isdlock verification) (step 8).
     fn mempool(&self) -> Result<MempoolPhase, SpvError>;
     /// Phase 7: one steady-state pump — new tips, txs, locks, isdlocks.
@@ -801,31 +838,70 @@ impl SpvRuntime {
                         scanned = resume;
                     } else {
                         for pass in 0..SCAN_GROWTH_MAX_PASSES {
-                            let sc = self.side.scan(&watch, start).map_err(Self::map_side)?;
-                            scanned = sc.scanned;
-                            withheld = sc.withheld;
-                            for ev in &sc.events {
-                                self.on_event(ev.clone())?;
-                            }
-                            for ev in &sc.events {
-                                if let SpvEvent::ScanTx { tx, .. } = ev {
-                                    let mut seen: Vec<Hash160> = Vec::new();
-                                    for out in &tx.outputs {
-                                        if let Some(h) =
-                                            rl_spv::scan::scanner::p2pkh_hash160(&out.script)
-                                            && watch.hash160s.contains(&h)
-                                            && !seen.contains(&h)
-                                        {
-                                            seen.push(h);
+                            // P4-A6-2: the scan streams in height batches
+                            // of at most 2,000 fully-scanned blocks. Each
+                            // is applied and its resume point persisted
+                            // before the next is asked for, so an
+                            // interrupted restore resumes at the next
+                            // batch — not the start of the range — with
+                            // the rows it already booked (the ledger
+                            // upserts by txid; a re-delivered tx never
+                            // duplicates a row).
+                            let mut cursor = start;
+                            let mut batch: Vec<(Hash256, u64)> = Vec::new();
+                            loop {
+                                let sc = self
+                                    .side
+                                    .scan_batch(&watch, cursor)
+                                    .map_err(Self::map_side)?;
+                                scanned = sc.scanned;
+                                batch.extend(sc.withheld.iter().cloned());
+                                for ev in &sc.events {
+                                    self.on_event(ev.clone())?;
+                                }
+                                for ev in &sc.events {
+                                    if let SpvEvent::ScanTx { tx, .. } = ev {
+                                        let mut seen: Vec<Hash160> = Vec::new();
+                                        for out in &tx.outputs {
+                                            if let Some(h) =
+                                                rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                                                && watch.hash160s.contains(&h)
+                                                && !seen.contains(&h)
+                                            {
+                                                seen.push(h);
+                                            }
+                                        }
+                                        for h in seen {
+                                            wallet.mark_paid(&h).map_err(Self::map_side)?;
                                         }
                                     }
-                                    for h in seen {
-                                        wallet.mark_paid(&h).map_err(Self::map_side)?;
-                                    }
                                 }
+                                // Persist the batch's resume point: the
+                                // batch's highest fully-scanned height,
+                                // capped below the lowest withheld height
+                                // this pass has seen (P3-H7's cap — a
+                                // withheld payment stays re-asked).
+                                let resume = match batch.iter().map(|(_, h)| *h).min() {
+                                    Some(h) => sc.scanned.min(h.saturating_sub(1)),
+                                    None => sc.scanned,
+                                };
+                                self.persist_scanned_height(resume);
+                                if sc.done {
+                                    break;
+                                }
+                                cursor = sc.scanned + 1;
                             }
+                            withheld = batch;
                             let grown = wallet.watch().map_err(Self::map_side)?;
                             if grown.len() > watch.len() {
+                                // A batch marked new addresses: the same
+                                // rescan of the range follows (the pass
+                                // loop). The batches just persisted were
+                                // scanned with the narrow window, so roll
+                                // the resume point back to pre-scan — an
+                                // interruption mid-rescan then re-covers
+                                // them.
+                                self.persist_scanned_height(start.saturating_sub(1));
                                 self.watch = grown.clone();
                                 watch = grown;
                                 if pass + 1 == SCAN_GROWTH_MAX_PASSES {
@@ -858,17 +934,11 @@ impl SpvRuntime {
                         Some(h) => h.saturating_sub(1),
                         None => scanned,
                     };
-                    // Clean scan: persist the resume point (best-effort —
-                    // a failure only means the next start rescans from an
-                    // older height, never skips).
-                    if let Some(path) = self.wallet_db.as_deref()
-                        && let Err(e) = WalletDb::open(path)
-                            .and_then(|db| db.settings_set("scanned_height", &resume.to_string()))
-                    {
-                        eprintln!(
-                            "spv: persisting scanned_height failed: {e} (older resume = safe rescan)"
-                        );
-                    }
+                    // Clean scan: persist the final resume point (on the
+                    // batched path the last batch already wrote it — the
+                    // write is idempotent; on the fast-restore path this
+                    // is the only one). Best-effort.
+                    self.persist_scanned_height(resume);
                     self.next_phase = Phase::Mempool;
                 }
                 Phase::Mempool => {
@@ -967,6 +1037,21 @@ impl SpvRuntime {
             eprintln!(
                 "spv: capping scanned_height at the fork failed: {e} (older resume = safe rescan)"
             );
+        }
+    }
+
+    /// P4-A6-2: persist the scan resume point (`scanned_height`) — called
+    /// per scan batch, on a growth rollback, and after a clean scan.
+    /// Best-effort: a write failure only means the next start rescans
+    /// from an older height, never skips.
+    fn persist_scanned_height(&self, height: u64) {
+        let Some(path) = self.wallet_db.as_deref() else {
+            return;
+        };
+        if let Err(e) = WalletDb::open(path)
+            .and_then(|db| db.settings_set("scanned_height", &height.to_string()))
+        {
+            eprintln!("spv: persisting scanned_height failed: {e} (older resume = safe rescan)");
         }
     }
 

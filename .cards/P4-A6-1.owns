@@ -1,0 +1,10 @@
+# P4-A6-1 — scan memory: the 12 GB at the end of a full-history scan
+# Owned per the card body. The fix lands in bin/scan_probe.rs (the VecSink-
+# then-clone shape); scanner.rs and live/mod.rs were audited — the scanner
+# holds no raw tx after matching and LiveNet::scan moves (no double copy),
+# so no changes are needed there.
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/scan_probe.rs
+RETRY-NOTES-p4-a6-1.md
+.cards/P4-A6-1.*
