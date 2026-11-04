@@ -8,7 +8,10 @@ description = "The API boundary for CLI/GUI: owns the tokio runtime, wires spv a
 [dependencies]
 # PLAN §4.7: subscribe() returns a tokio broadcast receiver; the runtime is
 # tokio-owned (§4.5). Allowlist entry pinned in P0-01 (tokio 1.54).
-tokio = { workspace = true, features = ["sync"] }
+# P4-A1-3 adds `rt`: the scan phase drives the Electrum client (rl-electrum,
+# async) on a short-lived current-thread runtime of its own; `net`/`time`/
+# `io-driver` arrive unified through rl-electrum's own tokio features.
+tokio = { workspace = true, features = ["sync", "rt"] }
 # PLAN §4.7: passwords cross the API as SecretString (Debug never leaks).
 zeroize = { workspace = true }
 # cargo-deny bans wildcard deps; a bare path dep reads as one — pin the
@@ -27,6 +30,9 @@ rl-services = { path = "../rl-services", version = "0.0.0" }
 # P3-B3-2: the broadcast network side (PLAN §5.9). rl-core wraps it behind
 # its Broadcaster trait; layering allows rl-core → rl-spv (xtask deps-check).
 rl-spv = { path = "../rl-spv", version = "0.0.0" }
+# P4-A1-3: the verified-Electrum fast restore (PLAN §5.11) runs inside the
+# scan phase; rl-core → rl-electrum sits on rl-primitives like rl-spv does.
+rl-electrum = { path = "../rl-electrum", version = "0.0.0" }
 
 [dev-dependencies]
 # P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.

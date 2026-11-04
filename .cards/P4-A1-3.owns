@@ -1,0 +1,12 @@
+# P4-A1-3 — fast restore: verified Electrum history becomes wallet events
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/Cargo.toml
+crates/rl-core/tests/fast_restore.rs
+.cards/P4-A1-3.*
+RETRY-NOTES-p4-fast-restore.md
+# Declared extension beyond the body's named files: adding the rl-electrum
+# path dependency to rl-core records a new dependency edge in the lockfile
+# (no new external crate; rl-electrum is a workspace member).
+Cargo.lock
