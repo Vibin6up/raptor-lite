@@ -5,7 +5,11 @@
 //! - no two shares carry the same full element set;
 //! - two loads never carry the same full set;
 //! - `reload_due` boundaries (every 500 scanned blocks / on reconnect);
-//! - purity: same seed → same partition;
+//! - P4-A2-3 (Fable F24): the element split is stable under the wallet's
+//!   partition key — 20 reloads hand each peer only its 1/n share, the two
+//!   peers' sets stay disjoint, and every real element still sits in some
+//!   peer's filter (no lost receive); with two mempool peers the split is
+//!   the same single share (Fable F26), not both peers;
 //! - a load's filters wire their elements into BIP37 filters sized at the
 //!   per-transaction 2 % budget (padded to the minimum design count + the
 //!   derived per-element rate);
@@ -15,7 +19,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use proptest::prelude::*;
 use rand::SeedableRng;
@@ -26,8 +30,15 @@ use rl_spv::bloom::BLOOM_UPDATE_NONE;
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{
     DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, PolicyError, RELOAD_EVERY_BLOCKS,
-    ScanLoad, TYPICAL_ITEMS_PER_TX, WatchSet, load, partition, per_element_fp_rate, reload_due,
+    ScanLoad, TYPICAL_ITEMS_PER_TX, WatchSet, load, mempool_load, partition, per_element_fp_rate,
+    reload_due, share_of,
 };
+
+// P4-A2-3 (Fable F24): fixed partition key for these tests — any 32 bytes
+// work; the tests exercise stability of the split, not secrecy of the key.
+const KEY: [u8; 32] = [7u8; 32];
+// A different wallet's key (correlation tests).
+const KEY_B: [u8; 32] = [9u8; 32];
 
 fn seeded(seed: u64) -> StdRng {
     StdRng::seed_from_u64(seed)
@@ -112,7 +123,7 @@ proptest::proptest! {
     ) {
         prop_assume!(!set.is_empty());
         let peers: Vec<usize> = (0..n_peers).collect();
-        let shares = partition(&set, &peers, &mut seeded(seed)).unwrap();
+        let shares = partition(&set, &peers, &KEY, &mut seeded(seed)).unwrap();
         prop_assert_eq!(shares.len(), n_peers);
         let mut all: Vec<Vec<u8>> = Vec::new();
         for s in &shares {
@@ -137,7 +148,7 @@ proptest::proptest! {
     ) {
         prop_assume!(!set.is_empty());
         let peers: Vec<usize> = (0..n_peers).collect();
-        let shares = partition(&set, &peers, &mut seeded(seed)).unwrap();
+        let shares = partition(&set, &peers, &KEY, &mut seeded(seed)).unwrap();
         let reals: HashSet<[u8; 20]> = set.hash160s.iter().map(|h| *h.as_bytes()).collect();
         let mut seen_decoys: HashSet<[u8; 20]> = HashSet::new();
         let common = shares[0].element_count();
@@ -160,7 +171,7 @@ proptest::proptest! {
     ) {
         prop_assume!(!set.is_empty());
         let peers: Vec<usize> = (0..n_peers).collect();
-        let shares = partition(&set, &peers, &mut seeded(seed)).unwrap();
+        let shares = partition(&set, &peers, &KEY, &mut seeded(seed)).unwrap();
         for i in 0..shares.len() {
             for j in (i + 1)..shares.len() {
                 let a = share_bytes(&shares[i]);
@@ -183,8 +194,8 @@ proptest::proptest! {
     ) {
         prop_assume!(!set.is_empty());
         let peers: Vec<usize> = (0..n_peers).collect();
-        let a = load(&set, &peers, &mut seeded(seed)).unwrap();
-        let b = load(&set, &peers, &mut seeded(seed.wrapping_add(1))).unwrap();
+        let a = load(&set, &peers, &KEY, &mut seeded(seed)).unwrap();
+        let b = load(&set, &peers, &KEY, &mut seeded(seed.wrapping_add(1))).unwrap();
         prop_assert!(
             full_set_bytes(&a) != full_set_bytes(&b) || a.n_tweak != b.n_tweak,
             "two loads carry the same full set under the same tweak"
@@ -235,11 +246,11 @@ fn too_few_peers_are_rejected() {
     let set = fixed_set();
     let none: Vec<usize> = Vec::new();
     assert!(matches!(
-        partition(&set, &none, &mut seeded(7)),
+        partition(&set, &none, &KEY, &mut seeded(7)),
         Err(PolicyError::TooFewPeers { .. })
     ));
     assert_eq!(
-        partition(&set, &[0], &mut seeded(7)),
+        partition(&set, &[0], &KEY, &mut seeded(7)),
         Err(PolicyError::TooFewPeers {
             have: 1,
             min: MIN_SCAN_PEERS
@@ -250,26 +261,256 @@ fn too_few_peers_are_rejected() {
 #[test]
 fn empty_watchset_produces_no_shares() {
     let set = WatchSet::default();
-    let shares = partition(&set, &[0usize, 1, 2], &mut seeded(1)).unwrap();
+    let shares = partition(&set, &[0usize, 1, 2], &KEY, &mut seeded(1)).unwrap();
     assert!(shares.is_empty());
-    let load = load(&set, &[0usize, 1, 2], &mut seeded(1)).unwrap();
+    let load = load(&set, &[0usize, 1, 2], &KEY, &mut seeded(1)).unwrap();
     assert!(load.shares.is_empty());
 }
 
+/// P4-A2-3 (Fable F24): the element assignment is a pure function of
+/// (key, elements, peer count) — stable across reloads and process runs.
+/// Same key, different rng seeds: every real element stays on the very
+/// same peer. Same key AND seed: the shares are bit-identical (decoys
+/// included). A different wallet key decorrelates the split.
 #[test]
-fn same_seed_gives_same_partition() {
+fn same_key_gives_same_split_across_reloads() {
+    let set = fixed_set();
+    let peers = vec![0usize, 1, 2];
+
+    // Same key, different rng seeds: identical real-element assignment.
+    let a = partition(&set, &peers, &KEY, &mut seeded(42)).unwrap();
+    let b = partition(&set, &peers, &KEY, &mut seeded(43)).unwrap();
+    for i in 0..peers.len() {
+        assert_eq!(
+            a[i].hash160s, b[i].hash160s,
+            "hash160 assignment moved between loads"
+        );
+        assert_eq!(
+            a[i].outpoints, b[i].outpoints,
+            "outpoint assignment moved between loads"
+        );
+    }
+
+    // Same key AND seed: the whole share list reproduces bit-for-bit.
+    let c = partition(&set, &peers, &KEY, &mut seeded(42)).unwrap();
+    assert_eq!(a, c, "same key+seed must reproduce the exact shares");
+
+    // A different wallet's key: the split decorrelates (all seven elements
+    // would need to land on the same peers by chance — pinned data).
+    let d = partition(&set, &peers, &KEY_B, &mut seeded(42)).unwrap();
+    let same = (0..peers.len())
+        .all(|i| a[i].hash160s == d[i].hash160s && a[i].outpoints == d[i].outpoints);
+    assert!(
+        !same,
+        "two different keys produced the identical element split"
+    );
+}
+
+/// P4-A2-3 (Fable F24): `share_of` is deterministic, always in range,
+/// key-sensitive, and spreads many elements over every peer.
+#[test]
+fn share_of_is_stable_in_range_and_key_sensitive() {
+    let elements: Vec<Vec<u8>> = (0u64..64).map(|i| i.to_le_bytes().to_vec()).collect();
+    for n in 2..=5usize {
+        let first: Vec<usize> = elements.iter().map(|e| share_of(&KEY, e, n)).collect();
+        for e in &elements {
+            assert_eq!(share_of(&KEY, e, n), share_of(&KEY, e, n));
+            assert!(share_of(&KEY, e, n) < n, "share out of range");
+        }
+        assert_eq!(
+            first,
+            elements
+                .iter()
+                .map(|e| share_of(&KEY, e, n))
+                .collect::<Vec<_>>()
+        );
+        // A different key changes the assignment somewhere in 64 elements.
+        let other: Vec<usize> = elements.iter().map(|e| share_of(&KEY_B, e, n)).collect();
+        assert_ne!(first, other, "two keys agree on all 64 elements (n={n})");
+        // Every peer carries at least one of the 64 elements.
+        let counts: Vec<usize> = (0..n)
+            .map(|p| first.iter().filter(|&&x| x == p).count())
+            .collect();
+        assert!(
+            counts.iter().all(|&c| c > 0),
+            "peer with no element (n={n}): {counts:?}"
+        );
+    }
+}
+
+/// P4-A2-3 (Fable F24): over 20 reloads (fresh rng each time) every peer
+/// has seen only its own 1/n share of the real elements — a persistent
+/// peer never learns more than its share, however the decoys rotate.
+#[test]
+fn after_20_reloads_each_peer_sees_only_its_share() {
+    let set = fixed_set(); // 4 hash160s + 3 outpoints = 7 real elements
+    for n in 2..=4usize {
+        let peers: Vec<usize> = (0..n).collect();
+        // Each element's share under the fixed key (what a peer MAY see).
+        let mut expected: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); n];
+        for h in &set.hash160s {
+            expected[share_of(&KEY, h.as_bytes(), n)].insert(h.as_bytes().to_vec());
+        }
+        for o in &set.outpoints {
+            let b = outpoint_bytes(o);
+            expected[share_of(&KEY, &b, n)].insert(b.to_vec());
+        }
+        // What each peer actually SEES across 20 reloads.
+        let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); n];
+        for k in 0..20u64 {
+            let load = load(&set, &peers, &KEY, &mut seeded(k)).unwrap();
+            assert_eq!(load.shares.len(), n);
+            for s in &load.shares {
+                for h in &s.hash160s {
+                    seen[s.peer].insert(h.as_bytes().to_vec());
+                }
+                for o in &s.outpoints {
+                    seen[s.peer].insert(outpoint_bytes(o).to_vec());
+                }
+            }
+        }
+        for p in 0..n {
+            assert_eq!(
+                seen[p], expected[p],
+                "peer {p} (n={n}) saw outside its 1/{n} share over 20 reloads"
+            );
+        }
+    }
+}
+
+/// P4-A2-3: with two peers the real-element sets of the two shares are
+/// disjoint and their union is exactly the watch set.
+#[test]
+fn two_peers_get_disjoint_real_element_sets() {
     let set = fixed_set();
     let peers = vec![0usize, 1];
-    let a = partition(&set, &peers, &mut seeded(42)).unwrap();
-    let b = partition(&set, &peers, &mut seeded(42)).unwrap();
-    assert_eq!(a, b);
+    let shares = partition(&set, &peers, &KEY, &mut seeded(11)).unwrap();
+
+    let h0: HashSet<[u8; 20]> = shares[0].hash160s.iter().map(|h| *h.as_bytes()).collect();
+    let h1: HashSet<[u8; 20]> = shares[1].hash160s.iter().map(|h| *h.as_bytes()).collect();
+    assert!(h0.is_disjoint(&h1), "hash160 in both peers' filters");
+    let all_h: HashSet<[u8; 20]> = set.hash160s.iter().map(|h| *h.as_bytes()).collect();
+    assert_eq!(h0.union(&h1).copied().collect::<HashSet<_>>(), all_h);
+
+    let o0: HashSet<Vec<u8>> = shares[0]
+        .outpoints
+        .iter()
+        .map(outpoint_bytes)
+        .map(|b| b.to_vec())
+        .collect();
+    let o1: HashSet<Vec<u8>> = shares[1]
+        .outpoints
+        .iter()
+        .map(outpoint_bytes)
+        .map(|b| b.to_vec())
+        .collect();
+    assert!(o0.is_disjoint(&o1), "outpoint in both peers' filters");
+    let all_o: HashSet<Vec<u8>> = set
+        .outpoints
+        .iter()
+        .map(outpoint_bytes)
+        .map(|b| b.to_vec())
+        .collect();
+    assert_eq!(o0.union(&o1).cloned().collect::<HashSet<_>>(), all_o);
+}
+
+/// P4-A2-3 (no lost receive): every real element of the watch set still
+/// sits in at least one peer's filter, so a tx touching any of them is
+/// delivered by whoever carries it.
+#[test]
+fn every_real_element_sits_in_some_filter() {
+    for n in 2..=4usize {
+        let peers: Vec<usize> = (0..n).collect();
+        let set = fixed_set();
+        let load = load(&set, &peers, &KEY, &mut seeded(n as u64)).unwrap();
+        let filters = load.filters();
+        assert_eq!(filters.len(), n);
+        for h in &set.hash160s {
+            assert!(
+                filters.iter().any(|f| f.contains(h.as_bytes())),
+                "hash160 missing from every peer's filter"
+            );
+        }
+        for o in &set.outpoints {
+            let b = outpoint_bytes(o);
+            assert!(
+                filters.iter().any(|f| f.contains(&b)),
+                "outpoint missing from every peer's filter"
+            );
+        }
+    }
+}
+
+/// P4-A2-3 (Fable F26): with EXACTLY two mempool peers each element lands
+/// on its single stable share — the scan load's split, not both peers.
+/// With three peers the §5.9 second-relay rule still puts every element on
+/// exactly two adjacent peers.
+#[test]
+fn mempool_two_peers_use_the_single_share_split() {
+    let set = fixed_set();
+
+    // Two peers: identical assignment to the scan partition (F26), and
+    // each element on exactly ONE share.
+    let load2 = mempool_load(&set, 2, &KEY, &mut seeded(5));
+    assert_eq!(load2.shares.len(), 2);
+    let parts = partition(&set, &[0usize, 1], &KEY, &mut seeded(5)).unwrap();
+    for (p, (ls, ps)) in load2.shares.iter().zip(&parts).enumerate() {
+        assert_eq!(ls.hash160s, ps.hash160s, "share {p} hash160s");
+        assert_eq!(ls.outpoints, ps.outpoints, "share {p} outpoints");
+    }
+    // Each real element on exactly ONE of the two shares.
+    let mut seen_h: HashSet<[u8; 20]> = HashSet::new();
+    for s in &load2.shares {
+        for h in &s.hash160s {
+            assert!(
+                seen_h.insert(*h.as_bytes()),
+                "hash160 on both mempool peers"
+            );
+        }
+    }
+    assert_eq!(seen_h.len(), set.hash160s.len());
+    let mut seen_o: HashSet<Vec<u8>> = HashSet::new();
+    for s in &load2.shares {
+        for o in &s.outpoints {
+            let b = outpoint_bytes(o);
+            assert!(seen_o.insert(b.to_vec()), "outpoint on both mempool peers");
+        }
+    }
+    assert_eq!(seen_o.len(), set.outpoints.len());
+
+    // Three peers: every element on exactly two (adjacent) shares — the
+    // second-relay rule the Pending status needs.
+    let load3 = mempool_load(&set, 3, &KEY, &mut seeded(6));
+    assert_eq!(load3.shares.len(), 3);
+    let mut occ_h: HashMap<[u8; 20], u32> = HashMap::new();
+    for s in &load3.shares {
+        for h in &s.hash160s {
+            *occ_h.entry(*h.as_bytes()).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(occ_h.len(), set.hash160s.len());
+    assert!(
+        occ_h.values().all(|&c| c == 2),
+        "hash160 not on exactly two peers: {occ_h:?}"
+    );
+    let mut occ_o: HashMap<Vec<u8>, u32> = HashMap::new();
+    for s in &load3.shares {
+        for o in &s.outpoints {
+            *occ_o.entry(outpoint_bytes(o).to_vec()).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(occ_o.len(), set.outpoints.len());
+    assert!(
+        occ_o.values().all(|&c| c == 2),
+        "outpoint not on exactly two peers: {occ_o:?}"
+    );
 }
 
 #[test]
 fn scan_load_filters_wire_elements_at_scan_sizing() {
     assert_eq!(DEFAULT_FP_RATE, 0.02);
     let set = fixed_set();
-    let load = load(&set, &[0usize, 1], &mut seeded(42)).unwrap();
+    let load = load(&set, &[0usize, 1], &KEY, &mut seeded(42)).unwrap();
     let filters = load.filters();
     assert_eq!(filters.len(), load.shares.len());
     for (share, f) in load.shares.iter().zip(&filters) {
@@ -380,7 +621,7 @@ fn measured_element_fp_rate(f: &BloomFilter, seed: u64, n: u32) -> f64 {
 fn scan_filters_hold_per_tx_fp_target() {
     let set = fixed_set();
     let peers = [0usize, 1, 2, 3];
-    let load = load(&set, &peers, &mut seeded(7)).unwrap();
+    let load = load(&set, &peers, &KEY, &mut seeded(7)).unwrap();
     let filters = load.filters();
     let rate = measured_tx_fp_rate(&filters, 99, 12_000);
     assert!(
@@ -398,7 +639,7 @@ fn scan_filters_hold_per_tx_fp_target() {
 fn scan_filters_stay_in_band_after_filteradds() {
     let set = fixed_set();
     let peers = [0usize, 1, 2, 3];
-    let load = load(&set, &peers, &mut seeded(7)).unwrap();
+    let load = load(&set, &peers, &KEY, &mut seeded(7)).unwrap();
     let mut filters = load.filters();
     let mut rng = StdRng::seed_from_u64(100);
     for f in &mut filters {
@@ -425,7 +666,7 @@ fn scan_filters_stay_in_band_after_filteradds() {
 fn scan_filters_sit_at_design_fill_on_load() {
     let set = fixed_set();
     let peers = [0usize, 1, 2, 3];
-    let load = load(&set, &peers, &mut seeded(7)).unwrap();
+    let load = load(&set, &peers, &KEY, &mut seeded(7)).unwrap();
     let design = per_element_fp_rate(load.shares.len());
     for (k, share) in load.shares.iter().enumerate() {
         let ec = share.element_count();
@@ -447,4 +688,46 @@ fn scan_filters_sit_at_design_fill_on_load() {
             "share {k} realized per-element rate {realized} outside [0.4x,2.5x] of design {design}"
         );
     }
+}
+
+/// P4-A2-4 (the `filterload_bytes` record): the bytes ACTUALLY SENT per
+/// `filterload` are the whole payload — the compact-size-prefixed filter
+/// data plus `nHashFuncs`, `nTweak`, `nFlags` — not the raw filter bits
+/// alone. This pins `BloomFilter::to_bytes` (what the scanner records in
+/// `LoadTrace.bytes`, and what `TcpScanPeer::load_filter` writes to the
+/// socket) on both sides of the 253-byte compact-size expansion point.
+#[test]
+fn filterload_wire_size_counts_every_sent_byte() {
+    // Wallet-sized share filters (data < 253 → one-byte cs prefix).
+    let set = fixed_set();
+    let peers = [0usize, 1];
+    let load = load(&set, &peers, &KEY, &mut seeded(3)).unwrap();
+    assert!(!load.filters().is_empty());
+    for f in load.filters() {
+        assert!(
+            f.data().len() < 253,
+            "wallet-sized share must stay under 253 data bytes ({} )",
+            f.data().len()
+        );
+        assert_eq!(
+            f.to_bytes().len(),
+            f.data().len() + 1 + 4 + 4 + 1,
+            "wire size = cs(1) + data + nHashFuncs + nTweak + nFlags"
+        );
+    }
+    // A filter sized past the expansion point (data ≥ 253 → 0xFD three-byte
+    // cs prefix): the extra two prefix bytes are part of what is sent.
+    let big = BloomFilter::new(300, DEFAULT_FP_RATE, 0, BLOOM_UPDATE_NONE);
+    let dl = big.data().len();
+    assert!(
+        (253..=0xFFFF).contains(&dl),
+        "n=300 @ {}% must land in the 0xFD prefix form, got {} data bytes",
+        DEFAULT_FP_RATE,
+        dl
+    );
+    assert_eq!(
+        big.to_bytes().len(),
+        dl + 3 + 4 + 4 + 1,
+        "wide filter: cs(0xFD, 2 bytes) + data + nHashFuncs + nTweak + nFlags"
+    );
 }

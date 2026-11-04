@@ -8,12 +8,16 @@
 //!   pubkey plus our unspent outpoints (`txid ‖ vout`, wire bytes, 36 bytes).
 //!   rl-spv never sees rl-wallet; rl-core fills this in later.
 //! - [`crate::bloom::policy::partition`] — assigns each real element to exactly one of the given
-//!   peers and pads every share with random decoy hash160s, so all shares
-//!   carry the same element count and no two shares ever carry the same
-//!   full element set (reals are disjoint by construction; decoys are
-//!   drawn globally unique).
+//!   peers — the peer whose index is HMAC-SHA256(wallet partition key, element) mod
+//!   the peer count ([`crate::bloom::policy::share_of`], P4-A2-3: stable across
+//!   loads and runs) — and pads every share with random decoy hash160s, so all
+//!   shares carry the same element count and no two shares ever carry the same
+//!   full element set (reals are disjoint by construction; decoys are drawn
+//!   globally unique).
 //! - [`crate::bloom::policy::load`] — one full load: a partition plus a **fresh random nTweak**,
-//!   i.e. every load differs from the last even for an unchanged watch set.
+//!   i.e. every load differs from the last even for an unchanged watch set
+//!   (only the nTweak and the decoys are random per load; the element split
+//!   itself is stable under a fixed partition key, P4-A2-3).
 //! - [`crate::bloom::policy::reload_due`] — a reload is due every [`crate::bloom::policy::RELOAD_EVERY_BLOCKS`] (500)
 //!   scanned blocks and on reconnect.
 //!
@@ -33,6 +37,9 @@
 //! per tx, destroying the privacy cover; a tiny filter cannot reach the low
 //! rate at all).
 
+use bitcoin::hashes::hmac::{Hmac, HmacEngine};
+use bitcoin::hashes::sha256::Hash as Sha256;
+use bitcoin::hashes::{Hash, HashEngine};
 use rand::TryRng;
 use rl_primitives::Hash160;
 use rl_primitives::tx::OutPoint;
@@ -280,12 +287,47 @@ pub enum PolicyError {
     },
 }
 
+/// The per-wallet partition key (P4-A2-3, Fable F24): 32 random bytes made
+/// once per wallet and stored in the wallet DB settings under
+/// `bloom_partition_key` (rl-spv reads it out of `<chain>/wallets/<name>.sqlite`;
+/// see [`crate::live`]). It is **not a secret** — it only decorrelates the
+/// element split across wallets and, more importantly, makes every element's
+/// share a stable function of the wallet, so a persistent peer that sees the
+/// wallet's filters over many reloads and runs never learns more than its
+/// 1/n share (a random re-partition per load would hand it the whole set
+/// within a few syncs).
+pub type PartitionKey = [u8; 32];
+
+/// The index (mod `n`) of the peer that carries `element` under `key`
+/// (P4-A2-3, Fable F24): the first 8 bytes of
+/// HMAC-SHA256(`key`, `element`) read little-endian, reduced mod `n`.
+///
+/// The same `(key, element, n)` always yields the same index — stable across
+/// loads, runs and process restarts, while different wallets (different keys)
+/// see different splits. With at most 4 scan peers the reduction bias of the
+/// 64-bit digest is ≤ 2⁻⁵⁶, far below any meaningful skew (the old rejection
+/// sample guarded a biased *uniform draw*; here the digest is the uniform
+/// source).
+#[must_use]
+pub fn share_of(key: &PartitionKey, element: &[u8], n: usize) -> usize {
+    debug_assert!(n > 0, "share_of needs at least one peer");
+    let mut engine = HmacEngine::<Sha256>::new(key);
+    HashEngine::input(&mut engine, element);
+    let digest = <Hmac<Sha256> as Hash>::from_engine(engine).to_byte_array();
+    let v = u64::from_le_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    (v % n as u64) as usize
+}
+
 /// Split `set`'s elements across the given scan peers (PLAN §5.8).
 ///
 /// - Requires at least [`MIN_SCAN_PEERS`] peers ([`PolicyError::TooFewPeers`]
 ///   otherwise).
-/// - Each real element lands in **exactly one** share (uniform,
-///   rejection-sampled assignment — no modulo bias).
+/// - Each real element lands in **exactly one** share: the peer whose index
+///   is [`share_of`](HMAC of the partition key over the element). The split
+///   is therefore **stable** for a fixed `key` and peer count — a reload or a
+///   fresh process run re-derives the very same shares (P4-A2-3, Fable F24).
 /// - Every share is padded with random decoy hash160s up to the fullest
 ///   share's real-element count, so all shares carry the same element count
 ///   and the real/decoy ratio is not observable from size.
@@ -293,10 +335,12 @@ pub enum PolicyError {
 ///   so no two shares ever carry the same full element set.
 /// - An empty `WatchSet` produces no shares (nothing to load).
 ///
-/// `rng` is caller-supplied so the split is pure under a seeded rng.
+/// `rng` supplies the per-load randomness only: the decoys. The element
+/// assignment itself is keyed, not drawn.
 pub fn partition<I: Clone, R: RandomSource>(
     set: &WatchSet,
     peers: &[I],
+    key: &PartitionKey,
     rng: &mut R,
 ) -> Result<Vec<Share<I>>, PolicyError> {
     if peers.len() < MIN_SCAN_PEERS {
@@ -319,12 +363,14 @@ pub fn partition<I: Clone, R: RandomSource>(
         })
         .collect();
 
-    // Assign each real element to exactly one peer.
+    // Assign each real element to exactly one peer — the peer whose share the
+    // HMAC gives it (stable under a fixed key, P4-A2-3).
     for h in &set.hash160s {
-        shares[uniform(rng, n)].hash160s.push(*h);
+        shares[share_of(key, h.as_bytes(), n)].hash160s.push(*h);
     }
     for o in &set.outpoints {
-        shares[uniform(rng, n)].outpoints.push(*o);
+        let bytes = outpoint_bytes(o);
+        shares[share_of(key, &bytes, n)].outpoints.push(*o);
     }
 
     // Common element count = the fullest share's real elements, raised to
@@ -353,17 +399,85 @@ pub fn partition<I: Clone, R: RandomSource>(
 
 /// Build one load: [`partition`] plus a fresh random `nTweak` (PLAN §5.8 —
 /// "a fresh random nTweak per load"). An empty `WatchSet` yields a load with
-/// no shares.
+/// no shares. The split is stable under the given `key` (P4-A2-3); only the
+/// tweak and the decoys change between loads.
 pub fn load<I: Clone, R: RandomSource>(
     set: &WatchSet,
     peers: &[I],
+    key: &PartitionKey,
     rng: &mut R,
 ) -> Result<ScanLoad<I>, PolicyError> {
-    let shares = partition(set, peers, rng)?;
+    let shares = partition(set, peers, key, rng)?;
     Ok(ScanLoad {
         n_tweak: rng.next_u32(),
         shares,
     })
+}
+
+/// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
+/// [`partition`] EXCEPT that with more than two peers every element lands
+/// on exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the
+/// peer count — because a tx only counts as `Pending` once TWO independent
+/// relays have been seen (a §5.8 one-peer split can never satisfy that).
+/// With EXACTLY two peers the pair would be both peers — each filter
+/// holding the whole set — so each element instead lands on its single
+/// stable share (the same HMAC split as the scan load, P4-A2-3, Fable F26).
+/// Decoy padding and the fresh `nTweak` follow the scan load.
+pub fn mempool_load<R: RandomSource>(
+    watch: &WatchSet,
+    n: usize,
+    key: &PartitionKey,
+    rng: &mut R,
+) -> ScanLoad<usize> {
+    debug_assert!(n >= MIN_SCAN_PEERS, "mempool_load needs at least two peers");
+    let mut shares: Vec<Share<usize>> = (0..n)
+        .map(|i| Share {
+            peer: i,
+            hash160s: Vec::new(),
+            outpoints: Vec::new(),
+            decoys: Vec::new(),
+        })
+        .collect();
+    for (idx, h) in watch.hash160s.iter().enumerate() {
+        if n == 2 {
+            shares[share_of(key, h.as_bytes(), n)].hash160s.push(*h);
+        } else {
+            shares[idx % n].hash160s.push(*h);
+            shares[(idx + 1) % n].hash160s.push(*h);
+        }
+    }
+    for (idx, o) in watch.outpoints.iter().enumerate() {
+        if n == 2 {
+            let bytes = outpoint_bytes(o);
+            shares[share_of(key, &bytes, n)].outpoints.push(*o);
+        } else {
+            shares[idx % n].outpoints.push(*o);
+            shares[(idx + 1) % n].outpoints.push(*o);
+        }
+    }
+    // Common element count = the fullest share's real elements, raised to
+    // [`MIN_SCAN_FILTER_ELEMENTS`] so the per-transaction budget holds
+    // (P3-A4-8), exactly like [`partition`].
+    let target: usize = shares
+        .iter()
+        .map(|s| s.hash160s.len() + s.outpoints.len())
+        .max()
+        .unwrap_or(0)
+        .max(MIN_SCAN_FILTER_ELEMENTS as usize);
+    let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
+    for s in &mut shares {
+        while s.hash160s.len() + s.outpoints.len() + s.decoys.len() < target {
+            let mut b = [0u8; 20];
+            rng.fill_bytes(&mut b);
+            if used.insert(b) {
+                s.decoys.push(Hash160::from_stored(b));
+            }
+        }
+    }
+    ScanLoad {
+        n_tweak: rng.next_u32(),
+        shares,
+    }
 }
 
 /// Whether a new load is due: every [`RELOAD_EVERY_BLOCKS`] scanned blocks,
@@ -371,20 +485,4 @@ pub fn load<I: Clone, R: RandomSource>(
 #[must_use]
 pub fn reload_due(blocks_since_load: u64, reconnected: bool) -> bool {
     reconnected || blocks_since_load >= RELOAD_EVERY_BLOCKS
-}
-
-/// Uniform integer in `0..n` via rejection sampling (no modulo bias — a
-/// biased split would concentrate real elements on particular peers).
-fn uniform<R: RandomSource>(rng: &mut R, n: usize) -> usize {
-    if n <= 1 {
-        return 0;
-    }
-    let n64 = n as u64;
-    let limit = u64::MAX - (u64::MAX % n64);
-    loop {
-        let v = ((rng.next_u32() as u64) << 32) | rng.next_u32() as u64;
-        if v < limit {
-            return (v % n64) as usize;
-        }
-    }
 }

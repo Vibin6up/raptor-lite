@@ -1,0 +1,8 @@
+# P4-B1-2 — futures in rl-core and the CLI: future send, future list
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/send.rs
+RETRY-NOTES-p4-futures.md
+.cards/P4-B1-2.*

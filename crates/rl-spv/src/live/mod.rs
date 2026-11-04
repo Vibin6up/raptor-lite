@@ -43,23 +43,23 @@
 
 pub mod verifier;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
 use rl_p2p::finality::Clsig;
 use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
-use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager};
+use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager, sixteen_key};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
-use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::hash::Hash256;
 use rl_primitives::network::{Chain, Params};
 
 /// Owns the side's tokio [`Runtime`] with a non-blocking drop (P3-B4-9):
@@ -93,9 +93,7 @@ impl Drop for OwnRt {
     }
 }
 
-use crate::bloom::policy::{
-    MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, RandomSource, ScanLoad, Share, WatchSet,
-};
+use crate::bloom::policy::{MIN_SCAN_PEERS, RandomSource, WatchSet, mempool_load};
 use crate::chain::HeaderChain;
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
@@ -1110,10 +1108,23 @@ impl LiveNet {
         }
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
-        let rng: StdRng = rand::make_rng();
+        let mut rng: StdRng = rand::make_rng();
+        // P4-A2-3 (Fable F24): the wallet's partition key — read from the
+        // wallet DB settings (`bloom_partition_key`), generated + persisted
+        // on first use; a fresh run-local key when no wallet DB exists in
+        // this directory (probe/regtest dirs).
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
         let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
-        let mut scanner = Scanner::new(provider, peers, watch.clone(), rng, clock, from)
-            .map_err(|e| LiveError::Scan(e.to_string()))?;
+        let mut scanner = Scanner::new(
+            provider,
+            peers,
+            watch.clone(),
+            partition_key,
+            rng,
+            clock,
+            from,
+        )
+        .map_err(|e| LiveError::Scan(e.to_string()))?;
         let mut sink = VecSink(Vec::new());
         scanner
             .run(&mut sink)
@@ -1226,6 +1237,7 @@ impl LiveNet {
         // raw endpoint order.
         let eps = self.ordered_endpoints();
         let mut peers: Vec<TcpScanPeer> = Vec::new();
+        let mut connected_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
@@ -1240,6 +1252,7 @@ impl LiveNet {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
+                    connected_eps.push(ep.clone());
                 }
                 Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
             }
@@ -1252,9 +1265,15 @@ impl LiveNet {
         }
         // PLAN §5.9's second-relay rule needs every element on TWO peers,
         // not the §5.8 scan split's one: element `i` goes to peers `i`
-        // and `i + 1` (mod n). Decoys/sizing follow the scan load.
+        // and `i + 1` (mod n) — EXCEPT with exactly two peers, where the
+        // pair would be both peers (each filter the full set), so each
+        // element lands on its single stable share instead (P4-A2-3,
+        // Fable F26). Decoys/sizing follow the scan load.
         let mut rng: StdRng = rand::make_rng();
-        let load = Self::mempool_load(watch, n, &mut rng);
+        // P4-A2-3 (Fable F24): the same per-wallet key as the scan phase
+        // — the split stays stable across phases, loads and runs.
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
+        let load = mempool_load(watch, n, &partition_key, &mut rng);
         let filters = load.filters();
         for (i, p) in peers.iter_mut().enumerate() {
             p.load_filter(&filters[i])
@@ -1262,6 +1281,16 @@ impl LiveNet {
         }
 
         let mut watcher = MempoolWatcher::new(peers, instant_send);
+        // F17's rest (P4-A2-4): the second-relay upgrade needs the
+        // relaying peers in different /16s — the keys come from the
+        // endpoints just dialed (IPv4 first two octets; a hostname its
+        // own network).
+        watcher.with_peer_networks(
+            connected_eps
+                .iter()
+                .map(|ep| sixteen_key(&ep.host))
+                .collect(),
+        );
         watcher.set_tip(tip);
         watcher.with_cycle_lookup(move |hash| {
             cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
@@ -1325,52 +1354,129 @@ impl LiveNet {
 
     // ------------------------------------------------------------- internal
 
-    /// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
-    /// [`crate::bloom::policy::partition`] EXCEPT every element lands on
-    /// exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the peer
-    /// count — because a tx only counts as `Pending` once TWO independent
-    /// relays have been seen (a §5.8 one-peer split can never satisfy that).
-    /// Decoy padding and the fresh `nTweak` follow the scan load.
-    fn mempool_load(watch: &WatchSet, n: usize, rng: &mut StdRng) -> ScanLoad<usize> {
-        let mut shares: Vec<Share<usize>> = (0..n)
-            .map(|i| Share {
-                peer: i,
-                hash160s: Vec::new(),
-                outpoints: Vec::new(),
-                decoys: Vec::new(),
-            })
-            .collect();
-        for (idx, h) in watch.hash160s.iter().enumerate() {
-            shares[idx % n].hash160s.push(*h);
-            shares[(idx + 1) % n].hash160s.push(*h);
-        }
-        for (idx, o) in watch.outpoints.iter().enumerate() {
-            shares[idx % n].outpoints.push(*o);
-            shares[(idx + 1) % n].outpoints.push(*o);
-        }
-        // Common element count = the fullest share's real elements, raised to
-        // [`MIN_SCAN_FILTER_ELEMENTS`] so the per-transaction budget holds
-        // (same rationale as the scan partition).
-        let target: usize = shares
-            .iter()
-            .map(Share::<usize>::element_count)
-            .max()
-            .unwrap_or(0)
-            .max(MIN_SCAN_FILTER_ELEMENTS as usize);
-        let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
-        for s in &mut shares {
-            while s.element_count() < target {
-                let mut b = [0u8; 20];
-                rng.fill_bytes(&mut b);
-                if used.insert(b) {
-                    s.decoys.push(Hash160::from_stored(b));
-                }
+    // ------------------------------------------------------------------
+    // P4-A2-3 (Fable F24): the per-wallet bloom partition key
+    // ------------------------------------------------------------------
+
+    /// The wallet DB settings key holding the 32-byte partition key
+    /// (made once per wallet; NOT a secret — it only decorrelates the
+    /// stable element split across wallets and reloads).
+    const PARTITION_KEY_SETTING: &str = "bloom_partition_key";
+
+    /// The wallet database under `<store_dir>/wallets/`, if any. v0 runs
+    /// one wallet per data dir (rl-core's `start` rejects a second file),
+    /// so at most one `*.sqlite` is expected; anything else (no wallet —
+    /// probe/regtest dirs — or a multi-wallet config error upstream)
+    /// yields `None`.
+    fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
+        let dir = store_dir.join("wallets");
+        let mut found: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".sqlite") && !name.ends_with("-wal") && !name.ends_with("-shm") {
+                found.push(entry.path());
             }
         }
-        ScanLoad {
-            n_tweak: rng.next_u32(),
-            shares,
+        found.sort();
+        match found.len() {
+            1 => Some(found.remove(0)),
+            _ => None,
         }
+    }
+
+    /// Resolve this wallet's partition key (Fable F24): read it from the
+    /// wallet DB's `settings`, generating and persisting it on first use.
+    /// Without a wallet database — or when the DB cannot be read — return
+    /// a fresh key valid for this run only (the fallback keeps the scan
+    /// running; the log line names the path, never the key — rule 8).
+    fn partition_key(store_dir: &Path, rng: &mut StdRng) -> [u8; 32] {
+        let Some(path) = Self::wallet_db_path(store_dir) else {
+            let mut k = [0u8; 32];
+            rng.fill_bytes(&mut k);
+            return k;
+        };
+        match Self::wallet_partition_key(&path, rng) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!(
+                    "live: partition key from {}: {e}; using an ephemeral key (this run only)",
+                    path.display()
+                );
+                let mut k = [0u8; 32];
+                rng.fill_bytes(&mut k);
+                k
+            }
+        }
+    }
+
+    /// Read `PARTITION_KEY_SETTING` out of the wallet DB; absent or
+    /// corrupt values are regenerated and stored.
+    fn wallet_partition_key(path: &Path, rng: &mut StdRng) -> Result<[u8; 32], String> {
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![Self::PARTITION_KEY_SETTING],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match stored {
+            Some(value) => match Self::decode_partition_key(&value) {
+                Some(k) => Ok(k),
+                // A corrupt stored value: regenerate and overwrite it.
+                None => Self::generate_and_store(&conn, rng),
+            },
+            None => Self::generate_and_store(&conn, rng),
+        }
+    }
+
+    /// Generate a fresh 32-byte key and persist it as a hex setting.
+    fn generate_and_store(conn: &Connection, rng: &mut StdRng) -> Result<[u8; 32], String> {
+        let mut k = [0u8; 32];
+        rng.fill_bytes(&mut k);
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
+             ON CONFLICT(key) DO UPDATE SET\n\
+                 value      = excluded.value,\n\
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%Z','now')",
+            params![Self::PARTITION_KEY_SETTING, Self::hex_encode(&k)],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(k)
+    }
+
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    /// Lowercase hex encoding (plain bytes — never a hash display order).
+    fn hex_encode(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            s.push(Self::HEX_DIGITS[(b >> 4) as usize] as char);
+            s.push(Self::HEX_DIGITS[(b & 0xf) as usize] as char);
+        }
+        s
+    }
+
+    /// Strict lowercase/uppercase-hex decoding: even length, hex digits only.
+    fn hex_decode(s: &str) -> Option<Vec<u8>> {
+        let b = s.as_bytes();
+        if b.is_empty() || !b.len().is_multiple_of(2) || b.iter().any(|c| !c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(b.len() / 2);
+        let mut i = 0;
+        while i < b.len() {
+            let hi = (b[i] as char).to_digit(16)?;
+            let lo = (b[i + 1] as char).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            i += 2;
+        }
+        Some(out)
+    }
+
+    fn decode_partition_key(value: &str) -> Option<[u8; 32]> {
+        Self::hex_decode(value)?.as_slice().try_into().ok()
     }
 
     /// The base-resolution semantics of `sync_probe`'s mainnet branch:

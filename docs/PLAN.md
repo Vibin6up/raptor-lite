@@ -662,6 +662,12 @@ recomputed from the new heights.
 | Network observer | See you use Raptoreum; correlate addresses via bloom filters | SOCKS5/Tor, high fp rate, partitioned filters. Residual risk is documented. |
 | Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; Final needs 6 confirmations (or a live 12-of-20 ChainLock). Moot while mainnet produces no IS locks. |
 
+Residual leaks the observer model accepts (documented, not mitigated):
+
+- **The scan start height is the birthday** — filtering begins at our earliest-activity height, so a watching peer sees when the wallet was created and which range we care about.
+- **BIP37's false-positive budget is small** — at a usable fp rate one filter hides only a limited number of elements; decoy padding beyond it raises the realized rate and thins the cover.
+- **Decoys never match** — decoys are padding, not coverage; a persistent observer can in principle separate real elements (which match) from padding (which never does).
+
 ### 5.13 Finality without ChainLocks
 
 - **Confirmed** = in a block on our best chain, with a verified merkleblock proof.

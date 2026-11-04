@@ -733,9 +733,14 @@ impl Core {
 
     /// Build an RTM spend (optionally wrapped in a future).
     ///
-    /// Row 553 (P3-B3-2): B2's selection + B3-1's builder; the fee rate is
-    /// the request's, else the wallet setting, else the NORMAL preset.
-    /// A future wrapper is a P4 surface: refused with a typed error.
+    /// Row 553 (P3-B3-2; P4-B1-2): B2's selection + B3-1's builder; the fee
+    /// rate is the request's, else the wallet setting, else the NORMAL
+    /// preset. A future wrapper (P4-B1-2) is built through `build_future`:
+    /// the special fee comes from spork 22 in the SPV chain store (`Draft.
+    /// special_fee_sats = fee × COIN`, with a warning naming it); refused
+    /// with a typed error when spork 22 is unknown (no sync yet), when both
+    /// triggers are absent, or when `updatable_by_destination` is set (the
+    /// v0 builder hardcodes it `false`, spec 05 §3.5).
     pub async fn draft_send(&self, req: SendRequest) -> Result<Draft, CoreError> {
         crate::core::with_runtime(|rt| crate::send::draft_send(rt, &req))
     }

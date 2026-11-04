@@ -1,0 +1,22 @@
+# P4-A2-3 — bloom privacy: a stable partition, filteradd to one peer (Fable F24-F26)
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/bloom_policy.rs
+# F25 (filteradd goes to exactly one peer) re-targets two pre-existing
+# assertions that encoded the old "to every live peer" behaviour
+# (values/comments only, P3-H5/H6 precedent), plus the new one-peer test.
+crates/rl-spv/tests/scan_core.rs
+crates/rl-spv/tests/scan_hardening.rs
+# Scanner::new / policy::load gained the partition-key parameter: mechanical
+# call-site updates in the probe bin and the regtest scanner test.
+crates/rl-spv/src/bin/scan_probe.rs
+crates/rl-spv/tests/scan_regtest.rs
+# F26 (with 2 mempool peers each element sits on ONE peer's share) re-targets
+# one pre-existing assertion in the mainnet-mode live test that encoded the
+# old "both peers hold the whole set" behaviour: the paid tx is now Seen from
+# exactly 1 peer instead of 2 (values/comments only, P3-H5/H6 precedent; the
+# two-relay Verified upgrade stays covered by mempool_regtest).
+crates/rl-spv/tests/live_regtest.rs
+.cards/P4-A2-3.*
+RETRY-NOTES-p4-bloom-privacy.md
