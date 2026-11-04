@@ -14,22 +14,31 @@
 //! builder (`createrawtransaction` → `signrawtransactionwithwallet` →
 //! `sendrawtransaction`) is the workaround for the NODE-side proof.
 //!
-//! # Wallet-side proof (decision 2 — BLOCKS path only)
+//! # Wallet-side proof (decision 2 — BLOCKS path) and (P4-B1-F2) TIME
+//! path
 //! HD wallet A self-sends a future to ITS OWN fresh address (scenario
-//! 4). The ledger records the coin from A's own broadcast and decodes
-//! the type-7 triggers; before maturity, a normal `send` of an amount
-//! that needs that coin fails as insufficient funds (coin selection
-//! excludes it). The post-maturity wallet-side selection proof could
-//! not be written: on the pinned Raptoreum Core the P2P SPV stack can
-//! never CONFIRM a type-7 future — `CMerkleBlock` (src/merkleblock.cpp
+//! 4, block-only; scenario 5, time-only). The ledger records the coin
+//! from A's own broadcast and decodes the type-7 triggers; before
+//! maturity / before the lock fires, a normal `send` of an amount that
+//! needs that coin fails as insufficient funds (coin selection
+//! excludes it). The post-maturity / post-lock wallet-side selection
+//! proof (the same `send` selecting the coin and the node accepting it)
+//! cannot be written: on the pinned Raptoreum Core the P2P SPV stack
+//! can never CONFIRM a type-7 future — `CMerkleBlock` (src/merkleblock.cpp
 //! 37-53) bloom-tests only version-3 txs of type {normal, provider 1-4,
 //! coinbase}, so the future is silently excluded from every filtered
-//! block and the ledger row stays Pending (see the scenario 4 comment).
-//! The node-side matured-spend accept is proven by scenarios 1-3. The
-//! wallet-side twin on the TIME path is P4-B1-F2's: F1 added
-//! `Ledger::note_header_times`, but nothing in rl-core calls it yet, so
-//! the wallet's time trigger runs on the real wall clock and never sees
-//! regtest mocktime (see below).
+//! block and the ledger row stays Pending (see the scenario 4/5
+//! comments). The node-side matured-spend accept is proven by
+//! scenarios 1-3. P4-B1-F2 landed the wallet-side time trigger wiring
+//! (`Ledger::note_header_times` called from rl-core's ScanTx/Tip/Gone
+//! arms with the verified header time, pruned to bounded storage): the
+//! trigger LOGIC — a restored time-only future matures at the recorded
+//! header time, the wallet's clock follows `setmocktime`, a header
+//! ahead of the wall never unlocks early, noted tips stay bounded — is
+//! pinned by `crates/rl-wallet/tests/future_spend.rs` and
+//! `crates/rl-core/tests/header_times.rs`; scenario 5 pins the
+//! time-trigger decode and ledger stability across a mocktime-advanced
+//! mine on regtest. The selection half lands with P4-B1-F4/F5.
 //!
 //! # Fees (decision 3)
 //! Every `future send` draft is asserted against the node's own spork-22
@@ -38,20 +47,24 @@
 //! (the HIGH byte is the 100 RTM asset fee); spec 05's 100 RTM live
 //! vector is 25700 = 0x6464.
 //!
-//! # The time trigger while P4-B1-F2 is pending
-//! The wallet's time trigger is `now − confirmed_time ≥ lock_time` with
-//! BOTH sides on the wall clock: `confirmed_time` is the ingest wall
-//! clock (no header times recorded yet) and `now` (`effective_now`) is
-//! the wall clock capped by the newest recorded header time — empty
-//! today. So the wallet's time path is out of reach on regtest until
-//! P4-B1-F2 wires `Ledger::note_header_times` into the SPV layer: the
-//! wallet's clock would never see `mocktime`. Scenario 2 pins the NODE
-//! side of that gap alone (`mocktime 601` + mine 1 matures the coin on
-//! the node: reject before, accept after); the wallet-side twin moves
-//! to P4-B1-F2, which runs right after this card.
+//! # The time trigger (P4-B1-F2 landed)
+//! The wallet's time trigger is `now − confirmed_time ≥ lock_time`.
+//! P4-B1-F2 records the VERIFYING header time on every confirmed
+//! height (rl-core's ScanTx/Tip/Gone arms call `Ledger::note_header_times`
+//! after the stored header hashes to the event's block id), pruned to
+//! bounded storage (wallet-mine heights + the newest entry).
+//! `confirmed_time` is thus the block's nTime (not the ingest wall
+//! clock) and `now` (`effective_now`) is the wall clock capped by the
+//! newest recorded header time — so on regtest the wallet follows the
+//! mocked chain clock (`setmocktime`) once a block with it is mined,
+//! agreeing with the node's `validateFutureCoin`. Scenario 2 pins the
+//! NODE side of that agreement (`mocktime 601` + mine 1 matures the
+//! coin on the node: reject before, accept after); scenario 5 pins the
+//! wallet side of the decode/stability half (the selection half is
+//! Core-gap-blocked, see the wallet-side proof section above).
 //!
-//! `$FUTURES_ONLY` ("1,2,3,4") narrows the run to a scenario subset;
-//! unset defaults to all four. No env json (or a dead node) prints
+//! `$FUTURES_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset;
+//! unset defaults to all five. No env json (or a dead node) prints
 //! `SKIP (no harness)` and passes — bring one up with
 //! `cargo xtask regtest up` (or run under the rl-cli gate).
 //!
@@ -86,8 +99,8 @@ const SELF_SEND_EXTRA_SATS: u64 = 500_000_000;
 /// shared between wallet B and the faucet node — never a mainnet secret;
 /// passed by file/RPC parameter only, never printed.
 const WIF: &str = "cUUk4QYK8Bd7LXPBCWrczcB6Kfa8vT6nyrV24sKpvAz7PHR6ns2B";
-/// Funding for wallet A: three 10 RTM future payments (scenarios
-/// 2/1/4) + miner fees + margin (harness spork-22 fee is 0 RTM).
+/// Funding for wallet A: four 10 RTM future payments (scenarios
+/// 2/1/4/5) + miner fees + margin (harness spork-22 fee is 0 RTM).
 const FUND_RTM: &str = "230";
 /// Faucet wallet balance (RTM) required before the scenarios spend out:
 /// funding A (230) + scenario 3 (105) + margin.
@@ -997,10 +1010,136 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     );
 }
 
+/// Decision 4 (P4-B1-F2) — the wallet-side TIME path: A self-sends a
+/// time-only future (`--after-time 600`, `maturity -1`) to ITS OWN fresh
+/// address. The ledger decodes the time trigger from A's own broadcast
+/// (maturity null — the -1 lives in the Core RPC params, not the ledger
+/// DTO — and `lock_time` 600); before the lock fires, a normal `send`
+/// of an amount that needs the coin fails as insufficient funds (coin
+/// selection excludes it).
+///
+/// Core limitation (pinned, twin of scenario 4's): on the pinned
+/// Raptoreum Core the P2P SPV stack can never CONFIRM this coin either
+/// — `CMerkleBlock` (src/merkleblock.cpp:37-53) excludes type-7 from
+/// every filtered block's PMT, so the row stays Pending after the
+/// mocktime+mine+sync below and `spendable` remains false. The
+/// post-lock selection half — the same `send` selecting the future
+/// outpoint and the node accepting it — therefore cannot execute on
+/// this branch; it lands with P4-B1-F4/F5 (full-block confirmation,
+/// p4-hidden-tx). What this scenario pins on the wallet side for the
+/// TIME trigger: the decode, the pre-lock insufficient-funds failure,
+/// and ledger stability across a mocktime-advanced mine (nothing
+/// fabricated, nothing lost). The trigger LOGIC itself — a restored
+/// time-only future matures at the recorded header time, the wallet's
+/// clock follows `setmocktime`, a header ahead of the wall never
+/// unlocks early, and noted tips stay bounded — is pinned by
+/// `crates/rl-wallet/tests/future_spend.rs` and
+/// `crates/rl-core/tests/header_times.rs` (F2's unit tests), which run
+/// the exact ledger rules against scripted events.
+fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
+    let own_addr = receive(dir_a);
+
+    // A 10 RTM time-only future to itself: lock_time 600, no block
+    // maturity (serialises as maturity null).
+    let txid = future_send(
+        nodes,
+        dir_a,
+        own_addr.as_str(),
+        FUTURE_SATS,
+        &["--after-time", "600"],
+    );
+    wait_mempool(nodes, &txid, "the S5 future send");
+    mine(1);
+    sync(dir_a, endpoints);
+
+    // Confirmed headroom: the funding coins (type 0) were scanned and
+    // confirmed — selection must draw from them alone.
+    let c0 = balance_field(dir_a, "confirmed_sats");
+    assert!(
+        c0 > SELF_SEND_EXTRA_SATS,
+        "confirmed headroom must cover the extra 5 RTM: {c0}"
+    );
+
+    // The ledger decoded the TIME trigger from the payload (twin of
+    // scenario 4's block trigger): maturity is off (null — the -1
+    // lives in the Core RPC params, not the ledger DTO), lock_time 600,
+    // not spendable while the coin is unconfirmed and/or the lock has
+    // not fired.
+    let lock = lock_for(dir_a, &txid);
+    assert_eq!(lock["amount_sats"].as_u64(), Some(FUTURE_SATS), "{lock}");
+    assert!(
+        lock["maturity"].is_null(),
+        "a time-only future carries no block trigger (maturity is null): {lock}"
+    );
+    assert_eq!(lock["lock_time"].as_i64(), Some(600), "{lock}");
+    assert!(lock["spendable"].as_bool() == Some(false), "locked: {lock}");
+
+    // A normal send of an amount ABOVE the confirmed balance: it can
+    // only be paid with the locked coin → insufficient funds.
+    let target = faucet_address(nodes);
+    let amount = (c0 + SELF_SEND_EXTRA_SATS).to_string();
+    let out = cli(&[
+        "send",
+        "--data-dir",
+        dir_a,
+        "--network",
+        "regtest",
+        &target,
+        &amount,
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        !out.status.success(),
+        "locked future must keep the send unaffordable: stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err_v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("strict --json stdout is not one JSON object: {e}"));
+    assert_eq!(
+        err_v["code"].as_i64(),
+        Some(3), // cli::EXIT_STORE — store errors map to exit 3
+        "{err_v}"
+    );
+    assert!(
+        err_v["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("insufficient funds")),
+        "failure must be insufficient funds (not vault/usage): {err_v}"
+    );
+
+    // Advance the chain clock past the lock (block time + 600 s) and
+    // mine: the wallet syncs a mocktime-stamped block — F2 records the
+    // verifying header's time on the Tip, so the wallet's
+    // `effective_now` now follows the mocked chain clock instead of
+    // the wall clock.
+    mocktime(3600);
+    mine_and_sync(1, Some(dir_a), None, endpoints);
+
+    // Ledger stable across the mocktime-advanced mine: the coin is
+    // still listed and still not spendable (unconfirmed rows are never
+    // spendable under the F1 rule — the Core gap above, not the time
+    // trigger), nothing fabricated, nothing lost.
+    let lock = lock_for(dir_a, &txid);
+    assert_eq!(lock["lock_time"].as_i64(), Some(600), "{lock}");
+    assert!(lock["maturity"].is_null(), "{lock}");
+    assert!(
+        lock["spendable"].as_bool() == Some(false),
+        "still unconfirmed: {lock}"
+    );
+    assert_eq!(
+        balance_field(dir_a, "confirmed_sats"),
+        c0,
+        "scan must not fabricate confirmed sats: {}",
+        balance(dir_a)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // entry
 
-/// All four scenarios against one live harness (or the `$FUTURES_ONLY`
+/// All five scenarios against one live harness (or the `$FUTURES_ONLY`
 /// subset). Without a live env json the test prints `SKIP (no harness)`
 /// and passes — bring one up with `cargo xtask regtest up`.
 #[test]
@@ -1062,9 +1201,9 @@ fn e2e_futures_scenarios() {
     // Top the faucet up FIRST so the funding below always has spendable
     // source coins (coinbases take 100 confirmations to mature).
     top_up_faucet(&nodes);
-    // Fund A enough for three 10 RTM future payments (scenarios 2, 1, 4)
-    // plus their miner fees; scenario 3's 5 RTM future is paid by the
-    // faucet.
+    // Fund A enough for four 10 RTM future payments (scenarios
+    // 2/1/4/5) plus their miner fees; scenario 3's 5 RTM future is paid
+    // by the faucet.
     // `fund` only lands the tx in the mempool (IS-locked, unconfirmed), and
     // `top_up_faucet` may have mined nothing (faucet already topped up) — so
     // mine explicitly to confirm the funding before the sync below.
@@ -1096,6 +1235,9 @@ fn e2e_futures_scenarios() {
     }
     if want(4) {
         scenario_4_self_send(&nodes, &dir_a, &endpoints);
+    }
+    if want(5) {
+        scenario_5_time_self_send(&nodes, &dir_a, &endpoints);
     }
 
     // Leave the harness as found: full mode (never changed here), fresh

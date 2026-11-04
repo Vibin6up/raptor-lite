@@ -26,6 +26,7 @@ use rl_primitives::network::Params;
 use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_wallet::coinselect::Coin;
 use rl_wallet::ledger::{FLAG_FUTURE_LOCKED, Ledger, LedgerEvent, future_mature};
+use rusqlite::OptionalExtension;
 
 const NET: Params = Params::MAINNET;
 
@@ -617,4 +618,121 @@ fn future_mature_rule_table() {
             now = c.now
         );
     }
+}
+
+// ── P4-B1-F2 (decision 3): restore, wall-clock headroom, bounded storage ──
+
+#[test]
+fn restore_matures_an_already_expired_lock_and_keeps_the_twin_locked() {
+    wall_is_past_t0();
+    let (_dir, mut ledger) = make_ledger("restore");
+    // Two time-only futures confirmed in the same (mocked) block: one lock
+    // has already run out by the newest recorded header time, the other's
+    // has not.
+    let mature = future_tx(-1, 600, 0, vec![out_p2pkh(ext_hash(), AMT)]);
+    let twin = future_tx(-1, 800, 0, vec![out_p2pkh(ext_hash(), 250_000_000)]);
+
+    // The wallet learns the confirming block's time before the `Mined`
+    // (rl-core records the verified header first), then the tip crawls on.
+    headers(&mut ledger, &[(10, T0)]);
+    ledger.apply(&mined(&mature, 10)).unwrap();
+    ledger.apply(&mined(&twin, 10)).unwrap();
+    headers(&mut ledger, &[(12, T0 + 700)]);
+    ledger.apply(&tip(12)).unwrap();
+
+    // `transactions.time` holds the block's time, not the ingest wall clock.
+    let stored: i64 = ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT time FROM transactions WHERE txid = ?1",
+            rusqlite::params![mature.txid().as_bytes().to_vec()],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(stored, T0, "restore must store the block time");
+
+    // now = min(wall, T0 + 700) = T0 + 700 → the mature lock (600 s) is
+    // spendable at once; the twin (800 s) is NOT — without the cap the wall
+    // clock would unlock both, with the block time alone neither could fire.
+    let b = ledger.balances().unwrap();
+    assert_eq!(b.available, AMT, "expired lock spendable at once: {b:?}");
+    assert_eq!(b.locked, 250_000_000, "twin still locked: {b:?}");
+    let s = ledger.selectable_utxos().unwrap();
+    assert_eq!(s.len(), 1, "only the mature twin selectable: {s:?}");
+    assert_eq!(
+        s[0].txid,
+        mature.txid(),
+        "the selectable coin is the matured one"
+    );
+
+    // The chain clock reaches the twin's lock → both spendable.
+    headers(&mut ledger, &[(13, T0 + 800)]);
+    ledger.apply(&tip(13)).unwrap();
+    let b = ledger.balances().unwrap();
+    assert_eq!(b.available, AMT + 250_000_000, "both matured: {b:?}");
+    assert_eq!(b.locked, 0, "{b:?}");
+    let s = ledger.selectable_utxos().unwrap();
+    assert_eq!(s.len(), 2, "{s:?}");
+}
+
+#[test]
+fn a_header_time_ahead_of_the_wall_never_unlocks_early() {
+    let wall_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (_dir, mut ledger) = make_ledger("head-room");
+    let tx = future_tx(-1, 600, 0, vec![out_p2pkh(ext_hash(), AMT)]);
+
+    // Confirming block carries the real (unmocked) wall time…
+    headers(&mut ledger, &[(10, wall_now)]);
+    ledger.apply(&mined(&tx, 10)).unwrap();
+    ledger.apply(&tip(10)).unwrap();
+
+    // …and the next header jumps 3600 s AHEAD of the real clock. The cap
+    // must take the MINIMUM of both clocks, so `now` stays at the wall —
+    // the 600 s lock is nowhere near mature, however far the chain clock
+    // pretends to be.
+    headers(&mut ledger, &[(11, wall_now + 3600)]);
+    ledger.apply(&tip(11)).unwrap();
+    assert_locked(&ledger);
+}
+
+#[test]
+fn noting_many_tips_keeps_only_wallet_heights_and_the_newest() {
+    let (_dir, mut ledger) = make_ledger("bound");
+    // Two wallet txs mined at heights 100 and 200 — the wallet heights.
+    let a = normal_tx(1_000);
+    let b = normal_tx(2_000);
+    ledger.apply(&mined(&a, 100)).unwrap();
+    ledger.apply(&mined(&b, 200)).unwrap();
+
+    // Note 5,000 tips (a long sync / live chain): each note is its own
+    // process's `Tip`, pruned on save.
+    for h in 1..=5_000u64 {
+        headers(&mut ledger, &[(h, T0 + h as i64)]);
+    }
+
+    let value: Option<String> = ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'ledger.header_times'",
+            rusqlite::params![],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap();
+    let set: std::collections::BTreeSet<u64> = value
+        .expect("the settings row must exist after notes")
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|p| p.split_once(':').expect("h:t pair").0.parse().unwrap())
+        .collect();
+    assert_eq!(
+        set,
+        std::collections::BTreeSet::from([100u64, 200, 5000]),
+        "5,000 noted tips leave at most (wallet heights + 1) entries"
+    );
 }

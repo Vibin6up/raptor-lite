@@ -790,7 +790,10 @@ impl Ledger {
     /// chain clock (`setmocktime`) once a block with it is mined, agreeing
     /// with the node's `validateFutureCoin`. Idempotent upsert per height;
     /// entries above a reorg's fork point are pruned by [`LedgerEvent::Reorg`].
-    /// The SPV layer records headers as it verifies them; until then the
+    /// Storage is bounded (P4-B1-F2): each save keeps only the heights where
+    /// a wallet tx is mined plus the newest recorded entry, so a long sync
+    /// or a live tip stores O(wallet txs) times, not the whole chain. The
+    /// SPV layer records headers as it verifies them; until then the
     /// ledger behaves exactly as before (wall-clock time trigger).
     pub fn note_header_times(&mut self, rows: &[(u64, i64)]) -> Result<(), LedgerError> {
         if rows.is_empty() {
@@ -801,7 +804,14 @@ impl Ledger {
         for (height, time) in rows {
             map.insert(*height, *time);
         }
-        save_header_times(conn, &map)
+        // The freshly recorded rows are kept through this save even if
+        // they are neither a mined height nor the newest entry: the SPV
+        // layer records a verified header right before the `Mined` event
+        // for the tx in it, and startup records the tip (Headers phase)
+        // before any scan-delivered lower height — pruning the row in
+        // this save would starve the following `Mined` of its block time
+        // (and a restore's old blocks would fall back to the wall clock).
+        save_header_times(conn, &map, rows.iter().map(|(h, _)| *h))
     }
 
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
@@ -1301,7 +1311,7 @@ impl Ledger {
         //     `now` (and a time trigger) ahead of the new chain.
         let mut header_times = load_header_times(conn)?;
         header_times.retain(|&h, _| h <= fork_height);
-        save_header_times(conn, &header_times)?;
+        save_header_times(conn, &header_times, std::iter::empty())?;
 
         // 5. Chain context: the new chain extends from the fork point, so
         //    until the next Tip the tip is at best the fork point itself
@@ -1525,9 +1535,36 @@ fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerErro
     Ok(map)
 }
 
-fn save_header_times(conn: &Connection, times: &BTreeMap<u64, i64>) -> Result<(), LedgerError> {
+/// Persist the recorded header times, pruned to the bounded set (P4-B1-F2
+/// decision 2): the heights where a wallet tx is mined (their confirming
+/// block times feed the time trigger) plus the newest entry (the
+/// `effective_now` cap). `keep` holds heights the caller just recorded and
+/// must survive this save even though their `Mined` has not landed yet
+/// (see [`Ledger::note_header_times`]). On a long scan or a live tip the
+/// stored row stays O(wallet txs), not O(chain length); a reorg's
+/// `retain(h <= fork)` runs first, so abandoned heights are never kept.
+fn save_header_times(
+    conn: &Connection,
+    times: &BTreeMap<u64, i64>,
+    keep: impl Iterator<Item = u64>,
+) -> Result<(), LedgerError> {
+    let mined: std::collections::HashSet<u64> = {
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT height FROM transactions WHERE height IS NOT NULL")?;
+        stmt.query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<Result<std::collections::HashSet<_>, _>>()?
+            .into_iter()
+            .map(|h| h as u64)
+            .collect()
+    };
+    let keep: std::collections::HashSet<u64> = keep.collect();
+    let newest = times.keys().max();
     let value = times
         .iter()
+        .filter(|(h, _)| {
+            let h = *h;
+            mined.contains(h) || Some(h) == newest || keep.contains(h)
+        })
         .map(|(h, t)| format!("{h}:{t}"))
         .collect::<Vec<_>>()
         .join(",");

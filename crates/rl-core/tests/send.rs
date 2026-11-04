@@ -184,6 +184,15 @@ fn mempool_ids() -> Vec<String> {
         .collect()
 }
 
+/// The `sporks` table row name for the futures fee — must stay equal to
+/// `SPORK_SPECIAL_TX_FEE_ID` in crates/rl-core/src/send.rs. Core's
+/// `SPORK_22_SPECIAL_TX_FEE = 10021` (src/spork.h:43): the id column is
+/// the decimal id, not the ordinal — P4-B1-3 renamed the reader's lookup
+/// from `"22"` (which can never match a stored row); this seed carried
+/// the old name and made `future_draft_covers_the_special_fee` fail with
+/// "spork 22 unknown" (Claude 11-04).
+const SPORK_SPECIAL_TX_FEE_ROW: &str = "10021";
+
 /// Seed spork 22 into the SPV chain store the way the sporks phase would
 /// (`<data>/<chain>/chain.sqlite`, `sporks` table — the name column is the
 /// decimal id): the future-draft path reads the futures fee from there
@@ -201,8 +210,8 @@ fn seed_spork22(data_dir: &Path, value: i64) {
     )
     .unwrap_or_else(|e| panic!("create sporks table: {e}"));
     conn.execute(
-        "INSERT OR REPLACE INTO sporks (name, value) VALUES ('22', ?1)",
-        rusqlite::params![value],
+        "INSERT OR REPLACE INTO sporks (name, value) VALUES (?1, ?2)",
+        rusqlite::params![SPORK_SPECIAL_TX_FEE_ROW, value],
     )
     .unwrap_or_else(|e| panic!("insert spork 22: {e}"));
 }
