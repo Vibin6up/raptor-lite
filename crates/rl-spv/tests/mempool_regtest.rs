@@ -51,13 +51,14 @@ use rl_p2p::peer::manager::sixteen_key;
 use rl_p2p::peer::transport::{Endpoint, Proxy};
 use rl_primitives::address::Address;
 use rl_primitives::hash::{Hash160, Hash256};
-use rl_primitives::network::Params;
+use rl_primitives::network::{Chain, Params};
 use rl_primitives::tx::RawTx;
 use rusqlite::Connection;
 use serde_json::json;
 
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, Share};
+use rl_spv::live::relay_networks;
 use rl_spv::live::verifier::IsdLockVerifier;
 use rl_spv::mempool::watch::{MempoolEvent, MempoolWatcher, TxConfirmState};
 use rl_spv::params::REGTEST_INSTANTSEND_LLMQ;
@@ -1192,6 +1193,86 @@ fn second_relay_requires_a_different_16() {
         w.state(&txid),
         Some(TxConfirmState::Verified),
         "without keys the legacy two-peer rule applies (events: {events:?})"
+    );
+    assert!(
+        !w.is_instant(&txid),
+        "two relays are Verified, never Instant"
+    );
+}
+
+/// P4-A2-F3: the live mempool's /16 second-relay gate is OFF on regtest —
+/// a local harness is ONE /16 (every peer is `127.0.0.1`), so under the
+/// gate no relay could ever leave a tx `Unverified`. The chain params
+/// decide, never the addresses: with regtest params the two loopback
+/// relays run the legacy two-distinct-peers rule and lift the tx to
+/// `Verified` (the CLI's "pending" — e2e scenario 2 "seen but not mined
+/// ⇒ pending"); with mainnet params the same two loopback relays are one
+/// observer and leave it `Unverified`.
+#[test]
+fn regtest_runs_the_legacy_relay_rule() {
+    let tx = RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        nlocktime: 42,
+        extra_payload: Vec::new(),
+    };
+    let txid = tx.txid();
+
+    // The two harness peers: both 127.0.0.1, exactly like the live env.
+    let eps = vec![
+        Endpoint::new("127.0.0.1", 18444),
+        Endpoint::new("127.0.0.1", 18445),
+    ];
+    assert_eq!(
+        sixteen_key(&eps[0].host),
+        sixteen_key(&eps[1].host),
+        "the local harness is one /16"
+    );
+
+    // Mainnet params: the gate installs the keys — two loopback relays
+    // are one observer, the tx stays Unverified.
+    let keys = relay_networks(Chain::Mainnet, &eps).expect("mainnet keeps the /16 gate");
+    assert_eq!(keys, vec![sixteen_key("127.0.0.1"); 2]);
+    let mut peers: Vec<ScriptedPeer> = (0..2)
+        .map(|_| ScriptedPeer {
+            queue: VecDeque::new(),
+        })
+        .collect();
+    for p in &mut peers {
+        p.queue.push_back(ScanMessage::Tx(tx.clone()));
+    }
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    w.with_peer_networks(keys);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Unverified),
+        "mainnet params under the gate: two same-/16 loopback relays are one observer (events: {events:?})"
+    );
+
+    // Regtest params: the gate is off — the SAME two loopback relays lift
+    // the tx to Verified (the CLI's "pending").
+    assert_eq!(
+        relay_networks(Chain::Regtest, &eps),
+        None,
+        "regtest runs the legacy two-peer rule"
+    );
+    let mut peers: Vec<ScriptedPeer> = (0..2)
+        .map(|_| ScriptedPeer {
+            queue: VecDeque::new(),
+        })
+        .collect();
+    for p in &mut peers {
+        p.queue.push_back(ScanMessage::Tx(tx.clone()));
+    }
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Verified),
+        "regtest params: two loopback relays ⇒ Verified / \"pending\" (events: {events:?})"
     );
     assert!(
         !w.is_instant(&txid),

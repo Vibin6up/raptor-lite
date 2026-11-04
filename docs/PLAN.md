@@ -662,6 +662,8 @@ recomputed from the new heights.
 | Network observer | See you use Raptoreum; correlate addresses via bloom filters | SOCKS5/Tor, high fp rate, partitioned filters. Residual risk is documented. |
 | Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; Final needs 6 confirmations (or a live 12-of-20 ChainLock). Moot while mainnet produces no IS locks. |
 
+- **The /16 second-relay gate is off on regtest, and the mempool phase skips the §5.3 per-/16 peer cap** — a local test harness is ONE /16 (every peer is 127.0.0.1): with the gate on no relay could ever lift a tx from `Unverified`, and the per-/16 cap plus the two-peer single-share split (F26) would leave a payment relayed by exactly one peer. So on regtest the legacy two-distinct-peers rule applies and the mempool phase dials the supplied endpoints directly; mainnet keeps both (decided from the chain params, never the addresses — P4-A2-F3).
+
 Residual leaks the observer model accepts (documented, not mitigated):
 
 - **The scan start height is the birthday** — filtering begins at our earliest-activity height, so a watching peer sees when the wallet was created and which range we care about.
