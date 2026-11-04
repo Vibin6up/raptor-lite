@@ -497,6 +497,11 @@ fn live_phases_regtest() {
 
     // ---- 1. headers reach the node's tip --------------------------------
     let node_tip = height_of(&nodes[0]).unwrap_or_else(|e| panic!("oracle getblockcount: {e}"));
+    // Settle before reading the tip (P4-A2-F2): a sibling that mined via
+    // raw `generatetoaddress` (this test itself, the reorg test,
+    // scan_regtest) can leave node 0 ahead of the others, and the /16 cap
+    // lets the first sync pick a stale peer — `tip1 == node_tip` would flake.
+    settle_tip(&nodes, node_tip);
     let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
     assert_eq!(
         tip1.height, node_tip,
@@ -643,6 +648,15 @@ fn live_phases_regtest() {
         tx_info["confirmations"].as_u64().unwrap_or(0) >= 1,
         "the payment must confirm before the scan (info: {tx_info})"
     );
+
+    // P4-A2-F2 (R1F's fix): the confirm loop mines via raw `generatetoaddress`
+    // and can mine MORE THAN ONE block (it retries until the mempool drains),
+    // so settle every env node to node 0's post-confirm height — never
+    // `start + 1`. Without it the /16 cap (2 of 5 peers) lets the re-sync
+    // pick a node still propagating the mined block and `tip2.height > start`
+    // flakes on a stale tip.
+    let post_tip = height_of(&nodes[0]).unwrap_or_else(|e| panic!("oracle getblockcount: {e}"));
+    settle_tip(&nodes, post_tip);
 
     // The store must reach the payment's block before the scan: re-sync
     // headers (resume point is the store tip, so only new blocks land).

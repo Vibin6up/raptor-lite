@@ -52,7 +52,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
 use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -228,6 +228,44 @@ fn height_of(node: &Node) -> Result<u64, String> {
     info["blocks"]
         .as_u64()
         .ok_or_else(|| "getblockchaininfo: no `blocks` key".to_string())
+}
+
+/// Poll until every env node reports `tip` as its chain tip (P4-A2-F2,
+/// modelled on `live_regtest.rs`'s `settle_tip`): all nodes share the
+/// 127.0.0.1 /16, so the SPV peer cap (2 per /16) lets a sync pick any 2
+/// of the 5 — a node still propagating a freshly mined block would serve
+/// a stale PMT for the scenario's trailing blocks. Bounded at 30 s; on
+/// timeout fails with each node's height.
+fn settle_tip(nodes: &[Node], tip: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut heights: Vec<u64> = Vec::with_capacity(nodes.len());
+        let mut settled = true;
+        for n in nodes {
+            match height_of(n) {
+                Ok(h) => {
+                    if h != tip {
+                        settled = false;
+                    }
+                    heights.push(h);
+                }
+                Err(e) => {
+                    eprintln!("settle_tip: node {}: {e}", n.idx);
+                    settled = false;
+                    heights.push(tip);
+                }
+            }
+        }
+        if settled {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "env did not settle at tip {tip} within 30s (heights: {heights:?})"
+            ));
+        }
+        sleep(Duration::from_millis(500));
+    }
 }
 
 /// Advance the mock clock on every node, mine one block on the wallet
@@ -435,6 +473,12 @@ fn run_scenario(nodes: &[Node], mock_start: u64) -> Result<Scenario, String> {
         }
     }
     let end_height = height_of(&wallet)?;
+
+    // Settle the mesh before the scan (P4-A2-F2): the loop mined via raw
+    // `generatetoaddress` on node 0 only, and `run_scan` serves PMT from
+    // nodes 1 and 2 as well — wait until they hold every mined block, or
+    // a trailing block's merkleblock can race its relay.
+    settle_tip(nodes, end_height)?;
 
     // Oracle: what the wallet itself says it received, per watched
     // address. This fork's signature is
