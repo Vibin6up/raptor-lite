@@ -605,11 +605,19 @@ impl Core {
 
     /// Asset balances (spec 06).
     ///
-    /// Row 536 (P3-B4-1): v0 is empty — asset balances arrive with P4-B2
-    /// (the ledger already records `FLAG_ASSET` coins for it to aggregate).
+    /// Row 536 (P4-B2-1): one [`AssetBalance`] per held asset — the
+    /// ledger's unspent, live asset coins aggregated. `balance` sums base
+    /// units; for unique assets each coin contributes the range
+    /// `[unique_id, unique_id + amount/COIN)` and adjacent or overlapping
+    /// ranges merge (`unique_ids` is the merged ranges as flat
+    /// `[start, end, …]` pairs, end exclusive). `meta` stays `None` until
+    /// P4-A3 resolves asset metadata.
     pub async fn assets(&self) -> Vec<AssetBalance> {
-        let _ = crate::core::with_runtime(|_rt| Ok(()));
-        crate::queries::assets()
+        match crate::core::with_runtime(|rt| crate::queries::assets(rt)) {
+            Ok(list) => list,
+            Err(CoreError::NoWallet) => Vec::new(),
+            Err(e) => panic!("assets failed (ledger data): {e}"),
+        }
     }
 
     /// Future locks with countdown state (§6.7).
@@ -668,12 +676,26 @@ impl Core {
     /// nothing — the draft survives and no change-address row lands in the
     /// ledger. On mainnet the CLI now wires the embedded seeds by default,
     /// so this error names `--connect` (the regtest path without it).
+    ///
+    /// Fable F13: ONE derivation per send — the unlock authenticates the
+    /// password once (a wrong password is `WrongPassword` even when the
+    /// vault is already unlocked; `load_vault` re-runs the KDF either way)
+    /// and `prepare_confirm` reuses the loaded keychain instead of
+    /// re-unlocking. Expired drafts (older than the 10-minute TTL) are
+    /// purged before the lookup, so an expired id keeps its `UnknownDraft`
+    /// error and releases its reserved change index. The vault's at-rest
+    /// lock is untouched (nothing persists the key); the runtime is left
+    /// unlocked, as before.
     pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
         let pw = password.to_string().into_bytes();
         let (tx, b) = crate::core::with_runtime(|rt| {
             // Unlock first: a wrong password fails with the frozen
             // `WrongPassword` before any other check.
             rt.unlock(&pw)?;
+            // Fable F13: expired drafts are purged before the lookup — an
+            // expired id keeps its `UnknownDraft` error and releases its
+            // reserved change index.
+            crate::send::purge_expired_drafts(rt);
             // Draft lookup before the broadcaster check (P3-G-F2): an
             // unknown draft keeps its `UnknownDraft` error even on an
             // unwired core. Same in-memory predicate `prepare_confirm`
@@ -689,7 +711,9 @@ impl Core {
                         .into(),
                 )
             })?;
-            let tx = crate::send::prepare_confirm(rt, draft, &pw)?;
+            // Fable F13: one KDF run per send — the runtime is unlocked
+            // above; `prepare_confirm` signs without re-running the KDF.
+            let tx = crate::send::prepare_confirm(rt, draft)?;
             Ok((tx, b))
         })?;
         b.broadcast(&tx).await

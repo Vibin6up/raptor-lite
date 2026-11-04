@@ -63,6 +63,9 @@ fn assert_schema_matches(conn: &Connection) -> Result<(), rusqlite::Error> {
         "spent_by_txid",
         "spent_by_vin",
         "is_coinbase",
+        "asset_id",
+        "asset_amount",
+        "asset_unique_id",
     ] {
         assert!(
             utxos.contains(&expected.to_string()),
@@ -104,13 +107,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 2, "v0 → v2");
+        assert_eq!(version, 3, "v0 → v3");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v2.
+    // WalletDb::open on the same file migrates idempotently and sees v3.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 2);
+    assert_eq!(db.current_version().unwrap(), 3);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -119,17 +122,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v2 = db.current_version().unwrap();
-    assert_eq!(v2, 2);
+    let v3 = db.current_version().unwrap();
+    assert_eq!(v3, 3);
 
     // A second migration run applies nothing.
-    let v3 = db.migrate().unwrap();
-    assert_eq!(v3, 2, "double migration must stay at v2");
+    let again = db.migrate().unwrap();
+    assert_eq!(again, 3, "double migration must stay at v3");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 2, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 3, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -147,7 +150,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 2);
+    assert_eq!(db.current_version().unwrap(), 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -163,8 +166,8 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v2 on open, keeping every existing row and
-/// backfilling the new columns with sane defaults (P3-B1-1).
+/// migrates forward to v3 on open, keeping every existing row and
+/// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1).
 #[test]
 fn v1_to_v2_migration_keeps_existing_rows() {
     let dir = testing::temp_dir("migv2");
@@ -201,17 +204,17 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags)
-             VALUES (?1, 0, 'Raddress', 4900, 42, 'Confirmed', 0)",
+            "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, asset_id)
+             VALUES (?1, 0, 'Raddress', 0, 42, 'Confirmed', 4, 'deadbeef')",
             rusqlite::params![txid],
         )
         .unwrap();
         drop(conn);
     }
 
-    // Opening migrates 1 → 2 and keeps both rows intact.
+    // Opening migrates 1 → 3 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 2);
+    assert_eq!(db.current_version().unwrap(), 3);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()
@@ -227,33 +230,44 @@ fn v1_to_v2_migration_keeps_existing_rows() {
     assert_eq!(relay, 1, "pre-v2 rows default to 1 relay peer");
     assert_eq!(first_seen, 1_700_000_000, "first_seen backfills from time");
 
-    let (address, amount, spent_txid, spent_vin, is_coinbase): (
-        String,
-        i64,
-        Option<Vec<u8>>,
-        Option<i64>,
-        i64,
-    ) = db
+    #[derive(Debug, PartialEq)]
+    struct UtxoRow {
+        address: String,
+        amount: i64,
+        spent_txid: Option<Vec<u8>>,
+        spent_vin: Option<i64>,
+        is_coinbase: i64,
+        asset_amount: Option<i64>,
+        asset_unique_id: Option<i64>,
+    }
+    let row = db
         .conn()
         .query_row(
-            "SELECT address, amount_sat, spent_by_txid, spent_by_vin, is_coinbase FROM utxos WHERE txid = ?1 AND vout = 0",
+            "SELECT address, amount_sat, spent_by_txid, spent_by_vin, is_coinbase, asset_amount, asset_unique_id FROM utxos WHERE txid = ?1 AND vout = 0",
             rusqlite::params![txid],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                ))
+                Ok(UtxoRow {
+                    address: r.get(0)?,
+                    amount: r.get(1)?,
+                    spent_txid: r.get(2)?,
+                    spent_vin: r.get(3)?,
+                    is_coinbase: r.get(4)?,
+                    asset_amount: r.get(5)?,
+                    asset_unique_id: r.get(6)?,
+                })
             },
         )
         .unwrap();
-    assert_eq!(address, "Raddress");
-    assert_eq!(amount, 4900);
-    assert!(spent_txid.is_none(), "pre-v2 coins are unspent");
-    assert!(spent_vin.is_none());
-    assert_eq!(is_coinbase, 0);
+    assert_eq!(row.address, "Raddress");
+    assert_eq!(row.amount, 0);
+    assert!(row.spent_txid.is_none(), "pre-v2 coins are unspent");
+    assert!(row.spent_vin.is_none());
+    assert_eq!(row.is_coinbase, 0);
+    assert!(
+        row.asset_amount.is_none(),
+        "pre-v3 asset rows back-fill via the ledger"
+    );
+    assert!(row.asset_unique_id.is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

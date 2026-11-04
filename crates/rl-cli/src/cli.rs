@@ -44,9 +44,9 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery, RestoreSource,
-        RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase, TxStatus,
-        TxSummary, WalletInfo,
+        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery,
+        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase,
+        TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -114,6 +114,12 @@ pub struct Cli {
     )]
     pub connect: Option<Vec<(String, u16)>>,
 
+    /// SOCKS5 proxy URL (`socks5://host:port`) — honoured by
+    /// `restore --fast`, which routes the Electrum connections through it
+    /// (P4-A1-3 decision 4); the v0 P2P side stays direct.
+    #[arg(long, global = true, value_name = "SOCKS5_URL")]
+    pub socks5: Option<String>,
+
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -137,6 +143,8 @@ pub enum Cmd {
     Sync(SyncArgs),
     /// Print the RTM balances (confirmed / unconfirmed / future-locked).
     Balance(BalanceArgs),
+    /// List per-asset holdings (id, name, decimals, amount, unique ranges).
+    Assets(AssetsArgs),
     /// Print the wallet's transaction history.
     History(HistoryArgs),
     /// Print the next unused receive address (v1 name; `address` stays).
@@ -190,6 +198,23 @@ pub struct RestoreArgs {
     /// An inline account xpub (watch-only).
     #[arg(long, group = "source", value_name = "XPUB")]
     pub xpub: Option<String>,
+    /// Fast restore (P4-A1-3): after restoring, drive startup-to-steady
+    /// with the verified-Electrum fast path — the scan takes its txs from
+    /// an Electrum server's proven history instead of a full P2P range
+    /// scan, and falls back to the P2P scan when the server can't prove
+    /// them (nothing the server said is then kept).
+    #[arg(long)]
+    pub fast: bool,
+    /// Override the curated Electrum servers for `--fast`: comma-separated
+    /// `host:port` (repeatable; port 50002 selects TLS, 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum: Vec<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -254,6 +279,14 @@ pub struct SyncArgs {
 
 #[derive(Args, Debug)]
 pub struct BalanceArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `assets`: per-asset holdings (spec 06) — one row per held asset.
+#[derive(Args, Debug)]
+pub struct AssetsArgs {
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -392,6 +425,7 @@ fn dispatch(cli: &Cli) -> i32 {
         // v1 (card P3-B4-4).
         Cmd::Sync(a) => cmd_sync(cli, a),
         Cmd::Balance(a) => cmd_balance(cli, a),
+        Cmd::Assets(a) => cmd_assets(cli, a),
         Cmd::History(a) => cmd_history(cli, a),
         Cmd::Receive(a) => cmd_receive(cli, a),
         Cmd::Send(a) => cmd_send(cli, a),
@@ -521,6 +555,19 @@ fn parse_endpoint(raw: &str) -> Result<(String, u16), String> {
         .map_err(|_| format!("`{raw}` has an invalid port"))?;
     Ok((host.to_string(), port))
 }
+
+/// One `--electrum` entry (P4-A1-3): validated as `host:port` (bad input
+/// is a clap usage error — exit 1, like `--connect`) and kept as the raw
+/// string; the port selects TLS (50002) or plain TCP (50001) when
+/// `rl-core` builds the endpoint in the scan phase.
+fn parse_electrum_server(raw: &str) -> Result<String, String> {
+    parse_endpoint(raw)?;
+    Ok(raw.trim().to_string())
+}
+
+/// The curated Electrum servers behind `restore --fast` (P4-A1-3 decision
+/// 4): Raptoreum's two ElectrumX hosts on the TLS port.
+const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
 
 /// The p2p peer cap (PLAN §5.3): `CoreConfig::peer_limit` in [`start_core`]
 /// and the address-book fallback's dial list (P4-T2 decision 2).
@@ -670,9 +717,11 @@ fn best_score_first(rows: Vec<&PeerRecord>) -> Vec<&PeerRecord> {
 ///
 /// Called **outside** any tokio runtime (card decision 2026-10-29): a later
 /// `rl-core` that builds its own runtime inside `start` must not be entered
-/// from inside one. Config values per PLAN: `peer_limit` 8 (§5.3), no
-/// SOCKS5 proxy, Electrum off (CLI v0 is local-only wallet work), paranoid
-/// off (PLAN line 700 default).
+/// Config values per PLAN: `peer_limit` 8 (§5.3), paranoid off (PLAN
+/// line 700 default). P4-A1-3 adds `electrum`/`socks5`: only `restore
+/// --fast` sets them (the curated or `--electrum` servers behind the
+/// verified-Electrum fast restore, optionally through a SOCKS5 proxy);
+/// every other command keeps them off — v0 stays local-only.
 ///
 /// When `endpoints` is non-empty (the `--connect` flag), wire
 /// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
@@ -692,14 +741,18 @@ fn start_core(
     network: Network,
     endpoints: &[(String, u16)],
     live_side: bool,
+    electrum: Option<&[String]>,
+    socks5: Option<&str>,
 ) -> Result<Core, CoreError> {
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
         network: network.chain(),
         peer_limit: 8,
-        socks5: None,
-        electrum_enabled: false,
-        electrum_servers: Vec::new(),
+        socks5: socks5.map(str::to_string),
+        // P4-A1-3: `restore --fast` turns the verified-Electrum fast
+        // restore on with its servers; every other command leaves it off.
+        electrum_enabled: electrum.is_some_and(|s| !s.is_empty()),
+        electrum_servers: electrum.map(<[String]>::to_vec).unwrap_or_default(),
         paranoid: false,
     };
     let core = Core::start(cfg)?;
@@ -951,6 +1004,8 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1001,6 +1056,8 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
@@ -1072,11 +1129,30 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         }
     };
     let address_book = load_address_book(&data_dir, cli.network);
+    // P4-A1-3 decision 4: `--fast` enables the verified-Electrum fast
+    // restore with the curated servers (or the `--electrum` overrides),
+    // routes the connections through `--socks5`, and drives the live side
+    // so the scan phase (and its Electrum fast path) actually runs.
+    let electrum_servers: Vec<String> = if a.fast {
+        if a.electrum.is_empty() {
+            CURATED_ELECTRUM_SERVERS
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            a.electrum.clone()
+        }
+    } else {
+        Vec::new()
+    };
     let core = match start_core(
         &data_dir,
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
-        false,
+        a.fast, // only `--fast` drives the live side (like `sync`)
+        a.fast.then_some(electrum_servers.as_slice()),
+        // `--socks5` rides along only with `--fast` (the v0 P2P side stays direct).
+        if a.fast { cli.socks5.as_deref() } else { None },
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1096,7 +1172,14 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     {
         Ok(info) => {
             print_wallet_result("restored", &info, a.json);
-            EXIT_OK
+            // P4-A1-3 decision 4: `--fast` keeps driving until steady
+            // state — the scan phase runs the Electrum fast path (with
+            // the P2P fallback) and persists the verified resume point.
+            if a.fast {
+                drive_to_steady(&guard, a.json, None)
+            } else {
+                EXIT_OK
+            }
         }
         Err(e) => report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     }
@@ -1179,6 +1262,8 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
@@ -1316,6 +1401,8 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1324,6 +1411,28 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
+    // P4-A1-3 (decision 4): the startup-to-steady driver is shared
+    // with `restore --fast` (`drive_to_steady`); `--timeout` caps
+    // the wait exactly as before.
+    drive_to_steady(&guard, a.json, a.timeout)
+}
+
+/// Drive the started core to steady state, printing progress as it goes
+/// (one line per change of phase/height/target/peers). Shared by `sync`
+/// and `restore --fast` (P4-A1-3 decision 4): both wire the live side and
+/// both need the same startup-to-steady driver.
+///
+/// The real startup (PLAN §5.2) runs on a plain `std::thread`, never
+/// inside this process's tokio runtime: the production side (`LiveNet`)
+/// calls `block_on` on a runtime of its own, which panics from within a
+/// runtime context (P3-B4-9 item 3). A failed phase retries every 5 s
+/// until `timeout`; the snapshot poll below decides the exit — steady
+/// state first, then the timeout — and the thread is joined before
+/// `Core::shutdown` (the guard drop) clears the slot. `timeout` `None`
+/// (the `restore --fast` case) waits indefinitely. Exit 5 when the
+/// timeout lands first; exit 0 once steady state is reached. Strict
+/// `--json` prints nothing until the end, then one object.
+fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> i32 {
     let started = Instant::now();
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
 
@@ -1357,7 +1466,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Err(e) => {
             return report_error(
                 &format!("cannot spawn the startup thread: {e}"),
-                a.json,
+                json,
                 EXIT_STORE,
             );
         }
@@ -1366,10 +1475,10 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     let code = loop {
         let snap = match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => s,
-            Err(e) => break report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+            Err(e) => break report_error(&e.to_string(), json, v1_exit_code(&e)),
         };
         let synced = snap.sync.phase == SyncPhase::SteadyState;
-        if !a.json {
+        if !json {
             let key = (
                 snap.sync.phase,
                 snap.sync.height,
@@ -1394,16 +1503,16 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
             }
         }
         if synced {
-            if a.json {
+            if json {
                 print_json_line(&sync_json(true, &snap));
             } else {
                 println!("synced: steady state at height {}", snap.tip_height);
             }
             break EXIT_OK;
         }
-        match a.timeout {
+        match timeout {
             Some(t) if started.elapsed() >= t => {
-                if a.json {
+                if json {
                     print_json_line(&sync_json(false, &snap));
                 } else {
                     println!(
@@ -1458,6 +1567,8 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1501,6 +1612,131 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     EXIT_OK
 }
 
+/// An asset's base-unit amount in the asset's decimals. Core's display scale
+/// (QT `assetsdialog` + `validateAmount`): the value is `base / 1e8`, shown
+/// with `decimals` digits after the point, so the smallest unit is
+/// `10^(8-decimals)` base. Unknown decimals (metadata not yet resolved —
+/// P4-A3) render the raw base integer.
+fn asset_amount(base: i64, decimals: Option<u8>) -> String {
+    let Some(d) = decimals else {
+        // Unknown decimals (metadata not yet resolved): raw base integer.
+        return base.to_string();
+    };
+    let d = d as usize;
+    let sign = if base < 0 { "-" } else { "" };
+    let b = base.unsigned_abs();
+    // value = base / 1e8 (Core's RTM-scale unit); `decimals` digits follow.
+    if d == 0 {
+        return format!("{sign}{}", b / 100_000_000u64);
+    }
+    let total = b / 10u64.pow((8 - d) as u32); // value × 10^d
+    let scale = 10u64.pow(d as u32);
+    format!(
+        "{sign}{}.{:0width$}",
+        total / scale,
+        total % scale,
+        width = d
+    )
+}
+
+/// The flat `[start, end, …]` unique-range pairs (end exclusive) in human
+/// form: each range as an inclusive `start-last`; a single id is just the id.
+fn format_ranges(flat: &[u64]) -> String {
+    let mut parts = Vec::with_capacity(flat.len() / 2);
+    for chunk in flat.chunks_exact(2) {
+        let (s, e) = (chunk[0], chunk[1]);
+        if e > s {
+            let last = e - 1;
+            parts.push(if last == s {
+                s.to_string()
+            } else {
+                format!("{s}-{last}")
+            });
+        }
+    }
+    parts.join(", ")
+}
+
+/// One asset row as a JSON object (spec 06). `name`/`decimals` are `null`
+/// until metadata is resolved (P4-A3); `amount` is the formatted string and
+/// `amount_base` the raw base units.
+fn asset_json(ab: &AssetBalance) -> Value {
+    json!({
+        "id": ab.asset_id,
+        "name": ab.meta.as_ref().map(|m| m.name.as_str()),
+        "decimals": ab.meta.as_ref().map(|m| m.decimals),
+        "unique": ab.meta.as_ref().map(|m| m.unique).unwrap_or(false),
+        "amount": asset_amount(ab.balance, ab.meta.as_ref().map(|m| m.decimals)),
+        "amount_base": ab.balance,
+        "unique_ids": ab.unique_ids,
+    })
+}
+
+/// `assets`: per-asset holdings (spec 06) through `Core::assets`. One row
+/// per held asset — the id, name/decimals when metadata is resolved (else
+/// "unknown"), the amount in the asset's decimals, and the merged unique-id
+/// ranges. No wallet means an empty list — the API has no error channel for
+/// this read.
+fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let assets = match guard.run(|c, rt| rt.block_on(c.assets())) {
+        Ok(list) => list,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if assets.is_empty() {
+        if a.json {
+            print_json_line(&json!({ "ok": true, "assets": [] }));
+        } else {
+            println!("no assets");
+        }
+        return EXIT_OK;
+    }
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "assets": assets.iter().map(asset_json).collect::<Vec<_>>(),
+        }));
+    } else {
+        for ab in &assets {
+            let name = ab
+                .meta
+                .as_ref()
+                .map(|m| m.name.as_str())
+                .unwrap_or("unknown");
+            let decimals = match ab.meta.as_ref().map(|m| m.decimals) {
+                Some(d) => d.to_string(),
+                None => "unknown".to_string(),
+            };
+            let amount = asset_amount(ab.balance, ab.meta.as_ref().map(|m| m.decimals));
+            println!("{}", ab.asset_id);
+            println!("  name:     {name}");
+            println!("  decimals: {decimals}");
+            println!("  amount:   {amount}");
+            if !ab.unique_ids.is_empty() {
+                println!("  ranges:   {}", format_ranges(&ab.unique_ids));
+            }
+        }
+    }
+    EXIT_OK
+}
+
 /// `history`: the ledger's tx rows through `Core::history` (no wallet ->
 /// empty list, per the frozen API). Human mode: one row per line; strict
 /// JSON: one object with a `transactions` array.
@@ -1515,6 +1751,8 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1605,6 +1843,8 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1676,6 +1916,8 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1737,6 +1979,8 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1921,6 +2165,38 @@ mod tests {
         assert_eq!(rtm(50_000_000), "0.50000000");
         assert_eq!(rtm(123_456_789), "1.23456789");
         assert_eq!(rtm(200_000_000), "2.00000000");
+    }
+
+    /// `asset_amount` follows Core's display scale (value = base/1e8 with
+    /// `decimals` digits after the point); unknown decimals render raw base.
+    #[test]
+    fn asset_amount_scales_to_the_assets_decimals() {
+        // decimals=4: value = base/1e8 with 4 digits (25.5 → "25.5000").
+        assert_eq!(asset_amount(2_550_000_000, Some(4)), "25.5000");
+        assert_eq!(asset_amount(10_000_000_000, Some(4)), "100.0000");
+        // decimals=2 (the NFT default): 1e10 base = 100 whole.
+        assert_eq!(asset_amount(10_000_000_000, Some(2)), "100.00");
+        // decimals=0: whole coins only.
+        assert_eq!(asset_amount(10_000_000_000, Some(0)), "100");
+        // Unknown decimals (None) → raw base integer (0 stays "0").
+        assert_eq!(asset_amount(2_550_000_000, None), "2550000000");
+        assert_eq!(asset_amount(0, None), "0");
+        // Zero at known decimals keeps the decimal width.
+        assert_eq!(asset_amount(0, Some(4)), "0.0000");
+        // A sub-whole amount at 4 decimals (0.0001 = 10^4 base).
+        assert_eq!(asset_amount(10_000, Some(4)), "0.0001");
+    }
+
+    /// `format_ranges` renders flat `[start,end,…]` pairs (end exclusive) as
+    /// inclusive `start-last`; a lone id is just the id; empty pairs drop.
+    #[test]
+    fn format_ranges_renders_inclusive_pairs() {
+        assert_eq!(format_ranges(&[0, 100]), "0-99");
+        assert_eq!(format_ranges(&[0, 1]), "0");
+        assert_eq!(format_ranges(&[0, 100, 250, 300]), "0-99, 250-299");
+        assert_eq!(format_ranges(&[]), "");
+        // A zero-length pair (start == end) contributes nothing.
+        assert_eq!(format_ranges(&[7, 7]), "");
     }
 
     #[test]

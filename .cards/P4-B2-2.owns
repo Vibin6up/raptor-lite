@@ -1,0 +1,15 @@
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_assets.rs
+.cards/P4-B2-2.*
+RETRY-NOTES-P4-B2-2.md
+# Predecessor P4-B2-1 (0dd76d45) files — they show up in the merge-base(main,
+# HEAD) diff that the owned-check diffs, so they must be listed here too.
+.cards/P4-B2-1.owns
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v3_assets.rs
+crates/rl-store/tests/migrations.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/assets_held.rs
+crates/rl-wallet/tests/coinselect.rs
