@@ -1,0 +1,5 @@
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-spv/tests/live_regtest.rs
+docs/PLAN.md
+.cards/P4-A2-F3.*

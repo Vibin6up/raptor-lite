@@ -764,6 +764,19 @@ pub fn embedded_seeds(chain: Chain) -> Vec<Endpoint> {
     }
 }
 
+/// The /16 network keys the live mempool installs for the second-relay
+/// gate ([`MempoolWatcher::with_peer_networks`]), derived from the dialed
+/// endpoints (IPv4 first two octets; a hostname is its own network).
+///
+/// P4-A2-F3: whether they are installed at all is decided from the chain
+/// params, never from the addresses — a local regtest harness is ONE /16
+/// (every peer is `127.0.0.1`), so under the gate no relay could ever
+/// leave a tx `Unverified`. Regtest runs the legacy two-distinct-peers
+/// rule (`None`); mainnet keeps the gate (F17's rest, P4-A2-4).
+pub fn relay_networks(chain: Chain, eps: &[Endpoint]) -> Option<Vec<u64>> {
+    (chain != Chain::Regtest).then(|| eps.iter().map(|ep| sixteen_key(&ep.host)).collect())
+}
+
 impl LiveNet {
     /// Build the side over `chain_dir` (the directory holding
     /// `chain.sqlite` + `headers.dat`, created if absent) and the given
@@ -1523,7 +1536,18 @@ impl LiveNet {
         let provider = StoreHeaders { store };
         // P4-A2-1: the ordered list (handshaken first, §5.3 caps), not the
         // raw endpoint order.
-        let eps = self.ordered_endpoints();
+        // P4-A2-F3: on regtest the local harness is ONE /16, so §5.3's
+        // per-/16 cap secures at most TWO peers — and with exactly two
+        // peers `mempool_load` puts every element on its single stable
+        // share (F26), so no payment can ever be relayed by two peers and
+        // no relay could leave `Unverified`. There is no diversity to
+        // order or cap (one operator), so regtest dials the supplied
+        // endpoints directly and lets the usual two-of-N relay split run.
+        let eps = if self.chain == Chain::Regtest {
+            self.endpoints.clone()
+        } else {
+            self.ordered_endpoints()
+        };
         let mut peers: Vec<TcpScanPeer> = Vec::new();
         let mut connected_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
@@ -1572,13 +1596,12 @@ impl LiveNet {
         // F17's rest (P4-A2-4): the second-relay upgrade needs the
         // relaying peers in different /16s — the keys come from the
         // endpoints just dialed (IPv4 first two octets; a hostname its
-        // own network).
-        watcher.with_peer_networks(
-            connected_eps
-                .iter()
-                .map(|ep| sixteen_key(&ep.host))
-                .collect(),
-        );
+        // own network). P4-A2-F3: regtest is ONE /16 (a local harness),
+        // so the gate is off there — the chain decides, never the
+        // addresses ([`relay_networks`]).
+        if let Some(keys) = relay_networks(self.chain, &connected_eps) {
+            watcher.with_peer_networks(keys);
+        }
         watcher.set_tip(tip);
         watcher.with_cycle_lookup(move |hash| {
             cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
