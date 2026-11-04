@@ -838,9 +838,15 @@ fn e2e_futures_scenarios() {
         panic!("faucet importprivkey failed (shared key): {e}")
     });
 
-    // Fund A enough for two 100 RTM special fees + two 10 RTM payments.
-    fund(&addr_a, FUND_RTM);
+    // Top the faucet up FIRST so the funding below always has spendable
+    // source coins (coinbases take 100 confirmations to mature).
     top_up_faucet(&nodes);
+    // Fund A enough for two 100 RTM special fees + two 10 RTM payments.
+    // `fund` only lands the tx in the mempool (IS-locked, unconfirmed), and
+    // `top_up_faucet` may have mined nothing (faucet already topped up) — so
+    // mine explicitly to confirm the funding before the syncs below.
+    fund(&addr_a, FUND_RTM);
+    mine(2);
     sync(&dir_a, &endpoints);
     sync(&dir_b, &endpoints);
     assert!(

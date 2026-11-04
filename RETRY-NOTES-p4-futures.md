@@ -125,3 +125,14 @@ out: fund 230 + S3 (100+5+fee) ≈ 335 + misc. Fits.
   "SPA**O**RK_22..." (O); od of the source vs the panic dump proves it. Fixed
   run4 (verified DBG dump: key present, get() then matches). Never trust a
   visual diff of SPARK/SPORK — byte-compare with od.
+- run5: spork fee check PASSED. New failure: setup assert "funding must be
+  confirmed" — A's balance all zero. ROOT CAUSE: xtask `fund` = sendtoaddress
+  only (mempool, IS-locked, NOT mined; rl_env.py cmd_fund ~line 812). The
+  assert used to pass in runs 2-4 ONLY because top_up_faucet mined (faucet was
+  low). Run 5 the faucet was already >=350 → top_up mined 0 → the 230 RTM sat
+  in the mempool (listtransactions: conf=0) → wallet A saw nothing (RL wallet
+  balances do not count mempool-only coins). FIX: setup now does
+  top_up_faucet() FIRST, then fund(), then an explicit mine(2) before the
+  syncs (confirms the funding regardless of faucet state; also sweeps any
+  stale mempool funding from earlier runs — run5's d18a83a0... is still in
+  the mempool, harmless, will confirm on next mine).
