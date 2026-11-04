@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 // P4-B4-1 contract change: the outbound-service settings (PLAN §6.10) live
 // in rl-services; re-exported so `Settings` names them without a qualifier.
-pub use rl_services::{IpfsPreviews, ServicesSettings};
+pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, UpdateInfo};
 
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
@@ -81,6 +81,11 @@ pub enum CoreError {
     BroadcastRejected(String),
     /// A draft id that does not exist (expired or never built).
     UnknownDraft,
+    /// The asset's `referenceHash` is not a CID (PLAN §6.10; P4-B4-2).
+    NotACid(String),
+    /// A service fetch failed (the string is a user-safe description;
+    /// PLAN §6.10; P4-B4-2).
+    Service(String),
     /// I/O failure (data dir, DB, network).
     Io(String),
     /// Anything else (the string is a user-safe description).
@@ -104,6 +109,8 @@ impl std::fmt::Display for CoreError {
             ),
             CoreError::BroadcastRejected(msg) => write!(f, "broadcast rejected: {msg}"),
             CoreError::UnknownDraft => write!(f, "unknown draft id"),
+            CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),
+            CoreError::Service(msg) => write!(f, "service error: {msg}"),
             CoreError::Io(msg) => write!(f, "I/O error: {msg}"),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
@@ -499,6 +506,17 @@ pub enum Event {
 /// The wallet runtime (PLAN §4.7). Owns the tokio runtime and every service;
 /// CLI/GUI hold at most one instance.
 pub struct Core {
+    /// SOCKS5 proxy from [`CoreConfig`] — service traffic honours it
+    /// (PLAN §5.3; P4-B4-2).
+    socks5: Option<String>,
+    /// Non-default service endpoints — a `#[cfg(test)]` seam pointing the
+    /// mock server tests at a local listener; production is always `None`.
+    #[cfg(test)]
+    endpoints: Option<rl_services::Endpoints>,
+    /// The lazily-built outbound service client (PLAN §6.10; P4-B4-2):
+    /// built on first use with the wallet's persisted settings, rebuilt
+    /// only when they change (the 5-min / 24 h caches live in it).
+    services: std::sync::Mutex<Option<rl_services::ServiceClient>>,
     /* runtime, services — internal; frozen surface only */
     _private: (),
 }
@@ -507,9 +525,34 @@ impl Core {
     /// Start the runtime: load config, open chain/wallet DBs, spawn peers.
     /// Returns once the first sync state is published (cached balances are
     /// available immediately, PLAN §5.2).
-    pub fn start(_cfg: CoreConfig) -> Result<Core, CoreError> {
-        crate::core::start(_cfg)?;
-        Ok(Core { _private: () })
+    pub fn start(cfg: CoreConfig) -> Result<Core, CoreError> {
+        let socks5 = cfg.socks5.clone();
+        crate::core::start(cfg)?;
+        Ok(Core {
+            socks5,
+            #[cfg(test)]
+            endpoints: None,
+            services: std::sync::Mutex::new(None),
+            _private: (),
+        })
+    }
+
+    /// Test seam: like [`Self::start`], but the service client is built
+    /// against `endpoints` (the local mock server) instead of the
+    /// production consts.
+    #[cfg(test)]
+    pub(crate) fn start_with_endpoints(
+        cfg: CoreConfig,
+        endpoints: rl_services::Endpoints,
+    ) -> Result<Core, CoreError> {
+        let socks5 = cfg.socks5.clone();
+        crate::core::start(cfg)?;
+        Ok(Core {
+            socks5,
+            endpoints: Some(endpoints),
+            services: std::sync::Mutex::new(None),
+            _private: (),
+        })
     }
 
     /// Stop cleanly (flush DBs, close peers). Consumes the runtime.
