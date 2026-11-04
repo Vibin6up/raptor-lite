@@ -487,6 +487,71 @@ fn top_up_faucet(nodes: &[Node]) {
     );
 }
 
+/// Neutralise future-locked UTXOs the faucet wallet tracks — leftovers of
+/// earlier e2e runs in this long-lived regtest env (P4-B1-2's run sent
+/// type-7 future coins to the shared address). Once the shared WIF is
+/// imported, the faucet's coin selection can pick them up for
+/// `sendtoaddress`, and consensus then rejects the WHOLE tx
+/// (`bad-txns-premature-spend-of-future`) while the ledger keeps the entry
+/// — that is what killed the funding in previous runs. Mature ones are
+/// spent through explicit-input raw txs (no coin selection); immature ones
+/// are pushed to maturity by block mining (block triggers) and a modest
+/// mocktime bump (time triggers; kept small so the 2021 spork-phase window
+/// is never left), then spent.
+fn sweep_faucet_futures(nodes: &[Node]) {
+    let fee = node_futures_fee_rt(nodes) as f64;
+    for _ in 0..12 {
+        let lu = rpc(&nodes[0], "listunspent", json!([0, 99999999]))
+            .unwrap_or_else(|e| panic!("faucet listunspent: {e}"));
+        let arr = lu.as_array().expect("listunspent returns an array");
+        let futures: Vec<(String, u32, f64, bool)> = arr
+            .iter()
+            .filter(|u| u["future"].as_bool() == Some(true))
+            .map(|u| {
+                (
+                    u["txid"].as_str().expect("txid").to_string(),
+                    u["vout"].as_u64().expect("vout") as u32,
+                    u["amount"].as_f64().expect("amount"),
+                    u["futureSpendable"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect();
+        if futures.is_empty() {
+            return;
+        }
+        let mut any_immature = false;
+        for (txid, vout, amount, spendable) in &futures {
+            if *spendable {
+                let out = format!("{:.8}", amount - fee);
+                faucet_spend(nodes, txid, *vout, &out)
+                    .unwrap_or_else(|e| panic!("sweep spend of {txid}:{vout} failed: {e}"));
+            } else {
+                any_immature = true;
+            }
+        }
+        if !any_immature {
+            continue; // spent every mature one; re-check for stragglers
+        }
+        // Push immature triggers: height for block triggers, +3 days for
+        // time triggers (still deep inside the 2021 spork-phase window).
+        mocktime(259_200 * 3);
+        mine(10);
+    }
+    let lu = rpc(&nodes[0], "listunspent", json!([0, 99999999]))
+        .unwrap_or_else(|e| panic!("faucet listunspent: {e}"));
+    let stuck: Vec<Value> = lu
+        .as_array()
+        .expect("listunspent returns an array")
+        .iter()
+        .filter(|u| u["future"].as_bool() == Some(true))
+        .cloned()
+        .collect();
+    assert!(
+        stuck.is_empty(),
+        "faucet still tracks un-matured future UTXOs after 12 sweep rounds: {stuck:?}"
+    );
+}
+
 /// The faucet's raw-tx builder for a test-only spend of ONE outpoint,
 /// bypassing coin selection: `createrawtransaction` (explicit input only,
 /// output of `out_rtm` to a fresh faucet address) →
@@ -837,6 +902,12 @@ fn e2e_futures_scenarios() {
     rpc(&nodes[0], "importprivkey", json!([WIF])).unwrap_or_else(|e| {
         panic!("faucet importprivkey failed (shared key): {e}")
     });
+
+    // Leftover type-7 future coins from earlier runs in this env must not
+    // sit in the faucet's pool once the shared key is tracked: the node's
+    // coin selection does not exclude them and consensus rejects any spend
+    // of an immature one (see sweep_faucet_futures).
+    sweep_faucet_futures(&nodes);
 
     // Top the faucet up FIRST so the funding below always has spendable
     // source coins (coinbases take 100 confirmations to mature).
