@@ -70,6 +70,11 @@ const MAX_SEGMENT_HEADERS: usize = 2_000_000;
 /// (bloom report) is bit-identical to what the scanner actually sent.
 const RNG_SEED: u64 = 42;
 
+// P4-A2-3: a fixed partition key for the probe — like RNG_SEED it makes
+// the shares deterministic run-to-run (a real wallet's key comes from its
+// DB settings; the probe's data dir has none). 0x2a == RNG_SEED.
+const PROBE_PARTITION_KEY: [u8; 32] = [0x2au8; 32];
+
 /// One watched address plus its corpus payments (if any).
 struct Watched {
     address: String,
@@ -812,6 +817,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         store,
         peers,
         watch,
+        PROBE_PARTITION_KEY,
         StdRng::seed_from_u64(RNG_SEED),
         clock,
         args.from,
@@ -868,7 +874,12 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         outpoints: Vec::new(),
     };
     let ids: Vec<usize> = (0..n_peers).collect();
-    let load = policy::load(&watch_stats, &ids, &mut StdRng::seed_from_u64(RNG_SEED))?;
+    let load = policy::load(
+        &watch_stats,
+        &ids,
+        &PROBE_PARTITION_KEY,
+        &mut StdRng::seed_from_u64(RNG_SEED),
+    )?;
     let elements: usize = load
         .shares
         .iter()
@@ -988,6 +999,42 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     } else {
         blocks_scanned as f64 / (ms as f64 / 1000.0)
     };
+    // Per-peer privacy stats (P4-A2-4): from each peer's LATEST load —
+    // real elements, decoys, and its share of the real set — plus the
+    // false-positive matches each peer's filter produced (a delivered tx
+    // that touches no watched material, attributed to the peer whose
+    // filter matched it first).
+    let mut latest_per_peer: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+    for t in scanner.load_traces() {
+        latest_per_peer.insert(t.peer, (t.real_elements, t.decoys));
+    }
+    let total_real: u64 = latest_per_peer.values().map(|(r, _)| *r as u64).sum();
+    let mut fp_by_peer: BTreeMap<usize, u64> = BTreeMap::new();
+    for (txid, _, _, _) in &txs {
+        let Some(p) = scanner.delivered_peer(txid) else {
+            continue;
+        };
+        if fp_set.contains(txid) {
+            *fp_by_peer.entry(p).or_insert(0) += 1;
+        }
+    }
+    let per_peer: Vec<serde_json::Value> = latest_per_peer
+        .iter()
+        .map(|(p, (real, decoys))| {
+            serde_json::json!({
+                "peer": p,
+                "elements": real,
+                "decoys": decoys,
+                "fp_matches": fp_by_peer.get(p).copied().unwrap_or(0),
+                "share_pct": if total_real == 0 {
+                    0.0
+                } else {
+                    *real as f64 / total_real as f64 * 100.0
+                },
+            })
+        })
+        .collect();
+
     let report = serde_json::json!({
         "addresses": watched.iter().map(|w| w.address.clone()).collect::<Vec<_>>(),
         "blocks_scanned": blocks_scanned,
@@ -1003,17 +1050,18 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             "reloads": reloads,
             "fp_observed": fp,
             "load_traces": scanner
-                .load_traces()
-                .iter()
-                .map(|t| {
-                    serde_json::json!({
-                        "peer": t.peer,
-                        "elements": t.elements,
-                        "bytes": t.bytes,
-                        "hashes": t.n_hash_funcs,
-                    })
+            .load_traces()
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "peer": t.peer,
+                    "elements": t.elements,
+                    "bytes": t.bytes,
+                    "hashes": t.n_hash_funcs,
                 })
-                .collect::<Vec<_>>(),
+            })
+            .collect::<Vec<_>>(),
+            "per_peer": per_peer,
             "filteradds_since_load": scanner.filteradds_since_load().to_vec(),
             "items_per_tx": {
                 "n": item_counts.len(),

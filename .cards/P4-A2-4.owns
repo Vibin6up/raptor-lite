@@ -1,0 +1,30 @@
+# P4-A2-4 — privacy stats, filterload_bytes, the /16 second-relay rule (F17 rest, F27)
+#
+# Shared-branch group gate (swarm/p4-bloom-privacy = P4-A2-3 + P4-A2-4; the
+# branch's two work commits). This card is the LATER one, so its .owns is the
+# SUPERSET covering every file the group diffed vs main, and its G0 is the
+# group gate (the earlier card's G0 owned-files goes red at the branch tip by
+# construction — the gate diffs the whole branch vs the merge-base with main).
+# The P4-A2-3 files below were WRITTEN BY THE PARENT CARD, not by P4-A2-4; they
+# are listed here only so the group gate's owned-files check passes. P4-A2-4
+# itself owns the files between the two markers.
+
+# ---- P4-A2-3 (parent) files, carried on the shared branch ----
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/scan_hardening.rs
+crates/rl-spv/tests/scan_regtest.rs
+.cards/P4-A2-3.owns
+
+# ---- P4-A2-4 (this card) files ----
+crates/rl-spv/src/mempool/watch.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/scan_probe.rs
+crates/rl-spv/tests/bloom_policy.rs
+crates/rl-spv/tests/scan_core.rs
+crates/rl-spv/tests/mempool_regtest.rs
+tools/suites/mainnet-ro.sh
+docs/PLAN.md
+.cards/P4-A2-4.*
+RETRY-NOTES-p4-bloom-privacy.md

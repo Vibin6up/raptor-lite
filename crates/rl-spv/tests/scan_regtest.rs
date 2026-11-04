@@ -66,6 +66,9 @@ use rl_spv::scan::headers::MemoryHeaders;
 use rl_spv::scan::scanner::p2pkh_hash160;
 use rl_spv::scan::tcp::TcpScanPeer;
 use rl_spv::scan::{ScanEvent, Scanner, VecSink};
+// P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
+// work; the tests exercise stability of the split, not secrecy of the key.
+const PART_KEY: [u8; 32] = [7u8; 32];
 
 /// Acceptance size (PLAN §5.8 "60 addresses / 300 blocks").
 const N_ADDRESSES: usize = 60;
@@ -621,6 +624,7 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
         store,
         vec![Box::new(p0), Box::new(p1), Box::new(p2)],
         watch,
+        PART_KEY,
         StdRng::seed_from_u64(7),
         Box::new(unix_secs),
         0,

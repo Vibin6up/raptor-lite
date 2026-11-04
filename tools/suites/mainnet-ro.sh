@@ -842,6 +842,12 @@ section_bloom() {
     [ -n "$B_FPTX" ] || B_FPTX=0
     B_BYTES=$(jq -r '([.bloom.load_traces // [] | .bytes] | add) // 0' "$REPORT" 2>/dev/null)
     [ -n "$B_BYTES" ] || B_BYTES=0
+    # Per-peer privacy stats (P4-A2-4): elements/decoys/fp-matches/share of
+    # the real set per peer, from the report's `bloom.per_peer` (latest load
+    # per peer + false-positive attribution).
+    B_PERPEER=$(jq -c '.bloom.per_peer // []' "$REPORT" 2>/dev/null)
+    [ -n "$B_PERPEER" ] || B_PERPEER="[]"
+    B_PPSUM=$(jq -r '[.bloom.per_peer // [] | .[] | "\(.peer): \(.elements) elem/\(.decoys) decoy/\(.fp_matches) fp (\((.share_pct * 10 | round) / 10)%)" ] | join("; ")' "$REPORT" 2>/dev/null)
     B_FIELDS=""
     [ -n "$B_PEERS" ] && B_FIELDS="\"peers\":$B_PEERS"
     [ -n "$B_ELEM" ] && B_FIELDS="${B_FIELDS:+$B_FIELDS,}\"filter_elements\":$B_ELEM"
@@ -851,8 +857,10 @@ section_bloom() {
     B_FIELDS="${B_FIELDS:+$B_FIELDS,}\"fp_txs\":$B_FPTX"
     [ -n "$B_ITEMS" ] && B_FIELDS="${B_FIELDS:+$B_FIELDS,}\"items_per_tx_avg\":$B_ITEMS"
     B_FIELDS="$B_FIELDS,\"filterload_bytes\":$B_BYTES"
-    printf '%s: bloom: PASS (record) — %s peer(s): filter %s elements (%s decoy(s)), %s reload(s), %s filterload bytes, items/tx avg %s, FP observed %s\n' \
-        "$SUITE" "${B_PEERS:-?}" "${B_ELEM:-?}" "${B_DECOY:-?}" "${B_RELOAD:-?}" "$B_BYTES" "${B_ITEMS:-n/a}" "${B_FP:-?}"
+    [ "$B_PERPEER" != "[]" ] && B_FIELDS="${B_FIELDS:+$B_FIELDS,}\"per_peer\":$B_PERPEER"
+    [ -n "$B_PPSUM" ] && B_PPSUM="; per-peer $B_PPSUM" || B_PPSUM=""
+    printf '%s: bloom: PASS (record) — %s peer(s): filter %s elements (%s decoy(s)), %s reload(s), %s filterload bytes, items/tx avg %s, FP observed %s%s\n' \
+        "$SUITE" "${B_PEERS:-?}" "${B_ELEM:-?}" "${B_DECOY:-?}" "${B_RELOAD:-?}" "$B_BYTES" "${B_ITEMS:-n/a}" "${B_FP:-?}" "$B_PPSUM"
     section_summary "bloom" "PASS" "$B_FIELDS"
     return 0
 }
