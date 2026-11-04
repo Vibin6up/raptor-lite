@@ -43,7 +43,7 @@
 
 pub mod verifier;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -536,6 +536,13 @@ struct ScanSession {
     /// whose whole range is fully confirmed. Progress heights complete
     /// out of order (per-peer partitions), so the resume point is this
     /// frontier, not the maximum Progress height.
+    ///
+    /// Base-0 start (regtest: checkpoint height 0, `from == 0`): the
+    /// frontier opens at 0, so height 0 is pre-counted as done before
+    /// it is scanned — each batch then closes one block early (boundary
+    /// off by one). Nothing is lost: the scanner still covers height 0
+    /// and the resume point stays contiguous (P4-A6-F1; an `Option`
+    /// frontier would fix the off-by-one but is not worth the change).
     frontier: u64,
     /// Events accumulated for the open batch (bounded by the batch size
     /// — never the whole scan, P4-A6-1).
@@ -1275,7 +1282,15 @@ impl LiveNet {
         } else {
             Vec::new()
         };
+        // Both cursors advance together: the next batch starts where this
+        // one ended, so each open batch spans its own
+        // [`SCAN_BATCH_BLOCKS`] blocks (P4-A6-F1) — advancing only
+        // `next_start` left `batch_base` at the first batch's base, and
+        // every later `drive_batch` saw `blocks_done >= SCAN_BATCH_BLOCKS`
+        // at entry and returned after a single step (5,001 batches over
+        // 5,000 blocks instead of 3).
         sess.next_start = sess.frontier + 1;
+        sess.batch_base = sess.frontier + 1;
         LiveScanBatch {
             scanned: sess.frontier,
             events,
@@ -1423,6 +1438,9 @@ impl LiveNet {
             next_start: from,
             watch: watch.clone(),
             batch_base: from,
+            // `from == 0` (a base-0 start, regtest) opens the frontier at
+            // 0: height 0 is pre-counted as done before it is scanned —
+            // see the `frontier` field's doc (P4-A6-F1).
             frontier: from.saturating_sub(1),
             events,
             handed: HashSet::new(),
@@ -2432,5 +2450,246 @@ mod tests {
             banned_endpoints(vec![(9, BadData::MalformedMessage)], &eps).is_empty(),
             "a slot that never connected has no endpoint"
         );
+    }
+
+    // ----------------------------------------------------------------
+    // P4-A6-F1 — batch-boundary regression (the P4-A6-R reviewer's repro)
+    // ----------------------------------------------------------------
+
+    use crate::bloom::BloomFilter;
+    use crate::scan::{PeerError, ScanMessage};
+    use rand::SeedableRng;
+    use rl_p2p::MerkleBlock;
+    use rl_p2p::pmt::PartialMerkleTree as WirePmt;
+    use rl_primitives::encoding::{Decoder, Encoder};
+    use rl_primitives::hash::Hash160;
+    use rl_primitives::merkle::{PartialMerkleTree, merkle_root};
+    use rl_primitives::tx::RawTx;
+    use rl_primitives::{Decodable, Encodable};
+
+    /// Deterministic test tx (distinct `nlocktime` => distinct txid).
+    fn repro_make_tx(seed: u32) -> RawTx {
+        RawTx {
+            version: 3,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            nlocktime: seed,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    /// One deterministic block: 2 txs, valid merkle root, distinct header.
+    #[derive(Clone)]
+    struct ReproBlock {
+        header: BlockHeader,
+        ids: Vec<Hash256>,
+    }
+
+    /// `n` blocks at dat heights `1..=n`.
+    fn repro_build_chain(n: u64) -> Vec<ReproBlock> {
+        let mut prev = Hash256::ZERO;
+        let mut blocks = Vec::with_capacity(n as usize);
+        for h in 0..n {
+            let txs: Vec<RawTx> = (0..2u32)
+                .map(|i| repro_make_tx((h as u32) * 1000 + i))
+                .collect();
+            let ids: Vec<Hash256> = txs.iter().map(|t| t.txid()).collect();
+            let header = BlockHeader {
+                version: 3,
+                prev_block: prev,
+                merkle_root: merkle_root(&ids),
+                time: 1_700_000_000 + h as u32,
+                bits: 0x1d00_ffff,
+                nonce: h as u32,
+            };
+            prev = header.hash();
+            blocks.push(ReproBlock { header, ids });
+        }
+        blocks
+    }
+
+    /// The 80-byte wire encoding of a header.
+    fn repro_header_bytes(h: &BlockHeader) -> [u8; 80] {
+        let mut e = Encoder::new();
+        h.encode(&mut e).unwrap();
+        let v = e.finish();
+        assert_eq!(v.len(), 80, "header must encode to 80 bytes");
+        let mut out = [0u8; 80];
+        out.copy_from_slice(&v);
+        out
+    }
+
+    /// A BIP37 merkleblock for `b` matching nothing (the boundary test
+    /// counts progress, not deliveries).
+    fn repro_merkleblock(b: &ReproBlock) -> MerkleBlock {
+        let mask = vec![false; b.ids.len()];
+        let pmt = PartialMerkleTree::build(&b.ids, &mask);
+        let mut e = Encoder::new();
+        pmt.encode(&mut e).unwrap();
+        let raw = e.finish();
+        let mut d = Decoder::new(&raw);
+        MerkleBlock {
+            header: repro_header_bytes(&b.header),
+            mtree: WirePmt::decode(&mut d).unwrap(),
+        }
+    }
+
+    /// Scripted peer that SERVES the whole chain on demand: every
+    /// `request_filtered_blocks` answer is built from the chain the peer
+    /// holds (dense dat heights `1..=blocks.len()`). Unlike a pre-queued
+    /// peer it never drains mid-scan — a real scan peer keeps answering
+    /// for the life of the session, including the defence pass's
+    /// re-request of its window — so it reports `exhausted() == false`
+    /// forever (a drained queue would zero the live-peer count exactly
+    /// at the 500-block reload that lands on block 5000 and fail the
+    /// scan).
+    struct AutoPeer {
+        blocks: Vec<ReproBlock>,
+        pending: std::collections::VecDeque<ScanMessage>,
+    }
+
+    impl AutoPeer {
+        fn new(blocks: Vec<ReproBlock>) -> Self {
+            Self {
+                blocks,
+                pending: std::collections::VecDeque::new(),
+            }
+        }
+
+        /// One merkleblock per requested height (the chain is dense from
+        /// height 1, so the block index is `height - 1`).
+        fn serve(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            for &h in heights {
+                let Some(b) = self.blocks.get((h - 1) as usize) else {
+                    return Err(PeerError::Failed(format!(
+                        "auto peer asked for height {h} it does not hold"
+                    )));
+                };
+                self.pending
+                    .push_back(ScanMessage::MerkleBlock(repro_merkleblock(b)));
+            }
+            Ok(())
+        }
+    }
+
+    impl ScanPeer for AutoPeer {
+        fn load_filter(&mut self, _filter: &BloomFilter) -> Result<(), PeerError> {
+            Ok(())
+        }
+
+        fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            self.serve(heights)
+        }
+
+        fn request_txs(&mut self, _txids: &[Hash256]) -> Result<(), PeerError> {
+            // Nothing matches the filter (no watched material in the
+            // chain), so no re-requests happen.
+            Ok(())
+        }
+
+        fn add_elements(&mut self, _items: &[Vec<u8>]) -> Result<(), PeerError> {
+            Ok(())
+        }
+
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            self.pending.pop_front()
+        }
+
+        /// Always able to serve another request (a live TCP peer stays
+        /// up for the whole session; see the struct's doc).
+        fn exhausted(&self) -> bool {
+            false
+        }
+    }
+
+    /// P4-A6-F1: each open batch spans its own [`SCAN_BATCH_BLOCKS`]
+    /// blocks. Drive a real streaming session over a 5,000-block chain
+    /// and record every `drive_batch` result.
+    ///
+    /// By design (SCAN_BATCH_BLOCKS = 2,000) the batches are
+    /// 2000 / 2000 / 1000 — exactly three calls, then `done`. Before the
+    /// fix, `close_batch` advanced `next_start` but never `batch_base`,
+    /// so every call after the first saw
+    /// `frontier - batch_base + 1 >= SCAN_BATCH_BLOCKS` already true at
+    /// entry and returned after ONE `step()` — 5,001 per-round batches
+    /// instead of 3 (the P4-A6-R finding; each one is a
+    /// `persist_scanned_height` write in rl-core).
+    #[test]
+    fn batches_span_their_own_2000_blocks() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4a6f1-batch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let blocks = repro_build_chain(5000); // dat heights 1..=5000
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        assert_eq!(store.dat.tip_height(), Some(5000));
+        let watch = WatchSet {
+            hash160s: vec![Hash160::from_stored([9u8; 20])],
+            outpoints: Vec::new(),
+        };
+        let peers: Vec<Box<dyn ScanPeer>> = vec![
+            Box::new(AutoPeer::new(blocks.clone())),
+            Box::new(AutoPeer::new(blocks.clone())),
+        ];
+        let scanner = Scanner::new(
+            StoreHeaders { store },
+            peers,
+            watch.clone(),
+            [9u8; 32], // partition key: any 32 bytes (boundary, not secrecy)
+            StdRng::seed_from_u64(1),
+            Box::new(|| 1_700_000_000),
+            1,
+        )
+        .unwrap();
+        let net = LiveNet::new(Chain::Regtest, &dir, vec![("127.0.0.1".to_string(), 22)]).unwrap();
+        let mut sess = ScanSession {
+            store_dir: dir.clone(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: watch.clone(),
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: std::collections::HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+        };
+
+        let mut batches = Vec::new();
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 10_000, "scan did not finish");
+            let b = net.drive_batch(&mut sess).unwrap();
+            batches.push(b.clone());
+            if b.done {
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Design: 5000 blocks / 2000-per-batch => exactly 3 calls
+        // (2000, 4000, 5000), the last `done`.
+        assert_eq!(
+            batches.len(),
+            3,
+            "expected exactly 3 batch calls, got {} (per-round batches?)",
+            batches.len()
+        );
+        assert_eq!(
+            batches.iter().map(|b| b.scanned).collect::<Vec<_>>(),
+            vec![2000, 4000, 5000],
+            "batch 2 should cover 2001..=4000 and batch 3 4001..=5000"
+        );
+        assert!(batches[2].done, "the last batch ends the scan");
+        assert!(!batches[0].done && !batches[1].done);
     }
 }

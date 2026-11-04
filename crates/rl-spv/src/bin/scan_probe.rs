@@ -1116,13 +1116,20 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     }
     let total_real: u64 = latest_per_peer.values().map(|(r, _)| *r as u64).sum();
     let mut fp_by_peer: BTreeMap<usize, u64> = BTreeMap::new();
-    for (txid, _, _, _) in &txs {
-        let Some(p) = scanner.delivered_peer(txid) else {
+    // P4-A6-F1: the probe's bounded sink (P4-A6-1) holds no `txs` vector —
+    // the FP census rows are the delivered false-positive population, and
+    // the scanner attributes each to the peer whose filter matched it.
+    for row in &fp_txs {
+        let Some(hex) = row["txid"].as_str() else {
             continue;
         };
-        if fp_set.contains(txid) {
-            *fp_by_peer.entry(p).or_insert(0) += 1;
-        }
+        let Ok(txid) = Hash256::from_display_hex(hex) else {
+            continue;
+        };
+        let Some(p) = scanner.delivered_peer(&txid) else {
+            continue;
+        };
+        *fp_by_peer.entry(p).or_insert(0) += 1;
     }
     let per_peer: Vec<serde_json::Value> = latest_per_peer
         .iter()
