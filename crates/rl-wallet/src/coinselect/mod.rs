@@ -29,8 +29,20 @@
 //! P2PKH size estimate is 148 B per input, 34 B per output, 10 B overhead.
 //! The sat/vB ↔ sat/kB (×1,000) conversion happens in exactly one place:
 //! [`fee_for_size`].
+//!
+//! [`select_asset`] (spec 06 §3.6) picks the asset coins for a transfer:
+//! only coins of the exact asset id, fungible coins largest-first with the
+//! surplus as asset change to a fresh internal address, unique assets an
+//! exact whole-coin id match (a range is never split). Asset change is
+//! never dust — Core's dust policy exempts asset outputs — so any positive
+//! surplus is emitted.
 
-use rl_primitives::tx::OutPoint;
+use std::cmp::Reverse;
+
+use rl_primitives::address::Address;
+use rl_primitives::network::Params;
+use rl_primitives::script::Script;
+use rl_primitives::tx::{AssetTransfer, OutPoint};
 
 use crate::ledger::{
     FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus, UtxoView,
@@ -261,6 +273,48 @@ pub enum SelectError {
     OvershootWithoutChange {
         /// The overshoot in satoshi (always ≥ [`DUST_P2PKH`]).
         excess_sat: u64,
+    },
+    /// An asset send target is not a positive whole number of base units,
+    /// or — for a unique asset — not a whole number of ids (`COIN` base
+    /// units per id, spec 06 §3.6).
+    #[error("invalid asset send target: {target} base units")]
+    InvalidTarget {
+        /// The rejected target in base units.
+        target: i64,
+    },
+    /// No selectable coin of the asset exists at all.
+    #[error("no selectable coins for asset {asset_id}")]
+    NoCoins {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
+    /// No subset of the asset's selectable coins covers the target amount
+    /// (fungible assets — the surplus would have been change).
+    #[error(
+        "insufficient asset funds: {asset_id} requires {required} base units, {available} available"
+    )]
+    AssetInsufficient {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// The requested amount in base units.
+        required: i64,
+        /// Total amount of the selectable coins in base units.
+        available: i64,
+    },
+    /// No subset of the unique-asset coins matches the requested ids
+    /// exactly: raptor-lite spends unique coins whole (never splits a
+    /// coin's id range), so a non-matching send is refused rather than
+    /// minting change ranges.
+    #[error(
+        "no exact unique-id match for {asset_id}: need {target} base units, {available} available"
+    )]
+    UniqueInsufficient {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// The requested amount in base units (a multiple of COIN).
+        target: i64,
+        /// Total id count of the selectable unique coins, in base units.
+        available: i64,
     },
 }
 
@@ -612,4 +666,327 @@ fn largest_first(
             }
         }
     }
+}
+
+// ── Asset coin selection (spec 06 §3.6) ────────────────────────────────────
+
+/// Base units per whole asset coin — Core's `COIN`. A unique asset's
+/// `nAmount` counts its ids as `nAmount / COIN` (spec 06 §3.6: the range is
+/// `[uniqueId, uniqueId + nAmount/COIN)`).
+pub const ASSET_COIN: i64 = 100_000_000;
+
+/// An asset-transfer coin offered to [`select_asset`] — one ledger `utxos`
+/// row with `FLAG_ASSET`: outpoint + the coin's full `CAssetTransfer`
+/// (asset id, amount in base units, and the first unique id for unique
+/// assets) plus spendability state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetCoin {
+    /// The output being spent.
+    pub outpoint: OutPoint,
+    /// The coin's full on-chain script (the 25-byte P2PKH prefix plus the
+    /// `OP_ASSET_ID` payload) — carried straight into
+    /// [`crate::builder::SpendInput::prev_script`].
+    pub prev_script: Vec<u8>,
+    /// The asset id (txid hex, display order, of the creating NewAsset tx).
+    pub asset_id: String,
+    /// Whether the asset is unique (NFT-like; each unit is an id).
+    pub is_unique: bool,
+    /// The first unique id held (present iff `is_unique`; the range is
+    /// `[unique_id, unique_id + amount / ASSET_COIN)`).
+    pub unique_id: Option<u64>,
+    /// The held amount in base units (always ≥ 0 in the ledger).
+    pub amount: i64,
+    /// State of the creating tx (PLAN §6.3).
+    pub status: TxStatus,
+    /// Ledger coin-flag bitmask (PLAN §6.3).
+    pub flags: u32,
+}
+
+impl AssetCoin {
+    /// Lift one ledger `utxos` row into an [`AssetCoin`], reconstructing the
+    /// coin's full script from its payee address and `CAssetTransfer` — the
+    /// ledger stores no scripts, but the asset script is fully determined
+    /// by them (spec 06 §3.6). `None` when the row is not an asset coin,
+    /// its address is not a P2PKH of `params`, or the transfer's script
+    /// cannot be built (a PUSHDATA2-length id).
+    pub fn from_view(view: &UtxoView, params: &Params) -> Option<Self> {
+        if view.flags & FLAG_ASSET == 0 {
+            return None;
+        }
+        let asset_id = view.asset_id.as_deref()?;
+        let amount = view.asset_amount?;
+        let transfer = AssetTransfer {
+            asset_id: asset_id.to_string(),
+            is_unique: view.asset_unique_id.is_some(),
+            unique_id: view.asset_unique_id,
+            amount,
+        };
+        let Address::P2pkh(hash) = Address::parse(&view.address, params).ok()? else {
+            return None;
+        };
+        let script = Script::p2pkh_asset_transfer(hash, &transfer)
+            .ok()?
+            .as_bytes()
+            .to_vec();
+        Some(Self {
+            outpoint: OutPoint {
+                txid: view.txid,
+                vout: view.vout,
+            },
+            prev_script: script,
+            asset_id: asset_id.to_string(),
+            is_unique: transfer.is_unique,
+            unique_id: transfer.unique_id,
+            amount,
+            status: view.status,
+            flags: view.flags,
+        })
+    }
+
+    /// The coin is eligible for asset selection: the creating tx is live
+    /// (the same rule as [`Coin::is_spendable`]) and it is not frozen. The
+    /// `Asset` flag is required, so an asset coin can never leak into RTM
+    /// selection (and [`Coin::is_spendable`] excludes it in the other
+    /// direction).
+    pub fn is_selectable(&self) -> bool {
+        matches!(
+            self.status,
+            TxStatus::Pending | TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final
+        ) && self.flags & FLAG_ASSET != 0
+            && self.flags & FLAG_FROZEN == 0
+    }
+
+    /// The number of unique ids held (`amount / ASSET_COIN`; 0 for
+    /// fungible coins).
+    #[inline]
+    pub fn unique_count(&self) -> i64 {
+        i64::from(self.is_unique) * self.amount / ASSET_COIN
+    }
+}
+
+/// The result of [`select_asset`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetSelection {
+    /// The selected asset coins, in input order (largest first for
+    /// fungible; unique-id ascending for unique).
+    pub coins: Vec<AssetCoin>,
+    /// Total input amount in base units (Σ `coin.amount`).
+    pub inputs_amount: i64,
+    /// The change amount in base units: `inputs_amount − target`. 0 means
+    /// no asset change output (always 0 for unique assets — the send is an
+    /// exact id match).
+    pub change_amount: i64,
+    /// The internal-chain index the change output goes to — the caller's
+    /// `GapPolicy::next_address_index(true)`; `None` when
+    /// `change_amount == 0`.
+    pub change_index: Option<u32>,
+}
+
+/// Select asset coins to send `target` base units of `asset_id`
+/// (spec 06 §3.6).
+///
+/// Only selectable coins of the exact asset id are considered — another
+/// asset's coins can never satisfy this asset's sum rule
+/// (`checkAssetsOutputs`, spec 06 §3.6).
+///
+/// **Fungible assets**: coins are taken largest-first until the sum covers
+/// `target`; the surplus becomes asset change and goes to a fresh internal
+/// address (the caller's `GapPolicy::next_address_index(true)` as
+/// `change`). With `change == None` a positive surplus has nowhere to go
+/// ([`SelectError::OvershootWithoutChange`]). Asset change is never dust —
+/// Core's dust policy exempts asset outputs (policy.cpp @458a069), so any
+/// positive surplus is emitted.
+///
+/// **Unique assets**: the send is an *exact* id match — a subset whose ids
+/// sum to exactly `target / ASSET_COIN`. `target` must be a whole multiple
+/// of [`ASSET_COIN`]. raptor-lite spends unique coins whole (never splits a
+/// coin's id range), so a non-matching send is refused with
+/// [`SelectError::UniqueInsufficient`] rather than minting change ranges.
+/// (Core's wallet does split ranges — a deliberate stricter choice: the
+/// sum and range rules of `checkAssetsOutputs` hold either way.)
+pub fn select_asset(
+    coins: &[AssetCoin],
+    asset_id: &str,
+    target: i64,
+    change: Option<u32>,
+) -> Result<AssetSelection, SelectError> {
+    if target <= 0 {
+        return Err(SelectError::InvalidTarget { target });
+    }
+    let mine: Vec<AssetCoin> = coins
+        .iter()
+        .filter(|c| c.is_selectable() && c.asset_id == asset_id)
+        .cloned()
+        .collect();
+    if mine.is_empty() {
+        return Err(SelectError::NoCoins {
+            asset_id: asset_id.to_string(),
+        });
+    }
+    if mine.iter().any(|c| c.is_unique) {
+        select_asset_unique(mine, asset_id, target, change)
+    } else {
+        select_asset_fungible(mine, asset_id, target, change)
+    }
+}
+
+/// Largest-first cover of `target`; the surplus becomes asset change.
+fn select_asset_fungible(
+    mut coins: Vec<AssetCoin>,
+    asset_id: &str,
+    target: i64,
+    change: Option<u32>,
+) -> Result<AssetSelection, SelectError> {
+    let available: i64 = coins.iter().map(|c| c.amount).sum();
+    if available < target {
+        return Err(SelectError::AssetInsufficient {
+            asset_id: asset_id.to_string(),
+            required: target,
+            available,
+        });
+    }
+    coins.sort_by_key(|c| Reverse(c.amount));
+    let mut picked: Vec<AssetCoin> = Vec::new();
+    let mut sum = 0i64;
+    for coin in coins {
+        if sum >= target {
+            break;
+        }
+        let amount = coin.amount;
+        picked.push(coin);
+        sum += amount;
+    }
+    let excess = sum - target;
+    match change {
+        Some(idx) => Ok(AssetSelection {
+            coins: picked,
+            inputs_amount: sum,
+            change_amount: excess,
+            change_index: (excess > 0).then_some(idx),
+        }),
+        None => {
+            if excess > 0 {
+                return Err(SelectError::OvershootWithoutChange {
+                    excess_sat: excess as u64,
+                });
+            }
+            Ok(AssetSelection {
+                coins: picked,
+                inputs_amount: sum,
+                change_amount: 0,
+                change_index: None,
+            })
+        }
+    }
+}
+
+/// Exact subset-sum of unique-id counts to `target / ASSET_COIN`.
+fn select_asset_unique(
+    coins: Vec<AssetCoin>,
+    asset_id: &str,
+    target: i64,
+    change: Option<u32>,
+) -> Result<AssetSelection, SelectError> {
+    if target % ASSET_COIN != 0 || target / ASSET_COIN <= 0 {
+        return Err(SelectError::InvalidTarget { target });
+    }
+    let need = (target / ASSET_COIN) as usize;
+    let available: i64 = coins.iter().map(|c| c.unique_count()).sum();
+    // Dynamic programming over id counts: `dp[s]` records the coin that
+    // first reached sum `s` (its predecessor is `dp[s - count]`, or the
+    // coin alone when `s == count`). Counts larger than `need` can never
+    // join an exact match — a coin's range is not split.
+    let counts: Vec<usize> = coins.iter().map(|c| c.unique_count() as usize).collect();
+    let mut dp: Vec<Option<usize>> = vec![None; need + 1];
+    for (i, &count) in counts.iter().enumerate() {
+        if count == 0 || count > need {
+            continue;
+        }
+        for s in (count..=need).rev() {
+            if dp[s].is_none() && (s == count || dp[s - count].is_some()) {
+                dp[s] = Some(i);
+            }
+        }
+    }
+    let Some(lead) = dp[need] else {
+        return Err(SelectError::UniqueInsufficient {
+            asset_id: asset_id.to_string(),
+            target,
+            available,
+        });
+    };
+    let mut picked: Vec<AssetCoin> = Vec::new();
+    // Walk the recorded chain back to zero. `lead` is the coin that
+    // completed `need`; its predecessor (if any) is `dp[need - count]` —
+    // connected by construction, because `dp[s]` was only ever set from a
+    // reachable `s - count` (or `s == count`, the zero base).
+    let mut s = need;
+    let mut i = lead;
+    loop {
+        let count = counts[i];
+        picked.push(coins[i].clone());
+        if s == count {
+            break; // this coin starts the chain at zero
+        }
+        s -= count;
+        let Some(next) = dp[s] else {
+            // Unreachable by construction; never panic in library code
+            // (AGENTS.md rule 5) — report the selection as unsatisfiable.
+            return Err(SelectError::UniqueInsufficient {
+                asset_id: asset_id.to_string(),
+                target,
+                available,
+            });
+        };
+        i = next;
+    }
+    picked.sort_by_key(|c| c.unique_id.unwrap_or(0));
+    let sum: i64 = picked.iter().map(|c| c.amount).sum();
+    debug_assert_eq!(sum, target, "exact match by construction");
+    let _ = change; // unique sends are exact — there is no change output
+    Ok(AssetSelection {
+        coins: picked,
+        inputs_amount: sum,
+        change_amount: 0,
+        change_index: None,
+    })
+}
+
+/// Combine adjacent unique id-ranges — a port of Core's
+/// `combineUniqueIdPairs` (src/assets/assets.cpp @458a069): repeatedly
+/// merge two ranges when one's start equals the other's end, until a fixed
+/// point. `checkAssetsOutputs` compares the COMBINED input and output
+/// ranges, so `[5,7)` + `[7,9)` ≡ `[5,9)`.
+pub fn combine_unique_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut tmp = std::mem::take(&mut ranges);
+        let mut next: Vec<(u64, u64)> = Vec::new();
+        while let Some(entry) = tmp.pop() {
+            if merge_range_entry(entry, &mut next) {
+                changed = true;
+            } else {
+                next.push(entry);
+            }
+        }
+        ranges = next;
+    }
+    ranges
+}
+
+/// One pass of the merge: fold `entry` into `ranges` when it touches an
+/// existing range (Core `combineEntry`).
+fn merge_range_entry(entry: (u64, u64), ranges: &mut [(u64, u64)]) -> bool {
+    for r in ranges.iter_mut() {
+        if r.0 == entry.1 {
+            r.0 = entry.0;
+            return true;
+        }
+        if r.1 == entry.0 {
+            r.1 = entry.1;
+            return true;
+        }
+    }
+    false
 }

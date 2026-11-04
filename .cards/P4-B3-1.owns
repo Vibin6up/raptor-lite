@@ -1,0 +1,9 @@
+# P4-B3-1 — asset send: selection and builder (spec 06 §3.6, §6.8)
+
+crates/rl-primitives/src/script.rs
+crates/rl-wallet/src/builder/**
+crates/rl-wallet/src/coinselect/**
+crates/rl-wallet/tests/asset_build.rs
+RETRY-NOTES-p4-asset-send.md
+# the owns file itself (P0-01 precedent):
+.cards/P4-B3-1.owns

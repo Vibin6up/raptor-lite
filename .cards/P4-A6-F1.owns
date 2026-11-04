@@ -1,0 +1,17 @@
+# P4-A6-F1 — scan batches: each batch spans its own 2,000 blocks
+# Owns per the card body (live/mod.rs fix + regression test), plus the
+# merge-resolution file (A2-4's per-peer FP stats re-based onto A6-1's
+# bounded probe sink).
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/scan_probe.rs
+RETRY-NOTES-p4-scan.md
+.cards/P4-A6-F1.*
+# Shared-branch group gate: P4-A6-1 (3cb36b5e) and P4-A6-2 (58d85522) are
+# not yet merged into main, so this branch's diff vs the merge base
+# (44981b6e) carries their files — the parent cards' owns, listed here so
+# the group gate passes (P4-A6-2 / P3-B1 group-gate precedent).
+.cards/P4-A6-1.owns
+.cards/P4-A6-2.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-core/tests/live_scan.rs
