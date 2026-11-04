@@ -8,9 +8,12 @@
 //! 1. Fresh wallet; `receive` → `fund` 10 RTM (full mode: IS-locked) →
 //!    `sync`; the confirmed RTM balance is 10 RTM.
 //! 2. The harness creates a FUNGIBLE asset (decimals 4) and a UNIQUE
-//!    (`--nft`) asset, mints each, and sends both to the wallet address.
-//!    Each step is mined by the faucet (`mine_until_confirmed` inside the
-//!    verb); the wallet learns the asset coins on the next `sync`.
+//!    (`--nft`) asset, mints each, and sends both to the wallet address —
+//!    the unique send in TWO quantities (99, then 1) so the wallet ends
+//!    with whole-coin ranges [0,99) + [99,100) (the P4-B3-2 exact-id rule
+//!    spends unique coins whole). Each step is mined by the faucet
+//!    (`mine_until_confirmed` inside the verb); the wallet learns the
+//!    asset coins on the next `sync`.
 //! 3. `assets --json` reports exactly two assets — matched by the creation
 //!    txid (`asset_id` is the create txid, cf. `rl-primitives::script.rs`
 //!    `VECTOR_ASSET_ID`) — with the right base-unit amounts and unique-id
@@ -20,6 +23,14 @@
 //! 4. The RTM balance is unchanged by the asset receives: asset outputs
 //!    carry 0 RTM and the special-tx fee is paid by the faucet, so the
 //!    confirmed RTM stays at the 10 RTM fund.
+//! 5. Verified-metadata rows land for both assets (P4-A3's rung 2 is
+//!    mainnet-only — no regtest Electrum — so the test writes the same
+//!    `verified` rows the resolver would), then `asset send` (P4-B3-2):
+//!    an over-decimal amount is refused locally; part of the fungible
+//!    (5.5) and one unique id (99) go to a node address via
+//!    `asset send --yes`; the node mines and accepts both, and our
+//!    balances drop by exactly that (fungible 2.55e9 → 2.0e9 base;
+//!    unique 1e10 → 9.9e9 base, range [0,99)).
 //!
 //! Harness resolution and the skip-if-no-harness contract mirror
 //! `e2e_regtest.rs`: `$RL_REGTEST_ENV` if set, else the harness default
@@ -419,6 +430,101 @@ fn send_asset(asset_id: &str, qty: &str, addr: &str) -> String {
     parse_txid(&out)
 }
 
+/// Write a `verified` `asset_meta` row into the wallet DB (python3 + its
+/// stdlib sqlite3 — the rl-cli test crate has no rusqlite dep). Mirrors
+/// what P4-A3's resolver rung 2 writes; rung 2 needs mainnet Electrum + a
+/// header proof, which a regtest harness cannot provide. Runs only while
+/// no rl-cli process holds the DB open.
+fn seed_verified_meta(dir: &str, asset_id: &str, name: &str, decimals: u8, unique: bool) {
+    let db = format!("{dir}/regtest/wallets/main.sqlite");
+    // The values ride argv, not the script text: the asset id and name come
+    // from RPC output, and passing them as arguments keeps every quote out
+    // of the embedded Python one-liner.
+    let script = r#"
+import sqlite3, sys
+db, aid, name, dec, uniq = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+conn = sqlite3.connect(db)
+sql = (
+    "INSERT INTO asset_meta (asset_id, name, decimals, is_unique, reference_hash, source) "
+    "VALUES (?, ?, ?, ?, '', 'verified') ON CONFLICT (asset_id) DO UPDATE SET "
+    "name = excluded.name, decimals = excluded.decimals, "
+    "is_unique = excluded.is_unique, source = excluded.source"
+)
+conn.execute(sql, (aid, name, dec, uniq))
+conn.commit()
+conn.close()
+"#;
+    let out = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&db)
+        .arg(asset_id)
+        .arg(name)
+        .arg(decimals.to_string())
+        .arg(i64::from(unique).to_string())
+        .output()
+        .unwrap_or_else(|e| panic!("python3 not available for the asset_meta seed: {e}"));
+    assert!(
+        out.status.success(),
+        "asset_meta seed failed (db {db}):\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `rl-cli asset send … --yes --json` → the Output (stdout carries
+/// `{"ok":true,"draft":…,"confirmed":true,"txid":"…"}`).
+fn asset_send(
+    dir: &str,
+    endpoints: &str,
+    asset: &str,
+    to: &str,
+    amount: &str,
+    extra: &[&str],
+) -> std::process::Output {
+    let mut args: Vec<&str> = vec![
+        "asset",
+        "send",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--connect",
+        endpoints,
+        "--asset",
+        asset,
+        "--to",
+        to,
+        "--amount",
+        amount,
+    ];
+    args.extend_from_slice(extra);
+    args.extend_from_slice(&["--password", PASSWORD, "--yes", "--json"]);
+    let out = cli(&args);
+    assert!(
+        out.status.success(),
+        "asset send failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// `getrawtransaction <txid> 1` on `node` — the mined, verbose tx.
+fn mined_tx(node: &Node, txid: &str) -> Value {
+    let v = rpc(node, "getrawtransaction", json!([txid, 1]))
+        .unwrap_or_else(|e| panic!("getrawtransaction {txid}: {e}"));
+    assert!(
+        v["confirmations"].as_u64().unwrap_or(0) >= 1,
+        "tx {txid} must be mined: {v}"
+    );
+    assert_eq!(
+        v["vin"].as_array().map(|a| a.len()),
+        Some(2),
+        "the send spends one asset coin + one RTM fee coin: {v}"
+    );
+    v
+}
+
 /// Parse `fund ok txid=<64hex> instantlock=<bool>` from the verb stdout.
 fn parse_fund(out: &str) -> (String, bool) {
     let line = out
@@ -521,14 +627,28 @@ fn e2e_assets_flow() {
     send_asset(&fungible_id, "25.5", &addr);
     sync(dir, &endpoints);
 
-    // --- 3. unique asset: create (--nft) → mint → send 100 -----------------
+    // --- 3. unique asset: create (--nft) → mint → send 99 + send 1 --------
+    // The unique send in TWO quantities (99, then 1): the wallet ends with
+    // whole-coin ranges [0,99) + [99,100), so the P4-B3-2 exact-id send can
+    // spend coin [99,100) whole — unique ids are never split across a send.
     println!("[e2e-assets] creating + minting + sending the unique asset {unique_name}");
     let unique_id = create_asset(&unique_name, &["--nft"]);
     mint_asset(&unique_id);
-    send_asset(&unique_id, "100", &addr);
+    send_asset(&unique_id, "99", &addr);
+    send_asset(&unique_id, "1", &addr);
     sync(dir, &endpoints);
 
-    // --- 4. `assets --json`: two assets, right amounts + ranges ------------
+    // --- 4. verified metadata rows for both assets --------------------------
+    // P4-A3's proven rung is mainnet-only (a regtest harness has no Electrum
+    // server), so the test writes the same `verified` rows the resolver's
+    // rung 2 would have written — direct SQL into the wallet DB while no
+    // rl-cli process holds it open. `draft_asset_send` refuses to spend an
+    // asset whose decimals are not verified (spec 06 §3.6), so without
+    // these rows every send below would be refused.
+    seed_verified_meta(dir, &fungible_id, &fungible_name, 4, false);
+    seed_verified_meta(dir, &unique_id, &unique_name, 2, true); // --nft → decimalpoint 2 (the verb default)
+
+    // --- 5. `assets --json`: two assets, right amounts + ranges ------------
     let assets = assets_list(dir);
     assert_eq!(assets.len(), 2, "exactly two assets held:\n{assets:?}");
 
@@ -546,6 +666,12 @@ fn e2e_assets_flow() {
         json!([]),
         "a fungible hold has no unique ranges: {fungible}"
     );
+    assert_eq!(
+        fungible["decimals"].as_u64(),
+        Some(4),
+        "the seeded verified row carries decimals 4: {fungible}"
+    );
+    assert_eq!(fungible["unique"].as_bool(), Some(false));
 
     let unique = assets
         .iter()
@@ -561,6 +687,12 @@ fn e2e_assets_flow() {
         json!([0, 100]),
         "the batch covers ids 0..100 (range [0,100)): {unique}"
     );
+    assert_eq!(
+        unique["decimals"].as_u64(),
+        Some(2),
+        "--nft mints at the verb's decimalpoint 2 default: {unique}"
+    );
+    assert_eq!(unique["unique"].as_bool(), Some(true));
 
     // --- 5. RTM balance unchanged by the asset receives --------------------
     assert_eq!(
@@ -569,7 +701,7 @@ fn e2e_assets_flow() {
         "asset outputs carry 0 RTM and the faucet pays the special fee — the wallet's confirmed RTM stays at the 10 RTM fund"
     );
 
-    // --- 6. human-readable `assets` names both assets ----------------------
+    // --- 7. human-readable `assets` names both assets ----------------------
     let out = cli(&["assets", "--data-dir", dir, "--network", "regtest"]);
     assert!(
         out.status.success(),
@@ -585,19 +717,120 @@ fn e2e_assets_flow() {
         stdout.contains(&unique_id),
         "unique id in human output:\n{stdout}"
     );
-    // Metadata is unresolved until P4-A3 (meta: None): decimals show
-    // "unknown" and amounts render as raw base units (not 25.5000).
+    // Metadata is resolved (step 4's verified rows): amounts render in the
+    // asset's decimals — 25.5 whole units at d=4, the 100-id batch at d=2.
     assert!(
-        stdout.contains("2550000000"),
-        "fungible amount (raw base) in human output:\n{stdout}"
+        stdout.contains("25.5000"),
+        "fungible amount (decimals 4) in human output:\n{stdout}"
     );
     assert!(
-        stdout.contains("10000000000"),
-        "unique amount (raw base) in human output:\n{stdout}"
+        stdout.contains("100.00"),
+        "unique amount (decimals 2) in human output:\n{stdout}"
     );
     assert!(
         stdout.contains("0-99"),
         "unique range 0-99 in human output:\n{stdout}"
+    );
+
+    // --- 8. `asset send`: over-decimals refused; fungible part + one unique id
+    // The node address is the recipient. Each send is broadcast (the node
+    // relays it), mined (consensus accepts it), and our balance drops by
+    // exactly the sent amount.
+    let node_addr = rpc(&nodes[0], "getnewaddress", json!([]))
+        .expect("node0 getnewaddress")
+        .as_str()
+        .expect("getnewaddress returns an address")
+        .to_string();
+
+    // 8a. An amount with more digits than the asset's decimals is refused
+    // locally — no network round trip, nothing broadcast.
+    let out = cli(&[
+        "asset",
+        "send",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--asset",
+        &fungible_id,
+        "--to",
+        &node_addr,
+        "--amount",
+        "1.23456", // decimals 4 → 6 fractional digits
+        "--password",
+        PASSWORD,
+    ]);
+    assert!(
+        !out.status.success(),
+        "over-decimals amount must be refused locally; stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("decimal places"),
+        "the refusal names the decimals gate:\n{err}"
+    );
+
+    // 8b. Part of the fungible asset (5.5 of 25.5).
+    let out = asset_send(dir, &endpoints, &fungible_id, &node_addr, "5.5", &[]);
+    let fungible_txid = json_stdout(&out)["txid"]
+        .as_str()
+        .unwrap_or_else(|| panic!("asset send json: {}", String::from_utf8_lossy(&out.stdout)))
+        .to_string();
+    mine(1);
+    sync(dir, &endpoints);
+    let assets = assets_list(dir);
+    let fungible = assets
+        .iter()
+        .find(|a| a["id"] == Value::String(fungible_id.clone()))
+        .unwrap_or_else(|| panic!("fungible asset after send:\n{assets:?}"));
+    assert_eq!(
+        fungible["amount_base"].as_i64(),
+        Some(2_000_000_000),
+        "25.5e9 − 5.5e9 = 2.0e9 base after the send: {fungible}"
+    );
+    // The node accepted the tx: mined with confirmations, asset output
+    // first (0 RTM), RTM change second.
+    let raw = mined_tx(&nodes[0], &fungible_txid);
+    assert!(
+        raw["vout"][0]["value"].as_f64() == Some(0.0),
+        "the asset payment output carries 0 RTM: {raw}"
+    );
+
+    // 8c. One unique id (99 — the wallet's whole [99,100) coin).
+    let out = asset_send(
+        dir,
+        &endpoints,
+        &unique_id,
+        &node_addr,
+        "1",
+        &["--unique-id", "99"],
+    );
+    let unique_txid = json_stdout(&out)["txid"]
+        .as_str()
+        .unwrap_or_else(|| panic!("asset send json: {}", String::from_utf8_lossy(&out.stdout)))
+        .to_string();
+    mine(1);
+    sync(dir, &endpoints);
+    let assets = assets_list(dir);
+    let unique = assets
+        .iter()
+        .find(|a| a["id"] == Value::String(unique_id.clone()))
+        .unwrap_or_else(|| panic!("unique asset after send:\n{assets:?}"));
+    assert_eq!(
+        unique["amount_base"].as_i64(),
+        Some(9_900_000_000),
+        "100 ids − 1 = 99 ids after the send: {unique}"
+    );
+    assert_eq!(
+        unique["unique_ids"].clone(),
+        json!([0, 99]),
+        "the remaining hold is ids 0..99: {unique}"
+    );
+    let raw = mined_tx(&nodes[0], &unique_txid);
+    assert!(
+        raw["vout"][0]["value"].as_f64() == Some(0.0),
+        "the asset payment output carries 0 RTM: {raw}"
     );
 
     // Leave the harness as found: full mode, a fresh chainlocked block.
