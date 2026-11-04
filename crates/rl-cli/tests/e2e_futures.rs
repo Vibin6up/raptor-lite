@@ -464,9 +464,9 @@ fn faucet_balance(nodes: &[Node]) -> f64 {
 fn node_futures_fee_rt(nodes: &[Node]) -> u32 {
     let v = rpc(&nodes[0], "spork", json!(["show"]))
         .expect("spork show on the controller");
-    let value = v["SPARK_22_SPECIAL_TX_FEE"]
+    let value = v["SPORK_22_SPECIAL_TX_FEE"]
         .as_i64()
-        .unwrap_or_else(|| panic!("spork show lacks SPARK_22_SPECIAL_TX_FEE: {v}"));
+        .unwrap_or_else(|| panic!("spork show lacks SPORK_22_SPECIAL_TX_FEE: {v}"));
     (value & 0xff) as u32
 }
 

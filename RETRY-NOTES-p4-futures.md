@@ -120,3 +120,8 @@ out: fund 230 + S3 (100+5+fee) ≈ 335 + misc. Fits.
   real; P4-B1-F1 fixes rl-wallet right after in THIS tree and also owns e2e_futures.rs.
   Finish as scoped; the commit body must name the explicit-input spend as the
   workaround F1 replaces with a normal send.
+- run3 (spork-id fix in): FAILED 87s at node_futures_fee_rt: MY OWN TYPO — the
+  helper looked up key "SPA**R**K_22_SPECIAL_TX_FEE" (A) but the node's key is
+  "SPA**O**RK_22..." (O); od of the source vs the panic dump proves it. Fixed
+  run4 (verified DBG dump: key present, get() then matches). Never trust a
+  visual diff of SPARK/SPORK — byte-compare with od.
