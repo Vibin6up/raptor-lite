@@ -1,0 +1,28 @@
+# P4-B1-F5E — futures: the sync loop confirms hidden txs; the E2E spends
+# a matured future
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_futures.rs
+# Scope add (disclosed in commit + card comment): read-only CLI commands
+# (future list, ...) compute countdowns from the event-bus tip, which is
+# 0 in processes that don't wire the live side. Seed it from the wallet's
+# persisted ledger.tip_height so the display agrees with the ledger's
+# maturity rule. No api.rs change (frozen surface untouched), no new deps.
+crates/rl-core/src/events.rs
+crates/rl-core/src/core.rs
+RETRY-NOTES-p4-hidden-tx.md
+.cards/P4-B1-F5E.*
+# Predecessor P4-B1-F5 files (merge-base main..HEAD includes F5's diff —
+# F5's review is not on main yet; same pattern as P4-B1-F5.owns kept F4's)
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-core/tests/hidden_catchup.rs
+.cards/P4-B1-F5.owns
+# Predecessor P4-B1-F4 files (ride on the branch until F4's review lands)
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/merkle.rs
+crates/rl-primitives/src/tx.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/full_block.rs
+docs/spec/ERRATA.md
+.cards/P4-B1-F4.owns
