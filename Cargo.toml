@@ -55,7 +55,10 @@ zeroize = "1.9"
 thiserror = "2"
 tracing = "0.1"
 serde = "1"
-reqwest = { version = "0.13", features = ["rustls", "socks"] }
+# P4-B4-1: `default-features = false` keeps reqwest's default `default-tls`
+# (native-tls/OpenSSL) out of the wallet build — only the allowlisted
+# rustls+socks stack compiles (rl-services is the first consumer).
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks"] }
 slint = "=1.18.1"
 slint-build = "=1.18.1"
 i-slint-backend-testing = "=1.18.1"

@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, Settings, TxStatus,
+    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, ServicesSettings, Settings,
+    TxStatus,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::encoding::{Encodable, Encoder};
@@ -511,6 +512,7 @@ async fn set_settings_round_trips_the_shared_table() {
     core.set_settings(Settings {
         fee_rate_sats_per_vb: Some(7),
         paranoid: true,
+        services: ServicesSettings::default(),
     })
     .await
     .unwrap_or_else(|e| panic!("set_settings: {e}"));
@@ -525,6 +527,33 @@ async fn set_settings_round_trips_the_shared_table() {
             db.settings_get("settings/paranoid").expect("read paranoid"),
             Some("1".into())
         );
+        // P4-B4-1 contract change: the five outbound-service settings land
+        // under settings/services/* (defaults here, from ServicesSettings::default()).
+        assert_eq!(
+            db.settings_get("settings/services/fiat_price")
+                .expect("read fiat_price"),
+            Some("1".into())
+        );
+        assert_eq!(
+            db.settings_get("settings/services/fiat_currency")
+                .expect("read fiat_currency"),
+            Some("usd".into())
+        );
+        assert_eq!(
+            db.settings_get("settings/services/update_check")
+                .expect("read update_check"),
+            Some("1".into())
+        );
+        assert_eq!(
+            db.settings_get("settings/services/ipfs_previews")
+                .expect("read ipfs_previews"),
+            Some("ask".into())
+        );
+        assert_eq!(
+            db.settings_get("settings/services/ipfs_gateway")
+                .expect("read ipfs_gateway"),
+            Some("https://ipfs.io".into())
+        );
     }
 
     // Clearing: fee back to the NORMAL preset (empty value = unset),
@@ -532,6 +561,7 @@ async fn set_settings_round_trips_the_shared_table() {
     core.set_settings(Settings {
         fee_rate_sats_per_vb: None,
         paranoid: false,
+        services: ServicesSettings::default(),
     })
     .await
     .unwrap_or_else(|e| panic!("set_settings: {e}"));
@@ -569,6 +599,7 @@ async fn queries_without_a_wallet_read_empty_and_write_typed() {
         .set_settings(Settings {
             fee_rate_sats_per_vb: Some(3),
             paranoid: true,
+            services: ServicesSettings::default(),
         })
         .await
     {

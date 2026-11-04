@@ -1,0 +1,15 @@
+# P4-B4-1 — rl-services: one HTTP client, SOCKS5, per-service settings
+# Card-body owns + the two files the contract change forces:
+#  - rl-core/Cargo.toml: the rl-core -> rl-services dep (PLAN §4.3 edge);
+#  - rl-core/tests/queries.rs: Settings literals gain the `services` field.
+crates/rl-services/**
+crates/rl-core/Cargo.toml
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/queries.rs
+Cargo.lock
+.cards/P4-B4-1.owns
+# reqwest is the first workspace consumer: pin default-features=false in the
+# workspace spec + mirror in the allowlist (keeps native-tls/OpenSSL out).
+Cargo.toml
+deps-allowlist.toml
