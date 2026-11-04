@@ -839,6 +839,15 @@ impl SpvRuntime {
                         pow_verified_through,
                         chainlocked_height: None,
                     };
+                    // P4-B1-F7 decision 1: by the time `headers()` returns
+                    // the side has stored the tip header — note its verified
+                    // time (the same hash check as the `Tip` arm) BEFORE the
+                    // ledger sees the tip. Without this only blocks carrying
+                    // a wallet tx ever get a recorded time, so a wallet with
+                    // no later activity never advances `effective_now` past
+                    // its newest wallet-relevant block and a time-only
+                    // future never unlocks — on mainnet too (F5E finding).
+                    self.note_verified_header_time(h.tip, h.hash)?;
                     self.apply_ledger(&LedgerEvent::Tip {
                         height: h.tip,
                         pow_verified_through,
@@ -2014,6 +2023,39 @@ impl SpvRuntime {
 
     // -- plumbing ------------------------------------------------------------
 
+    /// Each steady round notes the current tip's verified time in the
+    /// ledger if it isn't recorded yet (P4-B1-F7, decision 2): a `Tip`
+    /// whose stored header wasn't readable at event time (the dat row lags
+    /// the event — F5E's silent no-op) is caught on the next round, which
+    /// retries the store read through the hash-checked `note_verified_header_time`
+    /// (never trust an unverified header).
+    ///
+    /// Once the ledger holds the tip's height the round is a no-op — the
+    /// bounded `ledger.header_times` row ("height:time" pairs, ascending) is
+    /// read straight from the wallet's settings; a missing or unparseable
+    /// value counts as NOT recorded (record, don't skip — the safe
+    /// direction). No chain dir or ledger (standalone runtimes): no-op.
+    pub fn note_tip_time(&mut self) -> Result<(), CoreError> {
+        let already = self.ledger.as_ref().is_some_and(|ledger| {
+            let row = ledger
+                .db()
+                .conn()
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'ledger.header_times'",
+                    params![],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            row.is_some_and(|v| row_heights(&v).contains(&self.tip.height))
+        });
+        if already {
+            return Ok(());
+        }
+        self.note_verified_header_time(self.tip.height, self.tip.hash)
+    }
+
     /// Record the verified header time for `height` in the ledger (P4-B1-F2,
     /// decision 1): read the stored header at that height, and only when its
     /// hash equals `expected` (the event's block id — i.e. we actually
@@ -2474,6 +2516,36 @@ pub fn spv_tick() -> Result<Vec<Txid>, CoreError> {
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
         spv.tick()
     })
+}
+
+/// P4-B1-F7 decision 2: the steady-round tip-time retry — note the current
+/// tip's verified time in the ledger if it isn't recorded yet ([`SpvRuntime::note_tip_time`]).
+/// The sync loop runs it once per steady round: a `Tip` whose stored
+/// header lagged the event (a silent no-op at event time) is caught here
+/// on the next round. Best-effort at the call site: a warning, never fatal.
+pub fn spv_note_tip_time() -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.note_tip_time()
+    })
+}
+
+/// The heights a `ledger.header_times` settings value covers (comma-joined
+/// "height:time" pairs, ascending — the ledger's bounded storage row):
+/// unparseable pieces count as covering none, so a changed format degrades
+/// to "record again" (idempotent), never to "skip a needed record".
+fn row_heights(value: &str) -> Vec<u64> {
+    value
+        .split(',')
+        .filter_map(|pair| {
+            pair.split_once(':')
+                .and_then(|(h, _)| h.parse::<u64>().ok())
+        })
+        .collect()
 }
 
 /// P4-B1-F5 decision 3: the hidden-tx confirmation pass — an async step

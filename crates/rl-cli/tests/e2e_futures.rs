@@ -61,7 +61,13 @@
 //! clock) and `now` (`effective_now`) is the wall clock capped by the
 //! newest recorded header time — so on regtest the wallet follows the
 //! mocked chain clock (`setmocktime`) once a block with it is mined,
-//! agreeing with the node's `validateFutureCoin`. Scenario 2 pins the
+//! agreeing with the node's `validateFutureCoin`. P4-B1-F7 closes the
+//! remaining gap: the startup Headers phase notes the stored tip
+//! header's time and each steady round retries the read for a `Tip`
+//! whose dat row lagged the event — the tip's verified time reaches the
+//! ledger EVERY sync, so the wallet's clock advances with no wallet
+//! activity at all (a bare tip block suffices; scenario 5's trigger
+//! mine is EMPTY). Scenario 2 pins the
 //! NODE side of that agreement (`mocktime 601` + mine 1 matures the
 //! coin on the node: reject before, accept after); scenario 5 pins the
 //! wallet side of the whole agreement — the decode, the stability, and
@@ -1170,22 +1176,24 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
 /// block like scenario 4's; the lock has not fired then — the recorded
 /// header times end at the coin's own block. The trigger then fires on
 /// the MOCKED clock: `mocktime` advances the harness 700s past the
-/// coin's confirmed block, and a wallet-relevant block (a 1 RTM
-/// self-send) pins that time into the recorded header times — a bare
-/// tip block's recording is a silent no-op on this code path — so
-/// `effective_now` passes `confirmed_time + 600`, the coin becomes
-/// spendable with a null countdown, and the SAME normal `send` selects
-/// the future outpoint; the node accepts it (its `validateFutureCoin`
-/// agrees with the wallet's rule on the same clock). This harness's
-/// genesis clock sits years BELOW the real wall clock, so F2's
-/// `min(wall, recorded)` cap never binds and the mocked advance
-/// reaches the trigger. The trigger LOGIC itself — a restored
+/// coin's confirmed block and ONE EMPTY block is mined — no wallet
+/// activity. P4-B1-F7: the sync's startup Headers phase records the
+/// stored tip header's verified time (the tip's time reaches the ledger
+/// every sync; before that only a block carrying a wallet tx got its
+/// time recorded, so F5E had to mine a 1 RTM self-send to pin this
+/// advance), so `effective_now` passes `confirmed_time + 600`, the coin
+/// becomes spendable with a null countdown, and the SAME normal `send`
+/// selects the future outpoint; the node accepts it (its
+/// `validateFutureCoin` agrees with the wallet's rule on the same
+/// clock). This harness's genesis clock sits years BELOW the real wall
+/// clock, so F2's `min(wall, recorded)` cap never binds and the mocked
+/// advance reaches the trigger. The trigger LOGIC itself — a restored
 /// time-only future matures at the recorded header time, the wallet's
 /// clock follows `setmocktime`, a header ahead of the wall never
 /// unlocks early, and noted tips stay bounded — is pinned by
 /// `crates/rl-wallet/tests/future_spend.rs` and
-/// `crates/rl-core/tests/header_times.rs` (F2's unit tests), which run
-/// the exact ledger rules against scripted events.
+/// `crates/rl-core/tests/header_times.rs` (F2's + F7's unit tests),
+/// which run the exact ledger rules against scripted events.
 fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // Scenario 4's mature send proves selection of the locked coin by
     // spending ABOVE the confirmed headroom — which drains the wallet
@@ -1295,38 +1303,19 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     );
 
     // Fire the trigger on the MOCKED clock: `mocktime 700` targets the
-    // current tip (= the coin's confirmed block) plus 700s, then a
-    // WALLET-RELEVANT block must record that time — only a block
-    // carrying a wallet tx (or a hidden-catchup) gets its verified
-    // header time recorded; a bare tip block's recording is a silent
-    // no-op on this code path — so the 1 RTM self-send pins the
-    // advanced time into the recorded header times and `effective_now`
-    // passes `confirmed_time + 600`. This harness's genesis clock sits
-    // years below the wall, so F2's `min(wall, recorded)` cap never
-    // binds and the mocked advance reaches the trigger.
+    // current tip (= the coin's confirmed block) plus 700s, then mine
+    // ONE EMPTY block and sync — no wallet activity. P4-B1-F7: the
+    // sync's startup Headers phase records the stored tip header's
+    // verified time (the tip's time reaches the ledger every sync;
+    // before that only a block carrying a wallet tx got its time
+    // recorded, so F5E had to mine a 1 RTM self-send to pin this
+    // advance), so `effective_now` passes `confirmed_time + 600`. This
+    // harness's genesis clock sits years below the wall, so F2's
+    // `min(wall, recorded)` cap never binds and the mocked advance
+    // reaches the trigger.
     mocktime(700);
-    let v = cli_json_ok(&[
-        "send",
-        "--data-dir",
-        dir_a,
-        "--network",
-        "regtest",
-        &own_addr,
-        "1000000000", // 1 RTM back to itself — the clock trigger
-        "--password",
-        PASSWORD,
-        "--yes",
-        "--json",
-    ]);
-    let trigger_fee: u64 = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0)
-        + v["draft"]["special_fee_sats"].as_u64().unwrap_or(0);
-    let trigger_txid = v["txid"]
-        .as_str()
-        .expect("the trigger send returns a txid")
-        .to_string();
-    wait_mempool(nodes, &trigger_txid, "the S5 clock trigger");
-    wait_islock(nodes, &trigger_txid, "the S5 clock trigger");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    mine(1);
+    sync(dir_a, endpoints);
 
     // The time trigger fires: spendable with a null countdown — the
     // locked 10 RTM joins confirmed, nothing fabricated, nothing lost.
@@ -1343,8 +1332,8 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     );
     assert_eq!(
         balance_field(dir_a, "confirmed_sats"),
-        c0 + FUTURE_SATS - trigger_fee,
-        "the matured coin joins confirmed; the clock-trigger self-send nets only its fee (its 1 RTM output is confirmed in the same block): {}",
+        c0 + FUTURE_SATS,
+        "the matured coin joins confirmed; nothing was spent to fire the trigger: {}",
         balance(dir_a)
     );
 

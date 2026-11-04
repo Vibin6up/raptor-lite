@@ -1545,6 +1545,12 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
 /// and on every steady-state round, in exactly this order (the
 /// catch-up sits after `pump` and before `tick`).
 ///
+/// P4-B1-F7 decision 2: between `pump` and the catch-up the round also
+/// notes the current tip's verified time if it isn't recorded yet — a
+/// `Tip` whose stored header lagged the event records nothing at event
+/// time, and this retry catches it here (the startup Headers phase
+/// records the tip too).
+///
 /// Every step is best-effort: an error is a warning, never fatal. While
 /// the startup thread still holds the runtime out of the slot the steps
 /// fail and warn — the pass retries on the next round/sync, and a
@@ -1552,6 +1558,9 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
 fn steady_round(guard: &CoreGuard) {
     if let Err(e) = rl_core::spv_pump() {
         eprintln!("sync: pump: {e} (warning, continuing)");
+    }
+    if let Err(e) = rl_core::spv::spv_note_tip_time() {
+        eprintln!("sync: tip time: {e} (warning, continuing)");
     }
     if let Err(e) = guard.run(|_c, rt| rt.block_on(rl_core::spv::spv_catch_up_hidden())) {
         eprintln!("sync: hidden catch-up: {e} (warning, continuing)");
