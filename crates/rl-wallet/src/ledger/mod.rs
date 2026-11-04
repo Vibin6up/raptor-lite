@@ -52,6 +52,7 @@ mod error;
 
 pub use error::LedgerError;
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::Address;
@@ -269,7 +270,10 @@ impl UtxoView {
     }
 
     /// The coin is a type-7 payload's lock output (PLAN §3.5). Whether it is
-    /// spendable *now* depends on the triggers — see the Locked balance.
+    /// spendable *now* depends on the triggers — the same rule the Locked
+    /// balance and [`Ledger::selectable_utxos`] evaluate ([`future_mature`],
+    /// spec 05 §3.5): the flag stays set in storage; the selectable list
+    /// hands down a view with it cleared once the triggers have fired.
     pub fn is_future_locked(&self) -> bool {
         self.flags & FLAG_FUTURE_LOCKED != 0
     }
@@ -419,6 +423,8 @@ struct TxUpdate {
     status: TxStatus,
     height: Option<i64>,
     block_hash: Option<Vec<u8>>,
+    /// New `time` value; `None` keeps the stored one (unconfirmed paths).
+    time: Option<i64>,
     amount_in: u64,
     amount_out: u64,
     fee: u64,
@@ -631,12 +637,15 @@ impl Ledger {
         })
     }
 
-    /// Has a type-7 lock output (`row`) become spendable yet? A trigger
-    /// fires when EITHER passes (Core `validateFutureCoin`, PLAN §3.5):
-    /// `maturity >= 0 && tip - confirmedHeight >= maturity`, or
-    /// `lock_time >= 0 && now - confirmedBlockTime >= lock_time` (seconds);
-    /// `-1` disables a trigger. Unknown/unparseable payload stays locked
-    /// (conservative: Locked is a safe side).
+    /// Has a type-7 lock output (`row`) become spendable yet? Delegates to
+    /// [`future_mature`] — the one rule the balances and the selectable list
+    /// share (Core `validateFutureCoin`, spec 05 §3.5). The confirming block
+    /// time is the recorded header time when known (via
+    /// [`Ledger::note_header_times`]; it also lands in `transactions.time`
+    /// at mining), else the stored tx time; `now` is `effective_now` (the
+    /// wall clock capped by the newest recorded header time).
+    /// Unknown/unparseable payload stays locked (conservative: Locked is a
+    /// safe side).
     fn future_unlocked(&self, row: &UtxoView, conn: &Connection) -> Result<bool, LedgerError> {
         let Some(height) = row.height else {
             return Ok(false);
@@ -659,26 +668,22 @@ impl Ledger {
         else {
             return Ok(false);
         };
-        let mut unlocked = false;
-        if payload.maturity >= 0
-            && let Some(tip) = self.chain.tip_height
-        {
-            unlocked = tip.saturating_sub(height) >= payload.maturity as u64;
-        }
-        if !unlocked && payload.lock_time >= 0 {
-            let confirmed_at: Option<i64> = conn
-                .query_row(
-                    "SELECT time FROM transactions WHERE txid = ?1",
-                    params![row.txid.as_bytes().to_vec()],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(at) = confirmed_at {
-                let elapsed = now_secs().saturating_sub(at);
-                unlocked = elapsed >= payload.lock_time as i64;
-            }
-        }
-        Ok(unlocked)
+        let headers = load_header_times(conn)?;
+        let stored: Option<i64> = conn
+            .query_row(
+                "SELECT time FROM transactions WHERE txid = ?1",
+                params![row.txid.as_bytes().to_vec()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let confirmed_time = headers.get(&height).copied().or(stored);
+        Ok(future_mature(
+            &payload,
+            height,
+            self.chain.tip_height,
+            confirmed_time,
+            effective_now(&headers),
+        ))
     }
 
     /// The status of a tracked tx, if any.
@@ -737,9 +742,12 @@ impl Ledger {
     /// - `Confirmed`/`Final` — as now;
     /// - `Conflicted`/`Dropped` — never: terminal.
     ///
-    /// Coin flags (`frozen`, `immature`, `future-locked`, `asset`) are still
-    /// enforced by `Coin::is_spendable` inside selection; this filters state
-    /// and spend status only.
+    /// Coin flags (`frozen`, `immature`, `asset`) are still enforced by
+    /// `Coin::is_spendable` inside selection. A `future-locked` output is
+    /// evaluated here: it is listed once its triggers have fired — the SAME
+    /// rule the balances use (`Self::future_unlocked` / [`future_mature`],
+    /// spec 05 §3.5) — checked at the moment of listing, and the returned
+    /// view carries the flag cleared while the stored row is untouched.
     pub fn selectable_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         let conn = self.db.conn();
         let mut rows = Vec::new();
@@ -753,11 +761,47 @@ impl Ledger {
                 TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final => true,
                 TxStatus::Conflicted | TxStatus::Dropped => false,
             };
-            if keep {
+            if !keep {
+                continue;
+            }
+            if row.is_future_locked() && !self.future_unlocked(&row, conn)? {
+                continue;
+            }
+            if row.is_future_locked() {
+                // Matured lock output: hand down a view with the flag
+                // cleared (storage keeps it — maturity is recomputed live,
+                // PLAN §3.5).
+                let mut view = row;
+                view.flags &= !FLAG_FUTURE_LOCKED;
+                rows.push(view);
+            } else {
                 rows.push(row);
             }
         }
         Ok(rows)
+    }
+
+    /// Record verified header times (height, nTime) for the futures time
+    /// trigger (spec 05 §3.5): at [`LedgerEvent::Mined`] the confirming
+    /// block's recorded header time lands in `transactions.time` (the
+    /// column's documented contract) instead of the ingest wall clock, and
+    /// `now` is capped by the newest recorded header time
+    /// (`effective_now`) — so on regtest the wallet follows the mocked
+    /// chain clock (`setmocktime`) once a block with it is mined, agreeing
+    /// with the node's `validateFutureCoin`. Idempotent upsert per height;
+    /// entries above a reorg's fork point are pruned by [`LedgerEvent::Reorg`].
+    /// The SPV layer records headers as it verifies them; until then the
+    /// ledger behaves exactly as before (wall-clock time trigger).
+    pub fn note_header_times(&mut self, rows: &[(u64, i64)]) -> Result<(), LedgerError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let conn = self.db.conn();
+        let mut map = load_header_times(conn)?;
+        for (height, time) in rows {
+            map.insert(*height, *time);
+        }
+        save_header_times(conn, &map)
     }
 
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
@@ -940,6 +984,7 @@ impl Ledger {
                     status,
                     height: None,
                     block_hash: None,
+                    time: None,
                     amount_in,
                     amount_out,
                     fee,
@@ -995,6 +1040,7 @@ impl Ledger {
                         status,
                         height: None,
                         block_hash: None,
+                        time: None,
                         amount_in,
                         amount_out,
                         fee,
@@ -1046,6 +1092,11 @@ impl Ledger {
             return Ok(());
         }
         let (amount_in, amount_out, fee) = amounts_for(conn, tx)?;
+        // The confirming block's header time, when the SPV layer has
+        // recorded it — `transactions.time`'s documented value (spec 05
+        // §3.5 time trigger), else the ingest wall clock.
+        let header_times = load_header_times(conn)?;
+        let block_time = header_times.get(&height).copied();
         let bh = block_hash.as_bytes().to_vec();
         match &existing {
             None => {
@@ -1058,7 +1109,7 @@ impl Ledger {
                         status: TxStatus::Confirmed,
                         height: Some(height as i64),
                         block_hash: Some(bh.clone()),
-                        time: now,
+                        time: block_time.unwrap_or(now),
                         first_seen: now,
                         amount_in,
                         amount_out,
@@ -1082,6 +1133,7 @@ impl Ledger {
                         status: TxStatus::Confirmed,
                         height: Some(height as i64),
                         block_hash: Some(bh.clone()),
+                        time: block_time,
                         amount_in,
                         amount_out,
                         fee,
@@ -1098,6 +1150,7 @@ impl Ledger {
                         status: TxStatus::Confirmed,
                         height: Some(height as i64),
                         block_hash: Some(bh.clone()),
+                        time: block_time,
                         amount_in,
                         amount_out,
                         fee,
@@ -1242,6 +1295,13 @@ impl Ledger {
                 params![txid_bytes],
             )?;
         }
+
+        // 4b. Prune recorded header times above the fork point: they belong
+        //     to the abandoned branch, and their clock must not keep
+        //     `now` (and a time trigger) ahead of the new chain.
+        let mut header_times = load_header_times(conn)?;
+        header_times.retain(|&h, _| h <= fork_height);
+        save_header_times(conn, &header_times)?;
 
         // 5. Chain context: the new chain extends from the fork point, so
         //    until the next Tip the tip is at best the fork point itself
@@ -1388,6 +1448,97 @@ pub fn is_mature(row: &UtxoView, tip: Option<u64>) -> bool {
     t.saturating_sub(h) + 1 >= COINBASE_MATURITY
 }
 
+/// The ONE rule a type-7 lock output matures by (Core `validateFutureCoin`,
+/// `tx_verify.cpp:101`; spec 05 §3.5) — used by both the balances
+/// (`Ledger::future_unlocked`) and coin selection
+/// ([`Ledger::selectable_utxos`]):
+/// - block trigger: `(tip + 1) - height >= maturity` — the spend lands in
+///   the next block, so `tip + 1` is the spec's `spendHeight` (one block
+///   less strict than the old `tip - height` check);
+/// - time trigger: `now - confirmed_time >= lock_time` (seconds), with
+///   `confirmed_time` the confirming block's header time and
+///   `now` = `effective_now`;
+/// - a trigger with `-1` is disabled; both disabled ⇒ never spendable.
+///
+/// Callers pass `height` only for mined rows; a missing tip keeps the block
+/// trigger off (an unconfirmed output is never spendable).
+pub fn future_mature(
+    payload: &FutureTx,
+    height: u64,
+    tip: Option<u64>,
+    confirmed_time: Option<i64>,
+    now: i64,
+) -> bool {
+    let block = payload.maturity >= 0
+        && tip
+            .is_some_and(|t| t.saturating_add(1).saturating_sub(height) >= payload.maturity as u64);
+    let time = payload.lock_time >= 0
+        && confirmed_time.is_some_and(|ct| now.saturating_sub(ct) >= payload.lock_time as i64);
+    block || time
+}
+
+/// `now` for the time trigger (spec 05 §3.5 `adjustedNow`): the wall clock,
+/// capped by the newest recorded header time — never earlier than both
+/// clocks agree. With no recorded headers (or all pruned by a reorg) this is
+/// the wall clock, i.e. today's behaviour; once the SPV layer records a
+/// mocked chain's headers (regtest `setmocktime`) the cap leads the trigger.
+fn effective_now(headers: &BTreeMap<u64, i64>) -> i64 {
+    let wall = now_secs();
+    headers
+        .values()
+        .max()
+        .copied()
+        .map_or(wall, |t| wall.min(t))
+}
+
+/// Settings key holding the recorded header times: `height:time` pairs,
+/// comma-joined in ascending height (see [`load_header_times`]).
+const HEADER_TIMES_KEY: &str = "ledger.header_times";
+
+/// The recorded header times (height → nTime), persisted in `settings` so a
+/// fresh process (every CLI call is one) sees what the sync process
+/// recorded.
+fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerError> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![HEADER_TIMES_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let mut map = BTreeMap::new();
+    for pair in value.split(',').filter(|s| !s.is_empty()) {
+        let (h, t) = pair
+            .split_once(':')
+            .ok_or_else(|| LedgerError::Corrupt(format!("header_times entry {pair:?}")))?;
+        let h: u64 = h
+            .parse()
+            .map_err(|_| LedgerError::Corrupt(format!("header_times height {pair:?}")))?;
+        let t: i64 = t
+            .parse()
+            .map_err(|_| LedgerError::Corrupt(format!("header_times time {pair:?}")))?;
+        map.insert(h, t);
+    }
+    Ok(map)
+}
+
+fn save_header_times(conn: &Connection, times: &BTreeMap<u64, i64>) -> Result<(), LedgerError> {
+    let value = times
+        .iter()
+        .map(|(h, t)| format!("{h}:{t}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![HEADER_TIMES_KEY, value],
+    )?;
+    Ok(())
+}
+
 // ── shared SQL helpers ────────────────────────────────────────────────────
 
 /// Is this tx relevant? It pays one of our addresses, or spends one of our
@@ -1522,7 +1673,8 @@ fn insert_tx_row(conn: &Connection, txid: &Txid, v: &TxInsert) -> Result<(), Led
 fn update_tx_row(conn: &Connection, txid: &Txid, v: &TxUpdate) -> Result<(), LedgerError> {
     conn.execute(
         "UPDATE transactions SET status = ?2, height = ?3, block_hash = ?4,
-           amount_in_sat = ?5, amount_out_sat = ?6, fee_sat = ?7, relay_peer_count = ?8
+           amount_in_sat = ?5, amount_out_sat = ?6, fee_sat = ?7, relay_peer_count = ?8,
+           time = COALESCE(?9, time)
          WHERE txid = ?1",
         params![
             txid.as_bytes().to_vec(),
@@ -1532,7 +1684,8 @@ fn update_tx_row(conn: &Connection, txid: &Txid, v: &TxUpdate) -> Result<(), Led
             v.amount_in as i64,
             v.amount_out as i64,
             v.fee as i64,
-            v.relay
+            v.relay,
+            v.time
         ],
     )?;
     Ok(())

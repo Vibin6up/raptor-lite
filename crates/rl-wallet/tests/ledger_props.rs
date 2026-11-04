@@ -404,7 +404,7 @@ fn check_balances(w: &World) {
                     continue;
                 }
                 if matches!(kind, Kind::FutureLock)
-                    && tip.is_none_or(|t| t.saturating_sub(h) < FUTURE_MATURITY as u64)
+                    && tip.is_none_or(|t| t.saturating_sub(h) + 1 < FUTURE_MATURITY as u64)
                 {
                     locked += r.amount_sat;
                     continue;
@@ -799,7 +799,7 @@ fn maturity_and_future_lock_fill_locked() {
     w.ledger.apply(&mined(&e, 5)).unwrap();
     w.ledger.apply(&mined(&f, 5)).unwrap();
     w.ledger.apply(&tip_ev(100, 100, None)).unwrap();
-    // 100-5+1 = 96 confirmations < 100 → E immature; tip-h = 95 ≥ 2 → F0 free.
+    // 100-5+1 = 96 confirmations < 100 → E immature; tip+1-5 = 96 ≥ 2 → F0 free.
     let b = w.ledger.balances().unwrap();
     assert_eq!(b.locked, 10000, "immature coinbase is locked");
     assert_eq!(b.available, 2100, "future coin matured into available");
