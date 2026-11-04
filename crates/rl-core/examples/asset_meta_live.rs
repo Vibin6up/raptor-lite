@@ -126,6 +126,9 @@ async fn main() {
         .expect("HOME set");
     let (user, pass) = cookie.trim().split_once(':').expect("cookie is user:pass");
 
+    // The node-RPC probe talks to the LOCAL node (JSON-RPC over POST) — a
+    // dev-only client for this manual check, NOT a service endpoint. Service
+    // traffic (the explorer rung) goes through rl-services' one client.
     let http = reqwest::Client::new();
 
     // Heights + headers from the node (rung 2 needs the exact heights —

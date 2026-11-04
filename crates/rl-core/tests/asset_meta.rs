@@ -21,11 +21,14 @@ use std::time::Duration;
 use rl_core::api::{Core, CoreConfig, CreateWallet, SecretString};
 use rl_core::asset_meta::{CachedMeta, Explorer, cache_get, cache_upsert, resolve};
 use rl_core::{Chain, MetaSource};
-use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, HeldHeaders, raw_tx_id};
+use rl_electrum::{
+    CheckpointAnchor, ElectrumClient, Endpoint, HeldHeaders, raw_tx_id, verify_raw_tx_id,
+};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::hash::Hash256;
 use rl_primitives::merkle::merkle_root;
 use rl_primitives::tx::AssetMeta;
+use rl_services::ServiceClient;
 use rl_store::WalletDb;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -404,7 +407,8 @@ async fn tampered_proof_falls_through_to_explorer_unverified() {
     let f = fixture("TESTCOIN", 4, true, "QmTestRef");
     let (mut client, mut rx) = client_with(replies_tampered(&f)).await;
     let addr = spawn_explorer(explorer_body("TESTCOIN", 4, true, "QmTestRef")).await;
-    let ex = Explorer::new(format!("http://{addr}")).expect("explorer");
+    let svc = ServiceClient::new(None, Default::default()).expect("service client");
+    let ex = Explorer::new(format!("http://{addr}"), &svc);
     let (db, _dir) = fresh_db("am2");
 
     let res = resolve(
@@ -459,6 +463,62 @@ async fn tampered_proof_without_explorer_falls_to_raw() {
     assert!(!res.meta.unique);
     assert!(res.meta.reference_hash.is_none());
     assert!(res.meta.meta().is_none());
+}
+
+/// Rung 2 is skipped without the creating tx's block height (the filtered
+/// ElectrumX protocol has no tx→height lookup, so the caller supplies it).
+/// Even with valid proven replies available, `height = None` means NO
+/// electrum request is sent and the ladder falls through to the configured
+/// explorer (`unverified`).
+#[tokio::test]
+async fn rung2_skipped_when_height_is_none() {
+    let f = fixture("TESTCOIN", 4, true, "QmTestRef");
+    // Valid proven replies WOULD yield `verified` if rung 2 ran.
+    let (mut client, mut rx) = client_with(replies_ok(&f)).await;
+    let addr = spawn_explorer(explorer_body("TESTCOIN", 4, true, "QmTestRef")).await;
+    let svc = ServiceClient::new(None, Default::default()).expect("service client");
+    let ex = Explorer::new(format!("http://{addr}"), &svc);
+    let (db, _dir) = fresh_db("am-hnone");
+
+    let res = resolve(
+        db.conn(),
+        Some(&mut client),
+        Some(&f.store),
+        &f.anchor,
+        Some(&ex),
+        None, // no height → rung 2 must be skipped
+        &f.id_hex,
+    )
+    .await
+    .expect("resolves");
+
+    // No electrum request was sent at all — rung 2 bailed before any call.
+    assert!(
+        rx.try_recv().is_err(),
+        "rung 2 must not reach Electrum without a height"
+    );
+    // Fell through to the configured explorer (rung 3).
+    assert!(!res.from_cache);
+    assert_eq!(res.meta.source, MetaSource::Unverified);
+    assert_eq!(res.meta.name, "TESTCOIN");
+    assert_eq!(res.meta.decimals, Some(4));
+}
+
+/// A raw tx whose sha256d is NOT the claimed id is refused by the verifier:
+/// rung 2 never reports a tx it cannot confirm IS the claimed one (the raw
+/// re-hash guard in [`rl_electrum::verify_raw_tx_id`]).
+#[tokio::test]
+async fn verify_raw_tx_id_rejects_a_mismatched_id() {
+    let raw = new_asset_raw("TESTCOIN", 4, true, "QmTestRef");
+    let real = raw_tx_id(&raw);
+    let other = Hash256::of(&[0xffu8; 32]); // a hash different from `real`
+    assert_ne!(other, real);
+    assert!(
+        verify_raw_tx_id(&raw, &other).is_err(),
+        "a raw tx hashing to a different id must be rejected"
+    );
+    // Sanity: the correct id verifies (the guard is a check, not a veto).
+    assert!(verify_raw_tx_id(&raw, &real).is_ok());
 }
 
 /// The fetched raw tx is not a NewAsset (type 8) → rung 2 aborts before

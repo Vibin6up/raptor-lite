@@ -5583,6 +5583,7 @@ dependencies = [
 name = "rl-core"
 version = "0.0.0"
 dependencies = [
+ "reqwest",
  "rl-electrum",
  "rl-primitives",
  "rl-services",
@@ -5591,6 +5592,7 @@ dependencies = [
  "rl-wallet",
  "rusqlite",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "zeroize",
 ]

@@ -33,6 +33,7 @@ use rl_electrum::{CheckpointAnchor, ElectrumClient, HeldHeaders, HistoryEntry, V
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::tx::{AssetMeta, RawTx};
+use rl_services::ServiceClient;
 use thiserror::Error;
 
 /// The transaction type of an asset-creating tx (Core `CNewAssetTx`,
@@ -179,49 +180,32 @@ pub enum AssetMetaError {
 ///
 /// The documented Raptoreum explorer API lives at
 /// `https://explorer.raptoreum.com` (`/api/metadata` lists its routes):
-/// `Explorer::new("https://explorer.raptoreum.com")?` would enable the
-/// step. Its `/api/asset` reply shape:
+/// `Explorer::new("https://explorer.raptoreum.com", &service)` would
+/// enable the step. Its `/api/asset` reply shape:
 /// `{"success":"true","asset":{"Asset_name":…,"Decimalpoint":…,"Isunique":…,
 /// "ReferenceHash":…}}`.
+///
+/// The GET goes over the wallet's one outbound client ([`ServiceClient`],
+/// built from `CoreConfig`) — not a second client in this crate. That client
+/// already honours `CoreConfig.socks5`, the 10 s timeout and the one retry
+/// (decision 1, 11-02), so `Explorer` carries only the URL.
 #[derive(Clone)]
 pub struct Explorer {
     base_url: String,
-    client: reqwest::Client,
+    service: ServiceClient,
 }
 
 impl Explorer {
-    /// An explorer behind `base_url` (no proxy). The client carries a
-    /// connect timeout so an unreachable host cannot wedge the ladder.
-    pub fn new(base_url: impl Into<String>) -> Result<Self, AssetMetaError> {
-        Self::with_client(reqwest::Client::builder(), base_url.into())
-    }
-
-    /// An explorer behind `base_url`, routed through the SOCKS5 proxy at
-    /// `proxy_url` (`socks5://host:port`) — PLAN §5.3 services traffic.
-    pub fn with_socks5(
-        base_url: impl Into<String>,
-        proxy_url: &str,
-    ) -> Result<Self, AssetMetaError> {
-        let proxy = reqwest::Proxy::all(proxy_url)
-            .map_err(|e| AssetMetaError::Cache(format!("invalid proxy url: {e}")))?;
-        Self::with_client(reqwest::Client::builder().proxy(proxy), base_url.into())
-    }
-
-    fn with_client(
-        builder: reqwest::ClientBuilder,
-        base_url: String,
-    ) -> Result<Self, AssetMetaError> {
-        let client = builder
-            .user_agent(concat!(
-                env!("CARGO_PKG_NAME"),
-                "/",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| AssetMetaError::Cache(format!("client build: {e}")))?;
-        Ok(Self { base_url, client })
+    /// An explorer behind `base_url`, fetched over `service` (the wallet's
+    /// shared client, built from `CoreConfig` — it already honours
+    /// `CoreConfig.socks5`, the 10 s timeout and the retry). Rung 3 stays
+    /// off unless the caller configures a URL: the `None` passed to
+    /// [`resolve`] keeps it off.
+    pub fn new(base_url: impl Into<String>, service: &ServiceClient) -> Self {
+        Self {
+            base_url: base_url.into(),
+            service: service.clone(),
+        }
     }
 
     /// Query the explorer for one asset. `Ok(None)`: the server
@@ -233,14 +217,10 @@ impl Explorer {
             asset_id
         );
         let body = self
-            .client
-            .get(&url)
-            .send()
+            .service
+            .fetch_text(&url)
             .await
-            .map_err(|e| AssetMetaError::Cache(format!("explorer unreachable: {e}")))?
-            .text()
-            .await
-            .map_err(|e| AssetMetaError::Cache(format!("explorer reply: {e}")))?;
+            .map_err(|e| AssetMetaError::Cache(format!("explorer unreachable: {e}")))?;
         Ok(parse_explorer_reply(&body, asset_id))
     }
 }
