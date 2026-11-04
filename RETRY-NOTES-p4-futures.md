@@ -87,3 +87,10 @@ out: fund 230 + S3 (100+5+fee) ≈ 335 + misc. Fits.
 
 ## Status — compiles clean (clippy 0) 11-03; first live run pending
 [update as you go]
+
+## Run log
+- run1 (b7288847 code): FAILED at `receive` on wallet B: "no address source: no xpub row
+  and no imported keys". FIX: imported-key wallets only materialise keys when UNLOCKED —
+  `receive` needs `--password` (AddressArgs doc says so). Fixed in receive() helper.
+  Also fixed mine_and_sync to take Option<&str> dir_a (scenario 3 passes None).
+- run2: launched 11-03 ~22:5x, /tmp/e2e_futures_run2.log.

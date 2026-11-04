@@ -340,7 +340,9 @@ fn lock_for(dir: &str, txid: &str) -> Value {
 
 /// `receive --json` → the fresh external address. For wallet B (WIF) this
 /// is the imported key's P2PKH address (`derive_external` falls back to
-/// the imported key when there is no xpub row).
+/// the imported key when there is no xpub row). The `--password` unlocks
+/// the keychain — required for imported-key wallets (the imported keys
+/// only exist in process memory once unlocked); harmless for HD wallets.
 fn receive(dir: &str) -> String {
     let v = cli_json_ok(&[
         "receive",
@@ -348,6 +350,8 @@ fn receive(dir: &str) -> String {
         dir,
         "--network",
         "regtest",
+        "--password",
+        PASSWORD,
         "--json",
     ]);
     v["address"]
@@ -517,10 +521,13 @@ fn assert_premature_reject(err: &str) {
     );
 }
 
-/// Mine 1 block and sync both wallets (chain + mempool convergence).
-fn mine_and_sync(n: i64, dir_a: &str, dir_b: &str, endpoints: &str) {
+/// Mine `n` blocks and sync the wallets (`dir_a` may be absent when the
+/// scenario no longer touches wallet A).
+fn mine_and_sync(n: i64, dir_a: Option<&str>, dir_b: &str, endpoints: &str) {
     mine(n);
-    sync(dir_a, endpoints);
+    if let Some(d) = dir_a {
+        sync(d, endpoints);
+    }
     sync(dir_b, endpoints);
 }
 
@@ -538,7 +545,7 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, e
         FUTURE_SATS,
         &["--after-time", "600"],
     );
-    mine_and_sync(1, dir_a, dir_b, endpoints);
+    mine_and_sync(1, Some(dir_a), dir_b, endpoints);
 
     // Wallet B's view: the 600 s trigger is (by its real clock) already
     // past the confirmed (mock-2021) block time → spendable immediately,
@@ -571,7 +578,7 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, e
     // Advance the node's clock past the confirmed block time + 600 s and
     // mine: the same explicit-input spend is now ACCEPTED.
     mocktime(601);
-    mine_and_sync(1, dir_a, dir_b, endpoints);
+    mine_and_sync(1, Some(dir_a), dir_b, endpoints);
     let spent_txid = faucet_spend(nodes, &txid, vout)
         .unwrap_or_else(|e| panic!("post-mocktime spend must be accepted, got: {e}"));
     let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();
@@ -579,7 +586,7 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, e
         mempool.as_array().is_some_and(|m| m.iter().any(|t| t.as_str() == Some(&spent_txid))),
         "accepted spend {spent_txid} must sit in the mempool: {mempool}"
     );
-    mine_and_sync(1, dir_a, dir_b, endpoints);
+    mine_and_sync(1, Some(dir_a), dir_b, endpoints);
     // B sees the coin spent: it leaves available.
     assert_eq!(
         balance_field(dir_b, "confirmed_sats"),
@@ -600,7 +607,7 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
         FUTURE_SATS,
         &["--after-blocks", "3"],
     );
-    mine_and_sync(1, dir_a, dir_b, endpoints);
+    mine_and_sync(1, Some(dir_a), dir_b, endpoints);
 
     // Confirmed one block deep: locked, 3 blocks away.
     let lock = lock_for(dir_b, &txid);
@@ -634,7 +641,7 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
     assert_premature_reject(&err);
 
     // Two more blocks: still 1 short — the wallet must stay locked.
-    mine_and_sync(2, dir_a, dir_b, endpoints);
+    mine_and_sync(2, Some(dir_a), dir_b, endpoints);
     let lock = lock_for(dir_b, &txid);
     assert!(
         lock["spendable"].as_bool() == Some(false),
@@ -648,7 +655,7 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
     );
 
     // The third block: the trigger fires.
-    mine_and_sync(1, dir_a, dir_b, endpoints);
+    mine_and_sync(1, Some(dir_a), dir_b, endpoints);
     let lock = lock_for(dir_b, &txid);
     assert!(
         lock["spendable"].as_bool() == Some(true),
@@ -675,7 +682,7 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, dir_b: &str, addr_b: &str, end
     // The node now accepts the same explicit-input spend.
     let spent_txid = faucet_spend(nodes, &txid, vout)
         .unwrap_or_else(|e| panic!("post-maturity spend must be accepted, got: {e}"));
-    mine_and_sync(1, dir_a, dir_b, endpoints);
+    mine_and_sync(1, Some(dir_a), dir_b, endpoints);
     assert_eq!(
         balance_field(dir_b, "confirmed_sats"),
         0,
@@ -714,7 +721,7 @@ fn scenario_3_receive(nodes: &[Node], dir_b: &str, addr_b: &str, endpoints: &str
     );
 
     // Maturity at 2 confirmations: the trigger fires, the balance moves.
-    mine_and_sync(2, "", dir_b, endpoints);
+    mine_and_sync(2, None, dir_b, endpoints);
     let lock = lock_for(dir_b, &txid);
     assert!(
         lock["spendable"].as_bool() == Some(true),
@@ -736,7 +743,7 @@ fn scenario_3_receive(nodes: &[Node], dir_b: &str, addr_b: &str, endpoints: &str
     // And the node accepts spending it, like any matured coin.
     let spent_txid = faucet_spend(nodes, &txid, 0)
         .unwrap_or_else(|e| panic!("post-maturity spend must be accepted, got: {e}"));
-    mine_and_sync(1, "", dir_b, endpoints);
+    mine_and_sync(1, None, dir_b, endpoints);
     assert_eq!(
         balance_field(dir_b, "confirmed_sats"),
         0,
