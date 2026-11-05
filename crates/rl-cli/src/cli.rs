@@ -288,6 +288,16 @@ pub struct SyncArgs {
     /// Without it, `sync` runs until steady state.
     #[arg(long, value_name = "DUR", value_parser = parse_timeout)]
     pub timeout: Option<Duration>,
+    /// Keep following new tips after steady state (P4-A4-1): the
+    /// steady-state pump runs every 5 s — a peer announcing a new tip
+    /// re-syncs headers, the scan continues from the last scanned
+    /// height, one mempool step runs — until Ctrl-C or `--follow-secs`.
+    #[arg(long)]
+    pub follow: bool,
+    /// With `--follow`: stop following after this many seconds (default:
+    /// run until Ctrl-C).
+    #[arg(long, value_name = "SECS")]
+    pub follow_secs: Option<u64>,
     /// Strict JSON output (one object at the end, nothing before).
     #[arg(long)]
     pub json: bool,
@@ -1354,7 +1364,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
             // state — the scan phase runs the Electrum fast path (with
             // the P2P fallback) and persists the verified resume point.
             if a.fast {
-                drive_to_steady(&guard, a.json, None)
+                drive_to_steady(&guard, a.json, None, true)
             } else {
                 EXIT_OK
             }
@@ -1592,7 +1602,21 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     // P4-A1-3 (decision 4): the startup-to-steady driver is shared
     // with `restore --fast` (`drive_to_steady`); `--timeout` caps
     // the wait exactly as before.
-    drive_to_steady(&guard, a.json, a.timeout)
+    // P4-A4-1: `--follow` keeps the core alive after steady state —
+    // the steady-state pump runs every 5 s until Ctrl-C or
+    // `--follow-secs`, printing a line per new tip. The terminal
+    // "synced"/JSON print defers to the follow phase (log_done=false)
+    // so strict `--json` stays one object at the very end.
+    if a.follow {
+        let c = drive_to_steady(&guard, a.json, a.timeout, false);
+        if c == EXIT_OK {
+            drive_follow(&guard, a.json, a.follow_secs)
+        } else {
+            c
+        }
+    } else {
+        drive_to_steady(&guard, a.json, a.timeout, true)
+    }
 }
 
 /// P4-B1-F5E decision 1: one steady-state round — pump the live side's
@@ -1642,7 +1666,17 @@ fn steady_round(guard: &CoreGuard) {
 /// (the `restore --fast` case) waits indefinitely. Exit 5 when the
 /// timeout lands first; exit 0 once steady state is reached. Strict
 /// `--json` prints nothing until the end, then one object.
-fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> i32 {
+///
+/// `log_done`: print the terminal "synced"/JSON object. `sync --follow`
+/// (P4-A4-1) passes `false`: the follow phase keeps running and prints
+/// the final object, so strict `--json` stays one object at the very
+/// end.
+fn drive_to_steady(
+    guard: &CoreGuard,
+    json: bool,
+    timeout: Option<Duration>,
+    log_done: bool,
+) -> i32 {
     let started = Instant::now();
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
 
@@ -1719,10 +1753,12 @@ fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> 
             // round): pump → hidden-tx catch-up → tick. Best-effort;
             // warnings only.
             steady_round(guard);
-            if json {
-                print_json_line(&sync_json(true, &snap));
-            } else {
-                println!("synced: steady state at height {}", snap.tip_height);
+            if log_done {
+                if json {
+                    print_json_line(&sync_json(true, &snap));
+                } else {
+                    println!("synced: steady state at height {}", snap.tip_height);
+                }
             }
             break EXIT_OK;
         }
@@ -1751,6 +1787,93 @@ fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> 
     stop.store(true, Ordering::SeqCst);
     let _ = spv_thread.join();
     code
+}
+
+/// `sync --follow` (P4-A4-1 decision 3): after steady state, call the
+/// steady-state pump every 5 s until `follow_secs` elapses. Each pump
+/// re-syncs headers when a peer announced a new tip (or every 30 s),
+/// scans from `scanned_height + 1` to the new tip, and runs one mempool
+/// step (the `LiveSide::pump` steps); the runtime applies the events as
+/// the startup phases do. A line is printed per new tip; the terminal
+/// object (one line / one JSON object) prints at the end — strict
+/// `--json` prints nothing before it.
+///
+/// The pump runs inline on THIS thread: `spv_pump` → `LiveSide::pump`
+/// calls `block_on` on the side's own tokio runtime, which panics from
+/// inside a runtime context (P3-B4-9 item 3) — the same reason `sync`
+/// runs the startup on a plain thread.
+///
+/// Ctrl-C note (P4-A4-1): the allowlist is closed (no `ctrlc`/`signal-hook`)
+/// and the repo bans raw-FFI code outside `rl-ghostrider/src/ffi.rs`
+/// (AGENTS.md rule 4), so stable Rust 1.95 has no in-process SIGINT hook —
+/// a bare Ctrl-C keeps the platform default (terminates the process).
+/// `--follow-secs` is the graceful, tested stop (the regtest E2E drives a
+/// bounded follow); an operator who wants a longer window just passes a
+/// bigger number.
+fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 {
+    let started = Instant::now();
+    let mut last_tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
+    if !json {
+        println!(
+            "following: steady state at height {} — one pump every 5 s{} (Ctrl-C exits; --follow-secs stops cleanly)",
+            last_tip.unwrap_or_default(),
+            match follow_secs {
+                Some(s) => format!(" until {s} s"),
+                None => String::from(" (no --follow-secs: runs until Ctrl-C)"),
+            }
+        );
+    }
+    'follow: loop {
+        // 5 s in 250 ms slices so the stop check is prompt (and a future
+        // in-process signal flag can land between slices for free).
+        for _ in 0..20 {
+            if follow_secs.is_some_and(|s| started.elapsed() >= Duration::from_secs(s)) {
+                break 'follow;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // The same round as `sync`'s steady state (P4-B1-F5E/F7): pump,
+        // the tip's verified time, the hidden-tx catch-up, then tick, so a
+        // future mined or unlocked while following is seen too.
+        steady_round(guard);
+        match guard.run(|c, _rt| c.snapshot()) {
+            Ok(s) => {
+                if Some(s.tip_height) != last_tip {
+                    if !json {
+                        println!(
+                            "follow: tip height {} (chainlock {})",
+                            s.tip_height, s.tip_chainlocked
+                        );
+                    }
+                    last_tip = Some(s.tip_height);
+                }
+            }
+            Err(e) => eprintln!("sync --follow: snapshot: {e} (retrying)"),
+        }
+    }
+    let snap = guard.run(|c, _rt| c.snapshot()).ok();
+    match &snap {
+        Some(s) => {
+            if json {
+                print_json_line(&sync_json(s.sync.phase == SyncPhase::SteadyState, s));
+            } else {
+                println!(
+                    "follow: stopped at height {} ({})",
+                    s.tip_height,
+                    match follow_secs {
+                        Some(s) => format!("{s} s elapsed"),
+                        None => "interrupted".to_string(),
+                    }
+                );
+            }
+        }
+        None => {
+            if !json {
+                println!("follow: stopped (snapshot unavailable)");
+            }
+        }
+    }
+    EXIT_OK
 }
 
 /// The one `sync` object (success and timeout paths).

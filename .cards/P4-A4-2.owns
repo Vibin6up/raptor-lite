@@ -1,0 +1,9 @@
+crates/rl-core/src/spv.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/chain_forks.rs
+crates/rl-core/tests/spv_startup.rs
+crates/rl-core/src/live.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/follow_regtest.rs
+.cards/P4-A4-1.owns
+.cards/P4-A4-2.*
