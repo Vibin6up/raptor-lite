@@ -468,6 +468,21 @@ def result(method, params, block, state_dir):
             fh.write(json.dumps({"txid": txid, "asset_id": aid,
                                  "units": str(qty)}) + "\n")
         return txid
+    if method == "getblockhash":
+        # P4-S1-R3: the resumed lock's block (the suite pins its address).
+        return "bb" * 32
+    if method == "getrawtransaction":
+        # P4-S1-R3: a verbose lookup WITH that block hash (the node has no
+        # -txindex) returns a future-shaped tx: the 1 RTM lock to the stub
+        # CLI's future address, plus change.
+        if len(params) < 3 or params[1] is not True or params[2] != "bb" * 32:
+            return err(-5, "No such mempool transaction. Use -txindex or provide a block hash")
+        return {"txid": params[0], "version": 3, "type": 7, "vout": [
+            {"value": 1.0, "valueSat": 100000000, "n": 0,
+             "scriptPubKey": {"type": "pubkeyhash",
+                              "addresses": ["RSTUBFutureAddr000000000000000000000000000"]}},
+            {"value": 0.99998766, "valueSat": 99998766, "n": 1,
+             "scriptPubKey": {"type": "pubkeyhash", "addresses": [CHANGE_ADDR]}}]}
     if method == "gettransaction":
         txid = params[0] if params else ""
         if txid == RECV_TXID:
@@ -744,9 +759,11 @@ def main():
         else:
             st["fut_sent"] = True
             marker = "futspent"
-            # the largest-first selection takes the 1 RTM future lock first
-            inputs = [{"address": FUTURE_ADDR, "value_sats": 100000000,
-                       "is_ours": True}]
+            # the largest-first selection takes the 1 RTM future lock first;
+            # scenario P (P4-S1-R3) sets STUB_CLI_FUTSPEND_ADDR so it picks a
+            # different 1 RTM coin (the receive's) instead
+            inputs = [{"address": os.environ.get("STUB_CLI_FUTSPEND_ADDR") or FUTURE_ADDR,
+                       "value_sats": 100000000, "is_ours": True}]
         save_state(data_dir, st)
         ns = node_state()
         if ns:
@@ -1408,6 +1425,10 @@ LDB
         check "N: exactly one receive (no topup/future address requested)" "$RC"
         grep -q 'the spend draft includes the future coin' "$WORK/N.out"; \
             check "N: the spend picked the resumed lock" $?
+        grep -q 'pays 100000000 sats to RSTUBFutureAddr.* (pinned via the node, block 98)' "$WORK/N.out"; \
+            check "N: the lock's address was pinned via the node (block 98)" $?
+        grep -q '^getrawtransaction$' "$WORK/N-rpc.log"; \
+            check "N: getrawtransaction was asked for the lock" $?
         grep -q 'future(resume)' "$WORK/N.out"; \
             check "N: the run report says the run was a resume" $?
         grep '^{"recv_txid":' "$WORK/N.out" | tail -n1 | jq -e \
@@ -1456,6 +1477,28 @@ LDB
     grep -q '^future list$' "$WORK/O-cli.log"; \
         check "O: the future list was read for the check itself" $?
     stop_node "$WORK/node-O.pid"
+
+    printf 'mainnet-spend: selftest — scenario P (P4-S1-R3: resume run whose spend picks a different 1 RTM coin — must FAIL)\n'
+    start_node "$WORK/node-P.pid" 18807 25 0 "$WORK/P-state" "$WORK/P-rpc.log"
+    wait_port 18807 || fail_top "stub node (port 18807) did not come up"
+    preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/P-env" 1464000 \
+        "$WORK/P-data"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/P-state" \
+        RL_RPC_URL="http://127.0.0.1:18807" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/P-data" \
+        RL_SPEND_ENV_FILE="$WORK/P-env" STUB_CLI_LOG="$WORK/P-cli.log" \
+        STUB_CLI_PRESEEDED_LOCK="f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3" \
+        RL_SPEND_RESUME_FUTURE="f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3" \
+        STUB_CLI_FUTSPEND_ADDR="RSTUBReceiveAddr0000000000000000000000000" \
+        sh "$SUITE_ABS" > "$WORK/P.out" 2> "$WORK/P.err"
+    RC=$?
+    [ "$RC" -ne 0 ]; check "P: run exits non-zero (rc=$RC)" $?
+    grep -q 'does not include the resumed lock' "$WORK/P.err"; \
+        check "P: the wrong-coin spend was rejected by the pinned check" $?
+    grep -q 'the spend draft includes the future coin' "$WORK/P.out"; \
+        check "P: the run never claimed it spent the lock" $((1 - $?))
+    stop_node "$WORK/node-P.pid"
 
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
@@ -1889,12 +1932,45 @@ resume_check() {
     if [ -z "$RESUME_LOCK_AMOUNT" ]; then
         fail_top "resume: the future list row for $RESUME_FUTURE carries no amount_sats — nothing was sent"
     fi
-    # `future list` rows carry no address today; if the CLI adds one, the
-    # draft check below pins the input to it as well.
-    RESUME_LOCK_ADDR=$(jq -r --arg t "$RESUME_FUTURE" \
-        '.locks[]? | select(.txid == $t) | .address // empty' "$WORK/futlist.json")
+    # `future list` rows carry no address: the lock's address is pinned from
+    # the chain once the lock is confirmed (resolve_resume_lock_addr, right
+    # before the spend; P4-S1-R3).
+    RESUME_LOCK_ADDR=""
     printf '%s: future: resume verified — %s is a lock in the wallet (this run pays no new lock, no special fee)\n' \
         "$SUITE" "$FUTURE_TXID"
+}
+
+# Pin the resumed lock by address (P4-S1-R3): run 3's receive step adds a
+# fresh 1 RTM coin to the same wallet, so "an own input of the lock's amount"
+# cannot tell the lock from it. The lock's confirmed height (future list) ->
+# getblockhash -> getrawtransaction <txid> true <blockhash> (chain RPCs; the
+# node needs no -txindex) -> the one vout paying the lock amount -> its
+# address. Anything else is a hard error before the spend.
+resolve_resume_lock_addr() {
+    cli future list --json > "$WORK/futlist.json" 2> "$WORK/futlist.err" \
+        || fail_top "rl-cli future list failed while pinning the resumed lock"
+    RL_H=$(jq -r --arg t "$FUTURE_TXID" \
+        '[.locks[]? | select(.txid == $t) | .confirmed_height] | first // empty' "$WORK/futlist.json")
+    case "$RL_H" in
+        ''|null|*[!0-9]*) fail_top "resume: no confirmed height for $FUTURE_TXID in the future list — cannot pin the lock" ;;
+    esac
+    RESP=$(rpc_call getblockhash "[$RL_H]")
+    rpc_error getblockhash "$RESP"
+    RL_BH=$(printf '%s' "$RESP" | jq -r '.result // empty')
+    [ -n "$RL_BH" ] || fail_top "resume: getblockhash $RL_H returned no hash"
+    PARAMS=$(jq -n -c --arg t "$FUTURE_TXID" --arg b "$RL_BH" '[$t, true, $b]')
+    RESP=$(rpc_call getrawtransaction "$PARAMS")
+    rpc_error getrawtransaction "$RESP"
+    RL_ADDRS=$(printf '%s' "$RESP" | jq -r --argjson v "$RESUME_LOCK_AMOUNT" \
+        '[.result.vout[]? | select((.valueSat // ((.value * 100000000) | round)) == $v)
+          | (.scriptPubKey.address // (.scriptPubKey.addresses // [])[0]) // empty] | unique | .[]')
+    RL_N=$(printf '%s\n' "$RL_ADDRS" | awk 'NF' | wc -l)
+    if [ "$RL_N" -ne 1 ]; then
+        fail_top "resume: expected exactly one ${RESUME_LOCK_AMOUNT}-sat output in $FUTURE_TXID, found $RL_N — cannot pin the lock"
+    fi
+    RESUME_LOCK_ADDR="$RL_ADDRS"
+    printf '%s: future: resumed lock %s pays %s sats to %s (pinned via the node, block %s)\n' \
+        "$SUITE" "$FUTURE_TXID" "$RESUME_LOCK_AMOUNT" "$RESUME_LOCK_ADDR" "$RL_H"
 }
 
 future_step() {
@@ -1974,6 +2050,9 @@ future_step() {
         "$SUITE" "$FUTURE_AFTER_BLOCKS"
     wait_future_spendable "$FUTURE_TXID"
     FUTURE_SPENDABLE_S=${FUTURE_T_SPENDABLE:-0}
+    if [ "$FUTURE_MODE" = "resume" ]; then
+        resolve_resume_lock_addr
+    fi
 
     # --- the spend of it -------------------------------------------------
     printf '%s: future: spending the future coin — 1 RTM to a fresh node address\n' "$SUITE"
@@ -1999,19 +2078,15 @@ future_step() {
     FEES_SATS=$(printf '%s' "$OUT" | jq '(.draft.miner_fee_sats // 0) + (.draft.special_fee_sats // 0)')
     printf '%s: future: broadcast %s (fees %s sats)\n' "$SUITE" "$FUTSPEND_TXID" "$FEES_SATS"
     if [ "$FUTURE_MODE" = "resume" ]; then
-        # Resume (P4-S1-F2): the spend must consume the earlier run's lock
-        # (an input whose outpoint is FUTURE_TXID). The CLI's draft JSON
-        # (ScriptView) carries no outpoint txid, so the lock is identified
-        # by what only it matches: an own input of exactly the lock's
-        # amount; when `future list` reports the lock's address, pin to it.
-        if [ -n "$RESUME_LOCK_ADDR" ]; then
-            PICKED=$(printf '%s' "$OUT" | jq --arg a "$RESUME_LOCK_ADDR" \
-                --argjson v "$RESUME_LOCK_AMOUNT" \
-                '[.draft.inputs[]? | select(.is_ours == true and .value_sats == $v and .address == $a)] | length')
-        else
-            PICKED=$(printf '%s' "$OUT" | jq --argjson v "$RESUME_LOCK_AMOUNT" \
-                '[.draft.inputs[]? | select(.is_ours == true and .value_sats == $v)] | length')
-        fi
+        # Resume (P4-S1-F2, pinned by P4-S1-R3): the spend must consume the
+        # earlier run's lock. The CLI's draft JSON (ScriptView) carries no
+        # outpoint txid, so the lock is matched by the address the chain
+        # says it pays (resolve_resume_lock_addr) plus its amount, exactly as
+        # a fresh run matches A_FUTURE. An own 1 RTM coin at any other
+        # address (run 3's receive) does not count.
+        PICKED=$(printf '%s' "$OUT" | jq --arg a "$RESUME_LOCK_ADDR" \
+            --argjson v "$RESUME_LOCK_AMOUNT" \
+            '[.draft.inputs[]? | select(.is_ours == true and .value_sats == $v and .address == $a)] | length')
         if [ "${PICKED:-0}" -gt 0 ]; then
             printf '%s: future: the spend draft includes the future coin (%s sats lock %s; address %s)\n' \
                 "$SUITE" "$RESUME_LOCK_AMOUNT" "$FUTURE_TXID" "${RESUME_LOCK_ADDR:-none reported}"
