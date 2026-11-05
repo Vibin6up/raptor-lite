@@ -1,0 +1,20 @@
+# P4-S1 acceptance — --selftest covers every test the card names (PLAN §8.4/§9.4),
+# plus the P4-S1 additions:
+#   - the future happy path on stubs: 102 RTM topup, 1 RTM locked to the wallet's
+#     own fresh address (--after-blocks 2), the future list reaching 2
+#     confirmations then spendable at the trigger, then the future coin spent —
+#     with the spork-22 special fee (100 RTM) recorded in the JSON result;
+#   - the asset step with the faucet holding both of Michael's assets (INODEZ,
+#     decimals 0: 1 unit; RAPTOR_LITE, decimals 8: 0.12345678 units): one
+#     sendasset + rl-cli asset send per held asset, the verified asset_meta row
+#     seeded (mirroring e2e_assets.rs), all 8 decimals exercised;
+#   - the asset-absent path: the faucet holds nothing -> SKIP, not FAIL;
+#   - wallet recovery: a created wallet's one-shot words land in
+#     <env-dir>/rl-test.words (mode 600, never printed, never in the env file or
+#     the output) and the wallet file is backed up to
+#     <env-dir>/backups/rl-test-<stamp>.sqlite (mode 600) after a completed run.
+# No mainnet send in this card (AGENTS.md rule 9): RL_ALLOW_MAINNET_SPEND stays
+# unset for every check below — only P4-S2 runs the real suite.
+sh tools/suites/mainnet-spend.sh --selftest
+sh tools/suites/mainnet-spend.sh --dry-run
+bash -n tools/suites/mainnet-spend.sh
