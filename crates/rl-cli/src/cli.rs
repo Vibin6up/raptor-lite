@@ -1832,9 +1832,10 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        if let Err(e) = rl_core::spv_pump() {
-            eprintln!("sync --follow: pump: {e} (retrying)");
-        }
+        // The same round as `sync`'s steady state (P4-B1-F5E/F7): pump,
+        // the tip's verified time, the hidden-tx catch-up, then tick, so a
+        // future mined or unlocked while following is seen too.
+        steady_round(guard);
         match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => {
                 if Some(s.tip_height) != last_tip {
