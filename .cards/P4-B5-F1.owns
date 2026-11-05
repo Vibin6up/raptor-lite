@@ -1,0 +1,19 @@
+# P4-B5-F1 — imported keys: the ledger knows their addresses, locked or not
+#
+# This branch also carries the P4-B5-1 commit ([P4-B5-1] …, not yet merged
+# to main) from the same worktree; owned-check diffs the merge base with
+# main (89460793), so every file that card changed is listed here as well.
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/send.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-wallet/tests/asset_build.rs
+crates/rl-wallet/tests/builder.rs
+crates/rl-wallet/tests/future_build.rs
+crates/rl-wallet/tests/verify_strict.rs
+.cards/P4-B5-1.owns
+.cards/P4-B5-F1.*

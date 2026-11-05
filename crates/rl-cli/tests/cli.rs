@@ -660,10 +660,11 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
     let addr = v.get("address").and_then(Value::as_str).unwrap_or_default();
     assert!(!addr.is_empty(), "imported-key address: {v}");
     // v0: a WIF (imported-key) wallet serves exactly ONE receive address.
-    // The first call records the address row; the second hits the frozen
-    // B4-1 `receive_address` loud-fail (UNIQUE constraint → typed error,
-    // exit 3). Single-use until a later phase adds per-key allocation;
-    // asserted here so the regression is visible, not fixed in this card.
+    // P4-B5-F1: both calls SUCCEED and return that same address — no row
+    // write, no counter advance (the pre-F1 code recorded the address at
+    // a fresh index on each call and the second hit the frozen B4-1
+    // loud-fail, UNIQUE constraint → exit 3). Single-address until a
+    // later phase adds per-key allocation.
     let out = run(&[
         "address",
         "--data-dir",
@@ -674,18 +675,16 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "pw",
         "--json",
     ]);
-    assert_eq!(
-        out.status.code(),
-        Some(3),
-        "v0 WIF wallet is single-address; stderr: {}",
+    assert!(
+        out.status.success(),
+        "the 2nd WIF receive must succeed (same single address); stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let err = json_stdout(&out);
-    assert_eq!(err.get("ok"), Some(&Value::Bool(false)));
-    let msg = err.get("error").and_then(Value::as_str).unwrap_or_default();
-    assert!(
-        msg.contains("UNIQUE constraint"),
-        "the frozen loud-fail is surfaced as a typed store error: {msg}"
+    let v = json_stdout(&out);
+    assert_eq!(
+        v.get("address").and_then(Value::as_str).expect("address"),
+        addr,
+        "both calls must serve the wallet's one address: {v}"
     );
 }
 

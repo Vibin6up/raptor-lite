@@ -21,6 +21,7 @@ use rl_core::api::{
     RestoreSource, RestoreWallet, SecretString, SendRequest,
 };
 use rl_core::broadcast::P2pBroadcaster;
+use rl_core::spv::{RuntimeWatch, WalletWatch};
 use rl_core::{Address, Chain, Params};
 use rl_primitives::address::{wif_encode, wif_parse};
 use rl_primitives::encoding::{Decodable, Decoder};
@@ -752,26 +753,6 @@ fn mixed_dump_file(dir: &Path, wifs: &[(String, Address)]) -> PathBuf {
     path
 }
 
-/// An HD wallet does not persist `addresses` rows for imported keys —
-/// live, the scanner's `mark_paid` (derived addresses) or a
-/// `receive_address` fallback are what create them, and the ledger's
-/// relevance gate (`relevant_on`) only records coins for addresses it
-/// has a row for. Register the imported addresses the same way (the
-/// `(0, 0, 0)` shape the spv test helpers use) so their coins are
-/// ledger-visible before the test feeds them.
-fn register_imported_addresses(dir: &Path, addrs: &[Address]) {
-    let conn = rusqlite::Connection::open(ledger_path(dir))
-        .unwrap_or_else(|e| panic!("open wallet db: {e}"));
-    for a in addrs {
-        conn.execute(
-            "INSERT OR IGNORE INTO addresses (account, chain, derivation_index, address)\n\
-                 VALUES (0, 0, 0, ?1)",
-            rusqlite::params![a.display(&Params::REGTEST)],
-        )
-        .unwrap_or_else(|e| panic!("register {}: {e}", a.display(&Params::REGTEST)));
-    }
-}
-
 /// Start the mixed wallet from `mixed_dump_file` (already unlocked).
 async fn start_mixed_wallet(tag: &str, wifs: &[(String, Address)]) -> (Core, PathBuf) {
     let dir = fresh_dir(tag);
@@ -810,6 +791,15 @@ async fn wif_only_wallet_can_send() {
     // A WIF-only wallet's receive falls back to the imported address.
     let rcv = core.receive_address(None).await;
     assert_eq!(rcv, addr, "receive must fall back to the imported address");
+    // P4-B5-F1 decision 4: a WIF-only receive returns the SAME imported
+    // address every call — no new row, no counter advance (the old code
+    // inserted it at a fresh index each time; the 2nd call broke
+    // UNIQUE(address)).
+    let rcv2 = core.receive_address(None).await;
+    assert_eq!(
+        rcv2, addr,
+        "two WIF-only receives must give the same address"
+    );
     feed_ledger(
         &dir,
         &synthetic_funding(&addr, 1_000_000_000),
@@ -864,11 +854,10 @@ async fn mixed_wallet_spends_an_imported_coin() {
     let wifs = vec![imported_key(0x2c), imported_key(0x2d)];
     let (core, dir) = start_mixed_wallet("mixedsend", &wifs).await;
     let addr_a = &wifs[0].1;
-    // Register the imported address (ledger relevance — see
-    // `register_imported_addresses`), then fund the imported address AND
-    // an HD receive address (that coin must stay out of this spend's
-    // inputs — selection picks by size).
-    register_imported_addresses(&dir, std::slice::from_ref(addr_a));
+    // The restore registered the imported address row (P4-B5-F1) — the
+    // ledger's relevance gate sees it without any hand-inserted row —
+    // so fund the imported address AND an HD receive address (that coin
+    // must stay out of this spend's inputs — selection picks by size).
     let hd_addr = core.receive_address(None).await;
     feed_ledger(
         &dir,
@@ -913,9 +902,8 @@ async fn sweep_moves_all_imported_coins() {
     let wifs = vec![imported_key(0x2e), imported_key(0x2f)];
     let (core, dir) = start_mixed_wallet("sweep", &wifs).await;
     let (addr_a, addr_b) = (&wifs[0].1, &wifs[1].1);
-    // Register both imported addresses (ledger relevance), then fund
-    // them plus an HD coin that must NOT be swept.
-    register_imported_addresses(&dir, &[addr_a.clone(), addr_b.clone()]);
+    // The restore registered both imported address rows (P4-B5-F1), so
+    // fund them plus an HD coin that must NOT be swept.
     let hd_addr = core.receive_address(None).await;
     feed_ledger(
         &dir,
@@ -1000,10 +988,9 @@ async fn sweep_refuses_on_a_wif_only_wallet() {
     let _lock = lock().await;
     let (wif, addr) = imported_key(0x30);
     let (core, dir) = start_wif_wallet("sweeppwif", &wif).await;
-    // The coin IS ledger-visible (the row the scanner would mark) —
+    // The coin IS ledger-visible (the row the restore wrote — P4-B5-F1) —
     // the refusal must come from the missing HD account, not from an
     // empty ledger.
-    register_imported_addresses(&dir, std::slice::from_ref(&addr));
     feed_ledger(
         &dir,
         &synthetic_funding(&addr, 1_000_000_000),
@@ -1049,6 +1036,118 @@ async fn sweep_is_locked_when_the_vault_is_locked() {
     core.lock().await;
     let e = core.sweep(false).await.unwrap_err();
     assert!(matches!(e, CoreError::WalletLocked), "unexpected: {e:?}");
+    core.shutdown().await;
+}
+
+/// P4-B5-F1: a LOCKED wallet still watches its imported keys. The in-memory
+/// `rt.imported` exists only while the vault is unlocked, so `watch_set`
+/// reads the `addresses` rows the restore (and every unlock) wrote under
+/// the imported pseudo-account instead — the locked wallet watches the
+/// same hash160s the unlocked one does. Without the row read, a restored
+/// mixed wallet whose coins were paid to imported keys never saw them.
+#[tokio::test]
+async fn locked_watch_set_holds_the_imported_hash160s() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x35), imported_key(0x36)];
+    let (core, _dir) = start_mixed_wallet("lockedwatch", &wifs).await;
+    let h160 = |a: &Address| match a {
+        Address::P2pkh(h) => *h,
+        other => panic!("imported key must be P2PKH: {other:?}"),
+    };
+    let (h0, h1) = (h160(&wifs[0].1), h160(&wifs[1].1));
+
+    // The unlocked side must hold them too (sanity: the set we lock into).
+    let open = RuntimeWatch
+        .watch()
+        .unwrap_or_else(|e| panic!("unlocked watch_set: {e}"));
+    assert!(
+        open.hash160s.contains(&h0),
+        "unlocked watch must hold {h0:?}"
+    );
+    assert!(
+        open.hash160s.contains(&h1),
+        "unlocked watch must hold {h1:?}"
+    );
+
+    core.lock().await;
+    let locked = RuntimeWatch
+        .watch()
+        .unwrap_or_else(|e| panic!("locked watch_set must build: {e}"));
+    assert!(
+        locked.hash160s.contains(&h0),
+        "locked wallet must watch its first imported hash160"
+    );
+    assert!(
+        locked.hash160s.contains(&h1),
+        "locked wallet must watch its second imported hash160"
+    );
+    core.shutdown().await;
+}
+
+/// P4-B5-F1 decision 4: a WIF-only wallet's `receive_address` returns its
+/// first imported address, writes no row and advances no counter — so two
+/// calls give the SAME address (the old code broke UNIQUE(address) on the
+/// second). A restore leaves the wallet unlocked; while locked the API
+/// keeps B5-1's loud-fail (pinned by the rl-cli test
+/// `import_wif_vector_succeeds_and_unlock_serves_imported_key`).
+#[tokio::test]
+async fn wif_only_receive_is_stable_and_works_unlocked() {
+    let _lock = lock().await;
+    let (wif, addr) = imported_key(0x37);
+    let (core, _dir) = start_wif_wallet("wifrecv", &wif).await;
+
+    let a = core.receive_address(None).await;
+    assert_eq!(a, addr, "first receive must return the imported address");
+    let b = core.receive_address(None).await;
+    assert_eq!(b, addr, "two WIF-only receives must give the same address");
+    core.shutdown().await;
+}
+
+/// P4-B5-F1 mutation pin: the row must exist at RESTORE time. A restore
+/// activates the wallet WITHOUT `materialize` (activate assigns the
+/// in-memory material directly), so the unlock heal never ran here — lock
+/// straight after the restore and the only code that could have written
+/// the rows is `persist_dump_restore`. Drop that call and this fails.
+#[tokio::test]
+async fn restore_registers_the_imported_rows_before_any_unlock() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x3B), imported_key(0x3C)];
+    let dir = fresh_dir("preunlock");
+    let dump = mixed_dump_file(&dir, &wifs);
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        source: RestoreSource::DumpFile(dump),
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
+    // No unlock from here on: the unlock-time heal must not be able to
+    // cover for a missing restore-time write.
+    core.lock().await;
+
+    let h160 = |a: &Address| match a {
+        Address::P2pkh(h) => *h,
+        other => panic!("imported key must be P2PKH: {other:?}"),
+    };
+    let (h0, h1) = (h160(&wifs[0].1), h160(&wifs[1].1));
+    let ws = RuntimeWatch
+        .watch()
+        .unwrap_or_else(|e| panic!("watch_set: {e}"));
+    assert!(
+        ws.hash160s.contains(&h0) && ws.hash160s.contains(&h1),
+        "the restore must register the imported rows before any unlock: {:?}",
+        ws.hash160s
+    );
     core.shutdown().await;
 }
 
@@ -1249,5 +1348,233 @@ async fn regtest_draft_confirm_broadcast_e2e() {
     let bh = v["blockhash"].as_str().unwrap_or_default();
     assert!(!bh.is_empty(), "tx not confirmed after mining: {v}");
 
+    core.shutdown().await;
+}
+
+/// P4-B5-F1 regtest scenario (the card's acceptance): restore a dumpwallet
+/// carrying HD material plus two imported keys, pay both imported
+/// addresses, and sync (feed the payments to the ledger). Both coins must
+/// be in the balance — WITHOUT any hand-inserted address row: the ledger's
+/// relevance gate keeps a coin only for addresses with a row, and the
+/// restore itself now writes those rows. Then one send spends one coin
+/// and a sweep moves the rest.
+#[tokio::test]
+async fn regtest_restored_imported_coins_e2e() {
+    let _lock = lock().await;
+
+    // A FRESH harness: the funding-tx detection diffs the mempool.
+    let _ = xtask_regtest("down", &[]);
+    let up = xtask_regtest("up", &[]);
+    assert!(
+        up.status.success(),
+        "regtest up failed:\n{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let _env_down_on_exit = HarnessDown;
+    let env = regtest_env();
+
+    // Step 1: restore the mixed wallet (HD + 2 imported keys).
+    let wifs = vec![imported_key(0x38), imported_key(0x39)];
+    let (core, dir) = start_mixed_wallet("e2eimported", &wifs).await;
+
+    // Step 2: pay each imported address one RTM.
+    let mut funding_txids = Vec::new();
+    for (i, (_wif, addr)) in wifs.iter().enumerate() {
+        let before = mempool_ids();
+        let f = xtask_regtest("fund", &[&addr.display(&Params::REGTEST), "1"]);
+        assert!(
+            f.status.success(),
+            "fund {i} failed:\n{}",
+            String::from_utf8_lossy(&f.stderr)
+        );
+        let after = mempool_ids();
+        let new: Vec<String> = after
+            .iter()
+            .filter(|t| !before.contains(t))
+            .cloned()
+            .collect();
+        assert_eq!(
+            new.len(),
+            1,
+            "one new mempool tx per fund: before={before:?} after={after:?}"
+        );
+        funding_txids.push(new[0].clone());
+    }
+    let m = xtask_regtest("mine", &["2"]);
+    assert!(
+        m.status.success(),
+        "mine failed:\n{}",
+        String::from_utf8_lossy(&m.stderr)
+    );
+
+    // Step 3: sync — feed both funding txs to the ledger. NO hand-inserted
+    // address rows anywhere in this test: the ledger relevance gate keeps
+    // a coin only when its address has a row, and the restore wrote them
+    // (P4-B5-F1) — that is exactly what the pre-fix wallet never had.
+    for txid in &funding_txids {
+        let raw = xtask_regtest("rpc", &["0", "getrawtransaction", txid, "true"]);
+        assert!(
+            raw.status.success(),
+            "getrawtransaction failed:\n{}",
+            String::from_utf8_lossy(&raw.stderr)
+        );
+        let txv = parse_json(&raw.stdout);
+        let hex = txv["hex"].as_str().expect("funding tx hex");
+        let bytes = hex_decode(hex);
+        let mut dec = Decoder::new(&bytes);
+        let funding: RawTx =
+            RawTx::decode(&mut dec).unwrap_or_else(|e| panic!("decode funding tx: {e}"));
+        let bh = Hash256::from_display_hex(txv["blockhash"].as_str().expect("blockhash"))
+            .unwrap_or_else(|e| panic!("blockhash: {e}"));
+        let height = txv["height"].as_u64().expect("height");
+        feed_ledger(&dir, &funding, height, bh);
+    }
+
+    // Step 4: BOTH coins are in the balance, on the imported addresses.
+    let l = Ledger::open(ledger_path(&dir), Params::REGTEST)
+        .unwrap_or_else(|e| panic!("ledger open: {e}"));
+    let utxos = l.utxos().unwrap_or_else(|e| panic!("utxos: {e}"));
+    let open: Vec<_> = utxos.iter().filter(|u| u.spent_by.is_none()).collect();
+    assert_eq!(
+        open.len(),
+        2,
+        "both imported coins must be ledger-visible: {utxos:?}"
+    );
+    let total: u64 = open.iter().map(|u| u.amount_sat).sum();
+    assert_eq!(
+        total, 200_000_000,
+        "the balance must hold both 1 RTM coins (100_000_000 sats each)"
+    );
+    for (i, (_wif, addr)) in wifs.iter().enumerate() {
+        assert!(
+            open.iter()
+                .any(|u| u.address == addr.display(&Params::REGTEST)),
+            "a coin must sit on imported address {i} {} ({utxos:?})",
+            addr.display(&Params::REGTEST)
+        );
+    }
+
+    // Step 5: one send spends ONE of the coins.
+    let dest = imported_key(0x3A).1;
+    let draft = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount_sats: 1_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    assert_eq!(
+        draft.inputs.len(),
+        1,
+        "the send must spend exactly one imported coin: {:?}",
+        draft.inputs
+    );
+    // Wire the broadcaster (three smartnodes) and confirm → broadcast.
+    let eps: Vec<(String, u16)> = env["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n["role"] == "smartnode")
+        .take(3)
+        .map(|n| {
+            (
+                "127.0.0.1".to_string(),
+                n["p2p_port"].as_u64().unwrap() as u16,
+            )
+        })
+        .collect();
+    assert_eq!(eps.len(), 3, "the env needs three smartnodes: {env}");
+    rl_core::set_broadcaster(std::sync::Arc::new(P2pBroadcaster::from_params(
+        &Params::REGTEST,
+        eps,
+    )))
+    .unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    let send_txid = core
+        .confirm(draft.id, SecretString::new("pw".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("confirm send: {e}"));
+    let want = send_txid.to_string();
+    let mut seen = false;
+    for _ in 0..30 {
+        let mem = xtask_regtest("rpc", &["0", "getrawmempool"]);
+        let memv = parse_json(&mem.stdout);
+        if memv
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .any(|t| t.as_str() == Some(want.as_str()))
+        {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    assert!(seen, "mempool never carried the send txid {want}");
+    let m = xtask_regtest("mine", &["1"]);
+    assert!(
+        m.status.success(),
+        "mine failed:\n{}",
+        String::from_utf8_lossy(&m.stderr)
+    );
+    // Feed the spend back so the ledger marks its input spent.
+    let raw = xtask_regtest("rpc", &["0", "getrawtransaction", &want, "true"]);
+    assert!(
+        raw.status.success(),
+        "getrawtransaction failed:\n{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    let txv = parse_json(&raw.stdout);
+    let hex = txv["hex"].as_str().expect("spend tx hex");
+    let bytes = hex_decode(hex);
+    let mut dec = Decoder::new(&bytes);
+    let spend: RawTx = RawTx::decode(&mut dec).unwrap_or_else(|e| panic!("decode spend tx: {e}"));
+    let bh = Hash256::from_display_hex(txv["blockhash"].as_str().expect("blockhash"))
+        .unwrap_or_else(|e| panic!("blockhash: {e}"));
+    let height = txv["height"].as_u64().expect("height");
+    feed_ledger(&dir, &spend, height, bh);
+
+    // Step 6: a sweep moves the rest.
+    let sweep = core
+        .sweep(false)
+        .await
+        .unwrap_or_else(|e| panic!("sweep: {e}"));
+    assert!(
+        !sweep.inputs.is_empty(),
+        "the sweep must take the remaining coin(s): {:?}",
+        sweep.inputs
+    );
+    let swept = core
+        .confirm(sweep.id, SecretString::new("pw".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("confirm sweep: {e}"));
+    let want = swept.to_string();
+    let mut seen = false;
+    for _ in 0..30 {
+        let mem = xtask_regtest("rpc", &["0", "getrawmempool"]);
+        let memv = parse_json(&mem.stdout);
+        if memv
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .any(|t| t.as_str() == Some(want.as_str()))
+        {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    assert!(seen, "mempool never carried the sweep txid {want}");
+    let m = xtask_regtest("mine", &["1"]);
+    assert!(
+        m.status.success(),
+        "mine failed:\n{}",
+        String::from_utf8_lossy(&m.stderr)
+    );
     core.shutdown().await;
 }

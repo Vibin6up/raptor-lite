@@ -37,6 +37,13 @@ use crate::events::EventBus;
 
 /// The only account in v0 (BIP44 account 0).
 pub(crate) const DEFAULT_ACCOUNT: u32 = 0;
+/// Pseudo-account for imported (non-HD) keys (P4-B5-F1): their `addresses`
+/// rows sit under this account, chain 0, with the key's vault position as
+/// `derivation_index`. Far above any real BIP44 account, so every reader
+/// that filters `account = 0` (counters, gap windows, key maps) never
+/// sees them, and the account-agnostic readers (`relevant_on`, …) treat
+/// a row as ours exactly like a derived address.
+pub(crate) const IMPORTED_ACCOUNT: u32 = 0x7FFF_FFFF;
 /// `keys.chain` / `addresses.chain` value for the external (receive) chain.
 pub(crate) const CHAIN_EXTERNAL: i64 = 0;
 /// `keys.chain` / `addresses.chain` value for the internal (change) chain.
@@ -356,7 +363,8 @@ impl CoreRuntime {
                 // Store the original WIF string — it round-trips exactly.
                 let secrets =
                     VaultSecrets::new(Vec::new(), Vec::new(), vec![wif.as_bytes().to_vec()]);
-                let r = persist_wif_restore(&db, req.password.as_bytes(), &secrets, &imp);
+                let r =
+                    persist_wif_restore(&db, req.password.as_bytes(), &self.params, &secrets, &imp);
                 if let Err(e) = r {
                     discard_wallet_files(&path);
                     return Err(e);
@@ -417,6 +425,13 @@ impl CoreRuntime {
             }
             imported = Some(acc);
         }
+        // P4-B5-F1: every unlock re-registers the imported addresses' rows
+        // (idempotent `INSERT OR IGNORE`) — this heals wallets restored
+        // before the card: their first unlock after the upgrade gains the
+        // rows the ledger relevance gate and the locked `watch_set` read.
+        if let (Some(db), Some(acc)) = (self.db.as_ref(), imported.as_ref()) {
+            persist_imported_addresses(db, acc, &self.params)?;
+        }
         self.keychain = keychain;
         self.imported = imported;
         self.secrets = Some(secrets);
@@ -428,29 +443,74 @@ impl CoreRuntime {
 
     /// Next unused external address for the default account, **local only**:
     /// derive, persist, advance the persisted counter. No network broadcast
-    /// (P3 wires peers). Works while locked — derivation is public (xpub
-    /// row) or an unlocked imported key.
+    /// (P3 wires peers). Works while locked for an xpub wallet — derivation
+    /// is public (the xpub row).
+    ///
+    /// WIF-only exception (P4-B5-F1 decision 4): a wallet with no xpub row
+    /// has no derivation. UNLOCKED, every call returns the SAME first
+    /// imported address — the row restore/unlock registered under
+    /// [`IMPORTED_ACCOUNT`] (smallest vault position first). It writes no
+    /// row and advances no counter: the old code INSERTed the same address
+    /// at a fresh index on each call, so its second call broke
+    /// UNIQUE(address). LOCKED, it keeps B5-1's loud-fail — with no vault
+    /// material there is "no address source" (the CLI maps that to exit 3
+    /// with the unlock hint; see `import_wif_vector_succeeds_and_unlock_
+    /// serves_imported_key`).
     pub(crate) fn receive_address(&mut self, label: Option<&str>) -> Result<Address, CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let index = next_external_index(db)?;
-        let addr = self.derive_external(index)?;
-
-        db.conn()
-            .execute(
-                "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![
-                    DEFAULT_ACCOUNT as i64,
-                    CHAIN_EXTERNAL,
-                    index as i64,
-                    addr.display(&self.params)
-                ],
+        let wif_only = self.watch_only.is_none();
+        let (index, addr) = if wif_only && self.imported.is_some() {
+            // Unlocked WIF-only: the FIRST imported row, by vault position.
+            // No row write, no counter advance.
+            let row: Option<String> = db
+                .conn()
+                .query_row(
+                    "SELECT address FROM addresses WHERE account = ?1\n             ORDER BY derivation_index LIMIT 1",
+                    rusqlite::params![IMPORTED_ACCOUNT as i64],
+                    |r| r.get(0),
+                )
+                .map_err(|e| map_store(StoreError::Db(e)))?;
+            match row {
+                Some(s) => (
+                    0u32,
+                    Address::parse(&s, &self.params)
+                        .map_err(|e| CoreError::Other(e.to_string()))?,
+                ),
+                // A file restored before P4-B5-F1 whose heal has not run
+                // yet cannot get here (`materialize` writes the rows before
+                // `imported` becomes Some) — the typed fallback stands.
+                None => (0, self.derive_external(0)?),
+            }
+        } else if wif_only {
+            // Locked WIF-only: no address source (B5-1's loud-fail — the
+            // CLI turns it into exit 3 plus the --password hint).
+            (0, self.derive_external(0)?)
+        } else {
+            let index = next_external_index(db)?;
+            (index, self.derive_external(index)?)
+        };
+        if !wif_only {
+            db.conn()
+                .execute(
+                    "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        DEFAULT_ACCOUNT as i64,
+                        CHAIN_EXTERNAL,
+                        index as i64,
+                        addr.display(&self.params)
+                    ],
+                )
+                .map_err(|e| map_store(StoreError::Db(e)))?;
+            db.settings_set(
+                &format!("counter/{DEFAULT_ACCOUNT}/external"),
+                &(index + 1).to_string(),
             )
-            .map_err(|e| map_store(StoreError::Db(e)))?;
-        db.settings_set(
-            &format!("counter/{DEFAULT_ACCOUNT}/external"),
-            &(index + 1).to_string(),
-        )
-        .map_err(map_store)?;
+            .map_err(map_store)?;
+            // v0: an allocated address is a known address — extend the gap
+            // scan window so a P3 scanner covers it (P3 refines with tx
+            // data).
+            self.gap.mark_used(false, index);
+        }
         if let Some(l) = label
             && !l.is_empty()
         {
@@ -461,9 +521,6 @@ impl CoreRuntime {
                 )
                 .map_err(|e| map_store(StoreError::Db(e)))?;
         }
-        // v0: an allocated address is a known address — extend the gap scan
-        // window so a P3 scanner covers it (P3 refines with tx data).
-        self.gap.mark_used(false, index);
         Ok(addr)
     }
 
@@ -666,9 +723,43 @@ fn store_xpub_rows(db: &WalletDb, xpub: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Register the imported keys' addresses in the `addresses` table
+/// (P4-B5-F1): one row per key under [`IMPORTED_ACCOUNT`], chain 0, with
+/// the key's position as `derivation_index` — the vault position: the
+/// iteration order of [`ImportedAccount::keys`] (sorted by key bytes) is
+/// the vault's WIF order for every wallet this code persists, because
+/// `restore_wallet` writes the vault WIFs in that same `keys()` order.
+/// Without the rows the ledger's relevance gate (`relevant_on`) records
+/// no coin paid to an imported address, and `watch_set` (spv.rs) watches
+/// nothing while the vault is locked. `INSERT OR IGNORE` keeps re-runs
+/// idempotent (UNIQUE(address)): the restore writes them, and every
+/// `unlock` re-writes them (healing wallets restored before this card).
+fn persist_imported_addresses(
+    db: &WalletDb,
+    imported: &ImportedAccount,
+    params: &Params,
+) -> Result<(), CoreError> {
+    for (n, k) in imported.keys().enumerate() {
+        let addr = k.address(params).map_err(map_key)?;
+        db.conn()
+            .execute(
+                "INSERT OR IGNORE INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    IMPORTED_ACCOUNT as i64,
+                    CHAIN_EXTERNAL,
+                    n as i64,
+                    addr
+                ],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+    }
+    Ok(())
+}
+
 /// Write B3's dumpwallet import result into B1's store: the vault (HD
 /// material or the re-encoded WIFs), the keys rows (HD only), scan-range
-/// counters, the address book and the birthday.
+/// counters, the address book, the imported addresses' rows and the
+/// birthday.
 fn persist_dump_restore(
     db: &WalletDb,
     password: &[u8],
@@ -711,18 +802,27 @@ fn persist_dump_restore(
         db.settings_set("birthday", &b.to_string())
             .map_err(map_store)?;
     }
+    // P4-B5-F1: the imported keys' rows — written BEFORE `persist_scan_from`
+    // (the caller's order), so the ledger's relevance gate sees them from
+    // the restored wallet's first scan, locked or unlocked.
+    persist_imported_addresses(db, &res.imported, params)?;
     Ok(())
 }
 
-/// Write B3's standalone WIF import result: the vault (the original WIF)
-/// plus the label row when the importer carried one.
+/// Write B3's standalone WIF import result: the vault (the original WIF),
+/// the imported address row and the label row when the importer carried one.
 fn persist_wif_restore(
     db: &WalletDb,
     password: &[u8],
+    params: &Params,
     secrets: &VaultSecrets,
     imp: &WifImport,
 ) -> Result<(), CoreError> {
     db.store_vault(password, secrets).map_err(map_store)?;
+    // P4-B5-F1: the imported address row — BEFORE `persist_scan_from`
+    // (the caller's order); a WIF-only wallet's ledger relevance depends
+    // on it from the first scan.
+    persist_imported_addresses(db, &imp.account, params)?;
     if let Some(label) = imp.label.as_deref()
         && !label.is_empty()
     {
