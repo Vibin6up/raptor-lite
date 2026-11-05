@@ -1,0 +1,5 @@
+# P4-B1-F6 — futures: full blocks for short catch-ups
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/hidden_catchup.rs
+RETRY-NOTES-p4-hidden-tx.md
+.cards/P4-B1-F6.*

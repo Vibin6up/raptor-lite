@@ -32,6 +32,7 @@ use rl_primitives::block::{Block, BlockHeader, verify_full_block};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::{Chain, Params};
+use rl_primitives::script::Script;
 use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
@@ -57,6 +58,15 @@ pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 /// it, so no full-block fetch can find it (a wallet with a birthday uses
 /// the max of the two floors).
 const OWN_HIDDEN_WINDOW_BLOCKS: u64 = 1_440;
+
+/// P4-B1-F6 decision 1: the full-block catch-up window — one day of
+/// 2-minute blocks (720). A wallet that was offline while a future or
+/// asset mint paid it never sees the payment: no filtered block carries
+/// a v3 tx of types 6-10. When this session's catch-up gap
+/// `(scanned_height, tip]` fits in the window, its tail is fetched in
+/// full; a longer gap warns that the older remainder stays unchecked
+/// until a fast restore (Electrum) covers it.
+const CATCHUP_FULL_BLOCKS: u64 = 720;
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
@@ -617,16 +627,32 @@ pub struct SpvRuntime {
     /// P4-B1-F5 decision 2: heights already fetched this session — each
     /// height is fetched at most once.
     hidden_fetched: BTreeSet<u64>,
+    /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
+    /// frozen at scan start (the Scan phase of [`Self::startup`]), where
+    /// `floor` is the persisted `scanned_height` (or the fresh-wallet
+    /// floor `scan_start() − 1`). `None` before the Scan phase — and for
+    /// standalone test runtimes, which set it directly. A successful
+    /// Electrum fast restore clears it: the server proved every watched
+    /// scripthash's full history, so no full-block tail remains.
+    catchup_range: Option<(u64, u64)>,
+    /// P4-B1-F6 decision 1: the full-block catch-up window in blocks
+    /// (CATCHUP_FULL_BLOCKS in production; unit tests shrink it to
+    /// exercise the over-window warning).
+    catchup_window: u64,
+    /// P4-B1-F6 decision 1: the over-window warning is emitted once per
+    /// session — the plan runs on every pass of the sync loop.
+    catchup_warned: bool,
 }
 
-/// P4-B1-F5 decision 2: one planned pass of the hidden-tx confirmation —
-/// the heights still to fetch this session, each paired with the STORED
-/// block hash the fetched block is proved against.
+/// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: one planned pass of the
+/// hidden-tx confirmation — the heights still to fetch this session,
+/// each paired with the STORED block hash the fetched block is proved
+/// against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HiddenCatchupPlan {
     /// `(height, stored block hash)` pairs, ascending — every height in
-    /// the waiting txs' ranges minus the ones already fetched this
-    /// session.
+    /// the waiting txs' ranges and in the full-block catch-up tail, minus
+    /// the ones already fetched this session (one height, one fetch).
     pub heights: Vec<(u64, Hash256)>,
 }
 
@@ -678,6 +704,9 @@ impl SpvRuntime {
             hidden_fetcher: None,
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
+            catchup_range: None,
+            catchup_window: CATCHUP_FULL_BLOCKS,
+            catchup_warned: false,
         }
     }
 
@@ -725,6 +754,33 @@ impl SpvRuntime {
     /// wired slot (see [`set_hidden_fetcher`]).
     pub fn with_hidden_fetcher(mut self, fetcher: Option<Arc<dyn HiddenBlockFetcher>>) -> Self {
         self.hidden_fetcher = fetcher;
+        self
+    }
+
+    /// P4-B1-F6 decision 1: freeze the full-block catch-up range
+    /// `(floor, tip]` (production sets it in the Scan phase of
+    /// [`Self::startup`]; unit tests set it directly, e.g. `(0, 3)`).
+    #[must_use]
+    pub fn with_catchup_range(mut self, range: Option<(u64, u64)>) -> Self {
+        self.catchup_range = range;
+        self
+    }
+
+    /// P4-B1-F6 decision 1: the full-block catch-up window (blocks).
+    /// CATCHUP_FULL_BLOCKS by default; unit tests pass a small number
+    /// so the over-window warning is reachable.
+    #[must_use]
+    pub fn with_catchup_window(mut self, window: u64) -> Self {
+        self.catchup_window = window;
+        self
+    }
+
+    /// Unit-test seam: the watch set the Scan phase would have taken from
+    /// the wallet (`hash160s` + unspent `outpoints`), so the full-block
+    /// catch-up matching has something to match against.
+    #[must_use]
+    pub fn with_watch(mut self, watch: WatchSet) -> Self {
+        self.watch = watch;
         self
     }
 
@@ -907,6 +963,12 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
+                    // P4-B1-F6 decision 1: freeze this session's scan range
+                    // `(scanned_height, tip]` — the full-block catch-up
+                    // fetches its tail (capped at the window). The tip keeps
+                    // growing after this point; those blocks' hidden txs
+                    // arrive through the mempool (F5's waiting path).
+                    self.catchup_range = Some((start.saturating_sub(1), self.tip.height));
                     // P4-A1-3 (verified Electrum fast restore): a fresh
                     // wallet (no persisted `scanned_height`) asks an
                     // Electrum server for every watched scripthash's
@@ -948,6 +1010,10 @@ impl SpvRuntime {
                         // paid addresses and grew the watch set) and
                         // resume from the verified tip.
                         self.watch = final_watch;
+                        // P4-B1-F6: the server proved every watched
+                        // scripthash's full history — the full-block
+                        // catch-up tail would only re-fetch it.
+                        self.catchup_range = None;
                         for ev in &events {
                             self.on_event(ev.clone())?;
                         }
@@ -1699,38 +1765,114 @@ impl SpvRuntime {
         (start..=self.tip.height).any(|h| !self.hidden_fetched.contains(&h))
     }
 
-    /// P4-B1-F5 decision 2: plan the heights to fetch this session — the
-    /// union, per waiting hidden tx, of `[start ..= tip]` where `start` is
-    /// the tip at first sight (this session) or the wallet floor
-    /// (session start). A height already fetched stays fetched (one
-    /// cursor; each height is fetched at most once per session). Heights
-    /// without a stored header (never synced) are skipped — the pass must
-    /// never abort sync (decision 3).
-    pub fn plan_hidden_catchup(&self) -> Result<HiddenCatchupPlan, CoreError> {
-        let waiting = self.waiting_hidden()?;
-        if waiting.is_empty() {
-            return Ok(HiddenCatchupPlan {
-                heights: Vec::new(),
-            });
+    /// P4-B1-F6 decision 3: the hash160 an output script pays, when it is
+    /// a plain P2PKH or the 25-byte P2PKH prefix of an asset transfer
+    /// script — the frame pays the address, the trailing `CAssetTransfer`
+    /// carries the asset metadata (Core `BuildAssetTransaction`, spec 06).
+    /// Malformed short scripts yield `None`, never a panic (rule 5).
+    fn payout_hash160(script: &[u8]) -> Option<Hash160> {
+        let rest = script.strip_prefix([0x76, 0xA9, 0x14].as_slice())?;
+        if rest.len() < 22 {
+            return None;
         }
-        let mut froms = Vec::with_capacity(waiting.len());
-        for (id, _tx) in &waiting {
-            let start = match self.hidden_start.get(id) {
-                Some(&s) => s,
-                None => self.hidden_floor(self.tip.height),
+        let (hash, trailer) = rest.split_at(20);
+        if !trailer.starts_with([0x88, 0xAC].as_slice()) {
+            return None;
+        }
+        // Exactly 25 bytes: a plain P2PKH. Longer: only an asset
+        // transfer script may extend the frame (Core `IsAssetScript` —
+        // byte 25 is OP_ASSET_ID, `rtm` marker at 27/28).
+        if script.len() == 25 || Script::new(script.to_vec()).is_asset_script() {
+            Some(Hash160::from_stored(hash.try_into().ok()?))
+        } else {
+            None
+        }
+    }
+
+    /// P4-B1-F6 decision 3: true when `tx` pays a watched hash160 (plain
+    /// P2PKH output or the P2PKH prefix of an asset script) or spends a
+    /// watched outpoint — the same relevance the scan uses for filtered
+    /// blocks.
+    fn watches(&self, tx: &RawTx) -> bool {
+        for out in &tx.outputs {
+            if let Some(h) = Self::payout_hash160(&out.script)
+                && self.watch.hash160s.contains(&h)
+            {
+                return true;
+            }
+        }
+        for inp in &tx.inputs {
+            let op = OutPoint {
+                txid: inp.prev_out.txid,
+                vout: inp.prev_out.vout,
             };
-            // seen this session: it was NOT mined at or below its first-sight
-            // tip, so its range starts there; seen before this session:
-            // only the wallet window can still contain its confirmation.
-            froms.push(start);
+            if self.watch.outpoints.contains(&op) {
+                return true;
+            }
         }
-        let from = froms.into_iter().min().unwrap_or(0);
+        false
+    }
+
+    /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: plan the heights to
+    /// fetch this session — the union of the waiting hidden txs' ranges
+    /// (`[start ..= tip]`, `start` the tip at first sight this session or
+    /// the wallet floor) and the full-block catch-up tail: the last
+    /// `min(gap, window)` heights of this session's scan range
+    /// `(scanned_height, tip]` (decision 1). Each height is fetched at
+    /// most once per session through the one shared cursor; a height
+    /// without a stored header (never synced) is skipped — the pass must
+    /// never abort sync (F5 decision 3). A gap longer than the window
+    /// warns once that the older remainder stays unchecked.
+    pub fn plan_hidden_catchup(&mut self) -> Result<HiddenCatchupPlan, CoreError> {
+        let waiting = self.waiting_hidden()?;
+        let mut heights: BTreeSet<u64> = BTreeSet::new();
+        if !waiting.is_empty() {
+            let mut froms = Vec::with_capacity(waiting.len());
+            for (id, _tx) in &waiting {
+                let start = match self.hidden_start.get(id) {
+                    Some(&s) => s,
+                    None => self.hidden_floor(self.tip.height),
+                };
+                // seen this session: it was NOT mined at or below its
+                // first-sight tip, so its range starts there; seen before
+                // this session: only the wallet window can still contain
+                // its confirmation.
+                froms.push(start);
+            }
+            let from = froms.into_iter().min().unwrap_or(0);
+            for h in from..=self.tip.height {
+                heights.insert(h);
+            }
+        }
+        // P4-B1-F6 decision 1: the full-block tail of the scan range —
+        // frozen at this session's scan start, capped at the window.
+        if let Some((floor, base_tip)) = self.catchup_range {
+            let gap = base_tip.saturating_sub(floor);
+            if gap > 0 {
+                let take = gap.min(self.catchup_window);
+                for h in (base_tip - take + 1)..=base_tip {
+                    heights.insert(h);
+                }
+                if gap > self.catchup_window && !self.catchup_warned {
+                    self.catchup_warned = true;
+                    self.emit(Event::Warning(CoreWarning::Message(format!(
+                        "hidden-tx catch-up: the catch-up gap of {gap} blocks exceeds the \
+                         full-block window of {} blocks; hidden payments in heights \
+                         {}..={} stay unchecked — a fast restore (`restore --fast`, Electrum) \
+                         covers them",
+                        self.catchup_window,
+                        floor + 1,
+                        base_tip - self.catchup_window
+                    ))));
+                }
+            }
+        }
         let store = self
             .chain_dir
             .as_ref()
             .and_then(|dir| Store::open(dir).ok());
-        let mut out = Vec::new();
-        for h in from..=self.tip.height {
+        let mut out = Vec::with_capacity(heights.len());
+        for h in heights {
             if self.hidden_fetched.contains(&h) {
                 continue;
             }
@@ -1747,16 +1889,25 @@ impl SpvRuntime {
         Ok(HiddenCatchupPlan { heights: out })
     }
 
-    /// P4-B1-F5 decision 3: prove the fetched blocks against the STORED
-    /// headers' roots and confirm the waiting hidden txs they contain.
-    /// Returns how many txs were confirmed on this pass.
+    /// P4-B1-F5 decision 3 + P4-B1-F6 decision 3: prove the fetched
+    /// blocks against the STORED headers' roots and book what they hold:
+    /// every waiting hidden txid they contain, plus every hidden tx that
+    /// pays a watched hash160 (plain P2PKH or the P2PKH prefix of an
+    /// asset script) or spends a watched outpoint — the hidden payments
+    /// the wallet never saw (F6). Both are booked as
+    /// [`LedgerEvent::Mined`] at the stored height and hash; a tx already
+    /// Mined is not applied again. Returns how many txs were confirmed
+    /// on this pass.
     ///
     /// * a block that fails [`verify_full_block`] (or a `None` — a silent
     ///   peer) leaves its height UNfetched: it is retried on another
     ///   endpoint next pass;
     /// * a verified block marks its height fetched and applies
     ///   [`LedgerEvent::Mined`] at the stored height and hash for every
-    ///   waiting hidden txid it contains, plus `own.mined`;
+    ///   waiting hidden txid it contains (plus `own.mined`) and every
+    ///   watched hidden tx it holds;
+    /// * normal-type txs in a fetched block are skipped — the filtered
+    ///   blocks already cover them;
     /// * a failed check NEVER aborts sync (decision 3) — it only skips the
     ///   block, and logs the endpoint and height only (rule 8).
     pub fn apply_hidden_catchup(
@@ -1814,6 +1965,37 @@ impl SpvRuntime {
                     self.own.mined(*id);
                     confirmed += 1;
                 }
+            }
+            // P4-B1-F6 decision 3: hidden txs the wallet does NOT know —
+            // a full block shows what the filtered blocks never did. A
+            // match is booked exactly like a scanned tx (`Mined` at the
+            // stored height and hash); a tx already Mined (an earlier
+            // pass or session) is not applied again.
+            let waiting_ids: HashSet<Txid> = waiting.iter().map(|(id, _)| *id).collect();
+            for t in &block.transactions {
+                // Normal-type txs: the filtered blocks already cover
+                // them; the waiting hidden txs were booked above.
+                if !t.hidden_from_filtered_blocks() || waiting_ids.contains(&t.txid()) {
+                    continue;
+                }
+                if !self.watches(t) {
+                    continue;
+                }
+                let Some(l) = &self.ledger else {
+                    continue;
+                };
+                if matches!(
+                    l.status_of(&t.txid()).map_err(map_ledger)?,
+                    Some(TxStatus::Confirmed | TxStatus::Final)
+                ) {
+                    continue;
+                }
+                self.apply_ledger(&LedgerEvent::Mined {
+                    tx: t.clone(),
+                    height: *height,
+                    block_hash: *block_hash,
+                })?;
+                confirmed += 1;
             }
         }
         Ok(confirmed)
@@ -2552,19 +2734,21 @@ fn row_heights(value: &str) -> Vec<u64> {
 /// beside [`spv_on_new_peer`], run by the sync loop after `pump` and
 /// before `tick` (decision 4).
 ///
-/// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`]),
-/// fetches each full block from the wired fetcher, proves it against the
-/// STORED header's root (`verify_full_block`, F4) and confirms the waiting
-/// hidden txs it contains ([`SpvRuntime::apply_hidden_catchup`]). A failed
-/// check or a silent peer leaves that height unfetched — the next pass
-/// retries it on another endpoint; the pass never aborts sync. Returns how
-/// many txids were confirmed on this pass.
+/// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
+/// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
+/// tail of the scan range), fetches each full block from the wired
+/// fetcher, proves it against the STORED header's root
+/// (`verify_full_block`, F4) and books what it contains
+/// ([`SpvRuntime::apply_hidden_catchup`]). A failed check or a silent
+/// peer leaves that height unfetched — the next pass retries it on
+/// another endpoint; the pass never aborts sync. Returns how many txids
+/// were confirmed on this pass.
 pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
     let (heights, fetcher) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
             .spv
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
         Ok((
             spv.plan_hidden_catchup()?.heights,
