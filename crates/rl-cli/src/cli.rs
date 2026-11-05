@@ -44,9 +44,10 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, FutureLock, FutureParams,
-        HistoryQuery, IpfsPreviews, RestoreSource, RestoreWallet, ScriptView, SecretString,
-        SendRequest, ServicesSettings, Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
+        AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
+        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, RestoreSource, RestoreWallet,
+        ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot, SyncPhase, TxStatus,
+        TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -145,6 +146,10 @@ pub enum Cmd {
     Balance(BalanceArgs),
     /// List per-asset holdings (id, name, decimals, amount, unique ranges).
     Assets(AssetsArgs),
+    /// Asset operations (spec 06): `asset send` drafts an asset transfer
+    /// (the verified-metadata gate, PLAN §6.8), shows it, then confirms
+    /// (`--yes` or at the prompt) and broadcasts, like `send`.
+    Asset(AssetArgs),
     /// Print the wallet's transaction history.
     History(HistoryArgs),
     /// Print the next unused receive address (v1 name; `address` stays).
@@ -370,6 +375,55 @@ pub struct SendArgs {
     pub json: bool,
 }
 
+/// The `asset` command group (P4-B3-2, spec 06 §6.8).
+#[derive(Args, Debug)]
+pub struct AssetArgs {
+    #[command(subcommand)]
+    pub kind: AssetAction,
+}
+
+/// `asset <action>`: v0 has one action — `send`.
+#[derive(Subcommand, Debug)]
+pub enum AssetAction {
+    /// Draft an asset transfer, show it, then confirm (`--yes` or at the
+    /// prompt) and broadcast. Fungible: `--amount` in the asset's units;
+    /// unique: `--unique-id N ...` names the ids and the amount must
+    /// equal their count. The fee is RTM-funded (asset outputs carry 0
+    /// RTM); the asset's decimals must be verified (PLAN §6.8).
+    Send(AssetSendArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct AssetSendArgs {
+    /// The asset id (the creating NewAsset txid, 64 hex chars).
+    #[arg(long, value_name = "ID")]
+    pub asset: String,
+    /// Destination address.
+    #[arg(long, value_name = "ADDR")]
+    pub to: String,
+    /// Amount in the asset's units (a plain decimal, e.g. `1.5`). For a
+    /// unique send it must equal the number of `--unique-id`s.
+    #[arg(long, value_name = "UNITS")]
+    pub amount: String,
+    /// A unique id to send (repeatable; unique assets only).
+    #[arg(long, value_name = "N")]
+    pub unique_id: Vec<u64>,
+    /// Custom fee rate (satoshi/vB); default: the wallet's setting or the
+    /// NORMAL preset.
+    #[arg(long, value_name = "SATS_PER_VB")]
+    pub fee_rate: Option<u32>,
+    /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
+    /// draft and confirming both need the unlocked keychain.
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Confirm and broadcast immediately (no prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Args, Debug)]
 pub struct SweepArgs {
     /// Target the internal (change) chain. Default: a fresh external
@@ -561,6 +615,9 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Sync(a) => cmd_sync(cli, a),
         Cmd::Balance(a) => cmd_balance(cli, a),
         Cmd::Assets(a) => cmd_assets(cli, a),
+        Cmd::Asset(a) => match &a.kind {
+            AssetAction::Send(s) => cmd_asset_send(cli, s),
+        },
         Cmd::History(a) => cmd_history(cli, a),
         Cmd::Receive(a) => cmd_receive(cli, a),
         Cmd::Send(a) => cmd_send(cli, a),
@@ -1756,11 +1813,44 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     EXIT_OK
 }
 
-/// An asset's base-unit amount in the asset's decimals. Core's display scale
-/// (QT `assetsdialog` + `validateAmount`): the value is `base / 1e8`, shown
-/// with `decimals` digits after the point, so the smallest unit is
-/// `10^(8-decimals)` base. Unknown decimals (metadata not yet resolved —
-/// P4-A3) render the raw base integer.
+/// Parse a human units string (`1.5`, `3`, `0.00000001`) into base units
+/// on the RTM scale (value × 10^8, like [`asset_amount`] reads back).
+/// Up to 8 decimal places; an amount with more decimals than the asset
+/// declares is refused by the wallet's `validateAmount` gate (P4-B3-2).
+fn parse_asset_amount(s: &str) -> Result<i64, String> {
+    let s = s.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (s, ""),
+    };
+    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err("amount is empty".into());
+    }
+    if !digits(int_part) || !digits(frac_part) {
+        return Err(format!("'{s}' is not a plain decimal number"));
+    }
+    if frac_part.len() > 8 {
+        return Err(format!("'{s}' has more than 8 decimal places"));
+    }
+    let int: u128 = int_part
+        .parse()
+        .map_err(|_| format!("'{s}' is too large"))?;
+    let frac: u128 = if frac_part.is_empty() {
+        0
+    } else {
+        let padded = format!("{:0<8}", frac_part);
+        padded.parse().unwrap_or(0)
+    };
+    let base = int
+        .checked_mul(10u128.pow(8))
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| format!("'{s}' is too large"))?;
+    i64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+}
+
+/// The asset amount in the asset's decimals: `base / 10^(8−decimals)` as a
+/// fixed-point string (Core stores RTM-scale base units for everything).
 fn asset_amount(base: i64, decimals: Option<u8>) -> String {
     let Some(d) = decimals else {
         // Unknown decimals (metadata not yet resolved): raw base integer.
@@ -2486,6 +2576,145 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
 }
 
 /// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
+/// `asset send` (P4-B3-2, spec 06 §6.8): draft the asset transfer through
+/// `Core::draft_asset_send` — the verified-metadata gate runs first
+/// (PLAN §6.8), then coin selection and the RTM-only fee — print the
+/// draft, confirm (`--yes` or at the prompt) and broadcast like `send`.
+fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let password = match vault_password(a.password.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let amount_base = match parse_asset_amount(&a.amount) {
+        Ok(x) => x,
+        Err(m) => return report_error(&format!("invalid amount: {m}"), a.json, EXIT_USAGE),
+    };
+    let params = Params::for_chain(cli.network.chain());
+    let to = match Address::parse(&a.to, &params) {
+        Ok(x) => x,
+        Err(e) => {
+            return report_error(
+                &format!("invalid address {}: {e}", a.to),
+                a.json,
+                EXIT_USAGE,
+            );
+        }
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // Unlock first: drafting needs the keychain (wrong password -> exit 2
+    // before any draft work).
+    match guard
+        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .flatten()
+    {
+        Ok(()) => {}
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+    // The name/decimals line for the human view (None when the holding is
+    // not in the ledger yet — the verified-metadata gate still applies).
+    let asset_info = guard
+        .run(|c, rt| rt.block_on(c.assets()))
+        .ok()
+        .and_then(|list| list.into_iter().find(|ab| ab.asset_id == a.asset));
+    let req = AssetSendRequest {
+        to,
+        asset_id: a.asset.clone(),
+        amount: amount_base,
+        unique_ids: a.unique_id.clone(),
+        fee_rate_sats_per_vb: a.fee_rate,
+    };
+    let draft = match guard
+        .run(|c, rt| rt.block_on(c.draft_asset_send(req)))
+        .flatten()
+    {
+        Ok(d) => d,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if !a.json {
+        match &asset_info {
+            Some(ab) => {
+                let name = ab
+                    .meta
+                    .as_ref()
+                    .map(|m| m.name.as_str())
+                    .unwrap_or("unknown");
+                let decimals = match ab.meta.as_ref().map(|m| m.decimals) {
+                    Some(d) => d.to_string(),
+                    None => "unknown".to_string(),
+                };
+                println!("asset:   {} ({name}, {decimals} decimals)", a.asset);
+            }
+            None => println!("asset:   {}", a.asset),
+        }
+        if a.unique_id.is_empty() {
+            println!("sending: {} units", a.amount);
+        } else {
+            println!(
+                "sending: {} unique id(s) ({})",
+                a.unique_id.len(),
+                a.unique_id
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        print_draft_human(&draft, &params);
+    }
+    let confirmed = if a.yes { true } else { ask_confirm(a.json) };
+    if !confirmed {
+        if a.json {
+            print_json_line(&json!({
+                "ok": true,
+                "draft": draft_json(&draft, &params),
+                "confirmed": false,
+            }));
+        } else {
+            println!("send not confirmed (pass --yes to confirm non-interactively)");
+        }
+        return EXIT_OK;
+    }
+    match guard
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .flatten()
+    {
+        Ok(txid) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "draft": draft_json(&draft, &params),
+                    "confirmed": true,
+                    "txid": txid.to_string(),
+                }));
+            } else {
+                println!("broadcast: {txid}");
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+}
+
+/// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
 /// wrapper — the special fee comes from spork 22 (refused typed when the
 /// sporks phase hasn't run), the draft shows it on top of the miner fee,
 /// and the unlock rule is printed above the draft.
@@ -2963,7 +3192,8 @@ fn print_draft_human(d: &Draft, params: &Params) {
 }
 
 /// One script view as a line: the address (display form) or a script
-/// prefix, the value in sat, and an "(ours)" marker.
+/// prefix, the value in sat, an "asset" note when the view carries
+/// transfer data (P4-B3-2) and an "(ours)" marker.
 fn view_line(v: &ScriptView, params: &Params) -> String {
     let who = match &v.address {
         Some(a) => a.display(params),
@@ -2973,8 +3203,28 @@ fn view_line(v: &ScriptView, params: &Params) -> String {
         .value_sats
         .map(|s| format!(" {s} sat"))
         .unwrap_or_default();
+    let asset = asset_note(v);
     let ours = if v.is_ours { " (ours)" } else { "" };
-    format!("{who}{val}{ours}")
+    format!("{who}{val}{asset}{ours}")
+}
+
+/// The asset annotation for a view carrying transfer data (P4-B3-2): the
+/// unique id(s) (a run shows first–last) plus the amount in base units
+/// (the view carries no metadata for the decimals).
+fn asset_note(v: &ScriptView) -> String {
+    let Some(a) = v.asset.as_ref() else {
+        return String::new();
+    };
+    let count = (a.amount / 100_000_000).max(1) as u64;
+    if a.is_unique {
+        match a.unique_id {
+            Some(id) if count == 1 => format!("  [unique id {id}]"),
+            Some(id) => format!("  [unique ids {id}–{}]", id + count - 1),
+            None => format!("  [{} unique ids]", count),
+        }
+    } else {
+        format!("  [{} base units]", a.amount)
+    }
 }
 
 /// The first 16 bytes of a script as hex (a longer script gets `...`).
@@ -2989,9 +3239,8 @@ fn hex_bytes(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The draft as the JSON object both `send` results embed. v1 drafts
-/// never carry asset data (asset sends are a P4 surface), so the script
-/// views carry address/value/ownership/script only.
+/// The draft as the JSON object both `send` results embed. Asset views
+/// (P4-B3-2) carry their transfer data under `asset` (`null` otherwise).
 fn draft_json(d: &Draft, params: &Params) -> Value {
     let views = |vs: &[ScriptView]| -> Vec<Value> {
         vs.iter()
@@ -3001,6 +3250,12 @@ fn draft_json(d: &Draft, params: &Params) -> Value {
                     "value_sats": v.value_sats,
                     "is_ours": v.is_ours,
                     "script_hex": hex_bytes(&v.script),
+                    "asset": v.asset.as_ref().map(|a| json!({
+                        "id": a.asset_id,
+                        "is_unique": a.is_unique,
+                        "unique_id": a.unique_id,
+                        "amount": a.amount,
+                    })),
                 })
             })
             .collect()
@@ -3031,6 +3286,27 @@ mod tests {
         assert_eq!(rtm(50_000_000), "0.50000000");
         assert_eq!(rtm(123_456_789), "1.23456789");
         assert_eq!(rtm(200_000_000), "2.00000000");
+    }
+
+    /// P4-B3-2: `--amount` parses a plain decimal into base units
+    /// (value × 10^8) — the round trip through `asset_amount` at 8
+    /// decimals must return the user's string, and overflow/refusals are
+    /// typed (the asset's own decimals gate runs in the wallet).
+    #[test]
+    fn parse_asset_amount_units_to_base() {
+        assert_eq!(parse_asset_amount("1").unwrap(), 100_000_000);
+        assert_eq!(parse_asset_amount("1.5").unwrap(), 150_000_000);
+        assert_eq!(parse_asset_amount("0.00000001").unwrap(), 1);
+        assert_eq!(parse_asset_amount(" 3 ").unwrap(), 300_000_000);
+        // 4-decimal asset: 1.5 units = 150_000_000 base, exactly.
+        assert_eq!(parse_asset_amount("0.0001").unwrap(), 10_000);
+        // Refusals.
+        assert!(parse_asset_amount("").is_err());
+        assert!(parse_asset_amount("-1").is_err());
+        assert!(parse_asset_amount("1.2.3").is_err());
+        assert!(parse_asset_amount("abc").is_err());
+        assert!(parse_asset_amount("0.000000001").is_err()); // 9 places
+        assert!(parse_asset_amount("99999999999").is_err()); // > i64/1e8
     }
 
     /// `parse_after_time` (P4-B1-2): Unix seconds pass through; ISO-8601

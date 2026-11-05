@@ -370,7 +370,7 @@ async fn future_is_refused_when_spork22_is_unknown() {
 }
 
 #[tokio::test]
-async fn asset_sends_are_refused_in_p3() {
+async fn asset_send_is_refused_without_verified_meta() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("asset").await;
     core.unlock(SecretString::new("pw".to_string()))
@@ -387,8 +387,10 @@ async fn asset_sends_are_refused_in_p3() {
         })
         .await
         .unwrap_err();
+    // P4-B3-2: the placeholder refusal is the verified-metadata gate —
+    // an asset with no resolved row refuses before any state is touched.
     assert!(
-        matches!(e, CoreError::Other(ref m) if m.contains("asset sends arrive in P4")),
+        matches!(e, CoreError::Other(ref m) if m.contains("no metadata resolved")),
         "unexpected error: {e:?}"
     );
     core.shutdown().await;
