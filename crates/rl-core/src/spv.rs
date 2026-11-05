@@ -59,14 +59,20 @@ pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 /// the max of the two floors).
 const OWN_HIDDEN_WINDOW_BLOCKS: u64 = 1_440;
 
-/// P4-B1-F6 decision 1: the full-block catch-up window — one day of
-/// 2-minute blocks (720). A wallet that was offline while a future or
-/// asset mint paid it never sees the payment: no filtered block carries
-/// a v3 tx of types 6-10. When this session's catch-up gap
+/// P4-B1-F6 decision 1: the full-block catch-up window — 360 blocks
+/// (twelve hours of 2-minute blocks). A wallet that was offline while a
+/// future or asset mint paid it never sees the payment: no filtered block
+/// carries a v3 tx of types 6-10. When this session's catch-up gap
 /// `(scanned_height, tip]` fits in the window, its tail is fetched in
 /// full; a longer gap warns that the older remainder stays unchecked
 /// until a fast restore (Electrum) covers it.
-const CATCHUP_FULL_BLOCKS: u64 = 720;
+///
+/// P4-B1-F6E measured the 720-block window on mainnet
+/// (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block data — the
+/// bytes were never the cost — but 719 s of wall time, dominated by the
+/// fresh connect + version handshake per block (~1 s/block). Halved to
+/// 360 (~6 min worst case) per the card's >50 MB / >5 min rule.
+const CATCHUP_FULL_BLOCKS: u64 = 360;
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own

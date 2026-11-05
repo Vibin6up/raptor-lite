@@ -1366,10 +1366,176 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     mine_and_sync(1, Some(dir_a), None, endpoints);
 }
 
+/// Decision 1 (F6E) — offline receipt. A syncs, then stays OFFLINE
+/// (no CLI call at all). The faucet sends A a future
+/// (`future_maturity` 3, `future_locktime` -1) and two blocks confirm it
+/// while A is disconnected. A's next `sync` fetches that 2-block tail as
+/// FULL blocks (P4-B1-F6's catch-up): the hidden type-7 payment — which
+/// never appears in a filtered block — is booked Mined at its mined
+/// height, not spendable, with `blocks_left` 1. One more block matures it
+/// and a normal `send` of an amount OVER the confirmed balance selects the
+/// future outpoint; the node accepts it.
+fn scenario_6_offline_receive(nodes: &[Node], dir_a: &str, addr_a: &str, endpoints: &str) {
+    // A leaves right after this last sync — nothing touches A until the
+    // catch-up sync below.
+    let tip0 = node_tip(nodes);
+    let total_before = total_holding(dir_a);
+
+    // The faucet node creates and broadcasts the future to A (node-side
+    // future send: spec 05's `sendtoaddress … {"future_maturity": 3,
+    // "future_locktime": -1}).
+    let args =
+        json!([addr_a, rtm_str(FAUCET_FUTURE_SATS), {"future_maturity": 3, "future_locktime": -1}]);
+    let v = rpc(&nodes[0], "sendtoaddress", args)
+        .unwrap_or_else(|e| panic!("S6 future sendtoaddress failed: {e}"));
+    let txid = v
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| panic!("S6 future sendtoaddress returned no txid: {v}"));
+    // Faucet-local broadcast: IS-lock it before the confirming mine
+    // (mining policy: locked, or 10 min old).
+    wait_islock(nodes, &txid, "the S6 future sendtoaddress");
+
+    // …and two blocks confirm it while A is offline: mined at
+    // h = tip0 + 1, the tip is now tip0 + 2.
+    mine(2);
+
+    // A comes back: ONE sync. The 2-block gap fits in the catch-up
+    // window, so both blocks arrive in full and the hidden future is
+    // booked Mined at the block it was mined in.
+    sync(dir_a, endpoints);
+    let h = tip0 + 1;
+    let lock = lock_for(dir_a, &txid);
+    assert_eq!(
+        lock["confirmed_height"].as_u64(),
+        Some(h),
+        "the catch-up finds the offline-received future at its mined block: {lock}"
+    );
+    assert!(
+        lock["spendable"].as_bool() == Some(false),
+        "immature at depth 2 of 3: {lock}"
+    );
+    // Countdown: (tip + 1) − h = (tip0 + 3) − (tip0 + 1) = 2 < maturity
+    // 3 → one block left.
+    assert_eq!(lock["countdown"]["blocks_left"].as_u64(), Some(1), "{lock}");
+    assert_eq!(
+        lock["amount_sats"].as_u64(),
+        Some(FAUCET_FUTURE_SATS),
+        "{lock}"
+    );
+    assert_eq!(lock["maturity"].as_i64(), Some(3), "{lock}");
+    assert!(
+        lock["lock_time"].is_null(),
+        "a block-only future carries no time trigger: {lock}"
+    );
+    // A's holdings grew by exactly what it received: the coin moved into
+    // the future-locked bucket — nothing lost, nothing fabricated.
+    assert_eq!(
+        total_holding(dir_a),
+        total_before + FAUCET_FUTURE_SATS,
+        "the offline receipt adds exactly the received future: {}",
+        balance(dir_a)
+    );
+
+    // Pre-maturity: a normal send of an amount ABOVE the confirmed
+    // balance is unaffordable (coin selection excludes the locked
+    // output)…
+    assert_eq!(
+        balance_field(dir_a, "unconfirmed_sats"),
+        0,
+        "no unconfirmed coins may muddy the selection check: {}",
+        balance(dir_a)
+    );
+    let c0 = balance_field(dir_a, "confirmed_sats");
+    let target = faucet_address(nodes);
+    let amount = (c0 + FAUCET_FUTURE_SATS / 2).to_string();
+    let out = cli(&[
+        "send",
+        "--data-dir",
+        dir_a,
+        "--network",
+        "regtest",
+        &target,
+        &amount,
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        !out.status.success(),
+        "locked future must keep the send unaffordable: stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err_v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("strict --json stdout is not one JSON object: {e}"));
+    assert_eq!(
+        err_v["code"].as_i64(),
+        Some(3), // cli::EXIT_STORE — store errors map to exit 3
+        "{err_v}"
+    );
+    assert!(
+        err_v["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("insufficient funds")),
+        "failure must be insufficient funds (not vault/usage): {err_v}"
+    );
+
+    // …one more block reaches (tip + 1) − h == 3: the ledger matures the
+    // coin and it joins confirmed.
+    mine_and_sync(1, Some(dir_a), None, endpoints);
+    let lock = lock_for(dir_a, &txid);
+    assert_eq!(
+        lock["confirmed_height"].as_u64(),
+        Some(h),
+        "still confirmed at its original block: {lock}"
+    );
+    assert!(
+        lock["spendable"].as_bool() == Some(true),
+        "spendable at (tip + 1) − h == m: {lock}"
+    );
+    assert!(
+        lock["countdown"].is_null(),
+        "a spendable lock carries a null countdown: {lock}"
+    );
+    assert_eq!(
+        balance_field(dir_a, "confirmed_sats"),
+        c0 + FAUCET_FUTURE_SATS,
+        "the matured coin joins confirmed: {}",
+        balance(dir_a)
+    );
+
+    // The SAME send now succeeds: the amount over the pre-maturity
+    // confirmed balance can only be paid with the matured future coin —
+    // coin selection selects the future outpoint — and the node accepts
+    // it (mature at spendHeight h + 3: spendHeight − h = 3 ≥ maturity).
+    let v = cli_json_ok(&[
+        "send",
+        "--data-dir",
+        dir_a,
+        "--network",
+        "regtest",
+        &target,
+        &amount,
+        "--password",
+        PASSWORD,
+        "--yes",
+        "--json",
+    ]);
+    let spend_txid = v["txid"]
+        .as_str()
+        .expect("the mature S6 send returns a txid")
+        .to_string();
+    wait_mempool(nodes, &spend_txid, "the S6 mature spend");
+    // Wallet broadcast: IS-lock it before the confirming mine (mining
+    // policy: locked, or 10 min old).
+    wait_islock(nodes, &spend_txid, "the S6 mature spend");
+    mine_and_sync(1, Some(dir_a), None, endpoints);
+}
+
 // ---------------------------------------------------------------------------
 // entry
 
-/// All five scenarios against one live harness (or the `$FUTURES_ONLY`
+/// All six scenarios against one live harness (or the `$FUTURES_ONLY`
 /// subset). Without a live env json the test prints `SKIP (no harness)`
 /// and passes — bring one up with `cargo xtask regtest up`.
 #[test]
@@ -1468,6 +1634,9 @@ fn e2e_futures_scenarios() {
     }
     if want(5) {
         scenario_5_time_self_send(&nodes, &dir_a, &endpoints);
+    }
+    if want(6) {
+        scenario_6_offline_receive(&nodes, &dir_a, &addr_a, &endpoints);
     }
 
     // Leave the harness as found: full mode (never changed here), fresh

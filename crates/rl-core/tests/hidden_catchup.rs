@@ -20,7 +20,7 @@
 //!
 //! P4-B1-F6 (full blocks for short catch-ups) adds the full-block tail of
 //! the scan range `(scanned_height, tip]` — frozen at scan start, capped
-//! at the 720-block window — to the same one plan, and books any hidden
+//! at the 360-block window — to the same one plan, and books any hidden
 //! tx it holds that pays a watched hash160 (plain P2PKH or the P2PKH
 //! prefix of an asset script) or spends a watched outpoint:
 //! - an incoming future 3 blocks back is found and `Mined`;
@@ -925,7 +925,7 @@ fn an_incoming_future_three_blocks_back_is_found_and_mined() {
 
     rt.on_event(tip(3, hashes[3])).unwrap();
 
-    // The whole short gap fits the window (720): all three heights.
+    // The whole short gap fits the window (360): all three heights.
     let plan = rt.plan_hidden_catchup().unwrap();
     assert_eq!(
         plan.heights,
