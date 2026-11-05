@@ -1,0 +1,5 @@
+# P4-B1-F9 — an own hidden tx is looked for from its first sight, across restarts
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/hidden_catchup.rs
+RETRY-NOTES-p4-own-hidden.md
+.cards/P4-B1-F9.*
