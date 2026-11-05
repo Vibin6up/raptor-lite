@@ -745,12 +745,16 @@ impl Core {
         crate::core::with_runtime(|rt| crate::send::draft_send(rt, &req))
     }
 
-    /// Build an asset spend (spec 06).
+    /// Build an asset spend (spec 06 §3.6).
     ///
-    /// Row 558 (P3-B3-2): asset sends arrive in P4 — a typed refusal,
-    /// never `unimplemented!`.
-    pub async fn draft_asset_send(&self, _req: AssetSendRequest) -> Result<Draft, CoreError> {
-        Err(CoreError::Other("asset sends arrive in P4".into()))
+    /// Row 558 (P4-B3-2): refused unless the asset's decimals come from a
+    /// verified source (P4-A3, PLAN §6.8) — a missing row, an `Unverified`
+    /// (explorer) row or a `Raw` row refuses before any state is touched.
+    /// Then it builds through P4-B3-1 (asset selection + an RTM fee coin;
+    /// asset outputs carry 0 RTM) and returns a [`Draft`] that
+    /// [`Core::confirm`] signs through the builder's `build_asset`.
+    pub async fn draft_asset_send(&self, req: AssetSendRequest) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::draft_asset_send(rt, &req))
     }
 
     /// Sign, finalize and broadcast the draft.

@@ -15,7 +15,11 @@
 #      and writes ~/.config/raptor-lite-tests/mainnet.env (chmod 600) holding
 #      the password, the wallet's xpub and RL_TEST_BIRTH (the node height at
 #      creation — the wallet's birthday for mainnet-ro's birthday restore);
-#      every later run reuses that file;
+#      the one-shot words of any wallet it creates go to
+#      ~/.config/raptor-lite-tests/rl-test.words (chmod 600) instead of being
+#      discarded (P4-S1 recovery: the pre-existing rl-test's words were never
+#      kept — its backup plus the env password recovers it); every later run
+#      reuses the env file and never rewrites the words;
 #   3. receive test: the node sends 1 RTM to the test wallet (sendtoaddress);
 #      the CLI is polled (`sync` then `history`, sync is one-shot) until the
 #      tx shows confirmed/instant/final in the CLI history AND the node's
@@ -25,20 +29,58 @@
 #   4. send test: the test wallet sends 0.5 RTM to a fresh node address
 #      (rl-cli send); the same success rule applies, and the node's
 #      gettransaction must show the 0.5 RTM receipt (amount check);
-#   5. prints one JSON line:
-#        {"recv_txid":…,"send_txid":…,"pending_s":…,"confirmed_s":…,"final_s":…,"success_confs":…,"recv_success_s":…,"send_success_s":…,"fees_sats":…}
+#   5. future step (P4-S1; Michael 11-02: "feel free to test it a couple
+#      times"): the faucet tops the wallet up to at least 102 RTM (one 102
+#      RTM sendtoaddress — the 5 RTM cap below does NOT cover this step;
+#      the run moves more than 5 RTM by design), then the wallet locks
+#      1 RTM in a future to its own fresh address (rl-cli future send,
+#      --after-blocks 2): the special network fee comes from spork 22
+#      (100 RTM live on mainnet) and is paid/burned by the tx. Success: the
+#      future is seen at 2 confirmations — the wallet's `future list`
+#      (confirmed height + tip; the tx is never in the node wallet, both
+#      ends are the test wallet) — then the coin turns spendable once the
+#      trigger fires, and a 1 RTM send of it to a fresh node address
+#      confirms (the draft must include the future coin: the wallet's
+#      largest-first selection takes the 1 RTM lock first). The special fee
+#      is recorded in the JSON output;
+#   6. asset step (P4-S1): if the faucet wallet holds any asset (read-only
+#      listunspentassets), then for EACH held asset: the faucet sends a
+#      small amount to the test wallet with sendasset (INODEZ, decimals 0:
+#      1 unit; RAPTOR_LITE, decimals 8: 0.12345678 units — both sent to the
+#      faucet by Michael on 11-02; any other held asset: 1 unit, or 1 coin
+#      named by its unique id when unique), waits 2 confirmations, and the
+#      wallet self-transfers that amount with rl-cli asset send (success at
+#      2 confirmations). The verified-metadata gate (spec 06 §6.8) refuses
+#      the send unless the wallet DB carries a `verified` asset_meta row;
+#      the resolver's network rungs are not wired into the shipped CLI yet,
+#      so the suite seeds the row itself, exactly as the regtest e2e does
+#      (e2e_assets.rs), with name/decimals/unique read from the node's
+#      getassetdetailsbyid — on-chain facts from the trusted local node.
+#      With no asset held the step is SKIP, not FAIL;
+#   7. after a COMPLETED run the wallet file ($DATA_DIR/main/wallets/
+#      main.sqlite) is backed up to
+#      ~/.config/raptor-lite-tests/backups/rl-test-<stamp>.sqlite (chmod 600);
+#   8. prints one JSON line:
+#        {"recv_txid":…,"send_txid":…,…,"fees_sats":…,"future_txid":…,"future_spend_txid":…,"future_topup_sats":…,"future_special_fee_sats":…,"assets":[{…}]}
 #      pending_s/confirmed_s = seconds since run start when the received tx
 #      first showed that status in the CLI history; final_s is null when
 #      Final wasn't seen; recv_success_s/send_success_s = seconds since run
-#      start when each tx succeeded (CLI success level + node >= 2 confs).
+#      start when each tx succeeded (CLI success level + node >= 2 confs);
+#      future_* cover step 5 (the topup sats moved, the spork-22 special fee
+#      the draft reported); assets is one entry per asset moved (the SKIP
+#      path leaves it []).
 #
-# Caps: at most 5 RTM moved per run (1 + 0.5 today; guarded before any send)
-# and a 90-minute run budget (checked at every poll). Secrets (the password,
-# the one-shot mnemonic) are never printed: the CLI stdout is captured,
-# parsed and discarded; mainnet.env holds only password + xpub + birth
-# height (the mnemonic is intentionally NOT stored — PLAN §8.4
-# residual-risk note, the wallet is disposable and re-fundable from the
-# faucet).
+# Caps: at most 5 RTM moved per run BY THE RECEIVE+SEND CYCLE (1 + 0.5;
+# guarded before any send) and a 90-minute run budget (checked at every
+# poll). The future step deliberately moves ~102 RTM — the 100 RTM spork-22
+# special fee is burned by the future tx (operator-approved, 11-02); the
+# asset step moves only small asset amounts (0 RTM beyond the fees).
+#
+# Secrets (the password, the one-shot words) are never printed: the CLI
+# stdout is captured, parsed and discarded; mainnet.env holds only password
+# + xpub + birth height; the words file and the backup sqlite hold the
+# recoverable state (both chmod 600) — neither file is ever printed or
+# copied anywhere else.
 #
 # --dry-run: after the RL_ALLOW_MAINNET_SPEND check it prints the plan and
 # exits 0 WITHOUT any wallet RPC (no node call, no rl-cli call, no env file
@@ -55,14 +97,22 @@
 # CLI capped at confirmed so Final is never seen (PASS with final_s null),
 # the node reporting 1 confirmation for the first polls then 2 (success
 # only after it reads 2), and a reuse-path run from a pre-seeded env file
-# (the password must reach the CLI as RL_VAULT_PASSWORD). It never touches
-# the network or a real wallet.
+# (the password must reach the CLI as RL_VAULT_PASSWORD). P4-S1 adds: the
+# recovery files — the words written with mode 600 (and never printed) and
+# the end-of-run wallet backup (mode 600); the future happy path (topup,
+# the future seen at 2 confirmations via `future list`, the coin spendable
+# after the trigger, the future coin spent — the draft input checked); the
+# asset step with assets held (per-asset sendasset + asset send, verified
+# rows seeded); and the asset-absent SKIP. It never touches the network or
+# a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
 # of confirmed spendable UTXOs in the wallet (wallet-wide — the label's own
-# balance may sit lower, change included, see step 1); rl-cli built and on
-# PATH (or RL_SPEND_CLI pointing at it).
+# balance may sit lower, change included, see step 1); the wallet must also
+# be able to pay the future step's 102 RTM topup on top (the floor check
+# only guarantees the floor; a shortfall aborts at the topup with the node's
+# error); rl-cli built and on PATH (or RL_SPEND_CLI pointing at it).
 #
 # Env:
 #   RL_ALLOW_MAINNET_SPEND  must be exactly "1" (the phase gate sets it)
@@ -73,7 +123,9 @@
 #   RL_SPEND_DATA_DIR       wallet dir (default
 #                          ~/.local/share/raptor-lite-tests/mainnet)
 #   RL_SPEND_ENV_FILE       env file (default
-#                          ~/.config/raptor-lite-tests/mainnet.env)
+#                          ~/.config/raptor-lite-tests/mainnet.env); the
+#                          words file (<dir>/rl-test.words) and the backup
+#                          dir (<dir>/backups) sit under the same directory
 #   RL_SPEND_POLL_SECS      poll interval in the wait loops (default 5)
 
 set -u
@@ -85,7 +137,19 @@ FAUCET_LABEL="rl-test-faucet"
 FAUCET_FLOOR_SATS=1000000000   # 10 RTM
 RECV_SATS=100000000            # 1 RTM receive test
 SEND_SATS=50000000             # 0.5 RTM send test
-MAX_MOVED_SATS=500000000       # <= 5 RTM moved per run (PLAN §8.4)
+MAX_MOVED_SATS=500000000       # <= 5 RTM moved per run by the receive+send cycle (PLAN §8.4);
+                               # the future step (step 5) moves ~102 RTM by design
+TOPUP_SATS=10200000000         # 102 RTM topup (P4-S1: the wallet ends with >= 102 RTM)
+FUTURE_AMOUNT_SATS=100000000   # 1 RTM locked by the future
+FUTURE_AFTER_BLOCKS=2          # the maturity trigger (Michael 11-02)
+FUTSPEND_SATS=100000000        # 1 RTM spent of the future coin after the trigger
+# The two assets Michael sent the faucet on 11-02 (id, decimals, units per
+# run). Any OTHER asset the faucet holds moves 1 unit (1 coin named by its
+# unique id when unique).
+INODEZ_ID="e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936"
+INODEZ_UNITS="1"               # decimals 0
+RAPTOR_LITE_ID="5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352"
+RAPTOR_LITE_UNITS="0.12345678" # decimals 8 — exercises all 8 decimals
 RUN_DEADLINE_S=5400            # 90-minute run budget
 SYNC_STEP_S=20                 # per-`sync` timeout cap (exit 5 tolerated)
 FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9.4); the suite no longer
@@ -99,6 +163,12 @@ RPC_COOKIE="${RL_RPC_COOKIE:-$HOME/.cache/raptor-lite/p0-04-node/.cookie}"
 CLI="${RL_SPEND_CLI:-rl-cli}"
 DATA_DIR="${RL_SPEND_DATA_DIR:-$HOME/.local/share/raptor-lite-tests/mainnet}"
 ENV_FILE="${RL_SPEND_ENV_FILE:-$HOME/.config/raptor-lite-tests/mainnet.env}"
+# Recovery files (P4-S1), under the env file's directory: the one-shot words
+# of any wallet this suite creates, and the end-of-run wallet backups.
+TESTS_DIR=$(dirname -- "$ENV_FILE")
+WORDS_FILE="$TESTS_DIR/$WALLET_NAME.words"
+BACKUP_DIR="$TESTS_DIR/backups"
+WALLET_DB="$DATA_DIR/main/wallets/main.sqlite"   # the wallet file (per-network layout)
 POLL_SECS="${RL_SPEND_POLL_SECS:-5}"
 RPC_URL=${RPC_URL%/}           # the node answers JSON-RPC on the root path only
 
@@ -136,7 +206,7 @@ selftest() {
     if ! command -v python3 >/dev/null 2>&1; then
         fail_top "--selftest requires python3 (for the stub node + stub CLI)"
     fi
-    for tool in curl jq timeout mktemp; do
+    for tool in curl jq timeout mktemp python3; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             fail_top "required tool '$tool' is missing (required, not a skip condition)"
         fi
@@ -155,7 +225,7 @@ selftest() {
 
     # --- stub node: one JSON-RPC HTTP server, scripted faucet balance ------
     cat > "$WORK/stub_node.py" <<'STUB_NODE_PY'
-import json, os, sys, threading
+import json, os, sys, threading, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
@@ -163,12 +233,43 @@ FAUCET_RTM = float(sys.argv[2])
 CHANGE_RTM = float(sys.argv[3])
 STATE_DIR = sys.argv[4]
 LOG_FILE = sys.argv[5]
+# ASSET_SPEC: "id:base[,id:base[:uniqueId]]..." — what the faucet wallet
+# holds (scenario L). Empty = no asset held (the SKIP path, scenarios D/E/H).
+ASSET_SPEC = sys.argv[6] if len(sys.argv) > 6 else ""
 
 RECV_TXID = "a1" * 32
 SEND_TXID = "b2" * 32
+TOPUP_TXID = "e2" * 32
+FUTSPEND_TXID = "c3" * 32
 FAUCET_ADDR = "RSTUBFaucetAddr0000000000000000000000000"
 CHANGE_ADDR = "RSTUBChangeAddr0000000000000000000000000"
 DEST_ADDR = "RSTUBDestAddr0000000000000000000000000"
+
+# The two mainnet assets Michael sent the faucet on 11-02 (name, decimals);
+# any other id reports a generic name and decimals 0.
+KNOWN_ASSETS = {
+    "e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936": ("INODEZ", 0),
+    "5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352": ("RAPTOR_LITE", 8),
+}
+
+# The faucet's asset holdings parsed from ASSET_SPEC:
+# id -> {"base": int, "uid": int-or-None}
+ASSETS = {}
+for _part in (p.strip() for p in ASSET_SPEC.split(",")):
+    if not _part:
+        continue
+    _bits = _part.split(":")
+    ASSETS[_bits[0]] = {
+        "base": int(_bits[1]),
+        "uid": int(_bits[2]) if len(_bits) > 2 else None,
+    }
+
+def asset_name_dec(aid):
+    return KNOWN_ASSETS.get(aid, (aid[:8].upper(), 0))
+
+def asset_recv_txid(aid):
+    # deterministic per asset, disjoint from the fixed a1/b2/e2/f3/c3 txids
+    return format(zlib.crc32(("recv:" + aid).encode()), "016x")[:8] * 8
 
 LOCK = threading.Lock()
 BLOCKS = 0
@@ -214,6 +315,41 @@ class Handler(BaseHTTPRequestHandler):
 def err(code, message):
     return {"error": {"code": code, "message": message}, "result": None}
 
+def get_tx(txid, amount, marker, block, state_dir, require_marker=True):
+    # the birth-height pattern: confirmations grow with every subsequent
+    # node call; the marker must exist before the tx is known (the CLI stub
+    # writes it when it "broadcasts")
+    if require_marker and not os.path.exists(os.path.join(state_dir, marker)):
+        return err(-5, "Invalid or non-wallet transaction id")
+    seen = os.path.join(state_dir, marker + "_birth")
+    if not os.path.exists(seen):
+        with open(seen, "w") as fh:
+            fh.write(str(block))
+        birth = block
+    else:
+        with open(seen) as fh:
+            birth = int(fh.read() or block)
+    return {"amount": amount, "fee": 0.0,
+            "confirmations": max(0, block - birth), "blockhash": "cc" * 32}
+
+def asset_txids(state_dir):
+    # lazy-read the asset tx logs so gettransaction knows their txids:
+    # asset_recv_log is written by sendasset (below), asset_spend_log by the
+    # stub CLI. Both move 0 RTM.
+    out = {}
+    for name in ("asset_recv_log", "asset_spend_log"):
+        p = os.path.join(state_dir, name)
+        if not os.path.exists(p):
+            continue
+        with open(p) as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                out[rec.get("txid")] = 0.0
+    return out
+
 def result(method, params, block, state_dir):
     if method == "getaddressesbylabel":
         return {FAUCET_ADDR: "rl-test-faucet"}
@@ -240,9 +376,59 @@ def result(method, params, block, state_dir):
             out = [u for u in out if u["address"] in params[2]]
         return out
     if method == "sendtoaddress":
-        return RECV_TXID
+        # The stub distinguishes the 1 RTM receive from the 102 RTM future
+        # topup by amount (the suite sends exactly one of each).
+        amount = params[1] if len(params) > 1 else None
+        if amount == 1.0:
+            return RECV_TXID
+        if amount == 102.0:
+            with open(os.path.join(state_dir, "topup"), "w") as fh:
+                fh.write("1\n")
+            return TOPUP_TXID
+        return err(-32, "stub: unexpected sendtoaddress amount %r" % (amount,))
     if method == "getnewaddress":
         return DEST_ADDR
+    if method == "listunspentassets":
+        # Core's listunspentassets entries (rpcassets.cpp): amount is the
+        # raw base-unit integer; uniqueId only on unique assets.
+        out = []
+        for aid, h in ASSETS.items():
+            entry = {"txid": asset_recv_txid(aid), "vout": 0,
+                     "address": FAUCET_ADDR, "assetId": aid,
+                     "amount": h["base"], "scriptPubKey": "",
+                     "confirmations": 100, "spendable": True,
+                     "solvable": True, "future": False,
+                     "futureSpendable": False, "safe": True}
+            if h["uid"] is not None:
+                entry["uniqueId"] = h["uid"]
+            out.append(entry)
+        return out
+    if method == "getassetdetailsbyid":
+        aid = params[0] if params else ""
+        if aid not in ASSETS:
+            return err(-5, "Invalid asset id")
+        name, dec = asset_name_dec(aid)
+        return {"Asset_id": aid, "Asset_name": name,
+                "Circulating_supply": 0, "MintCount": 0, "maxMintCount": 0,
+                "owner": FAUCET_ADDR,
+                "Isunique": ASSETS[aid]["uid"] is not None,
+                "Updatable": False, "Decimalpoint": dec,
+                "ReferenceHash": ""}
+    if method == "sendasset":
+        aid = params[0] if params else ""
+        qty = params[1] if len(params) > 1 else None
+        if aid not in ASSETS or qty is None:
+            return err(-32, "stub: sendasset on an asset the faucet does not hold")
+        _, dec = asset_name_dec(aid)
+        amt = int(round(float(qty) * (10 ** dec)))   # units -> base units
+        if amt <= 0 or amt > ASSETS[aid]["base"]:
+            return err(-3, "stub: Invalid amount for asset")
+        ASSETS[aid]["base"] -= amt
+        txid = asset_recv_txid(aid)
+        with open(os.path.join(state_dir, "asset_recv_log"), "a") as fh:
+            fh.write(json.dumps({"txid": txid, "asset_id": aid,
+                                 "units": str(qty)}) + "\n")
+        return txid
     if method == "gettransaction":
         txid = params[0] if params else ""
         if txid == RECV_TXID:
@@ -269,18 +455,16 @@ def result(method, params, block, state_dir):
             return {"amount": 1.0, "fee": 0.0, "confirmations": confs,
                     "blockhash": "cc" * 32}
         if txid == SEND_TXID:
-            if not os.path.exists(os.path.join(state_dir, "sent")):
-                return err(-5, "Invalid or non-wallet transaction id")
-            seen = os.path.join(state_dir, "send_birth")
-            if not os.path.exists(seen):
-                with open(seen, "w") as fh:
-                    fh.write(str(block))
-                birth = block
-            else:
-                with open(seen) as fh:
-                    birth = int(fh.read() or block)
-            return {"amount": 0.5, "fee": 0.0,
-                    "confirmations": max(0, block - birth), "blockhash": "cc" * 32}
+            return get_tx(SEND_TXID, 0.5, "sent", block, state_dir)
+        if txid == TOPUP_TXID:
+            return get_tx(TOPUP_TXID, 102.0, "topup", block, state_dir)
+        if txid == FUTSPEND_TXID:
+            return get_tx(FUTSPEND_TXID, 1.0, "futspent", block, state_dir)
+        amounts = asset_txids(state_dir)
+        if txid in amounts:
+            # the asset log file IS the "broadcast" marker
+            return get_tx(txid, amounts[txid], "asset_tx_" + txid[:8],
+                          block, state_dir, require_marker=False)
         return err(-5, "Invalid or non-wallet transaction id")
     return err(-32, "Method not found")
 
@@ -294,14 +478,23 @@ STUB_NODE_PY
     # --- stub rl-cli: argv shim speaking the B4-4 JSON contracts ----------
     cat > "$WORK/stub_cli.py" <<'STUB_CLI_PY'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, sqlite3, sys, zlib
 
 RECV_TXID = "a1" * 32
 SEND_TXID = "b2" * 32
-RECV_ADDR = "RSTUBReceiveAddr00000000000000000000000"
+TOPUP_TXID = "e2" * 32
+FUTURE_TXID = "f3" * 32
+FUTSPEND_TXID = "c3" * 32
+RECV_ADDR = "RSTUBReceiveAddr0000000000000000000000000"
+TOPUP_ADDR = "RSTUBTopupAddr000000000000000000000000000"
+FUTURE_ADDR = "RSTUBFutureAddr000000000000000000000000000"
 XPUB = "xprubSTUB00000000000000000000000000000000000000000000"
 MNEMONIC = "STUB-not-a-real-mnemonic"
 MINER_FEE_SATS = 1234
+FUTURE_SPECIAL_FEE_SATS = 10000000000   # spork 22's live value (100 RTM)
+# rl-cli send amounts this stub knows: 0.5 RTM to the node (the send test)
+# and 1 RTM of the future coin (the future spend).
+SEND_AMOUNTS = {50000000: SEND_TXID, 100000000: FUTSPEND_TXID}
 
 def log_cmd(sub):
     path = os.environ.get("STUB_CLI_LOG")
@@ -320,12 +513,26 @@ def load_state(data_dir):
     if os.path.exists(p):
         with open(p) as fh:
             return json.load(fh)
-    return {"history_calls": 0, "send_history_calls": 0, "sent": False, "created": False}
+    return {"history_calls": 0, "send_history_calls": 0, "sent": False,
+            "created": False, "receives": 0}
 
 def save_state(data_dir, st):
     os.makedirs(data_dir, exist_ok=True)
     with open(state_path(data_dir), "w") as fh:
         json.dump(st, fh)
+
+def node_state():
+    return os.environ.get("STUB_NODE_STATE")
+
+def opt(r, name):
+    if name in r:
+        return r[r.index(name) + 1]
+    return None
+
+def asset_spend_txid(n):
+    # deterministic per spend number, disjoint from the recv txids (crc32 of
+    # "recv:<id>") and the fixed a1/b2/e2/f3/c3 txids
+    return format(zlib.crc32(("spend:%d" % n).encode()), "016x")[:8] * 8
 
 def main():
     args = sys.argv[1:]
@@ -352,6 +559,26 @@ def main():
         st["created"] = True
         save_state(data_dir, st)
         log_cmd("create")
+        # the wallet file (per-network layout) — a prior real create leaves
+        # it there, and the end-of-run backup copies it. It is a real SQLite
+        # DB carrying the asset_meta table (the rl-store v4 DDL, verbatim):
+        # the suite's asset step seeds its verified row there.
+        dbdir = os.path.join(data_dir, "main", "wallets")
+        os.makedirs(dbdir, exist_ok=True)
+        conn = sqlite3.connect(os.path.join(dbdir, "main.sqlite"))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS asset_meta (\n"
+            "    asset_id     TEXT    PRIMARY KEY,\n"
+            "    name         TEXT    NOT NULL DEFAULT '',\n"
+            "    decimals     INTEGER CHECK (decimals IS NULL OR (decimals >= 0 AND decimals <= 8)),\n"
+            "    is_unique    INTEGER NOT NULL DEFAULT 0,\n"
+            "    reference_hash TEXT  NOT NULL DEFAULT '',\n"
+            "    source       TEXT    NOT NULL CHECK (source IN ('verified', 'unverified', 'raw')),\n"
+            "    fetched_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))\n"
+            ")"
+        )
+        conn.commit()
+        conn.close()
         emit({"ok": True, "name": "rl-test", "created_at": 0,
               "mnemonic": MNEMONIC, "xpub": XPUB})
         return
@@ -361,7 +588,18 @@ def main():
         return
     if sub == "receive":
         log_cmd("receive")
-        emit({"ok": True, "address": RECV_ADDR})
+        n = st.get("receives", 0)
+        st["receives"] = n + 1
+        save_state(data_dir, st)
+        if n == 0:
+            addr = RECV_ADDR      # receive_test's address (the 1 RTM)
+        elif n == 1:
+            addr = TOPUP_ADDR     # the 102 RTM topup destination
+        elif n == 2:
+            addr = FUTURE_ADDR    # the future lock's own address
+        else:
+            addr = "RSTUBRecvAddr%02d0000000000000000000000" % n
+        emit({"ok": True, "address": addr})
         return
     if sub == "sync":
         log_cmd("sync")
@@ -370,9 +608,15 @@ def main():
               "tip_height": 100, "tip_hash": "dd" * 32, "tip_chainlocked": True})
         return
     if sub == "history":
+        ns = node_state()
+        topup_seen = bool(ns) and os.path.exists(os.path.join(ns, "topup"))
         st["history_calls"] += 1
         if st["sent"]:
             st["send_history_calls"] += 1
+        if st.get("fut_sent"):
+            st["fut_history_calls"] = st.get("fut_history_calls", 0) + 1
+        if topup_seen:
+            st["topup_history_calls"] = st.get("topup_history_calls", 0) + 1
         save_state(data_dir, st)
         log_cmd("history")
         rows = []
@@ -398,6 +642,37 @@ def main():
                          "height": 101 if send_status == "final" else None,
                          "timestamp": 0, "status": send_status,
                          "net_sats": -(50000000 + MINER_FEE_SATS), "label": None})
+        if topup_seen:
+            t = st.get("topup_history_calls", 1)
+            topup_status = status_for(t)
+            rows.append({"txid": TOPUP_TXID,
+                         "height": 102 if topup_status == "final" else None,
+                         "timestamp": 0, "status": topup_status,
+                         "net_sats": 10200000000, "label": None})
+        if st.get("fut_sent"):
+            f = st.get("fut_history_calls", 1)
+            fut_status = status_for(f)
+            rows.append({"txid": FUTSPEND_TXID,
+                         "height": 103 if fut_status == "final" else None,
+                         "timestamp": 0, "status": fut_status,
+                         "net_sats": -(100000000 + MINER_FEE_SATS), "label": None})
+        # the asset receipts (the stub node wrote them on sendasset) and the
+        # asset spends (this stub wrote them): 0 RTM each
+        if ns:
+            for logname, net in (("asset_recv_log", 0),
+                                 ("asset_spend_log", -MINER_FEE_SATS)):
+                p = os.path.join(ns, logname)
+                if not os.path.exists(p):
+                    continue
+                with open(p) as fh:
+                    for line in fh:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue
+                        rows.append({"txid": rec["txid"], "height": None,
+                                     "timestamp": 0, "status": "confirmed",
+                                     "net_sats": net, "label": None})
         emit({"ok": True, "transactions": rows})
         return
     if sub == "send":
@@ -412,19 +687,127 @@ def main():
         to = rest[0] if rest else ""
         amount = int(rest[1]) if len(rest) > 1 else -1
         log_cmd("send")
-        if amount != 50000000 or not to:
+        if amount not in SEND_AMOUNTS or not to:
             sys.stderr.write("stub-cli: unexpected send (to=%s amount=%s)\n" % (to, amount))
             sys.exit(1)
-        st["sent"] = True
+        txid = SEND_AMOUNTS[amount]
+        if amount == 50000000:
+            st["sent"] = True
+            marker = "sent"
+            inputs = []
+        else:
+            st["fut_sent"] = True
+            marker = "futspent"
+            # the largest-first selection takes the 1 RTM future lock first
+            inputs = [{"address": FUTURE_ADDR, "value_sats": 100000000,
+                       "is_ours": True}]
         save_state(data_dir, st)
-        ns = os.environ.get("STUB_NODE_STATE")
+        ns = node_state()
         if ns:
             os.makedirs(ns, exist_ok=True)
-            with open(os.path.join(ns, "sent"), "w") as fh:
+            with open(os.path.join(ns, marker), "w") as fh:
                 fh.write("1\n")
-        emit({"ok": True, "confirmed": True, "txid": SEND_TXID,
+        emit({"ok": True, "confirmed": True, "txid": txid,
               "draft": {"id": 1, "miner_fee_sats": MINER_FEE_SATS,
                         "special_fee_sats": 0, "size_bytes": 225,
+                        "warnings": [], "inputs": inputs, "outputs": []}})
+        return
+    if sub == "future":
+        verb = rest[0] if rest else ""
+        r = rest[1:]
+        if verb == "send":
+            if not (os.environ.get("RL_VAULT_PASSWORD") or ""):
+                sys.stderr.write(
+                    "stub-cli: future send refused — RL_VAULT_PASSWORD is unset or empty\n")
+                sys.exit(3)
+            to = opt(r, "--to")
+            amount = opt(r, "--amount")
+            after = opt(r, "--after-blocks")
+            log_cmd("future send")
+            if to != FUTURE_ADDR or amount != "100000000" or after != "2":
+                sys.stderr.write(
+                    "stub-cli: unexpected future send (to=%s amount=%s after=%s)\n"
+                    % (to, amount, after))
+                sys.exit(1)
+            st["fut_built"] = True
+            save_state(data_dir, st)
+            emit({"ok": True, "confirmed": True, "txid": FUTURE_TXID,
+                  "draft": {"id": 1, "miner_fee_sats": MINER_FEE_SATS,
+                            "special_fee_sats": FUTURE_SPECIAL_FEE_SATS,
+                            "size_bytes": 325, "warnings": [],
+                            "inputs": [{"address": TOPUP_ADDR,
+                                        "value_sats": 10200000000,
+                                        "is_ours": True}],
+                            "outputs": [{"address": FUTURE_ADDR,
+                                         "value_sats": 100000000,
+                                         "is_ours": True}]}})
+            return
+        if verb == "list":
+            log_cmd("future list")
+            n = st.get("future_list_calls", 0) + 1
+            st["future_list_calls"] = n
+            save_state(data_dir, st)
+            if not st.get("fut_built"):
+                emit({"ok": True, "tip_height": 100, "locks": []})
+                return
+            if n <= 1:
+                # the lock is not confirmed in the ledger yet
+                tip = 100
+                lock = {"txid": FUTURE_TXID, "amount_sats": 100000000,
+                        "maturity": 2, "lock_time": None,
+                        "confirmed_height": None, "confirmed_time": None,
+                        "spendable": False, "countdown": {"blocks_left": 2}}
+            elif n == 2:
+                # confirmed: tip 101 - height 100 + 1 = 2 confirmations
+                tip = 101
+                lock = {"txid": FUTURE_TXID, "amount_sats": 100000000,
+                        "maturity": 2, "lock_time": None,
+                        "confirmed_height": 100, "confirmed_time": 0,
+                        "spendable": False,
+                        "countdown": {"blocks_left": 1}}
+            else:
+                # the trigger fired: the tip advanced past maturity
+                tip = 103
+                lock = {"txid": FUTURE_TXID, "amount_sats": 100000000,
+                        "maturity": 2, "lock_time": None,
+                        "confirmed_height": 100, "confirmed_time": 0,
+                        "spendable": True, "countdown": None}
+            emit({"ok": True, "tip_height": tip, "locks": [lock]})
+            return
+        sys.stderr.write("stub-cli: unknown future verb %s\n" % verb)
+        sys.exit(1)
+    if sub == "asset":
+        verb = rest[0] if rest else ""
+        r = rest[1:]
+        if verb != "send":
+            sys.stderr.write("stub-cli: unknown asset verb %s\n" % verb)
+            sys.exit(1)
+        if not (os.environ.get("RL_VAULT_PASSWORD") or ""):
+            sys.stderr.write(
+                "stub-cli: asset send refused — RL_VAULT_PASSWORD is unset or empty\n")
+            sys.exit(3)
+        asset_id = opt(r, "--asset")
+        to = opt(r, "--to")
+        amount = opt(r, "--amount")
+        uid = opt(r, "--unique-id")
+        log_cmd("asset send")
+        if not asset_id or not to or not amount:
+            sys.stderr.write(
+                "stub-cli: unexpected asset send (asset=%s to=%s amount=%s unique=%s)\n"
+                % (asset_id, to, amount, uid))
+            sys.exit(1)
+        k = st.get("asset_sends", 0) + 1
+        st["asset_sends"] = k
+        save_state(data_dir, st)
+        txid = asset_spend_txid(k)
+        ns = node_state()
+        if ns:
+            os.makedirs(ns, exist_ok=True)
+            with open(os.path.join(ns, "asset_spend_log"), "a") as fh:
+                fh.write(json.dumps({"txid": txid, "asset_id": asset_id}) + "\n")
+        emit({"ok": True, "confirmed": True, "txid": txid,
+              "draft": {"id": k, "miner_fee_sats": MINER_FEE_SATS,
+                        "special_fee_sats": None, "size_bytes": 225,
                         "warnings": [], "inputs": [], "outputs": []}})
         return
     sys.stderr.write("stub-cli: unknown subcommand %s\n" % sub)
@@ -451,8 +834,9 @@ STUB_CLI_PY
     start_node() {
         # $1 = pid file, $2 = port, $3 = faucet label RTM, $4 = wallet-wide
         # extra RTM on an unlabeled change address, $5 = state dir,
-        # $6 = rpc log
-        python3 "$WORK/stub_node.py" "$2" "$3" "$4" "$5" "$6" &
+        # $6 = rpc log, $7 = asset spec "id:base[:uniqueId][,...]"
+        # (what the faucet wallet holds; empty = none)
+        python3 "$WORK/stub_node.py" "$2" "$3" "$4" "$5" "$6" "${7:-}" &
         echo $! > "$1"
     }
 
@@ -475,13 +859,16 @@ STUB_CLI_PY
 
     preseed_env() {
         # $1 = wallet name, $2 = password, $3 = xprub, $4 = env file path,
-        # $5 = birth height. Writes the env file exactly the way a prior
-        # run's wallet_ensure would have (umask 077 subshell, born 0600)
-        # so scenario E seeds the reuse path.
+        # $5 = birth height, $6 = data dir. Writes the env file exactly the
+        # way a prior run's wallet_ensure would have (umask 077 subshell,
+        # born 0600) so scenario E seeds the reuse path, and the wallet
+        # file a prior real create would have left behind.
         (
             umask 077
             printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\nRL_TEST_BIRTH=%s\n' \
                 "$1" "$2" "$3" "$5" > "$4"
+            mkdir -p "$6/main/wallets"
+            printf 'stub-wallet-db\n' > "$6/main/wallets/main.sqlite"
         ) || fail_top "could not pre-seed env file $4"
     }
 
@@ -558,6 +945,7 @@ STUB_CLI_PY
     printf 'mainnet-spend: selftest — scenario D (full receive+send happy path on stubs)\n'
     start_node "$WORK/node-D.pid" 18795 25 0 "$WORK/D-state" "$WORK/D-rpc.log"
     wait_port 18795 || fail_top "stub node (port 18795) did not come up"
+    find "$WORK/backups" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort > "$WORK/D-bk-before"
     env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/D-state" \
         RL_RPC_URL="http://127.0.0.1:18795" RL_RPC_COOKIE="$COOK" \
         RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/D-data" \
@@ -600,6 +988,30 @@ STUB_CLI_PY
         grep -q '^getnewaddress$' "$WORK/D-rpc.log"; check "D: node gave a fresh address" $?
         if [ "$(grep -c '^gettransaction$' "$WORK/D-rpc.log")" -ge 2 ]; then RC=0; else RC=1; fi
         check "D: node gettransaction cross-checked both txs" "$RC"
+        grep '^{\"recv_txid\":' "$WORK/D.out" | tail -n1 | jq -e \
+            '(.assets == [])
+             and (.future_txid | test("^[0-9a-f]{64}$"))
+             and (.future_spend_txid | test("^[0-9a-f]{64}$"))
+             and (.future_topup_sats == 10200000000)
+             and (.future_special_fee_sats == 10000000000)' >/dev/null 2>&1
+        check "D: JSON carries the future fields (special fee 100 RTM) and empty assets (SKIP)" $?
+        grep -q '^future send$' "$WORK/D-cli.log"; check "D: rl-cli future send ran" $?
+        if [ "$(grep -c '^future list$' "$WORK/D-cli.log")" -ge 2 ]; then RC=0; else RC=1; fi
+        check "D: rl-cli future list polled (ready + spendable)" "$RC"
+        grep -q '^asset send$' "$WORK/D-cli.log"; check "D: no asset send (faucet holds none -> SKIP)" $((1 - $?))
+        grep -q '^sendasset$' "$WORK/D-rpc.log"; check "D: no node sendasset (faucet holds none)" $((1 - $?))
+        grep -q '^listunspentassets$' "$WORK/D-rpc.log"; check "D: the faucet holdings were read" $?
+        grep -q 'asset: SKIP' "$WORK/D.out"; check "D: the asset step reported SKIP" $?
+        WORDS_D="$WORK/rl-test.words"
+        if [ "$(stat -c %a "$WORDS_D" 2>/dev/null)" = "600" ]; then RC=0; else RC=1; fi
+        check "D: the words file is mode 600" "$RC"
+        printf '%s\n' "STUB-not-a-real-mnemonic" > "$WORK/D-mnemonic-expected"
+        cmp -s "$WORDS_D" "$WORK/D-mnemonic-expected"; check "D: the words file holds the one-shot mnemonic" $?
+        grep -qF "STUB-not-a-real-mnemonic" "$WORK/D.out" "$WORK/D.err"; check "D: the mnemonic never lands in the output" $((1 - $?))
+        find "$WORK/backups" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort > "$WORK/D-bk-after"
+        BACKUP_D=$(comm -13 "$WORK/D-bk-before" "$WORK/D-bk-after" | head -n1)
+        [ -n "$BACKUP_D" ] && BACKUP_D="$WORK/backups/$BACKUP_D"
+        [ -n "$BACKUP_D" ]; check "D: the end-of-run wallet backup was written" $?
     else
         sed 's/^/  /' "$WORK/D.err" >&2
         FAIL_N=$((FAIL_N + 1))
@@ -613,7 +1025,9 @@ STUB_CLI_PY
     # Pre-seed the env file exactly as a prior run's wallet_ensure would have
     # (umask 077 subshell, mode 600) so this run takes the reuse path.
     preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
-        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/E-env" 1464000
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/E-env" 1464000 \
+        "$WORK/E-data"
+    find "$WORK/backups" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort > "$WORK/E-bk-before"
     env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/E-state" \
         RL_RPC_URL="http://127.0.0.1:18796" RL_RPC_COOKIE="$COOK" \
         RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/E-data" \
@@ -632,6 +1046,14 @@ STUB_CLI_PY
         grep -q '^send$' "$WORK/E-cli.log"; check "E: rl-cli send ran" $?
         grep -q '^sendtoaddress$' "$WORK/E-rpc.log"; check "E: node sent the 1 RTM" $?
         grep -q 'RL_VAULT_PASSWORD' "$WORK/E.err"; check "E: no password failure on the reuse path" $((1 - $?))
+        find "$WORK/backups" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort > "$WORK/E-bk-after"
+        BACKUP_E=$(comm -13 "$WORK/E-bk-before" "$WORK/E-bk-after" | head -n1)
+        [ -n "$BACKUP_E" ] && BACKUP_E="$WORK/backups/$BACKUP_E"
+        [ -n "$BACKUP_E" ]; check "E: the end-of-run wallet backup was written" $?
+        if [ -n "$BACKUP_E" ]; then
+            [ "$(stat -c %a "$BACKUP_E")" = "600" ]; check "E: the backup is mode 600" $?
+            grep -q 'stub-wallet-db' "$BACKUP_E"; check "E: the backup is the wallet file" $?
+        fi
     else
         sed 's/^/  /' "$WORK/E.err" >&2
         FAIL_N=$((FAIL_N + 1))
@@ -736,6 +1158,169 @@ STUB_CLI_PY
     fi
     stop_node "$WORK/node-I.pid"
 
+    printf 'mainnet-spend: selftest — scenario J (P4-S1: a fresh wallet keeps its one-shot words in a mode-600 file; the mnemonic is never printed)\n'
+    start_node "$WORK/node-J.pid" 18801 25 0 "$WORK/J-state" "$WORK/J-rpc.log"
+    wait_port 18801 || fail_top "stub node (port 18801) did not come up"
+    find "$WORK/backups" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort > "$WORK/J-bk-before"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/J-state" \
+        RL_RPC_URL="http://127.0.0.1:18801" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/J-data" \
+        RL_SPEND_ENV_FILE="$WORK/J-env" STUB_CLI_LOG="$WORK/J-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/J.out" 2> "$WORK/J.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "J: run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        WORDS_J="$WORK/rl-test.words"
+        if [ "$(stat -c %a "$WORDS_J" 2>/dev/null)" = "600" ]; then RC=0; else RC=1; fi
+        check "J: the words file is mode 600" "$RC"
+        printf '%s\n' "STUB-not-a-real-mnemonic" > "$WORK/J-mnemonic-expected"
+        cmp -s "$WORDS_J" "$WORK/J-mnemonic-expected"; \
+            check "J: the words file holds the one-shot mnemonic" $?
+        grep -qF "STUB-not-a-real-mnemonic" "$WORK/J.out" "$WORK/J.err"; \
+            check "J: the mnemonic is never printed" $((1 - $?))
+        grep -qi 'mnemonic' "$WORK/J-env"; \
+            check "J: the mnemonic never lands in the env file" $((1 - $?))
+        grep -q '^create$' "$WORK/J-cli.log"; check "J: a fresh wallet was created" $?
+        find "$WORK/backups" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort > "$WORK/J-bk-after"
+        BACKUP_J=$(comm -13 "$WORK/J-bk-before" "$WORK/J-bk-after" | head -n1)
+        [ -n "$BACKUP_J" ] && BACKUP_J="$WORK/backups/$BACKUP_J"
+        [ -n "$BACKUP_J" ]; check "J: the end-of-run wallet backup was written" $?
+        if [ -n "$BACKUP_J" ]; then
+            [ "$(stat -c %a "$BACKUP_J")" = "600" ]; check "J: the backup is mode 600" $?
+            cmp -s "$BACKUP_J" "$WORK/J-data/main/wallets/main.sqlite"; \
+                check "J: the backup is the wallet file" $?
+        fi
+    else
+        sed 's/^/  /' "$WORK/J.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL J: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-J.pid"
+
+    printf 'mainnet-spend: selftest — scenario K (P4-S1: the future happy path — 102 RTM topup, future list ready+spendable, spend of the future coin)\n'
+    start_node "$WORK/node-K.pid" 18802 25 0 "$WORK/K-state" "$WORK/K-rpc.log"
+    wait_port 18802 || fail_top "stub node (port 18802) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/K-state" \
+        RL_RPC_URL="http://127.0.0.1:18802" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/K-data" \
+        RL_SPEND_ENV_FILE="$WORK/K-env" STUB_CLI_LOG="$WORK/K-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/K.out" 2> "$WORK/K.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "K: run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep -q 'topup — the node faucet sends 102 RTM' "$WORK/K.out"; \
+            check "K: the 102 RTM topup ran" $?
+        grep -q 'the future coin — 1 RTM to a fresh node address' "$WORK/K.out"; \
+            check "K: the future coin was spent" $?
+        grep -q 'the spend draft includes the future coin' "$WORK/K.out"; \
+            check "K: the spend draft picked the future coin" $?
+        grep -q 'the trigger fired' "$WORK/K.out"; \
+            check "K: the future turned spendable at its trigger" $?
+        if [ "$(grep -c 'reached 2 confirmations at' "$WORK/K.out")" -ge 4 ]; then RC=0; else RC=1; fi
+        check "K: receive, topup, send and future spend all reached 2 confirmations" "$RC"
+        grep -q '^future send$' "$WORK/K-cli.log"; check "K: rl-cli future send ran" $?
+        if [ "$(grep -c '^future list$' "$WORK/K-cli.log")" -ge 2 ]; then RC=0; else RC=1; fi
+        check "K: rl-cli future list polled for the trigger" "$RC"
+        grep -q '^asset send$' "$WORK/K-cli.log"; \
+            check "K: no asset send (faucet holds none -> SKIP)" $((1 - $?))
+        grep '^{\"recv_txid\":' "$WORK/K.out" | tail -n1 | jq -e \
+            '(.assets == [])
+             and (.future_topup_sats == 10200000000)
+             and (.future_special_fee_sats == 10000000000)
+             and (.future_txid | test("^[0-9a-f]{64}$"))
+             and (.future_spend_txid | test("^[0-9a-f]{64}$"))' >/dev/null 2>&1
+        check "K: JSON carries the future fields (special fee 100 RTM, assets SKIP)" $?
+    else
+        sed 's/^/  /' "$WORK/K.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL K: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-K.pid"
+
+    printf 'mainnet-spend: selftest — scenario L (P4-S1: asset step — the faucet holds INODEZ (decimals 0, 1 unit) + RAPTOR_LITE (decimals 8, 0.12345678 units); one sendasset + asset send per held asset)\n'
+    start_node "$WORK/node-L.pid" 18803 25 0 "$WORK/L-state" "$WORK/L-rpc.log" \
+        "e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936:5,5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352:123456780"
+    wait_port 18803 || fail_top "stub node (port 18803) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/L-state" \
+        RL_RPC_URL="http://127.0.0.1:18803" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/L-data" \
+        RL_SPEND_ENV_FILE="$WORK/L-env" STUB_CLI_LOG="$WORK/L-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/L.out" 2> "$WORK/L.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "L: run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        if [ "$(grep -c '^sendasset$' "$WORK/L-rpc.log")" = "2" ]; then RC=0; else RC=1; fi
+        check "L: the node sent each held asset (sendasset x2)" "$RC"
+        grep -q '^getassetdetailsbyid$' "$WORK/L-rpc.log"; \
+            check "L: the asset details were read from the node" $?
+        if [ "$(grep -c '^asset send$' "$WORK/L-cli.log")" = "2" ]; then RC=0; else RC=1; fi
+        check "L: the wallet self-transferred each asset (asset send x2)" "$RC"
+        L_JSON=$(grep '^{\"recv_txid\":' "$WORK/L.out" | tail -n1)
+        L_ASSETS=$(printf '%s' "$L_JSON" | jq -c '.assets')
+        printf '%s' "$L_ASSETS" | jq -e 'length == 2' >/dev/null; \
+            check "L: both assets are in the JSON result" $?
+        printf '%s' "$L_ASSETS" | jq -e \
+            '[.[] | select(.asset_id == "e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936")] as $a
+             | ($a | length) == 1 and $a[0].decimals == 0 and $a[0].units == "1"
+               and ($a[0].recv_txid | test("^[0-9a-f]{64}$"))
+               and ($a[0].spend_txid | test("^[0-9a-f]{64}$"))' >/dev/null; \
+            check "L: INODEZ moved 1 unit (decimals 0) with both txids" $?
+        printf '%s' "$L_ASSETS" | jq -e \
+            '[.[] | select(.asset_id == "5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352")]
+             | length == 1 and .[0].decimals == 8 and .[0].units == "0.12345678"' >/dev/null; \
+            check "L: RAPTOR_LITE moved 0.12345678 units (all 8 decimals)" $?
+        python3 - "$WORK/L-data/main/wallets/main.sqlite" \
+            "$INODEZ_ID" 0 "$RAPTOR_LITE_ID" 8 <<'LDB'
+import sqlite3, sys
+db, i0, d0, i1, d1 = sys.argv[1:6]
+d0, d1 = int(d0), int(d1)
+conn = sqlite3.connect(db)
+rows = {r[0]: (r[1], r[2]) for r in conn.execute(
+    "SELECT asset_id, source, decimals FROM asset_meta")}
+ok = rows.get(i0) == ("verified", d0) and rows.get(i1) == ("verified", d1)
+sys.exit(0 if ok else 1)
+LDB
+        check "L: both seeded asset_meta rows are 'verified' with the node's decimals" $?
+    else
+        sed 's/^/  /' "$WORK/L.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL L: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-L.pid"
+
+    printf 'mainnet-spend: selftest — scenario M (P4-S1: asset absent — the faucet holds no asset -> SKIP, not FAIL, on the reuse path)\n'
+    start_node "$WORK/node-M.pid" 18804 25 0 "$WORK/M-state" "$WORK/M-rpc.log"
+    wait_port 18804 || fail_top "stub node (port 18804) did not come up"
+    preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/M-env" 1464000 \
+        "$WORK/M-data"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/M-state" \
+        RL_RPC_URL="http://127.0.0.1:18804" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/M-data" \
+        RL_SPEND_ENV_FILE="$WORK/M-env" STUB_CLI_LOG="$WORK/M-cli.log" \
+        sh "$SUITE_ABS" > "$WORK/M.out" 2> "$WORK/M.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "M: run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep -q 'asset: SKIP — the faucet wallet holds no asset' "$WORK/M.out"; \
+            check "M: the asset step reported SKIP" $?
+        grep -q '^listunspentassets$' "$WORK/M-rpc.log"; \
+            check "M: the faucet holdings were read" $?
+        grep -q '^sendasset$' "$WORK/M-rpc.log"; \
+            check "M: no sendasset (nothing held)" $((1 - $?))
+        grep -q '^asset send$' "$WORK/M-cli.log"; \
+            check "M: no asset send (nothing held)" $((1 - $?))
+        grep -q '^create$' "$WORK/M-cli.log"; \
+            check "M: no wallet create (reuse path, no words file written)" $((1 - $?))
+        grep '^{\"recv_txid\":' "$WORK/M.out" | tail -n1 | jq -e '.assets == []' >/dev/null; \
+            check "M: the JSON carries empty assets" $?
+    else
+        sed 's/^/  /' "$WORK/M.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL M: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-M.pid"
+
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
         return 0
@@ -781,6 +1366,14 @@ if [ "$DRY_RUN" -eq 1 ]; then
         "$SUITE" "$SEND_SATS" "$SEND_SATS"
     printf '%s:   planned move %s sats (budget %s sats per run, %s-second run budget)\n' \
         "$SUITE" "$((RECV_SATS + SEND_SATS))" "$MAX_MOVED_SATS" "$RUN_DEADLINE_S"
+    printf '%s:   would: top the wallet up to >= 102 RTM (the future step — beyond the %s-sat budget above; operator-approved, 11-02)\n' \
+        "$SUITE" "$MAX_MOVED_SATS"
+    printf '%s:   would: lock 1 RTM in a future to the wallet'\''s own fresh address (--after-blocks %s; the spork-22 special fee, 100 RTM live on mainnet, is burned by the tx), watch it to %s confirmations and spendable, then spend it — 1 RTM to a fresh node address\n' \
+        "$SUITE" "$FUTURE_AFTER_BLOCKS" "$SUCCESS_CONFS"
+    printf '%s:   would: for each asset the faucet holds: sendasset a small amount to the test wallet, then an rl-cli asset send of it back (SKIP when the faucet holds none)\n' \
+        "$SUITE"
+    printf '%s:   would: keep the one-shot words in %s (mode 600) and back up the wallet file to %s (mode 600)\n' \
+        "$SUITE" "$WORDS_FILE" "$BACKUP_DIR"
     printf '%s: dry-run complete — no wallet RPC issued\n' "$SUITE"
     exit 0
 fi
@@ -792,7 +1385,7 @@ printf "%s: success at %s confirmations (the CLI's Final rule is %s confirmation
     "$SUITE" "$SUCCESS_CONFS" "$FINAL_CONFS"
 
 # --- required tooling -------------------------------------------------------
-for tool in curl jq timeout mktemp; do
+for tool in curl jq timeout mktemp python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         fail_top "required tool '$tool' is missing (required, not a skip condition)"
     fi
@@ -801,6 +1394,9 @@ done
 # --- workdir (outside the tree) ---------------------------------------------
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mainnet-spend.XXXXXX") || fail_top "mktemp failed"
 trap 'rm -rf "$WORK"' EXIT INT TERM
+# asset_step appends one JSON object per asset moved (jq -s slurps it into
+# the result line; an empty file is [] — the SKIP path).
+: > "$WORK/assets.jsonl"
 
 RUN_START=$(date +%s)
 DEADLINE=$((RUN_START + RUN_DEADLINE_S))
@@ -863,6 +1459,10 @@ wallet_ensure() {
             fail_top "env file $ENV_FILE exists but is incomplete (needs RL_TEST_PASSWORD and RL_TEST_XPUB) — delete it or restore it"
         fi
         printf '%s: wallet: reusing %s (env file present; values never printed)\n' "$SUITE" "$ENV_FILE"
+        if [ ! -f "$WORDS_FILE" ]; then
+            printf '%s: wallet: words file %s absent (this wallet predates the recovery step) — its wallet backup plus the env password still recovers it\n' \
+                "$SUITE" "$WORDS_FILE"
+        fi
         export RL_VAULT_PASSWORD="$PW"
         return 0
     fi
@@ -870,8 +1470,8 @@ wallet_ensure() {
     PW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     [ -n "$PW" ] || fail_top "could not generate a random password"
     export RL_VAULT_PASSWORD="$PW"
-    printf '%s: wallet: creating %s in %s (random password, mnemonic shown once by the CLI and never stored)\n' \
-        "$SUITE" "$WALLET_NAME" "$DATA_DIR"
+    printf '%s: wallet: creating %s in %s (random password; the one-shot words are kept in %s, never printed)\n' \
+        "$SUITE" "$WALLET_NAME" "$DATA_DIR" "$WORDS_FILE"
     OUT=$(cli create --name "$WALLET_NAME" --json 2> "$WORK/create.err")
     RC=$?
     if [ "$RC" -ne 0 ]; then
@@ -881,6 +1481,12 @@ wallet_ensure() {
     XPUB=$(printf '%s' "$OUT" | jq -r '.xpub // empty')
     if [ "$(printf '%s' "$OUT" | jq -r '.ok // false')" != "true" ] || [ -z "$XPUB" ]; then
         fail_top "rl-cli create produced no usable xpub"
+    fi
+    # Recovery (P4-S1): the one-shot words must be kept — recovery depends
+    # on them. A create that returns none is a broken run, not a skip.
+    MNEMONIC=$(printf '%s' "$OUT" | jq -r '.mnemonic // empty')
+    if [ -z "$MNEMONIC" ]; then
+        fail_top "rl-cli create returned no one-shot mnemonic — the wallet's words cannot be kept (recovery depends on them)"
     fi
     # Birth (P3-G-F3): the node height at creation. mainnet-ro restores the
     # wallet's history from it instead of the 1-year-old fallback.
@@ -897,7 +1503,16 @@ wallet_ensure() {
             "$WALLET_NAME" "$PW" "$XPUB" "$BIRTH" > "$ENV_FILE"
     ) || fail_top "writing $ENV_FILE failed"
     chmod 600 "$ENV_FILE" || fail_top "chmod 600 $ENV_FILE failed"
-    printf '%s: wallet: created %s; env file written (%s, mode 600)\n' "$SUITE" "$WALLET_NAME" "$ENV_FILE"
+    # Recovery (P4-S1): the one-shot words go to their own file — mode 600,
+    # never printed, never copied anywhere else. The pre-existing rl-test's
+    # words were never kept; its backup plus the env password recovers it.
+    (
+        umask 077
+        printf '%s\n' "$MNEMONIC" > "$WORDS_FILE"
+    ) || fail_top "writing $WORDS_FILE failed"
+    chmod 600 "$WORDS_FILE" || fail_top "chmod 600 $WORDS_FILE failed"
+    printf '%s: wallet: created %s; env file written (%s, mode 600); one-shot words kept in %s (mode 600, never printed)\n' \
+        "$SUITE" "$WALLET_NAME" "$ENV_FILE" "$WORDS_FILE"
 }
 
 # --- the sync->history poll loop ---------------------------------------------
@@ -1075,6 +1690,383 @@ send_test() {
     SEND_SUCCESS_S=${T_SUCCESS:-0}
 }
 
+# --- future step (P4-S1; Michael 11-02: "feel free to test it a couple
+# times") -------------------------------------------------------------
+#
+# The wallet locks 1 RTM in a future to its own fresh address
+# (--after-blocks 2). The tx pays spork 22's special network fee (100 RTM
+# live on mainnet) on top of the miner fee, so the wallet is first topped
+# up to at least 102 RTM — beyond the 5 RTM receive+send budget on purpose
+# (operator-approved). Success: the future is seen at 2 confirmations in
+# the wallet's `future list` (the tx is never in the NODE wallet — both
+# ends are the test wallet — so the wallet's ledger view, proven against
+# the node, is the confirmation source: tip_height - confirmed_height + 1),
+# then the coin turns spendable once the trigger fires, then a 1 RTM send
+# of it to a fresh node address confirms. The draft is checked to include
+# the future coin (the wallet's largest-first selection takes the 1 RTM
+# lock first; the regtest e2e proves a matured future is spendable by a
+# normal send).
+future_step() {
+    # --- topup: at least 102 RTM ---------------------------------------
+    printf '%s: future: asking the wallet for a fresh address (the topup destination)\n' "$SUITE"
+    OUT=$(cli receive --json 2> "$WORK/topup-addr.err")
+    ADDR=$(printf '%s' "$OUT" | jq -r '.address // empty')
+    if [ -z "$ADDR" ]; then
+        sed 's/^/  /' "$WORK/topup-addr.err" >&2
+        fail_top "rl-cli receive produced no address for the topup"
+    fi
+    printf '%s: future: topup — the node faucet sends 102 RTM (the 5 RTM budget does not cover this step)\n' "$SUITE"
+    PARAMS=$(jq -n -c --arg a "$ADDR" '[$a, 102]')
+    RESP=$(rpc_call sendtoaddress "$PARAMS")
+    rpc_error sendtoaddress "$RESP"
+    TOPUP_TXID=$(printf '%s' "$RESP" | jq -r '.result // empty')
+    if [ -z "$TOPUP_TXID" ]; then
+        fail_top "the 102 RTM topup returned no txid"
+    fi
+    printf '%s: future: watching the topup %s for %s confirmations (CLI success level + node >= %s)\n' \
+        "$SUITE" "$TOPUP_TXID" "$SUCCESS_CONFS" "$SUCCESS_CONFS"
+    # The topup is the node's own sendtoaddress to the wallet, so it is in
+    # both views; wait_success cross-checks the 102 RTM receipt on the node.
+    wait_success "$TOPUP_TXID" "$TOPUP_SATS"
+    TOPUP_SUCCESS_S=${T_SUCCESS:-0}
+
+    # --- the future: 1 RTM to its own fresh address ---------------------
+    printf '%s: future: asking the wallet for a fresh address for the lock\n' "$SUITE"
+    OUT=$(cli receive --json 2> "$WORK/future-addr.err")
+    A_FUTURE=$(printf '%s' "$OUT" | jq -r '.address // empty')
+    if [ -z "$A_FUTURE" ]; then
+        sed 's/^/  /' "$WORK/future-addr.err" >&2
+        fail_top "rl-cli receive produced no address for the future lock"
+    fi
+    printf '%s: future: locking 1 RTM in a future to the wallet'\''s own fresh address (--after-blocks %s)\n' \
+        "$SUITE" "$FUTURE_AFTER_BLOCKS"
+    OUT=$(cli future send --to "$A_FUTURE" --amount "$FUTURE_AMOUNT_SATS" \
+        --after-blocks "$FUTURE_AFTER_BLOCKS" --yes --json 2> "$WORK/future-send.err")
+    RC=$?
+    if [ "$RC" -ne 0 ]; then
+        printf '%s\n' "$OUT" | sed 's/^/  /' >&2
+        sed 's/^/  /' "$WORK/future-send.err" >&2
+        fail_top "rl-cli future send failed (exit $RC)"
+    fi
+    FUTURE_TXID=$(printf '%s' "$OUT" | jq -r '.txid // empty')
+    if [ "$(printf '%s' "$OUT" | jq -r '.ok // false')" != "true" ] \
+        || [ "$(printf '%s' "$OUT" | jq -r '.confirmed // false')" != "true" ] \
+        || [ -z "$FUTURE_TXID" ]; then
+        fail_top "rl-cli future send was not confirmed/broadcast (no txid)"
+    fi
+    FUTURE_SPECIAL_FEE_SATS=$(printf '%s' "$OUT" | jq -r '.draft.special_fee_sats // 0')
+    FUTURE_MINER_FEE_SATS=$(printf '%s' "$OUT" | jq -r '.draft.miner_fee_sats // 0')
+    printf '%s: future: broadcast %s (special fee %s sats from spork 22, on top of the %s-sat miner fee)\n' \
+        "$SUITE" "$FUTURE_TXID" "$FUTURE_SPECIAL_FEE_SATS" "$FUTURE_MINER_FEE_SATS"
+
+    printf '%s: future: watching %s for %s confirmations (the wallet'\''s future list)\n' \
+        "$SUITE" "$FUTURE_TXID" "$SUCCESS_CONFS"
+    wait_future_ready "$FUTURE_TXID"
+    FUTURE_READY_S=${FUTURE_T_SUCCESS:-0}
+
+    printf '%s: future: waiting for the trigger to fire (--after-blocks %s)\n' \
+        "$SUITE" "$FUTURE_AFTER_BLOCKS"
+    wait_future_spendable "$FUTURE_TXID"
+    FUTURE_SPENDABLE_S=${FUTURE_T_SPENDABLE:-0}
+
+    # --- the spend of it -------------------------------------------------
+    printf '%s: future: spending the future coin — 1 RTM to a fresh node address\n' "$SUITE"
+    RESP=$(rpc_call getnewaddress "[]")
+    rpc_error getnewaddress "$RESP"
+    DEST=$(printf '%s' "$RESP" | jq -r '.result // empty')
+    if [ -z "$DEST" ]; then
+        fail_top "getnewaddress returned no address for the future spend"
+    fi
+    OUT=$(cli send "$DEST" "$FUTSPEND_SATS" --yes --json 2> "$WORK/futspend.err")
+    RC=$?
+    if [ "$RC" -ne 0 ]; then
+        printf '%s\n' "$OUT" | sed 's/^/  /' >&2
+        sed 's/^/  /' "$WORK/futspend.err" >&2
+        fail_top "rl-cli send of the future coin failed (exit $RC)"
+    fi
+    FUTSPEND_TXID=$(printf '%s' "$OUT" | jq -r '.txid // empty')
+    if [ "$(printf '%s' "$OUT" | jq -r '.ok // false')" != "true" ] \
+        || [ "$(printf '%s' "$OUT" | jq -r '.confirmed // false')" != "true" ] \
+        || [ -z "$FUTSPEND_TXID" ]; then
+        fail_top "the future-coin spend was not confirmed/broadcast (no txid)"
+    fi
+    FEES_SATS=$(printf '%s' "$OUT" | jq '(.draft.miner_fee_sats // 0) + (.draft.special_fee_sats // 0)')
+    printf '%s: future: broadcast %s (fees %s sats)\n' "$SUITE" "$FUTSPEND_TXID" "$FEES_SATS"
+    if printf '%s' "$OUT" | jq -e --arg a "$A_FUTURE" \
+        '[.draft.inputs[]? | select(.value_sats == '"$FUTSPEND_SATS"' and .address == $a)] | length > 0' >/dev/null; then
+        printf '%s: future: the spend draft includes the future coin (%s, %s sats)\n' \
+            "$SUITE" "$A_FUTURE" "$FUTSPEND_SATS"
+    else
+        fail_top "the spend draft does not include the future coin (expected address $A_FUTURE, ${FUTSPEND_SATS} sats) — the selection did not pick the lock"
+    fi
+    printf '%s: future: watching %s for %s confirmations (CLI success level + node >= %s)\n' \
+        "$SUITE" "$FUTSPEND_TXID" "$SUCCESS_CONFS" "$SUCCESS_CONFS"
+    wait_success "$FUTSPEND_TXID" "$FUTSPEND_SATS"
+    FUTSPEND_SUCCESS_S=${T_SUCCESS:-0}
+}
+
+# Wait until the wallet's `future list` shows $1 with a confirmed height H
+# and tip_height - H + 1 >= SUCCESS_CONFS. The future tx is never in the
+# node wallet (both ends are the test wallet), so the node's gettransaction
+# cannot see it — the wallet's view (proven blocks via the node) is the
+# confirmation source. Records FUTURE_T_SUCCESS (seconds since run start).
+wait_future_ready() {
+    FR_TX="$1"
+    FUTURE_T_SUCCESS=""
+    while :; do
+        deadline_hit "waiting for $FR_TX to reach $SUCCESS_CONFS confirmations (future list)"
+        sync_once
+        cli future list --json > "$WORK/futlist.json" 2> "$WORK/futlist.err"
+        ST=$?
+        if [ "$ST" -ne 0 ]; then
+            sed 's/^/  /' "$WORK/futlist.json" >&2
+            sed 's/^/  /' "$WORK/futlist.err" >&2
+            fail_top "rl-cli future list failed (exit $ST)"
+        fi
+        TIP=$(jq -r '.tip_height // empty' "$WORK/futlist.json")
+        H=$(jq -r --arg t "$FR_TX" \
+            '[.locks[]? | select(.txid == $t) | .confirmed_height] | first // empty' \
+            "$WORK/futlist.json")
+        NOW=$(( $(date +%s) - RUN_START ))
+        case "$H" in
+            ''|null)
+                printf '%s: future: waiting: %s not confirmed in the ledger yet (elapsed %s s)\n' \
+                    "$SUITE" "$FR_TX" "$NOW" ;;
+            *)
+                case "$TIP" in
+                    ''|*[!0-9]*)
+                        printf '%s: future: waiting: future list returned no usable tip height (elapsed %s s)\n' \
+                            "$SUITE" "$NOW" ;;
+                    *)
+                        CONFS=$(( TIP - H + 1 ))
+                        if [ "$CONFS" -ge "$SUCCESS_CONFS" ]; then
+                            FUTURE_T_SUCCESS=$NOW
+                            printf '%s: future: %s reached %s confirmations at %s s (tip %s, confirmed height %s)\n' \
+                                "$SUITE" "$FR_TX" "$SUCCESS_CONFS" "$NOW" "$TIP" "$H"
+                            return 0
+                        fi
+                        printf '%s: future: waiting: %s has %s confirmation(s) (< %s) (elapsed %s s)\n' \
+                            "$SUITE" "$FR_TX" "$CONFS" "$SUCCESS_CONFS" "$NOW" ;;
+                esac ;;
+        esac
+        sleep "$POLL_SECS"
+    done
+}
+
+# Wait until the wallet's `future list` reports $1 as spendable (the trigger
+# fired: tip advanced past the lock's --after-blocks maturity). Records
+# FUTURE_T_SPENDABLE (seconds since run start).
+wait_future_spendable() {
+    FS_TX="$1"
+    FUTURE_T_SPENDABLE=""
+    while :; do
+        deadline_hit "waiting for $FS_TX to turn spendable (the trigger)"
+        sync_once
+        cli future list --json > "$WORK/futlist.json" 2> "$WORK/futlist.err"
+        ST=$?
+        if [ "$ST" -ne 0 ]; then
+            sed 's/^/  /' "$WORK/futlist.json" >&2
+            sed 's/^/  /' "$WORK/futlist.err" >&2
+            fail_top "rl-cli future list failed (exit $ST)"
+        fi
+        SP=$(jq -r --arg t "$FS_TX" \
+            '[.locks[]? | select(.txid == $t) | .spendable] | first // empty' \
+            "$WORK/futlist.json")
+        TIP=$(jq -r '.tip_height // empty' "$WORK/futlist.json")
+        NOW=$(( $(date +%s) - RUN_START ))
+        if [ "$SP" = "true" ]; then
+            FUTURE_T_SPENDABLE=$NOW
+            printf '%s: future: %s is spendable — the trigger fired at %s s (tip %s)\n' \
+                "$SUITE" "$FS_TX" "$NOW" "$TIP"
+            return 0
+        fi
+        printf '%s: future: waiting: %s not spendable yet (tip %s, elapsed %s s)\n' \
+            "$SUITE" "$FS_TX" "$TIP" "$NOW"
+        sleep "$POLL_SECS"
+    done
+}
+
+# --- asset step (P4-S1) -----------------------------------------------------
+#
+# If the faucet wallet holds any asset (read-only listunspentassets), then
+# for EACH held asset: the faucet sends a small amount to the test wallet
+# with sendasset (INODEZ, decimals 0: 1 unit; RAPTOR_LITE, decimals 8:
+# 0.12345678 units — both sent to the faucet by Michael on 11-02; any other
+# held asset: 1 unit, or 1 coin named by the unique id the faucet holds when
+# unique), waits 2 confirmations, and the wallet self-transfers that amount
+# with rl-cli asset send (success at 2 confirmations). The
+# verified-metadata gate (spec 06 §6.8) refuses the send unless the wallet
+# DB carries a `verified` asset_meta row; the resolver's network rungs are
+# not wired into the shipped CLI yet, so the suite seeds the row itself,
+# exactly as the regtest e2e does (e2e_assets.rs), with name/decimals/
+# unique read from the node's getassetdetailsbyid — on-chain facts from
+# the trusted local node. With no asset held the step is SKIP, not FAIL.
+asset_step() {
+    printf '%s: asset: reading the faucet wallet'\''s asset holdings (listunspentassets)\n' "$SUITE"
+    RESP=$(rpc_call listunspentassets '[1, 99999999]')
+    rpc_error listunspentassets "$RESP"
+    printf '%s' "$RESP" > "$WORK/assets-held.json"
+    N_ASSETS=$(printf '%s' "$RESP" | jq '[.result[]? | select(.assetId != null)] | length')
+    if [ "${N_ASSETS:-0}" -eq 0 ]; then
+        printf '%s: asset: SKIP — the faucet wallet holds no asset; nothing to do\n' "$SUITE"
+        return 0
+    fi
+    # distinct asset ids in first-seen order (the count is tiny; dedupe in
+    # the shell, no awk dependency)
+    HELD=""
+    while IFS= read -r AID; do
+        [ -n "$AID" ] || continue
+        case " $HELD " in *" $AID "*) ;; *) HELD="$HELD $AID" ;; esac
+    done <<EOF2
+$(printf '%s' "$RESP" | jq -r '.result[]?.assetId')
+EOF2
+    printf '%s: asset: the faucet holds %s asset(s) — running the step for each\n' \
+        "$SUITE" "$(printf '%s' "$HELD" | wc -w | tr -d ' ')"
+    for AID in $HELD; do
+        asset_send_one "$AID"
+    done
+}
+
+asset_send_one() {
+    AS_ID="$1"
+    # The amount per run (card decision, 11-02): the two known assets move
+    # their card amounts; anything else moves 1 unit (1 coin named by its
+    # unique id when unique).
+    case "$AS_ID" in
+        "$INODEZ_ID") AS_UNITS="$INODEZ_UNITS" ;;
+        "$RAPTOR_LITE_ID") AS_UNITS="$RAPTOR_LITE_UNITS" ;;
+        *) AS_UNITS="1" ;;
+    esac
+    printf '%s: asset: the faucet sends %s unit(s) of %s to the test wallet (sendasset)\n' \
+        "$SUITE" "$AS_UNITS" "$AS_ID"
+    OUT=$(cli receive --json 2> "$WORK/asset-addr-$AS_ID.err")
+    AS_ADDR=$(printf '%s' "$OUT" | jq -r '.address // empty')
+    if [ -z "$AS_ADDR" ]; then
+        sed 's/^/  /' "$WORK/asset-addr-$AS_ID.err" >&2
+        fail_top "rl-cli receive produced no address for the asset receipt ($AS_ID)"
+    fi
+    PARAMS=$(jq -n -c --arg i "$AS_ID" --arg q "$AS_UNITS" --arg a "$AS_ADDR" '[$i, $q, $a]')
+    RESP=$(rpc_call sendasset "$PARAMS")
+    rpc_error sendasset "$RESP"
+    AS_RECV_TXID=$(printf '%s' "$RESP" | jq -r '.result // empty')
+    if [ -z "$AS_RECV_TXID" ]; then
+        fail_top "sendasset returned no txid for $AS_ID"
+    fi
+    printf '%s: asset: watching %s for %s confirmations (asset receipt: 0 RTM moved)\n' \
+        "$SUITE" "$AS_RECV_TXID" "$SUCCESS_CONFS"
+    wait_success "$AS_RECV_TXID"
+
+    # The metadata the send gate demands: name/decimals/unique straight from
+    # the node (on-chain facts; the trusted local node is this suite's
+    # source of truth — the same facts e2e_assets.rs feeds the seed).
+    RESP=$(rpc_call getassetdetailsbyid "$(jq -n -c --arg i "$AS_ID" '[$i]')")
+    rpc_error getassetdetailsbyid "$RESP"
+    AS_NAME=$(printf '%s' "$RESP" | jq -r '.result.Asset_name // empty')
+    AS_DEC=$(printf '%s' "$RESP" | jq -r '.result.Decimalpoint // empty')
+    AS_UNIQ=$(printf '%s' "$RESP" | jq -r '.result.Isunique // false')
+    case "$AS_DEC" in
+        ''|*[!0-9]*) fail_top "getassetdetailsbyid returned no usable decimals for $AS_ID (the asset send gate needs them)" ;;
+    esac
+    seed_asset_meta "$AS_ID" "$AS_NAME" "$AS_DEC" "$AS_UNIQ"
+
+    printf '%s: asset: the test wallet self-transfers %s unit(s) of %s (rl-cli asset send)\n' \
+        "$SUITE" "$AS_UNITS" "$AS_ID"
+    RESP=$(rpc_call getnewaddress "[]")
+    rpc_error getnewaddress "$RESP"
+    DEST=$(printf '%s' "$RESP" | jq -r '.result // empty')
+    if [ -z "$DEST" ]; then
+        fail_top "getnewaddress returned no address for the asset send ($AS_ID)"
+    fi
+    if [ "$AS_UNIQ" = "true" ]; then
+        # unique asset: name the unique coin the faucet holds
+        # (listunspentassets uniqueId) — asset conservation carries exactly
+        # that id to the recipient.
+        AS_UID=$(jq -r --arg i "$AS_ID" \
+            '[.result[]? | select(.assetId == $i) | .uniqueId] | first // empty' \
+            "$WORK/assets-held.json")
+        if [ -z "$AS_UID" ]; then
+            fail_top "unique asset $AS_ID: listunspentassets reported no uniqueId to name"
+        fi
+        OUT=$(cli asset send --asset "$AS_ID" --unique-id "$AS_UID" --to "$DEST" \
+            --amount "$AS_UNITS" --yes --json 2> "$WORK/asset-send-$AS_ID.err")
+    else
+        OUT=$(cli asset send --asset "$AS_ID" --to "$DEST" \
+            --amount "$AS_UNITS" --yes --json 2> "$WORK/asset-send-$AS_ID.err")
+    fi
+    RC=$?
+    if [ "$RC" -ne 0 ]; then
+        printf '%s\n' "$OUT" | sed 's/^/  /' >&2
+        sed 's/^/  /' "$WORK/asset-send-$AS_ID.err" >&2
+        fail_top "rl-cli asset send failed for $AS_ID (exit $RC)"
+    fi
+    AS_SPEND_TXID=$(printf '%s' "$OUT" | jq -r '.txid // empty')
+    if [ "$(printf '%s' "$OUT" | jq -r '.ok // false')" != "true" ] \
+        || [ "$(printf '%s' "$OUT" | jq -r '.confirmed // false')" != "true" ] \
+        || [ -z "$AS_SPEND_TXID" ]; then
+        fail_top "the asset send for $AS_ID was not confirmed/broadcast (no txid)"
+    fi
+    AS_FEES_SATS=$(printf '%s' "$OUT" | jq '(.draft.miner_fee_sats // 0) + (.draft.special_fee_sats // 0)')
+    printf '%s: asset: broadcast %s (fees %s sats)\n' "$SUITE" "$AS_SPEND_TXID" "$AS_FEES_SATS"
+    printf '%s: asset: watching %s for %s confirmations (asset send: 0 RTM moved)\n' \
+        "$SUITE" "$AS_SPEND_TXID" "$SUCCESS_CONFS"
+    wait_success "$AS_SPEND_TXID"
+    jq -cn --arg id "$AS_ID" --arg name "${AS_NAME:-}" --arg dec "$AS_DEC" \
+        --arg uniq "$AS_UNIQ" --arg units "$AS_UNITS" \
+        --arg recv "$AS_RECV_TXID" --arg spend "$AS_SPEND_TXID" \
+        '{asset_id: $id, name: $name, decimals: ($dec | tonumber),
+          is_unique: ($uniq == "true"), units: $units,
+          recv_txid: $recv, spend_txid: $spend}' >> "$WORK/assets.jsonl"
+    printf '%s: asset: %s done (%s unit(s) received, %s unit(s) self-transferred)\n' \
+        "$SUITE" "$AS_ID" "$AS_UNITS" "$AS_UNITS"
+}
+
+# --- asset metadata seed (P4-S1) --------------------------------------------
+
+seed_asset_meta() {
+    # $1 = asset id, $2 = name, $3 = decimals, $4 = is_unique (true/false).
+    # Writes the `verified` asset_meta row the send gate demands — the exact
+    # SQL the regtest e2e uses (e2e_assets.rs seed_verified_meta), run via
+    # python3's stdlib sqlite3 (the suite has no sqlite binary dep). Runs
+    # only while no rl-cli process holds the DB open: this suite is
+    # sequential (sync is one-shot and each poll's CLI exits before the
+    # next call).
+    [ -f "$WALLET_DB" ] || fail_top "wallet DB $WALLET_DB is missing — cannot seed the asset metadata row"
+    SEED_PY="$WORK/seed_asset_meta.py"
+    cat > "$SEED_PY" <<'SEED_PY'
+import sqlite3, sys
+db, aid, name, dec, uniq = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+conn = sqlite3.connect(db)
+sql = (
+    "INSERT INTO asset_meta (asset_id, name, decimals, is_unique, reference_hash, source) "
+    "VALUES (?, ?, ?, ?, '', 'verified') ON CONFLICT (asset_id) DO UPDATE SET "
+    "name = excluded.name, decimals = excluded.decimals, "
+    "is_unique = excluded.is_unique, source = excluded.source"
+)
+conn.execute(sql, (aid, name, dec, 1 if uniq.strip().lower() in ("true", "1") else 0))
+conn.commit()
+conn.close()
+SEED_PY
+    python3 "$SEED_PY" "$WALLET_DB" "$1" "$2" "$3" "$4" \
+        || fail_top "seeding the verified asset_meta row for $1 failed"
+    printf '%s: asset: seeded the verified asset_meta row for %s (name %s, decimals %s) into the wallet DB — mirrors e2e_assets.rs (the resolver'\''s network rungs are not wired into the shipped CLI yet)\n' \
+        "$SUITE" "$1" "$2" "$3"
+}
+
+# --- wallet backup (P4-S1) ----------------------------------------------------
+
+backup_wallet() {
+    # After a COMPLETED run: the wallet file goes to the backups dir, mode
+    # 600. The words file (wallet_ensure) plus this backup recover the
+    # wallet — the env password alone cannot (the words are one-shot).
+    [ -f "$WALLET_DB" ] || fail_top "wallet file $WALLET_DB is missing — cannot back it up"
+    mkdir -p "$BACKUP_DIR" || fail_top "cannot create the backup dir $BACKUP_DIR"
+    STAMP=$(date +%Y%m%d-%H%M%S)
+    BACKUP_FILE="$BACKUP_DIR/$WALLET_NAME-$STAMP.sqlite"
+    cp "$WALLET_DB" "$BACKUP_FILE" || fail_top "copying the wallet file to the backup failed"
+    chmod 600 "$BACKUP_FILE" || fail_top "chmod 600 $BACKUP_FILE failed"
+    printf '%s: backup: wallet file backed up to %s (mode 600)\n' "$SUITE" "$BACKUP_FILE"
+}
+
 # ---------------------------------------------------------------------------
 # run
 
@@ -1082,11 +2074,18 @@ check_faucet
 wallet_ensure
 receive_test
 send_test
+future_step
+asset_step
+backup_wallet
 
 TOTAL_S=$(( $(date +%s) - RUN_START ))
-printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s}\n' \
+ASSETS_JSON=$(jq -cs '.' "$WORK/assets.jsonl")
+printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s,"future_txid":"%s","future_spend_txid":"%s","future_topup_sats":%s,"future_special_fee_sats":%s,"future_topup_success_s":%s,"future_ready_s":%s,"future_spendable_s":%s,"futspend_success_s":%s,"assets":%s}\n' \
     "$RECV_TXID" "$SEND_TXID" "$RECV_PENDING_S" "$RECV_CONFIRMED_S" "$RECV_FINAL_S" \
-    "$SUCCESS_CONFS" "$RECV_SUCCESS_S" "$SEND_SUCCESS_S" "$FEES_SATS"
-printf '%s: PASS — receive+send cycle complete in %s s (budget %s s)\n' \
+    "$SUCCESS_CONFS" "$RECV_SUCCESS_S" "$SEND_SUCCESS_S" "$FEES_SATS" \
+    "$FUTURE_TXID" "$FUTSPEND_TXID" "$TOPUP_SATS" "$FUTURE_SPECIAL_FEE_SATS" \
+    "$TOPUP_SUCCESS_S" "$FUTURE_READY_S" "$FUTURE_SPENDABLE_S" "$FUTSPEND_SUCCESS_S" \
+    "$ASSETS_JSON"
+printf '%s: PASS — receive+send+future+asset cycle complete in %s s (budget %s s)\n' \
     "$SUITE" "$TOTAL_S" "$RUN_DEADLINE_S"
 exit 0

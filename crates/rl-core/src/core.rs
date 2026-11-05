@@ -114,6 +114,20 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
         eta_secs: None,
     }));
 
+    // Read-only processes never wire the live side, so no `Event::Tip`
+    // reaches their bus: seed the cached tip from the wallet's persisted
+    // chain tip (the `ledger.tip_height` settings key owned by
+    // rl-wallet::ledger), so countdown displays agree with the ledger's
+    // maturity rule, which spends against the same height.
+    if let Some(h) = db.as_ref().and_then(|db| {
+        db.settings_get("ledger.tip_height")
+            .ok()
+            .flatten()
+            .and_then(|raw| raw.parse::<u32>().ok())
+    }) {
+        events.seed_tip(h);
+    }
+
     let rt = CoreRuntime::new(cfg, params, chain_dir, wallets_dir, db, wallet_name, events)?;
 
     slot.replace(rt);

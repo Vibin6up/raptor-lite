@@ -15,19 +15,26 @@
 //! `extend_watch` stays empty until a later live phase grows the watch
 //! while running.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_primitives::block::Block;
+use rl_primitives::hash::Hash256;
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::{LiveNet, LiveScanBatch};
+use rl_spv::peers::Endpoint;
 use rl_spv::scan::scanner::ScanEvent;
+use rl_spv::sync::TcpSegmentFetcher;
 use rl_store::WalletDb;
 use rl_wallet::ledger::Ledger;
 
 use crate::api::CoreError;
 use crate::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
+    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, ScanBatch, ScanPhase,
+    SpvError, SpvEvent, SpvSide,
 };
 
 /// The live SPV side: headers → SML → sporks → ChainLock → scan over real
@@ -397,12 +404,74 @@ const PUMP_HEADER_SECS: u64 = 30;
 /// without usable endpoints (regtest without `--connect`) is an error —
 /// the caller may log and continue sideless; sync commands then fail
 /// with "no spv side wired".
+///
+/// P4-B1-F5 decision 3: the same endpoints also feed the hidden-tx
+/// confirmation pass — the full-block fetcher is wired next to the side
+/// ([`crate::spv::set_hidden_fetcher`]), so `ensure_spv` attaches it to
+/// every runtime.
 pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
     let (chain, chain_dir) = crate::core::with_runtime(|rt| {
         let chain_dir = rt.cfg.data_dir.join(rt.cfg.network.name());
         Ok((rt.cfg.network, chain_dir))
     })?;
-    let net = LiveNet::new(chain, &chain_dir, endpoints)
+    let net = LiveNet::new(chain, &chain_dir, endpoints.clone())
         .map_err(|e| CoreError::Other(format!("live side: {e}")))?;
-    crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))
+    crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))?;
+    let eps: Vec<Endpoint> = endpoints
+        .into_iter()
+        .map(|(host, port)| Endpoint { host, port })
+        .collect();
+    let magic = rl_primitives::network::Params::for_chain(chain).magic;
+    crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps)));
+    Ok(())
+}
+
+/// P4-B1-F5 decision 3: the production [`HiddenBlockFetcher`]: one fresh
+/// connection + handshake per height (F4's [`TcpSegmentFetcher`], which
+/// costs one reconnect when a peer dies mid-block instead of wedging a
+/// session), trying the wired endpoints in order.
+///
+/// A height no endpoint can serve fails with the last endpoint's error —
+/// the catch-up pass leaves that height unfetched and retries it on the
+/// next pass (a silent peer never aborts sync, decision 3).
+pub struct TcpHiddenFetcher {
+    inner: TcpSegmentFetcher,
+    endpoints: Vec<Endpoint>,
+}
+
+impl TcpHiddenFetcher {
+    /// Build the fetcher for the chain's message magic over `endpoints`.
+    #[must_use]
+    pub fn new(magic: [u8; 4], endpoints: Vec<Endpoint>) -> Self {
+        Self {
+            inner: TcpSegmentFetcher::new(magic),
+            endpoints,
+        }
+    }
+}
+
+impl HiddenBlockFetcher for TcpHiddenFetcher {
+    fn fetch<'a>(
+        &'a self,
+        hash: Hash256,
+    ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut last = None;
+            for ep in &self.endpoints {
+                match self.inner.fetch_full_block(ep, hash).await {
+                    Ok(block) => return Ok(block),
+                    Err(e) => {
+                        last = Some(HiddenFetchError {
+                            endpoint: format!("{}:{}", ep.host, ep.port),
+                            reason: e.to_string(),
+                        });
+                    }
+                }
+            }
+            Err(last.unwrap_or_else(|| HiddenFetchError {
+                endpoint: "<no endpoints>".to_string(),
+                reason: "no endpoints wired".to_string(),
+            }))
+        })
+    }
 }
