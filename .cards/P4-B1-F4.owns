@@ -1,0 +1,10 @@
+# P4-B1-F4 — rl-spv: fetch a full block and prove it against a stored header
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/merkle.rs
+crates/rl-primitives/src/tx.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/tests/full_block.rs
+docs/spec/ERRATA.md
+RETRY-NOTES-p4-hidden-tx.md
+.cards/P4-B1-F4.*

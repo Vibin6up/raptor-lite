@@ -1,0 +1,6 @@
+# P4-S1-F1 — mainnet-spend: the node's signed amounts, and a stub that matches Core (tools-only)
+
+tools/suites/mainnet-spend.sh
+# the owns file itself:
+.cards/P4-S1-F1.owns
+RETRY-NOTES-p4-spend-suite.md

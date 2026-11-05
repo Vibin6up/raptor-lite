@@ -44,9 +44,10 @@ use rl_core::{
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
-        AssetBalance, Core, CoreConfig, CoreError, CreateWallet, Draft, HistoryQuery,
-        RestoreSource, RestoreWallet, ScriptView, SecretString, SendRequest, Snapshot, SyncPhase,
-        TxStatus, TxSummary, WalletInfo,
+        AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
+        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, RestoreSource, RestoreWallet,
+        ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot, SyncPhase, TxStatus,
+        TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -145,6 +146,10 @@ pub enum Cmd {
     Balance(BalanceArgs),
     /// List per-asset holdings (id, name, decimals, amount, unique ranges).
     Assets(AssetsArgs),
+    /// Asset operations (spec 06): `asset send` drafts an asset transfer
+    /// (the verified-metadata gate, PLAN §6.8), shows it, then confirms
+    /// (`--yes` or at the prompt) and broadcasts, like `send`.
+    Asset(AssetArgs),
     /// Print the wallet's transaction history.
     History(HistoryArgs),
     /// Print the next unused receive address (v1 name; `address` stays).
@@ -152,10 +157,21 @@ pub enum Cmd {
     /// Draft a spend, show it, then confirm (`--yes` or at the prompt) and
     /// broadcast.
     Send(SendArgs),
+    /// Future (type-7) operations (P4-B1-2): `future send` drafts a future
+    /// (spork-22 special fee, unlock rule) exactly like `send`; `future
+    /// list` prints the wallet's future locks with the unlock countdown.
+    Future(FutureArgs),
     /// Print tip, chainlock state, sync progress and live finality modes.
     Status(StatusArgs),
     /// Print connected peers, slot limit and /16-subnet diversity.
     Peers(PeersArgs),
+    // Outbound services (P4-B4-2, PLAN §6.10).
+    /// Print the raptoreum fiat price (CoinGecko; "—" when off or failed).
+    Price(PriceArgs),
+    /// Print the latest release (GitHub; nothing is ever downloaded).
+    UpdateCheck(UpdateCheckArgs),
+    /// Manage outbound-service settings (`services set <name> on|off|ask`).
+    Services(ServicesArgs),
 }
 
 #[derive(Args, Debug)]
@@ -355,6 +371,119 @@ pub struct SendArgs {
     pub json: bool,
 }
 
+/// The `asset` command group (P4-B3-2, spec 06 §6.8).
+#[derive(Args, Debug)]
+pub struct AssetArgs {
+    #[command(subcommand)]
+    pub kind: AssetAction,
+}
+
+/// `asset <action>`: v0 has one action — `send`.
+#[derive(Subcommand, Debug)]
+pub enum AssetAction {
+    /// Draft an asset transfer, show it, then confirm (`--yes` or at the
+    /// prompt) and broadcast. Fungible: `--amount` in the asset's units;
+    /// unique: `--unique-id N ...` names the ids and the amount must
+    /// equal their count. The fee is RTM-funded (asset outputs carry 0
+    /// RTM); the asset's decimals must be verified (PLAN §6.8).
+    Send(AssetSendArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct AssetSendArgs {
+    /// The asset id (the creating NewAsset txid, 64 hex chars).
+    #[arg(long, value_name = "ID")]
+    pub asset: String,
+    /// Destination address.
+    #[arg(long, value_name = "ADDR")]
+    pub to: String,
+    /// Amount in the asset's units (a plain decimal, e.g. `1.5`). For a
+    /// unique send it must equal the number of `--unique-id`s.
+    #[arg(long, value_name = "UNITS")]
+    pub amount: String,
+    /// A unique id to send (repeatable; unique assets only).
+    #[arg(long, value_name = "N")]
+    pub unique_id: Vec<u64>,
+    /// Custom fee rate (satoshi/vB); default: the wallet's setting or the
+    /// NORMAL preset.
+    #[arg(long, value_name = "SATS_PER_VB")]
+    pub fee_rate: Option<u32>,
+    /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
+    /// draft and confirming both need the unlocked keychain.
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Confirm and broadcast immediately (no prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct FutureArgs {
+    #[command(subcommand)]
+    pub kind: FutureKind,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FutureKind {
+    /// Draft a future send (type-7 lock), show it, then confirm
+    /// (`--yes` or at the prompt) and broadcast. The special network fee
+    /// comes from spork 22 (the live value is 100 RTM) and is shown on
+    /// top of the miner fee before the confirm.
+    Send(FutureSendArgs),
+    /// List the wallet's future locks with the unlock countdown
+    /// (`queries::futures` at the current tip; a lock is spendable when
+    /// either trigger has fired).
+    List(FutureListArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct FutureSendArgs {
+    /// Destination address (P2PKH or P2SH).
+    #[arg(long, value_name = "ADDR")]
+    pub to: String,
+    /// Amount in satoshi (0.5 RTM = 50000000).
+    #[arg(long, value_name = "SAT")]
+    pub amount: u64,
+    /// Unlock after this many blocks (the maturity trigger). At least one
+    /// of `--after-blocks` / `--after-time` is required.
+    #[arg(long, value_name = "N")]
+    pub after_blocks: Option<u32>,
+    /// Unlock after this time (the lock-time trigger, in seconds): Unix
+    /// seconds, or an ISO-8601 date/time — naive values read as UTC
+    /// (`2026-12-01T12:00:00Z`, `2026-12-01 12:00`, `2026-12-01`). At
+    /// least one of `--after-blocks` / `--after-time` is required.
+    #[arg(long, value_name = "UNIX|ISO8601")]
+    pub after_time: Option<String>,
+    /// Label to attach to the destination.
+    #[arg(long, value_name = "LABEL")]
+    pub label: Option<String>,
+    /// Custom fee rate (satoshi/vB) for the MINER fee; default: the
+    /// wallet's setting or the NORMAL preset. The special future fee is
+    /// fixed by spork 22 and cannot be overridden.
+    #[arg(long, value_name = "SATS_PER_VB")]
+    pub fee_rate: Option<u32>,
+    /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
+    /// draft and confirming both need the unlocked keychain.
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Confirm and broadcast immediately (no prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct FutureListArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Args, Debug)]
 pub struct StatusArgs {
     /// Strict JSON output.
@@ -367,6 +496,44 @@ pub struct PeersArgs {
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
+}
+
+// Outbound services (P4-B4-2, PLAN §6.10).
+
+#[derive(Args, Debug)]
+pub struct PriceArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateCheckArgs {
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ServicesArgs {
+    #[command(subcommand)]
+    pub action: ServicesAction,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServicesAction {
+    /// Set a service toggle. Names: `fiat-price`, `update-check`,
+    /// `ipfs-previews`; values `on`/`off` (`ask` only for ipfs-previews —
+    /// it makes the GUI ask on first open).
+    Set {
+        /// The service (`fiat-price | update-check | ipfs-previews`).
+        name: String,
+        /// The new value (`on | off | ask`).
+        value: String,
+    },
 }
 
 /// The two Raptoreum chains — mirrors `rl_core::Chain` (re-exported by
@@ -426,11 +593,22 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Sync(a) => cmd_sync(cli, a),
         Cmd::Balance(a) => cmd_balance(cli, a),
         Cmd::Assets(a) => cmd_assets(cli, a),
+        Cmd::Asset(a) => match &a.kind {
+            AssetAction::Send(s) => cmd_asset_send(cli, s),
+        },
         Cmd::History(a) => cmd_history(cli, a),
         Cmd::Receive(a) => cmd_receive(cli, a),
         Cmd::Send(a) => cmd_send(cli, a),
+        Cmd::Future(a) => match &a.kind {
+            FutureKind::Send(s) => cmd_future_send(cli, s),
+            FutureKind::List(l) => cmd_future_list(cli, l),
+        },
         Cmd::Status(a) => cmd_status(cli, a),
         Cmd::Peers(a) => cmd_peers(cli, a),
+        // Outbound services (P4-B4-2).
+        Cmd::Price(a) => cmd_price(cli, a),
+        Cmd::UpdateCheck(a) => cmd_update_check(cli, a),
+        Cmd::Services(a) => cmd_services(cli, a),
     }
 }
 
@@ -1417,6 +1595,38 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     drive_to_steady(&guard, a.json, a.timeout)
 }
 
+/// P4-B1-F5E decision 1: one steady-state round — pump the live side's
+/// new facts, run the hidden-tx catch-up pass (P4-B1-F5: full-block
+/// confirmation of the type-7 futures that filtered blocks leave out),
+/// then the 48 h drop tick. The sync loop runs it once after startup
+/// and on every steady-state round, in exactly this order (the
+/// catch-up sits after `pump` and before `tick`).
+///
+/// P4-B1-F7 decision 2: between `pump` and the catch-up the round also
+/// notes the current tip's verified time if it isn't recorded yet — a
+/// `Tip` whose stored header lagged the event records nothing at event
+/// time, and this retry catches it here (the startup Headers phase
+/// records the tip too).
+///
+/// Every step is best-effort: an error is a warning, never fatal. While
+/// the startup thread still holds the runtime out of the slot the steps
+/// fail and warn — the pass retries on the next round/sync, and a
+/// failed confirmation must never abort a sync (F5's contract).
+fn steady_round(guard: &CoreGuard) {
+    if let Err(e) = rl_core::spv_pump() {
+        eprintln!("sync: pump: {e} (warning, continuing)");
+    }
+    if let Err(e) = rl_core::spv::spv_note_tip_time() {
+        eprintln!("sync: tip time: {e} (warning, continuing)");
+    }
+    if let Err(e) = guard.run(|_c, rt| rt.block_on(rl_core::spv::spv_catch_up_hidden())) {
+        eprintln!("sync: hidden catch-up: {e} (warning, continuing)");
+    }
+    if let Err(e) = rl_core::spv_tick() {
+        eprintln!("sync: tick: {e} (warning, continuing)");
+    }
+}
+
 /// Drive the started core to steady state, printing progress as it goes
 /// (one line per change of phase/height/target/peers). Shared by `sync`
 /// and `restore --fast` (P4-A1-3 decision 4): both wire the live side and
@@ -1503,6 +1713,12 @@ fn drive_to_steady(guard: &CoreGuard, json: bool, timeout: Option<Duration>) -> 
             }
         }
         if synced {
+            // P4-B1-F5E decision 1: steady state means the startup
+            // thread returned and the runtime is back in the slot — run
+            // the round once after startup (and on every steady-state
+            // round): pump → hidden-tx catch-up → tick. Best-effort;
+            // warnings only.
+            steady_round(guard);
             if json {
                 print_json_line(&sync_json(true, &snap));
             } else {
@@ -1612,11 +1828,44 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     EXIT_OK
 }
 
-/// An asset's base-unit amount in the asset's decimals. Core's display scale
-/// (QT `assetsdialog` + `validateAmount`): the value is `base / 1e8`, shown
-/// with `decimals` digits after the point, so the smallest unit is
-/// `10^(8-decimals)` base. Unknown decimals (metadata not yet resolved —
-/// P4-A3) render the raw base integer.
+/// Parse a human units string (`1.5`, `3`, `0.00000001`) into base units
+/// on the RTM scale (value × 10^8, like [`asset_amount`] reads back).
+/// Up to 8 decimal places; an amount with more decimals than the asset
+/// declares is refused by the wallet's `validateAmount` gate (P4-B3-2).
+fn parse_asset_amount(s: &str) -> Result<i64, String> {
+    let s = s.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (s, ""),
+    };
+    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err("amount is empty".into());
+    }
+    if !digits(int_part) || !digits(frac_part) {
+        return Err(format!("'{s}' is not a plain decimal number"));
+    }
+    if frac_part.len() > 8 {
+        return Err(format!("'{s}' has more than 8 decimal places"));
+    }
+    let int: u128 = int_part
+        .parse()
+        .map_err(|_| format!("'{s}' is too large"))?;
+    let frac: u128 = if frac_part.is_empty() {
+        0
+    } else {
+        let padded = format!("{:0<8}", frac_part);
+        padded.parse().unwrap_or(0)
+    };
+    let base = int
+        .checked_mul(10u128.pow(8))
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| format!("'{s}' is too large"))?;
+    i64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+}
+
+/// The asset amount in the asset's decimals: `base / 10^(8−decimals)` as a
+/// fixed-point string (Core stores RTM-scale base units for everything).
 fn asset_amount(base: i64, decimals: Option<u8>) -> String {
     let Some(d) = decimals else {
         // Unknown decimals (metadata not yet resolved): raw base integer.
@@ -1949,6 +2198,211 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
     EXIT_OK
 }
 
+// ---------------------------------------------------------------------------
+// outbound services (P4-B4-2, PLAN §6.10)
+
+/// A parsed `services set` target (card decision 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServiceTarget {
+    FiatPrice(bool),
+    UpdateCheck(bool),
+    IpfsPreviews(IpfsPreviews),
+}
+
+impl ServiceTarget {
+    fn apply(&self, services: &mut ServicesSettings) {
+        match self {
+            Self::FiatPrice(v) => services.fiat_price = *v,
+            Self::UpdateCheck(v) => services.update_check = *v,
+            Self::IpfsPreviews(v) => services.ipfs_previews = *v,
+        }
+    }
+
+    fn shown(&self) -> &'static str {
+        match self {
+            Self::FiatPrice(v) | Self::UpdateCheck(v) => {
+                if *v {
+                    "on"
+                } else {
+                    "off"
+                }
+            }
+            Self::IpfsPreviews(v) => v.as_str(),
+        }
+    }
+}
+
+/// Parse `services set <name> <value>`; a typo is a usage error, checked
+/// before any runtime starts.
+fn parse_service_value(name: &str, value: &str) -> Result<ServiceTarget, String> {
+    match name {
+        "fiat-price" => bool_target(name, value).map(ServiceTarget::FiatPrice),
+        "update-check" => bool_target(name, value).map(ServiceTarget::UpdateCheck),
+        "ipfs-previews" => IpfsPreviews::parse(value)
+            .map(ServiceTarget::IpfsPreviews)
+            .ok_or_else(|| format!("unknown value {value:?} for {name} (on|off|ask)")),
+        other => Err(format!(
+            "unknown service {other:?} (fiat-price | update-check | ipfs-previews)"
+        )),
+    }
+}
+
+fn bool_target(name: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("unknown value {other:?} for {name} (on|off)")),
+    }
+}
+
+/// `price`: the raptoreum price in the configured fiat currency
+/// (default `usd`). Decision 1: a failure returns `None` → "—" in human
+/// mode, `null` in JSON.
+fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let currency = match guard.run(|c, rt| rt.block_on(c.settings())) {
+        Ok(Ok(s)) => s.services.fiat_currency,
+        Ok(Err(e)) | Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let price = match guard.run(|c, rt| rt.block_on(c.fiat_price())) {
+        Ok(p) => p,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "price": price.as_ref().map(|p| json!({
+                "price": p.price,
+                "currency": p.currency,
+            })),
+        }));
+    } else if let Some(p) = price {
+        println!("raptoreum/{}: {}", p.currency, p.price);
+    } else {
+        println!("raptoreum/{currency}: —");
+    }
+    EXIT_OK
+}
+
+/// `update-check`: the latest release (decision 2: GitHub Releases, at
+/// most once a day, cached; metadata only, nothing downloaded).
+fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let info = match guard.run(|c, rt| rt.block_on(c.update_info())) {
+        Ok(u) => u,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "update": info.as_ref().map(|u| json!({
+                "tag": u.tag,
+                "url": u.url,
+                "newer": u.newer,
+            })),
+        }));
+    } else if let Some(u) = info {
+        println!("latest release: {} ({})", u.tag, u.url);
+        if u.newer {
+            println!("newer than this build ({})", env!("CARGO_PKG_VERSION"));
+        } else {
+            println!("your build is up to date");
+        }
+    } else {
+        println!("no update information (service disabled or check failed)");
+    }
+    EXIT_OK
+}
+
+/// `services set <name> on|off|ask`: read-modify-write the persisted
+/// service settings (decision 4). Argument typos exit with usage before
+/// any runtime starts.
+fn cmd_services(cli: &Cli, a: &ServicesArgs) -> i32 {
+    match &a.action {
+        ServicesAction::Set { name, value } => set_service(cli, a.json, name, value),
+    }
+}
+
+fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
+    let target = match parse_service_value(name, value) {
+        Ok(t) => t,
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
+    };
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, json, EXIT_STORE),
+    };
+    let shown = match guard.run(|c, rt| {
+        let mut s = rt.block_on(c.settings())?;
+        target.apply(&mut s.services);
+        rt.block_on(c.set_settings(s))?;
+        Ok(target.shown().to_string())
+    }) {
+        Ok(Ok(shown)) => shown,
+        Ok(Err(e)) | Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    if json {
+        print_json_line(&json!({ "ok": true, "service": name, "value": shown }));
+    } else {
+        println!("{name}: {shown}");
+    }
+    EXIT_OK
+}
+
 /// `send`: build the draft with `Core::draft_send`, show it, then confirm
 /// — `--yes` or the prompt — and broadcast with `Core::confirm`. The vault
 /// password is always required (building the draft needs the unlocked
@@ -2049,6 +2503,572 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     }
 }
 
+/// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
+/// `asset send` (P4-B3-2, spec 06 §6.8): draft the asset transfer through
+/// `Core::draft_asset_send` — the verified-metadata gate runs first
+/// (PLAN §6.8), then coin selection and the RTM-only fee — print the
+/// draft, confirm (`--yes` or at the prompt) and broadcast like `send`.
+fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let password = match vault_password(a.password.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let amount_base = match parse_asset_amount(&a.amount) {
+        Ok(x) => x,
+        Err(m) => return report_error(&format!("invalid amount: {m}"), a.json, EXIT_USAGE),
+    };
+    let params = Params::for_chain(cli.network.chain());
+    let to = match Address::parse(&a.to, &params) {
+        Ok(x) => x,
+        Err(e) => {
+            return report_error(
+                &format!("invalid address {}: {e}", a.to),
+                a.json,
+                EXIT_USAGE,
+            );
+        }
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // Unlock first: drafting needs the keychain (wrong password -> exit 2
+    // before any draft work).
+    match guard
+        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .flatten()
+    {
+        Ok(()) => {}
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+    // The name/decimals line for the human view (None when the holding is
+    // not in the ledger yet — the verified-metadata gate still applies).
+    let asset_info = guard
+        .run(|c, rt| rt.block_on(c.assets()))
+        .ok()
+        .and_then(|list| list.into_iter().find(|ab| ab.asset_id == a.asset));
+    let req = AssetSendRequest {
+        to,
+        asset_id: a.asset.clone(),
+        amount: amount_base,
+        unique_ids: a.unique_id.clone(),
+        fee_rate_sats_per_vb: a.fee_rate,
+    };
+    let draft = match guard
+        .run(|c, rt| rt.block_on(c.draft_asset_send(req)))
+        .flatten()
+    {
+        Ok(d) => d,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if !a.json {
+        match &asset_info {
+            Some(ab) => {
+                let name = ab
+                    .meta
+                    .as_ref()
+                    .map(|m| m.name.as_str())
+                    .unwrap_or("unknown");
+                let decimals = match ab.meta.as_ref().map(|m| m.decimals) {
+                    Some(d) => d.to_string(),
+                    None => "unknown".to_string(),
+                };
+                println!("asset:   {} ({name}, {decimals} decimals)", a.asset);
+            }
+            None => println!("asset:   {}", a.asset),
+        }
+        if a.unique_id.is_empty() {
+            println!("sending: {} units", a.amount);
+        } else {
+            println!(
+                "sending: {} unique id(s) ({})",
+                a.unique_id.len(),
+                a.unique_id
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        print_draft_human(&draft, &params);
+    }
+    let confirmed = if a.yes { true } else { ask_confirm(a.json) };
+    if !confirmed {
+        if a.json {
+            print_json_line(&json!({
+                "ok": true,
+                "draft": draft_json(&draft, &params),
+                "confirmed": false,
+            }));
+        } else {
+            println!("send not confirmed (pass --yes to confirm non-interactively)");
+        }
+        return EXIT_OK;
+    }
+    match guard
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .flatten()
+    {
+        Ok(txid) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "draft": draft_json(&draft, &params),
+                    "confirmed": true,
+                    "txid": txid.to_string(),
+                }));
+            } else {
+                println!("broadcast: {txid}");
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+}
+
+/// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
+/// wrapper — the special fee comes from spork 22 (refused typed when the
+/// sporks phase hasn't run), the draft shows it on top of the miner fee,
+/// and the unlock rule is printed above the draft.
+fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let password = match vault_password(a.password.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let params = Params::for_chain(cli.network.chain());
+    let to = match Address::parse(&a.to, &params) {
+        Ok(x) => x,
+        Err(e) => {
+            return report_error(
+                &format!("invalid address {}: {e}", a.to),
+                a.json,
+                EXIT_USAGE,
+            );
+        }
+    };
+    // Unlock triggers: at least one is required — the API refuses a
+    // trigger-less future with a typed error (card test), so an absent
+    // pair just falls through to that error after the wallet starts.
+    // The lock-time trigger is i32 seconds (the builder's payload field),
+    // so times beyond 2038 are a usage error.
+    let maturity = a.after_blocks.map(|n| n as i32);
+    let lock_time: Option<i32> = match a.after_time.as_deref() {
+        None => None,
+        Some(s) => match parse_after_time(s) {
+            Some(t) if t <= i32::MAX as i64 => Some(t as i32),
+            Some(_) => {
+                return report_error(
+                    &format!(
+                        "invalid --after-time {s}: beyond 2038-01-19 (the v0 trigger is i32 seconds)"
+                    ),
+                    a.json,
+                    EXIT_USAGE,
+                );
+            }
+            None => {
+                return report_error(
+                    &format!("invalid --after-time {s} (Unix seconds or ISO-8601)"),
+                    a.json,
+                    EXIT_USAGE,
+                );
+            }
+        },
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // Unlock first: `draft_send` needs the keychain (wrong password ->
+    // exit 2 before any draft work).
+    match guard
+        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .flatten()
+    {
+        Ok(()) => {}
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+    let req = SendRequest {
+        to,
+        amount_sats: a.amount,
+        label: a.label.clone(),
+        fee_rate_sats_per_vb: a.fee_rate,
+        future: Some(FutureParams {
+            maturity,
+            lock_time,
+            updatable_by_destination: false,
+        }),
+    };
+    let draft = match guard.run(|c, rt| rt.block_on(c.draft_send(req))).flatten() {
+        Ok(d) => d,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if !a.json {
+        print_future_unlock_rule(a, lock_time);
+        print_draft_human(&draft, &params);
+    }
+    let confirmed = if a.yes { true } else { ask_confirm(a.json) };
+    if !confirmed {
+        if a.json {
+            print_json_line(&json!({
+                "ok": true,
+                "draft": draft_json(&draft, &params),
+                "confirmed": false,
+            }));
+        } else {
+            println!("future send not confirmed (pass --yes to confirm non-interactively)");
+        }
+        return EXIT_OK;
+    }
+    match guard
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .flatten()
+    {
+        Ok(txid) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "draft": draft_json(&draft, &params),
+                    "confirmed": true,
+                    "txid": txid.to_string(),
+                }));
+            } else {
+                println!("broadcast: {txid}");
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+}
+
+/// The unlock rule line(s) above the draft in human mode: the amount and
+/// each requested trigger (`None` triggers are omitted).
+fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>) {
+    println!("future to {}: {} sat ({})", a.to, a.amount, rtm(a.amount));
+    let mut rules: Vec<String> = Vec::new();
+    if let Some(n) = a.after_blocks {
+        rules.push(format!("{n} blocks (maturity)"));
+    }
+    if let Some(t) = lock_time {
+        rules.push(format!("{t} ({})", fmt_unix_utc(t as i64)));
+    }
+    if rules.is_empty() {
+        rules.push("(none — the API will refuse this draft)".into());
+    }
+    println!("  unlock:    after {}", rules.join(" or "));
+}
+
+/// `future list` (card P4-B1-2): the ledger's future locks at the current
+/// tip, each with its unlock countdown. Read-only: no vault password, no
+/// unlock — the same read path as `balance`.
+fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let address_book = load_address_book(&data_dir, cli.network);
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let snap = match guard.run(|c, _rt| c.snapshot()) {
+        Ok(s) => s,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let locks = match guard.run(|c, rt| rt.block_on(c.futures())) {
+        Ok(l) => l,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let now = now_unix();
+    let tip = snap.tip_height;
+    if a.json {
+        let rows: Vec<Value> = locks
+            .iter()
+            .map(|l| {
+                json!({
+                    "txid": l.txid.to_string(),
+                    "amount_sats": l.amount_sats,
+                    "amount_rtm": rtm(l.amount_sats),
+                    "maturity": l.maturity,
+                    "lock_time": l.lock_time,
+                    "confirmed_height": l.confirmed_height,
+                    "confirmed_time": l.confirmed_time,
+                    "spendable": l.spendable,
+                    "countdown": lock_countdown(l, tip, now),
+                })
+            })
+            .collect();
+        print_json_line(&json!({
+            "ok": true,
+            "tip_height": tip,
+            "locks": rows,
+        }));
+    } else if locks.is_empty() {
+        println!("no future locks");
+    } else {
+        println!("tip: {tip}");
+        for l in &locks {
+            println!(
+                "{}: {} sat ({}) locked",
+                l.txid,
+                l.amount_sats,
+                rtm(l.amount_sats)
+            );
+            let cd = lock_countdown(l, tip, now);
+            if cd.is_null() {
+                println!("  status:    spendable (a trigger has fired)");
+                continue;
+            }
+            let obj = cd.as_object().cloned().unwrap_or_default();
+            if obj.is_empty() {
+                println!("  status:    unknown trigger (stays locked)");
+                continue;
+            }
+            if let Some(b) = obj.get("blocks_left").and_then(Value::as_u64) {
+                println!(
+                    "  maturity:  {} blocks (confirmed @ {}) — {b} blocks left",
+                    l.maturity.unwrap_or(-1),
+                    l.confirmed_height
+                        .map(|h| h.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                );
+            }
+            if let Some(s) = obj.get("seconds_left").and_then(Value::as_i64) {
+                println!(
+                    "  time:      {} s (confirmed @ {}) — {s} s left",
+                    l.lock_time.unwrap_or(-1),
+                    l.confirmed_time
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                );
+            }
+        }
+    }
+    EXIT_OK
+}
+
+/// The per-lock countdown as a JSON object: `{"blocks_left": N}` and/or
+/// `{"seconds_left": N}` — one entry per enabled trigger that has not
+/// fired yet. `null` when the lock is already spendable (either trigger
+/// fired — `queries::futures` reads `spendable` from the ledger's one
+/// rule, P4-B1-F3) or when no trigger decoded (unknown payload: the lock
+/// stays locked, and no countdown can be shown).
+///
+/// `blocks_left` is `(h + m) − (tip + 1)`, saturating at 0: the
+/// ledger's block trigger `(tip + 1) − h ≥ m` counted down, so it hits 0
+/// exactly on the block the ledger matures the coin — one block less
+/// than the pre-F3 formula `h + m − tip`, which ran one block high.
+/// `seconds_left` is `confirmed_time + lock_time − now` (saturating at
+/// 0) with the same `confirmed_time` the ledger uses (the recorded
+/// header time when known, else the stored time). `now` is the wall
+/// clock: the ledger additionally caps it by its newest recorded header
+/// time (`effective_now`), but that cap is not reachable from the CLI
+/// through the frozen api.rs surface, so the display runs on the raw
+/// clock. When the two disagree (a chain whose recorded times run
+/// behind the wall clock), the spendable flag — which comes from the
+/// ledger — still decides when the countdown turns `null`.
+fn lock_countdown(l: &FutureLock, tip: u32, now: i64) -> Value {
+    if l.spendable {
+        return Value::Null;
+    }
+    let mut cd = serde_json::Map::new();
+    if let (Some(m), Some(h)) = (l.maturity, l.confirmed_height)
+        && m >= 0
+    {
+        let left = (h as u64 + m as u64).saturating_sub((tip as u64).saturating_add(1));
+        cd.insert("blocks_left".into(), Value::from(left));
+    }
+    if let (Some(t), Some(at)) = (l.lock_time, l.confirmed_time)
+        && t >= 0
+    {
+        let left = (at + t as i64).saturating_sub(now);
+        cd.insert("seconds_left".into(), Value::from(left.max(0)));
+    }
+    Value::Object(cd)
+}
+
+/// `--after-time` (card P4-B1-2): Unix seconds, or an ISO-8601
+/// date/time — naive values read as UTC. No date library in the dep
+/// allowlist, so the calendar is Howard Hinnant's days-from-civil walk
+/// (validated: `civil_from_days(0)` == 1970-01-01, see tests).
+fn parse_after_time(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        return t.parse::<i64>().ok().filter(|v| *v >= 0);
+    }
+    let (date_part, rest) = match t.split_once(['T', 't', ' ']) {
+        Some((d, r)) => (d, r),
+        None => (t, ""),
+    };
+    let mut dp = date_part.split('-');
+    let year = dp.next()?.parse::<i64>().ok()?;
+    let month = dp.next()?.parse::<u32>().ok()?;
+    let day = dp.next()?.parse::<u32>().ok()?;
+    if !(1..=12).contains(&month) || !((1..=days_in_month(year, month)).contains(&day)) {
+        return None;
+    }
+    let mut offset_secs = 0i64;
+    // `find` keeps the separator: the sign char is part of the offset
+    // ("-05:00"), while a `Z` marks an empty offset (junk after the `Z`
+    // is refused below).
+    let (clock, off) = match rest.find(['Z', 'z', '+', '-']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let off = if off.starts_with(['Z', 'z']) {
+        if off[1..].trim().is_empty() { "" } else { off }
+    } else {
+        off
+    };
+    let (h, mi, se) = if clock.is_empty() {
+        (0i64, 0i64, 0i64)
+    } else {
+        let mut cp = clock.split(':');
+        let h = cp.next()?.parse::<i64>().ok()?;
+        let mi = cp.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+        let se = cp
+            .next()
+            .and_then(|x| {
+                let whole = x.split_once('.').map(|(w, _f)| w).unwrap_or(x);
+                whole.parse::<i64>().ok()
+            })
+            .unwrap_or(0);
+        (h, mi, se)
+    };
+    if !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0..=59).contains(&se) {
+        return None;
+    }
+    if !off.is_empty() {
+        let neg = off.starts_with('-');
+        let od = off.trim_start_matches(['+', '-']);
+        let (oh, om) = match od.split_once(':') {
+            Some((a, b)) => (a.parse::<i64>().ok()?, b.parse::<i64>().ok()?),
+            None => (od.parse::<i64>().ok()?, 0),
+        };
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        offset_secs = oh * 3600 + om * 60;
+        if neg {
+            offset_secs = -offset_secs;
+        }
+    }
+    // A positive offset means local time runs ahead: 12:00+02:00 is
+    // 10:00Z. The civil math below treats the fields as UTC.
+    Some(
+        days_from_civil(year, month as i64, day as i64) * 86400 + h * 3600 + mi * 60 + se
+            - offset_secs,
+    )
+}
+
+/// Days since 1970-01-01 for a civil date (Hinnant `days_from_civil`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let mp = if m > 2 { m - 3 } else { m + 9 }; // [0, 11]
+    let doy = (153 * mp + 2) / 5 + (d - 1); // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146097 + doe - 719468
+}
+
+/// The civil date for a day count since 1970-01-01 (Hinnant
+/// `civil_from_days`).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+/// Unix seconds now (test helpers and the time-trigger countdown).
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A unix instant as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+fn fmt_unix_utc(ts: i64) -> String {
+    let days = ts.div_euclid(86400);
+    let rem = ts.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Days in a civil month (leap-aware) — validates `--after-time` dates.
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// The confirmation prompt (card P3-B4-4: "confirm with `--yes` or at a
 /// prompt"). Strict-JSON mode writes the prompt to stderr so stdout stays
 /// one object; otherwise it goes to stdout. The answer is read from stdin
@@ -2100,7 +3120,8 @@ fn print_draft_human(d: &Draft, params: &Params) {
 }
 
 /// One script view as a line: the address (display form) or a script
-/// prefix, the value in sat, and an "(ours)" marker.
+/// prefix, the value in sat, an "asset" note when the view carries
+/// transfer data (P4-B3-2) and an "(ours)" marker.
 fn view_line(v: &ScriptView, params: &Params) -> String {
     let who = match &v.address {
         Some(a) => a.display(params),
@@ -2110,8 +3131,28 @@ fn view_line(v: &ScriptView, params: &Params) -> String {
         .value_sats
         .map(|s| format!(" {s} sat"))
         .unwrap_or_default();
+    let asset = asset_note(v);
     let ours = if v.is_ours { " (ours)" } else { "" };
-    format!("{who}{val}{ours}")
+    format!("{who}{val}{asset}{ours}")
+}
+
+/// The asset annotation for a view carrying transfer data (P4-B3-2): the
+/// unique id(s) (a run shows first–last) plus the amount in base units
+/// (the view carries no metadata for the decimals).
+fn asset_note(v: &ScriptView) -> String {
+    let Some(a) = v.asset.as_ref() else {
+        return String::new();
+    };
+    let count = (a.amount / 100_000_000).max(1) as u64;
+    if a.is_unique {
+        match a.unique_id {
+            Some(id) if count == 1 => format!("  [unique id {id}]"),
+            Some(id) => format!("  [unique ids {id}–{}]", id + count - 1),
+            None => format!("  [{} unique ids]", count),
+        }
+    } else {
+        format!("  [{} base units]", a.amount)
+    }
 }
 
 /// The first 16 bytes of a script as hex (a longer script gets `...`).
@@ -2126,9 +3167,8 @@ fn hex_bytes(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The draft as the JSON object both `send` results embed. v1 drafts
-/// never carry asset data (asset sends are a P4 surface), so the script
-/// views carry address/value/ownership/script only.
+/// The draft as the JSON object both `send` results embed. Asset views
+/// (P4-B3-2) carry their transfer data under `asset` (`null` otherwise).
 fn draft_json(d: &Draft, params: &Params) -> Value {
     let views = |vs: &[ScriptView]| -> Vec<Value> {
         vs.iter()
@@ -2138,6 +3178,12 @@ fn draft_json(d: &Draft, params: &Params) -> Value {
                     "value_sats": v.value_sats,
                     "is_ours": v.is_ours,
                     "script_hex": hex_bytes(&v.script),
+                    "asset": v.asset.as_ref().map(|a| json!({
+                        "id": a.asset_id,
+                        "is_unique": a.is_unique,
+                        "unique_id": a.unique_id,
+                        "amount": a.amount,
+                    })),
                 })
             })
             .collect()
@@ -2158,6 +3204,7 @@ mod tests {
     use super::*;
     use rl_core::BlockHash;
     use rl_core::Endpoint;
+    use rl_core::Txid;
     use rl_core::api::{Balances, DraftId, PeerSummary, SyncProgress};
 
     #[test]
@@ -2167,6 +3214,105 @@ mod tests {
         assert_eq!(rtm(50_000_000), "0.50000000");
         assert_eq!(rtm(123_456_789), "1.23456789");
         assert_eq!(rtm(200_000_000), "2.00000000");
+    }
+
+    /// P4-B3-2: `--amount` parses a plain decimal into base units
+    /// (value × 10^8) — the round trip through `asset_amount` at 8
+    /// decimals must return the user's string, and overflow/refusals are
+    /// typed (the asset's own decimals gate runs in the wallet).
+    #[test]
+    fn parse_asset_amount_units_to_base() {
+        assert_eq!(parse_asset_amount("1").unwrap(), 100_000_000);
+        assert_eq!(parse_asset_amount("1.5").unwrap(), 150_000_000);
+        assert_eq!(parse_asset_amount("0.00000001").unwrap(), 1);
+        assert_eq!(parse_asset_amount(" 3 ").unwrap(), 300_000_000);
+        // 4-decimal asset: 1.5 units = 150_000_000 base, exactly.
+        assert_eq!(parse_asset_amount("0.0001").unwrap(), 10_000);
+        // Refusals.
+        assert!(parse_asset_amount("").is_err());
+        assert!(parse_asset_amount("-1").is_err());
+        assert!(parse_asset_amount("1.2.3").is_err());
+        assert!(parse_asset_amount("abc").is_err());
+        assert!(parse_asset_amount("0.000000001").is_err()); // 9 places
+        assert!(parse_asset_amount("99999999999").is_err()); // > i64/1e8
+    }
+
+    /// `parse_after_time` (P4-B1-2): Unix seconds pass through; ISO-8601
+    /// with `Z`/offsets/naive-UTC all land on the same instant; invalid
+    /// dates and out-of-range fields refuse.
+    #[test]
+    fn parse_after_time_unix_and_iso8601() {
+        // Unix seconds.
+        assert_eq!(parse_after_time("1700000000"), Some(1_700_000_000));
+        assert_eq!(parse_after_time(" 1700000000 "), Some(1_700_000_000));
+        // ISO-8601 (Z / naive-UTC / space separator agree).
+        assert_eq!(
+            parse_after_time("2023-11-14T22:13:20Z"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(parse_after_time("2023-11-14 22:13:20"), Some(1_700_000_000));
+        assert_eq!(parse_after_time("2023-11-14T22:13:20"), Some(1_700_000_000));
+        // Date only = midnight UTC.
+        assert_eq!(parse_after_time("2023-11-14"), Some(1_699_920_000));
+        // Offsets: 12:00+02:00 is 10:00Z; 12:00-05:00 is 17:00Z.
+        assert_eq!(
+            parse_after_time("2026-01-01T12:00:00+02:00"),
+            parse_after_time("2026-01-01T10:00:00Z")
+        );
+        assert_eq!(
+            parse_after_time("2026-01-01T12:00:00-05:00"),
+            parse_after_time("2026-01-01T17:00:00Z")
+        );
+        // Hour-only offsets.
+        assert_eq!(
+            parse_after_time("2026-01-01T12:00:00+02"),
+            parse_after_time("2026-01-01T10:00:00Z")
+        );
+        // Fractional seconds are dropped (the trigger is second-granular).
+        assert_eq!(
+            parse_after_time("2023-11-14T22:13:20.750Z"),
+            Some(1_700_000_000)
+        );
+        // The civil math is anchored: epoch and 2000.
+        assert_eq!(parse_after_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_after_time("2000-01-01T00:00:00Z"), Some(946_684_800));
+        // Leap day is accepted in a leap year…
+        let leap = parse_after_time("2024-02-29T06:30:00Z");
+        assert_eq!(leap, parse_after_time("2024-02-29T06:30:00Z"));
+        assert!(leap.is_some());
+        // …and refused in a non-leap year.
+        assert_eq!(parse_after_time("2026-02-29T00:00:00Z"), None);
+        // Invalid dates / out-of-range fields.
+        assert_eq!(parse_after_time("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_after_time("2026-01-32T00:00:00Z"), None);
+        assert_eq!(parse_after_time("2026-01-01T24:00:00Z"), None);
+        assert_eq!(parse_after_time("2026-01-01T12:60:00Z"), None);
+        assert_eq!(parse_after_time("not-a-time"), None);
+        assert_eq!(parse_after_time(""), None);
+        assert_eq!(parse_after_time("-5"), None); // negative unix refused
+    }
+
+    /// `fmt_unix_utc` round-trips `parse_after_time` and handles
+    /// pre-epoch instants (Euclidean day split).
+    #[test]
+    fn fmt_unix_utc_round_trips() {
+        let ts = 1_700_000_000i64;
+        let s = fmt_unix_utc(ts);
+        assert_eq!(s, "2023-11-14T22:13:20Z");
+        assert_eq!(parse_after_time(&s), Some(ts));
+        assert_eq!(fmt_unix_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(fmt_unix_utc(946_684_800), "2000-01-01T00:00:00Z");
+        assert_eq!(fmt_unix_utc(-86_400), "1969-12-31T00:00:00Z");
+    }
+
+    /// The Hinnant civil-date walk round-trips over 40 years from the
+    /// epoch — the calendar behind `--after-time` and the countdown.
+    #[test]
+    fn civil_days_round_trip_over_forty_years() {
+        for d in 0..=40 * 366 {
+            let (y, m, dd) = civil_from_days(d);
+            assert_eq!(days_from_civil(y, m as i64, dd as i64), d);
+        }
     }
 
     /// `asset_amount` follows Core's display scale (value = base/1e8 with
@@ -2481,5 +3627,101 @@ mod tests {
         );
         assert_eq!(v1_exit_code(&CoreError::Io("disk".into())), EXIT_STORE);
         assert_eq!(v1_exit_code(&CoreError::Other("misc".into())), EXIT_STORE);
+    }
+
+    /// P4-B4-2: `services set <name> <value>` parsing — typos are usage
+    /// errors before any runtime starts; `ask` is ipfs-previews-only.
+    #[test]
+    fn services_set_values_parse_and_reject_typos() {
+        assert_eq!(
+            parse_service_value("fiat-price", "on"),
+            Ok(ServiceTarget::FiatPrice(true))
+        );
+        assert_eq!(
+            parse_service_value("fiat-price", "off"),
+            Ok(ServiceTarget::FiatPrice(false))
+        );
+        assert_eq!(
+            parse_service_value("update-check", "on"),
+            Ok(ServiceTarget::UpdateCheck(true))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "ask"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::Ask))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "on"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::On))
+        );
+        assert_eq!(
+            parse_service_value("ipfs-previews", "off"),
+            Ok(ServiceTarget::IpfsPreviews(IpfsPreviews::Off))
+        );
+        assert!(parse_service_value("fiat-price", "ask").is_err());
+        assert!(parse_service_value("fiat-price", "ASK").is_err());
+        assert!(parse_service_value("price", "on").is_err());
+        assert_eq!(
+            parse_service_value("ipfs-previews", "nope"),
+            Err("unknown value \"nope\" for ipfs-previews (on|off|ask)".to_string())
+        );
+        // apply/shown round trip
+        let mut s = ServicesSettings::default();
+        assert_eq!(s.ipfs_previews, IpfsPreviews::Ask);
+        ServiceTarget::IpfsPreviews(IpfsPreviews::On).apply(&mut s);
+        assert_eq!(s.ipfs_previews, IpfsPreviews::On);
+        assert_eq!(ServiceTarget::FiatPrice(false).shown(), "off");
+    }
+
+    /// `lock_countdown` (P4-B1-F3) runs the ledger's block trigger
+    /// `(tip + 1) − h ≥ m` in reverse: `blocks_left = (h + m) − (tip + 1)`.
+    /// A coin confirmed at `h = 10` with `maturity = 3` matures at
+    /// `tip = 12` (`(12 + 1) − 10 ≥ 3`); one block earlier (`tip = 11`)
+    /// the ledger still locks it and the countdown says 1. The pre-F3
+    /// formula `h + m − tip` would have said 2 at `tip = 11` and 1 on the
+    /// maturity block itself — one block high the whole way down.
+    #[test]
+    fn lock_countdown_counts_down_to_the_ledger_maturity_block() {
+        let lock = FutureLock {
+            txid: Txid::ZERO,
+            amount_sats: 1_000_000_000,
+            maturity: Some(3),
+            lock_time: None,
+            confirmed_height: Some(10),
+            confirmed_time: Some(1_700_000_000),
+            spendable: false,
+        };
+        // One block before maturity: (10 + 3) − (11 + 1) = 1.
+        assert_eq!(lock_countdown(&lock, 11, 0), json!({"blocks_left": 1}));
+        // Three blocks before: 13 − (9 + 1) = 3.
+        assert_eq!(lock_countdown(&lock, 9, 0), json!({"blocks_left": 3}));
+        // On the maturity block the ledger has unlocked the coin, so the
+        // countdown is null — and the formula saturates at 0 below it.
+        let matured = FutureLock {
+            spendable: true,
+            ..lock
+        };
+        assert_eq!(lock_countdown(&matured, 12, 0), Value::Null);
+        assert_eq!(lock_countdown(&lock, 12, 0), json!({"blocks_left": 0}));
+        assert_eq!(lock_countdown(&lock, 30, 0), json!({"blocks_left": 0}));
+
+        // `seconds_left` counts the same way on the time axis:
+        // `confirmed_time + lock_time − now`, saturating at 0.
+        let timed = FutureLock {
+            txid: Txid::ZERO,
+            amount_sats: 1_000_000_000,
+            maturity: None,
+            lock_time: Some(600),
+            confirmed_height: Some(10),
+            confirmed_time: Some(1_700_000_000),
+            spendable: false,
+        };
+        assert_eq!(
+            lock_countdown(&timed, 12, 1_700_000_100),
+            json!({"seconds_left": 500})
+        );
+        assert_eq!(
+            lock_countdown(&timed, 12, 1_700_000_700),
+            json!({"seconds_left": 0})
+        );
     }
 }

@@ -39,26 +39,32 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, RwLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rl_p2p::Inv;
+use rl_p2p::peer::manager::sixteen_key;
 use rl_p2p::peer::transport::{Endpoint, Proxy};
 use rl_primitives::address::Address;
 use rl_primitives::hash::{Hash160, Hash256};
-use rl_primitives::network::Params;
+use rl_primitives::network::{Chain, Params};
+use rl_primitives::tx::RawTx;
 use rusqlite::Connection;
 use serde_json::json;
 
+use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, Share};
+use rl_spv::live::relay_networks;
 use rl_spv::live::verifier::IsdLockVerifier;
 use rl_spv::mempool::watch::{MempoolEvent, MempoolWatcher, TxConfirmState};
 use rl_spv::params::REGTEST_INSTANTSEND_LLMQ;
-use rl_spv::scan::ScanPeer;
 use rl_spv::scan::headers::MemoryHeaders;
 use rl_spv::scan::tcp::{TcpScanPeer, fetch_headers};
+use rl_spv::scan::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 use rl_spv::sporks::fetch::fetch_sporks;
 use rl_spv::store::Store;
 
@@ -1050,4 +1056,226 @@ fn mempool_watcher_no_lock_mode_mainnet() {
     });
     println!("{report}");
     write_report("no_lock_mode_mainnet", &report);
+}
+
+// ---------------------------------------------------------------------------
+// F17's rest (P4-A2-4): the second relay must come from a different /16 —
+// scripted peers, no regtest env (the gate is pure state-machine logic).
+// ---------------------------------------------------------------------------
+
+/// A scripted in-memory [`MempoolPeer`]: enqueued [`ScanMessage`]s come out
+/// of `next_message`; every request is accepted (nothing is recorded —
+/// the test asserts on states and events only).
+struct ScriptedPeer {
+    queue: VecDeque<ScanMessage>,
+}
+
+impl ScanPeer for ScriptedPeer {
+    fn load_filter(&mut self, _filter: &BloomFilter) -> Result<(), PeerError> {
+        Ok(())
+    }
+    fn request_filtered_blocks(&mut self, _heights: &[u64]) -> Result<(), PeerError> {
+        Ok(())
+    }
+    fn request_txs(&mut self, _txids: &[Hash256]) -> Result<(), PeerError> {
+        Ok(())
+    }
+    fn add_elements(&mut self, _items: &[Vec<u8>]) -> Result<(), PeerError> {
+        Ok(())
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.queue.pop_front()
+    }
+}
+
+impl MempoolPeer for ScriptedPeer {
+    fn request_mempool(&mut self) -> Result<(), PeerError> {
+        Ok(())
+    }
+    fn request_invs(&mut self, _invs: &[Inv]) -> Result<(), PeerError> {
+        Ok(())
+    }
+}
+
+/// F17's rest (P4-A2-4): once the watcher knows each peer's /16 network
+/// (`with_peer_networks`, from the dialed endpoint), a tx is `Verified`
+/// by two relays ONLY when the relaying peers sit in different /16s — a
+/// same-/16 second delivery leaves it `Unverified`, and a later delivery
+/// from a different /16 still upgrades it. Without keys (legacy callers)
+/// the pre-F17 two-distinct-peers rule applies unchanged.
+#[test]
+fn second_relay_requires_a_different_16() {
+    let tx = RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        nlocktime: 42,
+        extra_payload: Vec::new(),
+    };
+    let txid = tx.txid();
+
+    // The keys are exactly what live mode derives from endpoints: two
+    // 10.0.x addresses share one /16, an 11.0.x does not.
+    assert_eq!(sixteen_key("10.0.0.1"), sixteen_key("10.0.99.2"));
+    assert_ne!(sixteen_key("10.0.0.1"), sixteen_key("11.0.0.1"));
+
+    fn make_peers(n: usize) -> Vec<ScriptedPeer> {
+        (0..n)
+            .map(|_| ScriptedPeer {
+                queue: VecDeque::new(),
+            })
+            .collect()
+    }
+
+    // 1. Same-/16 second delivery: stays Unverified, no upgrade event.
+    let mut peers = make_peers(2);
+    peers[0].queue.push_back(ScanMessage::Tx(tx.clone()));
+    peers[1].queue.push_back(ScanMessage::Tx(tx.clone()));
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    w.with_peer_networks(vec![sixteen_key("10.0.0.1"), sixteen_key("10.0.99.2")]);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Unverified),
+        "a same-/16 second relay is ONE observer — no upgrade (events: {events:?})"
+    );
+    assert_eq!(
+        w.delivered_by(&txid),
+        vec![0, 1],
+        "both deliveries credited"
+    );
+    assert_eq!(
+        events.len(),
+        1,
+        "only the first delivery fires Seen; the same-/16 second is silent (events: {events:?})"
+    );
+
+    // 2. A delivery from a different /16 then upgrades it to Verified.
+    let mut peers = make_peers(3);
+    for p in peers.iter_mut() {
+        p.queue.push_back(ScanMessage::Tx(tx.clone()));
+    }
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    w.with_peer_networks(vec![
+        sixteen_key("10.0.0.1"),
+        sixteen_key("10.0.99.2"),
+        sixteen_key("11.0.0.1"),
+    ]);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Verified),
+        "the different-/16 third relay upgrades (events: {events:?})"
+    );
+    assert_eq!(w.delivered_by(&txid), vec![0, 1, 2]);
+    let seens: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            MempoolEvent::Seen { peers, .. } => Some(peers.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seens,
+        vec![vec![0], vec![0, 1, 2]],
+        "first delivery Seen alone; the upgrade Seen carries the full set"
+    );
+
+    // 3. Legacy callers (no keys): the pre-F17 rule — any two distinct
+    //    peers verify.
+    let mut peers = make_peers(2);
+    peers[0].queue.push_back(ScanMessage::Tx(tx.clone()));
+    peers[1].queue.push_back(ScanMessage::Tx(tx.clone()));
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Verified),
+        "without keys the legacy two-peer rule applies (events: {events:?})"
+    );
+    assert!(
+        !w.is_instant(&txid),
+        "two relays are Verified, never Instant"
+    );
+}
+
+/// P4-A2-F3: the live mempool's /16 second-relay gate is OFF on regtest —
+/// a local harness is ONE /16 (every peer is `127.0.0.1`), so under the
+/// gate no relay could ever leave a tx `Unverified`. The chain params
+/// decide, never the addresses: with regtest params the two loopback
+/// relays run the legacy two-distinct-peers rule and lift the tx to
+/// `Verified` (the CLI's "pending" — e2e scenario 2 "seen but not mined
+/// ⇒ pending"); with mainnet params the same two loopback relays are one
+/// observer and leave it `Unverified`.
+#[test]
+fn regtest_runs_the_legacy_relay_rule() {
+    let tx = RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        nlocktime: 42,
+        extra_payload: Vec::new(),
+    };
+    let txid = tx.txid();
+
+    // The two harness peers: both 127.0.0.1, exactly like the live env.
+    let eps = vec![
+        Endpoint::new("127.0.0.1", 18444),
+        Endpoint::new("127.0.0.1", 18445),
+    ];
+    assert_eq!(
+        sixteen_key(&eps[0].host),
+        sixteen_key(&eps[1].host),
+        "the local harness is one /16"
+    );
+
+    // Mainnet params: the gate installs the keys — two loopback relays
+    // are one observer, the tx stays Unverified.
+    let keys = relay_networks(Chain::Mainnet, &eps).expect("mainnet keeps the /16 gate");
+    assert_eq!(keys, vec![sixteen_key("127.0.0.1"); 2]);
+    let mut peers: Vec<ScriptedPeer> = (0..2)
+        .map(|_| ScriptedPeer {
+            queue: VecDeque::new(),
+        })
+        .collect();
+    for p in &mut peers {
+        p.queue.push_back(ScanMessage::Tx(tx.clone()));
+    }
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    w.with_peer_networks(keys);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Unverified),
+        "mainnet params under the gate: two same-/16 loopback relays are one observer (events: {events:?})"
+    );
+
+    // Regtest params: the gate is off — the SAME two loopback relays lift
+    // the tx to Verified (the CLI's "pending").
+    assert_eq!(
+        relay_networks(Chain::Regtest, &eps),
+        None,
+        "regtest runs the legacy two-peer rule"
+    );
+    let mut peers: Vec<ScriptedPeer> = (0..2)
+        .map(|_| ScriptedPeer {
+            queue: VecDeque::new(),
+        })
+        .collect();
+    for p in &mut peers {
+        p.queue.push_back(ScanMessage::Tx(tx.clone()));
+    }
+    let mut w: MempoolWatcher<ScriptedPeer> = MempoolWatcher::new(peers, false);
+    let events = w.step().unwrap();
+    assert_eq!(
+        w.state(&txid),
+        Some(TxConfirmState::Verified),
+        "regtest params: two loopback relays ⇒ Verified / \"pending\" (events: {events:?})"
+    );
+    assert!(
+        !w.is_instant(&txid),
+        "two relays are Verified, never Instant"
+    );
 }

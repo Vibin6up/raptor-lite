@@ -1,0 +1,6 @@
+crates/rl-cli/tests/e2e_regtest.rs
+tools/regtest/rl_env.py
+xtask/src/regtest.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-p2p/src/peer/manager.rs
+.cards/P4-T5.*

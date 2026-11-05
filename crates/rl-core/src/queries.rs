@@ -17,7 +17,6 @@
 //! ledger's `Pending` is the api's `Unconfirmed`.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash160;
@@ -41,6 +40,15 @@ const TX_TYPE_FUTURE: u16 = 7;
 /// Settings key for the `paranoid` flag (PLAN §4.7 `Settings`); the fee
 /// rate key is [`FEE_RATE_KEY`] in `crate::send` (shared with the reader).
 pub(crate) const PARANOID_KEY: &str = "settings/paranoid";
+
+/// The `settings/services/*` keys persisted by [`set_settings`]
+/// (P4-B4-1 contract change; PLAN §6.10). One key per `ServicesSettings`
+/// field, the same shape as the fee/paranoid keys above.
+pub(crate) const SERVICE_FIAT_PRICE_KEY: &str = "settings/services/fiat_price";
+pub(crate) const SERVICE_FIAT_CURRENCY_KEY: &str = "settings/services/fiat_currency";
+pub(crate) const SERVICE_UPDATE_CHECK_KEY: &str = "settings/services/update_check";
+pub(crate) const SERVICE_IPFS_PREVIEWS_KEY: &str = "settings/services/ipfs_previews";
+pub(crate) const SERVICE_IPFS_GATEWAY_KEY: &str = "settings/services/ipfs_gateway";
 
 // ---------------------------------------------------------------------------
 // mapping (contract change)
@@ -92,13 +100,6 @@ fn db_err(e: rusqlite::Error) -> CoreError {
 
 fn map_ledger(e: LedgerError) -> CoreError {
     CoreError::Other(e.to_string())
-}
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 /// A stored `transactions.txid` blob (32 raw bytes, stored order) → [`Txid`].
@@ -514,18 +515,20 @@ fn prev_script(
 // 541 — futures (v0: the ledger's FutureLocked coins)
 
 /// Future locks with countdown state (api.rs row 541, §6.7). v0 is the
-/// ledger's unspent `FLAG_FUTURE_LOCKED` coins: triggers decode from each
-/// coin's creating future tx (`-1` disables a trigger → `None`), and
-/// `spendable` follows the ledger's `validateFutureCoin` rule — either
-/// trigger fires (PLAN §3.5). An unknown payload stays locked
-/// (conservative: Locked is the safe side).
+/// ledger's unspent `FLAG_FUTURE_LOCKED` coins: the triggers decode from
+/// each coin's creating future tx (`-1` disables a trigger → `None`), while
+/// `spendable` and the countdown's time input come straight from
+/// [`Ledger::future_lock`] — the ONE rule the balances and coin selection
+/// run (Core `validateFutureCoin`, spec 05 §3.5, P4-B1-F3). The old copy of
+/// the rule here used the pre-F1 `tip − h ≥ m` block trigger and the wall
+/// clock, so `future list` said "locked" one block after `send` could
+/// already spend the coin; no copy of the rule remains in rl-core. An
+/// unknown payload stays locked (conservative: Locked is the safe side).
 pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
     let conn = db.conn();
-    let tip = ledger.chain().tip_height;
     let views = ledger.utxos().map_err(map_ledger)?;
-    let now = now_unix_secs();
 
     let mut out = Vec::new();
     for v in views {
@@ -533,58 +536,33 @@ pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
             continue;
         }
         let t = future_triggers(conn, &v.txid)?;
-        let (maturity, lock_time, raw_triggers) = (t.maturity, t.lock_time, t.raw);
-        let confirmed_time: Option<i64> = conn
-            .query_row(
-                "SELECT time FROM transactions WHERE txid = ?1",
-                params![v.txid.as_bytes().to_vec()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-        let spendable = match raw_triggers {
-            Some((m, l)) => {
-                let mut ok = false;
-                // Mirrors `Ledger::future_unlocked`: both triggers need the
-                // coin's confirmed height; the time trigger additionally
-                // needs the confirmed time.
-                if m >= 0
-                    && let (Some(h), Some(tip_h)) = (v.height, tip)
-                {
-                    ok = tip_h.saturating_sub(h) >= m as u64;
-                }
-                if !ok
-                    && l >= 0
-                    && let Some(at) = confirmed_time
-                {
-                    ok = now.saturating_sub(at) >= l as i64;
-                }
-                ok
-            }
-            None => false,
-        };
+        // Same rule, same inputs as the ledger's balances and coin
+        // selection (P4-B1-F3 decision 1): `future_lock` ran
+        // `future_mature` with the recorded header time when known, else
+        // the stored time, against `effective_now`.
+        let state = ledger.future_lock(&v).map_err(map_ledger)?;
         out.push(FutureLock {
             txid: v.txid,
             amount_sats: v.amount_sat,
-            maturity,
-            lock_time,
+            maturity: t.maturity,
+            lock_time: t.lock_time,
             confirmed_height: v.height.map(|h| h as u32),
-            confirmed_time,
-            spendable,
+            confirmed_time: state.confirmed_time,
+            spendable: state.spendable,
         });
     }
     out.sort_by(|a, b| a.txid.as_bytes().cmp(b.txid.as_bytes()));
     Ok(out)
 }
 
-/// Decoded future triggers for one coin. `None` fields mean "trigger
-/// disabled" (`-1`); `raw` is `Some` only when a well-formed type-7
-/// payload decoded (otherwise the coin stays locked — conservative).
+/// Decoded future triggers for one coin: `None` means "trigger disabled"
+/// (`-1` or nothing decoded — a coin whose payload can't be read shows no
+/// triggers; its spendable state comes from [`Ledger::future_lock`], which
+/// keeps such coins locked, conservative).
 #[derive(Debug)]
 struct FutureTriggers {
     maturity: Option<i32>,
     lock_time: Option<i32>,
-    raw: Option<(i32, i32)>,
 }
 
 impl FutureTriggers {
@@ -592,11 +570,10 @@ impl FutureTriggers {
     const DISABLED: Self = Self {
         maturity: None,
         lock_time: None,
-        raw: None,
     };
 }
 
-/// `(maturity, lock_time, raw triggers)` for a coin's creating tx.
+/// `(maturity, lock_time)` for a coin's creating tx.
 fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, CoreError> {
     let raw: Option<Vec<u8>> = conn
         .query_row(
@@ -619,7 +596,6 @@ fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, Cor
         Ok(p) => Ok(FutureTriggers {
             maturity: (p.maturity >= 0).then_some(p.maturity),
             lock_time: (p.lock_time >= 0).then_some(p.lock_time),
-            raw: Some((p.maturity, p.lock_time)),
         }),
         Err(_) => Ok(FutureTriggers::DISABLED),
     }
@@ -632,7 +608,10 @@ fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, Cor
 /// [`FEE_RATE_KEY`] — `None` clears it (an empty value is read back as
 /// "no setting" by `draft_send`'s `settings_fee`, so the NORMAL preset
 /// applies again); the `paranoid` flag lands on [`PARANOID_KEY`] (read by
-/// the PoW policy, P3-A).
+/// the PoW policy, P3-A). The outbound-service settings (P4-B4-1 contract
+/// change) land on the five `settings/services/*` keys — one per
+/// `ServicesSettings` field, always written (no clearing concept: the
+/// wallet always has a complete `ServicesSettings`).
 pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let fee = s
@@ -641,6 +620,23 @@ pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), Cor
         .unwrap_or_default();
     db.settings_set(FEE_RATE_KEY, &fee).map_err(map_store)?;
     db.settings_set(PARANOID_KEY, if s.paranoid { "1" } else { "0" })
+        .map_err(map_store)?;
+    let sv = &s.services;
+    db.settings_set(
+        SERVICE_FIAT_PRICE_KEY,
+        if sv.fiat_price { "1" } else { "0" },
+    )
+    .map_err(map_store)?;
+    db.settings_set(SERVICE_FIAT_CURRENCY_KEY, &sv.fiat_currency)
+        .map_err(map_store)?;
+    db.settings_set(
+        SERVICE_UPDATE_CHECK_KEY,
+        if sv.update_check { "1" } else { "0" },
+    )
+    .map_err(map_store)?;
+    db.settings_set(SERVICE_IPFS_PREVIEWS_KEY, sv.ipfs_previews.as_str())
+        .map_err(map_store)?;
+    db.settings_set(SERVICE_IPFS_GATEWAY_KEY, &sv.ipfs_gateway)
         .map_err(map_store)?;
     Ok(())
 }
@@ -658,9 +654,11 @@ const COIN: i64 = 100_000_000;
 /// `balance` sums the base-unit amounts; a unique coin contributes the
 /// range `[unique_id, unique_id + amount / COIN)` and adjacent or
 /// overlapping ranges merge. `unique_ids` is the merged ranges as flat
-/// `[start, end, …]` pairs (end exclusive). `meta` stays `None` until
-/// P4-A3 resolves asset metadata. Rows flagged `FLAG_ASSET` whose transfer
-/// does not parse contribute nothing (no id to hold).
+/// `[start, end, …]` pairs (end exclusive). `meta` is filled from the
+/// resolver's cache (P4-A3, the `asset_meta` table): a held asset with
+/// a cached row whose source carried decimals shows it; without a
+/// resolved row it stays `None`. Rows flagged `FLAG_ASSET` whose
+/// transfer does not parse contribute nothing (no id to hold).
 pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
     let _db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
@@ -685,6 +683,9 @@ pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
 
     let mut ids: Vec<String> = balances.keys().cloned().collect();
     ids.sort();
+    // P4-A3: fill `meta` from the resolver's cache (the `asset_meta`
+    // table, migration 4) — a row without decimals yields `None`.
+    let mut metas = load_asset_metas(_db.conn(), &ids)?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let merged = merge_unique_ranges(ranges.remove(&id).unwrap_or_default());
@@ -694,14 +695,88 @@ pub(crate) fn assets(rt: &CoreRuntime) -> Result<Vec<AssetBalance>, CoreError> {
             unique_ids.push(e);
         }
         let balance = balances.remove(&id).unwrap_or(0);
+        let meta = metas.remove(&id).and_then(|m| m.meta());
         out.push(AssetBalance {
             asset_id: id,
-            meta: None,
+            meta,
             balance,
             unique_ids,
         });
     }
     Ok(out)
+}
+
+/// The resolver's cached rows (P4-A3, migration 4) for the given asset
+/// ids — one `IN` query; ids without a cached row stay out of the map
+/// (their `AssetBalance.meta` stays `None`).
+fn load_asset_metas(
+    db: &Connection,
+    ids: &[String],
+) -> Result<HashMap<String, crate::asset_meta::CachedMeta>, CoreError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = (1..=ids.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT asset_id, name, decimals, is_unique, reference_hash, source \
+         FROM asset_meta WHERE asset_id IN ({placeholders})"
+    );
+    let mut stmt = db.prepare(&sql).map_err(db_err)?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params_from_iter(ids.iter().map(String::as_str)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .map_err(db_err)?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (asset_id, name, decimals, is_unique, reference_hash, source) = row.map_err(db_err)?;
+        let source = source
+            .parse::<crate::asset_meta::MetaSource>()
+            .map_err(|e: String| {
+                CoreError::Io(format!("corrupt asset_meta source {source:?}: {e}"))
+            })?;
+        out.insert(
+            asset_id.clone(),
+            crate::asset_meta::CachedMeta {
+                asset_id,
+                name,
+                decimals: decimals.map(|d| d as u8),
+                unique: is_unique != 0,
+                reference_hash: (!reference_hash.is_empty()).then_some(reference_hash),
+                source,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Row P4-A3 (PLAN §6.8): the cached ladder rung that produced the
+/// metadata row for one asset id — `None` when the wallet has no
+/// resolved row for it. [`crate::api::Core::draft_asset_send`] (P4-B3-2)
+/// consumes this: an asset send is refused unless the source is
+/// `Verified` (sending stays disabled until the decimals come from a
+/// verified source, PLAN §6.8).
+pub(crate) fn asset_meta_source(
+    rt: &CoreRuntime,
+    asset_id: &str,
+) -> Result<Option<crate::asset_meta::MetaSource>, CoreError> {
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    crate::asset_meta::cache_get(db.conn(), asset_id)
+        .map(|row| row.map(|m| m.source))
+        .map_err(|e| CoreError::Io(e.to_string()))
 }
 
 /// Merge unique-id ranges `[start, end)` (spec 06): adjacent (`start ==

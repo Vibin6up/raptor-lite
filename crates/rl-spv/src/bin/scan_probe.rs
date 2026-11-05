@@ -57,7 +57,7 @@ use rl_spv::scan::headers::HeaderProvider;
 use rl_spv::scan::peer::PeerError;
 use rl_spv::scan::scanner::{MAX_SCAN_PEERS, p2pkh_hash160};
 use rl_spv::scan::tcp::TcpScanPeer;
-use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, Scanner, VecSink};
+use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, ScanSink, Scanner};
 use rl_spv::sync::{SegmentFetcher, TcpSegmentFetcher};
 use secp256k1::Secp256k1;
 
@@ -72,6 +72,11 @@ const MAX_SEGMENT_HEADERS: usize = 2_000_000;
 /// Seed shared with the scanner's initial load so the recomputed load
 /// (bloom report) is bit-identical to what the scanner actually sent.
 const RNG_SEED: u64 = 42;
+
+// P4-A2-3: a fixed partition key for the probe — like RNG_SEED it makes
+// the shares deterministic run-to-run (a real wallet's key comes from its
+// DB settings; the probe's data dir has none). 0x2a == RNG_SEED.
+const PROBE_PARTITION_KEY: [u8; 32] = [0x2au8; 32];
 
 /// One watched address plus its corpus payments (if any).
 struct Watched {
@@ -564,6 +569,160 @@ impl std::fmt::Display for ProbeError {
 
 impl std::error::Error for ProbeError {}
 
+/// Probe-side [`ScanSink`] (P4-A6-1): accumulates exactly what the report
+/// reads from the delivered txs — the not-yet-delivered expected txids
+/// (`pending`), the unexpected non-FP txids (`extra`), the per-tx item
+/// census, the FP census, and one raw tx per corpus-payment block — and
+/// drops every other raw tx the moment it is consumed. Holding neither a
+/// per-event Vec nor a second copy of the txs is what keeps a
+/// full-history scan's peak RSS bounded (the old VecSink-then-clone shape
+/// peaked at 12 GB on the 3-address corpus).
+struct ProbeSink {
+    /// Every event the scanner emitted (any variant).
+    events: u64,
+    /// Delivered tx count (the report's `txs_found`).
+    txs_found: u64,
+    /// Per-delivered-tx item count, delivery order (census input).
+    item_counts: Vec<usize>,
+    /// In-range oracle-expected txids not yet delivered; the remainder
+    /// after the scan is `missing` (still in txid order).
+    pending: BTreeSet<Hash256>,
+    /// Delivered, not expected, not a pre-range spend, not a bloom FP.
+    extra: Vec<Hash256>,
+    /// Bloom false positives delivered (the report's `bloom.fp_observed`).
+    fp: u64,
+    /// One row per false-positive delivery.
+    fp_txs: Vec<serde_json::Value>,
+    /// Scanner warnings, delivery order.
+    warnings: Vec<String>,
+    /// Delivered raw txs of corpus-payment blocks, by (height, block) —
+    /// the `unmatched_payments` vout-check population.
+    payment_txs: BTreeMap<(u64, Hash256), Vec<RawTx>>,
+    /// (height, block) of every in-range corpus payment: the only blocks
+    /// whose delivered txs are kept (a handful, not the whole chain).
+    payment_blocks: BTreeSet<(u64, Hash256)>,
+    /// Pre-range spend txids — a bounded scan never sees them, so they
+    /// are listed, not counted as missing (oracle classification).
+    pre_range: BTreeSet<Hash256>,
+    /// The watched scripts (exact-match arm of `hits_watched`).
+    watch_scripts: Vec<Vec<u8>>,
+    /// The watched hash160s (p2pkh arm of `hits_watched`).
+    watch_hashes: BTreeSet<Hash160>,
+}
+
+impl ProbeSink {
+    fn new(
+        oracle: &[OracleRec],
+        watched: &[Watched],
+        from: u64,
+        scan_to: u64,
+        height_by_hash: &HashMap<Hash256, u64>,
+    ) -> Self {
+        // Expected: the classified in-range history entries (paying +
+        // second-pass spends), capped at what was actually scanned —
+        // without `--to` the peer stops at its own tip, which bounds the
+        // scan (so the cap is simply the segment end).
+        let pending: BTreeSet<Hash256> = oracle
+            .iter()
+            .flat_map(|o| o.expected.iter())
+            .filter(|(_, h)| {
+                let h = *h;
+                h >= 0 && (h as u64) >= from && (h as u64) <= scan_to
+            })
+            .map(|(t, _)| *t)
+            .collect();
+        let pre_range: BTreeSet<Hash256> = oracle
+            .iter()
+            .flat_map(|o| o.pre_range_spends.iter())
+            .copied()
+            .collect();
+        let mut payment_blocks = BTreeSet::new();
+        for w in watched {
+            for p in &w.payments {
+                let Ok(bh) = Hash256::from_display_hex(&p.block_hash) else {
+                    continue;
+                };
+                let Some(&h) = height_by_hash.get(&bh) else {
+                    continue;
+                };
+                payment_blocks.insert((h, bh));
+            }
+        }
+        Self {
+            events: 0,
+            txs_found: 0,
+            item_counts: Vec::new(),
+            pending,
+            extra: Vec::new(),
+            fp: 0,
+            fp_txs: Vec::new(),
+            warnings: Vec::new(),
+            payment_txs: BTreeMap::new(),
+            payment_blocks,
+            pre_range,
+            watch_scripts: watched.iter().map(|w| w.script.clone()).collect(),
+            watch_hashes: watched.iter().map(|w| w.hash160).collect(),
+        }
+    }
+
+    /// Does this tx touch watched material? (P3-A4-10's test: pays a
+    /// watched script — exact or p2pkh hash160.)
+    fn hits_watched(&self, tx: &RawTx) -> bool {
+        tx.outputs.iter().any(|o| {
+            self.watch_scripts.iter().any(|s| o.script == **s)
+                || p2pkh_hash160(&o.script).is_some_and(|h| self.watch_hashes.contains(&h))
+        })
+    }
+}
+
+impl ScanSink for ProbeSink {
+    fn event(&mut self, ev: ScanEvent) {
+        self.events += 1;
+        match ev {
+            ScanEvent::Tx {
+                tx,
+                height,
+                block_hash,
+            } => {
+                let txid = tx.txid();
+                self.txs_found += 1;
+                let items = core_item_count(&tx);
+                self.item_counts.push(items);
+                let hits = self.hits_watched(&tx);
+                if !hits {
+                    self.fp += 1;
+                    self.fp_txs.push(serde_json::json!({
+                        "txid": txid.to_display_hex(),
+                        "height": height,
+                        "block": block_hash.to_display_hex(),
+                    }));
+                }
+                let was_expected = self.pending.remove(&txid);
+                // `extra` (phantom): delivered, touches watched material,
+                // never expected, not a pre-range spend. FPs (no watched
+                // contact) go to the FP census only — the old code's
+                // `extra` filter dropped `fp_set` before this split.
+                if !was_expected && hits && !self.pre_range.contains(&txid) {
+                    self.extra.push(txid);
+                }
+                // Keep the raw tx only for corpus-payment blocks (the
+                // `unmatched_payments` vout check needs them); every other
+                // delivered tx is dropped right here, after its match —
+                // nothing downstream of the sink needs it (P4-A6-1).
+                if self.payment_blocks.contains(&(height, block_hash)) {
+                    self.payment_txs
+                        .entry((height, block_hash))
+                        .or_default()
+                        .push(tx);
+                }
+            }
+            ScanEvent::Progress { .. } => {}
+            ScanEvent::Warning { message } => self.warnings.push(message),
+            ScanEvent::Done => {}
+        }
+    }
+}
+
 fn main() -> Result<(), ProbeError> {
     match run_inner() {
         Ok(report) => {
@@ -823,42 +982,33 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         store,
         peers,
         watch,
+        PROBE_PARTITION_KEY,
         StdRng::seed_from_u64(RNG_SEED),
         clock,
         args.from,
     )?;
     let t0 = Instant::now();
-    let mut sink = VecSink(Vec::new());
+    // ---- Streaming event processing (P4-A6-1) -----------------------------
+    // A full-history scan delivers ~1.5M events. The old shape — a `VecSink`
+    // holding every event, then a second `Vec` cloning every raw tx while
+    // the sink was still alive — kept the matched transactions of the whole
+    // chain in memory twice at once (12 GB peak on the 3-address corpus).
+    // The report only needs per-txid sets, per-tx item counts and one raw
+    // tx per corpus-payment block, so `ProbeSink` accumulates those inline
+    // and drops each RawTx as soon as it is consumed.
+    let mut sink = ProbeSink::new(&oracle, &watched, args.from, scan_to, &height_by_hash);
     scanner.run(&mut sink)?;
     let ms = t0.elapsed().as_millis() as u64;
     let reloads = scanner.filter_loads().saturating_sub(1);
     eprintln!(
         "[probe] scan done in {ms} ms ({} events, {} reload events)",
-        sink.0.len(),
+        sink.events,
         scanner.filter_loads()
     );
 
-    let mut txs: Vec<(Hash256, u64, Hash256, RawTx)> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-    for ev in &sink.0 {
-        match ev {
-            ScanEvent::Tx {
-                tx,
-                height,
-                block_hash,
-            } => txs.push((tx.txid(), *height, *block_hash, tx.clone())),
-            ScanEvent::Progress { .. } => {}
-            ScanEvent::Warning { message } => warnings.push(message.clone()),
-            ScanEvent::Done => {}
-        }
-    }
-
     // Item census over the delivered txs (P3-A4-8): how many items Core
     // tests per tx — the population the filters actually screened.
-    let item_counts: Vec<usize> = txs
-        .iter()
-        .map(|(_, _, _, tx)| core_item_count(tx))
-        .collect();
+    let item_counts: Vec<usize> = sink.item_counts;
     let items_sum: usize = item_counts.iter().sum();
     let mut sorted_items = item_counts.clone();
     sorted_items.sort_unstable();
@@ -879,7 +1029,12 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         outpoints: Vec::new(),
     };
     let ids: Vec<usize> = (0..n_peers).collect();
-    let load = policy::load(&watch_stats, &ids, &mut StdRng::seed_from_u64(RNG_SEED))?;
+    let load = policy::load(
+        &watch_stats,
+        &ids,
+        &PROBE_PARTITION_KEY,
+        &mut StdRng::seed_from_u64(RNG_SEED),
+    )?;
     let elements: usize = load
         .shares
         .iter()
@@ -888,55 +1043,23 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let decoys: usize = load.shares.iter().map(|s| s.decoys.len()).sum();
 
     // ---- Match against the oracles ---------------------------------------
-    let delivered: BTreeSet<Hash256> = txs.iter().map(|(t, _, _, _)| *t).collect();
-    // Expected: the classified in-range history entries (paying + second-pass
-    // spends), capped at what was actually scanned — without --to the peer
-    // stops at its own tip, which bounds the scan.
-    let upper = args.to.map(|t| t.min(scan_to)).unwrap_or(scan_to);
-    let expected: BTreeSet<Hash256> = oracle
-        .iter()
-        .flat_map(|o| o.expected.iter())
-        .filter(|(_, h)| {
-            let h = *h;
-            h >= 0 && (h as u64) >= args.from && (h as u64) <= upper
-        })
-        .map(|(t, _)| *t)
-        .collect();
-    let missing: Vec<String> = expected
-        .difference(&delivered)
-        .map(|t| t.to_display_hex())
-        .collect();
-    // `extra`: delivered txs that touch watched material yet the oracle never
-    // expected them — phantom payments/spends. Bloom false positives (delivered
-    // txs that reference no watched output at all) are unobservable noise —
-    // reported separately as `fp_observed` and re-checked by the defence pass —
-    // and must not fail the match. A tx whose only contact is an input (a spend
-    // of a watched outpoint) is in the oracle by construction: the oracle
-    // classifies every such history entry as `expected` or `pre_range_spends`,
-    // so dropping it here loses nothing.
-    let watch_hashes: BTreeSet<Hash160> = watched.iter().map(|w| w.hash160).collect();
-    let watch_scripts: Vec<&Vec<u8>> = watched.iter().map(|w| &w.script).collect();
-    let hits_watched = |tx: &RawTx| {
-        tx.outputs.iter().any(|o| {
-            watch_scripts.iter().any(|s| o.script == **s)
-                || p2pkh_hash160(&o.script).is_some_and(|h| watch_hashes.contains(&h))
-        })
-    };
-    let fp_set: BTreeSet<Hash256> = txs
-        .iter()
-        .filter(|(_, _, _, tx)| !hits_watched(tx))
-        .map(|(t, _, _, _)| *t)
-        .collect();
-    let pre_range: BTreeSet<Hash256> = oracle
-        .iter()
-        .flat_map(|o| o.pre_range_spends.iter())
-        .copied()
-        .collect();
-    let extra: Vec<String> = delivered
-        .difference(&expected)
-        .filter(|t| !fp_set.contains(t) && !pre_range.contains(t))
-        .map(|t| t.to_display_hex())
-        .collect();
+    // `missing`: the classified in-range history entries (paying +
+    // second-pass spends) the scan never delivered — the sink's `pending`
+    // set (expected minus delivered), still in txid order.
+    let missing: Vec<String> = sink.pending.iter().map(|t| t.to_display_hex()).collect();
+    // `extra`: delivered txids that touch watched material yet the oracle
+    // never expected — phantom payments/spends. Bloom false positives
+    // (delivered txs that reference no watched output at all) are
+    // unobservable noise — reported separately as `fp_observed` and
+    // re-checked by the defence pass — and must not fail the match. A tx
+    // whose only contact is an input (a spend of a watched outpoint) is in
+    // the oracle by construction: the oracle classifies every such history
+    // entry as `expected` or `pre_range_spends`, so dropping it here loses
+    // nothing. Classified in the sink as events arrive; sorted into the
+    // old BTreeSet iteration order (ascending txid).
+    let mut extra = std::mem::take(&mut sink.extra);
+    extra.sort();
+    let extra: Vec<String> = extra.iter().map(|t| t.to_display_hex()).collect();
 
     // Corpus payments whose block lies inside the scanned segment.
     let mut unmatched_payments: Vec<serde_json::Value> = Vec::new();
@@ -958,14 +1081,14 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                 continue; // payment outside the scanned segment
             };
             in_range_payments += 1;
-            let ok = txs.iter().any(|(t, th, b, tx)| {
-                *th == *height
-                    && *b == bh
-                    && tx.txid() == *t
-                    && tx
-                        .outputs
+            // Every delivered tx of this block the sink kept — the old
+            // code's `txs.iter().any(...)` over the whole delivery list.
+            let ok = sink.payment_txs.get(&(*height, bh)).is_some_and(|vxs| {
+                vxs.iter().any(|tx| {
+                    tx.outputs
                         .get(p.vout as usize)
                         .is_some_and(|o| o.value == p.value_sats && o.script == w.script)
+                })
             });
             if !ok {
                 unmatched_payments.push(serde_json::json!({
@@ -979,19 +1102,13 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         }
     }
 
-    // False-positive census (same `hits_watched` test as the `extra` split above).
-    let mut fp = 0usize;
-    let mut fp_txs: Vec<serde_json::Value> = Vec::new();
-    for (txid, height, block_hash, tx) in &txs {
-        if !hits_watched(tx) {
-            fp += 1;
-            fp_txs.push(serde_json::json!({
-                "txid": txid.to_display_hex(),
-                "height": height,
-                "block": block_hash.to_display_hex(),
-            }));
-        }
-    }
+    let ProbeSink {
+        txs_found,
+        fp,
+        fp_txs,
+        warnings,
+        ..
+    } = sink;
 
     let balance_sats: i128 = oracle.iter().map(|o| o.balance_sats).sum();
     let blocks_per_sec = if ms == 0 {
@@ -999,10 +1116,53 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     } else {
         blocks_scanned as f64 / (ms as f64 / 1000.0)
     };
+    // Per-peer privacy stats (P4-A2-4): from each peer's LATEST load —
+    // real elements, decoys, and its share of the real set — plus the
+    // false-positive matches each peer's filter produced (a delivered tx
+    // that touches no watched material, attributed to the peer whose
+    // filter matched it first).
+    let mut latest_per_peer: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+    for t in scanner.load_traces() {
+        latest_per_peer.insert(t.peer, (t.real_elements, t.decoys));
+    }
+    let total_real: u64 = latest_per_peer.values().map(|(r, _)| *r as u64).sum();
+    let mut fp_by_peer: BTreeMap<usize, u64> = BTreeMap::new();
+    // P4-A6-F1: the probe's bounded sink (P4-A6-1) holds no `txs` vector —
+    // the FP census rows are the delivered false-positive population, and
+    // the scanner attributes each to the peer whose filter matched it.
+    for row in &fp_txs {
+        let Some(hex) = row["txid"].as_str() else {
+            continue;
+        };
+        let Ok(txid) = Hash256::from_display_hex(hex) else {
+            continue;
+        };
+        let Some(p) = scanner.delivered_peer(&txid) else {
+            continue;
+        };
+        *fp_by_peer.entry(p).or_insert(0) += 1;
+    }
+    let per_peer: Vec<serde_json::Value> = latest_per_peer
+        .iter()
+        .map(|(p, (real, decoys))| {
+            serde_json::json!({
+                "peer": p,
+                "elements": real,
+                "decoys": decoys,
+                "fp_matches": fp_by_peer.get(p).copied().unwrap_or(0),
+                "share_pct": if total_real == 0 {
+                    0.0
+                } else {
+                    *real as f64 / total_real as f64 * 100.0
+                },
+            })
+        })
+        .collect();
+
     let report = serde_json::json!({
         "addresses": watched.iter().map(|w| w.address.clone()).collect::<Vec<_>>(),
         "blocks_scanned": blocks_scanned,
-        "txs_found": txs.len(),
+        "txs_found": txs_found,
         "balance_sats": balance_sats,
         "electrum_match": missing.is_empty() && extra.is_empty() && unmatched_payments.is_empty(),
         "ms": ms,
@@ -1014,17 +1174,18 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             "reloads": reloads,
             "fp_observed": fp,
             "load_traces": scanner
-                .load_traces()
-                .iter()
-                .map(|t| {
-                    serde_json::json!({
-                        "peer": t.peer,
-                        "elements": t.elements,
-                        "bytes": t.bytes,
-                        "hashes": t.n_hash_funcs,
-                    })
+            .load_traces()
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "peer": t.peer,
+                    "elements": t.elements,
+                    "bytes": t.bytes,
+                    "hashes": t.n_hash_funcs,
                 })
-                .collect::<Vec<_>>(),
+            })
+            .collect::<Vec<_>>(),
+            "per_peer": per_peer,
             "filteradds_since_load": scanner.filteradds_since_load().to_vec(),
             "items_per_tx": {
                 "n": item_counts.len(),

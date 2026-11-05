@@ -19,6 +19,12 @@
 //! fee in whole RTM, `inputs_hash`) — the sighash already folds in
 //! `vExtraPayload`, so there is no separate future signing path.
 //!
+//! `build_asset` adds the asset-transfer path (spec 06 §3.6): asset coins
+//! (full asset script as `prev_script`) plus RTM fee coins → asset outputs
+//! (0 RTM) and an RTM change output, locally enforcing Core's four
+//! consensus rules (asset outputs carry 0 RTM; per-id input/output sums;
+//! unique-range re-appearance; `validateAmount` decimals).
+//!
 //! `verify_signed` is the local guard B3-2's confirm step refuses on: it
 //! re-serializes the tx, re-parses it with `RawTx::decode`, and re-verifies
 //! every input signature against the supplied prev-outs. A byte flipped in
@@ -42,12 +48,16 @@
 //! (wire) bytes, so `hash.as_bytes()` goes straight to
 //! [`rl_primitives::ecdsa::sign`] / `verify` — no reversal anywhere.
 
+use std::collections::BTreeMap;
+
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::hash160;
 use rl_primitives::script::Script;
 use rl_primitives::sighash::SighashFlags;
 use rl_primitives::sighash::legacy_sighash;
-use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, TxType, Txid, inputs_hash};
+use rl_primitives::tx::{
+    AssetMeta, AssetTransfer, FutureTx, OutPoint, RawTx, TxIn, TxOut, TxType, Txid, inputs_hash,
+};
 use secp256k1::{PublicKey, SecretKey};
 
 use crate::keys::derivation::Keychain;
@@ -212,6 +222,70 @@ pub enum BuildError {
     /// cannot overflow its buffer — defensive, never expected).
     #[error("future payload encode failed: {0}")]
     PayloadEncode(String),
+    /// The input's prev script is neither a 25-byte P2PKH (an RTM fee coin)
+    /// nor an asset transfer script with a P2PKH payee prefix.
+    #[error("input {0}: prev script is neither P2PKH nor an asset transfer script")]
+    NotP2pkhOrAsset(usize),
+    /// The asset script in input `index` does not parse as a
+    /// `CAssetTransfer` (truncated payload, bad UTF-8 asset id, …).
+    #[error("input {index}: asset script does not parse: {reason}")]
+    AssetTransferParse {
+        /// The rejected input.
+        index: usize,
+        /// The decode failure (never carries key material).
+        reason: String,
+    },
+    /// An asset output carries RTM: `checkOutput` requires asset outputs to
+    /// carry exactly 0 RTM (spec 06 §3.6, "bad-asset-value-outofrange").
+    #[error("output {index}: asset output carries {value} RTM (must be 0)")]
+    AssetOutputValue {
+        /// The rejected output.
+        index: usize,
+        /// The offending RTM value in satoshi.
+        value: u64,
+    },
+    /// Per asset id, Σ inputs ≠ Σ outputs (`checkAssetsOutputs`, spec 06
+    /// §3.6 — "bad-asset-inputs-outputs-mismatch").
+    #[error("asset {asset_id}: input total {vin} ≠ output total {vout} base units")]
+    AssetSumMismatch {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// Σ input amounts in base units.
+        vin: i64,
+        /// Σ output amounts in base units.
+        vout: i64,
+    },
+    /// A unique-id range spent by the inputs does not reappear in the
+    /// outputs (`checkAssetsOutputs` — "bad-asset-id-inputs-outputs-mismatch";
+    /// ranges are compared after `combine_unique_ranges`).
+    #[error("asset {asset_id}: unique range [{start}, {end}) does not reappear in the outputs")]
+    UniqueRangeMismatch {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// The range's first id.
+        start: u64,
+        /// One past the range's last id.
+        end: u64,
+    },
+    /// No decimals were supplied for an asset id — `validateAmount` needs
+    /// the asset's metadata (spec 06 §3.6/§6.8), not just the transfer data.
+    #[error("asset {asset_id}: no metadata supplied (decimals required by validateAmount)")]
+    AssetDecimalsMissing {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
+    /// A transfer amount fails `validateAmount` (src/assets/assets.cpp
+    /// @458a069): `decimals > 8`, or the amount is not a multiple of
+    /// `10^(8 - decimals)` base units ("bad-assets-transfer-amount").
+    #[error("asset {asset_id}: amount {amount} fails validateAmount (decimals {decimals})")]
+    BadDecimals {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// The offending amount in base units.
+        amount: i64,
+        /// The decimals from the asset's metadata (may be > 8 → invalid).
+        decimals: u8,
+    },
 }
 
 /// Assemble and sign a standard type-0 P2PKH payment.
@@ -400,6 +474,250 @@ pub fn build_future(
     )
 }
 
+/// Assemble and sign an asset transfer (spec 06 §3.6): asset coins
+/// (`prev_script` is the full asset script — the 25-byte P2PKH prefix plus
+/// the `OP_ASSET_ID` payload) and RTM fee coins (plain P2PKH) → asset
+/// outputs (0 RTM) plus an RTM change output.
+///
+/// Before any key material is touched, the four consensus rules Core's
+/// `CheckTxInputs` would otherwise reject the broadcast on
+/// (src/consensus/tx_verify.cpp @458a069) are checked locally:
+///
+/// 1. every asset output carries 0 RTM (`checkOutput`,
+///    "bad-asset-value-outofrange");
+/// 2. per asset id, Σ inputs == Σ outputs (`checkAssetsOutputs`,
+///    "bad-asset-inputs-outputs-mismatch");
+/// 3. unique-id ranges spent by the inputs reappear exactly in the outputs
+///    ("bad-asset-id-inputs-outputs-mismatch" — both sides are compared
+///    after [`crate::coinselect::combine_unique_ranges`], the port of
+///    Core's `combineUniqueIdPairs`);
+/// 4. every transfer amount passes `validateAmount` (src/assets/assets.cpp
+///    @458a069): `decimals ≤ 8` and `amount % 10^(8 - decimals) == 0`. The
+///    decimals come from `meta` — the caller's resolved metadata keyed by
+///    asset id (spec 06 §6.8); an id with no entry fails, because an asset
+///    amount cannot be validated without its metadata.
+///
+/// Each input's key must spend its prev script (for an asset input, the
+/// script's 25-byte P2PKH prefix — anything else is
+/// [`BuildError::NotP2pkhOrAsset`]) or the build fails with
+/// [`BuildError::KeyDoesNotMatchScript`]. The result is a plain `nVersion
+/// 2`, `nType 0`, `nLockTime 0` tx — Core treats a transfer as a normal tx
+/// (only create/mint/update are types 8–10) — signed exactly like [`build`].
+pub fn build_asset(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    meta: &BTreeMap<String, AssetMeta>,
+    keychain: &Keychain,
+) -> Result<SignedTx, BuildError> {
+    if inputs.is_empty() {
+        return Err(BuildError::EmptyInputs);
+    }
+    if outputs.is_empty() {
+        return Err(BuildError::EmptyOutputs);
+    }
+
+    // Parse the transfer data on both sides; an asset input must carry a
+    // P2PKH payee prefix (the bytes the key signs against).
+    let mut vin: Vec<Option<AssetTransfer>> = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        let sc = Script::new(input.prev_script.clone());
+        if sc.is_asset_script() {
+            asset_pkh_prefix(&sc, index)?;
+            vin.push(Some(sc.asset_transfer().map_err(|e| {
+                BuildError::AssetTransferParse {
+                    index,
+                    reason: e.to_string(),
+                }
+            })?));
+        } else if sc.is_p2pkh() {
+            vin.push(None); // an RTM fee coin
+        } else {
+            return Err(BuildError::NotP2pkhOrAsset(index));
+        }
+    }
+    let mut vout: Vec<Option<AssetTransfer>> = Vec::with_capacity(outputs.len());
+    for (index, out) in outputs.iter().enumerate() {
+        let sc = Script::new(out.script.clone());
+        if sc.is_asset_script() {
+            // Rule 1: asset outputs carry 0 RTM.
+            if out.value != 0 {
+                return Err(BuildError::AssetOutputValue {
+                    index,
+                    value: out.value,
+                });
+            }
+            vout.push(Some(sc.asset_transfer().map_err(|e| {
+                BuildError::AssetTransferParse {
+                    index,
+                    reason: e.to_string(),
+                }
+            })?));
+        } else {
+            vout.push(None); // RTM output (or a foreign script — not this wallet's concern)
+        }
+    }
+
+    // Rule 4: validateAmount on every transfer, from the caller's metadata.
+    for t in vin.iter().flatten() {
+        check_amount(t, meta)?;
+    }
+    for t in vout.iter().flatten() {
+        check_amount(t, meta)?;
+    }
+
+    // Rule 2: per asset id, Σ inputs == Σ outputs.
+    let mut sums: BTreeMap<String, [i64; 2]> = BTreeMap::new();
+    for t in vin.iter().flatten() {
+        sums.entry(t.asset_id.clone()).or_insert([0; 2])[0] += t.amount;
+    }
+    for t in vout.iter().flatten() {
+        sums.entry(t.asset_id.clone()).or_insert([0; 2])[1] += t.amount;
+    }
+    for (asset_id, [vin_sum, vout_sum]) in &sums {
+        if vin_sum != vout_sum {
+            return Err(BuildError::AssetSumMismatch {
+                asset_id: asset_id.clone(),
+                vin: *vin_sum,
+                vout: *vout_sum,
+            });
+        }
+    }
+
+    // Rule 3: the unique-id ranges spent by the inputs reappear exactly in
+    // the outputs (both sides combined first).
+    let vin_ranges = unique_ranges(&vin);
+    let vout_ranges = unique_ranges(&vout);
+    for (asset_id, pairs) in &vin_ranges {
+        let combined = vout_ranges
+            .get(asset_id)
+            .map(|p| crate::coinselect::combine_unique_ranges(p.clone()));
+        for &(start, end) in pairs {
+            let hit = combined
+                .as_deref()
+                .is_some_and(|c| c.iter().any(|(s, e)| *s == start && *e == end));
+            if !hit {
+                return Err(BuildError::UniqueRangeMismatch {
+                    asset_id: asset_id.clone(),
+                    start,
+                    end,
+                });
+            }
+        }
+    }
+
+    let prev_scripts: Vec<Vec<u8>> = inputs.iter().map(|i| i.prev_script.clone()).collect();
+    let mut tx = RawTx {
+        version: 2,
+        tx_type: TxType::Normal.to_u8() as u16,
+        inputs: inputs
+            .iter()
+            .map(|i| TxIn {
+                prev_out: i.outpoint,
+                script_sig: Vec::new(),
+                sequence: FINAL_SEQUENCE,
+            })
+            .collect(),
+        outputs: outputs.to_vec(),
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+
+    for (index, input) in inputs.iter().enumerate() {
+        let sc = Script::new(input.prev_script.clone());
+        // The payee is bytes 3..23 for both shapes: a P2PKH's standard
+        // layout, or the asset script's verified P2PKH prefix.
+        let pkh = if !sc.is_asset_script() && !sc.is_p2pkh() {
+            return Err(BuildError::NotP2pkhOrAsset(index));
+        } else {
+            &input.prev_script[3..23]
+        };
+        let kp = input.key_path;
+        let leaf = keychain.derive_key(kp.account, kp.internal, kp.index)?;
+        let pubkey = keychain.pubkey_at(kp.account, kp.internal, kp.index)?;
+        if hash160(&pubkey.serialize()).as_slice() != pkh {
+            return Err(BuildError::KeyDoesNotMatchScript {
+                index,
+                coin: keychain.coin_type(),
+                account: kp.account,
+                chain: kp.internal as u8,
+                leaf: kp.index,
+            });
+        }
+        let sig = sign_input(
+            &tx,
+            index,
+            &prev_script_slices(&prev_scripts),
+            &leaf.private_key,
+            &pubkey,
+        )?;
+        tx.inputs[index].script_sig = sig;
+    }
+
+    Ok(SignedTx { tx })
+}
+
+/// The asset script's first 25 bytes must be a P2PKH frame
+/// (`OP_DUP OP_HASH160 <20-byte hash> OP_EQUALVERIFY OP_CHECKSIG`) — the
+/// payee the wallet key signs for. `is_asset_script` does not check the
+/// prefix; a non-P2PKH payee could not be spent by any key of ours.
+fn asset_pkh_prefix(sc: &Script, index: usize) -> Result<(), BuildError> {
+    let b = sc.as_bytes();
+    if b.len() >= 25
+        && b[0] == 0x76
+        && b[1] == 0xa9
+        && b[2] == 0x14
+        && b[23] == 0x88
+        && b[24] == 0xac
+    {
+        Ok(())
+    } else {
+        Err(BuildError::NotP2pkhOrAsset(index))
+    }
+}
+
+/// Rule 4 — `validateAmount` (src/assets/assets.cpp @458a069): the asset's
+/// decimals come from the caller's resolved metadata; `decimals > 8` is
+/// invalid, and the amount must be a multiple of `10^(8 - decimals)` base
+/// units.
+fn check_amount(t: &AssetTransfer, meta: &BTreeMap<String, AssetMeta>) -> Result<(), BuildError> {
+    let Some(m) = meta.get(&t.asset_id) else {
+        return Err(BuildError::AssetDecimalsMissing {
+            asset_id: t.asset_id.clone(),
+        });
+    };
+    let decimals = m.decimals;
+    if decimals > 8 || t.amount % 10i64.pow(8 - decimals as u32) != 0 {
+        return Err(BuildError::BadDecimals {
+            asset_id: t.asset_id.clone(),
+            amount: t.amount,
+            decimals,
+        });
+    }
+    Ok(())
+}
+
+/// One side of the tx's unique-id ranges: per asset id, `[uniqueId,
+/// uniqueId + amount / COIN)` for each unique transfer — exactly Core's
+/// `checkAssetsOutputs` range construction (src/consensus/tx_verify.cpp
+/// @458a069). Non-unique transfers contribute no range. A parsed unique
+/// transfer always carries `unique_id` (the wire format writes it when
+/// `isUnique` is set), so `unwrap_or(0)` is unreachable for decoded data —
+/// it exists only because library code may not `unwrap` (AGENTS.md rule 5).
+fn unique_ranges(transfers: &[Option<AssetTransfer>]) -> BTreeMap<String, Vec<(u64, u64)>> {
+    let mut map: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    for t in transfers.iter().flatten() {
+        if !t.is_unique {
+            continue;
+        }
+        let start = t.unique_id.unwrap_or(0);
+        let count = t.amount / 100_000_000; // COIN
+        map.entry(t.asset_id.clone())
+            .or_default()
+            .push((start, start + count as u64));
+    }
+    map
+}
+
 /// Sign one input of `tx` with a direct key pair — the key-level core of
 /// [`build`], exposed for non-keychain keys (imported WIFs) and for the
 /// `test-vectors/sighash/` corpus re-sign.
@@ -450,7 +768,9 @@ fn script_sig(sig_with_hashtype: &[u8], compressed_pubkey: &[u8]) -> Vec<u8> {
 /// Re-parse `tx` (serialize → `RawTx::decode`) and re-verify every input's
 /// signature against `prevouts` (positionally aligned with `tx.inputs`).
 ///
-/// Per input: the prev script must be P2PKH; the `scriptSig` must be exactly
+/// Per input: the prev script must be P2PKH, or an asset-transfer script
+/// (a P2PKH prefix carrying the same payee hash at bytes [3..23]); the
+/// `scriptSig` must be exactly
 /// `<sig ‖ hashtype> <pubkey>` (two data pushes, no ops); the pubkey's hash160
 /// must equal the prev script's 20 hash bytes (a signature for another key
 /// can never spend the prevout — F12); the hashtype must pass Core's
@@ -489,16 +809,26 @@ pub fn verify_signed(tx: &RawTx, prevouts: &[PrevOut]) -> Result<(), BuildError>
 
     for (index, input) in decoded.inputs.iter().enumerate() {
         let prev = Script::new(prevouts[index].script.clone());
-        if !prev.is_p2pkh() {
+        // Both a plain P2PKH and an asset-transfer script carry the payee
+        // hash at bytes [3..23] (the asset script is a 25-byte P2PKH prefix
+        // plus the OP_ASSET_ID push + OP_DROP tail, which the engine runs as
+        // a no-op before OP_CHECKSIG), so both are spendable with the same
+        // two-push scriptSig. Anything else is not ours to sign.
+        let payee_pkh: Option<&[u8]> = if prev.is_p2pkh() || asset_pkh_prefix(&prev, index).is_ok()
+        {
+            Some(&prev.as_bytes()[3..23])
+        } else {
+            None
+        };
+        let Some(payee_pkh) = payee_pkh else {
             return Err(BuildError::NotP2pkh(index));
-        }
+        };
         let (sig_with_ht, pubkey_bytes) =
             split_script_sig(&input.script_sig).ok_or(BuildError::BadScriptSig(index))?;
         // F12(a): the pushed pubkey must be the key that owns this prevout —
-        // its hash160 must equal the P2PKH script's 20 hash bytes (the
-        // script engine computes the same comparison at execution). `prev`
-        // is P2PKH (checked above), so [3..23] is in bounds.
-        if hash160(pubkey_bytes).as_slice() != &prev.as_bytes()[3..23] {
+        // its hash160 must equal the payee's 20 hash bytes (the script
+        // engine computes the same comparison at execution).
+        if hash160(pubkey_bytes).as_slice() != payee_pkh {
             return Err(BuildError::PubkeyDoesNotSpendPrevout(index));
         }
         // `split_script_sig` only returns pushes of length ≥ 1 (a zero-length

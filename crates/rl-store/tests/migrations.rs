@@ -15,6 +15,7 @@ const TABLES: &[&str] = &[
     "utxos",
     "settings",
     "vault",
+    "asset_meta",
 ];
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, rusqlite::Error> {
@@ -86,6 +87,21 @@ fn assert_schema_matches(conn: &Connection) -> Result<(), rusqlite::Error> {
             "settings.{expected} missing"
         );
     }
+    let asset_meta = table_columns(conn, "asset_meta")?;
+    for expected in [
+        "asset_id",
+        "name",
+        "decimals",
+        "is_unique",
+        "reference_hash",
+        "source",
+        "fetched_at",
+    ] {
+        assert!(
+            asset_meta.contains(&expected.to_string()),
+            "asset_meta.{expected} missing"
+        );
+    }
     Ok(())
 }
 
@@ -107,13 +123,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 3, "v0 → v3");
+        assert_eq!(version, 4, "v0 → v4");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v3.
+    // WalletDb::open on the same file migrates idempotently and sees v4.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 3);
+    assert_eq!(db.current_version().unwrap(), 4);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -122,17 +138,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v3 = db.current_version().unwrap();
-    assert_eq!(v3, 3);
+    let v4 = db.current_version().unwrap();
+    assert_eq!(v4, 4);
 
     // A second migration run applies nothing.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 3, "double migration must stay at v3");
+    assert_eq!(again, 4, "double migration must stay at v4");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 3, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 4, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -150,7 +166,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 3);
+    assert_eq!(db.current_version().unwrap(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -166,8 +182,8 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v3 on open, keeping every existing row and
-/// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1).
+/// migrates forward to v4 on open, keeping every existing row and
+/// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1, P4-A3).
 #[test]
 fn v1_to_v2_migration_keeps_existing_rows() {
     let dir = testing::temp_dir("migv2");
@@ -212,9 +228,9 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         drop(conn);
     }
 
-    // Opening migrates 1 → 3 and keeps both rows intact.
+    // Opening migrates 1 → 4 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 3);
+    assert_eq!(db.current_version().unwrap(), 4);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()

@@ -33,13 +33,19 @@
 //! (delete-all + insert), matching A1's contract that the manager persists
 //! the whole book.
 
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Mutex;
 
+use rand::Rng;
+use rand::seq::SliceRandom;
 use rusqlite::{Connection, params};
 
 use rl_p2p::peer::address::{AddressStoreError, endpoint_key};
+use rl_p2p::peer::manager::{ManagerConfig, PeerManager, sixteen_key};
 pub use rl_p2p::peer::transport::Endpoint;
+use rl_primitives::special::SmlEntry;
 
 /// The rl-p2p address-book types, re-exported so the API boundary can reach
 /// them: PLAN §4.3 (xtask deps-check) lets `rl-core` depend on `rl-spv` but
@@ -225,5 +231,256 @@ impl AddressStore for SqliteAddressStore {
             banned_until: ban.map(|b| b as u32),
             ban_reason: reason,
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live-phase peer ordering and slot diversity (P4-A2-1, PLAN §5.3)
+// ---------------------------------------------------------------------------
+
+/// The tier of an outbound peer-slot candidate — connect priority, lower is
+/// better (P4-A2-1 decision 1, PLAN §3.14): this run's handshaken peers →
+/// smartnodes (once the SML is stored) → address-book peers → embedded
+/// seeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PeerTier {
+    /// A peer that passed this run's `handshake_all` — best score first.
+    Handshaken,
+    /// A smartnode address from the stored SML (from the SML phase on).
+    Smartnode,
+    /// An address-book peer (a previous handshake or a known address).
+    Book,
+    /// An embedded seed (last resort).
+    Seed,
+}
+
+/// One candidate for an outbound peer slot: the endpoint, its tier, and a
+/// score for ordering WITHIN the tier (higher is better; equal scores are
+/// shuffled per run).
+#[derive(Clone, Debug)]
+pub struct PeerSlot {
+    pub endpoint: Endpoint,
+    pub tier: PeerTier,
+    pub score: f64,
+}
+
+/// Distinct /16 networks a live slot list should span when the candidate
+/// pool has them (PLAN §5.3, P4-A2-1 decision 2). Note: rl-p2p's
+/// `ManagerConfig::min_sixteens` (2) only feeds `plan_fill`'s
+/// `diversity_ok` report; the live side targets 4.
+pub const MIN_SIXTEENS: usize = 4;
+
+/// Core's 16-byte address layout (src/netaddress.h:56): an IPv4 service is
+/// ten zero bytes + `0xff 0xff` + the four IPv4 octets; TORv2 and internal
+/// prefixes are not publicly routable.
+const IPV4_IN_IPV6_PREFIX: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+const TORV2_IN_IPV6_PREFIX: [u8; 6] = [0xfd, 0x87, 0xd8, 0x7e, 0xeb, 0x43];
+const INTERNAL_IN_IPV6_PREFIX: [u8; 6] = [0xfd, 0x6b, 0x88, 0xc0, 0x87, 0x24];
+
+/// Decode a smartnode entry's `net_addr` into a connect endpoint (P4-A2-1
+/// decision 2): v4-mapped IPv4 → dotted quad, raw IPv6 → its string form;
+/// TORv2/internal prefixes yield `None` (not publicly routable).
+#[must_use]
+pub fn smartnode_endpoint(entry: &SmlEntry) -> Option<Endpoint> {
+    let s = entry.net_addr;
+    let ip = if s[..12] == IPV4_IN_IPV6_PREFIX {
+        IpAddr::V4(Ipv4Addr::new(s[12], s[13], s[14], s[15]))
+    } else if s[..6] == TORV2_IN_IPV6_PREFIX || s[..6] == INTERNAL_IN_IPV6_PREFIX {
+        return None;
+    } else {
+        let mut o = [0u8; 16];
+        o.copy_from_slice(&s);
+        IpAddr::V6(Ipv6Addr::from(o))
+    };
+    Some(Endpoint {
+        host: ip.to_string(),
+        port: entry.port,
+    })
+}
+
+/// Order the candidates for connecting: tier, then score descending; equal
+/// scores are shuffled by `rng` (per run, so the same seeds never always get
+/// the scan — Fable F24, peer half). Deterministic per seed — tests use a
+/// seeded `StdRng`, production uses the entropy-seeded `rand::make_rng`.
+fn order_slots<R: Rng>(cands: &[PeerSlot], rng: &mut R) -> Vec<usize> {
+    // Tier ascending, then score descending (a stable sort keeps the input
+    // order inside equal-score runs).
+    let mut out: Vec<usize> = (0..cands.len()).collect();
+    out.sort_by(|&a, &b| {
+        cands[a].tier.cmp(&cands[b].tier).then_with(|| {
+            cands[b]
+                .score
+                .partial_cmp(&cands[a].score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    // Shuffle each equal (tier, score) run in place — the per-run tie
+    // order (Fable F24's peer half).
+    let mut i = 0usize;
+    while i < out.len() {
+        let mut j = i + 1;
+        while j < out.len()
+            && cands[out[j]].tier == cands[out[i]].tier
+            && cands[out[j]].score == cands[out[i]].score
+        {
+            j += 1;
+        }
+        if j - i > 1 {
+            out[i..j].shuffle(rng);
+        }
+        i = j;
+    }
+    out
+}
+
+/// Pick up to `cfg.outbound_slots` endpoints from `cands` in connect order
+/// (see the private `order_slots`), enforcing PLAN §5.3's hard numbers
+/// (P4-A2-1 decision 2):
+///
+/// - at most `cfg.outbound_slots` outbound peers (8);
+/// - at most `cfg.max_per_sixteen` per /16 (via [`sixteen_key`]) — a
+///   saturated /16 is skipped entirely: slots stay empty rather than break
+///   the cap (A1-R F1);
+/// - at least [`MIN_SIXTEENS`] distinct /16s WHEN AVAILABLE: while fewer
+///   than `MIN_SIXTEENS` distinct /16s are secured, a candidate whose /16
+///   is already counted is deferred to the fill pass — after the diversity
+///   floor is met, or when no new /16 remains in the pool. A pool with
+///   fewer than `MIN_SIXTEENS` distinct /16s simply fills the slots it has.
+///
+/// The tie shuffle makes the result depend on the `rng` seed, not just on
+/// candidate identity.
+#[must_use]
+pub fn pick_slots<R: Rng>(cands: &[PeerSlot], cfg: &ManagerConfig, rng: &mut R) -> Vec<Endpoint> {
+    let order = order_slots(cands, rng);
+    let mut taken = vec![false; cands.len()];
+    let mut picked: Vec<usize> = Vec::with_capacity(cfg.outbound_slots);
+    let mut net_counts: BTreeMap<u64, usize> = BTreeMap::new();
+
+    // Two passes over the SAME ordered list: pass 0 secures the diversity
+    // floor (deferring same-/16 repeats until `MIN_SIXTEENS` distinct
+    // /16s are in); pass 1 fills the remaining slots from the deferred
+    // candidates in their original priority order.
+    for pass in 0..2 {
+        if picked.len() >= cfg.outbound_slots {
+            break;
+        }
+        for &i in &order {
+            if picked.len() >= cfg.outbound_slots || taken[i] {
+                continue;
+            }
+            let ep = &cands[i].endpoint;
+            let net = sixteen_key(&ep.host);
+            let n = net_counts.get(&net).copied().unwrap_or(0);
+            if n >= cfg.max_per_sixteen {
+                // Saturated /16: never take it (A1-R F1).
+                continue;
+            }
+            let distinct_after = if net_counts.contains_key(&net) {
+                net_counts.len()
+            } else {
+                net_counts.len() + 1
+            };
+            if pass == 0 && n > 0 && distinct_after < MIN_SIXTEENS {
+                // Diversity floor unmet and this /16 is already counted:
+                // defer (pass 1 takes it once new /16s are secured, or if
+                // none remain).
+                continue;
+            }
+            taken[i] = true;
+            *net_counts.entry(net).or_insert(0) += 1;
+            picked.push(i);
+        }
+    }
+    picked
+        .into_iter()
+        .map(|i| cands[i].endpoint.clone())
+        .collect()
+}
+
+/// Fold one header pass's handshake results into the cumulative
+/// handshaken list — tier 1 of [`pick_slots`] (P4-A2-F1, fixing
+/// P4-A2-R1 F1).
+///
+/// Rules:
+/// - every peer that answered this pass's handshake
+///   (`height.is_some()`) stays in the list or enters it — whether
+///   [`PeerManager::mark_connected`] takes its slot (`Ok`) or already
+///   holds it (`AlreadyConnected`). Slot bookkeeping never disqualifies
+///   a good peer; the entry's score is the pool's score for that peer
+///   (the recorded one for `Ok`, the credited one from an earlier pass
+///   for `AlreadyConnected`);
+/// - earlier entries not tried this pass carry over untouched;
+/// - a peer tried this pass that fails its handshake is dropped.
+///
+/// `mark_connected` stays bookkeeping for new peers (slot, ban and /16
+/// checks, the address-store record) — its verdict only picks the score
+/// source.
+#[must_use]
+pub fn settle_handshaken<S: AddressStore>(
+    mgr: &mut PeerManager<S>,
+    carried: Vec<(Endpoint, f64)>,
+    results: &[(Endpoint, Option<u64>, u64)],
+    now: u32,
+) -> Vec<(Endpoint, f64)> {
+    let mut list = carried;
+    for (ep, height, ms) in results {
+        match *height {
+            Some(_) => {
+                let idx = list.iter().position(|(pe, _)| pe == ep);
+                let fresh = match mgr.mark_connected(ep, *ms, now) {
+                    Ok(cp) => Some(cp.score.value),
+                    Err(_) => mgr
+                        .connected()
+                        .iter()
+                        .find(|c| c.endpoint == *ep)
+                        .map(|c| c.score.value),
+                };
+                if let Some(score) = fresh {
+                    match idx {
+                        Some(i) => list[i] = (ep.clone(), score),
+                        None => list.push((ep.clone(), score)),
+                    }
+                }
+            }
+            None => list.retain(|(pe, _)| pe != ep),
+        }
+    }
+    list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    fn slot(host: &str, tier: PeerTier, score: f64) -> PeerSlot {
+        PeerSlot {
+            endpoint: Endpoint::new(host.to_owned(), 10226),
+            tier,
+            score,
+        }
+    }
+
+    #[test]
+    fn caps_are_the_plan_values() {
+        let cfg = ManagerConfig::default();
+        assert_eq!(cfg.outbound_slots, 8);
+        assert_eq!(cfg.max_per_sixteen, 2);
+        assert_eq!(MIN_SIXTEENS, 4);
+    }
+
+    #[test]
+    fn single_net_pool_fills_to_two() {
+        // A pool of one /16: two slots fill, the rest stay empty
+        // (A1-R F1) rather than the cap breaking.
+        let cands = vec![
+            slot("10.7.0.1", PeerTier::Seed, 0.0),
+            slot("10.7.0.2", PeerTier::Seed, 0.0),
+            slot("10.7.0.3", PeerTier::Seed, 0.0),
+        ];
+        let mut rng = StdRng::seed_from_u64(0);
+        let picked = pick_slots(&cands, &ManagerConfig::default(), &mut rng);
+        assert_eq!(picked.len(), 2, "{picked:?}");
     }
 }

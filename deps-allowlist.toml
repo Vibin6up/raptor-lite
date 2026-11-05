@@ -36,7 +36,11 @@ zeroize = { version = "1.9" }
 thiserror = { version = "2" }
 tracing = { version = "0.1" }
 serde = { version = "1" }
-reqwest = { version = "0.13", features = ["rustls", "socks"] }
+# P4-B4-1: default-features=false in the workspace spec — reqwest's
+# `default-tls` (native-tls/OpenSSL) must not enter the build; only the
+# listed rustls+socks stack. (deps-check compares version+features; the
+# default-features flag is mirrored here so the two files agree.)
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks"] }
 slint = { version = "=1.18.1" }
 slint-build = { version = "=1.18.1" }
 i-slint-backend-testing = { version = "=1.18.1" }

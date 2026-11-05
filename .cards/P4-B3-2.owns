@@ -1,0 +1,10 @@
+# P4-B3-2 — draft_asset_send and CLI `asset send`, regtest E2E (spec 06 §3.6, §6.8)
+
+crates/rl-core/src/send.rs
+# the P3 placeholder refusal test now asserts this card's verified-meta gate:
+crates/rl-core/tests/send.rs
+crates/rl-core/src/api.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_assets.rs
+# the owns file itself (P0-01 precedent):
+.cards/P4-B3-2.owns

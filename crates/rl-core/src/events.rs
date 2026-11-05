@@ -86,6 +86,19 @@ impl EventBus {
         self.lock_snap().clone()
     }
 
+    /// Seed the cached tip height from persisted state, for processes
+    /// that open a wallet without wiring the live side (read-only
+    /// commands): no `Event::Tip` can arrive there, so `tip_height`
+    /// would otherwise stay at zero while the ledger's maturity rule —
+    /// which spends against the same persisted height — says otherwise.
+    /// A later `Event::Tip` from a running sync replaces the seed, and
+    /// the seed itself is max-only, so it can never move the cache
+    /// backwards.
+    pub fn seed_tip(&self, height: u32) {
+        let mut s = self.lock_snap();
+        s.tip_height = s.tip_height.max(height);
+    }
+
     /// Update the cache, then broadcast `ev`. The cache update happens
     /// even when there is no listener (a broadcast send fails only then) —
     /// subscribers can always read the last state via [`Self::snapshot`].
@@ -123,5 +136,28 @@ impl EventBus {
 
     fn lock_snap(&self) -> MutexGuard<'_, Snapshot> {
         self.snap.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_tip_feeds_the_cached_snapshot() {
+        let bus = EventBus::new(4);
+        assert_eq!(bus.snapshot().tip_height, 0);
+        bus.seed_tip(203);
+        assert_eq!(bus.snapshot().tip_height, 203);
+        // A later Tip event replaces the seed…
+        bus.emit(Event::Tip {
+            height: 204,
+            hash: BlockHash::ZERO,
+            chainlocked: true,
+        });
+        assert_eq!(bus.snapshot().tip_height, 204);
+        // …and the seed never moves the cache backwards.
+        bus.seed_tip(200);
+        assert_eq!(bus.snapshot().tip_height, 204);
     }
 }

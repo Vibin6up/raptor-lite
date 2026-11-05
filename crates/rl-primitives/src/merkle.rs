@@ -32,11 +32,41 @@ fn pair(left: &Hash256, right: &Hash256) -> Hash256 {
 /// when the count is odd. An empty input yields [`Hash256::ZERO`] (a block
 /// never has zero transactions).
 pub fn merkle_root(hashes: &[Hash256]) -> Hash256 {
+    merkle_root_mutated(hashes).0
+}
+
+/// [`merkle_root`] plus Core's malleability flag (P4-B1-F4): a faithful port
+/// of `consensus::ComputeMerkleRoot(hashes, &mut mutated)`
+/// (develop@458a069 `src/consensus/merkle.cpp:46-63`).
+///
+/// At every level, BEFORE the odd last node is duplicated, equal adjacent
+/// pairs at `(even, even + 1)` set `mutated`; the flag is sticky. This is
+/// the CVE-2012-2459 malleability signal: two different leaf lists can
+/// produce the SAME root, and the one that ever reaches an equal sibling
+/// pair is the mutated one — Core rejects a block whose tree reports
+/// `mutated` (`CheckBlockHeader`: "duplicate transaction id").
+///
+/// An empty input yields `(Hash256::ZERO, false)` (Core returns `uint256()`
+/// for an empty vector; nothing was ever paired, so no mutation).
+pub fn merkle_root_mutated(hashes: &[Hash256]) -> (Hash256, bool) {
     if hashes.is_empty() {
-        return Hash256::ZERO;
+        return (Hash256::ZERO, false);
     }
+    let mut mutated = false;
     let mut level: Vec<Hash256> = hashes.to_vec();
     while level.len() > 1 {
+        // Core scans the level as-is, before padding the odd tail: pairs
+        // (pos, pos + 1) for even `pos` while `pos + 1 < len`. The padded
+        // duplicate (last, last) is NOT flagged at this level — that is
+        // exactly what keeps the CVE pair honest.
+        if !mutated {
+            for chunk in level[..level.len() - level.len() % 2].chunks_exact(2) {
+                if chunk[0] == chunk[1] {
+                    mutated = true;
+                    break;
+                }
+            }
+        }
         if level.len() % 2 == 1 {
             let last = level[level.len() - 1];
             level.push(last);
@@ -44,7 +74,7 @@ pub fn merkle_root(hashes: &[Hash256]) -> Hash256 {
         let next = level.chunks_exact(2).map(|p| pair(&p[0], &p[1])).collect();
         level = next;
     }
-    level[0]
+    (level[0], mutated)
 }
 
 /// A single-node merkle proof.
@@ -527,6 +557,60 @@ mod tests {
         // 3 leaves: level 1 = (ab, c c); root = H(ab ‖ cc).
         let cc = pair(&c, &c);
         assert_eq!(merkle_root(&[a, b, c]), pair(&pair(&a, &b), &cc));
+    }
+
+    /// P4-B1-F4 decision 7: the CVE-2012-2459 pair. `[a..f]` and
+    /// `[a..f, e, f]` produce the SAME root; only the second is mutated —
+    /// its level-0 pairs `(e,f)` twice into `ef`, so the level-1 scan hits
+    /// the equal `(ef, ef)` sibling pair (the first list's odd `ef` tail is
+    /// padded AFTER its scan and never flags).
+    #[test]
+    fn merkle_root_mutated_cve_pair_same_root_only_second_mutated() {
+        let a = h(1);
+        let b = h(2);
+        let c = h(3);
+        let d = h(4);
+        let e = h(5);
+        let f = h(6);
+
+        let (root1, mut1) = merkle_root_mutated(&[a, b, c, d, e, f]);
+        let (root2, mut2) = merkle_root_mutated(&[a, b, c, d, e, f, e, f]);
+
+        assert_eq!(root1, root2, "the two leaf lists must collide on one root");
+        assert!(
+            !mut1,
+            "[a..f] must be clean (no equal sibling at any level)"
+        );
+        assert!(mut2, "[a..f, e, f] must be mutated (equal (e, e) pair)");
+        // The un-mutated path keeps its exact value.
+        assert_eq!(root1, merkle_root(&[a, b, c, d, e, f]));
+        assert_eq!(
+            root1,
+            pair(
+                &pair(&pair(&a, &b), &pair(&c, &d)),
+                &pair(&pair(&e, &f), &pair(&e, &f))
+            )
+        );
+    }
+
+    /// A single duplicate LEAF in an even list is flagged once its copy is
+    /// paired; and a real block-shaped tree (all distinct) stays clean.
+    #[test]
+    fn merkle_root_mutated_flag_is_sticky_and_level_local() {
+        let a = h(1);
+        let b = h(2);
+        let c = h(3);
+        let d = h(4);
+        // Duplicate at the very top: [ab, ab] -> mutated (level 1).
+        let (root, mut_) = merkle_root_mutated(&[a, b, a, b]);
+        assert!(mut_, "[ab, ab] must be mutated");
+        assert_eq!(root, pair(&pair(&a, &b), &pair(&a, &b)));
+        // All distinct: clean at every level.
+        assert!(!merkle_root_mutated(&[a, b, c, d, h(5), h(6), h(7)]).1);
+        // Empty: (ZERO, false).
+        assert_eq!(merkle_root_mutated(&[]), (Hash256::ZERO, false));
+        // Single: the leaf, clean.
+        assert_eq!(merkle_root_mutated(&[a]), (a, false));
     }
 
     #[test]
@@ -1085,6 +1169,39 @@ mod tests {
                 })
                 .collect();
             assert_eq!(merkle_root(&txids), hdr.merkle_root, "height {height}");
+        }
+    }
+
+    /// P4-B1-F4 decision 7: the same eight mainnet blocks through
+    /// `merkle_root_mutated` — every mined block passes Core's
+    /// `CheckBlockHeader` (it rejects a mutated tree), so each recomputed
+    /// root must equal the header's stored root AND report not-mutated.
+    #[test]
+    fn mainnet_blocks_recompute_root_and_are_not_mutated() {
+        let doc = load_merkle_vectors();
+        let blocks = j_arr(doc.get("blocks"), "blocks");
+        assert_eq!(blocks.len(), 8, "the card pins eight selected blocks");
+        for b in blocks {
+            let height = b.get("height").expect("height").as_int();
+            let merkleroot = b.get("merkleroot").expect("merkleroot").as_str();
+            let txids_j = j_arr(b.get("txids"), "txids");
+            let txids: Vec<Hash256> = txids_j
+                .iter()
+                .map(|t| {
+                    Hash256::from_display_hex(t.as_str())
+                        .unwrap_or_else(|e| panic!("height {height}: bad txid: {e}"))
+                })
+                .collect();
+            let (root, mutated) = merkle_root_mutated(&txids);
+            assert_eq!(
+                root,
+                Hash256::from_display_hex(merkleroot).expect("display merkleroot"),
+                "height {height}"
+            );
+            assert!(
+                !mutated,
+                "height {height}: a mined block cannot carry a mutated tree"
+            );
         }
     }
 

@@ -49,16 +49,17 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
 use rl_p2p::finality::Clsig;
+use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
-use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
+use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager, sixteen_key};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
-use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::hash::Hash256;
 use rl_primitives::network::{Chain, Params};
 
 /// Owns the side's tokio [`Runtime`] with a non-blocking drop (P3-B4-9):
@@ -92,20 +93,18 @@ impl Drop for OwnRt {
     }
 }
 
-use crate::bloom::policy::{
-    MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, RandomSource, ScanLoad, Share, WatchSet,
-};
+use crate::bloom::policy::{MIN_SCAN_PEERS, RandomSource, WatchSet, mempool_load};
 use crate::chain::HeaderChain;
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
 use crate::mempool::{MempoolEvent, MempoolWatcher};
 use crate::params::{MAINNET, NetworkParams, REGTEST};
-use crate::peers::SqliteAddressStore;
+use crate::peers::{PeerSlot, PeerTier, SqliteAddressStore, pick_slots, smartnode_endpoint};
 use crate::pow::pool::{AuditPool, pool_size};
 use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
 use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::ScanPeer;
-use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, Scanner, VecSink};
+use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, ScanSink, Scanner};
 use crate::scan::tcp::TcpScanPeer;
 use crate::sml::{
     FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
@@ -166,6 +165,13 @@ const TABLE_JSON: &str = include_str!("../../checkpoints_mainnet.json");
 /// Embedded mainnet seeds (spec 01, 10226 only) — used when no endpoint
 /// is supplied, as in `bin/scan_probe.rs`.
 const EMBEDDED_SEEDS: &str = include_str!("../../../rl-p2p/seeds/mainnet.json");
+/// P4-A6-2: a scan batch covers at most this many fully-scanned blocks.
+/// The runtime persists `scanned_height` per batch, so an interrupted
+/// restore resumes at the next batch, not the start of the range. Sized
+/// to [`crate::scan::scanner::DEFENSE_WINDOW`] — the missing-tx defence's
+/// trailing re-scan — so a batch boundary never outruns the defence's
+/// coverage of the frontier it just persisted.
+pub const SCAN_BATCH_BLOCKS: u64 = 2000;
 
 /// Errors of the live side. No variant carries key material (AGENTS.md
 /// rule 8).
@@ -479,6 +485,81 @@ pub struct LiveScan {
     pub banned: Vec<(Endpoint, BadData)>,
 }
 
+/// One batch of a streaming scan (P4-A6-2): at most
+/// [`SCAN_BATCH_BLOCKS`] fully-scanned blocks of `[start ..= tip]`.
+/// `scanned` is the batch's highest fully-scanned height — the value the
+/// caller persists as `scanned_height` (capped below any withheld txid,
+/// P3-H7). `done` marks the batch that finished the whole range; the
+/// caller keeps asking while it is false.
+#[derive(Clone, Debug)]
+pub struct LiveScanBatch {
+    /// The highest fully-scanned height (the contiguous frontier from
+    /// the batch's start; the store's tip when `start` was above it).
+    pub scanned: u64,
+    /// The scan events produced since the previous batch, in delivery
+    /// order (`Tx`, `Warning`, `Done`, plus `Progress`).
+    pub events: Vec<ScanEvent>,
+    /// Matched payments no peer delivered even after one re-request
+    /// `(txid, height)` (P3-H7, F20) whose height this batch covers —
+    /// the caller caps the persisted resume point below the lowest.
+    pub withheld: Vec<(Hash256, u64)>,
+    /// The peers banned for bad data in the final batch (P3-H7, F22) —
+    /// the caller persists each one in the address book.
+    pub banned: Vec<(Endpoint, BadData)>,
+    /// The whole range (all scanner passes) is scanned.
+    pub done: bool,
+}
+
+/// The live half of a multi-batch scan (P4-A6-2): the connected peers,
+/// the streaming scanner and the open batch's progress, kept alive
+/// between [`LiveNet::scan_batch`] calls behind a per-thread slot
+/// (the scanner holds non-`Send` peer/clock closures, so it cannot sit
+/// in a `Mutex` inside [`LiveNet`]; the startup drives every batch of
+/// one scan from a single thread — a call from a different thread
+/// simply starts a fresh session from the height it was given, a safe
+/// rescan, never a skip). Torn down on a watch change, a new resume
+/// point, an error or the final batch.
+struct ScanSession {
+    /// The `LiveNet` this session belongs to: a slot left over from
+    /// another instance (or a stale one) is never continued.
+    store_dir: PathBuf,
+    endpoints: Vec<Endpoint>,
+    /// The next batch the session will serve (the last batch's
+    /// `scanned` + 1) — a different start rebuilds the session.
+    next_start: u64,
+    /// The watch set the session was built for — a grown watch (a growth
+    /// rescan pass) rebuilds it with the wider window.
+    watch: WatchSet,
+    /// The height the open batch started from.
+    batch_base: u64,
+    /// The contiguous frontier from `batch_base`: the highest height
+    /// whose whole range is fully confirmed. Progress heights complete
+    /// out of order (per-peer partitions), so the resume point is this
+    /// frontier, not the maximum Progress height.
+    ///
+    /// Base-0 start (regtest: checkpoint height 0, `from == 0`): the
+    /// frontier opens at 0, so height 0 is pre-counted as done before
+    /// it is scanned — each batch then closes one block early (boundary
+    /// off by one). Nothing is lost: the scanner still covers height 0
+    /// and the resume point stays contiguous (P4-A6-F1; an `Option`
+    /// frontier would fix the off-by-one but is not worth the change).
+    frontier: u64,
+    /// Events accumulated for the open batch (bounded by the batch size
+    /// — never the whole scan, P4-A6-1).
+    events: Vec<ScanEvent>,
+    /// Withheld entries already handed to a batch: the scanner's list is
+    /// append-only but its entries arrive out of height order, so a
+    /// plain prefix cursor would double-deliver.
+    handed: HashSet<(Hash256, u64)>,
+    /// The endpoints the session's peers came from (the ban persistence
+    /// on the final batch needs the scanner's positional bans mapped back
+    /// to real endpoints, P3-H7 F22).
+    peer_eps: Vec<Endpoint>,
+    /// The streaming scanner (it also owns the header store and the
+    /// peer worker threads — dropping the session tears the scan down).
+    scanner: Scanner<StoreHeaders, StdRng>,
+}
+
 /// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
 /// are recorded here and applied to the address book once the pass ends.
 #[derive(Default)]
@@ -507,6 +588,19 @@ fn banned_endpoints(
         .collect()
 }
 
+/// A [`ScanSink`] that appends the open batch's events (P4-A6-2) — the
+/// events stay bounded by the batch size, never the whole scan
+/// (P4-A6-1).
+struct BatchSink<'a> {
+    events: &'a mut Vec<ScanEvent>,
+}
+
+impl ScanSink for BatchSink<'_> {
+    fn event(&mut self, ev: ScanEvent) {
+        self.events.push(ev);
+    }
+}
+
 /// The live network side (PLAN §5.2). One instance per wallet; the
 /// runtime (tokio + audit pool) is built in [`LiveNet::new`] and the four
 /// phase methods below are the whole surface.
@@ -520,6 +614,22 @@ pub struct LiveNet {
     store_dir: PathBuf,
     endpoints: Vec<Endpoint>,
     ban_hook: Arc<RecordedBans>,
+    /// Peers that answered header-pass handshakes — `(endpoint, score)` —
+    /// cumulative across passes (P4-A2-F1): filled by `headers_async` via
+    /// `settle_handshaken`, carrying earlier entries over and dropping a
+    /// peer that fails a pass's handshake; the later phases (`sporks`,
+    /// `fetch_clsigs`, …) try them first, not the raw endpoint list
+    /// (P4-A2-1 decisions 1+3).
+    handshaken: Mutex<Vec<(Endpoint, f64)>>,
+}
+
+// P4-A6-2: the open scan session of the current thread (see
+// [`ScanSession`]). `Cell` because the session is not `Send`; the
+// startup runs synchronously, so one thread owns a session start to
+// finish.
+thread_local! {
+    static SCAN_SESSION: std::cell::Cell<Option<ScanSession>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Unix seconds (the probes' local helper; `u32` keeps checkpoint-`time`
@@ -529,6 +639,25 @@ fn now_unix() -> u32 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as u32
+}
+
+/// Append a candidate to the slot list, deduping by endpoint key — the
+/// first (best-tier) occurrence wins (P4-A2-1).
+fn push_slot(
+    slots: &mut Vec<PeerSlot>,
+    seen: &mut BTreeSet<String>,
+    endpoint: Endpoint,
+    tier: PeerTier,
+    score: f64,
+) {
+    let key = endpoint_key(&endpoint);
+    if seen.insert(key) {
+        slots.push(PeerSlot {
+            endpoint,
+            tier,
+            score,
+        });
+    }
 }
 
 /// Decode a 160-hex-char header stream (the checkpoint table's embedded
@@ -635,6 +764,19 @@ pub fn embedded_seeds(chain: Chain) -> Vec<Endpoint> {
     }
 }
 
+/// The /16 network keys the live mempool installs for the second-relay
+/// gate ([`MempoolWatcher::with_peer_networks`]), derived from the dialed
+/// endpoints (IPv4 first two octets; a hostname is its own network).
+///
+/// P4-A2-F3: whether they are installed at all is decided from the chain
+/// params, never from the addresses — a local regtest harness is ONE /16
+/// (every peer is `127.0.0.1`), so under the gate no relay could ever
+/// leave a tx `Unverified`. Regtest runs the legacy two-distinct-peers
+/// rule (`None`); mainnet keeps the gate (F17's rest, P4-A2-4).
+pub fn relay_networks(chain: Chain, eps: &[Endpoint]) -> Option<Vec<u64>> {
+    (chain != Chain::Regtest).then(|| eps.iter().map(|ep| sixteen_key(&ep.host)).collect())
+}
+
 impl LiveNet {
     /// Build the side over `chain_dir` (the directory holding
     /// `chain.sqlite` + `headers.dat`, created if absent) and the given
@@ -688,7 +830,78 @@ impl LiveNet {
             store_dir: chain_dir.to_path_buf(),
             endpoints: eps,
             ban_hook: Arc::new(RecordedBans::default()),
+            handshaken: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The ordered endpoint list for a live phase (P4-A2-1 decisions 1+2):
+    /// the peers that passed this run's handshake (best score first), then
+    /// smartnode addresses from the stored SML (mainnet: 10226 only), then
+    /// the address book (score descending, banned peers skipped), then the
+    /// embedded seeds; PLAN §5.3 caps enforced by
+    /// [`pick_slots`] (8 slots, 2 per /16, ≥4 /16s when the pool allows),
+    /// equal scores shuffled per run (Fable F24's peer half — entropy-
+    /// seeded, so the same seeds never always get the scan).
+    fn ordered_endpoints(&self) -> Vec<Endpoint> {
+        let now = now_unix();
+        let mut slots: Vec<PeerSlot> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        // Tier 1: handshaken peers (cumulative across passes, P4-A2-F1).
+        let handshaken = self.handshaken.lock().unwrap_or_else(|p| p.into_inner());
+        for (ep, score) in handshaken.iter() {
+            push_slot(
+                &mut slots,
+                &mut seen,
+                ep.clone(),
+                PeerTier::Handshaken,
+                *score,
+            );
+        }
+        drop(handshaken);
+        // Tier 2: smartnodes, once the SML is stored.
+        for ep in self.smartnode_endpoints() {
+            push_slot(&mut slots, &mut seen, ep, PeerTier::Smartnode, 0.0);
+        }
+        // Tier 3: the address book.
+        if let Ok(addr) = SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+            for r in addr.load() {
+                if r.banned_until.is_some_and(|u| u > now) {
+                    continue;
+                }
+                push_slot(&mut slots, &mut seen, r.endpoint, PeerTier::Book, r.score);
+            }
+        }
+        // Tier 4: the embedded seeds (last resort).
+        for ep in &self.endpoints {
+            push_slot(&mut slots, &mut seen, ep.clone(), PeerTier::Seed, 0.0);
+        }
+        let cfg = ManagerConfig::default();
+        let mut rng: StdRng = rand::make_rng();
+        pick_slots(&slots, &cfg, &mut rng)
+    }
+
+    /// Smartnode endpoints from the stored SML (P4-A2-1 decision 2): valid
+    /// entries only, and on mainnet 10226-only (network rule). Empty until
+    /// the SML phase has stored a snapshot.
+    fn smartnode_endpoints(&self) -> Vec<Endpoint> {
+        let Ok(mut store) = Store::open(&self.store_dir) else {
+            return Vec::new();
+        };
+        let state = match crate::sml::SmlStore::load_latest(store.db()) {
+            Ok(Some(state)) => state,
+            _ => {
+                store.close().ok();
+                return Vec::new();
+            }
+        };
+        store.close().ok();
+        state
+            .entries()
+            .values()
+            .filter(|e| e.is_valid)
+            .filter_map(smartnode_endpoint)
+            .filter(|ep| self.chain != Chain::Mainnet || ep.port == MAINNET_P2P_PORT)
+            .collect()
     }
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
@@ -716,8 +929,11 @@ impl LiveNet {
             let fetcher =
                 TcpMnListFetcher::new(self.params.magic).with_read_timeout(SML_READ_TIMEOUT);
             let sync = SmlSync::with_fetcher(fetcher);
+            // P4-A2-1: the ordered list (handshaken first), not the raw
+            // endpoint order.
+            let eps = self.ordered_endpoints();
             let (state, fresh) = sync
-                .state_at(store.db(), &headers, target, &self.endpoints)
+                .state_at(store.db(), &headers, target, &eps)
                 .await
                 .map_err(|e| LiveError::Sml(e.to_string()))?;
             let height = state.height() as u64;
@@ -737,7 +953,11 @@ impl LiveNet {
             let mut store =
                 Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
             let mut last_err = String::new();
-            for ep in &self.endpoints {
+            // P4-A2-1 decision 3: the handshaken list first, not the raw
+            // endpoint order (dead seeds used to burn the connect budget
+            // in order before the live peers).
+            let eps = self.ordered_endpoints();
+            for ep in &eps {
                 match fetch_sporks(
                     &self.params,
                     ep,
@@ -794,8 +1014,12 @@ impl LiveNet {
     /// was asked (bloom) but stayed silent.
     async fn fetch_clsigs(&self) -> Result<Clsig, ClsigFetchError> {
         let started = Instant::now();
+        // P4-A2-1 decision 3: the handshaken list first, not the raw
+        // endpoint order — a silent seed no longer holds the per-peer
+        // budget ahead of live peers.
+        let eps = self.ordered_endpoints();
         let mut bloom_peers = 0usize;
-        for ep in &self.endpoints {
+        for ep in &eps {
             let per = CLSIG_DEADLINE.saturating_sub(started.elapsed());
             if per.is_zero() {
                 break;
@@ -816,7 +1040,7 @@ impl LiveNet {
             }
         }
         if bloom_peers == 0 {
-            Err(ClsigFetchError::NoBloomPeer(self.endpoints.len()))
+            Err(ClsigFetchError::NoBloomPeer(eps.len()))
         } else {
             Err(ClsigFetchError::DeadlineExceeded)
         }
@@ -850,6 +1074,9 @@ impl LiveNet {
                 "live: clsig height {h} hash {}",
                 clsig.block_hash.to_display_hex()
             );
+            // P4-A2-1: ordered list (handshaken first) for the guard's
+            // quorum-score fetches too.
+            let eps = self.ordered_endpoints();
             let mut store =
                 Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
             let offset = rl_bls::SIGN_HEIGHT_OFFSET as u64;
@@ -890,7 +1117,7 @@ impl LiveNet {
             )
             .map_err(|e| LiveError::ChainLock(e.to_string()))?;
             let src = SliceHeaders::new(&pairs);
-            let verified = match guard.check(&clsig, &src, &self.endpoints).await {
+            let verified = match guard.check(&clsig, &src, &eps).await {
                 Ok(a) => {
                     eprintln!(
                         "live: chainlock accepted at {} (event {:?})",
@@ -912,19 +1139,214 @@ impl LiveNet {
     }
 
     /// BIP37-scan `[start ..= tip]` against the scan peers (PLAN §5.2
-    /// step 7, P3-B4-7) — the sync side of `bin/scan_probe.rs`: up to
-    /// [`MAX_SCAN_PEERS`] [`TcpScanPeer`]s (NODE_BLOOM only), one
-    /// [`Scanner`] run into a [`VecSink`].
+    /// step 7, P3-B4-7) — the sync side of `bin/scan_probe.rs`.
     ///
-    /// The scanner validates every merkleblock against the stored
-    /// headers (`StoreHeaders`) — no re-fetch: the dat already holds
-    /// the whole synced range. Returns at once when `start` is above the
-    /// tip (nothing to scan; `scanned` stays the tip). A `start` below
-    /// the store's base (a wallet older than this machine's disposable
-    /// header cache, PLAN §4.3) is clamped up to the base and reported
-    /// as a [`ScanEvent::Warning`] — the missing range cannot be scanned
-    /// here by design.
+    /// P4-A6-2: one-shot convenience over [`Self::scan_batch`] — drives
+    /// the streaming scan to completion in a single call (identical
+    /// result shape to the pre-batching one: the whole range scanned,
+    /// every event, every withheld payment).
     pub fn scan(&self, watch: &WatchSet, start: u64) -> Result<LiveScan, LiveError> {
+        let batch = self.scan_batch(watch, start)?;
+        let mut events = batch.events;
+        let mut withheld = batch.withheld;
+        let mut banned = batch.banned;
+        let mut scanned = batch.scanned;
+        if batch.done {
+            return Ok(LiveScan {
+                scanned,
+                events,
+                withheld,
+                banned,
+            });
+        }
+        let mut cursor = batch.scanned + 1;
+        loop {
+            let batch = self.scan_batch(watch, cursor)?;
+            scanned = batch.scanned;
+            events.extend(batch.events);
+            withheld.extend(batch.withheld);
+            banned.extend(batch.banned);
+            if batch.done {
+                break;
+            }
+            cursor = batch.scanned + 1;
+        }
+        Ok(LiveScan {
+            scanned,
+            events,
+            withheld,
+            banned,
+        })
+    }
+
+    /// Phase 5, batched (P4-A6-2): deliver the scan of `[start ..= tip]`
+    /// in height batches of at most [`SCAN_BATCH_BLOCKS`] fully-scanned
+    /// blocks, so the caller (the SPV runtime) persists `scanned_height`
+    /// per batch — an interrupted restore resumes at the next batch,
+    /// not the start of the range.
+    ///
+    /// The first call (and any later call with a different resume point
+    /// or a grown watch set) connects up to [`MAX_SCAN_PEERS`]
+    /// [`TcpScanPeer`]s (NODE_BLOOM only) and builds the streaming
+    /// [`Scanner`]; calls with the session's next start continue it.
+    /// Each batch reports its highest fully-scanned height — the
+    /// contiguous frontier, since heights complete out of order across
+    /// peer partitions — the events produced since the previous batch,
+    /// and any withheld payments (P3-H7, F20) whose height it covers.
+    /// `done` marks the batch that finished the whole range (every
+    /// scanner pass). An error tears the session down — its peers are
+    /// dead, banned or stalled — and the caller resumes from its last
+    /// persisted batch boundary.
+    ///
+    /// A `start` below the store's base (a wallet older than this
+    /// machine's disposable header cache, PLAN §4.3) is clamped up to
+    /// the base and reported as a [`ScanEvent::Warning`] in the first
+    /// batch — the missing range cannot be scanned here by design.
+    /// Returns at once (a `done` batch with no events) when `start` is
+    /// above the tip (nothing to scan; `scanned` stays the tip).
+    pub fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<LiveScanBatch, LiveError> {
+        SCAN_SESSION.with(|slot| {
+            // A continuing batch resumes the live scanner; anything else
+            // (first call, a growth rescan with a wider watch, a
+            // different resume point, or leftovers from another
+            // instance) tears the session down and rebuilds from
+            // `start` — fresh peers and partition, exactly as a fresh
+            // run.
+            match slot.take() {
+                Some(mut sess)
+                    if sess.store_dir == self.store_dir
+                        && sess.endpoints == self.endpoints
+                        && sess.next_start == start
+                        && sess.watch == *watch =>
+                {
+                    // Drive the open batch on; keep the session unless
+                    // this batch ends the scan (or fails — its peers
+                    // are dead, banned or stalled either way).
+                    let outcome = self.drive_batch(&mut sess);
+                    if matches!(&outcome, Ok(b) if !b.done) {
+                        slot.set(Some(sess));
+                    }
+                    outcome
+                }
+                _ => {
+                    let (batch, sess) = self.start_session(watch, start)?;
+                    slot.set(sess);
+                    Ok(batch)
+                }
+            }
+        })
+    }
+
+    /// Drive the open batch to its boundary: step the scanner until the
+    /// contiguous frontier covers [`SCAN_BATCH_BLOCKS`] blocks or every
+    /// pass is done, then close the batch.
+    fn drive_batch(&self, sess: &mut ScanSession) -> Result<LiveScanBatch, LiveError> {
+        let mut sink = BatchSink {
+            events: &mut sess.events,
+        };
+        loop {
+            let done = sess
+                .scanner
+                .step(&mut sink)
+                .map_err(|e| LiveError::Scan(e.to_string()))?;
+            // The frontier only moves forward: advance it across every
+            // height that is now fully confirmed (out-of-order progress
+            // does not matter — a hole below the frontier keeps it put).
+            let progress = sess.scanner.progress();
+            while progress.contains(&(sess.frontier + 1)) {
+                sess.frontier += 1;
+            }
+            let blocks_done = if sess.frontier >= sess.batch_base {
+                sess.frontier - sess.batch_base + 1
+            } else {
+                0
+            };
+            if done || blocks_done >= SCAN_BATCH_BLOCKS {
+                return Ok(self.close_batch(sess, done));
+            }
+        }
+    }
+
+    /// Close the open batch: hand out the withheld entries it covers,
+    /// take its events, and — on the final batch — persist the session's
+    /// bans to the address book (P3-H7, F22, the same persistence the
+    /// one-shot scan did at its end).
+    fn close_batch(&self, sess: &mut ScanSession, done: bool) -> LiveScanBatch {
+        // A withheld entry lands in the scanner's list before its
+        // height's Progress, so every entry at or below the frontier is
+        // already present; a higher entry (its height still processing)
+        // waits for the next batch — and no cap is needed for it: the
+        // resume point (frontier + 1) is already at or below it.
+        let withheld: Vec<(Hash256, u64)> = sess
+            .scanner
+            .withheld()
+            .iter()
+            .filter(|w| !sess.handed.contains(w) && w.1 <= sess.frontier)
+            .copied()
+            .collect();
+        for w in &withheld {
+            sess.handed.insert(*w);
+        }
+        let events = std::mem::take(&mut sess.events);
+        let banned = if done {
+            let banned = banned_endpoints(sess.scanner.bans(), &sess.peer_eps);
+            self.persist_bans(&banned);
+            banned
+        } else {
+            Vec::new()
+        };
+        // Both cursors advance together: the next batch starts where this
+        // one ended, so each open batch spans its own
+        // [`SCAN_BATCH_BLOCKS`] blocks (P4-A6-F1) — advancing only
+        // `next_start` left `batch_base` at the first batch's base, and
+        // every later `drive_batch` saw `blocks_done >= SCAN_BATCH_BLOCKS`
+        // at entry and returned after a single step (5,001 batches over
+        // 5,000 blocks instead of 3).
+        sess.next_start = sess.frontier + 1;
+        sess.batch_base = sess.frontier + 1;
+        LiveScanBatch {
+            scanned: sess.frontier,
+            events,
+            withheld,
+            banned,
+            done,
+        }
+    }
+
+    /// Persist scan bans to the address book (P3-H7, F22) so the same
+    /// peer does not serve the next run. Best-effort: an open failure
+    /// loses the ban, not the scan.
+    fn persist_bans(&self, banned: &[(Endpoint, BadData)]) {
+        if banned.is_empty() {
+            return;
+        }
+        let now = now_unix();
+        match SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
+            Ok(addr) => {
+                let mut mgr = PeerManager::new(addr);
+                for (ep, reason) in banned {
+                    if let Err(e) = mgr.ban(ep, *reason, now) {
+                        eprintln!("live scan: persisting ban for {ep} failed: {e}");
+                    }
+                }
+                eprintln!(
+                    "live scan: persisted {} ban(s) to the address book",
+                    banned.len()
+                );
+            }
+            Err(e) => eprintln!("live scan: address book open failed, bans not persisted: {e}"),
+        }
+    }
+
+    /// Build a fresh session for `[start ..= tip]` (or an empty final
+    /// batch when there is nothing to scan) and drive its first batch.
+    /// Returns the batch plus the session to keep when the scan is not
+    /// done (`None` on a done first batch — nothing to resume).
+    fn start_session(
+        &self,
+        watch: &WatchSet,
+        start: u64,
+    ) -> Result<(LiveScanBatch, Option<ScanSession>), LiveError> {
         let store = Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
         let tip = match store.dat.tip_height() {
             Some(t) => t,
@@ -935,15 +1357,19 @@ impl LiveNet {
             }
         };
         if start > tip {
-            return Ok(LiveScan {
-                scanned: tip,
-                events: Vec::new(),
-                withheld: Vec::new(),
-                banned: Vec::new(),
-            });
+            return Ok((
+                LiveScanBatch {
+                    scanned: tip,
+                    events: Vec::new(),
+                    withheld: Vec::new(),
+                    banned: Vec::new(),
+                    done: true,
+                },
+                None,
+            ));
         }
         let base = store.dat.base_height();
-        let (from, mut events) = if start < base {
+        let (from, events) = if start < base {
             eprintln!(
                 "live scan: start {start} predates the stored chain (base {base}); \
                  scanning from {base} — older headers are not cached on this machine"
@@ -961,21 +1387,27 @@ impl LiveNet {
             (start, Vec::new())
         };
         if from > tip {
-            return Ok(LiveScan {
-                scanned: tip,
-                events,
-                withheld: Vec::new(),
-                banned: Vec::new(),
-            });
+            return Ok((
+                LiveScanBatch {
+                    scanned: tip,
+                    events,
+                    withheld: Vec::new(),
+                    banned: Vec::new(),
+                    done: true,
+                },
+                None,
+            ));
         }
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
         let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
         // The connected endpoints in peer-slot order — the scanner sees
         // its peers positionally, so slot i's ban belongs to endpoint i
-        // (P3-H7, F22).
+        // (P3-H7, F22). P4-A2-1: the ordered list (handshaken first, §5.3
+        // caps), not the raw endpoint order.
+        let eps = self.ordered_endpoints();
         let mut peer_eps: Vec<Endpoint> = Vec::new();
-        for ep in &self.endpoints {
+        for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
@@ -996,50 +1428,44 @@ impl LiveNet {
         }
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
-        let rng: StdRng = rand::make_rng();
+        let mut rng: StdRng = rand::make_rng();
+        // P4-A2-3 (Fable F24): the wallet's partition key — read from the
+        // wallet DB settings (`bloom_partition_key`), generated + persisted
+        // on first use; a fresh run-local key when no wallet DB exists in
+        // this directory (probe/regtest dirs).
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
         let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
-        let mut scanner = Scanner::new(provider, peers, watch.clone(), rng, clock, from)
-            .map_err(|e| LiveError::Scan(e.to_string()))?;
-        let mut sink = VecSink(Vec::new());
-        scanner
-            .run(&mut sink)
-            .map_err(|e| LiveError::Scan(e.to_string()))?;
-        events.extend(sink.0);
-        // P3-H7 (F20): the withheld payments ride out on the result —
-        // the caller caps the persisted resume point below the lowest,
-        // so the next sync re-asks them instead of forgetting them.
-        let withheld = scanner.withheld().to_vec();
-        // P3-H7 (F22): the scanner's bad-data bans live in-process only;
-        // persist each one to the address book the header driver reads
-        // (its shape: `mgr.ban` per offender), so the same peer does not
-        // serve the next run.
-        let banned = banned_endpoints(scanner.bans(), &peer_eps);
-        if !banned.is_empty() {
-            let now = now_unix();
-            match SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
-                Ok(addr) => {
-                    let mut mgr = PeerManager::new(addr);
-                    for (ep, reason) in &banned {
-                        if let Err(e) = mgr.ban(ep, *reason, now) {
-                            eprintln!("live scan: persisting ban for {ep} failed: {e}");
-                        }
-                    }
-                    eprintln!(
-                        "live scan: persisted {} ban(s) to the address book",
-                        banned.len()
-                    );
-                }
-                Err(e) => {
-                    eprintln!("live scan: address book open failed, bans not persisted: {e}")
-                }
-            }
-        }
-        Ok(LiveScan {
-            scanned: tip,
+        let scanner = Scanner::new(
+            provider,
+            peers,
+            watch.clone(),
+            partition_key,
+            rng,
+            clock,
+            from,
+        )
+        .map_err(|e| LiveError::Scan(e.to_string()))?;
+        let mut sess = ScanSession {
+            store_dir: self.store_dir.clone(),
+            endpoints: self.endpoints.clone(),
+            next_start: from,
+            watch: watch.clone(),
+            batch_base: from,
+            // `from == 0` (a base-0 start, regtest) opens the frontier at
+            // 0: height 0 is pre-counted as done before it is scanned —
+            // see the `frontier` field's doc (P4-A6-F1).
+            frontier: from.saturating_sub(1),
             events,
-            withheld,
-            banned,
-        })
+            handed: HashSet::new(),
+            peer_eps,
+            scanner,
+        };
+        // Drive the first batch before handing the session back: a
+        // finished (or failed, `?` above) first batch leaves none
+        // behind.
+        let batch = self.drive_batch(&mut sess)?;
+        let done = batch.done;
+        Ok((batch, (!done).then_some(sess)))
     }
 
     /// Phase 6 (step 8, P3-B4-8): the one-shot mempool view — what the
@@ -1108,8 +1534,23 @@ impl LiveNet {
 
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
+        // P4-A2-1: the ordered list (handshaken first, §5.3 caps), not the
+        // raw endpoint order.
+        // P4-A2-F3: on regtest the local harness is ONE /16, so §5.3's
+        // per-/16 cap secures at most TWO peers — and with exactly two
+        // peers `mempool_load` puts every element on its single stable
+        // share (F26), so no payment can ever be relayed by two peers and
+        // no relay could leave `Unverified`. There is no diversity to
+        // order or cap (one operator), so regtest dials the supplied
+        // endpoints directly and lets the usual two-of-N relay split run.
+        let eps = if self.chain == Chain::Regtest {
+            self.endpoints.clone()
+        } else {
+            self.ordered_endpoints()
+        };
         let mut peers: Vec<TcpScanPeer> = Vec::new();
-        for ep in &self.endpoints {
+        let mut connected_eps: Vec<Endpoint> = Vec::new();
+        for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
@@ -1123,6 +1564,7 @@ impl LiveNet {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
+                    connected_eps.push(ep.clone());
                 }
                 Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
             }
@@ -1135,9 +1577,15 @@ impl LiveNet {
         }
         // PLAN §5.9's second-relay rule needs every element on TWO peers,
         // not the §5.8 scan split's one: element `i` goes to peers `i`
-        // and `i + 1` (mod n). Decoys/sizing follow the scan load.
+        // and `i + 1` (mod n) — EXCEPT with exactly two peers, where the
+        // pair would be both peers (each filter the full set), so each
+        // element lands on its single stable share instead (P4-A2-3,
+        // Fable F26). Decoys/sizing follow the scan load.
         let mut rng: StdRng = rand::make_rng();
-        let load = Self::mempool_load(watch, n, &mut rng);
+        // P4-A2-3 (Fable F24): the same per-wallet key as the scan phase
+        // — the split stays stable across phases, loads and runs.
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
+        let load = mempool_load(watch, n, &partition_key, &mut rng);
         let filters = load.filters();
         for (i, p) in peers.iter_mut().enumerate() {
             p.load_filter(&filters[i])
@@ -1145,6 +1593,15 @@ impl LiveNet {
         }
 
         let mut watcher = MempoolWatcher::new(peers, instant_send);
+        // F17's rest (P4-A2-4): the second-relay upgrade needs the
+        // relaying peers in different /16s — the keys come from the
+        // endpoints just dialed (IPv4 first two octets; a hostname its
+        // own network). P4-A2-F3: regtest is ONE /16 (a local harness),
+        // so the gate is off there — the chain decides, never the
+        // addresses ([`relay_networks`]).
+        if let Some(keys) = relay_networks(self.chain, &connected_eps) {
+            watcher.with_peer_networks(keys);
+        }
         watcher.set_tip(tip);
         watcher.with_cycle_lookup(move |hash| {
             cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
@@ -1169,7 +1626,7 @@ impl LiveNet {
                 vstore,
                 self.net.instant_send_llmq(),
                 Arc::new(RwLock::new(pairs)),
-                self.endpoints.clone(),
+                eps.clone(),
             )
             .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
             watcher.with_verifier(Box::new(verifier));
@@ -1208,52 +1665,129 @@ impl LiveNet {
 
     // ------------------------------------------------------------- internal
 
-    /// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
-    /// [`crate::bloom::policy::partition`] EXCEPT every element lands on
-    /// exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the peer
-    /// count — because a tx only counts as `Pending` once TWO independent
-    /// relays have been seen (a §5.8 one-peer split can never satisfy that).
-    /// Decoy padding and the fresh `nTweak` follow the scan load.
-    fn mempool_load(watch: &WatchSet, n: usize, rng: &mut StdRng) -> ScanLoad<usize> {
-        let mut shares: Vec<Share<usize>> = (0..n)
-            .map(|i| Share {
-                peer: i,
-                hash160s: Vec::new(),
-                outpoints: Vec::new(),
-                decoys: Vec::new(),
-            })
-            .collect();
-        for (idx, h) in watch.hash160s.iter().enumerate() {
-            shares[idx % n].hash160s.push(*h);
-            shares[(idx + 1) % n].hash160s.push(*h);
-        }
-        for (idx, o) in watch.outpoints.iter().enumerate() {
-            shares[idx % n].outpoints.push(*o);
-            shares[(idx + 1) % n].outpoints.push(*o);
-        }
-        // Common element count = the fullest share's real elements, raised to
-        // [`MIN_SCAN_FILTER_ELEMENTS`] so the per-transaction budget holds
-        // (same rationale as the scan partition).
-        let target: usize = shares
-            .iter()
-            .map(Share::<usize>::element_count)
-            .max()
-            .unwrap_or(0)
-            .max(MIN_SCAN_FILTER_ELEMENTS as usize);
-        let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
-        for s in &mut shares {
-            while s.element_count() < target {
-                let mut b = [0u8; 20];
-                rng.fill_bytes(&mut b);
-                if used.insert(b) {
-                    s.decoys.push(Hash160::from_stored(b));
-                }
+    // ------------------------------------------------------------------
+    // P4-A2-3 (Fable F24): the per-wallet bloom partition key
+    // ------------------------------------------------------------------
+
+    /// The wallet DB settings key holding the 32-byte partition key
+    /// (made once per wallet; NOT a secret — it only decorrelates the
+    /// stable element split across wallets and reloads).
+    const PARTITION_KEY_SETTING: &str = "bloom_partition_key";
+
+    /// The wallet database under `<store_dir>/wallets/`, if any. v0 runs
+    /// one wallet per data dir (rl-core's `start` rejects a second file),
+    /// so at most one `*.sqlite` is expected; anything else (no wallet —
+    /// probe/regtest dirs — or a multi-wallet config error upstream)
+    /// yields `None`.
+    fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
+        let dir = store_dir.join("wallets");
+        let mut found: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".sqlite") && !name.ends_with("-wal") && !name.ends_with("-shm") {
+                found.push(entry.path());
             }
         }
-        ScanLoad {
-            n_tweak: rng.next_u32(),
-            shares,
+        found.sort();
+        match found.len() {
+            1 => Some(found.remove(0)),
+            _ => None,
         }
+    }
+
+    /// Resolve this wallet's partition key (Fable F24): read it from the
+    /// wallet DB's `settings`, generating and persisting it on first use.
+    /// Without a wallet database — or when the DB cannot be read — return
+    /// a fresh key valid for this run only (the fallback keeps the scan
+    /// running; the log line names the path, never the key — rule 8).
+    fn partition_key(store_dir: &Path, rng: &mut StdRng) -> [u8; 32] {
+        let Some(path) = Self::wallet_db_path(store_dir) else {
+            let mut k = [0u8; 32];
+            rng.fill_bytes(&mut k);
+            return k;
+        };
+        match Self::wallet_partition_key(&path, rng) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!(
+                    "live: partition key from {}: {e}; using an ephemeral key (this run only)",
+                    path.display()
+                );
+                let mut k = [0u8; 32];
+                rng.fill_bytes(&mut k);
+                k
+            }
+        }
+    }
+
+    /// Read `PARTITION_KEY_SETTING` out of the wallet DB; absent or
+    /// corrupt values are regenerated and stored.
+    fn wallet_partition_key(path: &Path, rng: &mut StdRng) -> Result<[u8; 32], String> {
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![Self::PARTITION_KEY_SETTING],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match stored {
+            Some(value) => match Self::decode_partition_key(&value) {
+                Some(k) => Ok(k),
+                // A corrupt stored value: regenerate and overwrite it.
+                None => Self::generate_and_store(&conn, rng),
+            },
+            None => Self::generate_and_store(&conn, rng),
+        }
+    }
+
+    /// Generate a fresh 32-byte key and persist it as a hex setting.
+    fn generate_and_store(conn: &Connection, rng: &mut StdRng) -> Result<[u8; 32], String> {
+        let mut k = [0u8; 32];
+        rng.fill_bytes(&mut k);
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
+             ON CONFLICT(key) DO UPDATE SET\n\
+                 value      = excluded.value,\n\
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%Z','now')",
+            params![Self::PARTITION_KEY_SETTING, Self::hex_encode(&k)],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(k)
+    }
+
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    /// Lowercase hex encoding (plain bytes — never a hash display order).
+    fn hex_encode(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            s.push(Self::HEX_DIGITS[(b >> 4) as usize] as char);
+            s.push(Self::HEX_DIGITS[(b & 0xf) as usize] as char);
+        }
+        s
+    }
+
+    /// Strict lowercase/uppercase-hex decoding: even length, hex digits only.
+    fn hex_decode(s: &str) -> Option<Vec<u8>> {
+        let b = s.as_bytes();
+        if b.is_empty() || !b.len().is_multiple_of(2) || b.iter().any(|c| !c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(b.len() / 2);
+        let mut i = 0;
+        while i < b.len() {
+            let hi = (b[i] as char).to_digit(16)?;
+            let lo = (b[i + 1] as char).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            i += 2;
+        }
+        Some(out)
+    }
+
+    fn decode_partition_key(value: &str) -> Option<[u8; 32]> {
+        Self::hex_decode(value)?.as_slice().try_into().ok()
     }
 
     /// The base-resolution semantics of `sync_probe`'s mainnet branch:
@@ -1493,23 +2027,30 @@ impl LiveNet {
                 break;
             }
             let now = now_unix();
-            eprintln!(
-                "live: pass {pass}: handshaking {} peers",
-                self.endpoints.len()
-            );
-            let results = self.handshake_all().await;
+            // P4-A2-1: the per-run ordered list (handshaken first from
+            // pass 2 on, §5.3 caps, shuffled ties), not the raw endpoint
+            // order.
+            let eps = self.ordered_endpoints();
+            eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
+            let results = self.handshake_all(&eps).await;
+            // P4-A2-F1: the handshaken list is cumulative across passes —
+            // earlier entries are carried into `settle_handshaken`: every
+            // peer that answered this pass stays (or enters) regardless of
+            // `mark_connected`'s verdict, an entry not tried this pass
+            // carries over, a failed handshake drops its entry.
+            let carried =
+                std::mem::take(&mut *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()));
+            let passed = crate::peers::settle_handshaken(&mut mgr, carried, &results, now);
             let mut tips = Vec::new();
-            for (ep, height, ms) in &results {
+            for (ep, height, _) in &results {
                 if let Some(h) = height {
-                    // Bookkeeping only: a full slot never disqualifies a
-                    // good peer.
-                    let _ = mgr.mark_connected(ep, *ms, now);
                     tips.push(PeerTip {
                         endpoint: ep.clone(),
                         height: *h,
                     });
                 }
             }
+            *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = passed;
             if tips.is_empty() {
                 return Err(LiveError::NoPeers);
             }
@@ -1572,7 +2113,7 @@ impl LiveNet {
             let result = driver
                 .run(
                     &mut store,
-                    &self.endpoints,
+                    &eps,
                     &tips,
                     &RunRequest {
                         cps_override,
@@ -1709,13 +2250,13 @@ impl LiveNet {
         })
     }
 
-    /// Handshake every endpoint concurrently; return (endpoint, announced
-    /// height, per-peer wall ms). A failed handshake yields `height =
-    /// None` (sync_probe's `handshake_all`).
-    async fn handshake_all(&self) -> Vec<(Endpoint, Option<u64>, u64)> {
+    /// Handshake the ordered endpoint list concurrently; return (endpoint,
+    /// announced height, per-peer wall ms). A failed handshake yields
+    /// `height = None` (sync_probe's `handshake_all`).
+    async fn handshake_all(&self, eps: &[Endpoint]) -> Vec<(Endpoint, Option<u64>, u64)> {
         let cfg = HandshakeConfig::from_params(&self.params);
         let mut handles = Vec::new();
-        for ep in &self.endpoints {
+        for ep in eps {
             let ep = ep.clone();
             let cfg = cfg.clone();
             handles.push(tokio::spawn(async move {
@@ -1932,5 +2473,246 @@ mod tests {
             banned_endpoints(vec![(9, BadData::MalformedMessage)], &eps).is_empty(),
             "a slot that never connected has no endpoint"
         );
+    }
+
+    // ----------------------------------------------------------------
+    // P4-A6-F1 — batch-boundary regression (the P4-A6-R reviewer's repro)
+    // ----------------------------------------------------------------
+
+    use crate::bloom::BloomFilter;
+    use crate::scan::{PeerError, ScanMessage};
+    use rand::SeedableRng;
+    use rl_p2p::MerkleBlock;
+    use rl_p2p::pmt::PartialMerkleTree as WirePmt;
+    use rl_primitives::encoding::{Decoder, Encoder};
+    use rl_primitives::hash::Hash160;
+    use rl_primitives::merkle::{PartialMerkleTree, merkle_root};
+    use rl_primitives::tx::RawTx;
+    use rl_primitives::{Decodable, Encodable};
+
+    /// Deterministic test tx (distinct `nlocktime` => distinct txid).
+    fn repro_make_tx(seed: u32) -> RawTx {
+        RawTx {
+            version: 3,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            nlocktime: seed,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    /// One deterministic block: 2 txs, valid merkle root, distinct header.
+    #[derive(Clone)]
+    struct ReproBlock {
+        header: BlockHeader,
+        ids: Vec<Hash256>,
+    }
+
+    /// `n` blocks at dat heights `1..=n`.
+    fn repro_build_chain(n: u64) -> Vec<ReproBlock> {
+        let mut prev = Hash256::ZERO;
+        let mut blocks = Vec::with_capacity(n as usize);
+        for h in 0..n {
+            let txs: Vec<RawTx> = (0..2u32)
+                .map(|i| repro_make_tx((h as u32) * 1000 + i))
+                .collect();
+            let ids: Vec<Hash256> = txs.iter().map(|t| t.txid()).collect();
+            let header = BlockHeader {
+                version: 3,
+                prev_block: prev,
+                merkle_root: merkle_root(&ids),
+                time: 1_700_000_000 + h as u32,
+                bits: 0x1d00_ffff,
+                nonce: h as u32,
+            };
+            prev = header.hash();
+            blocks.push(ReproBlock { header, ids });
+        }
+        blocks
+    }
+
+    /// The 80-byte wire encoding of a header.
+    fn repro_header_bytes(h: &BlockHeader) -> [u8; 80] {
+        let mut e = Encoder::new();
+        h.encode(&mut e).unwrap();
+        let v = e.finish();
+        assert_eq!(v.len(), 80, "header must encode to 80 bytes");
+        let mut out = [0u8; 80];
+        out.copy_from_slice(&v);
+        out
+    }
+
+    /// A BIP37 merkleblock for `b` matching nothing (the boundary test
+    /// counts progress, not deliveries).
+    fn repro_merkleblock(b: &ReproBlock) -> MerkleBlock {
+        let mask = vec![false; b.ids.len()];
+        let pmt = PartialMerkleTree::build(&b.ids, &mask);
+        let mut e = Encoder::new();
+        pmt.encode(&mut e).unwrap();
+        let raw = e.finish();
+        let mut d = Decoder::new(&raw);
+        MerkleBlock {
+            header: repro_header_bytes(&b.header),
+            mtree: WirePmt::decode(&mut d).unwrap(),
+        }
+    }
+
+    /// Scripted peer that SERVES the whole chain on demand: every
+    /// `request_filtered_blocks` answer is built from the chain the peer
+    /// holds (dense dat heights `1..=blocks.len()`). Unlike a pre-queued
+    /// peer it never drains mid-scan — a real scan peer keeps answering
+    /// for the life of the session, including the defence pass's
+    /// re-request of its window — so it reports `exhausted() == false`
+    /// forever (a drained queue would zero the live-peer count exactly
+    /// at the 500-block reload that lands on block 5000 and fail the
+    /// scan).
+    struct AutoPeer {
+        blocks: Vec<ReproBlock>,
+        pending: std::collections::VecDeque<ScanMessage>,
+    }
+
+    impl AutoPeer {
+        fn new(blocks: Vec<ReproBlock>) -> Self {
+            Self {
+                blocks,
+                pending: std::collections::VecDeque::new(),
+            }
+        }
+
+        /// One merkleblock per requested height (the chain is dense from
+        /// height 1, so the block index is `height - 1`).
+        fn serve(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            for &h in heights {
+                let Some(b) = self.blocks.get((h - 1) as usize) else {
+                    return Err(PeerError::Failed(format!(
+                        "auto peer asked for height {h} it does not hold"
+                    )));
+                };
+                self.pending
+                    .push_back(ScanMessage::MerkleBlock(repro_merkleblock(b)));
+            }
+            Ok(())
+        }
+    }
+
+    impl ScanPeer for AutoPeer {
+        fn load_filter(&mut self, _filter: &BloomFilter) -> Result<(), PeerError> {
+            Ok(())
+        }
+
+        fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            self.serve(heights)
+        }
+
+        fn request_txs(&mut self, _txids: &[Hash256]) -> Result<(), PeerError> {
+            // Nothing matches the filter (no watched material in the
+            // chain), so no re-requests happen.
+            Ok(())
+        }
+
+        fn add_elements(&mut self, _items: &[Vec<u8>]) -> Result<(), PeerError> {
+            Ok(())
+        }
+
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            self.pending.pop_front()
+        }
+
+        /// Always able to serve another request (a live TCP peer stays
+        /// up for the whole session; see the struct's doc).
+        fn exhausted(&self) -> bool {
+            false
+        }
+    }
+
+    /// P4-A6-F1: each open batch spans its own [`SCAN_BATCH_BLOCKS`]
+    /// blocks. Drive a real streaming session over a 5,000-block chain
+    /// and record every `drive_batch` result.
+    ///
+    /// By design (SCAN_BATCH_BLOCKS = 2,000) the batches are
+    /// 2000 / 2000 / 1000 — exactly three calls, then `done`. Before the
+    /// fix, `close_batch` advanced `next_start` but never `batch_base`,
+    /// so every call after the first saw
+    /// `frontier - batch_base + 1 >= SCAN_BATCH_BLOCKS` already true at
+    /// entry and returned after ONE `step()` — 5,001 per-round batches
+    /// instead of 3 (the P4-A6-R finding; each one is a
+    /// `persist_scanned_height` write in rl-core).
+    #[test]
+    fn batches_span_their_own_2000_blocks() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4a6f1-batch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let blocks = repro_build_chain(5000); // dat heights 1..=5000
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        assert_eq!(store.dat.tip_height(), Some(5000));
+        let watch = WatchSet {
+            hash160s: vec![Hash160::from_stored([9u8; 20])],
+            outpoints: Vec::new(),
+        };
+        let peers: Vec<Box<dyn ScanPeer>> = vec![
+            Box::new(AutoPeer::new(blocks.clone())),
+            Box::new(AutoPeer::new(blocks.clone())),
+        ];
+        let scanner = Scanner::new(
+            StoreHeaders { store },
+            peers,
+            watch.clone(),
+            [9u8; 32], // partition key: any 32 bytes (boundary, not secrecy)
+            StdRng::seed_from_u64(1),
+            Box::new(|| 1_700_000_000),
+            1,
+        )
+        .unwrap();
+        let net = LiveNet::new(Chain::Regtest, &dir, vec![("127.0.0.1".to_string(), 22)]).unwrap();
+        let mut sess = ScanSession {
+            store_dir: dir.clone(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: watch.clone(),
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: std::collections::HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+        };
+
+        let mut batches = Vec::new();
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 10_000, "scan did not finish");
+            let b = net.drive_batch(&mut sess).unwrap();
+            batches.push(b.clone());
+            if b.done {
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Design: 5000 blocks / 2000-per-batch => exactly 3 calls
+        // (2000, 4000, 5000), the last `done`.
+        assert_eq!(
+            batches.len(),
+            3,
+            "expected exactly 3 batch calls, got {} (per-round batches?)",
+            batches.len()
+        );
+        assert_eq!(
+            batches.iter().map(|b| b.scanned).collect::<Vec<_>>(),
+            vec![2000, 4000, 5000],
+            "batch 2 should cover 2001..=4000 and batch 3 4001..=5000"
+        );
+        assert!(batches[2].done, "the last batch ends the scan");
+        assert!(!batches[0].done && !batches[1].done);
     }
 }
