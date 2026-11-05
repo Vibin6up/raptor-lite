@@ -770,7 +770,7 @@ fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
 /// The next unused external index for the default account: the persisted
 /// counter and the highest stored address row must both be honoured (a
 /// restored scan range may sit far ahead of any stored address).
-fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
+pub(crate) fn next_external_index(db: &WalletDb) -> Result<u32, CoreError> {
     let counter = db
         .settings_get(&format!("counter/{DEFAULT_ACCOUNT}/external"))
         .map_err(map_store)?

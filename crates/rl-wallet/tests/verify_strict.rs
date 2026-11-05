@@ -17,7 +17,7 @@
 use rl_primitives::hash::hash160;
 use rl_primitives::network::Params;
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
-use rl_wallet::builder::{self, BuildError, KeyPath, PrevOut, SpendInput};
+use rl_wallet::builder::{self, BuildError, KeyPath, KeySource, PrevOut, SpendInput};
 use rl_wallet::keys::Keychain;
 
 fn regtest() -> Keychain {
@@ -44,11 +44,11 @@ fn input(outpoint: OutPoint, value: u64, prev_script: Vec<u8>, index: u32) -> Sp
         outpoint,
         value,
         prev_script,
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index,
-        },
+        }),
     }
 }
 

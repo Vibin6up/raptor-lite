@@ -17,7 +17,7 @@ use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::network::Params;
 use rl_primitives::script::Script;
 use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, TxOut, Txid};
-use rl_wallet::builder::{self, BuildError, KeyPath, PrevOut, SpendInput};
+use rl_wallet::builder::{self, BuildError, KeyPath, KeySource, PrevOut, SpendInput};
 use rl_wallet::coinselect::{
     AssetCoin, FeeRate, SelectError, combine_unique_ranges, fee_for_size, p2pkh_tx_size,
     select_asset,
@@ -469,11 +469,11 @@ fn fungible_send_with_change_end_to_end() {
             outpoint: asset_in.outpoint,
             value: 0, // asset coins carry 0 RTM
             prev_script: asset_in.prev_script,
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         },
         SpendInput {
             outpoint: OutPoint {
@@ -484,11 +484,11 @@ fn fungible_send_with_change_end_to_end() {
             prev_script: p2pkh(&hash160(
                 &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
             )),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 2,
-            },
+            }),
         },
     ];
 
@@ -586,11 +586,11 @@ fn unique_send_of_one_id_end_to_end() {
             outpoint: coin.outpoint,
             value: 0,
             prev_script: coin.prev_script,
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 3,
-            },
+            }),
         },
         SpendInput {
             outpoint: OutPoint {
@@ -601,11 +601,11 @@ fn unique_send_of_one_id_end_to_end() {
             prev_script: p2pkh(&hash160(
                 &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
             )),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 2,
-            },
+            }),
         },
     ];
     let dst = kc.pubkey_at(0, false, 6).expect("dst");
@@ -663,11 +663,11 @@ fn asset_inputs_and_rtm_fee(kc: &Keychain, amount: i64) -> (Vec<SpendInput>, u64
             },
             value: 0,
             prev_script: script,
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         },
         SpendInput {
             outpoint: OutPoint {
@@ -678,11 +678,11 @@ fn asset_inputs_and_rtm_fee(kc: &Keychain, amount: i64) -> (Vec<SpendInput>, u64
             prev_script: p2pkh(&hash160(
                 &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
             )),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 2,
-            },
+            }),
         },
     ];
     (inputs, fee)
@@ -919,11 +919,11 @@ fn unique_range_must_reappear_in_outputs() {
             },
             value: 0,
             prev_script: script,
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         },
         SpendInput {
             outpoint: OutPoint {
@@ -934,11 +934,11 @@ fn unique_range_must_reappear_in_outputs() {
             prev_script: p2pkh(&hash160(
                 &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
             )),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 2,
-            },
+            }),
         },
     ];
     let dst = kc.pubkey_at(0, false, 5).expect("dst");
@@ -1023,11 +1023,11 @@ fn key_must_spend_the_asset_prefix() {
             value: 0,
             prev_script: script.clone(),
             // index 7's key does not spend index 0's script.
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 7,
-            },
+            }),
         },
         SpendInput {
             outpoint: OutPoint {
@@ -1038,11 +1038,11 @@ fn key_must_spend_the_asset_prefix() {
             prev_script: p2pkh(&hash160(
                 &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
             )),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 2,
-            },
+            }),
         },
     ];
     let dst = kc.pubkey_at(0, false, 5).expect("dst");
@@ -1071,11 +1071,11 @@ fn key_must_spend_the_asset_prefix() {
         },
         value: 0,
         prev_script: bad_prefix,
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index: 0,
-        },
+        }),
     };
     assert!(matches!(
         builder::build_asset(&[bad, inputs[1].clone()], &outputs, &meta(2), &kc),

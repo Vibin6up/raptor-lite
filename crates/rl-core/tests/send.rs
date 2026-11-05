@@ -18,13 +18,15 @@ use std::process::{Command, Output};
 
 use rl_core::api::{
     AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams,
-    SecretString, SendRequest,
+    RestoreSource, RestoreWallet, SecretString, SendRequest,
 };
 use rl_core::broadcast::P2pBroadcaster;
 use rl_core::{Address, Chain, Params};
+use rl_primitives::address::{wif_encode, wif_parse};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+use rl_wallet::keys::ImportedAccount;
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 use serde_json::Value;
 
@@ -612,6 +614,439 @@ async fn wrong_password_keeps_the_draft() {
         matches!(e, CoreError::Other(ref m) if m.contains("no broadcaster wired")),
         "draft should have survived the failed confirm: {e:?}"
     );
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P4-B5-1 (Fable F11): imported keys can spend; sweep moves them all
+
+/// A WIF-only wallet (no HD keychain): restored from a WIF and already
+/// unlocked — the F11 shape where `keychain == None` but the imported
+/// account is loaded.
+async fn start_wif_wallet(tag: &str, wif: &str) -> (Core, PathBuf) {
+    let dir = fresh_dir(tag);
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        source: RestoreSource::Wif(wif.to_string()),
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("unlock: {e}"));
+    (core, dir)
+}
+
+/// A regtest WIF for a fixed 32-byte key (a test constant, never a real
+/// secret — rule 8) and its P2PKH address.
+fn imported_key(key_byte: u8) -> (String, Address) {
+    let wif = wif_encode(&[key_byte; 32], true, &Params::REGTEST);
+    let (key, compressed) =
+        wif_parse(&wif, &Params::REGTEST).unwrap_or_else(|e| panic!("wif_parse: {e:?}"));
+    let mut acc = ImportedAccount::new();
+    acc.ingest(&key, compressed)
+        .unwrap_or_else(|e| panic!("ingest: {e:?}"));
+    let s = acc
+        .keys()
+        .next()
+        .expect("one key")
+        .address(&Params::REGTEST)
+        .unwrap_or_else(|e| panic!("imported address: {e:?}"));
+    let addr =
+        Address::parse(&s, &Params::REGTEST).unwrap_or_else(|e| panic!("parse address: {e:?}"));
+    (wif, addr)
+}
+
+/// The pinned P2-B2 node capture's `dumpwallet` section
+/// (`test-vectors/keys/regtest_derivation.json`) — its master keys are
+/// regtest-tagged (`tprv…`/`tpub…`), which `restore_wallet` requires for a
+/// regtest wallet (the `hd_counter.txt` vector is mainnet-tagged and is
+/// rejected here). Read at runtime so no mnemonic or key material appears
+/// in this source file (secret_scan).
+fn regtest_dump_section() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-vectors/keys/regtest_derivation.json"
+    );
+    let v: Value = serde_json::from_str(
+        &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("parse {path}: {e}"));
+    v.get("dumpwallet")
+        .cloned()
+        .unwrap_or_else(|| panic!("regtest_derivation.json has no dumpwallet section"))
+}
+
+/// A `dumpwallet` file holding an HD section (the pinned regtest node
+/// capture — regtest master keys and its counters) plus TWO imported WIF
+/// lines: the mixed wallet F11(b) means (an HD wallet that also holds
+/// imported keys).
+fn mixed_dump_file(dir: &Path, wifs: &[(String, Address)]) -> PathBuf {
+    let d = regtest_dump_section();
+    // Pull each field out as a real Rust value first: formatting a
+    // serde_json `Value` with `{}` would JSON-encode the strings (adding
+    // quote characters into the dump file).
+    let mnemonic = d["mnemonic_line"]
+        .as_str()
+        .unwrap_or_else(|| panic!("mnemonic_line missing"));
+    let passphrase = d["mnemonic_passphrase_line"]
+        .as_str()
+        .unwrap_or_else(|| panic!("mnemonic_passphrase_line missing"));
+    let seed = d["hd_seed_line"]
+        .as_str()
+        .unwrap_or_else(|| panic!("hd_seed_line missing"));
+    let xprv = d["xprv_master"]
+        .as_str()
+        .unwrap_or_else(|| panic!("xprv_master missing"));
+    let xpub = d["xpub_master"]
+        .as_str()
+        .unwrap_or_else(|| panic!("xpub_master missing"));
+    let ext_counter = d["external_counter"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("external_counter missing"));
+    let int_counter = d["internal_counter"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("internal_counter missing"));
+    let path = dir.join("mixed.dump");
+    let (addr_a, addr_b) = (&wifs[0].1, &wifs[1].1);
+    let text = format!(
+        "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
+         # * Created on 2026-10-29T03:05:27Z\n\
+         # * Best block at time of backup was 0 (b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0),\n\
+         #   mined on 2021-02-26T20:00:00Z\n\
+         \n\
+         # mnemonic: {mnemonic}\n\
+         # mnemonic passphrase: {passphrase}\n\
+         \n\
+         # HD seed: {seed}\n\
+         \n\
+         # extended private masterkey: {xprv}\n\
+         # extended public masterkey: {xpub}\n\
+         \n\
+         # external chain counter: {ext_counter}\n\
+         # internal chain counter: {int_counter}\n\
+         \n\
+         {} 2020-09-13T12:26:40Z label=imported%20one # addr={}\n\
+         {} 2020-09-14T12:26:40Z label=imported%20two # addr={}\n\
+         \n\
+         # End of dump\n",
+        wifs[0].0,
+        addr_a.display(&Params::REGTEST),
+        wifs[1].0,
+        addr_b.display(&Params::REGTEST),
+    );
+    std::fs::write(&path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    path
+}
+
+/// An HD wallet does not persist `addresses` rows for imported keys —
+/// live, the scanner's `mark_paid` (derived addresses) or a
+/// `receive_address` fallback are what create them, and the ledger's
+/// relevance gate (`relevant_on`) only records coins for addresses it
+/// has a row for. Register the imported addresses the same way (the
+/// `(0, 0, 0)` shape the spv test helpers use) so their coins are
+/// ledger-visible before the test feeds them.
+fn register_imported_addresses(dir: &Path, addrs: &[Address]) {
+    let conn = rusqlite::Connection::open(ledger_path(dir))
+        .unwrap_or_else(|e| panic!("open wallet db: {e}"));
+    for a in addrs {
+        conn.execute(
+            "INSERT OR IGNORE INTO addresses (account, chain, derivation_index, address)\n\
+                 VALUES (0, 0, 0, ?1)",
+            rusqlite::params![a.display(&Params::REGTEST)],
+        )
+        .unwrap_or_else(|e| panic!("register {}: {e}", a.display(&Params::REGTEST)));
+    }
+}
+
+/// Start the mixed wallet from `mixed_dump_file` (already unlocked).
+async fn start_mixed_wallet(tag: &str, wifs: &[(String, Address)]) -> (Core, PathBuf) {
+    let dir = fresh_dir(tag);
+    let dump = mixed_dump_file(&dir, wifs);
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        source: RestoreSource::DumpFile(dump),
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("unlock: {e}"));
+    (core, dir)
+}
+
+/// F11(a): a WIF-only wallet (`keychain == None`, even unlocked) can
+/// draft and sign a spend of its imported coin — the old code failed
+/// here with `WalletLocked`.
+#[tokio::test]
+async fn wif_only_wallet_can_send() {
+    let _lock = lock().await;
+    let (wif, addr) = imported_key(0x2b);
+    let (core, dir) = start_wif_wallet("wifsend", &wif).await;
+    // A WIF-only wallet's receive falls back to the imported address.
+    let rcv = core.receive_address(None).await;
+    assert_eq!(rcv, addr, "receive must fall back to the imported address");
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"wifsend-block"),
+    );
+    let draft = core
+        .draft_send(SendRequest {
+            to: addr.clone(),
+            amount_sats: 1_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send on a WIF-only wallet (F11a): {e}"));
+    assert_eq!(
+        draft.inputs.len(),
+        1,
+        "the imported coin must be selectable: {:?}",
+        draft.inputs
+    );
+    assert!(
+        draft
+            .outputs
+            .iter()
+            .any(|o| o.value_sats == Some(1_000_000)),
+        "payment output must carry the requested amount: {:?}",
+        draft.outputs
+    );
+    // A WIF-only change has no internal chain: it returns to the
+    // imported address (PLAN §6.1), so a second output on the same
+    // address must exist.
+    assert!(
+        draft
+            .outputs
+            .iter()
+            .filter(|o| o.address == Some(addr.clone()))
+            .count()
+            >= 2,
+        "payment + change must both sit on the imported address: {:?}",
+        draft.outputs
+    );
+    core.shutdown().await;
+}
+
+/// F11(b): an HD wallet that also holds imported keys can spend those
+/// coins (the old code said "not owned by any derived key").
+#[tokio::test]
+async fn mixed_wallet_spends_an_imported_coin() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x2c), imported_key(0x2d)];
+    let (core, dir) = start_mixed_wallet("mixedsend", &wifs).await;
+    let addr_a = &wifs[0].1;
+    // Register the imported address (ledger relevance — see
+    // `register_imported_addresses`), then fund the imported address AND
+    // an HD receive address (that coin must stay out of this spend's
+    // inputs — selection picks by size).
+    register_imported_addresses(&dir, std::slice::from_ref(addr_a));
+    let hd_addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&hd_addr, 300_000_000),
+        101,
+        Hash256::of(b"mixed-hd-block"),
+    );
+    feed_ledger(
+        &dir,
+        &synthetic_funding(addr_a, 1_000_000_000),
+        102,
+        Hash256::of(b"mixed-imp-block"),
+    );
+    let draft = core
+        .draft_send(SendRequest {
+            to: hd_addr,
+            amount_sats: 900_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send of an imported coin (F11b): {e}"));
+    // The big imported coin funds the payment (the HD coin is smaller
+    // and the largest-first selection leaves it unused).
+    assert!(
+        draft
+            .inputs
+            .iter()
+            .any(|i| i.address == Some(addr_a.clone())),
+        "an imported coin must appear as an input: {:?}",
+        draft.inputs
+    );
+    core.shutdown().await;
+}
+
+/// Sweep moves EVERY imported coin into one fresh derived address —
+/// offered, never automatic (the draft needs `confirm` to go out).
+#[tokio::test]
+async fn sweep_moves_all_imported_coins() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x2e), imported_key(0x2f)];
+    let (core, dir) = start_mixed_wallet("sweep", &wifs).await;
+    let (addr_a, addr_b) = (&wifs[0].1, &wifs[1].1);
+    // Register both imported addresses (ledger relevance), then fund
+    // them plus an HD coin that must NOT be swept.
+    register_imported_addresses(&dir, &[addr_a.clone(), addr_b.clone()]);
+    let hd_addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&hd_addr, 300_000_000),
+        101,
+        Hash256::of(b"sweep-hd-block"),
+    );
+    feed_ledger(
+        &dir,
+        &synthetic_funding(addr_a, 1_000_000_000),
+        102,
+        Hash256::of(b"sweep-a-block"),
+    );
+    feed_ledger(
+        &dir,
+        &synthetic_funding(addr_b, 2_000_000_000),
+        103,
+        Hash256::of(b"sweep-b-block"),
+    );
+    let draft = core
+        .sweep(false)
+        .await
+        .unwrap_or_else(|e| panic!("sweep: {e}"));
+    // Exactly the two imported coins are inputs — the HD coin stays.
+    assert_eq!(
+        draft.inputs.len(),
+        2,
+        "both imported coins must be swept (and only those): {:?}",
+        draft.inputs
+    );
+    let swept: Vec<String> = draft
+        .inputs
+        .iter()
+        .filter_map(|i| i.address.as_ref().map(|a| a.display(&Params::REGTEST)))
+        .collect();
+    assert_eq!(
+        swept,
+        [
+            addr_a.display(&Params::REGTEST),
+            addr_b.display(&Params::REGTEST)
+        ],
+        "wrong inputs swept: {swept:?}"
+    );
+    // One payment output on a fresh derived (external) address — no
+    // change — carrying total minus the exact-size fee.
+    assert_eq!(
+        draft.outputs.len(),
+        1,
+        "a sweep pays exactly one output: {:?}",
+        draft.outputs
+    );
+    let out = &draft.outputs[0];
+    assert_eq!(
+        out.value_sats,
+        Some(3_000_000_000 - draft.miner_fee_sats),
+        "output must be total minus the fee: fee={}",
+        draft.miner_fee_sats
+    );
+    let target = out.address.as_ref().expect("a derived target address");
+    assert_ne!(target, &hd_addr, "the target must be a FRESH address");
+    assert!(
+        out.is_ours,
+        "the target is one of our own derived addresses"
+    );
+    // A second sweep into the internal chain reserves a distinct
+    // (internal) index — the per-draft reservation works for sweeps too.
+    let d2 = core
+        .sweep(true)
+        .await
+        .unwrap_or_else(|e| panic!("sweep --to-internal: {e}"));
+    assert_ne!(
+        d2.outputs[0].address, draft.outputs[0].address,
+        "--to-internal must target the internal chain"
+    );
+    core.shutdown().await;
+}
+
+/// A WIF-only wallet has no HD account: sweep refuses, explaining why
+/// (PLAN §6.1 — offered, and refused where it has nowhere to go).
+#[tokio::test]
+async fn sweep_refuses_on_a_wif_only_wallet() {
+    let _lock = lock().await;
+    let (wif, addr) = imported_key(0x30);
+    let (core, dir) = start_wif_wallet("sweeppwif", &wif).await;
+    // The coin IS ledger-visible (the row the scanner would mark) —
+    // the refusal must come from the missing HD account, not from an
+    // empty ledger.
+    register_imported_addresses(&dir, std::slice::from_ref(&addr));
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"sweepwif-block"),
+    );
+    let e = core.sweep(false).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::Other(ref m) if m.contains("no HD account")),
+        "unexpected error: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+/// Locked = the vault is locked (no key source loaded at all). A WIF
+/// restore leaves the wallet UNLOCKED (the restore carries the fresh
+/// `VaultSecrets`) — so `lock()` first, then sweep must refuse with
+/// `WalletLocked`, not the WIF-only message.
+#[tokio::test]
+async fn sweep_is_locked_when_the_vault_is_locked() {
+    let _lock = lock().await;
+    let (wif, _addr) = imported_key(0x31);
+    let dir = fresh_dir("sweeplk");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        source: RestoreSource::Wif(wif),
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
+    // The restore left the vault unlocked; lock it so no key source is
+    // loaded at all.
+    core.lock().await;
+    let e = core.sweep(false).await.unwrap_err();
+    assert!(matches!(e, CoreError::WalletLocked), "unexpected: {e:?}");
     core.shutdown().await;
 }
 

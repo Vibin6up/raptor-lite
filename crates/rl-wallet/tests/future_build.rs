@@ -19,7 +19,7 @@ use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::hash160;
 use rl_primitives::network::Params;
 use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxOut, Txid, inputs_hash};
-use rl_wallet::builder::{self, BuildError, FutureParams, KeyPath, PrevOut, SpendInput};
+use rl_wallet::builder::{self, BuildError, FutureParams, KeyPath, KeySource, PrevOut, SpendInput};
 use rl_wallet::coinselect::{
     self, Coin, FeeRate, SelectError, fee_for_size, p2pkh_tx_size, select, select_future,
 };
@@ -239,7 +239,7 @@ fn build_future_end_to_end() {
                 outpoint: c.outpoint,
                 value: c.amount_sat,
                 prev_script: p2pkh(&hash160(&pk.serialize())),
-                key_path: kp,
+                key_source: KeySource::KeyPath(kp),
             }
         })
         .collect();
@@ -320,11 +320,11 @@ fn build_future_rejects_bad_lock_index_and_non_p2pkh() {
         },
         value: 10 * COIN,
         prev_script: in_script,
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index: 0,
-        },
+        }),
     };
     let outputs = vec![TxOut {
         value: 9 * COIN,

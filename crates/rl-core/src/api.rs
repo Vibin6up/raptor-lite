@@ -808,6 +808,23 @@ impl Core {
         b.broadcast(&tx).await
     }
 
+    /// Build a sweep draft: move EVERY imported coin into a fresh address
+    /// of the HD account (Fable F11, PLAN §6.1).
+    ///
+    /// Offered, never automatic: this returns a [`Draft`] — the caller
+    /// shows it and confirms with [`Core::confirm`] (the CLI needs `--yes`).
+    /// `to_internal` targets the internal (change) chain; otherwise a
+    /// fresh external (receive) address. The miner fee is the wallet
+    /// setting's rate (else the NORMAL preset) at the exact one-payment
+    /// size; a sub-dust result or insufficient funds refuse before any
+    /// state is touched.
+    ///
+    /// A WIF-only wallet (no keychain) is refused with a message
+    /// explaining why — there is no HD account to sweep into.
+    pub async fn sweep(&self, to_internal: bool) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
+    }
+
     // settings
 
     /// Persist wallet settings.

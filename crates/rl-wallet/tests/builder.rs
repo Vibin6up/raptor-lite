@@ -24,7 +24,7 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::Hash256;
 use rl_primitives::network::Params;
 use rl_primitives::tx::{OutPoint, RawTx, TxOut};
-use rl_wallet::builder::{self, BuildError, KeyPath, PrevOut, SpendInput};
+use rl_wallet::builder::{self, BuildError, KeyPath, KeySource, PrevOut, SpendInput};
 use rl_wallet::keys::Keychain;
 
 const VEC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/sighash");
@@ -89,11 +89,11 @@ fn built_tx_decodes_and_verifies_and_tamper_fails() {
         },
         value: 100_0000,
         prev_script: in_script.clone(),
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index: 0,
-        },
+        }),
     };
     let outputs = vec![
         TxOut {
@@ -140,11 +140,11 @@ fn verify_signed_fails_on_every_flipped_byte() {
         },
         value: 100_0000,
         prev_script: in_script.clone(),
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index: 0,
-        },
+        }),
     };
     let outputs = vec![TxOut {
         value: 99_0000,
@@ -188,11 +188,11 @@ fn multi_input_build_signs_every_input() {
             },
             value: 100_0000,
             prev_script: p2pkh(&rl_primitives::hash::hash160(&pk.serialize())),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: n.into(),
-            },
+            }),
         }
     });
     let pk0 = kc.pubkey_at(0, false, 0).expect("leaf");
@@ -238,11 +238,11 @@ fn build_refuses_bad_shapes() {
         },
         value: 1_0000,
         prev_script: script.clone(),
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index: 0,
-        },
+        }),
     };
     assert_eq!(
         builder::build(std::slice::from_ref(&input), &[], &kc),
@@ -258,7 +258,7 @@ fn build_refuses_bad_shapes() {
         outpoint: input.outpoint,
         value: 1_0000,
         prev_script: p2sh,
-        key_path: input.key_path,
+        key_source: input.key_source,
     };
     assert_eq!(
         builder::build(
@@ -276,11 +276,11 @@ fn build_refuses_bad_shapes() {
         outpoint: input.outpoint,
         value: 1_0000,
         prev_script: script,
-        key_path: KeyPath {
+        key_source: KeySource::KeyPath(KeyPath {
             account: 0,
             internal: false,
             index: 9,
-        },
+        }),
     };
     let err = builder::build(
         &[wrong_key],

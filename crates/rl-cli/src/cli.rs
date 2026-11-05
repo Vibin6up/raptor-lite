@@ -152,6 +152,10 @@ pub enum Cmd {
     /// Draft a spend, show it, then confirm (`--yes` or at the prompt) and
     /// broadcast.
     Send(SendArgs),
+    /// Move every imported coin into a fresh address of the HD account
+    /// (Fable F11, PLAN §6.1): show the draft, confirm (`--yes` or at the
+    /// prompt), broadcast. Offered, never automatic.
+    Sweep(SweepArgs),
     /// Future (type-7) operations (P4-B1-2): `future send` drafts a future
     /// (spork-22 special fee, unlock rule) exactly like `send`; `future
     /// list` prints the wallet's future locks with the unlock countdown.
@@ -367,6 +371,24 @@ pub struct SendArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct SweepArgs {
+    /// Target the internal (change) chain. Default: a fresh external
+    /// (receive) address.
+    #[arg(long)]
+    pub to_internal: bool,
+    /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
+    /// draft and confirming both need the unlocked keys.
+    #[arg(long, value_name = "PW")]
+    pub password: Option<String>,
+    /// Confirm and broadcast immediately (no prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct FutureArgs {
     #[command(subcommand)]
     pub kind: FutureKind,
@@ -542,6 +564,7 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::History(a) => cmd_history(cli, a),
         Cmd::Receive(a) => cmd_receive(cli, a),
         Cmd::Send(a) => cmd_send(cli, a),
+        Cmd::Sweep(a) => cmd_sweep(cli, a),
         Cmd::Future(a) => match &a.kind {
             FutureKind::Send(s) => cmd_future_send(cli, s),
             FutureKind::List(l) => cmd_future_list(cli, l),
@@ -2351,6 +2374,93 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
             }));
         } else {
             println!("send not confirmed (pass --yes to confirm non-interactively)");
+        }
+        return EXIT_OK;
+    }
+    match guard
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .flatten()
+    {
+        Ok(txid) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "draft": draft_json(&draft, &params),
+                    "confirmed": true,
+                    "txid": txid.to_string(),
+                }));
+            } else {
+                println!("broadcast: {txid}");
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+}
+
+/// `sweep` (card P4-B5-1, Fable F11): move every imported coin into a
+/// fresh address of the HD account — offered, never automatic (PLAN
+/// §6.1). Shows the draft, needs confirmation (`--yes` or at the prompt),
+/// then broadcasts. On a WIF-only wallet `sweep` refuses: there is no HD
+/// account to sweep into (the typed error says so).
+fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let password = match vault_password(a.password.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let params = Params::for_chain(cli.network.chain());
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(
+            cli.network,
+            &cli.connect,
+            &load_address_book(&data_dir, cli.network),
+        ),
+        false,
+        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        None, // SOCKS5 likewise
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // Unlock first: `sweep` needs the keychain (HD) or the imported keys
+    // (wrong password -> exit 2 before any draft work).
+    match guard
+        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .flatten()
+    {
+        Ok(()) => {}
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    }
+    let draft = match guard
+        .run(|c, rt| rt.block_on(c.sweep(a.to_internal)))
+        .flatten()
+    {
+        Ok(d) => d,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    if !a.json {
+        print_draft_human(&draft, &params);
+    }
+    let confirmed = if a.yes { true } else { ask_confirm(a.json) };
+    if !confirmed {
+        if a.json {
+            print_json_line(&json!({
+                "ok": true,
+                "draft": draft_json(&draft, &params),
+                "confirmed": false,
+            }));
+        } else {
+            println!("sweep not confirmed (pass --yes to confirm non-interactively)");
         }
         return EXIT_OK;
     }
