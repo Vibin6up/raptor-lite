@@ -172,6 +172,9 @@ RAPTOR_LITE_ID="5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352
 RAPTOR_LITE_UNITS="0.12345678" # decimals 8 — exercises all 8 decimals
 RUN_DEADLINE_S=5400            # 90-minute run budget
 SYNC_STEP_S=20                 # per-`sync` timeout cap (exit 5 tolerated)
+SYNC_FUTURE_STEP_S=600         # the future wait's per-`sync` cap: the hidden-tx catch-up that books a
+                               # future runs only after steady state (rl-cli steady_round), and on
+                               # mainnet a 20 s one-shot sync can end before it (S2 run 3, 11-05)
 FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9.4); the suite no longer
                                # waits for it
 SUCCESS_CONFS=2                # success at 2 confirmations (Michael 11-02: for testing purposes and time
@@ -664,6 +667,11 @@ def main():
         return
     if sub == "sync":
         log_cmd("sync")
+        # S2 run 3: scenario K checks the future wait's longer cap
+        cap_log = os.environ.get("STUB_CLI_SYNC_CAPS")
+        if cap_log:
+            with open(cap_log, "a") as fh:
+                fh.write("%s\n" % opt(rest, "--timeout"))
         emit({"ok": True, "synced": True, "phase": "steady_state", "height": 100,
               "target_height": 100, "peers": 3, "eta_secs": 0,
               "tip_height": 100, "tip_hash": "dd" * 32, "tip_chainlocked": True})
@@ -1278,6 +1286,7 @@ STUB_CLI_PY
         RL_RPC_URL="http://127.0.0.1:18802" RL_RPC_COOKIE="$COOK" \
         RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/K-data" \
         RL_SPEND_ENV_FILE="$WORK/K-env" STUB_CLI_LOG="$WORK/K-cli.log" \
+        STUB_CLI_SYNC_CAPS="$WORK/K-sync-caps.log" \
         sh "$SUITE_ABS" > "$WORK/K.out" 2> "$WORK/K.err"
     RC=$?
     [ "$RC" -eq 0 ]; check "K: run exits 0 (rc=$RC)" $RC
@@ -1295,6 +1304,10 @@ STUB_CLI_PY
         grep -q '^future send$' "$WORK/K-cli.log"; check "K: rl-cli future send ran" $?
         if [ "$(grep -c '^future list$' "$WORK/K-cli.log")" -ge 2 ]; then RC=0; else RC=1; fi
         check "K: rl-cli future list polled for the trigger" "$RC"
+        grep -q '^600s$' "$WORK/K-sync-caps.log"; \
+            check "K: the future wait syncs with the 600 s cap" $?
+        grep -q '^20s$' "$WORK/K-sync-caps.log"; \
+            check "K: the other waits keep the 20 s cap" $?
         grep -q '^asset send$' "$WORK/K-cli.log"; \
             check "K: no asset send (faucet holds none -> SKIP)" $((1 - $?))
         grep '^{\"recv_txid\":' "$WORK/K.out" | tail -n1 | jq -e \
@@ -1702,7 +1715,8 @@ wallet_ensure() {
 # --- the sync->history poll loop ---------------------------------------------
 
 sync_once() {
-    cli sync --timeout "${SYNC_STEP_S}s" --json > "$WORK/sync.json" 2> "$WORK/sync.err"
+    # $1: the per-sync cap in seconds (default SYNC_STEP_S)
+    cli sync --timeout "${1:-$SYNC_STEP_S}s" --json > "$WORK/sync.json" 2> "$WORK/sync.err"
     ST=$?
     # exit 5 = "not synced yet" (the one-shot sync hit its own cap) — expected
     # mid-poll; any other non-zero is a hard error.
@@ -2116,7 +2130,7 @@ wait_future_ready() {
     FUTURE_T_SUCCESS=""
     while :; do
         deadline_hit "waiting for $FR_TX to reach $SUCCESS_CONFS confirmations (future list)"
-        sync_once
+        sync_once "$SYNC_FUTURE_STEP_S"
         cli future list --json > "$WORK/futlist.json" 2> "$WORK/futlist.err"
         ST=$?
         if [ "$ST" -ne 0 ]; then
