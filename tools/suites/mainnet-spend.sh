@@ -42,7 +42,14 @@
 #      trigger fires, and a 1 RTM send of it to a fresh node address
 #      confirms (the draft must include the future coin: the wallet's
 #      largest-first selection takes the 1 RTM lock first). The special fee
-#      is recorded in the JSON output;
+#      is recorded in the JSON output.
+#      P4-S1-F2 (Michael approved S2 run 3 this way, 11-05): with
+#      RL_SPEND_RESUME_FUTURE=<txid> an earlier run's lock is REUSED
+#      instead — the run verifies the txid is an unspent lock in the
+#      wallet's `future list` BEFORE any RPC that moves funds, then skips
+#      the 102 RTM topup and the future send (no new lock, no special fee)
+#      and runs the same ready/spendable waits and 1 RTM spend. The JSON
+#      line reports which mode ran (future_mode);
 #   6. asset step (P4-S1): if the faucet wallet holds any asset (read-only
 #      listunspentassets), then for EACH held asset: the faucet sends a
 #      small amount to the test wallet with sendasset (INODEZ, decimals 0:
@@ -61,7 +68,7 @@
 #      main.sqlite) is backed up to
 #      ~/.config/raptor-lite-tests/backups/rl-test-<stamp>.sqlite (chmod 600);
 #   8. prints one JSON line:
-#        {"recv_txid":…,"send_txid":…,…,"fees_sats":…,"future_txid":…,"future_spend_txid":…,"future_topup_sats":…,"future_special_fee_sats":…,"assets":[{…}]}
+#        {"recv_txid":…,"send_txid":…,…,"fees_sats":…,"future_txid":…,"future_mode":"fresh"|"resume","future_spend_txid":…,"future_topup_sats":…,"future_special_fee_sats":…,"assets":[{…}]}
 #      pending_s/confirmed_s = seconds since run start when the received tx
 #      first showed that status in the CLI history; final_s is null when
 #      Final wasn't seen; recv_success_s/send_success_s = seconds since run
@@ -103,8 +110,11 @@
 # the future seen at 2 confirmations via `future list`, the coin spendable
 # after the trigger, the future coin spent — the draft input checked); the
 # asset step with assets held (per-asset sendasset + asset send, verified
-# rows seeded); and the asset-absent SKIP. It never touches the network or
-# a real wallet.
+# rows seeded); and the asset-absent SKIP. P4-S1-F2 adds: a resume run
+# (RL_SPEND_RESUME_FUTURE reuses a pre-seeded prior-run lock — no topup
+# sendtoaddress, no future send, the spend picks that lock, the JSON says
+# future_mode resume) and a resume with an unknown txid (fails before any
+# RPC that moves funds). It never touches the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
@@ -127,6 +137,16 @@
 #                          words file (<dir>/rl-test.words) and the backup
 #                          dir (<dir>/backups) sit under the same directory
 #   RL_SPEND_POLL_SECS      poll interval in the wait loops (default 5)
+#   RL_SPEND_RESUME_FUTURE  opt-in (P4-S1-F2): the txid of a future lock an
+#                          earlier run already paid for (100 RTM spork-22
+#                          fee). When set, the run verifies after a sync —
+#                          BEFORE any RPC that moves funds — that the txid
+#                          is an unspent lock in the wallet's `future list`
+#                          (absent = unknown or already spent -> abort),
+#                          skips the 102 RTM topup and the future send,
+#                          and then runs the same ready/spendable waits
+#                          and 1 RTM spend as a fresh run. Unset = fresh
+#                          run (the default; the selftest covers both).
 
 set -u
 
@@ -170,6 +190,10 @@ WORDS_FILE="$TESTS_DIR/$WALLET_NAME.words"
 BACKUP_DIR="$TESTS_DIR/backups"
 WALLET_DB="$DATA_DIR/main/wallets/main.sqlite"   # the wallet file (per-network layout)
 POLL_SECS="${RL_SPEND_POLL_SECS:-5}"
+# P4-S1-F2: resume an earlier run's future lock (its 100 RTM special fee is
+# already burned); empty = fresh run. See the Env section above.
+RESUME_FUTURE="${RL_SPEND_RESUME_FUTURE:-}"
+FUTURE_MODE="fresh"            # "resume" once resume_check verifies the lock
 RPC_URL=${RPC_URL%/}           # the node answers JSON-RPC on the root path only
 
 # ---------------------------------------------------------------------------
@@ -769,6 +793,17 @@ def main():
             n = st.get("future_list_calls", 0) + 1
             st["future_list_calls"] = n
             save_state(data_dir, st)
+            pre = os.environ.get("STUB_CLI_PRESEEDED_LOCK", "")
+            if pre:
+                # P4-S1-F2 resume: the wallet already holds an earlier run's
+                # lock — confirmed long ago and matured (trigger fired), so
+                # wait_future_ready/spendable pass on the first poll.
+                emit({"ok": True, "tip_height": 103, "locks": [
+                    {"txid": pre, "amount_sats": 100000000,
+                     "maturity": 2, "lock_time": None,
+                     "confirmed_height": 98, "confirmed_time": 0,
+                     "spendable": True, "countdown": None}]})
+                return
             if not st.get("fut_built"):
                 emit({"ok": True, "tip_height": 100, "locks": []})
                 return
@@ -1343,6 +1378,85 @@ LDB
     fi
     stop_node "$WORK/node-M.pid"
 
+    printf 'mainnet-spend: selftest — scenario N (P4-S1-F2: resume run — RL_SPEND_RESUME_FUTURE reuses the pre-seeded lock: no 102 RTM topup, no future send, the spend picks the lock)\n'
+    start_node "$WORK/node-N.pid" 18805 25 0 "$WORK/N-state" "$WORK/N-rpc.log"
+    wait_port 18805 || fail_top "stub node (port 18805) did not come up"
+    preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/N-env" 1464000 \
+        "$WORK/N-data"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/N-state" \
+        RL_RPC_URL="http://127.0.0.1:18805" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/N-data" \
+        RL_SPEND_ENV_FILE="$WORK/N-env" STUB_CLI_LOG="$WORK/N-cli.log" \
+        STUB_CLI_PRESEEDED_LOCK="f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3" \
+        RL_SPEND_RESUME_FUTURE="f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3" \
+        sh "$SUITE_ABS" > "$WORK/N.out" 2> "$WORK/N.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "N: run exits 0 (rc=$RC)" $RC
+    if [ "$RC" -eq 0 ]; then
+        grep -q 'resume verified' "$WORK/N.out"; \
+            check "N: the lock was verified in the future list before any send" $?
+        grep -q 'resuming f3f3f3.* (no new lock, no special fee)' "$WORK/N.out"; \
+            check "N: the run reports it resuming (no new lock)" $?
+        grep -q 'topup — the node faucet sends 102 RTM' "$WORK/N.out"; \
+            check "N: no 102 RTM topup" $((1 - $?))
+        if [ "$(grep -c '^sendtoaddress$' "$WORK/N-rpc.log")" = "1" ]; then RC=0; else RC=1; fi
+        check "N: exactly one sendtoaddress (the 1 RTM receive; the topup never ran)" "$RC"
+        grep -q '^future send$' "$WORK/N-cli.log"; \
+            check "N: no rl-cli future send (the lock was reused)" $((1 - $?))
+        if [ "$(grep -c '^receive$' "$WORK/N-cli.log")" = "1" ]; then RC=0; else RC=1; fi
+        check "N: exactly one receive (no topup/future address requested)" "$RC"
+        grep -q 'the spend draft includes the future coin' "$WORK/N.out"; \
+            check "N: the spend picked the resumed lock" $?
+        grep -q 'future(resume)' "$WORK/N.out"; \
+            check "N: the run report says the run was a resume" $?
+        grep '^{"recv_txid":' "$WORK/N.out" | tail -n1 | jq -e \
+            '(.future_mode == "resume")
+             and (.future_txid == "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3")
+             and (.future_topup_sats == 0)
+             and (.future_special_fee_sats == 0)
+             and (.future_spend_txid | test("^[0-9a-f]{64}$"))' >/dev/null 2>&1
+        check "N: JSON reports future_mode resume, zero topup, zero special fee" $?
+    else
+        sed 's/^/  /' "$WORK/N.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL N: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-N.pid"
+
+    printf 'mainnet-spend: selftest — scenario O (P4-S1-F2: resume with an unknown txid — fails before any RPC that moves funds)\n'
+    start_node "$WORK/node-O.pid" 18806 25 0 "$WORK/O-state" "$WORK/O-rpc.log"
+    wait_port 18806 || fail_top "stub node (port 18806) did not come up"
+    preseed_env "$WALLET_NAME" "selftest-reuse-pw-0123456789" \
+        "xprubSTUB00000000000000000000000000000000000000000000" "$WORK/O-env" 1464000 \
+        "$WORK/O-data"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/O-state" \
+        RL_RPC_URL="http://127.0.0.1:18806" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/O-data" \
+        RL_SPEND_ENV_FILE="$WORK/O-env" STUB_CLI_LOG="$WORK/O-cli.log" \
+        STUB_CLI_PRESEEDED_LOCK="f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3" \
+        RL_SPEND_RESUME_FUTURE="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
+        sh "$SUITE_ABS" > "$WORK/O.out" 2> "$WORK/O.err"
+    RC=$?
+    [ "$RC" -ne 0 ]; check "O: run exits non-zero (rc=$RC)" $?
+    grep -q 'not an unspent lock in the wallet' "$WORK/O.err"; \
+        check "O: the unknown txid was rejected against the future list" $?
+    grep -q 'resume verified' "$WORK/O.out"; \
+        check "O: the run never verified the unknown txid" $((1 - $?))
+    grep -q '^sendtoaddress$' "$WORK/O-rpc.log"; \
+        check "O: no sendtoaddress (nothing moved before the abort)" $((1 - $?))
+    grep -q '^getnewaddress$' "$WORK/O-rpc.log"; \
+        check "O: no getnewaddress (no send-side RPC attempted)" $((1 - $?))
+    grep -q '^receive$' "$WORK/O-cli.log"; \
+        check "O: no rl-cli receive (abort is before the receive step)" $((1 - $?))
+    grep -q '^send$' "$WORK/O-cli.log"; \
+        check "O: no rl-cli send" $((1 - $?))
+    grep -q '^future send$' "$WORK/O-cli.log"; \
+        check "O: no rl-cli future send" $((1 - $?))
+    grep -q '^future list$' "$WORK/O-cli.log"; \
+        check "O: the future list was read for the check itself" $?
+    stop_node "$WORK/node-O.pid"
+
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
         return 0
@@ -1388,10 +1502,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
         "$SUITE" "$SEND_SATS" "$SEND_SATS"
     printf '%s:   planned move %s sats (budget %s sats per run, %s-second run budget)\n' \
         "$SUITE" "$((RECV_SATS + SEND_SATS))" "$MAX_MOVED_SATS" "$RUN_DEADLINE_S"
-    printf '%s:   would: top the wallet up to >= 102 RTM (the future step — beyond the %s-sat budget above; operator-approved, 11-02)\n' \
-        "$SUITE" "$MAX_MOVED_SATS"
-    printf '%s:   would: lock 1 RTM in a future to the wallet'\''s own fresh address (--after-blocks %s; the spork-22 special fee, 100 RTM live on mainnet, is burned by the tx), watch it to %s confirmations and spendable, then spend it — 1 RTM to a fresh node address\n' \
-        "$SUITE" "$FUTURE_AFTER_BLOCKS" "$SUCCESS_CONFS"
+    if [ -n "$RESUME_FUTURE" ]; then
+        printf '%s:   would: resume the future step from an earlier run'\''s lock %s (no 102 RTM topup, no new lock, no spork-22 special fee — the lock is verified in the wallet'\''s future list before any send)\n' \
+            "$SUITE" "$RESUME_FUTURE"
+    else
+        printf '%s:   would: top the wallet up to >= 102 RTM (the future step — beyond the %s-sat budget above; operator-approved, 11-02)\n' \
+            "$SUITE" "$MAX_MOVED_SATS"
+        printf '%s:   would: lock 1 RTM in a future to the wallet'\''s own fresh address (--after-blocks %s; the spork-22 special fee, 100 RTM live on mainnet, is burned by the tx), watch it to %s confirmations and spendable, then spend it — 1 RTM to a fresh node address\n' \
+            "$SUITE" "$FUTURE_AFTER_BLOCKS" "$SUCCESS_CONFS"
+    fi
     printf '%s:   would: for each asset the faucet holds: sendasset a small amount to the test wallet, then an rl-cli asset send of it back (SKIP when the faucet holds none)\n' \
         "$SUITE"
     printf '%s:   would: keep the one-shot words in %s (mode 600) and back up the wallet file to %s (mode 600)\n' \
@@ -1732,7 +1851,59 @@ send_test() {
 # the future coin (the wallet's largest-first selection takes the 1 RTM
 # lock first; the regtest e2e proves a matured future is spendable by a
 # normal send).
+# Resume gate (P4-S1-F2): RL_SPEND_RESUME_FUTURE=<txid> reuses a future
+# lock an earlier run already paid for (its spork-22 special fee is burned).
+# Runs BEFORE receive_test, i.e. before ANY RPC that moves funds: if the
+# txid is not a lock the wallet holds, the run aborts here — not after
+# money moved. `future list` rows are unspent locks by construction (a
+# spent lock is gone from the ledger), so "is in the list" covers both
+# "is a lock" and "is not spent yet". Sets FUTURE_TXID/FUTURE_MODE on
+# success; a no-op when RL_SPEND_RESUME_FUTURE is unset.
+resume_check() {
+    [ -n "$RESUME_FUTURE" ] || return 0
+    case "$RESUME_FUTURE" in
+        *[!0-9a-f]*) fail_top "RL_SPEND_RESUME_FUTURE must be a 64-hex txid (got '$RESUME_FUTURE')" ;;
+    esac
+    if [ "${#RESUME_FUTURE}" -ne 64 ]; then
+        fail_top "RL_SPEND_RESUME_FUTURE must be 64 hex characters (got ${#RESUME_FUTURE})"
+    fi
+    printf '%s: future: resume requested for %s — verifying the lock before any send\n' \
+        "$SUITE" "$RESUME_FUTURE"
+    sync_once
+    cli future list --json > "$WORK/futlist.json" 2> "$WORK/futlist.err"
+    ST=$?
+    if [ "$ST" -ne 0 ]; then
+        sed 's/^/  /' "$WORK/futlist.json" >&2
+        sed 's/^/  /' "$WORK/futlist.err" >&2
+        fail_top "rl-cli future list failed (exit $ST) while checking the resume lock"
+    fi
+    N_LOCKS=$(jq -r --arg t "$RESUME_FUTURE" \
+        '[.locks[]? | select(.txid == $t)] | length' "$WORK/futlist.json")
+    if [ "${N_LOCKS:-0}" -ne 1 ]; then
+        fail_top "resume: $RESUME_FUTURE is not an unspent lock in the wallet's future list (never locked, or already spent) — nothing was sent"
+    fi
+    FUTURE_TXID="$RESUME_FUTURE"
+    FUTURE_MODE="resume"
+    RESUME_LOCK_AMOUNT=$(jq -r --arg t "$RESUME_FUTURE" \
+        '.locks[]? | select(.txid == $t) | .amount_sats // empty' "$WORK/futlist.json")
+    if [ -z "$RESUME_LOCK_AMOUNT" ]; then
+        fail_top "resume: the future list row for $RESUME_FUTURE carries no amount_sats — nothing was sent"
+    fi
+    # `future list` rows carry no address today; if the CLI adds one, the
+    # draft check below pins the input to it as well.
+    RESUME_LOCK_ADDR=$(jq -r --arg t "$RESUME_FUTURE" \
+        '.locks[]? | select(.txid == $t) | .address // empty' "$WORK/futlist.json")
+    printf '%s: future: resume verified — %s is a lock in the wallet (this run pays no new lock, no special fee)\n' \
+        "$SUITE" "$FUTURE_TXID"
+}
+
 future_step() {
+    A_FUTURE=""
+    TOPUP_SATS_ACTUAL=0
+    FUTURE_SPECIAL_FEE_SATS=0
+    FUTURE_MINER_FEE_SATS=0
+    TOPUP_SUCCESS_S=0
+    if [ "$FUTURE_MODE" != "resume" ]; then
     # --- topup: at least 102 RTM ---------------------------------------
     printf '%s: future: asking the wallet for a fresh address (the topup destination)\n' "$SUITE"
     OUT=$(cli receive --json 2> "$WORK/topup-addr.err")
@@ -1757,6 +1928,7 @@ future_step() {
     # gettransaction reports -$TOPUP_SATS (S2's run: -10200000000).
     wait_success "$TOPUP_TXID" "-$TOPUP_SATS"
     TOPUP_SUCCESS_S=${T_SUCCESS:-0}
+    TOPUP_SATS_ACTUAL=$TOPUP_SATS
 
     # --- the future: 1 RTM to its own fresh address ---------------------
     printf '%s: future: asking the wallet for a fresh address for the lock\n' "$SUITE"
@@ -1786,6 +1958,12 @@ future_step() {
     FUTURE_MINER_FEE_SATS=$(printf '%s' "$OUT" | jq -r '.draft.miner_fee_sats // 0')
     printf '%s: future: broadcast %s (special fee %s sats from spork 22, on top of the %s-sat miner fee)\n' \
         "$SUITE" "$FUTURE_TXID" "$FUTURE_SPECIAL_FEE_SATS" "$FUTURE_MINER_FEE_SATS"
+    else
+    # --- resume (P4-S1-F2): the lock already exists — no topup, no send --
+    # (resume_check verified the lock before receive_test ran.)
+    printf '%s: future: resuming %s (no new lock, no special fee)\n' \
+        "$SUITE" "$FUTURE_TXID"
+    fi
 
     printf '%s: future: watching %s for %s confirmations (the wallet'\''s future list)\n' \
         "$SUITE" "$FUTURE_TXID" "$SUCCESS_CONFS"
@@ -1820,7 +1998,27 @@ future_step() {
     fi
     FEES_SATS=$(printf '%s' "$OUT" | jq '(.draft.miner_fee_sats // 0) + (.draft.special_fee_sats // 0)')
     printf '%s: future: broadcast %s (fees %s sats)\n' "$SUITE" "$FUTSPEND_TXID" "$FEES_SATS"
-    if printf '%s' "$OUT" | jq -e --arg a "$A_FUTURE" \
+    if [ "$FUTURE_MODE" = "resume" ]; then
+        # Resume (P4-S1-F2): the spend must consume the earlier run's lock
+        # (an input whose outpoint is FUTURE_TXID). The CLI's draft JSON
+        # (ScriptView) carries no outpoint txid, so the lock is identified
+        # by what only it matches: an own input of exactly the lock's
+        # amount; when `future list` reports the lock's address, pin to it.
+        if [ -n "$RESUME_LOCK_ADDR" ]; then
+            PICKED=$(printf '%s' "$OUT" | jq --arg a "$RESUME_LOCK_ADDR" \
+                --argjson v "$RESUME_LOCK_AMOUNT" \
+                '[.draft.inputs[]? | select(.is_ours == true and .value_sats == $v and .address == $a)] | length')
+        else
+            PICKED=$(printf '%s' "$OUT" | jq --argjson v "$RESUME_LOCK_AMOUNT" \
+                '[.draft.inputs[]? | select(.is_ours == true and .value_sats == $v)] | length')
+        fi
+        if [ "${PICKED:-0}" -gt 0 ]; then
+            printf '%s: future: the spend draft includes the future coin (%s sats lock %s; address %s)\n' \
+                "$SUITE" "$RESUME_LOCK_AMOUNT" "$FUTURE_TXID" "${RESUME_LOCK_ADDR:-none reported}"
+        else
+            fail_top "the spend draft does not include the resumed lock (${RESUME_LOCK_AMOUNT} sats, $FUTURE_TXID) — the selection did not pick it"
+        fi
+    elif printf '%s' "$OUT" | jq -e --arg a "$A_FUTURE" \
         '[.draft.inputs[]? | select(.value_sats == '"$FUTSPEND_SATS"' and .address == $a)] | length > 0' >/dev/null; then
         printf '%s: future: the spend draft includes the future coin (%s, %s sats)\n' \
             "$SUITE" "$A_FUTURE" "$FUTSPEND_SATS"
@@ -2100,6 +2298,9 @@ backup_wallet() {
 
 check_faucet
 wallet_ensure
+# P4-S1-F2: when RL_SPEND_RESUME_FUTURE is set, verify the earlier run's
+# lock BEFORE receive_test — before any RPC that moves funds.
+resume_check
 receive_test
 send_test
 future_step
@@ -2108,12 +2309,12 @@ backup_wallet
 
 TOTAL_S=$(( $(date +%s) - RUN_START ))
 ASSETS_JSON=$(jq -cs '.' "$WORK/assets.jsonl")
-printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s,"future_txid":"%s","future_spend_txid":"%s","future_topup_sats":%s,"future_special_fee_sats":%s,"future_topup_success_s":%s,"future_ready_s":%s,"future_spendable_s":%s,"futspend_success_s":%s,"assets":%s}\n' \
+printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s,"future_txid":"%s","future_mode":"%s","future_spend_txid":"%s","future_topup_sats":%s,"future_special_fee_sats":%s,"future_topup_success_s":%s,"future_ready_s":%s,"future_spendable_s":%s,"futspend_success_s":%s,"assets":%s}\n' \
     "$RECV_TXID" "$SEND_TXID" "$RECV_PENDING_S" "$RECV_CONFIRMED_S" "$RECV_FINAL_S" \
     "$SUCCESS_CONFS" "$RECV_SUCCESS_S" "$SEND_SUCCESS_S" "$FEES_SATS" \
-    "$FUTURE_TXID" "$FUTSPEND_TXID" "$TOPUP_SATS" "$FUTURE_SPECIAL_FEE_SATS" \
+    "$FUTURE_TXID" "$FUTURE_MODE" "$FUTSPEND_TXID" "$TOPUP_SATS_ACTUAL" "$FUTURE_SPECIAL_FEE_SATS" \
     "$TOPUP_SUCCESS_S" "$FUTURE_READY_S" "$FUTURE_SPENDABLE_S" "$FUTSPEND_SUCCESS_S" \
     "$ASSETS_JSON"
-printf '%s: PASS — receive+send+future+asset cycle complete in %s s (budget %s s)\n' \
-    "$SUITE" "$TOTAL_S" "$RUN_DEADLINE_S"
+printf '%s: PASS — receive+send+future(%s)+asset cycle complete in %s s (budget %s s)\n' \
+    "$SUITE" "$FUTURE_MODE" "$TOTAL_S" "$RUN_DEADLINE_S"
 exit 0
