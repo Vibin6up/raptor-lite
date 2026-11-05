@@ -1710,26 +1710,15 @@ impl LiveNet {
             .request_mempool()
             .map_err(|e| LiveError::Mempool(e.to_string()))?;
 
-        // Drain until the view settles: nothing new for the quiet window,
-        // or the hard cap. `step` is non-blocking per peer, so the poll
-        // gap only bounds how late an event surfaces.
+        // Drain until the view settles. The settling rule — including the
+        // P4-A5 confirming rescan at the first quiet expiry — lives in
+        // [`MempoolWatcher::drain_until_settled`]; `step` is non-blocking
+        // per peer, so the poll gap only bounds how late an event
+        // surfaces.
         let start = Instant::now();
-        let mut last_event = start;
-        let mut events = Vec::new();
-        loop {
-            let ev = watcher
-                .step()
-                .map_err(|e| LiveError::Mempool(e.to_string()))?;
-            let now = Instant::now();
-            if !ev.is_empty() {
-                last_event = now;
-                events.extend(ev);
-            }
-            if now - last_event >= MEMPOOL_QUIET_SECS || now - start >= MEMPOOL_TOTAL_SECS {
-                break;
-            }
-            std::thread::sleep(MEMPOOL_POLL_SECS);
-        }
+        let events = watcher
+            .drain_until_settled(MEMPOOL_QUIET_SECS, MEMPOOL_TOTAL_SECS, MEMPOOL_POLL_SECS)
+            .map_err(|e| LiveError::Mempool(e.to_string()))?;
         eprintln!(
             "live mempool: settled after {:.1}s, {} events",
             start.elapsed().as_secs_f32(),
