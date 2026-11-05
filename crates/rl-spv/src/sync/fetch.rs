@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rl_p2p::cmd::Command;
+use rl_p2p::cmd::{Command, names};
 use rl_p2p::discovery::{GetHeaders, Inv, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
@@ -381,6 +381,250 @@ impl TcpSegmentFetcher {
         }
         Ok(block)
     }
+
+    /// P4-B1-F8: full blocks in batches over one connection.
+    ///
+    /// One connect + handshake, then ONE `getdata` carrying a block inv for
+    /// every requested hash (no `filterload` — a plain block reply is what
+    /// makes this fetch possible, same as [`Self::fetch_full_block`]).
+    ///
+    /// Replies are matched by HEADER HASH, not order: a `block` frame whose
+    /// decoded header does not hash to a requested hash is refused (ignored),
+    /// a `notfound` fails only the hash it names, a `ping` is answered with a
+    /// `pong`, and every other frame is skipped whole. Each served block gets
+    /// the same checks as [`Self::fetch_full_block`] (full `Block` decode,
+    /// header hashes to the requested hash). If the connection drops (or the
+    /// peer goes silent past the read timeout, or sends a `reject`), ONLY
+    /// the hashes not yet received fail — the ones already served stay `Ok`.
+    ///
+    /// More than `FULL_BLOCK_BATCH` (16) hashes costs one connection per 16
+    /// (the caller chunks; the batch itself never exceeds one getdata).
+    /// Result order matches input order.
+    pub async fn fetch_full_blocks(
+        &self,
+        ep: &Endpoint,
+        hashes: &[BlockHash],
+    ) -> Vec<Result<Block, SyncError>> {
+        let mut out = Vec::with_capacity(hashes.len());
+        for chunk in hashes.chunks(FULL_BLOCK_BATCH) {
+            out.extend(self.fetch_full_block_batch(ep, chunk).await);
+        }
+        out
+    }
+}
+
+/// P4-B1-F8: how many full blocks ONE `getdata` / ONE connection carries —
+/// the batch size [`TcpSegmentFetcher::fetch_full_blocks`] chunks its input
+/// into (Core's `MaxBlockSize`-sized replies make 16 a safe single-flight
+/// batch; see the card's mainnet measurement in `full_block_probe`).
+pub const FULL_BLOCK_BATCH: usize = 16;
+
+impl TcpSegmentFetcher {
+    /// One batch: one connection, one `getdata`, then a read loop until
+    /// every hash is resolved (served, `notfound`, or failed) or the
+    /// connection ends. Per-hash results keep the input order.
+    async fn fetch_full_block_batch(
+        &self,
+        ep: &Endpoint,
+        hashes: &[BlockHash],
+    ) -> Vec<Result<Block, SyncError>> {
+        let n = hashes.len();
+        let mut got: Vec<Option<Block>> = vec![None; n];
+        let mut failed: Vec<Option<SyncError>> = (0..n).map(|_| None).collect();
+
+        let mut t = match self.open(ep).await {
+            Ok(t) => t,
+            Err(e) => return settle_batch(hashes, &mut got, &mut failed, format!("open: {e}")),
+        };
+
+        // One getdata for the whole batch (same wire form as
+        // `fetch_raw_block`, several invs).
+        let invs: Vec<Inv> = hashes
+            .iter()
+            .map(|&h| Inv {
+                inv_type: InvType::Block,
+                hash: h,
+            })
+            .collect();
+        let mut enc = Encoder::new();
+        if let Err(e) = Payload::GetData(invs).encode(&mut enc) {
+            return settle_batch(
+                hashes,
+                &mut got,
+                &mut failed,
+                format!("encode getdata: {e}"),
+            );
+        }
+        let payload = enc.finish();
+        let cmd = match Command::new(names::GETDATA) {
+            Ok(c) => c,
+            Err(e) => return settle_batch(hashes, &mut got, &mut failed, format!("command: {e}")),
+        };
+        let frame = match Frame::new(self.magic, cmd, payload.clone()) {
+            Ok(f) => f,
+            Err(e) => return settle_batch(hashes, &mut got, &mut failed, format!("frame: {e}")),
+        };
+        self.note(4 + cmd.as_str().len() + payload.len());
+        match tokio::time::timeout(self.read_timeout, t.write_frame(&frame)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return settle_batch(hashes, &mut got, &mut failed, format!("write: {e}"));
+            }
+            Err(_) => {
+                return settle_batch(hashes, &mut got, &mut failed, "write timeout".to_string());
+            }
+        }
+
+        loop {
+            if got
+                .iter()
+                .zip(failed.iter())
+                .all(|(g, f)| g.is_some() || f.is_some())
+            {
+                break;
+            }
+            match tokio::time::timeout(self.read_timeout, t.read_frame()).await {
+                Ok(Ok(raw)) => {
+                    self.note(raw.len());
+                    let f = match Frame::decode(&raw) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            return settle_batch(
+                                hashes,
+                                &mut got,
+                                &mut failed,
+                                format!("frame decode: {e}"),
+                            );
+                        }
+                    };
+                    match f.command.as_str() {
+                        // `block` — the names module has no const for it,
+                        // same as `fetch_raw_block`'s literals.
+                        "block" => {
+                            // Same checks as `fetch_full_block`, but the
+                            // reply is matched against EVERY requested
+                            // hash by its header hash — a reply that
+                            // matches none is refused, not fatal.
+                            if f.payload.len() < 80 {
+                                continue; // undecodable — refuse, keep waiting
+                            }
+                            let block = match Block::decode(&mut Decoder::new(&f.payload)) {
+                                Ok(b) => b,
+                                Err(_) => continue, // refuse
+                            };
+                            let hh = block.header.hash();
+                            for i in 0..n {
+                                if hashes[i] == hh && got[i].is_none() && failed[i].is_none() {
+                                    got[i] = Some(block.clone());
+                                }
+                            }
+                        }
+                        names::NOTFOUND => {
+                            // Core answers a getdata it cannot serve with a
+                            // notfound naming the inv: it fails ONLY those
+                            // hashes (the rest of the batch still arrives).
+                            if let Ok(Payload::Notfound(invs)) =
+                                Payload::decode(&f.command, &f.payload)
+                            {
+                                for inv in invs {
+                                    for i in 0..n {
+                                        if hashes[i] == inv.hash
+                                            && got[i].is_none()
+                                            && failed[i].is_none()
+                                        {
+                                            failed[i] = Some(SyncError::FetchBlock {
+                                                hash: format!("{}", inv.hash),
+                                                reason: "peer reported notfound".to_string(),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        names::PING => {
+                            // Keep the session alive; a dead write means the
+                            // connection is gone — settle the rest.
+                            if let Ok(Payload::Ping(nonce)) =
+                                Payload::decode(&f.command, &f.payload)
+                            {
+                                let mut enc = Encoder::new();
+                                let pong = match (
+                                    Payload::Pong(nonce).encode(&mut enc),
+                                    Command::new(names::PONG),
+                                ) {
+                                    (Ok(()), Ok(cmd)) => {
+                                        match Frame::new(self.magic, cmd, enc.finish()) {
+                                            Ok(f) => f,
+                                            Err(_) => continue, // refuse — skip
+                                        }
+                                    }
+                                    _ => continue,
+                                };
+                                match t.write_frame(&pong).await {
+                                    Ok(()) => {}
+                                    Err(e) => {
+                                        return settle_batch(
+                                            hashes,
+                                            &mut got,
+                                            &mut failed,
+                                            format!("write pong: {e}"),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        // A reject of the batch is not a per-hash answer —
+                        // the peer refuses to serve; the remaining hashes
+                        // fail (the caller retries them elsewhere).
+                        names::REJECT => {
+                            return settle_batch(
+                                hashes,
+                                &mut got,
+                                &mut failed,
+                                "peer sent reject".to_string(),
+                            );
+                        }
+                        // addr / spork / LLMQ traffic: skip whole.
+                        _ => {}
+                    }
+                }
+                Ok(Err(e)) => {
+                    return settle_batch(hashes, &mut got, &mut failed, format!("read: {e}"));
+                }
+                Err(_) => {
+                    return settle_batch(hashes, &mut got, &mut failed, "read timeout".to_string());
+                }
+            }
+        }
+        // Everything resolved: `reason` is never used on this path.
+        settle_batch(
+            hashes,
+            &mut got,
+            &mut failed,
+            "block not received (unreachable)".to_string(),
+        )
+    }
+}
+
+/// Finish a batch whose connection ended before every hash was answered:
+/// keep what was already served, report each `notfound`ed hash, and fail
+/// everything else with `reason`. Per-hash results keep the input order.
+fn settle_batch(
+    hashes: &[BlockHash],
+    got: &mut [Option<Block>],
+    failed: &mut [Option<SyncError>],
+    reason: String,
+) -> Vec<Result<Block, SyncError>> {
+    (0..hashes.len())
+        .map(|i| match (got[i].take(), failed[i].take()) {
+            (Some(b), _) => Ok(b),
+            (None, Some(e)) => Err(e),
+            (None, None) => Err(SyncError::FetchBlock {
+                hash: format!("{}", hashes[i]),
+                reason: reason.clone(),
+            }),
+        })
+        .collect()
 }
 
 impl SegmentFetcher for TcpSegmentFetcher {

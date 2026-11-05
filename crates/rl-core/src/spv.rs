@@ -77,12 +77,25 @@ const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
 /// full; a longer gap warns that the older remainder stays unchecked
 /// until a fast restore (Electrum) covers it.
 ///
-/// P4-B1-F6E measured the 720-block window on mainnet
-/// (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block data — the
-/// bytes were never the cost — but 719 s of wall time, dominated by the
-/// fresh connect + version handshake per block (~1 s/block). Halved to
-/// 360 (~6 min worst case) per the card's >50 MB / >5 min rule.
-const CATCHUP_FULL_BLOCKS: u64 = 360;
+/// P4-B1-F6E measured the 720-block window on mainnet at ONE block per
+/// connection (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block
+/// data — the bytes were never the cost — but 719 s of wall time,
+/// dominated by the fresh connect + version handshake per block
+/// (~1 s/block); it halved the window to 360 per the card's
+/// "over 50 MB or over 5 min" rule. P4-B1-F8 measured it batched 16 per
+/// connection (`full_block_probe --batch 16`, 1465775..=1466494,
+/// 2026-11-05): 0.7 MiB in 25.9 s — 45 connections instead of 720, ~28x
+/// faster — so the window comes back to 720 (a day of 10-minute blocks).
+const CATCHUP_FULL_BLOCKS: u64 = 720;
+
+/// P4-B1-F8 decision 3: how many heights the catch-up fetches per
+/// `fetch_many` call — the same 16 full blocks one `getdata` / one
+/// connection carries in `rl_spv`'s fetcher (its `FULL_BLOCK_BATCH`, in
+/// the crate-private `sync::fetch` module, hence the local copy). One
+/// connection per batch instead of one per block is what makes the
+/// 720-block window affordable again: F6E measured 719 s for 720 blocks
+/// because every block paid ~1 s of connect + version handshake.
+const HIDDEN_FETCH_BATCH: usize = 16;
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
@@ -152,6 +165,12 @@ impl std::fmt::Display for HiddenFetchError {
 
 impl std::error::Error for HiddenFetchError {}
 
+/// P4-B1-F8: the future returned by a batch fetch — one element per
+/// requested hash (in input order). Named so the trait + impls stay
+/// under clippy's `type_complexity` threshold.
+pub type HiddenBatchFetch<'a> =
+    Pin<Box<dyn Future<Output = Vec<Result<Block, HiddenFetchError>>> + Send + 'a>>;
+
 /// P4-B1-F5 decision 3: a full-block provider for the hidden-tx
 /// confirmation pass. Production is the TCP fetcher in [`crate::live`]
 /// (one `rl_spv::sync::TcpSegmentFetcher` over the wired endpoints); unit
@@ -163,6 +182,24 @@ pub trait HiddenBlockFetcher: Send + Sync {
         &'a self,
         hash: Hash256,
     ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>;
+
+    /// P4-B1-F8 decision 3: fetch a batch of full blocks. The default
+    /// implementation loops `fetch` one by one, so a provider (or a
+    /// test fake) that implements only `fetch` keeps working unchanged.
+    /// Production (`TcpHiddenFetcher`, [`crate::live`]) overrides it:
+    /// one connection per batch, endpoints tried in order for the hashes
+    /// still missing. Result order matches `hashes`; an `Err` means this
+    /// provider could not serve that hash (the height stays unfetched for
+    /// the next pass).
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(hashes.len());
+            for h in hashes {
+                out.push(self.fetch(*h).await);
+            }
+            out
+        })
+    }
 }
 
 /// The production fetcher slot: `wire_live_side` (live.rs) writes it next
@@ -3030,14 +3067,45 @@ fn row_heights(value: &str) -> Vec<u64> {
         .collect()
 }
 
+/// P4-B1-F8 decision 3: fetch `heights` through the fetcher's
+/// [`HiddenBlockFetcher::fetch_many`] in batches of `HIDDEN_FETCH_BATCH` (16)
+/// (one connection per batch instead of one per block; the default trait
+/// implementation degrades to one-by-one fetches). Every height still
+/// goes through [`SpvRuntime::apply_hidden_catchup`] — the
+/// `verify_full_block` proof against the STORED header's root: a failed
+/// batch entry is dropped here and its height stays unfetched for the
+/// next pass. Result order matches the plan's.
+pub async fn fetch_hidden_blocks(
+    fetcher: &dyn HiddenBlockFetcher,
+    heights: &[(u64, Hash256)],
+) -> Vec<(u64, Hash256, Option<Block>)> {
+    let mut fetched = Vec::with_capacity(heights.len());
+    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
+        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+        let results = fetcher.fetch_many(&hashes).await;
+        for ((height, hash), result) in chunk.iter().zip(results) {
+            match result {
+                Ok(block) => fetched.push((*height, *hash, Some(block))),
+                Err(e) => {
+                    // endpoint + height only (rule 8): the height stays
+                    // unfetched, the next pass retries it elsewhere.
+                    eprintln!("hidden-catchup: {e} (height {height})");
+                }
+            }
+        }
+    }
+    fetched
+}
+
 /// P4-B1-F5 decision 3: the hidden-tx confirmation pass — an async step
 /// beside [`spv_on_new_peer`], run by the sync loop after `pump` and
 /// before `tick` (decision 4).
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), fetches each full block from the wired
-/// fetcher, proves it against the STORED header's root
+/// tail of the scan range), fetches them from the wired fetcher IN
+/// BATCHES (P4-B1-F8: one connection per `HIDDEN_FETCH_BATCH` (16) blocks),
+/// proves every block against the STORED header's root
 /// (`verify_full_block`, F4) and books what it contains
 /// ([`SpvRuntime::apply_hidden_catchup`]). A failed check or a silent
 /// peer leaves that height unfetched — the next pass retries it on
@@ -3058,17 +3126,7 @@ pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
-    let mut fetched: Vec<(u64, Hash256, Option<Block>)> = Vec::with_capacity(heights.len());
-    for (height, hash) in &heights {
-        match fetcher.fetch(*hash).await {
-            Ok(block) => fetched.push((*height, *hash, Some(block))),
-            Err(e) => {
-                // endpoint + height only (rule 8): the height stays
-                // unfetched, the next pass retries it elsewhere.
-                eprintln!("hidden-catchup: {e} (height {height})");
-            }
-        }
-    }
+    let fetched = fetch_hidden_blocks(&*fetcher, &heights).await;
     if fetched.is_empty() {
         return Ok(0);
     }

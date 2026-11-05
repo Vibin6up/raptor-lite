@@ -33,8 +33,8 @@ use rl_wallet::ledger::Ledger;
 
 use crate::api::CoreError;
 use crate::spv::{
-    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, ScanBatch, ScanPhase,
-    SpvError, SpvEvent, SpvSide,
+    ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
+    ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
 };
 
 /// The live SPV side: headers → SML → sporks → ChainLock → scan over real
@@ -472,6 +472,54 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
                 endpoint: "<no endpoints>".to_string(),
                 reason: "no endpoints wired".to_string(),
             }))
+        })
+    }
+
+    /// P4-B1-F8 decision 3: the whole batch over as few connections as
+    /// possible. Each endpoint serves the hashes still missing through
+    /// `fetch_full_blocks` (ONE connect + handshake per call, unlike
+    /// `fetch`'s one connection per hash); the last endpoint's error is
+    /// the one reported per hash, and a hash no endpoint could serve
+    /// stays unfetched for the next pass — the same contract as `fetch`.
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        Box::pin(async move {
+            let mut results: Vec<Option<Result<Block, HiddenFetchError>>> =
+                (0..hashes.len()).map(|_| None).collect();
+            let mut pending: Vec<usize> = (0..hashes.len()).collect();
+            for ep in &self.endpoints {
+                if pending.is_empty() {
+                    break;
+                }
+                let still: Vec<Hash256> = pending.iter().map(|&i| hashes[i]).collect();
+                for (j, result) in self
+                    .inner
+                    .fetch_full_blocks(ep, &still)
+                    .await
+                    .into_iter()
+                    .enumerate()
+                {
+                    let i = pending[j];
+                    results[i] = Some(match result {
+                        Ok(block) => Ok(block),
+                        Err(e) => Err(HiddenFetchError {
+                            endpoint: format!("{}:{}", ep.host, ep.port),
+                            reason: e.to_string(),
+                        }),
+                    });
+                }
+                pending.retain(|&i| results[i].is_none());
+            }
+            results
+                .into_iter()
+                .map(|r| {
+                    r.unwrap_or_else(|| {
+                        Err(HiddenFetchError {
+                            endpoint: "<no endpoints>".to_string(),
+                            reason: "no endpoints wired".to_string(),
+                        })
+                    })
+                })
+                .collect()
         })
     }
 }

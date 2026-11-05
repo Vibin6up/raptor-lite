@@ -32,6 +32,13 @@
 //! - a block that fails verification is ignored and retried;
 //! - a hidden asset payment (P2PKH prefix of an asset script) is found.
 //!
+//! P4-B1-F8 (full blocks in batches over one connection) makes the
+//! catch-up fetch its plan in batches of 16 (one connection per batch):
+//! - the batch path books the same events as the one-by-one path (a
+//!   19-height tail = two chunks, a payment per chunk);
+//! - a corrupt block from the batch path fails `verify_full_block`,
+//!   stays unfetched for the next pass, and its batchmates still book.
+//!
 //! P4-B1-F9 (an own hidden tx looked for from its first sight) bounds a
 //! restarted session's range by the row's stored `first_seen` (P4-S2 run 2:
 //! 90 min of 20 s syncs re-fetched the oldest ~20 blocks and never reached
@@ -52,8 +59,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreWarning, Event};
 use rl_core::spv::{
-    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, ScanPhase, SpvError,
-    SpvEvent, SpvRuntime, SpvSide,
+    ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
+    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, fetch_hidden_blocks,
 };
 use rl_core::{Chain, Params};
 use rl_primitives::block::{Block, BlockHeader};
@@ -286,10 +293,15 @@ fn new_ledger(tag: &str, h: &Hash160) -> (PathBuf, Ledger) {
 }
 
 /// The decision-5 fake fetcher: serves prebuilt blocks by hash and counts
-/// calls (the "each height is fetched once" assertion).
+/// calls (the "each height is fetched once" assertion). Since P4-B1-F8 it
+/// also counts `fetch_many` batches (the "the plan is chunked in 16s"
+/// assertion) and overrides `fetch_many` to loop `fetch` — the default
+/// behaviour, plus the count.
 struct FakeFetcher {
     blocks: HashMap<Hash256, Result<Block, String>>,
     calls: Mutex<HashMap<Hash256, u32>>,
+    /// The size of every `fetch_many` batch, in order.
+    batches: Mutex<Vec<usize>>,
 }
 
 impl FakeFetcher {
@@ -300,6 +312,7 @@ impl FakeFetcher {
                 .map(|(b, h)| (**h, Ok((**b).clone())))
                 .collect(),
             calls: Mutex::new(HashMap::new()),
+            batches: Mutex::new(Vec::new()),
         }
     }
     /// Give `hash`'s block an extra tx — its merkle root then no longer
@@ -311,6 +324,10 @@ impl FakeFetcher {
     }
     fn calls(&self, hash: Hash256) -> u32 {
         *self.calls.lock().unwrap().get(&hash).unwrap_or(&0)
+    }
+    /// P4-B1-F8: the batch sizes the runtime fed to `fetch_many`.
+    fn batch_sizes(&self) -> Vec<usize> {
+        self.batches.lock().unwrap().clone()
     }
 }
 
@@ -331,6 +348,32 @@ impl HiddenBlockFetcher for FakeFetcher {
             }
         })
     }
+
+    /// P4-B1-F8: the default loop-over-`fetch` behaviour, counted — the
+    /// batch path must produce the same results as one-by-one fetches.
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        self.batches.lock().unwrap().push(hashes.len());
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(hashes.len());
+            for h in hashes {
+                *self.calls.lock().unwrap().entry(*h).or_insert(0) += 1;
+                out.push(match self.blocks.get(h).cloned() {
+                    Some(Ok(b)) => Ok(b),
+                    _ => Err(HiddenFetchError {
+                        endpoint: format!("fake:{h}"),
+                        reason: "the fake has no such block (silent peer)".into(),
+                    }),
+                });
+            }
+            out
+        })
+    }
+}
+
+/// A tiny `Arc<FakeFetcher> → Arc<dyn HiddenBlockFetcher>` coercion
+/// (the unsized coercion does not survive an intervening `Arc::clone`).
+fn arc_dyn(f: Arc<FakeFetcher>) -> Arc<dyn HiddenBlockFetcher> {
+    f
 }
 
 fn tip(height: u64, hash: Hash256) -> SpvEvent {
@@ -504,7 +547,7 @@ fn an_own_hidden_tx_is_mined_at_the_stored_hash_and_its_inputs_stay_spent() {
 }
 
 /// A tiny block_on for the fake's already-resolved future.
-fn block_on<F: Future + std::marker::Unpin>(fut: F) -> F::Output {
+fn block_on<F: Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Wake, Waker};
     struct Noop;
     impl Wake for Noop {
@@ -1641,5 +1684,179 @@ fn a_tx_mined_while_the_chain_time_lags_first_seen_stays_covered() {
     assert!(
         plan.heights.iter().any(|(h, _)| *h == H + 3),
         "the range must cover the tx's block H+3 (its stamp is <= first_seen); plan starts at {start:?}, which is past it"
+    );
+}
+
+/// P4-B1-F8 decision 3: the catch-up fetches its plan IN BATCHES of 16
+/// (one connection per batch in production). The batch path books the
+/// same events as the one-by-one path — here on a 19-height tail (two
+/// chunks: 16 + 3), with a payment in each chunk.
+#[test]
+fn the_batch_path_books_the_same_events_as_the_one_by_one_path() {
+    let h160 = Hash160::from_stored([13; 20]);
+    let times: Vec<u32> = (0..20).map(|i| T0 + i as u32 * 60).collect();
+    // Two incoming hidden payments: one per 16-block chunk.
+    let incoming1 = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let incoming2 = future_tx(&h160, &pay_tx(&h160, 2_000_000), 900_000, 3, -1);
+    let mut extra: Vec<Vec<RawTx>> = (0..20).map(|_| Vec::new()).collect();
+    extra[5].push(incoming1.clone());
+    extra[17].push(incoming2.clone());
+    let (dir_a, hashes, blocks) = make_chain("hc-batch-a", 0, &times, &extra);
+    let (dir_b, _, _) = make_chain("hc-batch-b", 0, &times, &extra);
+
+    // Side A: the one-by-one path (a fetch per height).
+    let (_path_a, ledger_a) = new_ledger("hc-batch-a-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let local_a = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir_a)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 19)));
+    rt_a.on_event(tip(19, hashes[19])).unwrap();
+    let plan_a = rt_a.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan_a.heights.len(),
+        19,
+        "the (0, 19] tail — one height more than a batch"
+    );
+    let fetched_a: Vec<(u64, Hash256, Option<Block>)> = plan_a
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local_a.fetch(*hash)).ok()))
+        .collect();
+    let confirmed_a = rt_a.apply_hidden_catchup(&fetched_a).unwrap();
+
+    // Side B: the batch path (`fetch_hidden_blocks`).
+    let (_path_b, ledger_b) = new_ledger("hc-batch-b-w", &h160);
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let fake_b = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir_b)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 19)))
+    .with_hidden_fetcher(Some(arc_dyn(fake_b.clone())));
+    rt_b.on_event(tip(19, hashes[19])).unwrap();
+    let plan_b = rt_b.plan_hidden_catchup().unwrap();
+    assert_eq!(plan_a.heights, plan_b.heights, "same plan");
+    let fetched_b = block_on(fetch_hidden_blocks(&*fake_b, &plan_b.heights));
+    let confirmed_b = rt_b.apply_hidden_catchup(&fetched_b).unwrap();
+
+    // The runtime chunked the 19 heights into batches of 16 + 3.
+    assert_eq!(
+        fake_b.batch_sizes(),
+        vec![16, 3],
+        "one fetch_many per 16-block chunk"
+    );
+
+    assert_eq!(confirmed_a, confirmed_b, "the same confirmations");
+    assert_eq!(confirmed_b, 2, "both incoming payments, one per chunk");
+    for (rt, tag) in [(&rt_a, "one-by-one"), (&rt_b, "batch")] {
+        let l = rt.ledger().unwrap();
+        for (txid, height, bh) in [
+            (incoming1.txid(), 5, hashes[5]),
+            (incoming2.txid(), 17, hashes[17]),
+        ] {
+            let (status, h, b) = tx_row(l, &txid);
+            assert_eq!(
+                (status, h, b),
+                (TxStatus::Confirmed, Some(height), Some(bh)),
+                "{tag}: {txid}"
+            );
+            assert_eq!(utxo_count(l, &txid), 1, "{tag}: the coin is bookable");
+        }
+    }
+}
+
+/// P4-B1-F8 mutation guard: a block from the BATCH path that fails
+/// `verify_full_block` is rejected — its height stays unfetched for the
+/// next pass while its verified batchmates still book. (Skip the check
+/// in the batch path and this test fails: the corrupt block would be
+/// booked and its height marked fetched.)
+#[test]
+fn a_corrupt_block_from_the_batch_path_fails_verification_and_retries() {
+    let h160 = Hash160::from_stored([14; 20]);
+    let (_path, ledger) = new_ledger("hc-batchbad-w", &h160);
+    let incoming = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hc-batchbad",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![], vec![incoming.clone()]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut fake = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    // Height 2's block gains an extra tx paying the watched address:
+    // its merkle root then no longer matches the stored header.
+    fake.corrupt_root(hashes[2], pay_tx(&h160, 50_000));
+    let fake = Arc::new(fake);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+
+    rt.on_event(tip(3, hashes[3])).unwrap();
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])]
+    );
+    let fetched = block_on(fetch_hidden_blocks(&*fake, &plan.heights));
+    assert_eq!(fetched.len(), 3, "all three blocks were SERVED");
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        confirmed, 1,
+        "only the verified block books its payment — the corrupt one is rejected"
+    );
+    let l = rt.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(3), Some(hashes[3])),
+        "the batchmate payment books at the stored height and hash"
+    );
+    // Height 2 stayed UNfetched: the next pass plans it again.
+    let again = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        again.heights,
+        vec![(2, hashes[2])],
+        "the failed block is retried on the next pass"
     );
 }

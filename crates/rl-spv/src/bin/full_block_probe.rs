@@ -38,16 +38,20 @@ const MAX_SEGMENT_HEADERS: usize = 2_000_000;
 /// Default window — `CATCHUP_FULL_BLOCKS` in `crates/rl-core/src/spv.rs`.
 const DEFAULT_COUNT: usize = 720;
 
-const USAGE: &str = "usage: full_block_probe [--count N] [--seeds PATH]";
+const USAGE: &str = "usage: full_block_probe [--count N] [--batch N] [--seeds PATH]";
 
 struct Args {
     count: usize,
+    /// P4-B1-F8: full blocks per connection (one `getdata`). 1 is the
+    /// old one-connection-per-block behaviour; 16 is `FULL_BLOCK_BATCH`.
+    batch: usize,
     seeds_path: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut count = DEFAULT_COUNT;
+    let mut batch = 1usize;
     let mut seeds_path: Option<String> = None;
     let mut i = 0;
     while i < argv.len() {
@@ -63,6 +67,17 @@ fn parse_args() -> Result<Args, String> {
                     return Err("--count must be > 0".into());
                 }
             }
+            "--batch" => {
+                i += 1;
+                batch = argv
+                    .get(i)
+                    .ok_or("missing value for --batch")?
+                    .parse()
+                    .map_err(|e| format!("--batch: {e}"))?;
+                if batch == 0 {
+                    return Err("--batch must be > 0".into());
+                }
+            }
             "--seeds" => {
                 i += 1;
                 seeds_path = Some(argv.get(i).ok_or("missing value for --seeds")?.clone());
@@ -71,7 +86,11 @@ fn parse_args() -> Result<Args, String> {
         }
         i += 1;
     }
-    Ok(Args { count, seeds_path })
+    Ok(Args {
+        count,
+        batch,
+        seeds_path,
+    })
 }
 
 /// Parse a seed file (`{"port": N, "seeds": [{"host", "port"}…]}`) into
@@ -225,8 +244,9 @@ async fn run(args: &Args, seeds: &[Endpoint]) -> Result<(), String> {
         }
     }
     eprintln!(
-        "[probe] fetching {n} full blocks, heights {lo}..{hi}, from {peer}",
+        "[probe] fetching {n} full blocks, heights {lo}..{hi}, batch {batch} per connection, from {peer}",
         n = args.count,
+        batch = args.batch,
         peer = ep_str(ep_used)
     );
 
@@ -236,46 +256,77 @@ async fn run(args: &Args, seeds: &[Endpoint]) -> Result<(), String> {
     let mut largest = (0u64, 0u64); // (bytes, height)
     let mut per_peer_blocks: std::collections::HashMap<String, u64> =
         std::collections::HashMap::new();
-    for (i, hdr) in tail.iter().enumerate() {
-        let height = lo + i as u64;
-        // Rotate across the seeds; a failed fetch OR a verification
-        // failure retries the next seed before being declared fatal.
-        let mut last_err: Option<String> = None;
-        let mut ok = false;
+    let batch = args.batch.max(1);
+    let mut start = 0usize;
+    while start < tail.len() {
+        let end = (start + batch).min(tail.len());
+        let chunk = &tail[start..end];
+        // P4-B1-F8: ONE connection per batch — one `getdata` for every
+        // hash of the chunk, replies matched by header hash. A hash the
+        // seed did not serve (fetch failure, notfound, or a verification
+        // failure) is retried on the next seed before being fatal.
+        let mut results: Vec<Option<(String, rl_primitives::block::Block)>> =
+            (0..chunk.len()).map(|_| None).collect();
+        let mut last_errs: Vec<Option<String>> = (0..chunk.len()).map(|_| None).collect();
         for k in 0..seeds.len() {
-            let ep = &seeds[(i + k) % seeds.len()];
-            match fetch_full_block_verified(&fetcher, ep, hdr).await {
-                Ok(block) => {
-                    let mut enc = Encoder::new();
-                    block
-                        .encode(&mut enc)
-                        .map_err(|e| format!("re-encode height {height}: {e}"))?;
-                    let n = enc.finish().len() as u64;
-                    total_bytes += n;
-                    if n > largest.0 {
-                        largest = (n, height);
-                    }
-                    verified += 1;
-                    *per_peer_blocks.entry(ep_str(ep)).or_insert(0) += 1;
-                    ok = true;
-                    break;
+            let still: Vec<usize> = (0..chunk.len()).filter(|&j| results[j].is_none()).collect();
+            if still.is_empty() {
+                break;
+            }
+            let ep = &seeds[(start + k) % seeds.len()];
+            let hashes: Vec<BlockHash> = still.iter().map(|&j| chunk[j].hash()).collect();
+            for (pos, res) in fetcher
+                .fetch_full_blocks(ep, &hashes)
+                .await
+                .into_iter()
+                .enumerate()
+            {
+                let j = still[pos];
+                match res {
+                    Ok(block) => match verify_full_block(&block, chunk[j].merkle_root) {
+                        Ok(()) => {
+                            results[j] = Some((ep_str(ep), block));
+                        }
+                        // The getheaders path is independent of the
+                        // getdata reply: another seed may serve the true
+                        // block — keep retrying.
+                        Err(e) => last_errs[j] = Some(format!("{ep}: verify: {e}")),
+                    },
+                    Err(e) => last_errs[j] = Some(format!("{ep}: fetch: {e}")),
                 }
-                Err(e) => last_err = Some(e),
             }
         }
-        if !ok {
-            return Err(format!(
-                "block at height {height} ({}): every seed failed: {}",
-                hdr.hash().to_display_hex(),
-                last_err.unwrap_or_else(|| "unknown".into())
-            ));
+        for (j, result) in results.iter().enumerate() {
+            let height = lo + (start + j) as u64;
+            let Some((peer, block)) = result else {
+                return Err(format!(
+                    "block at height {height} ({}): every seed failed: {}",
+                    chunk[j].hash().to_display_hex(),
+                    last_errs[j].clone().unwrap_or_else(|| "unknown".into())
+                ));
+            };
+            let mut enc = Encoder::new();
+            block
+                .encode(&mut enc)
+                .map_err(|e| format!("re-encode height {height}: {e}"))?;
+            let n = enc.finish().len() as u64;
+            total_bytes += n;
+            if n > largest.0 {
+                largest = (n, height);
+            }
+            verified += 1;
+            *per_peer_blocks.entry(peer.clone()).or_insert(0) += 1;
         }
+        start = end;
     }
     let secs = t0.elapsed().as_secs_f64();
     let wire = fetcher.bytes_fetched();
 
     // ---- Report ---------------------------------------------------------
-    println!("full_block_probe: {verified} mainnet block(s), heights {lo}..={hi} (peer tip {tip})");
+    println!(
+        "full_block_probe: {verified} mainnet block(s), heights {lo}..={hi} (peer tip {tip}, batch {b})",
+        b = args.batch
+    );
     println!(
         "  total_block_bytes: {total_bytes} ({mb:.1} MiB)",
         mb = total_bytes as f64 / (1024.0 * 1024.0)
@@ -296,23 +347,6 @@ async fn run(args: &Args, seeds: &[Endpoint]) -> Result<(), String> {
         println!("  {peer}: {n} block(s)");
     }
     Ok(())
-}
-
-/// One seed attempt: `fetch_full_block` (fresh connect + handshake, the
-/// runtime's exact fetch path) then `verify_full_block` against this
-/// header's merkle root (the getheaders path is independent of the
-/// getdata reply).
-async fn fetch_full_block_verified(
-    fetcher: &TcpSegmentFetcher,
-    ep: &Endpoint,
-    hdr: &rl_primitives::block::BlockHeader,
-) -> Result<rl_primitives::block::Block, String> {
-    let block = fetcher
-        .fetch_full_block(ep, hdr.hash())
-        .await
-        .map_err(|e| format!("{ep}: fetch: {e}"))?;
-    verify_full_block(&block, hdr.merkle_root).map_err(|e| format!("{ep}: verify: {e}"))?;
-    Ok(block)
 }
 
 fn ep_str(ep: &Endpoint) -> String {
