@@ -44,6 +44,14 @@ pub mod sporks;
 pub mod store;
 pub mod sync;
 
+/// P4-B1-F4: the full-block confirmation surface. A `merkleblock` never
+/// carries a v3 tx of type 6–10 (`rl_primitives::tx::RawTx::
+/// hidden_from_filtered_blocks`, Core `src/merkleblock.cpp:37-49`), so a
+/// future/asset coin is confirmable only through a fetched full block:
+/// [`crate::sync::TcpSegmentFetcher::fetch_full_block`] plus
+/// [`verify_full_block`] against the merkle root of the stored header.
+pub use rl_primitives::block::{FullBlockError, verify_full_block};
+
 /// Checkpoint-generation pipeline (P2-A5-2, PLAN §5.11).
 ///
 /// Pure functions only — no IO, no sockets: the `gen_checkpoints` binary

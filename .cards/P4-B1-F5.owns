@@ -1,0 +1,17 @@
+# P4-B1-F5 — futures: confirm the special txs that filtered blocks leave out
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-cli/tests/e2e_futures.rs
+crates/rl-cli/src/cli.rs
+RETRY-NOTES-p4-hidden-tx.md
+.cards/P4-B1-F5.*
+# Predecessor P4-B1-F4 files (merge-base main..HEAD includes F4's diff)
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/merkle.rs
+crates/rl-primitives/src/tx.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/full_block.rs
+docs/spec/ERRATA.md
+.cards/P4-B1-F4.*

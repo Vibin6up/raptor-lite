@@ -401,3 +401,18 @@ Action: `rl_spv::scan::Scanner::begin_defence` now re-requests the window
         deleted — no single-requester full-set load remains. Cost: n× the
         window traffic per defence pass (window ≤ 2,000 blocks, once per
         scan end; peers already carry full-size filters).
+
+### 2026-11-04 — merkleblocks never carry v3 txs of type 6–10; futures and assets confirm only via full blocks (card: P4-B1-F4)
+Spec:  docs/spec/11-bloom.md §3.11 says "Standard BIP37" — a loaded filter deciding which
+        txs a filtered block carries.
+Core:  src/merkleblock.cpp:37-49 (develop@458a069): `CMerkleBlock` is built from a fixed
+        `allowedTxTypes` set `{NORMAL .. COINBASE}` (0–5); `isAllowedType =
+        tx.nVersion != 3 || allowedTxTypes.count(tx.nType)` — v3 types 6–10 (quorum commit
+        6, future 7, assets 8–10) appear in NO filtered block, mainnet included, even when
+        the peer's filter matches them. The mempool still relays them.
+Action: `rl_primitives::tx::RawTx::hidden_from_filtered_blocks()` (`version == 3 &&
+        tx_type > 5`) names the gap. The confirm path for those coins is
+        `rl_spv::sync::TcpSegmentFetcher::fetch_full_block` + `rl_primitives::block::
+        verify_full_block` (non-empty, txids' root equals the STORED header's root, not
+        mutated — CVE-2012-2459 flag via `merkle_root_mutated`), re-exported from `rl_spv`
+        (`verify_full_block`, `FullBlockError`). Live proof: `crates/rl-spv/tests/full_block.rs`.
