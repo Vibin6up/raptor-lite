@@ -19,17 +19,20 @@
 //! own-tx rebroadcast registry (PLAN §5.9: rebroadcast on new connections
 //! until mined, drop 48 h after last sighting).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, ProxyAddr, VerifiedHistory};
-use rl_primitives::block::BlockHeader;
+use rl_primitives::block::{Block, BlockHeader, verify_full_block};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::{Chain, Params};
+use rl_primitives::script::Script;
 use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
@@ -48,6 +51,28 @@ use crate::wallet_runtime::CoreRuntime;
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+/// P4-B1-F5 decision 2: the 48 h relay window in blocks (48 h ÷ 2 min
+/// = 1440). At session start a hidden tx may have been mined at most
+/// `tip − 1440` blocks ago — older than that, no peer would still relay
+/// it, so no full-block fetch can find it (a wallet with a birthday uses
+/// the max of the two floors).
+const OWN_HIDDEN_WINDOW_BLOCKS: u64 = 1_440;
+
+/// P4-B1-F6 decision 1: the full-block catch-up window — 360 blocks
+/// (twelve hours of 2-minute blocks). A wallet that was offline while a
+/// future or asset mint paid it never sees the payment: no filtered block
+/// carries a v3 tx of types 6-10. When this session's catch-up gap
+/// `(scanned_height, tip]` fits in the window, its tail is fetched in
+/// full; a longer gap warns that the older remainder stays unchecked
+/// until a fast restore (Electrum) covers it.
+///
+/// P4-B1-F6E measured the 720-block window on mainnet
+/// (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block data — the
+/// bytes were never the cost — but 719 s of wall time, dominated by the
+/// fresh connect + version handshake per block (~1 s/block). Halved to
+/// 360 (~6 min worst case) per the card's >50 MB / >5 min rule.
+const CATCHUP_FULL_BLOCKS: u64 = 360;
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
@@ -81,6 +106,65 @@ impl std::fmt::Display for SpvError {
 }
 
 impl std::error::Error for SpvError {}
+
+/// P4-B1-F5 decision 3: why one endpoint failed to serve a full block.
+/// The catch-up pass retries the height on another endpoint — and logs
+/// ONLY the endpoint and the reason (rule 8: never a tx or key).
+#[derive(Clone, Debug)]
+pub struct HiddenFetchError {
+    /// The endpoint that failed (`host:port`).
+    pub endpoint: String,
+    /// The transport/decode failure, human-readable.
+    pub reason: String,
+}
+
+impl std::fmt::Display for HiddenFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "full-block fetch from {}: {}",
+            self.endpoint, self.reason
+        )
+    }
+}
+
+impl std::error::Error for HiddenFetchError {}
+
+/// P4-B1-F5 decision 3: a full-block provider for the hidden-tx
+/// confirmation pass. Production is the TCP fetcher in [`crate::live`]
+/// (one `rl_spv::sync::TcpSegmentFetcher` over the wired endpoints); unit
+/// tests supply a fake. `fetch` must not panic; a `Err` only means this
+/// endpoint could not serve `hash` (the height stays unfetched for retry).
+pub trait HiddenBlockFetcher: Send + Sync {
+    /// Fetch the full block `hash`.
+    fn fetch<'a>(
+        &'a self,
+        hash: Hash256,
+    ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>;
+}
+
+/// The production fetcher slot: `wire_live_side` (live.rs) writes it next
+/// to the SPV side; `ensure_spv` hands each new runtime a clone.
+static HIDDEN_FETCHER: OnceLock<Mutex<Option<Arc<dyn HiddenBlockFetcher>>>> = OnceLock::new();
+
+/// Wire the production full-block fetcher (P4-B1-F5 decision 3) — the same
+/// seam as [`set_spv_side`].
+pub fn set_hidden_fetcher(fetcher: Arc<dyn HiddenBlockFetcher>) {
+    *HIDDEN_FETCHER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(fetcher);
+}
+
+/// The wired fetcher, if any (a runtime without one keeps its heights
+/// unfetched — `tick` protects the txs, nothing aborts).
+fn hidden_fetcher_slot() -> Option<Arc<dyn HiddenBlockFetcher>> {
+    let slot = HIDDEN_FETCHER.get()?;
+    match slot.lock() {
+        Ok(g) => g.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
 
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
 /// [`LedgerEvent`] (or an API warning / no-op) — see
@@ -538,6 +622,44 @@ pub struct SpvRuntime {
     /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
     /// in tests. `None` keeps the P2P-only scan.
     electrum: Option<ElectrumConfig>,
+    /// P4-B1-F5 decision 3: the full-block provider for the hidden-tx
+    /// confirmation pass (production: wired by `wire_live_side`; unit
+    /// tests: a fake via [`Self::with_hidden_fetcher`]).
+    hidden_fetcher: Option<Arc<dyn HiddenBlockFetcher>>,
+    /// P4-B1-F5 decision 2: txid → the tip height at first sight (the
+    /// lower bound of its confirmation range; session-start txs fall back
+    /// to the wallet's floor).
+    hidden_start: HashMap<Txid, u64>,
+    /// P4-B1-F5 decision 2: heights already fetched this session — each
+    /// height is fetched at most once.
+    hidden_fetched: BTreeSet<u64>,
+    /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
+    /// frozen at scan start (the Scan phase of [`Self::startup`]), where
+    /// `floor` is the persisted `scanned_height` (or the fresh-wallet
+    /// floor `scan_start() − 1`). `None` before the Scan phase — and for
+    /// standalone test runtimes, which set it directly. A successful
+    /// Electrum fast restore clears it: the server proved every watched
+    /// scripthash's full history, so no full-block tail remains.
+    catchup_range: Option<(u64, u64)>,
+    /// P4-B1-F6 decision 1: the full-block catch-up window in blocks
+    /// (CATCHUP_FULL_BLOCKS in production; unit tests shrink it to
+    /// exercise the over-window warning).
+    catchup_window: u64,
+    /// P4-B1-F6 decision 1: the over-window warning is emitted once per
+    /// session — the plan runs on every pass of the sync loop.
+    catchup_warned: bool,
+}
+
+/// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: one planned pass of the
+/// hidden-tx confirmation — the heights still to fetch this session,
+/// each paired with the STORED block hash the fetched block is proved
+/// against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HiddenCatchupPlan {
+    /// `(height, stored block hash)` pairs, ascending — every height in
+    /// the waiting txs' ranges and in the full-block catch-up tail, minus
+    /// the ones already fetched this session (one height, one fetch).
+    pub heights: Vec<(u64, Hash256)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -585,6 +707,12 @@ impl SpvRuntime {
             wallet_db: None,
             chain_dir: None,
             electrum: None,
+            hidden_fetcher: None,
+            hidden_start: HashMap::new(),
+            hidden_fetched: BTreeSet::new(),
+            catchup_range: None,
+            catchup_window: CATCHUP_FULL_BLOCKS,
+            catchup_warned: false,
         }
     }
 
@@ -627,6 +755,41 @@ impl SpvRuntime {
         self
     }
 
+    /// P4-B1-F5 decision 3: attach the full-block provider. Unit tests
+    /// pass a fake; `ensure_spv` attaches the production fetcher from the
+    /// wired slot (see [`set_hidden_fetcher`]).
+    pub fn with_hidden_fetcher(mut self, fetcher: Option<Arc<dyn HiddenBlockFetcher>>) -> Self {
+        self.hidden_fetcher = fetcher;
+        self
+    }
+
+    /// P4-B1-F6 decision 1: freeze the full-block catch-up range
+    /// `(floor, tip]` (production sets it in the Scan phase of
+    /// [`Self::startup`]; unit tests set it directly, e.g. `(0, 3)`).
+    #[must_use]
+    pub fn with_catchup_range(mut self, range: Option<(u64, u64)>) -> Self {
+        self.catchup_range = range;
+        self
+    }
+
+    /// P4-B1-F6 decision 1: the full-block catch-up window (blocks).
+    /// CATCHUP_FULL_BLOCKS by default; unit tests pass a small number
+    /// so the over-window warning is reachable.
+    #[must_use]
+    pub fn with_catchup_window(mut self, window: u64) -> Self {
+        self.catchup_window = window;
+        self
+    }
+
+    /// Unit-test seam: the watch set the Scan phase would have taken from
+    /// the wallet (`hash160s` + unspent `outpoints`), so the full-block
+    /// catch-up matching has something to match against.
+    #[must_use]
+    pub fn with_watch(mut self, watch: WatchSet) -> Self {
+        self.watch = watch;
+        self
+    }
+
     /// Emit one event: through the attached bus (cache + broadcast) or,
     /// for standalone runtimes, through the plain sender.
     fn emit(&self, ev: Event) {
@@ -653,6 +816,12 @@ impl SpvRuntime {
     /// The own-tx registry.
     pub fn own(&self) -> &OwnTxs {
         &self.own
+    }
+
+    /// The wallet's ledger, if one is attached (the unit tests read its
+    /// rows through this; the runtime keeps the field private otherwise).
+    pub fn ledger(&self) -> Option<&Ledger> {
+        self.ledger.as_ref()
     }
 
     /// `true` once the startup sequence reached steady state.
@@ -732,6 +901,15 @@ impl SpvRuntime {
                         pow_verified_through,
                         chainlocked_height: None,
                     };
+                    // P4-B1-F7 decision 1: by the time `headers()` returns
+                    // the side has stored the tip header — note its verified
+                    // time (the same hash check as the `Tip` arm) BEFORE the
+                    // ledger sees the tip. Without this only blocks carrying
+                    // a wallet tx ever get a recorded time, so a wallet with
+                    // no later activity never advances `effective_now` past
+                    // its newest wallet-relevant block and a time-only
+                    // future never unlocks — on mainnet too (F5E finding).
+                    self.note_verified_header_time(h.tip, h.hash)?;
                     self.apply_ledger(&LedgerEvent::Tip {
                         height: h.tip,
                         pow_verified_through,
@@ -791,6 +969,12 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
+                    // P4-B1-F6 decision 1: freeze this session's scan range
+                    // `(scanned_height, tip]` — the full-block catch-up
+                    // fetches its tail (capped at the window). The tip keeps
+                    // growing after this point; those blocks' hidden txs
+                    // arrive through the mempool (F5's waiting path).
+                    self.catchup_range = Some((start.saturating_sub(1), self.tip.height));
                     // P4-A1-3 (verified Electrum fast restore): a fresh
                     // wallet (no persisted `scanned_height`) asks an
                     // Electrum server for every watched scripthash's
@@ -832,6 +1016,10 @@ impl SpvRuntime {
                         // paid addresses and grew the watch set) and
                         // resume from the verified tip.
                         self.watch = final_watch;
+                        // P4-B1-F6: the server proved every watched
+                        // scripthash's full history — the full-block
+                        // catch-up tail would only re-fetch it.
+                        self.catchup_range = None;
                         for ev in &events {
                             self.on_event(ev.clone())?;
                         }
@@ -1468,14 +1656,25 @@ impl SpvRuntime {
     /// The 48 h drop sweep (PLAN §5.9): own txs unseen for ≥
     /// [`OWN_DROP_SECS`] move to `Dropped` (terminal) and leave the
     /// registry. Returns their txids.
+    ///
+    /// P4-B1-F5 decision 4: an own HIDDEN tx with unfetched heights is
+    /// never dropped — a missed full-block confirm would free inputs that
+    /// a mined version still spends (the balance goes too high, the next
+    /// send picks spent coins). Once its heights are all fetched (or it is
+    /// confirmed), the normal drop applies.
     pub fn tick(&mut self) -> Result<Vec<Txid>, CoreError> {
         let now = (self.clock)();
         let due = self.own.due_for_drop(now);
+        let mut dropped = Vec::new();
         for id in &due {
+            if self.hidden_protected(id) {
+                continue;
+            }
             self.apply_ledger(&LedgerEvent::Dropped { txid: *id })?;
             self.own.drop(*id);
+            dropped.push(*id);
         }
-        Ok(due)
+        Ok(dropped)
     }
 
     /// We broadcast `tx` (B3-2's `confirm` hands the signed tx over):
@@ -1486,8 +1685,326 @@ impl SpvRuntime {
         let is_new = self.own.register(tx, now);
         if is_new {
             self.apply_ledger(&LedgerEvent::OwnBroadcast { tx: tx.clone() })?;
+            // P4-B1-F5 decision 2: a hidden tx records its first-sight
+            // tip — its confirmation range starts there (a normal tx
+            // never causes a fetch).
+            if tx.hidden_from_filtered_blocks() {
+                self.hidden_start.insert(tx.txid(), self.tip.height);
+            }
         }
         Ok(())
+    }
+
+    /// P4-B1-F5 decision 1: the ledger rows that a full block can confirm
+    /// — unmined (`Unverified`/`Pending`/`Instant`) rows whose raw tx is
+    /// hidden from filtered blocks (v3, type > 5). Normal rows never
+    /// cause a fetch.
+    pub fn waiting_hidden(&self) -> Result<Vec<(Txid, RawTx)>, CoreError> {
+        let Some(ledger) = self.ledger.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let conn = ledger.db().conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT txid, raw FROM transactions \
+                 WHERE status IN ('Unverified', 'Pending', 'Instant') AND raw NOT NULL",
+            )
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|e| CoreError::Io(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, raw)| {
+                let arr: Result<&[u8; 32], _> = id.as_slice().try_into();
+                let Ok(id) = arr else {
+                    return None;
+                };
+                let tx = RawTx::decode(&mut Decoder::new(&raw)).ok()?;
+                if tx.hidden_from_filtered_blocks() {
+                    Some((Txid::from_stored(*id), tx))
+                } else {
+                    None
+                }
+            })
+            .collect())
+    }
+
+    /// P4-B1-F5 decision 2: the session-start lower bound for a tx whose
+    /// first sight predates this session: `max(birthday_height, tip − 1440)`
+    /// (the 48 h relay window — no peer relays older, so nothing can be
+    /// confirmed older than the floor). The stored `birthday` is unix
+    /// seconds and resolves exactly as [`Self::scan_start`]'s does (the
+    /// newest stored header not newer than it).
+    fn hidden_floor(&self, tip: u64) -> u64 {
+        let win = tip.saturating_sub(OWN_HIDDEN_WINDOW_BLOCKS);
+        let Some(db_path) = self.wallet_db.as_deref() else {
+            return win;
+        };
+        let Some(birthday) = WalletDb::open(db_path)
+            .ok()
+            .and_then(|db| db.settings_get("birthday").ok().flatten())
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
+            return win;
+        };
+        match self.birthday_height(birthday) {
+            Some(h) => win.max(h),
+            // No stored header old enough to hold the birthday (or none
+            // at all): the relay window alone bounds the range.
+            None => win,
+        }
+    }
+
+    /// P4-B1-F5 decision 4: an own tx is protected from the 48 h drop
+    /// while it is hidden and some height between its start (or the
+    /// session floor) and the tip is still unfetched.
+    fn hidden_protected(&self, id: &Txid) -> bool {
+        let start = match self.hidden_start.get(id) {
+            Some(&s) => s,
+            None => return false, // not a hidden tx tracked this session
+        };
+        (start..=self.tip.height).any(|h| !self.hidden_fetched.contains(&h))
+    }
+
+    /// P4-B1-F6 decision 3: the hash160 an output script pays, when it is
+    /// a plain P2PKH or the 25-byte P2PKH prefix of an asset transfer
+    /// script — the frame pays the address, the trailing `CAssetTransfer`
+    /// carries the asset metadata (Core `BuildAssetTransaction`, spec 06).
+    /// Malformed short scripts yield `None`, never a panic (rule 5).
+    fn payout_hash160(script: &[u8]) -> Option<Hash160> {
+        let rest = script.strip_prefix([0x76, 0xA9, 0x14].as_slice())?;
+        if rest.len() < 22 {
+            return None;
+        }
+        let (hash, trailer) = rest.split_at(20);
+        if !trailer.starts_with([0x88, 0xAC].as_slice()) {
+            return None;
+        }
+        // Exactly 25 bytes: a plain P2PKH. Longer: only an asset
+        // transfer script may extend the frame (Core `IsAssetScript` —
+        // byte 25 is OP_ASSET_ID, `rtm` marker at 27/28).
+        if script.len() == 25 || Script::new(script.to_vec()).is_asset_script() {
+            Some(Hash160::from_stored(hash.try_into().ok()?))
+        } else {
+            None
+        }
+    }
+
+    /// P4-B1-F6 decision 3: true when `tx` pays a watched hash160 (plain
+    /// P2PKH output or the P2PKH prefix of an asset script) or spends a
+    /// watched outpoint — the same relevance the scan uses for filtered
+    /// blocks.
+    fn watches(&self, tx: &RawTx) -> bool {
+        for out in &tx.outputs {
+            if let Some(h) = Self::payout_hash160(&out.script)
+                && self.watch.hash160s.contains(&h)
+            {
+                return true;
+            }
+        }
+        for inp in &tx.inputs {
+            let op = OutPoint {
+                txid: inp.prev_out.txid,
+                vout: inp.prev_out.vout,
+            };
+            if self.watch.outpoints.contains(&op) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: plan the heights to
+    /// fetch this session — the union of the waiting hidden txs' ranges
+    /// (`[start ..= tip]`, `start` the tip at first sight this session or
+    /// the wallet floor) and the full-block catch-up tail: the last
+    /// `min(gap, window)` heights of this session's scan range
+    /// `(scanned_height, tip]` (decision 1). Each height is fetched at
+    /// most once per session through the one shared cursor; a height
+    /// without a stored header (never synced) is skipped — the pass must
+    /// never abort sync (F5 decision 3). A gap longer than the window
+    /// warns once that the older remainder stays unchecked.
+    pub fn plan_hidden_catchup(&mut self) -> Result<HiddenCatchupPlan, CoreError> {
+        let waiting = self.waiting_hidden()?;
+        let mut heights: BTreeSet<u64> = BTreeSet::new();
+        if !waiting.is_empty() {
+            let mut froms = Vec::with_capacity(waiting.len());
+            for (id, _tx) in &waiting {
+                let start = match self.hidden_start.get(id) {
+                    Some(&s) => s,
+                    None => self.hidden_floor(self.tip.height),
+                };
+                // seen this session: it was NOT mined at or below its
+                // first-sight tip, so its range starts there; seen before
+                // this session: only the wallet window can still contain
+                // its confirmation.
+                froms.push(start);
+            }
+            let from = froms.into_iter().min().unwrap_or(0);
+            for h in from..=self.tip.height {
+                heights.insert(h);
+            }
+        }
+        // P4-B1-F6 decision 1: the full-block tail of the scan range —
+        // frozen at this session's scan start, capped at the window.
+        if let Some((floor, base_tip)) = self.catchup_range {
+            let gap = base_tip.saturating_sub(floor);
+            if gap > 0 {
+                let take = gap.min(self.catchup_window);
+                for h in (base_tip - take + 1)..=base_tip {
+                    heights.insert(h);
+                }
+                if gap > self.catchup_window && !self.catchup_warned {
+                    self.catchup_warned = true;
+                    self.emit(Event::Warning(CoreWarning::Message(format!(
+                        "hidden-tx catch-up: the catch-up gap of {gap} blocks exceeds the \
+                         full-block window of {} blocks; hidden payments in heights \
+                         {}..={} stay unchecked — a fast restore (`restore --fast`, Electrum) \
+                         covers them",
+                        self.catchup_window,
+                        floor + 1,
+                        base_tip - self.catchup_window
+                    ))));
+                }
+            }
+        }
+        let store = self
+            .chain_dir
+            .as_ref()
+            .and_then(|dir| Store::open(dir).ok());
+        let mut out = Vec::with_capacity(heights.len());
+        for h in heights {
+            if self.hidden_fetched.contains(&h) {
+                continue;
+            }
+            let Some(raw) = store.as_ref().and_then(|st| st.dat.raw_at(h)) else {
+                eprintln!("hidden-catchup: height {h}: no stored header; skipping (will retry)");
+                continue;
+            };
+            let Ok(hdr) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
+                eprintln!("hidden-catchup: height {h}: undecodable stored header; skipping");
+                continue;
+            };
+            out.push((h, hdr.hash()));
+        }
+        Ok(HiddenCatchupPlan { heights: out })
+    }
+
+    /// P4-B1-F5 decision 3 + P4-B1-F6 decision 3: prove the fetched
+    /// blocks against the STORED headers' roots and book what they hold:
+    /// every waiting hidden txid they contain, plus every hidden tx that
+    /// pays a watched hash160 (plain P2PKH or the P2PKH prefix of an
+    /// asset script) or spends a watched outpoint — the hidden payments
+    /// the wallet never saw (F6). Both are booked as
+    /// [`LedgerEvent::Mined`] at the stored height and hash; a tx already
+    /// Mined is not applied again. Returns how many txs were confirmed
+    /// on this pass.
+    ///
+    /// * a block that fails [`verify_full_block`] (or a `None` — a silent
+    ///   peer) leaves its height UNfetched: it is retried on another
+    ///   endpoint next pass;
+    /// * a verified block marks its height fetched and applies
+    ///   [`LedgerEvent::Mined`] at the stored height and hash for every
+    ///   waiting hidden txid it contains (plus `own.mined`) and every
+    ///   watched hidden tx it holds;
+    /// * normal-type txs in a fetched block are skipped — the filtered
+    ///   blocks already cover them;
+    /// * a failed check NEVER aborts sync (decision 3) — it only skips the
+    ///   block, and logs the endpoint and height only (rule 8).
+    pub fn apply_hidden_catchup(
+        &mut self,
+        fetched: &[(u64, Hash256, Option<Block>)],
+    ) -> Result<usize, CoreError> {
+        let waiting = self.waiting_hidden()?;
+        let store = self
+            .chain_dir
+            .as_ref()
+            .and_then(|dir| Store::open(dir).ok());
+        let mut confirmed = 0usize;
+        for (height, block_hash, block) in fetched {
+            let stored = match store.as_ref().and_then(|st| st.dat.raw_at(*height)) {
+                Some(raw) => match BlockHeader::decode(&mut Decoder::new(&raw)) {
+                    Ok(hdr) => hdr,
+                    Err(e) => {
+                        eprintln!(
+                            "hidden-catchup: height {height}: undecodable stored header ({e}); will retry"
+                        );
+                        continue;
+                    }
+                },
+                None => {
+                    eprintln!("hidden-catchup: height {height}: no stored header; will retry");
+                    continue;
+                }
+            };
+            let block = match block {
+                Some(b) => b,
+                None => {
+                    eprintln!(
+                        "hidden-catchup: height {height}: no block served (silent peer); will retry"
+                    );
+                    continue;
+                }
+            };
+            match verify_full_block(block, stored.merkle_root) {
+                Ok(()) => {}
+                Err(e) => {
+                    eprintln!("hidden-catchup: height {height}: bad block ({e:?}); will retry");
+                    continue;
+                }
+            }
+            self.hidden_fetched.insert(*height);
+            // F2 invariant: the verified header time lands before `Mined`.
+            self.note_verified_header_time(*height, *block_hash)?;
+            for (id, tx) in &waiting {
+                if block.transactions.iter().any(|t| t.txid() == *id) {
+                    self.apply_ledger(&LedgerEvent::Mined {
+                        tx: tx.clone(),
+                        height: *height,
+                        block_hash: *block_hash,
+                    })?;
+                    self.own.mined(*id);
+                    confirmed += 1;
+                }
+            }
+            // P4-B1-F6 decision 3: hidden txs the wallet does NOT know —
+            // a full block shows what the filtered blocks never did. A
+            // match is booked exactly like a scanned tx (`Mined` at the
+            // stored height and hash); a tx already Mined (an earlier
+            // pass or session) is not applied again.
+            let waiting_ids: HashSet<Txid> = waiting.iter().map(|(id, _)| *id).collect();
+            for t in &block.transactions {
+                // Normal-type txs: the filtered blocks already cover
+                // them; the waiting hidden txs were booked above.
+                if !t.hidden_from_filtered_blocks() || waiting_ids.contains(&t.txid()) {
+                    continue;
+                }
+                if !self.watches(t) {
+                    continue;
+                }
+                let Some(l) = &self.ledger else {
+                    continue;
+                };
+                if matches!(
+                    l.status_of(&t.txid()).map_err(map_ledger)?,
+                    Some(TxStatus::Confirmed | TxStatus::Final)
+                ) {
+                    continue;
+                }
+                self.apply_ledger(&LedgerEvent::Mined {
+                    tx: t.clone(),
+                    height: *height,
+                    block_hash: *block_hash,
+                })?;
+                confirmed += 1;
+            }
+        }
+        Ok(confirmed)
     }
 
     /// An address was used: extend the gap window (spec 13), refresh the
@@ -1600,6 +2117,11 @@ impl SpvRuntime {
                 let id = tx.txid();
                 self.mempool_txs.insert(id, tx.clone());
                 self.own.mark_seen(id, (self.clock)());
+                // P4-B1-F5 decision 2: an incoming hidden tx first seen
+                // here (a relayer, not ours) starts its range at this tip.
+                if tx.hidden_from_filtered_blocks() {
+                    self.hidden_start.entry(id).or_insert(self.tip.height);
+                }
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
             }
             SpvEvent::Locked { txid } => {
@@ -1688,6 +2210,39 @@ impl SpvRuntime {
     }
 
     // -- plumbing ------------------------------------------------------------
+
+    /// Each steady round notes the current tip's verified time in the
+    /// ledger if it isn't recorded yet (P4-B1-F7, decision 2): a `Tip`
+    /// whose stored header wasn't readable at event time (the dat row lags
+    /// the event — F5E's silent no-op) is caught on the next round, which
+    /// retries the store read through the hash-checked `note_verified_header_time`
+    /// (never trust an unverified header).
+    ///
+    /// Once the ledger holds the tip's height the round is a no-op — the
+    /// bounded `ledger.header_times` row ("height:time" pairs, ascending) is
+    /// read straight from the wallet's settings; a missing or unparseable
+    /// value counts as NOT recorded (record, don't skip — the safe
+    /// direction). No chain dir or ledger (standalone runtimes): no-op.
+    pub fn note_tip_time(&mut self) -> Result<(), CoreError> {
+        let already = self.ledger.as_ref().is_some_and(|ledger| {
+            let row = ledger
+                .db()
+                .conn()
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'ledger.header_times'",
+                    params![],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            row.is_some_and(|v| row_heights(&v).contains(&self.tip.height))
+        });
+        if already {
+            return Ok(());
+        }
+        self.note_verified_header_time(self.tip.height, self.tip.hash)
+    }
 
     /// Record the verified header time for `height` in the ledger (P4-B1-F2,
     /// decision 1): read the stored header at that height, and only when its
@@ -1983,7 +2538,11 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
         .with_electrum(rt.cfg.electrum_enabled.then(|| ElectrumConfig {
             servers: rt.cfg.electrum_servers.clone(),
             socks5: rt.cfg.socks5.clone(),
-        })),
+        }))
+        // P4-B1-F5 decision 3: the production full-block fetcher, wired by
+        // `wire_live_side` next to the SPV side (None when the test seams
+        // built the runtime directly).
+        .with_hidden_fetcher(hidden_fetcher_slot()),
     );
     Ok(())
 }
@@ -2144,6 +2703,87 @@ pub fn spv_tick() -> Result<Vec<Txid>, CoreError> {
             .as_mut()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
         spv.tick()
+    })
+}
+
+/// P4-B1-F7 decision 2: the steady-round tip-time retry — note the current
+/// tip's verified time in the ledger if it isn't recorded yet ([`SpvRuntime::note_tip_time`]).
+/// The sync loop runs it once per steady round: a `Tip` whose stored
+/// header lagged the event (a silent no-op at event time) is caught here
+/// on the next round. Best-effort at the call site: a warning, never fatal.
+pub fn spv_note_tip_time() -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.note_tip_time()
+    })
+}
+
+/// The heights a `ledger.header_times` settings value covers (comma-joined
+/// "height:time" pairs, ascending — the ledger's bounded storage row):
+/// unparseable pieces count as covering none, so a changed format degrades
+/// to "record again" (idempotent), never to "skip a needed record".
+fn row_heights(value: &str) -> Vec<u64> {
+    value
+        .split(',')
+        .filter_map(|pair| {
+            pair.split_once(':')
+                .and_then(|(h, _)| h.parse::<u64>().ok())
+        })
+        .collect()
+}
+
+/// P4-B1-F5 decision 3: the hidden-tx confirmation pass — an async step
+/// beside [`spv_on_new_peer`], run by the sync loop after `pump` and
+/// before `tick` (decision 4).
+///
+/// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
+/// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
+/// tail of the scan range), fetches each full block from the wired
+/// fetcher, proves it against the STORED header's root
+/// (`verify_full_block`, F4) and books what it contains
+/// ([`SpvRuntime::apply_hidden_catchup`]). A failed check or a silent
+/// peer leaves that height unfetched — the next pass retries it on
+/// another endpoint; the pass never aborts sync. Returns how many txids
+/// were confirmed on this pass.
+pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
+    let (heights, fetcher) = crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        Ok((
+            spv.plan_hidden_catchup()?.heights,
+            spv.hidden_fetcher.clone(),
+        ))
+    })?;
+    let Some(fetcher) = fetcher else {
+        return Ok(0);
+    };
+    let mut fetched: Vec<(u64, Hash256, Option<Block>)> = Vec::with_capacity(heights.len());
+    for (height, hash) in &heights {
+        match fetcher.fetch(*hash).await {
+            Ok(block) => fetched.push((*height, *hash, Some(block))),
+            Err(e) => {
+                // endpoint + height only (rule 8): the height stays
+                // unfetched, the next pass retries it elsewhere.
+                eprintln!("hidden-catchup: {e} (height {height})");
+            }
+        }
+    }
+    if fetched.is_empty() {
+        return Ok(0);
+    }
+    crate::core::with_runtime(|rt| {
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.apply_hidden_catchup(&fetched)
     })
 }
 

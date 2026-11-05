@@ -203,6 +203,26 @@ impl RawTx {
         (self.version & 0xFFFF) | ((self.tx_type as u32) << 16)
     }
 
+    /// Whether Core excludes this transaction from **every** filtered block
+    /// (`merkleblock`) — even when the peer's bloom filter matches it
+    /// (P4-B1-F4; see `docs/spec/ERRATA.md`).
+    ///
+    /// Raptoreum Core 458a069 `src/merkleblock.cpp:37-49`: `CMerkleBlock` is
+    /// built from a fixed `allowedTxTypes` set `{NORMAL, PROVIDER_REGISTER,
+    /// PROVIDER_UPDATE_SERVICE, PROVIDER_UPDATE_REGISTRAR,
+    /// PROVIDER_UPDATE_REVOKE, COINBASE}` (types 0–5) and marks a tx
+    /// eligible only when `tx.nVersion != 3 || allowedTxTypes.count(nType)`.
+    /// So a version-3 tx of type 6–10 (quorum commitment 6, future 7,
+    /// assets 8–10 — unknown types included) is *silently dropped* from the
+    /// partial tree on every peer, mainnet included; the mempool still
+    /// relays it. An SPV wallet can only learn about such a tx from a full
+    /// block (`rl_spv::sync::TcpSegmentFetcher::fetch_full_block`), never
+    /// from a filtered one.
+    #[must_use]
+    pub const fn hidden_from_filtered_blocks(&self) -> bool {
+        self.version == 3 && self.tx_type > 5
+    }
+
     /// `SHA256d(serialization)` — the txid. Stored bytes are Core's internal
     /// (wire) digest; the display form is reversed (AGENTS.md rule 7).
     pub fn txid(&self) -> Txid {
@@ -600,6 +620,44 @@ mod tests {
             extra_payload: Vec::new(),
         };
         assert_eq!(normal.n32bit_version(), 2);
+    }
+
+    #[test]
+    fn hidden_from_filtered_blocks_only_v3_types_above_coinbase() {
+        // Core merkleblock.cpp:37-49: allowed = {0..5} for v3; every non-v3
+        // tx is always allowed.
+        for t in 0u16..=5 {
+            let tx = RawTx {
+                version: 3,
+                tx_type: t,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            };
+            assert!(!tx.hidden_from_filtered_blocks(), "v3 type {t} is allowed");
+        }
+        for t in [6, 7, 8, 9, 10, 11, 65535] {
+            let tx = RawTx {
+                version: 3,
+                tx_type: t,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            };
+            assert!(tx.hidden_from_filtered_blocks(), "v3 type {t} is hidden");
+        }
+        // A type-7 future on nVersion 2 (a non-special shape) is NOT hidden.
+        let tx = RawTx {
+            version: 2,
+            tx_type: 7,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+        assert!(!tx.hidden_from_filtered_blocks());
     }
 
     #[test]

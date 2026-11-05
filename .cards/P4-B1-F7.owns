@@ -1,0 +1,24 @@
+# P4-B1-F7 — futures: the tip's verified time reaches the ledger every sync
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/header_times.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_futures.rs
+RETRY-NOTES-p4-hidden-tx.md
+.cards/P4-B1-F7.*
+# Predecessor card files riding on this branch until their reviews land on
+# main (the owned-files check diffs merge-base(main, HEAD); same pattern as
+# P4-B1-F5E.owns kept F5's and F4's lists):
+.cards/P4-B1-F4.owns
+.cards/P4-B1-F5.owns
+.cards/P4-B1-F5E.owns
+crates/rl-core/src/core.rs
+crates/rl-core/src/events.rs
+crates/rl-core/src/live.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/merkle.rs
+crates/rl-primitives/src/tx.rs
+crates/rl-spv/src/lib.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/tests/full_block.rs
+docs/spec/ERRATA.md
