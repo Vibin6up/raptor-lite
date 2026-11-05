@@ -1,0 +1,10 @@
+# P4-B1-F6E — futures: an offline-received future shows up on the next sync
+crates/rl-cli/tests/e2e_futures.rs
+crates/rl-spv/src/bin/full_block_probe.rs
+# Predecessor P4-B1-F6 files (merge-base main..HEAD includes F6's diff —
+# F6's review is not on main yet; same pattern as P4-B1-F6.owns)
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/hidden_catchup.rs
+.cards/P4-B1-F6.owns
+RETRY-NOTES-p4-hidden-tx.md
+.cards/P4-B1-F6E.*

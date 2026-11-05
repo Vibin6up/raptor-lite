@@ -16,6 +16,10 @@ Verbs (dispatched by `cargo xtask regtest <verb>` — xtask/src/regtest.rs):
   down                stop runner + all raptoreumd nodes; remove env json
   status              liveness + tip chainlock + quorums + sporks (exit 3 if down)
   mine N              mine N blocks on the faucet
+  settle              bring the ChainLock up to the tip (advance clock + mine a
+                      batch until getbestchainlock == getblockcount; a no-op when
+                      the tip is already chainlocked — completes the pending
+                      quorum/DKG a per-block-mine run may have left un-covered)
   fund ADDR AMT       faucet sends AMT RTM to ADDR (reports IS lock if it gets one)
   mocktime SECS       advance chain time by SECS from the tip on all nodes (0 = real time)
   spork NAME|ID on|off
@@ -111,6 +115,15 @@ REFUSED_RPC_METHODS = {
     "reconsiderblock": "use the `reconsider` verb",
 }
 CONVERGE_TIMEOUT_S = 60
+
+# How many (advance-clock + mine-batch) cycles `settle` will run before
+# giving up. A pending DKG completes within a couple of cycles in regtest
+# (probe: an un-covered tip re-locks after 1-2 cycles), so this cap is far
+# above what a healthy mesh needs; hitting it means a quorum genuinely will
+# not form (dead node / CL spork off) and the caller should surface that.
+SETTLE_MAX_CYCLES = 40
+SETTLE_MINE_PER_CYCLE = 5
+SETTLE_CLOCK_PER_CYCLE = 30
 
 SHUTDOWN = [False]
 
@@ -809,6 +822,55 @@ def cmd_mine(args):
     return 0
 
 
+def _tip_chainlocked(envj):
+    """(tip, chainlock_height|None, gap|None) from the faucet's view."""
+    tip = faucet_rpc(envj, "getblockcount")
+    cl = faucet_rpc(envj, "getbestchainlock")
+    clh = cl.get("height") if isinstance(cl, dict) else cl
+    gap = (tip - clh) if clh is not None else None
+    return tip, clh, gap
+
+
+def cmd_settle(_args):
+    """Bring the env's ChainLock up to the tip (getbestchainlock == getblockcount).
+
+    A plain `mine` keeps the tip chainlocked while the current quorum still
+    covers it, but the e2e files advance the clock per-block (mocktime 3 then
+    mine 1) over hundreds of blocks. When the tip lands beyond the last valid
+    quorum and no new DKG has completed, the tip is NOT chainlocked. The
+    scenario-1 chainlock wait can never form that DKG itself -- it only
+    advances the mocked clock and syncs -- so an uncovered tip stalls it
+    forever ("tip not chainlocked after 30 syncs", P4-T5).
+
+    settle closes that gap at the source: loop (advance the mocked clock,
+    mine a batch, wait for whole-mesh convergence) until a fresh quorum
+    re-covers the tip. It is a no-op when the tip is already chainlocked.
+    It must run in a mode where ChainLocks are on (full or regtest); in
+    mainnet mode the CL spork is off and it hits the cap by design.
+    """
+    envj = require_env_json()
+    addr = faucet_rpc(envj, "getnewaddress")
+    tip, clh, gap = _tip_chainlocked(envj)
+    if clh is not None and clh >= tip:
+        log("settle: tip %s already chainlocked" % tip)
+        print("settle: tip=%s chainlocked" % tip, flush=True)
+        return 0
+    log("settle: tip %s, best chainlock %s (gap %s) -- settling" % (tip, clh, gap))
+    for i in range(SETTLE_MAX_CYCLES):
+        mock_bump(envj, SETTLE_CLOCK_PER_CYCLE)
+        faucet_rpc(envj, "generatetoaddress", SETTLE_MINE_PER_CYCLE, addr)
+        all_nodes_agree(envj, "getbestblockhash", label="settle cycle %d" % i)
+        tip, clh, gap = _tip_chainlocked(envj)
+        if clh is not None and clh >= tip:
+            log("settle: tip %s chainlocked after %d cycle(s)" % (tip, i + 1))
+            print("settle: tip=%s chainlocked after %d cycle(s)" % (tip, i + 1), flush=True)
+            return 0
+    die(
+        "settle: tip %s still not chainlocked after %d cycles "
+        "(best chainlock %s) -- is ChainLock on (full/regtest mode)?" % (tip, SETTLE_MAX_CYCLES, clh)
+    )
+
+
 def cmd_fund(args):
     if len(args) != 2:
         die("usage: fund ADDR AMT")
@@ -1254,6 +1316,7 @@ def main():
         "mine": cmd_mine,
         "fund": cmd_fund,
         "mocktime": cmd_mocktime,
+        "settle": cmd_settle,
         "spork": cmd_spork,
         "mode": cmd_mode,
         "invalidate": cmd_invalidate,
@@ -1267,7 +1330,7 @@ def main():
     fn = table.get(verb)
     if fn is None:
         die(
-            "unknown verb %r (up|down|status|mine|fund|mocktime|spork|mode|invalidate|"
+            "unknown verb %r (up|down|status|mine|settle|fund|mocktime|spork|mode|invalidate|"
             "reconsider|rpc|create-asset|mint-asset|send-asset|e2e)" % verb
         )
     return fn(rest)
