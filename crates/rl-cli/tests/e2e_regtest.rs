@@ -201,6 +201,16 @@ fn mine(n: i64) {
     xtask_ok(&["mine", &n.to_string()]);
 }
 
+/// Settle the harness: bring its ChainLock up to the tip (the `settle` verb
+/// advances the mocked clock + mines a batch until `getbestchainlock` reaches
+/// `getblockcount`; a no-op when the tip is already chainlocked). Unlike
+/// `mocktime` alone, it can complete the pending quorum/DKG, so an tip left
+/// beyond the last valid quorum by an earlier file's per-block mining can be
+/// re-covered (P4-T5).
+fn settle() {
+    xtask_ok(&["settle"]);
+}
+
 // ---------------------------------------------------------------------------
 // CLI plumbing
 
@@ -315,9 +325,24 @@ fn confirmed_sats(dir: &str) -> u64 {
 /// `status` is offline by design — only `sync` drives the live side — so
 /// the tip can only be (re)learned by re-syncing; each poll re-runs the
 /// startup sequence and reads `tip_chainlocked` out of its JSON.
+///
+/// P4-T5: every poll logs its `peers`/`tip`/`tip_chainlocked` so an
+/// in-gate stall is visible in the test output; on failure it dumps the
+/// wallet's peers table plus node0's `getblockcount`/`getbestchainlock`/
+/// `quorum list` and every node's `getpeerinfo` (see
+/// [`dump_chainlock_diagnostics`]) — enough to separate "the node's tip
+/// isn't chainlocked yet" from "the wallet dialed 0 peers".
 fn wait_tip_chainlocked(dir: &str, endpoints: &str) {
-    for _ in 0..30 {
-        mocktime(3);
+    let mut last = String::new();
+    let mut last_stderr = String::new();
+    for it in 0..30 {
+        // Settle the harness before trusting the wallet's report: advancing the
+        // mocked clock alone can never form a new quorum, so a tip left beyond
+        // the last valid quorum by an earlier file's per-block mining would
+        // stall this wait forever. `settle` completes the pending DKG so the
+        // node's tip is chainlocked; it is a no-op (a single RPC check) when
+        // the tip already is (P4-T5).
+        settle();
         let out = cli(&[
             "sync",
             "--data-dir",
@@ -337,13 +362,192 @@ fn wait_tip_chainlocked(dir: &str, endpoints: &str) {
             String::from_utf8_lossy(&out.stderr)
         );
         let v = json_stdout(&out);
-        if v.get("synced") == Some(&Value::Bool(true)) && v["tip_chainlocked"] == Value::Bool(true)
-        {
+        let synced = v.get("synced") == Some(&Value::Bool(true));
+        let peers = v.get("peers").and_then(|p| p.as_u64()).unwrap_or(0);
+        let tip = v
+            .get("tip_height")
+            .and_then(|t| t.as_u64())
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "-".into());
+        let cl = v.get("tip_chainlocked") == Some(&Value::Bool(true));
+        last = v.to_string();
+        // Keep the sync's stderr: it carries the `live: clsig …` height/hash and
+        // the `chainlock verification failed:` reason, so a stall says exactly
+        // which quorum the CLSIG named and why it was rejected (P4-T5).
+        last_stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        eprintln!(
+            "[e2e][chainlock-wait] iter {it}: synced={synced} peers={peers} tip={tip} tip_chainlocked={cl}"
+        );
+        if synced && cl {
             return;
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+    eprintln!("[e2e][chainlock-wait] FAILED after 30 syncs; last sync json: {last}");
+    dump_chainlock_diagnostics(dir, &last_stderr);
     panic!("tip not chainlocked after 30 syncs");
+}
+
+/// P4-T5 diagnostics, run only when [`wait_tip_chainlocked`] gives up.
+/// Captures (best-effort — a failing probe is reported, never panics):
+/// the wallet's `peers` table (banned_until/reason), node0's tip vs
+/// `getbestchainlock` (the discriminator between chainlock-lag and
+/// a dial failure), every node's `getpeerinfo`, and the `rl_env` log tail.
+/// Written to `$TMPDIR/p4-t5-chainlock-diag-<pid>` and mirrored to stderr.
+fn dump_chainlock_diagnostics(dir: &str, last_stderr: &str) {
+    let mut lines: Vec<String> = Vec::new();
+    let env_text = std::fs::read_to_string(env_json_path());
+    // Wallet peers table (endpoint, score, banned_until, reason).
+    let peer_out = cli(&["peers", "--data-dir", dir, "--network", "regtest", "--json"]);
+    lines.push(format!(
+        "wallet peers --json: {}",
+        if peer_out.status.success() {
+            String::from_utf8_lossy(&peer_out.stdout).to_string()
+        } else {
+            format!(
+                "<exit {:?}> {}",
+                peer_out.status.code(),
+                String::from_utf8_lossy(&peer_out.stderr)
+            )
+        }
+    ));
+    if let Ok((nodes, _)) = load_env() {
+        let probe = |n: &Node, method: &str, params: Value| -> String {
+            match rpc(n, method, params) {
+                Ok(v) => format!("{method} => {v}"),
+                Err(e) => format!("{method} => ERR: {e}"),
+            }
+        };
+        lines.push(probe(&nodes[0], "getblockcount", json!([])));
+        lines.push(probe(&nodes[0], "getbestchainlock", json!([])));
+        lines.push(probe(&nodes[0], "quorum", json!(["list"])));
+        for n in &nodes {
+            match rpc(n, "getpeerinfo", json!([])) {
+                Ok(v) => {
+                    if let Some(arr) = v.as_array() {
+                        let addrs: Vec<String> = arr
+                            .iter()
+                            .map(|p| {
+                                format!(
+                                    "{}:{}/relay={}",
+                                    p["addr"],
+                                    p["state"].as_str().unwrap_or("?"),
+                                    p["relay"].as_bool().unwrap_or(false)
+                                )
+                            })
+                            .collect();
+                        lines.push(format!(
+                            "node{}({}) getpeerinfo [{} peers]: {}",
+                            n.idx,
+                            n.role,
+                            arr.len(),
+                            addrs.join(" | ")
+                        ));
+                    } else {
+                        lines.push(format!("node{}({}) getpeerinfo => {v}", n.idx, n.role));
+                    }
+                }
+                Err(e) => lines.push(format!("node{}({}) getpeerinfo ERR: {e}", n.idx, n.role)),
+            }
+        }
+    } else {
+        lines.push("node0: load_env failed".to_string());
+    }
+    // The CLSIG the last sync tried to verify: the `live: clsig height … hash …`
+    // line names the quorum/signer, and `chainlock verification failed: …` gives
+    // the exact rejection reason (NoQuorumSelected = the wallet's quorum set is
+    // stale; DeadlineExceeded = the SML quorum fetch ran out of time). This is
+    // the discriminator Claude's 22:1x note asked for (2026-11-04).
+    if !last_stderr.trim().is_empty() {
+        let live: Vec<String> = last_stderr
+            .lines()
+            .filter(|l| l.contains("clsig") || l.contains("chainlock"))
+            .map(|s| s.to_string())
+            .collect();
+        lines.push("last sync stderr — live CLSIG lines:".to_string());
+        if live.is_empty() {
+            lines.push("(none — the sync produced no chainlock/clsig stderr)".to_string());
+        } else {
+            lines.extend(live);
+        }
+    }
+    // The wallet's own stored quorum set (the §3.9 pool it verifies CLSIGs and
+    // ISDLOCKs against): quorum hash, llmq type, mined height. If the signing
+    // quorum the CLSIG names is absent here, the SPV's set went stale as the
+    // env mined past several LLMQ rotations (P4-T5 lead, 2026-11-04).
+    let mut dbs: Vec<std::path::PathBuf> = Vec::new();
+    collect_chain_sqlite(std::path::Path::new(dir), &mut dbs);
+    if dbs.is_empty() {
+        lines.push("wallet chain.sqlite: none found under the data dir".to_string());
+    }
+    for db in &dbs {
+        let query = "SELECT hex(quorum_hash), llmq_type, height FROM quorums ORDER BY height";
+        match std::process::Command::new("sqlite3")
+            .arg(db)
+            .arg(query)
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                let body = String::from_utf8_lossy(&o.stdout).trim_end().to_string();
+                lines.push(format!(
+                    "wallet quorums in {}:\n{}",
+                    db.display(),
+                    if body.is_empty() {
+                        "(empty quorum table)".to_string()
+                    } else {
+                        body
+                    }
+                ));
+            }
+            Ok(o) => lines.push(format!(
+                "wallet quorums in {}: ERR {:?}\n{}",
+                db.display(),
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr)
+            )),
+            Err(e) => lines.push(format!(
+                "wallet quorums in {}: sqlite3 unavailable: {e}",
+                db.display()
+            )),
+        }
+    }
+    if let Ok(text) = env_text
+        && let Ok(v) = serde_json::from_str::<Value>(&text)
+        && let Some(logfile) = v["log_file"].as_str()
+    {
+        match std::fs::read_to_string(logfile) {
+            Ok(l) => {
+                lines.push("rl_env.log tail:".to_string());
+                let tail: Vec<&str> = l.lines().rev().take(40).collect();
+                lines.extend(tail.iter().rev().map(|s| s.to_string()));
+            }
+            Err(e) => lines.push(format!("rl_env.log ({logfile}): {e}")),
+        }
+    }
+    let joined = lines.join("\n");
+    let diag_path =
+        std::env::temp_dir().join(format!("p4-t5-chainlock-diag-{}", std::process::id()));
+    let _ = std::fs::write(&diag_path, &joined);
+    eprintln!(
+        "[e2e][chainlock-wait] diagnostics -> {}\n{joined}",
+        diag_path.display()
+    );
+}
+
+/// Collect every `chain.sqlite` under `dir` (the wallet's SPV store) so the
+/// diagnostic can read its quorum table regardless of the wallet subdir layout.
+fn collect_chain_sqlite(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_chain_sqlite(&p, out);
+        } else if p.file_name() == Some(std::ffi::OsStr::new("chain.sqlite")) {
+            out.push(p);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -18,6 +18,7 @@ const VERBS: &[&str] = &[
     "down",
     "status",
     "mine",
+    "settle",
     "fund",
     "mocktime",
     "spork",
@@ -31,7 +32,7 @@ const VERBS: &[&str] = &[
     "e2e",
 ];
 
-const VERB_LIST: &str = "up|down|status|mine|fund|mocktime|spork|mode|invalidate|reconsider|\
+const VERB_LIST: &str = "up|down|status|mine|settle|fund|mocktime|spork|mode|invalidate|reconsider|\
 rpc|create-asset|mint-asset|send-asset|e2e";
 
 pub fn run(rest: &[String]) -> Result<(), String> {
