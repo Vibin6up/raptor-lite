@@ -33,8 +33,12 @@
 //! `extra` counts only delivered txs that touch watched material; bloom
 //! false positives are unobservable noise reported under `bloom.fp_observed`,
 //! and every in-range corpus payment matched; entries a bounded scan cannot
-//! see are listed under `details.pre_range_spends`); non-zero on mismatch or
-//! an operational error.
+//! see are listed under `details.pre_range_spends`; and a v3 tx of type > 5 —
+//! hidden from every filtered block by Core (`merkleblock.cpp`), so a P2P
+//! filtered scan structurally cannot deliver it — is listed under
+//! `details.hidden_expected` (txid, height, type) and does not fail the match;
+//! the product covers it with the hidden-tx catch-up / `restore --fast`
+//! (P4-A1-F1)); non-zero on mismatch or an operational error.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -525,6 +529,13 @@ struct HistEntry {
     watched_vouts: Vec<u32>,
     /// (txid, vout) of each input.
     inputs: Vec<(Hash256, u32)>,
+    /// The decoded tx's type. A v3 tx of type > 5 is hidden from every
+    /// filtered block by Core (`merkleblock.cpp`), so a P2P filtered scan
+    /// structurally cannot deliver it — listed under
+    /// `details.hidden_expected`, not `missing` (P4-A1-F1).
+    tx_type: u16,
+    /// `RawTx::hidden_from_filtered_blocks()` of the decoded tx.
+    hidden: bool,
 }
 
 /// Classify the in-range history entries against the watch set:
@@ -555,6 +566,35 @@ fn classify_entries(entries: &[(usize, HistEntry)], oracle: &mut [OracleRec]) {
             oracle[wi].pre_range_spends.push(e.txid);
         }
     }
+}
+
+/// Split the not-yet-delivered expected txids (`pending`) into the genuine
+/// mismatches (`missing`) and the ones a P2P filtered scan *cannot* deliver —
+/// a v3 tx of type > 5, hidden from every filtered block by Core
+/// (`merkleblock.cpp` 37-49, [`RawTx::hidden_from_filtered_blocks`]). A hidden
+/// tx is listed under `details.hidden_expected` (txid, height, type) and does
+/// not fail the match; the product covers it with the hidden-tx catch-up /
+/// `restore --fast` (P4-A1-F1). `hidden` maps each hidden oracle txid to its
+/// `(height, type)`. Returns `(missing, hidden_expected)` in txid order.
+fn split_hidden_missing(
+    pending: &BTreeSet<Hash256>,
+    hidden: &BTreeMap<Hash256, (i64, u16)>,
+) -> (Vec<String>, Vec<serde_json::Value>) {
+    let mut missing = Vec::with_capacity(pending.len());
+    let mut hidden_expected = Vec::new();
+    for txid in pending {
+        match hidden.get(txid) {
+            Some(&(height, ty)) => {
+                hidden_expected.push(serde_json::json!({
+                    "txid": txid.to_display_hex(),
+                    "height": height,
+                    "type": ty,
+                }));
+            }
+            None => missing.push(txid.to_display_hex()),
+        }
+    }
+    (missing, hidden_expected)
 }
 
 /// Operational error carrying a human-readable message.
@@ -761,7 +801,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
 
     // ---- Phase 1 (async): oracle records + the P2P header segment --------
     let rt = tokio::runtime::Runtime::new()?;
-    let (anchor, terminus, oracle, headers, ep_used) = rt.block_on(async {
+    let (anchor, terminus, oracle, headers, ep_used, hidden_oracle) = rt.block_on(async {
         let (host, port) = oracle_host_port(&args)[0];
         let (host2, port2) = oracle_host_port(&args)[1];
         let (host, port, client0) = match ElectrumClient::connect(host, port).await {
@@ -857,6 +897,8 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                         height: hi,
                         watched_vouts,
                         inputs,
+                        tx_type: tx.tx_type,
+                        hidden: tx.hidden_from_filtered_blocks(),
                     },
                 ));
             }
@@ -868,6 +910,15 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             });
         }
         classify_entries(&entries, &mut oracle);
+        // Hidden-from-filtered-blocks txs the oracle fetched (a v3 tx of type
+        // > 5): Core drops them from every filtered block, so the P2P scan can
+        // never deliver them. Mapped here (txid -> height, type) so the match
+        // lists them as hidden_expected rather than missing (P4-A1-F1).
+        let hidden_oracle: BTreeMap<Hash256, (i64, u16)> = entries
+            .iter()
+            .filter(|(_, e)| e.hidden)
+            .map(|(_, e)| (e.txid, (e.height, e.tx_type)))
+            .collect();
         for (wi, o) in oracle.iter().enumerate() {
             eprintln!(
                 "[probe] {} expected={} pre_range_spends={}",
@@ -900,7 +951,14 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             }
         }
         let headers = segment.ok_or("no seed returned the header segment")?;
-        Ok::<_, Box<dyn std::error::Error>>((anchor, terminus, oracle, headers, ep_used))
+        Ok::<_, Box<dyn std::error::Error>>((
+            anchor,
+            terminus,
+            oracle,
+            headers,
+            ep_used,
+            hidden_oracle,
+        ))
     })?;
     drop(rt);
 
@@ -1043,10 +1101,22 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let decoys: usize = load.shares.iter().map(|s| s.decoys.len()).sum();
 
     // ---- Match against the oracles ---------------------------------------
+    // `hidden_expected`: oracle-expected txs the scan never delivered because
+    // they are hidden from every filtered block (a v3 tx of type > 5 — Core
+    // drops them from `CMerkleBlock`'s allowed set). A P2P filtered scan
+    // structurally cannot deliver them; the product covers them with the
+    // hidden-tx catch-up / `restore --fast`. Listed, not a mismatch (P4-A1-F1).
     // `missing`: the classified in-range history entries (paying +
-    // second-pass spends) the scan never delivered — the sink's `pending`
-    // set (expected minus delivered), still in txid order.
-    let missing: Vec<String> = sink.pending.iter().map(|t| t.to_display_hex()).collect();
+    // second-pass spends) the scan never delivered for any other reason — the
+    // sink's `pending` set (expected minus delivered) minus the hidden ones,
+    // still in txid order.
+    let (missing, hidden_expected) = split_hidden_missing(&sink.pending, &hidden_oracle);
+    for h in &hidden_expected {
+        eprintln!(
+            "[probe] hidden-from-filtered-blocks: v3 type {} @ h{} {} expected missing from the P2P scan (Core drops it from every filtered block; ElectrumX catch-up / restore --fast covers it)",
+            h["type"], h["height"], h["txid"]
+        );
+    }
     // `extra`: delivered txids that touch watched material yet the oracle
     // never expected — phantom payments/spends. Bloom false positives
     // (delivered txs that reference no watched output at all) are
@@ -1213,6 +1283,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>(),
             "missing_from_scan": missing,
             "extra_in_scan": extra,
+            "hidden_expected": hidden_expected,
             "unmatched_payments": unmatched_payments,
             "fp_txs": fp_txs,
             "warnings": warnings,
@@ -1220,4 +1291,59 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         },
     });
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The actual failing tx from A1-4's live run (S2 run 2's future: 1 RTM to
+    // /0/8, change to /1/6) — a v3 type-7 (future) tx at h1466251.
+    const HIDDEN_HEX: &str = "8d17616744fc3e1f3ac4b93693806630739c0898882345bd356da65141ca9c07";
+    // A normal v1 (type 0) txid: never hidden.
+    const V1_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+
+    #[test]
+    fn missing_v3_type7_is_hidden_expected_not_a_mismatch() {
+        // A missing v3 type-7 (future) tx is hidden from every filtered block:
+        // it lands in hidden_expected (txid, height, type), and `missing` stays
+        // empty — so electrum_match is unaffected by it.
+        let pending = BTreeSet::from([Hash256::from_display_hex(HIDDEN_HEX).unwrap()]);
+        let hidden = BTreeMap::from([(
+            Hash256::from_display_hex(HIDDEN_HEX).unwrap(),
+            (1466251i64, 7u16),
+        )]);
+        let (missing, hidden_expected) = split_hidden_missing(&pending, &hidden);
+        assert!(missing.is_empty(), "a hidden tx must not be a mismatch");
+        assert_eq!(hidden_expected.len(), 1);
+        assert_eq!(hidden_expected[0]["txid"], HIDDEN_HEX);
+        assert_eq!(hidden_expected[0]["height"], 1466251);
+        assert_eq!(hidden_expected[0]["type"], 7);
+    }
+
+    #[test]
+    fn missing_v1_tx_is_still_a_mismatch() {
+        // A missing v1 (type 0) tx is NOT hidden: it is a genuine mismatch —
+        // it stays in `missing`, and hidden_expected stays empty.
+        let pending = BTreeSet::from([Hash256::from_display_hex(V1_HEX).unwrap()]);
+        let hidden: BTreeMap<Hash256, (i64, u16)> = BTreeMap::new();
+        let (missing, hidden_expected) = split_hidden_missing(&pending, &hidden);
+        assert_eq!(missing, vec![V1_HEX]);
+        assert!(hidden_expected.is_empty());
+    }
+
+    #[test]
+    fn mixed_pending_splits_hidden_and_mismatch() {
+        // One hidden (v3 t7) plus one normal (v1) missing tx: hidden_expected
+        // gets the former, missing keeps the latter.
+        let hidden_txid = Hash256::from_display_hex(HIDDEN_HEX).unwrap();
+        let v1_txid = Hash256::from_display_hex(V1_HEX).unwrap();
+        let pending = BTreeSet::from([hidden_txid, v1_txid]);
+        let hidden = BTreeMap::from([(hidden_txid, (1466251i64, 7u16))]);
+        let (missing, hidden_expected) = split_hidden_missing(&pending, &hidden);
+        assert_eq!(missing, vec![V1_HEX]);
+        assert_eq!(hidden_expected.len(), 1);
+        assert_eq!(hidden_expected[0]["txid"], HIDDEN_HEX);
+        assert_eq!(hidden_expected[0]["type"], 7);
+    }
 }

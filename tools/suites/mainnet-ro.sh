@@ -750,6 +750,10 @@ section_watch() {
     W_MISS=$(jq -r '.details.missing_from_scan | length' "$REPORT" 2>/dev/null)    
     W_EXTRA=$(jq -r '.details.extra_in_scan | length' "$REPORT" 2>/dev/null)    
     W_UNM=$(jq -r '.details.unmatched_payments | length' "$REPORT" 2>/dev/null)    
+    # Hidden-type txs (v3 type>5) the oracle lists but a P2P filtered scan can
+    # never deliver (Core drops them from every filtered block); expected missing,
+    # not a mismatch (P4-A1-F1).
+    W_HIDDEN=$(jq -r '.details.hidden_expected | length' "$REPORT" 2>/dev/null)
 
     W_RC=0    
     W_FIELDS="\"electrum_match\":${W_MATCH:-false}"    
@@ -758,6 +762,7 @@ section_watch() {
     [ -n "$W_BAL" ] && W_FIELDS="$W_FIELDS,\"balance_sats\":$W_BAL"    
     [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"ms\":$W_MS"    
     [ -n "$W_EP" ] && W_FIELDS="$W_FIELDS,\"electrum\":\"$W_EP\""    
+    [ -n "$W_HIDDEN" ] && W_FIELDS="$W_FIELDS,\"hidden_expected\":$W_HIDDEN"
 
     if [ "$W_MATCH" != "true" ] || [ "$W_ADS" != "$CORPUS_ADS" ]; then    
         W_RC=1    
@@ -779,6 +784,9 @@ section_watch() {
                 "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
         fi    
     fi    
+    if [ "${W_HIDDEN:-0}" -gt 0 ]; then
+        printf '%s: watch: %s hidden-type tx(s) (v3 type>5) expected missing from the P2P scan (Core drops them from every filtered block; ElectrumX catch-up / restore --fast covers them)' "$SUITE" "$W_HIDDEN"
+    fi
     else
         # --only fast_restore: the fast_restore section compares against
         # the birthday P2P reference below, not the corpus scan — skip
@@ -1054,7 +1062,11 @@ section_fast_restore() {
     # electrum_match true, delivered-minus-FP equals the oracle's.
     FR_REF_FOUND=$(jq -r '.txs_found // 0' "$BIRTH_OUT")
     FR_REF_FP=$(jq -r '.bloom.fp_observed // 0' "$BIRTH_OUT")
-    FR_REF_TXS=$(( FR_REF_FOUND - FR_REF_FP ))
+    # Hidden-type txs the scan structurally cannot deliver (Core drops a
+    # v3 type>5 tx from every filtered block); the fast restore includes
+    # them, so its history rows equal real + hidden (P4-A1-F1).
+    FR_REF_HIDDEN=$(jq -r '.details.hidden_expected | length' "$BIRTH_OUT")
+    FR_REF_TXS=$(( FR_REF_FOUND - FR_REF_FP + FR_REF_HIDDEN ))
     FR_REF_FROM=$(jq -r '.details.range.from // empty' "$BIRTH_OUT")
 
     FR_DIR=$(mktemp -d "$FR_BASE/fast-restore.XXXXXX") || fail_top "mktemp for the fast-restore dir failed"
@@ -1113,11 +1125,11 @@ section_fast_restore() {
         printf '%s: fast_restore: FAIL — fast restore disagrees with the section-6 P2P scan:\n' "$SUITE" >&2
         printf '  fast view: balance %s sats, %s history row(s), min height %s, restore %s ms\n' \
             "$FR_BAL" "$FR_N" "${FR_MIN:-none}" "$FR_MS" >&2
-        printf '  p2p view : balance %s sats, %s real tx(s) (%s found, %s bloom FP), scanned from height %s (section-6 birthday restore)\n' \
-            "$FR_REF_BAL" "$FR_REF_TXS" "$FR_REF_FOUND" "$FR_REF_FP" "$FR_REF_FROM" >&2
+        printf '  p2p view : balance %s sats, %s real+hidden tx(s) (%s found, %s bloom FP, %s hidden), scanned from height %s (section-6 birthday restore)\n' \
+            "$FR_REF_BAL" "$FR_REF_TXS" "$FR_REF_FOUND" "$FR_REF_FP" "$FR_REF_HIDDEN" "$FR_REF_FROM" >&2
         printf '%s' "$FR_HIST_JSON" | jq -r '.transactions[:20][] | "    height=\(.height) net_sats=\(.net_sats) txid=\(.txid)"' >&2
         section_summary "fast_restore" "FAIL" \
-            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"min_height\":${FR_MIN:-null},\"ref_balance_sats\":$FR_REF_BAL,\"ref_txs\":$FR_REF_TXS,\"ref_fp\":$FR_REF_FP,\"ref_from\":$FR_REF_FROM,\"fail\":\"disagreement\"}"
+            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"min_height\":${FR_MIN:-null},\"ref_balance_sats\":$FR_REF_BAL,\"ref_txs\":$FR_REF_TXS,\"ref_fp\":$FR_REF_FP,\"ref_hidden\":$FR_REF_HIDDEN,\"ref_from\":$FR_REF_FROM,\"fail\":\"disagreement\"}"
         return 1
     fi
 
@@ -1164,6 +1176,10 @@ selftest_fast_restore() {
         > "$ST/hist.json"
     printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"d","height":1464400,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
         > "$ST/hist4.json"
+    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000},"hidden_expected":[{"txid":"8d17616744fc3e1f3ac4b93693806630739c0898882345bd356da65141ca9c07","height":1466251,"type":7}]}}' \
+        > "$ST/birth_hidden.json"
+    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"h","height":1464500,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
+        > "$ST/hist_hidden.json"
 
     cat > "$ST/rl-cli" <<'STUB'
 #!/usr/bin/env python3
@@ -1303,11 +1319,34 @@ STUB
     st_ok "count disagreement (fp arithmetic) -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
     STUB_HIST_FILE="$ST/hist.json"
 
+    # 9. hidden-tx arithmetic: P2P reference has 1 hidden tx (found 5 - FP 2 +
+    #    hidden 1 = 4); a 4-row fast-restore history matches -> PASS (a
+    #    regression dropping the +hidden term would fail this case)
+    FR_WORK="$ST/c9"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$FR_WORK/"
+    cp "$ST/birth_hidden.json" "$FR_WORK/birth.out"
+    cp "$ST/hist_hidden.json" "$FR_WORK/hist.json"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "hidden-tx count (match) -> PASS" "$?" 0 '"status":"PASS"' "$FR_WORK/out"
+
+    # 10. hidden-tx short: same reference (4 expected) but a 3-row history ->
+    #     the missing hidden tx is a disagreement -> FAIL
+    FR_WORK="$ST/c10"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$FR_WORK/"
+    cp "$ST/birth_hidden.json" "$FR_WORK/birth.out"
+    cp "$ST/hist.json" "$FR_WORK/hist.json"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "hidden-tx count (short) -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
+    STUB_HIST_FILE="$ST/hist.json"
     if [ "$FR_FAILS" -gt 0 ]; then
         printf '%s: selftest: FAIL — %s check(s) failed\n' "$SUITE" "$FR_FAILS" >&2
         return 1
     fi
-    printf '%s: selftest: PASS — fast_restore section (8 cases: match, balance disagreement, count disagreement (fp arithmetic), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
+    printf '%s: selftest: PASS — fast_restore section (10 cases: match, balance disagreement, count disagreement (fp arithmetic), hidden-tx count (match + short), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
     return 0
 }
 
