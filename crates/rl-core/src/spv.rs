@@ -1756,6 +1756,19 @@ impl SpvRuntime {
     /// persisted `scanned_height` at the fork, as the startup Headers
     /// phase does (P3-B4-10): the invalidated range is re-scanned on the
     /// next scan instead of staying booked above the fork.
+    ///
+    /// P4-A4-F2: a fork found in THIS round is special — the side's scan
+    /// step (step 2 of its pump) already left from the old resume point
+    /// before the runtime saw the `Reorg` and could cap, so the
+    /// new-branch range above the fork is still unscanned when the round
+    /// ends. The runtime therefore runs the scan step once more from the
+    /// capped frontier (`fork + 1`) before returning: one round
+    /// converges, so a plain `sync` (startup + one pump) books the
+    /// branch's txs without waiting for the next sync (`--follow` would
+    /// heal on the next 5 s tick instead). Once, never a loop — a
+    /// withheld payment or a deeper fork leaves the capped resume point
+    /// for the next round's normal resume (the older point re-scans, it
+    /// never skips).
     pub fn pump(&mut self) -> Result<(), CoreError> {
         let prev_tip = self.tip.height;
         let mut fork_at: Option<u64> = None;
@@ -1770,6 +1783,34 @@ impl SpvRuntime {
         let fork_at = fork_at.or(self.reorg_fork.take());
         if let Some(f) = fork_at {
             self.cap_scanned_height(f);
+            // P4-A4-F2: the fork landed in step 1, but the side's scan
+            // step already ran from the pre-cap point inside the same
+            // `side.pump()` call — cap the resume point AND close the
+            // gap in this round (see the doc above). An empty watch set
+            // means step 2 itself ran no scan — nothing to rescan.
+            let watch = self.watch().clone();
+            if !watch.is_empty() {
+                match self.side.scan(&watch, f.saturating_add(1)) {
+                    Ok(ph) => {
+                        // The same resume persistence as the side's scan
+                        // step: below the lowest withheld height when a
+                        // payment was withheld, at the scanned tip
+                        // otherwise.
+                        let resume = match ph.withheld.iter().map(|(_, h)| *h).min() {
+                            Some(h) => ph.scanned.min(h.saturating_sub(1)),
+                            None => ph.scanned,
+                        };
+                        self.persist_scanned_height(resume);
+                        for ev in ph.events {
+                            self.on_event(ev)?;
+                        }
+                    }
+                    Err(e) => eprintln!(
+                        "spv: mid-round fork rescan from {} failed: {e} (the capped resume point stays — the next round re-asks)",
+                        f.saturating_add(1)
+                    ),
+                }
+            }
         } else if self.tip.height < prev_tip {
             self.cap_scanned_height(self.tip.height);
         }

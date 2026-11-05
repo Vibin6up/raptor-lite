@@ -987,3 +987,379 @@ fn same_tip_with_a_newer_chainlock_updates_the_lock_without_reorging() {
         "no reorg → the scan resume point is not capped"
     );
 }
+
+// ---------------------------------------------------------------------------
+// P4-A4-F2: a fork found mid-round is rescanned in the same round
+// ---------------------------------------------------------------------------
+
+/// A scripted side emulating `LiveSide`'s three-step pump: step 1
+/// delivers the canned events (a fork round reports `Reorg` before
+/// `Tip`, P3-B4-10 order), step 2 scans from the persisted resume point
+/// (`resume + 1`), step 3 is an empty mempool step. `scan` counts every
+/// call — the runtime's mid-round rescan (P4-A4-F2) shows up there too,
+/// so a no-fork round can assert "scans exactly once". Branch txs are
+/// reported only once the side has found the fork (before it, the old
+/// chain still holds the tip).
+#[derive(Clone)]
+struct ForkSide {
+    /// The tip `headers()` reports during startup (the old chain's tip).
+    old_tip: u64,
+    old_tip_hash: Hash256,
+    /// Step 1's events, as `pump` delivers them: a fork round is
+    /// `Reorg` + `Tip`; a no-fork round is `Tip` only.
+    step1: Vec<SpvEvent>,
+    /// Wallet txs the new branch carries: (tx, height, confirming block
+    /// hash).
+    branch_txs: Vec<(RawTx, u64, Hash256)>,
+    /// The scan target once the fork is known: the new tip's height.
+    new_tip: u64,
+    /// The scan resume point step 2 starts from (the persisted
+    /// `scanned_height` the fork invalidates).
+    resume: u64,
+    /// Every scan call — step 2's own included; the runtime's rescan is
+    /// one on top.
+    scan_calls: Arc<AtomicU32>,
+    /// The last scan's start height (the rescan must leave `fork + 1`).
+    last_start: Arc<Mutex<Option<u64>>>,
+    /// Set when `pump` runs step 1 — from then on `scan` reports the
+    /// branch txs (the old chain held the tip until the fork).
+    forked: Arc<AtomicBool>,
+}
+
+impl SpvSide for ForkSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: self.old_tip,
+            hash: self.old_tip_hash,
+            pow_verified_through: self.old_tip,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip - 8)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: Some(40),
+            live: true,
+        })
+    }
+
+    fn scan(&self, _watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        self.scan_calls.fetch_add(1, Ordering::SeqCst);
+        *self.last_start.lock().unwrap() = Some(start);
+        let forked = self.forked.load(Ordering::SeqCst);
+        let events = self
+            .branch_txs
+            .iter()
+            .filter(|(_, h, _)| forked && *h >= start && *h <= self.new_tip)
+            .map(|(tx, h, bh)| SpvEvent::ScanTx {
+                tx: tx.clone(),
+                height: *h,
+                block_hash: *bh,
+            })
+            .collect();
+        let scanned = if forked { self.new_tip } else { self.old_tip };
+        Ok(ScanPhase {
+            scanned,
+            events,
+            withheld: Vec::new(),
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        // Step 1: the header-phase events (a fork round reports `Reorg`
+        // before `Tip`).
+        self.forked.store(true, Ordering::SeqCst);
+        let mut events = self.step1.clone();
+        // Step 2: scan from the persisted resume point — in a fork round
+        // that is the PRE-CAP point: the runtime only learns about the
+        // fork when this call returns, so the range above the fork the
+        // scan skipped is P4-A4-F2's gap.
+        if let Ok(ph) = self.scan(&WatchSet::default(), self.resume.saturating_add(1)) {
+            events.extend(ph.events);
+        }
+        // Step 3: the empty mempool step.
+        events
+    }
+
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// P4-A4-F2 scenario: a header store holding blocks 0..=42 (base record
+/// 0), a wallet whose PREVIOUS process scanned to 42 and holds a payment
+/// mined at 41, plus the block hashes 40 (the fork point) and 42 (the
+/// current tip). Returns the data dir, the header-store dir, h40, h42,
+/// the mined payment's txid, the ledger path, the wallet-db path, and
+/// the old-chain payee.
+fn a4f2_setup(
+    tag: &str,
+) -> (
+    PathBuf,
+    PathBuf,
+    Hash256,
+    Hash256,
+    Txid,
+    PathBuf,
+    PathBuf,
+    Hash160,
+) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-a4f2-{tag}-{ts}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let chain_dir = dir.join("headers");
+    std::fs::create_dir_all(&chain_dir).unwrap();
+    let (h40, h42) = {
+        let mut store = Store::open_cold(&chain_dir, 0).expect("store opens cold");
+        let hs = build_chain(&mut store, BlockHash::ZERO, 43, 100);
+        store.close().expect("chain flushes");
+        (hs[40], hs[42])
+    };
+
+    let ledger_path = dir.join("ledger.sqlite");
+    Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+    let db_path = dir.join("wallet.sqlite");
+    {
+        let db = rl_store::WalletDb::create(&db_path).unwrap();
+        db.settings_set("scanned_height", "42").unwrap();
+    }
+
+    let payee = Hash160::from_stored([0x51; 20]);
+    let tx = pay_tx(&payee, 0x51);
+    {
+        let mut l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+        let addr = Address::p2pkh(payee).display(&Params::REGTEST);
+        l.db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr],
+            )
+            .unwrap();
+        l.apply(&LedgerEvent::Mined {
+            tx: tx.clone(),
+            height: 41,
+            block_hash: Hash256::of(&[0x51; 32]),
+        })
+        .unwrap();
+    }
+    let txid = tx.txid();
+    (dir, chain_dir, h40, h42, txid, ledger_path, db_path, payee)
+}
+
+/// P4-A4-F2: the side finds a real fork in the pump's step 1 and the new
+/// branch carries a wallet tx at a height the side's own scan step (step
+/// 2) never visits — it left from the pre-cap point before the runtime
+/// saw the `Reorg` and capped the resume point. The runtime must run the
+/// scan step once more from the capped frontier in the SAME round: a
+/// plain `sync` (startup + one pump) has no next round to pick the range
+/// up, while `--follow` would heal on the next 5 s tick.
+#[test]
+fn fork_found_mid_round_is_rescanned_in_the_same_round() {
+    let (_dir, chain_dir, h40, h42, a_txid, ledger_path, db_path, _payee_a) = a4f2_setup("fork");
+
+    // The side's step 1 will follow the fork: the old tail truncates
+    // below 41 and the new branch runs 41..=44. Precompute its hashes so
+    // the side can be built before the store switches — the switch
+    // happens AFTER startup, the real sequence (a started process finds
+    // the fork in its next pump).
+    let (n42, n44) = {
+        let mut cur = h40;
+        let mut hs = Vec::new();
+        for i in 0..4u64 {
+            let h = synth_header(cur, 900 + i);
+            hs.push(h.hash());
+            cur = h.hash();
+        }
+        (hs[1], hs[3])
+    };
+
+    // Wallet tx B rides the new branch at 42 — inside (40, 42], the
+    // range above the fork the pre-cap scan never sees.
+    let payee_b = Hash160::from_stored([0x52; 20]);
+    let b_tx = pay_tx(&payee_b, 0x52);
+    let b_txid = b_tx.txid();
+    {
+        let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+        let addr = Address::p2pkh(payee_b).display(&Params::REGTEST);
+        l.db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr],
+            )
+            .unwrap();
+    }
+
+    let side = Arc::new(ForkSide {
+        old_tip: 42,
+        old_tip_hash: h42,
+        step1: vec![
+            SpvEvent::Reorg { fork_height: 40 },
+            SpvEvent::Tip {
+                height: 44,
+                hash: n44,
+                pow_verified_through: 44,
+                chainlocked_height: Some(40),
+            },
+        ],
+        branch_txs: vec![(b_tx, 42, n42)],
+        new_tip: 44,
+        resume: 42,
+        scan_calls: Arc::new(AtomicU32::new(0)),
+        last_start: Arc::new(Mutex::new(None)),
+        forked: Arc::new(AtomicBool::new(false)),
+    });
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(Ledger::open(&ledger_path, Params::REGTEST).unwrap()),
+    )
+    .with_wallet_db(Some(db_path.clone()))
+    .with_chain_dir(chain_dir.clone());
+    rt.startup(&WatchedWallet(payee_b))
+        .expect("startup reaches steady state");
+    while let Ok(_ev) = ev_rx.try_recv() {} // startup noise
+    side.scan_calls.store(0, Ordering::SeqCst); // count the round's scans only
+
+    // The side's step 1 follows the fork (what `net.headers()` does
+    // inside `LiveSide::pump`): truncate the old tail, append the branch.
+    // Then ONE round.
+    {
+        let mut store = Store::open(&chain_dir).expect("store reopens");
+        store.truncate_below(41).expect("the old tail truncates");
+        let hs = build_chain(&mut store, h40, 4, 900);
+        assert_eq!(hs[1], n42, "the branch matches the precomputed hashes");
+        assert_eq!(hs[3], n44, "the branch tip matches the precomputed hash");
+        store.close().expect("the branch flushes");
+    }
+    rt.pump().expect("the fork round completes");
+
+    // The scan step ran TWICE: the side's own step 2 (from the pre-cap
+    // point 43 — blind to the branch range) plus the runtime's rescan
+    // from the capped frontier 41. Dropping the rescan fails this and
+    // the booking below (the card's mutation).
+    assert_eq!(
+        side.scan_calls.load(Ordering::SeqCst),
+        2,
+        "one round converges: the fork range is rescanned in the same round"
+    );
+    assert_eq!(
+        *side.last_start.lock().unwrap(),
+        Some(41),
+        "the rescan leaves the capped frontier (fork + 1)"
+    );
+
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&b_txid).unwrap(),
+        Some(TxStatus::Confirmed),
+        "the branch tx is booked from the new branch after ONE round"
+    );
+    assert_eq!(
+        l.status_of(&a_txid).unwrap(),
+        Some(TxStatus::Pending),
+        "the orphaned row rolls back to Pending"
+    );
+    drop(l);
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("44"),
+        "the resume point reaches the new tip"
+    );
+    assert_eq!(rt.tip().height, 44, "the tip is the new branch's");
+}
+
+/// P4-A4-F2 guard: a round with no fork must not trigger the rescan —
+/// the scan step runs exactly once (the side's own step 2), no row rolls
+/// back, and the confirmed payment survives the extension.
+#[test]
+fn a_round_with_no_fork_scans_exactly_once() {
+    let (_dir, chain_dir, _h40, h42, a_txid, ledger_path, db_path, payee_a) = a4f2_setup("nofork");
+
+    // An ordinary extension: block 43 on top of the stored tip
+    // (precomputed; the store catches up after startup, like F1's
+    // extension round).
+    let h43 = synth_header(h42, 900).hash();
+
+    let side = Arc::new(ForkSide {
+        old_tip: 42,
+        old_tip_hash: h42,
+        step1: vec![SpvEvent::Tip {
+            height: 43,
+            hash: h43,
+            pow_verified_through: 43,
+            chainlocked_height: Some(40),
+        }],
+        branch_txs: Vec::new(),
+        new_tip: 43,
+        resume: 42,
+        scan_calls: Arc::new(AtomicU32::new(0)),
+        last_start: Arc::new(Mutex::new(None)),
+        forked: Arc::new(AtomicBool::new(false)),
+    });
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(Ledger::open(&ledger_path, Params::REGTEST).unwrap()),
+    )
+    .with_wallet_db(Some(db_path.clone()))
+    .with_chain_dir(chain_dir.clone());
+    rt.startup(&WatchedWallet(payee_a))
+        .expect("startup reaches steady state");
+    while let Ok(_ev) = ev_rx.try_recv() {} // startup noise
+    side.scan_calls.store(0, Ordering::SeqCst);
+
+    {
+        let mut store = Store::open(&chain_dir).expect("store reopens");
+        let hs = build_chain(&mut store, h42, 1, 900);
+        assert_eq!(hs[0], h43, "the extension matches the precomputed hash");
+        store.close().expect("the extension flushes");
+    }
+    rt.pump().expect("the extension round completes");
+
+    assert_eq!(
+        side.scan_calls.load(Ordering::SeqCst),
+        1,
+        "a no-fork round scans exactly once — the rescan is fork-gated"
+    );
+    let mut rolled = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if matches!(ev, Event::TxChanged(_)) {
+            rolled = true;
+        }
+    }
+    assert!(!rolled, "an extension must not roll any row back");
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&a_txid).unwrap(),
+        Some(TxStatus::Confirmed),
+        "the confirmed row survives the extension"
+    );
+}
