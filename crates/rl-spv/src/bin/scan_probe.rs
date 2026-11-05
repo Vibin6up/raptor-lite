@@ -11,7 +11,10 @@
 //!                       {"block_hash":(display hex), "vout":N,
 //!                        "value_satoshi":N}]}]}
 //!   --addresses FILE    one address per line (no corpus payments)
-//!   --xpub X            account xpub; derives external chain /0/i for i < --gap
+//!   --xpub X            account xpub; derives both chains, /0/i and /1/i,
+//!                       for i < --gap (the same address set rl-cli restore
+//!                       --xpub builds, so a wallet with change on /1/i
+//!                       compares equal — P4-A1-4)
 //!   --gap N             derivation limit for --xpub (default 20)
 //!   --from H            first height to scan (required)
 //!   --to H              last height inclusive (default: peer tip)
@@ -299,12 +302,20 @@ fn build_watched(a: &Args) -> Result<Vec<Watched>, Box<dyn std::error::Error>> {
     if let Some(x) = &a.xpub {
         let xpub = x.parse::<Xpub>()?;
         let secp = Secp256k1::new();
-        for i in 0..a.gap {
-            let path: DerivationPath = format!("0/{i}").parse()?;
-            let child = xpub.derive_pub(&secp, &path)?;
-            let h = Hash160::of(&child.public_key.serialize());
-            let addr = Address::p2pkh(h).display(&params);
-            out.push(watch_one(&addr, Vec::new(), &params)?);
+        // Both chains — external /0/i and change /1/i, the gap window on
+        // each: the same address set `rl-cli restore --xpub` builds (the
+        // full account). Deriving the external chain alone would miss the
+        // change a send to a fresh /1/i address landed on, so a wallet
+        // with change could never compare equal to its own restore (the
+        // P4-A1-4 disagreement run 2 hit).
+        for chain in 0..2 {
+            for i in 0..a.gap {
+                let path: DerivationPath = format!("{chain}/{i}").parse()?;
+                let child = xpub.derive_pub(&secp, &path)?;
+                let h = Hash160::of(&child.public_key.serialize());
+                let addr = Address::p2pkh(h).display(&params);
+                out.push(watch_one(&addr, Vec::new(), &params)?);
+            }
         }
     }
     if out.is_empty() {
