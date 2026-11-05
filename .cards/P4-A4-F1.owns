@@ -1,0 +1,16 @@
+# P4-A4-F1 — a same-chain tip is never a reorg: plain `sync` keeps the ledger
+# Shared-branch group (p4-follow: A4-1 + A4-2 + this card): the gate diffs the
+# whole branch vs main, so this card's owns is the lane's superset (P4-A4-2
+# precedent).
+
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/spv_startup.rs
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/chain_forks.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/follow_regtest.rs
+RETRY-NOTES-p4-follow.md
+.cards/P4-A4-1.*
+.cards/P4-A4-2.*
+.cards/P4-A4-F1.*

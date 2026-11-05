@@ -22,7 +22,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -60,6 +60,9 @@ struct FakeSide {
     forked_at: Option<u64>,
     tip: u64,
     pow_verified_through: u64,
+    /// The tip's hash (`headers()` reports it; defaults keep the pre-P4-A4-F1
+    /// constant for every existing test).
+    tip_hash: Hash256,
     chainlocked: Option<u64>,
     agreed: bool,
     peers: usize,
@@ -74,6 +77,7 @@ impl Default for FakeSide {
             forked_at: None,
             tip: 42,
             pow_verified_through: 42,
+            tip_hash: Hash256::of(&[7u8; 32]),
             chainlocked: Some(40),
             agreed: true,
             peers: 3,
@@ -89,7 +93,7 @@ impl SpvSide for FakeSide {
         std::thread::sleep(Duration::from_millis(1500));
         Ok(HeaderPhase {
             tip: self.tip,
-            hash: Hash256::of(&[7u8; 32]),
+            hash: self.tip_hash,
             pow_verified_through: self.pow_verified_through,
             forked_at: self.forked_at,
             peers: self.peers,
@@ -707,4 +711,279 @@ fn startup_withheld_payment_caps_the_persisted_resume_point() {
         }
     }
     assert_eq!(warned, 1, "exactly one warning per withheld txid");
+}
+
+// ---------------------------------------------------------------------------
+// P4-A4-F1: a same-chain tip is never a reorg — plain `sync` keeps the ledger
+// ---------------------------------------------------------------------------
+
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_spv::store::Store;
+
+/// Synthetic header (A4-2's shape): the nonce drives both the merkle root
+/// and the nonce field, so distinct nonces give distinct hashes; the prev
+/// link is what the store verifies.
+fn synth_header(prev: BlockHash, nonce: u64) -> BlockHeader {
+    BlockHeader {
+        version: 4,
+        prev_block: prev,
+        merkle_root: Hash256::of(&nonce.to_le_bytes()),
+        time: 1_700_000_000,
+        bits: 0x2000_1fff,
+        nonce: (nonce % 0x100_000_000) as u32,
+    }
+}
+
+/// Append `n` headers linked from `from` (nonces from `start_nonce`);
+/// returns their hashes.
+fn build_chain(store: &mut Store, from: BlockHash, n: usize, start_nonce: u64) -> Vec<BlockHash> {
+    let mut hs = Vec::with_capacity(n);
+    let mut cur = from;
+    for i in 0..n {
+        let h = synth_header(cur, start_nonce.wrapping_add(i as u64));
+        store.append(&h).expect("append links");
+        hs.push(h.hash());
+        cur = h.hash();
+    }
+    hs
+}
+
+/// P4-A4-F1 scenario: a header store holding blocks 0..=42 (base record 0),
+/// a wallet whose PREVIOUS process scanned to 42 and holds a payment mined
+/// at 41, and block 42's hash (the current tip). Returns the data dir, the
+/// header-store dir, the tip hash, the mined payment's txid, and the ledger
+/// path.
+fn a4f1_setup(tag: &str) -> (PathBuf, PathBuf, BlockHash, Txid, PathBuf) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-a4f1-{tag}-{ts}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let chain_dir = dir.join("headers");
+    std::fs::create_dir_all(&chain_dir).unwrap();
+    let tip_hash = {
+        let mut store = Store::open_cold(&chain_dir, 0).expect("store opens cold");
+        let hs = build_chain(&mut store, BlockHash::ZERO, 43, 100);
+        store.close().expect("chain flushes");
+        *hs.last().expect("43 blocks built")
+    };
+
+    let ledger_path = dir.join("ledger.sqlite");
+    Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+    let db_path = dir.join("wallet.sqlite");
+    {
+        let db = rl_store::WalletDb::create(&db_path).unwrap();
+        db.settings_set("scanned_height", "42").unwrap();
+    }
+
+    let payee = Hash160::from_stored([0x51; 20]);
+    let tx = pay_tx(&payee, 0x51);
+    {
+        let mut l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+        let addr = Address::p2pkh(payee).display(&Params::REGTEST);
+        l.db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr],
+            )
+            .unwrap();
+        l.apply(&LedgerEvent::Mined {
+            tx: tx.clone(),
+            height: 41,
+            block_hash: Hash256::of(&[0x51; 32]),
+        })
+        .unwrap();
+    }
+    let txid = tx.txid();
+    (dir, chain_dir, tip_hash, txid, ledger_path)
+}
+
+/// Start the P4-A4-F1 scenario: a fresh process (a fresh runtime with the
+/// persisted wallet attached) runs the startup sequence at tip 42 — the
+/// side reports the same tip the previous process left. Returns the
+/// runtime, the event receiver (startup events drained), the chain dir,
+/// the ledger path, the wallet-db path, and the payment's txid.
+fn a4f1_started(
+    tag: &str,
+) -> (
+    SpvRuntime,
+    tokio::sync::broadcast::Receiver<Event>,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    Txid,
+) {
+    let (dir, chain_dir, tip_hash, txid, ledger_path) = a4f1_setup(tag);
+    let db_path = dir.join("wallet.sqlite");
+    let side = Arc::new(FakeSide {
+        tip: 42,
+        pow_verified_through: 42,
+        tip_hash,
+        ..Default::default()
+    });
+    let (ev_tx, ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(Ledger::open(&ledger_path, Params::REGTEST).unwrap()),
+    )
+    .with_wallet_db(Some(db_path.clone()))
+    .with_chain_dir(chain_dir.clone());
+    rt.startup(&EmptyWallet).unwrap();
+    let mut rx = ev_rx;
+    while let Ok(_ev) = rx.try_recv() {}
+    (rt, rx, chain_dir, ledger_path, db_path, txid)
+}
+
+/// Assert the no-reorg invariants after a pump round: the confirmed row
+/// stayed Confirmed, the persisted scan resume point is uncapped, and no
+/// `TxChanged` was emitted (the reorg path is the only thing that rolls a
+/// row back through an event).
+fn a4f1_assert_no_reorg(
+    ev_rx: &mut tokio::sync::broadcast::Receiver<Event>,
+    ledger_path: &Path,
+    db_path: &Path,
+    txid: &Txid,
+    scanned: &str,
+) {
+    let mut rolled = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if matches!(ev, Event::TxChanged(_)) {
+            rolled = true;
+        }
+    }
+    assert!(!rolled, "a same-chain tip must not roll any row back");
+    let l = Ledger::open(ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(txid).unwrap().unwrap(),
+        TxStatus::Confirmed,
+        "the confirmed row survives the plain sync"
+    );
+    drop(l);
+    let db = rl_store::WalletDb::open(db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some(scanned),
+        "no reorg → the scan resume point is not capped"
+    );
+}
+
+/// P4-A4-F1: after startup (which applies its tip through `apply_ledger`
+/// directly, NOT the `Tip` arm), the next plain-sync rounds must not roll
+/// the ledger back: neither the extension the walk places on the
+/// startup-filled window, nor the same-tip the pump re-emits. Pre-fix the
+/// empty `tip_window` made `ancestry_fork` fall through to the store's
+/// base — a reorg at 0 on the first pump round: every confirmed row back
+/// to Pending, `scanned_height` capped at 0 (the e2e_assets repro).
+#[test]
+fn plain_sync_keeps_the_started_up_ledger() {
+    let (mut rt, mut ev_rx, chain_dir, ledger_path, db_path, txid) = a4f1_started("sync");
+
+    // Restart shape: the row at 41 is Confirmed, the resume point is 42,
+    // the tip is 42.
+    a4f1_assert_no_reorg(&mut ev_rx, &ledger_path, &db_path, &txid, "42");
+
+    // Plain sync round 1: one block (43) was mined since the last sync —
+    // a plain EXTENSION. The ancestry walk must meet the stored chain's
+    // ancestry at 42 through the window startup filled, and must not fall
+    // through to the store's base. (Remove the startup rebuild AND the
+    // empty-window guard and this round reorgs at 0 — the next assertion
+    // below turns red.)
+    let h43 = {
+        let mut store = Store::open(&chain_dir).expect("store reopens");
+        let hs = build_chain(&mut store, rt.tip().hash, 1, 900);
+        store.close().expect("extension flushes");
+        hs[0]
+    };
+    rt.on_event(SpvEvent::Tip {
+        height: 43,
+        hash: h43,
+        pow_verified_through: 43,
+        chainlocked_height: Some(40),
+    })
+    .expect("the extension tip applies");
+    assert_eq!(rt.tip().height, 43, "the tip extended");
+    a4f1_assert_no_reorg(&mut ev_rx, &ledger_path, &db_path, &txid, "42");
+
+    // Plain sync round 2: the tip is unchanged — the steady pump re-emits
+    // it. A tip whose (height, hash) equals ours is the same chain: never
+    // a reorg, no walk at all.
+    rt.on_event(SpvEvent::Tip {
+        height: 43,
+        hash: h43,
+        pow_verified_through: 43,
+        chainlocked_height: Some(40),
+    })
+    .expect("the same-tip event applies");
+    a4f1_assert_no_reorg(&mut ev_rx, &ledger_path, &db_path, &txid, "42");
+}
+
+/// P4-A4-F1: a same-tip event that carries a CATCHED-UP ChainLock (higher
+/// `chainlocked_height`, same height/hash) updates the lock pin — in the
+/// ledger's chain context and in the tip — without reorging.
+#[test]
+fn same_tip_with_a_newer_chainlock_updates_the_lock_without_reorging() {
+    let (mut rt, mut ev_rx, _chain_dir, ledger_path, db_path, txid) = a4f1_started("cl");
+
+    // Startup pinned the lock at 40 (the side's default).
+    assert_eq!(
+        rt.tip().chainlocked_height,
+        Some(40),
+        "the startup pin is at 40"
+    );
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.chain().chainlocked_height,
+        Some(40),
+        "the ledger context holds the 40 pin"
+    );
+    drop(l);
+
+    // The pump's next tip: same height and hash, the quorum caught up to
+    // the tip.
+    rt.on_event(SpvEvent::Tip {
+        height: 42,
+        hash: rt.tip().hash,
+        pow_verified_through: 42,
+        chainlocked_height: Some(42),
+    })
+    .expect("the tip with the newer chainlock applies");
+    assert_eq!(
+        rt.tip().chainlocked_height,
+        Some(42),
+        "the lock pin advanced to the tip"
+    );
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.chain().chainlocked_height,
+        Some(42),
+        "the ledger context advanced with it"
+    );
+    drop(l);
+    let mut rolled = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if matches!(ev, Event::TxChanged(_)) {
+            rolled = true;
+        }
+    }
+    assert!(!rolled, "a same-tip event must not roll any row back");
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_ne!(
+        l.status_of(&txid).unwrap().unwrap(),
+        TxStatus::Pending,
+        "the confirmed row is not rolled back (it may go Final: the catch-up \
+         lock covers it)"
+    );
+    drop(l);
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("42"),
+        "no reorg → the scan resume point is not capped"
+    );
 }

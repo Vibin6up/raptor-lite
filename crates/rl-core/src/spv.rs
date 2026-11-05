@@ -944,6 +944,16 @@ impl SpvRuntime {
                         pow_verified_through,
                         chainlocked_height: None,
                     })?;
+                    // P4-A4-F1: fill the tip-ancestry window now that
+                    // startup has set the tip — startup applies its tip
+                    // through `apply_ledger` directly (never through the
+                    // `Tip` arm), so without this the window stays empty
+                    // and the first steady-round tip that must be placed
+                    // by the walk (an extension) falls through to the
+                    // store's base (a false reorg of the whole ledger).
+                    // Best-effort: an unreadable store, or one that has
+                    // not reached the tip, keeps the previous snapshot.
+                    self.rebuild_tip_window();
                     self.next_phase = Phase::Sml;
                 }
                 Phase::Sml => {
@@ -1237,11 +1247,13 @@ impl SpvRuntime {
     /// Returns `None` — the caller falls back to the height/hash
     /// heuristic — when there is no header store, the store has not
     /// reached the new tip (or holds a different tip), or the walk hits
-    /// a broken link. Reaching the store's base record without a window
-    /// match returns `Some(base)`: the base is the cold-start checkpoint
-    /// anchor on every chain, so it IS in the stored tip's ancestry — a
-    /// fork below the window floor then rolls back above the base
-    /// (over-rollback, never under).
+    /// a broken link. An empty `tip_window` also returns `None`: without
+    /// the snapshot the walk cannot distinguish a shared ancestry from a
+    /// fork, so the heuristic applies (P4-A4-F1). Reaching the store's
+    /// base record without a window match returns `Some(base)`: the base
+    /// is the cold-start checkpoint anchor on every chain, so it IS in
+    /// the stored tip's ancestry — a fork below the window floor then
+    /// rolls back above the base (over-rollback, never under).
     fn ancestry_fork(&self, height: u64, hash: Hash256) -> Option<u64> {
         let dir = self.chain_dir.as_deref()?;
         let mut store = Store::open(dir).ok()?;
@@ -1257,7 +1269,14 @@ impl SpvRuntime {
         // directly.
         let (window_floor, window_top) = match (self.tip_window.first(), self.tip_window.last()) {
             (Some(&(f, _)), Some(&(t, _))) => (f, t),
-            _ => (u64::MAX, 0), // empty window: nothing can match
+            // P4-A4-F1: an empty window means the walk could not run —
+            // the snapshot was never built (startup applies its tip
+            // through `apply_ledger`, not the `Tip` arm). Return `None`
+            // so the caller falls back to the height/hash heuristic;
+            // reporting `Some(base)` here would cap the ledger at the
+            // store's base on the first tip after a restart — a false
+            // reorg of the whole ledger.
+            _ => return None,
         };
         for h in (base..=height).rev() {
             if window_floor <= h
@@ -2191,14 +2210,29 @@ impl SpvRuntime {
                 pow_verified_through,
                 chainlocked_height,
             } => {
+                // P4-A4-F1: a tip whose (height, hash) equals ours is the
+                // SAME chain — it can never be a reorg, so skip the
+                // ancestry walk: it would meet the stored ancestry at the
+                // tip itself at best, and with an empty `tip_window` it
+                // would reach the store's base and report a fork there —
+                // rolling the whole ledger back on every plain sync
+                // (the pump re-emits the current tip each steady round).
+                // The event still applies below: it may carry a newer
+                // `chainlocked_height` or `pow_verified_through`.
+                let same_chain = (height, hash) == (self.tip.height, self.tip.hash);
                 // Fable F18: place the new tip by ancestry. Some(f) =
                 // the meeting point with the stored tip's ancestry;
                 // None = no header store / the store has not reached
                 // this tip — fall back to the height/hash heuristic
                 // (lower height, or a different hash at the same
                 // height), which the walk subsumes.
-                let fork = self.ancestry_fork(height, hash);
-                let reorg = self.tip.height > 0
+                let fork = if same_chain {
+                    Some(height)
+                } else {
+                    self.ancestry_fork(height, hash)
+                };
+                let reorg = !same_chain
+                    && self.tip.height > 0
                     && match fork {
                         Some(f) => f < self.tip.height,
                         None => {
