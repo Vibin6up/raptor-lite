@@ -39,7 +39,7 @@ use rl_core::{
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
-use rl_spv::live::{ForkVerdict, PeerForkVote, fold_fork_votes};
+use rl_spv::live::{ForkVerdict, ForkVote, PeerForkVote, fold_fork_votes};
 use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 
 /// A trivial side: tip 42 (default; overridable), SML to tip − 8,
@@ -311,38 +311,89 @@ fn pay_tx(payee: &Hash160, tag: u8) -> RawTx {
     }
 }
 
+/// A [`ForkVote`] helper for the F18 fold tests below.
+fn fv(v: PeerForkVote, subnet: u64, height: u64) -> ForkVote {
+    ForkVote {
+        vote: v,
+        subnet,
+        peer_height: height,
+    }
+}
+
 #[test]
 fn fold_fork_votes_disagreement_keeps_our_chain() {
-    // One fork vote plus one extending peer: not unanimous — keep ours.
-    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Extends], None);
+    // One fork voter plus one extending peer: the quorum ("at least 2
+    // /16s above the last verified ChainLock") is unmet — keep ours.
+    let v = fold_fork_votes(
+        &[
+            fv(PeerForkVote::Fork(5), 0x0a00, 100),
+            fv(PeerForkVote::Extends, 0x1400, 101),
+        ],
+        None,
+        Chain::Mainnet,
+    );
     assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
-    // Two fork votes at different heights: they disagree — keep ours.
-    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Fork(3)], None);
+    // Two fork votes at different heights, one serving peer each: the
+    // most-work fork (the 3-fork's peer announces the higher tip) fails
+    // its own quorum — keep ours.
+    let v = fold_fork_votes(
+        &[
+            fv(PeerForkVote::Fork(5), 0x0a00, 90),
+            fv(PeerForkVote::Fork(3), 0x1400, 91),
+        ],
+        None,
+        Chain::Mainnet,
+    );
     assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
     // A lone fork vote (the other probe failed): "at least 2" unmet.
-    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Unknown], None);
+    let v = fold_fork_votes(
+        &[
+            fv(PeerForkVote::Fork(5), 0x0a00, 100),
+            fv(PeerForkVote::Unknown, 0x1400, 0),
+        ],
+        None,
+        Chain::Mainnet,
+    );
     assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
-    // Unanimous fork (failed probes cast no vote against it) — follow.
+    // Work-majority quorum met: two peers in DIFFERENT /16s serve the
+    // fork (failed probes cast no vote against it) — follow.
     assert_eq!(
         fold_fork_votes(
             &[
-                PeerForkVote::Fork(5),
-                PeerForkVote::Fork(5),
-                PeerForkVote::Unknown
+                fv(PeerForkVote::Fork(5), 0x0a00, 100),
+                fv(PeerForkVote::Fork(5), 0x1400, 101),
+                fv(PeerForkVote::Unknown, 0x1e00, 0)
             ],
-            None
+            None,
+            Chain::Mainnet
         ),
         ForkVerdict::Follow(5)
+    );
+    // …but two peers in the SAME /16 are one /16 on mainnet.
+    assert!(
+        matches!(
+            fold_fork_votes(
+                &[
+                    fv(PeerForkVote::Fork(5), 0x0a00, 100),
+                    fv(PeerForkVote::Fork(5), 0x0a00, 101)
+                ],
+                None,
+                Chain::Mainnet
+            ),
+            ForkVerdict::Refused(_)
+        ),
+        "same /16 twice is one /16"
     );
     // No fork reported — none.
     assert_eq!(
         fold_fork_votes(
             &[
-                PeerForkVote::Extends,
-                PeerForkVote::Extends,
-                PeerForkVote::Unknown
+                fv(PeerForkVote::Extends, 0x0a00, 100),
+                fv(PeerForkVote::Extends, 0x1400, 101),
+                fv(PeerForkVote::Unknown, 0x1e00, 0)
             ],
-            None
+            None,
+            Chain::Mainnet
         ),
         ForkVerdict::None
     );
@@ -350,17 +401,39 @@ fn fold_fork_votes_disagreement_keeps_our_chain() {
 
 #[test]
 fn fold_fork_votes_never_past_a_chainlock() {
-    // A unanimous fork BELOW the stored ChainLock height is refused.
-    let v = fold_fork_votes(&[PeerForkVote::Fork(5), PeerForkVote::Fork(5)], Some(8));
+    // A quorate fork BELOW the stored ChainLock height is refused —
+    // nothing below a ChainLock ever reorgs.
+    let v = fold_fork_votes(
+        &[
+            fv(PeerForkVote::Fork(5), 0x0a00, 100),
+            fv(PeerForkVote::Fork(5), 0x1400, 101),
+        ],
+        Some(8),
+        Chain::Mainnet,
+    );
     assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
     // A fork AT the ChainLock height keeps the locked block — allowed.
     assert_eq!(
-        fold_fork_votes(&[PeerForkVote::Fork(8), PeerForkVote::Fork(8)], Some(8)),
+        fold_fork_votes(
+            &[
+                fv(PeerForkVote::Fork(8), 0x0a00, 100),
+                fv(PeerForkVote::Fork(8), 0x1400, 101)
+            ],
+            Some(8),
+            Chain::Mainnet
+        ),
         ForkVerdict::Follow(8)
     );
     // Above the ChainLock — follow.
     assert_eq!(
-        fold_fork_votes(&[PeerForkVote::Fork(9), PeerForkVote::Fork(9)], Some(8)),
+        fold_fork_votes(
+            &[
+                fv(PeerForkVote::Fork(9), 0x0a00, 100),
+                fv(PeerForkVote::Fork(9), 0x1400, 101)
+            ],
+            Some(8),
+            Chain::Mainnet
+        ),
         ForkVerdict::Follow(9)
     );
 }

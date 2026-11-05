@@ -17,6 +17,20 @@
 //! - a restart finds one 100 blocks back (session-start floor);
 //! - a normal tx makes no fetch;
 //! - each height is fetched once per session.
+//!
+//! P4-B1-F6 (full blocks for short catch-ups) adds the full-block tail of
+//! the scan range `(scanned_height, tip]` — frozen at scan start, capped
+//! at the 360-block window — to the same one plan, and books any hidden
+//! tx it holds that pays a watched hash160 (plain P2PKH or the P2PKH
+//! prefix of an asset script) or spends a watched outpoint:
+//! - an incoming future 3 blocks back is found and `Mined`;
+//! - one beyond the window is not fetched; the one warning names the
+//!   unchecked range and `restore --fast` (Electrum);
+//! - a hidden tx paying someone else is ignored;
+//! - a normal tx in a fetched block is not applied twice;
+//! - a height that's in both plans is fetched once;
+//! - a block that fails verification is ignored and retried;
+//! - a hidden asset payment (P2PKH prefix of an asset script) is found.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -28,7 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rl_core::api::Event;
+use rl_core::api::{CoreWarning, Event};
 use rl_core::spv::{
     ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, ScanPhase, SpvError,
     SpvEvent, SpvRuntime, SpvSide,
@@ -38,7 +52,8 @@ use rl_primitives::block::{Block, BlockHeader};
 use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::merkle_root_mutated;
-use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_primitives::script::Script;
+use rl_primitives::tx::{AssetTransfer, FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
 use rl_wallet::ledger::{Ledger, TxStatus};
@@ -158,6 +173,19 @@ fn pay_tx(h: &Hash160, value: u64) -> RawTx {
 /// filtered blocks leave out (Core `merkleblock.cpp` 37-53). The payload is
 /// a well-formed `FutureTx` (the ledger decodes its triggers on `Mined`).
 fn future_tx(h: &Hash160, fund: &RawTx, value: u64, maturity: i32, lock_time: i32) -> RawTx {
+    future_tx_script(p2pkh(h), fund, value, maturity, lock_time)
+}
+
+/// The v3 type-7 "future" of [`future_tx`] paying a caller-supplied script
+/// (e.g. an asset transfer script — its 25-byte P2PKH prefix still pays
+/// the address, spec 06).
+fn future_tx_script(
+    script: Vec<u8>,
+    fund: &RawTx,
+    value: u64,
+    maturity: i32,
+    lock_time: i32,
+) -> RawTx {
     let payload = FutureTx {
         version: 1,
         maturity,
@@ -184,10 +212,7 @@ fn future_tx(h: &Hash160, fund: &RawTx, value: u64, maturity: i32, lock_time: i3
             script_sig: Vec::new(),
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![TxOut {
-            script: p2pkh(h),
-            value,
-        }],
+        outputs: vec![TxOut { script, value }],
         nlocktime: 0,
         extra_payload: e.finish(),
     }
@@ -354,6 +379,30 @@ fn spent_by(l: &Ledger, funding: &RawTx) -> Option<Txid> {
             None
         }
     })
+}
+
+/// Drain the event channel and return the `Warning` message texts (the
+/// F6 over-window warning is asserted through this).
+fn warning_texts(rx: &mut broadcast::Receiver<Event>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = ev {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// The utxo rows for one outpoint (double-booking is exactly two rows).
+fn utxo_count(l: &Ledger, txid: &Txid) -> i64 {
+    l.db()
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM utxos WHERE txid = ?1 AND vout = 0",
+            rusqlite::params![txid.as_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .unwrap()
 }
 
 // ── the tests (decision 5) ─────────────────────────────────────────────────
@@ -835,4 +884,497 @@ fn each_height_is_fetched_once_per_session() {
     let l = rt.ledger().unwrap();
     assert_eq!(tx_row(l, &own_hidden.txid()).0, TxStatus::Confirmed);
     assert_eq!(tx_row(l, &in_hidden.txid()).0, TxStatus::Confirmed);
+}
+
+// ── the tests (P4-B1-F6: full blocks for short catch-ups) ───────────────────
+
+#[test]
+fn an_incoming_future_three_blocks_back_is_found_and_mined() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let (_path, ledger) = new_ledger("hf6-in-w", &h160);
+    // The wallet was offline while this future paid it: no `Seen`, no
+    // waiting row — the full-block tail of the scan range is the only
+    // way in.
+    let incoming = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-in",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![incoming.clone()], vec![], vec![]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    rt.on_event(tip(3, hashes[3])).unwrap();
+
+    // The whole short gap fits the window (360): all three heights.
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])],
+        "the full-block tail of (scanned_height, tip]"
+    );
+    let local = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local.fetch(*hash)).ok()))
+        .collect();
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(confirmed, 1, "the hidden payment the wallet never saw");
+
+    // Booked exactly like a scanned tx: at the stored height and hash.
+    let l = rt.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(
+        status,
+        TxStatus::Confirmed,
+        "found by the full-block tail → Mined"
+    );
+    assert_eq!(
+        (height, bh),
+        (Some(1), Some(hashes[1])),
+        "at the stored height and hash"
+    );
+    assert_eq!(utxo_count(l, &incoming.txid()), 1, "the coin is bookable");
+}
+
+#[test]
+fn a_payment_beyond_the_window_is_not_fetched_and_the_warning_names_the_range() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let (_path, ledger) = new_ledger("hf6-win-w", &h160);
+    let incoming = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-win",
+        0,
+        &[T0, T0 + 60, T0 + 70, T0 + 80, T0 + 90, T0 + 100],
+        &[
+            vec![],
+            vec![],
+            vec![incoming.clone()],
+            vec![],
+            vec![],
+            vec![],
+        ],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rx = tx.subscribe();
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 5)))
+    .with_catchup_window(3)
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    rt.on_event(tip(5, hashes[5])).unwrap();
+
+    // Gap 5 > window 3: only the last three heights are fetched.
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(3, hashes[3]), (4, hashes[4]), (5, hashes[5])],
+        "only the last `window` heights of the gap"
+    );
+    let local = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local.fetch(*hash)).ok()))
+        .collect();
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(confirmed, 0);
+    let l = rt.ledger().unwrap();
+    assert!(
+        l.status_of(&incoming.txid()).unwrap().is_none(),
+        "the payment beyond the window is not fetched, not booked"
+    );
+
+    // ONE warning, naming the unchecked range and the remedy.
+    let warns = warning_texts(&mut rx);
+    assert_eq!(warns.len(), 1, "exactly one warning per session: {warns:?}");
+    assert!(
+        warns[0].contains("1..=2"),
+        "names the unchecked range: {warns:?}"
+    );
+    assert!(warns[0].contains("restore --fast"), "{warns:?}");
+    assert!(warns[0].contains("Electrum"), "{warns:?}");
+    // A later pass does not warn again.
+    let _again = rt.plan_hidden_catchup().unwrap();
+    assert!(
+        warning_texts(&mut rx).is_empty(),
+        "the warning is once per session"
+    );
+}
+
+#[test]
+fn a_hidden_tx_paying_someone_else_is_ignored() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let other = Hash160::from_stored([7; 20]);
+    let (_path, ledger) = new_ledger("hf6-other-w", &h160);
+    let theirs = future_tx(&other, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-other",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![theirs.clone()], vec![]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    rt.on_event(tip(3, hashes[3])).unwrap();
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])]
+    );
+    let local = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local.fetch(*hash)).ok()))
+        .collect();
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(confirmed, 0, "a hidden tx paying someone else is not ours");
+    let l = rt.ledger().unwrap();
+    assert!(
+        l.status_of(&theirs.txid()).unwrap().is_none(),
+        "no row for their tx"
+    );
+    assert_eq!(utxo_count(l, &theirs.txid()), 0, "nothing booked for us");
+}
+
+#[test]
+fn a_normal_tx_in_a_fetched_block_is_not_applied_twice() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let (_path, ledger) = new_ledger("hf6-normal-w", &h160);
+    let normal = pay_tx(&h160, 300_000);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-normal",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![normal.clone()], vec![]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    // The scan books the normal tx first (filtered blocks cover it).
+    rt.on_event(SpvEvent::ScanTx {
+        tx: normal.clone(),
+        height: 2,
+        block_hash: hashes[2],
+    })
+    .unwrap();
+    rt.on_event(tip(3, hashes[3])).unwrap();
+
+    // The full-block tail re-fetches the block holding it…
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])]
+    );
+    let local = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local.fetch(*hash)).ok()))
+        .collect();
+    // …but a normal-type tx is skipped, never applied twice.
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        confirmed, 0,
+        "a normal tx in a fetched block is not re-booked"
+    );
+
+    let l = rt.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &normal.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(2), Some(hashes[2])),
+        "still exactly the scan's booking"
+    );
+    assert_eq!(
+        utxo_count(l, &normal.txid()),
+        1,
+        "one utxo row — no double booking"
+    );
+}
+
+#[test]
+fn a_height_in_both_plans_is_fetched_once() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let (_path, ledger) = new_ledger("hf6-once-w", &h160);
+    let in_hidden = future_tx(&h160, &pay_tx(&h160, 1_000_000), 700_000, 5, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-once",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![], vec![in_hidden.clone()]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    // First sighted at tip 2 → F5's range [2..=3]; the full-block tail
+    // (0, 3] covers 1..=3 too — heights 2 and 3 sit in BOTH plans.
+    rt.on_event(tip(2, hashes[2])).unwrap();
+    rt.on_event(SpvEvent::Seen {
+        tx: in_hidden.clone(),
+        peers: 2,
+    })
+    .unwrap();
+    rt.on_event(tip(3, hashes[3])).unwrap();
+
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])],
+        "one height, one entry — the two plans share one cursor"
+    );
+    let local = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local.fetch(*hash)).ok()))
+        .collect();
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(confirmed, 1);
+
+    // Each height fetched exactly once despite both plans naming it.
+    assert_eq!(local.calls(hashes[1]), 1);
+    assert_eq!(local.calls(hashes[2]), 1);
+    assert_eq!(local.calls(hashes[3]), 1);
+    // And a second plan fetches nothing new.
+    assert!(rt.plan_hidden_catchup().unwrap().heights.is_empty());
+}
+
+#[test]
+fn a_full_catchup_block_that_fails_verification_is_ignored_and_retried() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let (_path, ledger) = new_ledger("hf6-retry-w", &h160);
+    let incoming = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-retry",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![incoming.clone()], vec![]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    rt.on_event(tip(3, hashes[3])).unwrap();
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])]
+    );
+
+    // Block 2 arrives with a root that no longer matches the stored
+    // header (an extra tx) — verify_full_block rejects it.
+    let mut bad = blocks[2].clone();
+    bad.transactions.push(pay_tx(&h160, 500));
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = vec![
+        (1, hashes[1], Some(blocks[1].clone())),
+        (2, hashes[2], Some(bad)),
+        (3, hashes[3], Some(blocks[3].clone())),
+    ];
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        confirmed, 0,
+        "a block that fails verify_full_block books nothing"
+    );
+    let l = rt.ledger().unwrap();
+    assert!(
+        l.status_of(&incoming.txid()).unwrap().is_none(),
+        "the bad block changed nothing"
+    );
+
+    // Height 2 stays unfetched: the next plan retries it (1 and 3 proven).
+    let again = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        again.heights,
+        vec![(2, hashes[2])],
+        "the failed height retries"
+    );
+
+    // A repaired peer serving the honest block then finds the payment.
+    let confirmed = rt
+        .apply_hidden_catchup(&[(2, hashes[2], Some(blocks[2].clone()))])
+        .unwrap();
+    assert_eq!(confirmed, 1);
+    let l = rt.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(status, TxStatus::Confirmed);
+    assert_eq!((height, bh), (Some(2), Some(hashes[2])));
+}
+
+#[test]
+fn an_asset_payment_via_the_p2pkh_prefix_is_found() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let (_path, ledger) = new_ledger("hf6-asset-w", &h160);
+    // An asset transfer script: the 25-byte P2PKH frame pays `h160`, the
+    // trailing CAssetTransfer carries the asset metadata (spec 06).
+    let transfer = AssetTransfer {
+        asset_id: "asset-id".into(),
+        is_unique: false,
+        unique_id: None,
+        amount: 5,
+    };
+    let spk = Script::p2pkh_asset_transfer(h160, &transfer)
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let asset_pay = future_tx_script(spk, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hf6-asset",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![asset_pay.clone()], vec![]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+
+    rt.on_event(tip(3, hashes[3])).unwrap();
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])]
+    );
+    let local = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local.fetch(*hash)).ok()))
+        .collect();
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        confirmed, 1,
+        "the asset payment's P2PKH prefix pays the watched hash160"
+    );
+    let l = rt.ledger().unwrap();
+    assert_eq!(
+        l.status_of(&asset_pay.txid()).unwrap(),
+        Some(TxStatus::Confirmed),
+        "booked at the stored height"
+    );
 }
