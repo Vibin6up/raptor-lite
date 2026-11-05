@@ -245,6 +245,14 @@ FAUCET_ADDR = "RSTUBFaucetAddr0000000000000000000000000"
 CHANGE_ADDR = "RSTUBChangeAddr0000000000000000000000000"
 DEST_ADDR = "RSTUBDestAddr0000000000000000000000000"
 
+# The stub's miner fee (RTM). gettransaction signs from the node wallet's
+# side, exactly like Core: a tx the faucet SENT (the 1 RTM receive, the
+# 102 RTM topup, the asset receipts) reports amount = the signed payment and
+# fee = -FAUCET_FEE_RTM; a tx paid to a node address (the 0.5 send, the 1 RTM
+# future spend, the asset return) reports amount = the positive payment and
+# fee 0. The asset receipt moves 0 RTM, so its amount is just the fee.
+FAUCET_FEE_RTM = 0.00001234
+
 # The two mainnet assets Michael sent the faucet on 11-02 (name, decimals);
 # any other id reports a generic name and decimals 0.
 KNOWN_ASSETS = {
@@ -315,10 +323,13 @@ class Handler(BaseHTTPRequestHandler):
 def err(code, message):
     return {"error": {"code": code, "message": message}, "result": None}
 
-def get_tx(txid, amount, marker, block, state_dir, require_marker=True):
+def get_tx(txid, amount, marker, block, state_dir, require_marker=True,
+           fee=0.0):
     # the birth-height pattern: confirmations grow with every subsequent
     # node call; the marker must exist before the tx is known (the CLI stub
-    # writes it when it "broadcasts")
+    # writes it when it "broadcasts"). amount/fee are the SIGNED values Core
+    # reports for the node wallet (positive = paid to a node address,
+    # negative = the faucet sent the tx; see FAUCET_FEE_RTM).
     if require_marker and not os.path.exists(os.path.join(state_dir, marker)):
         return err(-5, "Invalid or non-wallet transaction id")
     seen = os.path.join(state_dir, marker + "_birth")
@@ -329,15 +340,19 @@ def get_tx(txid, amount, marker, block, state_dir, require_marker=True):
     else:
         with open(seen) as fh:
             birth = int(fh.read() or block)
-    return {"amount": amount, "fee": 0.0,
+    return {"amount": amount, "fee": fee,
             "confirmations": max(0, block - birth), "blockhash": "cc" * 32}
 
 def asset_txids(state_dir):
-    # lazy-read the asset tx logs so gettransaction knows their txids:
-    # asset_recv_log is written by sendasset (below), asset_spend_log by the
-    # stub CLI. Both move 0 RTM.
+    # lazy-read the asset tx logs so gettransaction knows their txids and
+    # signs each from the node wallet's side: the asset receipts (written by
+    # sendasset below) are the faucet's sends — 0 RTM moved, so the amount is
+    # just the negative fee; the asset returns (the stub CLI's
+    # asset_spend_log) pay a node address — 0 RTM, fee 0.
     out = {}
-    for name in ("asset_recv_log", "asset_spend_log"):
+    for name, amount, fee in (("asset_recv_log", -FAUCET_FEE_RTM,
+                               -FAUCET_FEE_RTM),
+                              ("asset_spend_log", 0.0, 0.0)):
         p = os.path.join(state_dir, name)
         if not os.path.exists(p):
             continue
@@ -347,7 +362,7 @@ def asset_txids(state_dir):
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                out[rec.get("txid")] = 0.0
+                out[rec.get("txid")] = (amount, fee)
     return out
 
 def result(method, params, block, state_dir):
@@ -452,19 +467,26 @@ def result(method, params, block, state_dir):
                 confs = 2
             else:
                 confs = block
-            return {"amount": 1.0, "fee": 0.0, "confirmations": confs,
-                    "blockhash": "cc" * 32}
+            return {"amount": -1.0, "fee": -FAUCET_FEE_RTM,
+                    "confirmations": confs, "blockhash": "cc" * 32}
         if txid == SEND_TXID:
+            # the node RECEIVED the 0.5 RTM from the test wallet: positive.
             return get_tx(SEND_TXID, 0.5, "sent", block, state_dir)
         if txid == TOPUP_TXID:
-            return get_tx(TOPUP_TXID, 102.0, "topup", block, state_dir)
+            # the faucet SENT the 102 RTM topup: negative (S2 saw Core
+            # report -10200000000), the fee separate and negative too.
+            return get_tx(TOPUP_TXID, -102.0, "topup", block, state_dir,
+                          fee=-FAUCET_FEE_RTM)
         if txid == FUTSPEND_TXID:
+            # the node RECEIVED the 1 RTM future-coin spend: positive.
             return get_tx(FUTSPEND_TXID, 1.0, "futspent", block, state_dir)
         amounts = asset_txids(state_dir)
         if txid in amounts:
-            # the asset log file IS the "broadcast" marker
-            return get_tx(txid, amounts[txid], "asset_tx_" + txid[:8],
-                          block, state_dir, require_marker=False)
+            # the asset log file IS the "broadcast" marker; the sign comes
+            # from which log holds the txid (receipt: sent, return: paid)
+            amt, fee = amounts[txid]
+            return get_tx(txid, amt, "asset_tx_" + txid[:8],
+                          block, state_dir, require_marker=False, fee=fee)
         return err(-5, "Invalid or non-wallet transaction id")
     return err(-32, "Method not found")
 
@@ -1535,8 +1557,12 @@ sync_once() {
 # >= SUCCESS_CONFS confirmations. Both txs are in the node wallet (the
 # receive is the node's own send; the send pays a node address), so the node
 # is asked only once the CLI first shows one of those statuses. $2 (optional)
-# = the sats the node's gettransaction must show for $1 (the send's receipt
-# amount check); a different amount is a hard error. If the CLI shows final,
+# = the SIGNED sats the node's gettransaction must show for $1: Core signs
+# the amount from the node wallet's side, so it is positive when the tx pays
+# a node address (the send's receipt check: +$SEND_SATS, the future spend:
+# +$FUTSPEND_SATS) and negative when the node wallet is the sender (the
+# topup: -$TOPUP_SATS — S2's real run saw Core report -10200000000 there);
+# a different amount is a hard error. If the CLI shows final,
 # its time is recorded — never waited for. Records the seconds since run
 # start in T_PENDING/T_CONFIRMED/T_FINAL (each CLI status first seen) and
 # T_SUCCESS (when the node reached SUCCESS_CONFS).
@@ -1726,8 +1752,10 @@ future_step() {
     printf '%s: future: watching the topup %s for %s confirmations (CLI success level + node >= %s)\n' \
         "$SUITE" "$TOPUP_TXID" "$SUCCESS_CONFS" "$SUCCESS_CONFS"
     # The topup is the node's own sendtoaddress to the wallet, so it is in
-    # both views; wait_success cross-checks the 102 RTM receipt on the node.
-    wait_success "$TOPUP_TXID" "$TOPUP_SATS"
+    # both views; wait_success cross-checks the amount on the node, signed
+    # from the node wallet's side: the faucet is the SENDER, so Core's
+    # gettransaction reports -$TOPUP_SATS (S2's run: -10200000000).
+    wait_success "$TOPUP_TXID" "-$TOPUP_SATS"
     TOPUP_SUCCESS_S=${T_SUCCESS:-0}
 
     # --- the future: 1 RTM to its own fresh address ---------------------
