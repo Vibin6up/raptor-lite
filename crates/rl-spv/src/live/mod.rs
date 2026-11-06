@@ -1719,8 +1719,14 @@ impl LiveNet {
         let events = watcher
             .drain_until_settled(MEMPOOL_QUIET_SECS, MEMPOOL_TOTAL_SECS, MEMPOOL_POLL_SECS)
             .map_err(|e| LiveError::Mempool(e.to_string()))?;
+        let dropped = watcher.dropped_locks();
+        let dropped_note = if dropped > 0 {
+            format!(", {dropped} locks dropped")
+        } else {
+            String::new()
+        };
         eprintln!(
-            "live mempool: settled after {:.1}s, {} events",
+            "live mempool: settled after {:.1}s, {} events{dropped_note}",
             start.elapsed().as_secs_f32(),
             events.len()
         );
