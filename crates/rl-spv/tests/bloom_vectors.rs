@@ -18,7 +18,9 @@
 use std::path::PathBuf;
 
 use rl_primitives::encoding::{Encodable, Encoder};
-use rl_spv::bloom::{BloomFilter, murmur3_x86_32};
+use rl_spv::bloom::{
+    BLOOM_UPDATE_ALL, BLOOM_UPDATE_NONE, BLOOM_UPDATE_P2PUBKEY_ONLY, BloomFilter, murmur3_x86_32,
+};
 
 fn vector_file(rel: &str) -> serde_json::Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -80,6 +82,63 @@ fn core_bloom_filter_vectors() {
     assert_eq!(tests.len(), 3, "all 3 Core filter tests must be present");
     for t in tests {
         run_filter_test(t);
+    }
+}
+
+/// P4-A7 decision 1 (A4-R5 N1): `to_bytes` -> `from_bytes` round-trips to an
+/// equal filter for every `BLOOM_UPDATE_*` flag value. The wire fields
+/// (vData / nHashFuncs / nTweak / nFlags) survive byte-exact, and the
+/// deserialized filter carries its *recomputed* full/empty state: Core's
+/// filterload handler runs `UpdateEmptyFull` right after decoding
+/// (src/net_processing.cpp), so a round-tripped non-empty filter must
+/// `contains` its key again. Dropping that recompute leaves `is_empty` true
+/// and `contains` denies every element — the `back.contains` assert below is
+/// what turns that removal red.
+#[test]
+fn from_bytes_round_trip() {
+    let flags = [
+        (BLOOM_UPDATE_NONE, "BLOOM_UPDATE_NONE"),
+        (BLOOM_UPDATE_ALL, "BLOOM_UPDATE_ALL"),
+        (BLOOM_UPDATE_P2PUBKEY_ONLY, "BLOOM_UPDATE_P2PUBKEY_ONLY"),
+    ];
+    // A 32-byte key (like a txid); n_elements/fp_rate pick a small,
+    // non-degenerate filter (23 bytes, 12 hash functions).
+    let key: [u8; 32] = [0x5a; 32];
+
+    for (flag, name) in flags {
+        let mut original = BloomFilter::new(10, 0.0001, 0xDEAD_BEEF, flag);
+        original.insert(&key);
+        assert!(
+            original.contains(&key),
+            "{name}: sanity — the original sees the key"
+        );
+
+        let bytes = original.to_bytes();
+        let back = BloomFilter::from_bytes(&bytes)
+            .unwrap_or_else(|e| panic!("{name}: from_bytes rejected the round-trip: {e}"));
+
+        // Observable equality: every wire field survives byte-exact.
+        assert_eq!(
+            back.data(),
+            original.data(),
+            "{name}: vData differs after the round-trip"
+        );
+        assert_eq!(
+            back.n_hash_funcs(),
+            original.n_hash_funcs(),
+            "{name}: nHashFuncs differs"
+        );
+        assert_eq!(back.n_tweak(), original.n_tweak(), "{name}: nTweak differs");
+        assert_eq!(back.flags(), original.flags(), "{name}: nFlags differs");
+
+        // The recomputed full/empty state: the round-tripped filter must see
+        // the key again. If the `update_empty_full` recompute in `from_bytes`
+        // were removed, `is_empty` would stay true and `contains` would deny
+        // the key here — failing this assert.
+        assert!(
+            back.contains(&key),
+            "{name}: the round-trip lost the key (full/empty recompute missing?)"
+        );
     }
 }
 

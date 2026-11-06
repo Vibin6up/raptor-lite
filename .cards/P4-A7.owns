@@ -1,0 +1,13 @@
+# P4-A7 — cleanup: bloom round-trip test, IS-liveness, a spurious warning
+
+# Decision 1: the `to_bytes` -> `from_bytes` round-trip regression test
+# (must fail if the `update_empty_full` recompute is dropped).
+crates/rl-spv/tests/bloom_vectors.rs
+# Decision 2: the InstantSend liveness section (local Core node oracle,
+# same prerequisite class as the chainlock section).
+tools/suites/mainnet-ro.sh
+# Decision 3: the "event summary read" warning is emitted here; the
+# row-exists gate plus its regression test both live in this file.
+crates/rl-core/src/spv.rs
+# the owns file itself (P0-01 precedent):
+.cards/P4-A7.owns

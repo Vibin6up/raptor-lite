@@ -2604,10 +2604,24 @@ impl SpvRuntime {
             return Ok(());
         };
         l.apply(ev).map_err(map_ledger)?;
+        // The mutable borrow above ends at `l.apply` (NLL), so the reads below
+        // may run under a shared borrow: a `&self` helper may then run alongside
+        // the shared `l` borrow (a live `&mut self.ledger` would exclude every
+        // other `self` access).
+        let Some(l) = &self.ledger else {
+            return Ok(());
+        };
         let b = l.balances().map_err(map_ledger)?;
-        let summary = txid.map(|id| crate::queries::summary_for(l, &id));
-        // Clone the send handles: `l` holds a mutable borrow of
-        // `self.ledger`, so no `self` method may run while it is live.
+        // P4-A7 (B4-R2 N1): gate the per-tx summary read on the row actually
+        // existing. A bloom false positive's `Seen` drops the irrelevant tx in
+        // `on_seen` (no row); reading a summary for a row that was never
+        // created only warns ("event summary read: tx vanished…"). A relevant
+        // `Seen` created a row, so its read still happens and emits TxChanged.
+        let summary = txid
+            .filter(|id| self.has_tx_row(id))
+            .map(|id| crate::queries::summary_for(l, &id));
+        // Clone the send handles: `l` is now a shared borrow of `self.ledger`,
+        // so cloning the sibling fields is fine (the mutable phase is over).
         let bus = self.bus.clone();
         let plain = self.events.clone();
         send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
@@ -2645,6 +2659,27 @@ impl SpvRuntime {
             .flatten()
             .flatten();
         crate::queries::decode_raw(&raw, txid).ok().flatten()
+    }
+
+    /// True when a `transactions` row exists for `txid`. A bloom false
+    /// positive's `Seen` drops the irrelevant tx in `on_seen` (no row), so
+    /// [`Self::apply_ledger`] gates its summary read on this (P4-A7, B4-R2 N1):
+    /// reading a summary for a row that was never created would only surface a
+    /// spurious `event summary read` warning.
+    fn has_tx_row(&self, txid: &Txid) -> bool {
+        let Some(ledger) = self.ledger.as_ref() else {
+            return false;
+        };
+        let conn = ledger.db().conn();
+        conn.prepare("SELECT 1 FROM transactions WHERE txid = ?1")
+            .ok()
+            .and_then(|mut stmt| {
+                stmt.query_row(params![txid.as_bytes()], |r| r.get::<_, i64>(0))
+                    .optional()
+                    .ok()
+            })
+            .flatten()
+            .is_some()
     }
 
     /// The txids a reorg to `fork_height` will roll back to Pending
@@ -3362,6 +3397,129 @@ mod tests {
         fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
             Ok(())
         }
+    }
+
+    /// P4-A7 decision 3 (B4-R2 N1): a bloom false positive's `Seen` drops the
+    /// irrelevant tx in `on_seen` (no ledger row), so `apply_ledger` must not
+    /// read a summary for a row that was never created — pre-fix that read
+    /// errored and surfaced a spurious `event summary read` warning. The
+    /// `BalanceChanged` after every apply still fires (the skip is only the
+    /// per-tx read), and a relevant `Seen` (a row exists) still emits its
+    /// `TxChanged`.
+    #[test]
+    fn seen_without_row_does_not_warn() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-nonrow-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // One watched address so `paying_tx` is relevant (its `Seen` creates a
+        // row); `minimal_tx` pays an empty script and is NOT relevant (no row).
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        let paying_tx = |value: u64| -> RawTx {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&h);
+            script.extend_from_slice(&[0x88, 0xac]);
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        };
+
+        let (sender, mut receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        fn drain(rx: &mut broadcast::Receiver<Event>) -> Vec<Event> {
+            let mut out = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                out.push(ev);
+            }
+            out
+        }
+
+        // 1. A bloom false positive: `minimal_tx` pays an empty script, so
+        //    `relevant_on` is false and `on_seen` creates no row. The summary
+        //    read must be skipped — no `Warning` may surface (pre-fix it warned
+        //    "event summary read: tx vanished…") and no `TxChanged` (there is
+        //    no tracked tx). The `BalanceChanged` still fires.
+        rt.on_event(SpvEvent::Seen {
+            tx: minimal_tx(),
+            peers: 1,
+        })
+        .expect("irrelevant seen applies (dropped as not relevant)");
+        let evs = drain(&mut receiver);
+        assert!(
+            !evs.iter().any(|ev| matches!(ev, Event::Warning(_))),
+            "a no-row `Seen` must not warn; got {evs:?}"
+        );
+        assert!(
+            !evs.iter().any(|ev| matches!(ev, Event::TxChanged(_))),
+            "a no-row `Seen` must not emit a TxChanged; got {evs:?}"
+        );
+        assert!(
+            evs.iter().any(|ev| matches!(ev, Event::BalanceChanged(_))),
+            "the balance event still fires for an irrelevant `Seen`; got {evs:?}"
+        );
+
+        // 2. Positive control: a relevant `Seen` (pays the watched address)
+        //    creates a row, so its summary read still happens and emits the
+        //    `TxChanged` — the gate suppressed only the no-row case.
+        let paying = paying_tx(5000);
+        rt.on_event(SpvEvent::Seen {
+            tx: paying.clone(),
+            peers: 1,
+        })
+        .expect("relevant seen applies");
+        let evs2 = drain(&mut receiver);
+        assert!(
+            evs2.iter().any(|ev| matches!(ev, Event::TxChanged(_))),
+            "a relevant `Seen` (row exists) must emit its TxChanged; got {evs2:?}"
+        );
+        assert!(
+            !evs2.iter().any(|ev| matches!(ev, Event::Warning(CoreWarning::Message(m)) if m.contains("event summary read"))),
+            "a relevant `Seen` must not warn on its summary read; got {evs2:?}"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&paying.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// P3-B4-9 / P3-B4-F1: `Locked` only advances live rows. The regtest
