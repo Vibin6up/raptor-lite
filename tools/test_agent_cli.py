@@ -3,8 +3,11 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -241,6 +244,106 @@ test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; 
         self.assertFalse(cli.parse_tests('error: could not compile')['ran'])
 
 
+class Slint(unittest.TestCase):
+    """The pinned Slint reference, on a temp fixture tree. No network."""
+    V = '9.9.9'
+
+    @staticmethod
+    def git(d, *args):
+        subprocess.run(['git', '-C', str(d)] + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+
+    def git_commit(self, d, msg):
+        self.git(d, 'add', '-A')
+        self.git(d, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', msg)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='agent-cli-slint-'))
+        self.docs = self.tmp / 'slint-src'
+        content = self.docs / 'docs' / 'astro' / 'src' / 'content' / 'docs' / 'reference' / 'elements'
+        content.mkdir(parents=True)
+        (self.docs / 'AGENTS.md').write_text('# For Slint contributors\n\nrootagent marker\n')
+        (self.docs / 'CLAUDE.md').write_text('rootclaude marker\n')
+        (content / 'text.mdx').write_text('---\ntitle: Text\n---\n\n# Text element\n\n## Attributes\n\npinmarker docs\n')
+        reg = self.tmp / 'registry' / 'index.crates.io-fixture'
+        (reg / f'slint-{self.V}').mkdir(parents=True)
+        (reg / f'slint-{self.V}' / 'lib.rs').write_text('pinmarker api\n')
+        (reg / f'slint-{self.V}' / 'Cargo.lock').write_text('pinmarker must-not-match\n')
+        (reg / f'i-slint-compiler-{self.V}' / 'widgets').mkdir(parents=True)
+        (reg / f'i-slint-compiler-{self.V}' / 'widgets' / 'button.slint').write_text('export component Button {\n    pinmarker widgets\n}\n')
+        (reg / f'i-slint-backend-testing-{self.V}').mkdir(parents=True)
+        (reg / f'i-slint-backend-testing-{self.V}' / 'lib.rs').write_text('pinmarker testing\n')
+        self.repo = self.tmp / 'repo'
+        self.repo.mkdir()
+        (self.repo / 'Cargo.toml').write_text(f'slint = "={self.V}"\n')
+        self.git(self.docs, 'init', '-q')
+        self.git_commit(self.docs, 'fixture')
+        self.git(self.docs, 'tag', f'v{self.V}')
+        self.git(self.repo, 'init', '-q')
+        self.git_commit(self.repo, 'fixture')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_cli(self, *args, code=0, slint_src=None):
+        env = dict(os.environ, RL_SLINT_REGISTRY=str(self.tmp / 'registry'),
+                   RL_SLINT_SRC=str(slint_src if slint_src is not None else self.docs))
+        p = subprocess.run([sys.executable, '-I', str(TOOL)] + list(args), cwd=self.repo, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stdout, p.stderr
+
+    def test_grep_hits_every_source(self):
+        out, _ = self.run_cli('slint', 'grep', 'pinmarker')
+        for label in ('docs:', 'api:', 'widgets:', 'testing:'):
+            self.assertEqual(out.count(label + ' '), 1, (label, out))
+        self.assertNotIn('must-not-match', out)
+
+    def test_grep_source_and_suffix_filters(self):
+        out, _ = self.run_cli('slint', 'grep', 'pinmarker', 'widgets')
+        self.assertIn('widgets:', out)
+        self.assertNotIn('docs:', out)
+        self.assertNotIn('api:', out)
+        out, _ = self.run_cli('slint', 'grep', 'pinmarker', '.mdx')
+        self.assertIn('docs:', out)
+        self.assertNotIn('api:', out)
+        self.assertNotIn('widgets:', out)
+
+    def test_show_by_heading_item_and_outline(self):
+        out, _ = self.run_cli('slint', 'show', 'reference/elements/text.mdx', 'Attributes')
+        self.assertIn('## Attributes', out)
+        self.assertIn('pinmarker docs', out)
+        out, _ = self.run_cli('slint', 'outline', 'reference/elements/text.mdx')
+        self.assertIn('h2 Attributes', out)
+        out, _ = self.run_cli('slint', 'show', 'button.slint', 'Button')
+        self.assertIn('export component Button', out)
+        self.run_cli('slint', 'show', 'no_such_file.mdx', 'x', code=2)
+
+    def test_version_refusal(self):
+        (self.docs / 'extra.txt').write_text('x\n')
+        self.git_commit(self.docs, 'drift')
+        self.git(self.docs, 'tag', 'v8.8.8')
+        _, err = self.run_cli('slint', 'grep', 'pinmarker', code=2)
+        self.assertIn(f'pinned v{self.V}', err)
+        self.assertIn('Claude fetches it', err)
+
+    def test_missing_reference_is_one_fail_line(self):
+        _, err = self.run_cli('slint', 'grep', 'pinmarker', code=2, slint_src=self.tmp / 'absent')
+        self.assertIn('absent', err)
+        self.assertIn('Claude fetches it', err)
+
+    def test_root_agents_md_is_never_searched(self):
+        out, _ = self.run_cli('slint', 'grep', 'rootagent', code=1)
+        self.assertEqual(out.strip(), 'no match')
+        out, _ = self.run_cli('slint', 'grep', 'rootclaude', code=1)
+        self.assertEqual(out.strip(), 'no match')
+
+    def test_slint_items_are_top_level_declarations(self):
+        src = 'import std-widgets::*;\nexport component Main inherits Window {\n    callback pressed;\n}\nexport struct Palette {\n    color primary;\n}\n'
+        items = cli.slint_items(src)
+        self.assertEqual([(i['kind'], i['name']) for i in items], [('component', 'Main'), ('struct', 'Palette')])
+        self.assertEqual((items[0]['start'], items[0]['end']), (2, 4))
+
+
 class Smoke(unittest.TestCase):
     def run_cli(self, *args, code=0):
         p = subprocess.run([sys.executable, '-I', str(TOOL)] + list(args), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -248,7 +351,7 @@ class Smoke(unittest.TestCase):
         return p.stdout
 
     def test_every_command_has_help(self):
-        for c in ('outline', 'show', 'where', 'api', 'vector', 'test', 'check', 'state', 'nodelog', 'card', 'core'):
+        for c in ('outline', 'show', 'where', 'api', 'vector', 'test', 'check', 'state', 'nodelog', 'card', 'core', 'slint'):
             self.assertIn('usage:', self.run_cli(c, '--help'))
 
     def test_outline_and_json(self):

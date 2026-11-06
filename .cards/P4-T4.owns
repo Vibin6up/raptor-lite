@@ -1,0 +1,12 @@
+# P4-T4 — agent-cli slint: the pinned Slint 1.18.1 reference
+# agent-cli gains a read-only `slint` subcommand family (grep/outline/show)
+# over the pinned Slint reference: the docs checkout at v1.18.1 ($RL_SLINT_SRC,
+# only docs/astro/src/content/** searched) plus the three pinned registry crates
+# (slint, i-slint-compiler/widgets, i-slint-backend-testing). Version locked to
+# the workspace Cargo.toml pin. .slint and .mdx added to LANG.
+bin/agent-cli
+tools/test_agent_cli.py
+.cards/P4-T4.*
+# The gate's own py-syntax/acceptance steps emit gitignored python bytecode.
+tools/__pycache__/**
+RETRY-NOTES-p4-agent-cli-slint.md
