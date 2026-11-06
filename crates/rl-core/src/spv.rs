@@ -21,11 +21,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, ProxyAddr, VerifiedHistory};
 use rl_primitives::block::{Block, BlockHeader, verify_full_block};
@@ -77,12 +77,25 @@ const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
 /// full; a longer gap warns that the older remainder stays unchecked
 /// until a fast restore (Electrum) covers it.
 ///
-/// P4-B1-F6E measured the 720-block window on mainnet
-/// (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block data — the
-/// bytes were never the cost — but 719 s of wall time, dominated by the
-/// fresh connect + version handshake per block (~1 s/block). Halved to
-/// 360 (~6 min worst case) per the card's >50 MB / >5 min rule.
-const CATCHUP_FULL_BLOCKS: u64 = 360;
+/// P4-B1-F6E measured the 720-block window on mainnet at ONE block per
+/// connection (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block
+/// data — the bytes were never the cost — but 719 s of wall time,
+/// dominated by the fresh connect + version handshake per block
+/// (~1 s/block); it halved the window to 360 per the card's
+/// "over 50 MB or over 5 min" rule. P4-B1-F8 measured it batched 16 per
+/// connection (`full_block_probe --batch 16`, 1465775..=1466494,
+/// 2026-11-05): 0.7 MiB in 25.9 s — 45 connections instead of 720, ~28x
+/// faster — so the window comes back to 720 (a day of 10-minute blocks).
+const CATCHUP_FULL_BLOCKS: u64 = 720;
+
+/// P4-B1-F8 decision 3: how many heights the catch-up fetches per
+/// `fetch_many` call — the same 16 full blocks one `getdata` / one
+/// connection carries in `rl_spv`'s fetcher (its `FULL_BLOCK_BATCH`, in
+/// the crate-private `sync::fetch` module, hence the local copy). One
+/// connection per batch instead of one per block is what makes the
+/// 720-block window affordable again: F6E measured 719 s for 720 blocks
+/// because every block paid ~1 s of connect + version handshake.
+const HIDDEN_FETCH_BATCH: usize = 16;
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
@@ -152,6 +165,12 @@ impl std::fmt::Display for HiddenFetchError {
 
 impl std::error::Error for HiddenFetchError {}
 
+/// P4-B1-F8: the future returned by a batch fetch — one element per
+/// requested hash (in input order). Named so the trait + impls stay
+/// under clippy's `type_complexity` threshold.
+pub type HiddenBatchFetch<'a> =
+    Pin<Box<dyn Future<Output = Vec<Result<Block, HiddenFetchError>>> + Send + 'a>>;
+
 /// P4-B1-F5 decision 3: a full-block provider for the hidden-tx
 /// confirmation pass. Production is the TCP fetcher in [`crate::live`]
 /// (one `rl_spv::sync::TcpSegmentFetcher` over the wired endpoints); unit
@@ -163,6 +182,24 @@ pub trait HiddenBlockFetcher: Send + Sync {
         &'a self,
         hash: Hash256,
     ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>;
+
+    /// P4-B1-F8 decision 3: fetch a batch of full blocks. The default
+    /// implementation loops `fetch` one by one, so a provider (or a
+    /// test fake) that implements only `fetch` keeps working unchanged.
+    /// Production (`TcpHiddenFetcher`, [`crate::live`]) overrides it:
+    /// one connection per batch, endpoints tried in order for the hashes
+    /// still missing. Result order matches `hashes`; an `Err` means this
+    /// provider could not serve that hash (the height stays unfetched for
+    /// the next pass).
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(hashes.len());
+            for h in hashes {
+                out.push(self.fetch(*h).await);
+            }
+            out
+        })
+    }
 }
 
 /// The production fetcher slot: `wire_live_side` (live.rs) writes it next
@@ -805,18 +842,38 @@ impl SpvRuntime {
     /// P4-B1-F6 decision 1: freeze the full-block catch-up range
     /// `(floor, tip]` (production sets it in the Scan phase of
     /// [`Self::startup`]; unit tests set it directly, e.g. `(0, 3)`).
+    ///
+    /// P4-B1-F11 decision 2: the same contract as the Scan phase's
+    /// freeze — extend the floor down to a previous session's unfetched
+    /// tail (`catchup_unchecked_from`) and persist the lowest planned
+    /// tail height, so a killed process leaves it set. A `None`
+    /// (the fast-restore shape) clears the key with the range.
     #[must_use]
     pub fn with_catchup_range(mut self, range: Option<(u64, u64)>) -> Self {
-        self.catchup_range = range;
+        let Some((floor, tip)) = range else {
+            self.catchup_range = None;
+            self.persist_catchup_unchecked();
+            return self;
+        };
+        let floor = self
+            .catchup_unchecked_from()
+            .map(|key| floor.min(key.saturating_sub(1)))
+            .unwrap_or(floor);
+        self.catchup_range = Some((floor, tip));
+        self.persist_catchup_unchecked();
         self
     }
 
     /// P4-B1-F6 decision 1: the full-block catch-up window (blocks).
     /// CATCHUP_FULL_BLOCKS by default; unit tests pass a small number
     /// so the over-window warning is reachable.
+    ///
+    /// P4-B1-F11 decision 2: when called after the range froze,
+    /// re-persists the tail key against the (possibly smaller) window.
     #[must_use]
     pub fn with_catchup_window(mut self, window: u64) -> Self {
         self.catchup_window = window;
+        self.persist_catchup_unchecked();
         self
     }
 
@@ -1023,7 +1080,22 @@ impl SpvRuntime {
                     // fetches its tail (capped at the window). The tip keeps
                     // growing after this point; those blocks' hidden txs
                     // arrive through the mempool (F5's waiting path).
-                    self.catchup_range = Some((start.saturating_sub(1), self.tip.height));
+                    // P4-B1-F11 decision 2: extend the floor down to the
+                    // previous session's unfetched tail — a deadline-cut or
+                    // killed pass left `catchup_unchecked_from` below the
+                    // persisted `scanned_height`. The window cap and the
+                    // over-window warning are unchanged: they work off the
+                    // extended floor.
+                    let floor = start.saturating_sub(1);
+                    let floor = self
+                        .catchup_unchecked_from()
+                        .map(|key| floor.min(key.saturating_sub(1)))
+                        .unwrap_or(floor);
+                    self.catchup_range = Some((floor, self.tip.height));
+                    // P4-B1-F11 decision 2: persist the lowest planned
+                    // tail height, so a process killed before its first
+                    // pass leaves the tail set for the next session.
+                    self.persist_catchup_unchecked();
                     // P4-A1-3 (verified Electrum fast restore): a fresh
                     // wallet (no persisted `scanned_height`) asks an
                     // Electrum server for every watched scripthash's
@@ -1069,6 +1141,9 @@ impl SpvRuntime {
                         // scripthash's full history — the full-block
                         // catch-up tail would only re-fetch it.
                         self.catchup_range = None;
+                        // P4-B1-F11 decision 2: clear the tail key with
+                        // the range — nothing is left unchecked.
+                        self.persist_catchup_unchecked();
                         for ev in &events {
                             self.on_event(ev.clone())?;
                         }
@@ -1385,6 +1460,65 @@ impl SpvRuntime {
             .and_then(|db| db.settings_set("scanned_height", &height.to_string()))
         {
             eprintln!("spv: persisting scanned_height failed: {e} (older resume = safe rescan)");
+        }
+    }
+
+    /// P4-B1-F11 decision 2: the wallet database path for the catch-up
+    /// tail bookkeeping — the explicit `wallet_db` (production wires it
+    /// in `ensure_spv`), else the ledger's own db (standalone test
+    /// runtimes pass a ledger but no db path).
+    fn catchup_db_path(&self) -> Option<&Path> {
+        if let Some(path) = &self.wallet_db {
+            return Some(path.as_path());
+        }
+        self.ledger.as_ref().map(|ledger| ledger.db().path())
+    }
+
+    /// P4-B1-F11 decision 2: read the persisted `catchup_unchecked_from`
+    /// — the lowest full-block tail height a previous session planned
+    /// but never fetched (a deadline-cut pass or a killed process
+    /// leaves it set). Absent or unparseable = unset.
+    fn catchup_unchecked_from(&self) -> Option<u64> {
+        let path = self.catchup_db_path()?;
+        WalletDb::open(path)
+            .ok()?
+            .settings_get("catchup_unchecked_from")
+            .ok()?
+            .and_then(|value| value.parse::<u64>().ok())
+    }
+
+    /// P4-B1-F11 decision 2: persist (or clear) `catchup_unchecked_from`,
+    /// the lowest tail height of the frozen catch-up range not yet in
+    /// `hidden_fetched`. At the freeze nothing in the tail is fetched, so
+    /// it is the lowest PLANNED tail height; after each pass it is what
+    /// the pass left unfetched — a failed fetch and a missing header both
+    /// count as unchecked (only verified blocks join `hidden_fetched`).
+    /// Cleared (empty value — the settings table has no delete) once the
+    /// whole tail is fetched, or with the range itself (a fast restore).
+    /// Best-effort, like `persist_scanned_height`: a write failure only
+    /// makes the tail re-fetch (safe), never skip.
+    fn persist_catchup_unchecked(&self) {
+        let Some(path) = self.catchup_db_path() else {
+            return;
+        };
+        let mut unchecked: Option<u64> = None;
+        if let Some((floor, tip)) = self.catchup_range {
+            let gap = tip.saturating_sub(floor);
+            if gap > 0 {
+                let take = gap.min(self.catchup_window);
+                let lowest = tip - take + 1;
+                unchecked = (lowest..=tip).find(|height| !self.hidden_fetched.contains(height));
+            }
+        }
+        let value = unchecked
+            .map(|height| height.to_string())
+            .unwrap_or_default();
+        if let Err(e) =
+            WalletDb::open(path).and_then(|db| db.settings_set("catchup_unchecked_from", &value))
+        {
+            eprintln!(
+                "spv: persisting catchup_unchecked_from failed: {e} (the tail re-fetches next session = safe)"
+            );
         }
     }
 
@@ -2261,6 +2395,11 @@ impl SpvRuntime {
                 confirmed += 1;
             }
         }
+        // P4-B1-F11 decision 2: persist what the batch left unfetched —
+        // the last batch of a pass writes the post-pass state (a cut-short
+        // pass leaves the remainder set for the next session), and a pass
+        // that fetched the whole tail clears the key.
+        self.persist_catchup_unchecked();
         Ok(confirmed)
     }
 
@@ -3030,20 +3169,56 @@ fn row_heights(value: &str) -> Vec<u64> {
         .collect()
 }
 
+/// P4-B1-F8 decision 3: fetch `heights` through the fetcher's
+/// [`HiddenBlockFetcher::fetch_many`] in batches of `HIDDEN_FETCH_BATCH` (16)
+/// (one connection per batch instead of one per block; the default trait
+/// implementation degrades to one-by-one fetches). Every height still
+/// goes through [`SpvRuntime::apply_hidden_catchup`] — the
+/// `verify_full_block` proof against the STORED header's root: a failed
+/// batch entry is dropped here and its height stays unfetched for the
+/// next pass. Result order matches the plan's.
+pub async fn fetch_hidden_blocks(
+    fetcher: &dyn HiddenBlockFetcher,
+    heights: &[(u64, Hash256)],
+) -> Vec<(u64, Hash256, Option<Block>)> {
+    let mut fetched = Vec::with_capacity(heights.len());
+    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
+        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+        let results = fetcher.fetch_many(&hashes).await;
+        for ((height, hash), result) in chunk.iter().zip(results) {
+            match result {
+                Ok(block) => fetched.push((*height, *hash, Some(block))),
+                Err(e) => {
+                    // endpoint + height only (rule 8): the height stays
+                    // unfetched, the next pass retries it elsewhere.
+                    eprintln!("hidden-catchup: {e} (height {height})");
+                }
+            }
+        }
+    }
+    fetched
+}
+
 /// P4-B1-F5 decision 3: the hidden-tx confirmation pass — an async step
 /// beside [`spv_on_new_peer`], run by the sync loop after `pump` and
 /// before `tick` (decision 4).
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), fetches each full block from the wired
-/// fetcher, proves it against the STORED header's root
-/// (`verify_full_block`, F4) and books what it contains
-/// ([`SpvRuntime::apply_hidden_catchup`]). A failed check or a silent
-/// peer leaves that height unfetched — the next pass retries it on
-/// another endpoint; the pass never aborts sync. Returns how many txids
-/// were confirmed on this pass.
-pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
+/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch in
+/// batches of `HIDDEN_FETCH_BATCH` (one connection per batch, P4-B1-F8),
+/// prove every block against the STORED header's root (`verify_full_block`,
+/// F4) and book each batch as soon as it verifies
+/// ([`SpvRuntime::apply_hidden_catchup`]) — a pass cut short keeps what it
+/// proved, and an own tx is booked the moment its block lands (P4-B1-F10
+/// decision 2). A failed check or a silent peer leaves that height
+/// unfetched — the next pass retries it on another endpoint; the pass
+/// never aborts sync. `deadline` (P4-B1-F10 decision 3) bounds the whole
+/// sync, including the catch-up: once it passes the pass stops fetching
+/// (what booked stays booked) and lets the sync exit as before. `None`
+/// (no `--timeout`, also `restore --fast`) fetches the whole plan exactly
+/// as before. Returns how many txids were confirmed on this pass.
+pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
     let (heights, fetcher) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
@@ -3058,27 +3233,79 @@ pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
-    let mut fetched: Vec<(u64, Hash256, Option<Block>)> = Vec::with_capacity(heights.len());
-    for (height, hash) in &heights {
-        match fetcher.fetch(*hash).await {
-            Ok(block) => fetched.push((*height, *hash, Some(block))),
-            Err(e) => {
-                // endpoint + height only (rule 8): the height stays
-                // unfetched, the next pass retries it elsewhere.
-                eprintln!("hidden-catchup: {e} (height {height})");
+    let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
+        crate::core::with_runtime(|rt| {
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            spv.apply_hidden_catchup(fetched)
+        })
+    })
+    .await?;
+    // P4-B1-F11 decision 2: persist what the pass left unfetched after
+    // the pass (the per-batch writes already track it; this covers a pass
+    // whose batches all failed and never applied). An empty plan fetched
+    // nothing — the stored value is already current.
+    if !heights.is_empty() {
+        crate::core::with_runtime(|rt| {
+            if let Some(spv) = rt.spv.as_ref() {
+                spv.persist_catchup_unchecked();
+            }
+            Ok(())
+        })?;
+    }
+    Ok(confirmed)
+}
+
+/// P4-B1-F10 decisions 2+3: the catch-up pass body over one fetcher —
+/// testable without the process slot. Fetches `heights` in batches of
+/// `HIDDEN_FETCH_BATCH` (one connection per batch), booking each batch
+/// as soon as it verifies: `apply` (production wires
+/// [`SpvRuntime::apply_hidden_catchup`] through the slot) runs on every
+/// batch — not at the end — so a pass cut short by the `deadline` keeps
+/// what it proved, and an own tx is booked the moment its block lands.
+/// Once the `deadline` passes
+/// the pass stops fetching and returns what earlier batches confirmed;
+/// `None` fetches the whole plan as before. A failed check or a silent
+/// peer leaves that height unfetched for the next pass (rule 8: only the
+/// endpoint and height log).
+pub async fn run_hidden_catchup(
+    fetcher: &dyn HiddenBlockFetcher,
+    heights: &[(u64, Hash256)],
+    deadline: Option<Instant>,
+    mut apply: impl FnMut(&[(u64, Hash256, Option<Block>)]) -> Result<usize, CoreError>,
+) -> Result<usize, CoreError> {
+    let mut confirmed = 0usize;
+    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
+        // Decision 3: the sync's deadline bounds the WHOLE sync, including
+        // the catch-up — stop before a batch once it passes (what booked
+        // stays booked); the sync exits on its own check as before.
+        if let Some(d) = deadline
+            && Instant::now() >= d
+        {
+            return Ok(confirmed);
+        }
+        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+        let results = fetcher.fetch_many(&hashes).await;
+        let mut fetched = Vec::with_capacity(chunk.len());
+        for ((height, hash), result) in chunk.iter().zip(results) {
+            match result {
+                Ok(block) => fetched.push((*height, *hash, Some(block))),
+                Err(e) => {
+                    // endpoint + height only (rule 8): the height stays
+                    // unfetched, the next pass retries it elsewhere.
+                    eprintln!("hidden-catchup: {e} (height {height})");
+                }
             }
         }
+        // Decision 2: book each batch as it verifies — never held back
+        // for the end of the pass.
+        if !fetched.is_empty() {
+            confirmed += apply(&fetched)?;
+        }
     }
-    if fetched.is_empty() {
-        return Ok(0);
-    }
-    crate::core::with_runtime(|rt| {
-        let spv = rt
-            .spv
-            .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.apply_hidden_catchup(&fetched)
-    })
+    Ok(confirmed)
 }
 
 /// Mark an address used: extend the gap window and hand the grown watch

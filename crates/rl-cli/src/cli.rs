@@ -1632,18 +1632,25 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
 /// time, and this retry catches it here (the startup Headers phase
 /// records the tip too).
 ///
+/// P4-B1-F10 decision 3: the catch-up takes the sync's deadline as its
+/// own — `drive_to_steady` passes `timeout.map(|t| started + t)`, so
+/// `sync --timeout` bounds the WHOLE sync, including the catch-up (the
+/// pass stops fetching once it passes, keeping what it booked); `None`
+/// (no `--timeout`, and `drive_follow`'s rounds — follow is past the
+/// sync's deadline and keeps catching up unbounded) fetches as before.
+///
 /// Every step is best-effort: an error is a warning, never fatal. While
 /// the startup thread still holds the runtime out of the slot the steps
 /// fail and warn — the pass retries on the next round/sync, and a
 /// failed confirmation must never abort a sync (F5's contract).
-fn steady_round(guard: &CoreGuard) {
+fn steady_round(guard: &CoreGuard, deadline: Option<Instant>) {
     if let Err(e) = rl_core::spv_pump() {
         eprintln!("sync: pump: {e} (warning, continuing)");
     }
     if let Err(e) = rl_core::spv::spv_note_tip_time() {
         eprintln!("sync: tip time: {e} (warning, continuing)");
     }
-    if let Err(e) = guard.run(|_c, rt| rt.block_on(rl_core::spv::spv_catch_up_hidden())) {
+    if let Err(e) = guard.run(|_c, rt| rt.block_on(rl_core::spv::spv_catch_up_hidden(deadline))) {
         eprintln!("sync: hidden catch-up: {e} (warning, continuing)");
     }
     if let Err(e) = rl_core::spv_tick() {
@@ -1678,6 +1685,11 @@ fn drive_to_steady(
     log_done: bool,
 ) -> i32 {
     let started = Instant::now();
+    // P4-B1-F10 decision 3: the one deadline — `--timeout` bounds the
+    // whole sync, including the steady-round catch-up (`steady_round`
+    // passes the time left). No timeout (also `restore --fast`) → no
+    // deadline: the catch-up fetches as before.
+    let deadline = timeout.map(|t| started + t);
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
 
     // The startup driver: attempt `spv_startup` now, retry a failed
@@ -1752,7 +1764,7 @@ fn drive_to_steady(
             // the round once after startup (and on every steady-state
             // round): pump → hidden-tx catch-up → tick. Best-effort;
             // warnings only.
-            steady_round(guard);
+            steady_round(guard, deadline);
             if log_done {
                 if json {
                     print_json_line(&sync_json(true, &snap));
@@ -1835,7 +1847,9 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         // The same round as `sync`'s steady state (P4-B1-F5E/F7): pump,
         // the tip's verified time, the hidden-tx catch-up, then tick, so a
         // future mined or unlocked while following is seen too.
-        steady_round(guard);
+        // P4-B1-F10: `None` — the sync's deadline has already passed here;
+        // follow rounds keep catching up unbounded, as before this card.
+        steady_round(guard, None);
         match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => {
                 if Some(s.tip_height) != last_tip {

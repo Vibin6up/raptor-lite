@@ -32,6 +32,13 @@
 //! - a block that fails verification is ignored and retried;
 //! - a hidden asset payment (P2PKH prefix of an asset script) is found.
 //!
+//! P4-B1-F8 (full blocks in batches over one connection) makes the
+//! catch-up fetch its plan in batches of 16 (one connection per batch):
+//! - the batch path books the same events as the one-by-one path (a
+//!   19-height tail = two chunks, a payment per chunk);
+//! - a corrupt block from the batch path fails `verify_full_block`,
+//!   stays unfetched for the next pass, and its batchmates still book.
+//!
 //! P4-B1-F9 (an own hidden tx looked for from its first sight) bounds a
 //! restarted session's range by the row's stored `first_seen` (P4-S2 run 2:
 //! 90 min of 20 s syncs re-fetched the oldest ~20 blocks and never reached
@@ -39,21 +46,42 @@
 //! - a restart plans from the stored first sight (H), not from tip − 1440,
 //!   and the first pass books the tx mined at H+3;
 //! - a row with no usable first sight keeps planning from the floor.
+//!
+//! P4-B1-F10 (book as it goes, stop at the sync's deadline) makes the
+//! pass book each batch as soon as it verifies and take the sync's
+//! deadline (`sync --timeout` bounds the whole sync, including the
+//! catch-up):
+//! - a deadline that passes after batch 2 of 5 leaves batches 1 and 2
+//!   booked and the rest unfetched (still planned for the next pass);
+//! - an own hidden tx in batch 2 is Mined after that cut-short pass;
+//! - a deadline already past fetches nothing and returns at once.
+//!
+//! P4-B1-F11 (a cut-short catch-up tail is planned again next session)
+//! persists the lowest tail height still unchecked
+//! (`catchup_unchecked_from`) in the wallet db, so a deadline-cut or
+//! killed pass is planned again next session (floor
+//! `min(start − 1, key − 1)`, window cap and gap warning unchanged):
+//! - a deadline-cut tail is re-planned by the next session (the
+//!   P4-B1-R5 finding's repro, ported unchanged);
+//! - a completed pass clears the key, and session 2 doesn't re-fetch
+//!   session 1's tail;
+//! - a pass killed after the freeze, with no post-pass write, is still
+//!   planned again next session.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreWarning, Event};
 use rl_core::spv::{
-    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, ScanPhase, SpvError,
-    SpvEvent, SpvRuntime, SpvSide,
+    ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
+    ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, fetch_hidden_blocks, run_hidden_catchup,
 };
 use rl_core::{Chain, Params};
 use rl_primitives::block::{Block, BlockHeader};
@@ -64,6 +92,7 @@ use rl_primitives::script::Script;
 use rl_primitives::tx::{AssetTransfer, FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
+use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, TxStatus};
 use rusqlite::OptionalExtension;
 use tokio::sync::broadcast;
@@ -286,10 +315,19 @@ fn new_ledger(tag: &str, h: &Hash160) -> (PathBuf, Ledger) {
 }
 
 /// The decision-5 fake fetcher: serves prebuilt blocks by hash and counts
-/// calls (the "each height is fetched once" assertion).
+/// calls (the "each height is fetched once" assertion). Since P4-B1-F8 it
+/// also counts `fetch_many` batches (the "the plan is chunked in 16s"
+/// assertion) and overrides `fetch_many` to loop `fetch` — the default
+/// behaviour, plus the count.
 struct FakeFetcher {
     blocks: HashMap<Hash256, Result<Block, String>>,
     calls: Mutex<HashMap<Hash256, u32>>,
+    /// The size of every `fetch_many` batch, in order.
+    batches: Mutex<Vec<usize>>,
+    /// P4-B1-F10: scripted per-batch "network latency" — the deadline
+    /// tests set it so their deadline passes between two specific
+    /// batches.
+    pause: Mutex<Option<Duration>>,
 }
 
 impl FakeFetcher {
@@ -300,7 +338,20 @@ impl FakeFetcher {
                 .map(|(b, h)| (**h, Ok((**b).clone())))
                 .collect(),
             calls: Mutex::new(HashMap::new()),
+            batches: Mutex::new(Vec::new()),
+            pause: Mutex::new(None),
         }
+    }
+    /// Give `fetch_many` a per-batch pause (the deadline tests' scripted
+    /// timing).
+    fn set_pause(&mut self, d: Duration) {
+        *self.pause.lock().unwrap() = Some(d);
+    }
+
+    /// Clear the scripted pause behind an `Arc` (a later pass over the
+    /// same fetcher must not sleep).
+    fn clear_pause(&self) {
+        *self.pause.lock().unwrap() = Some(Duration::ZERO);
     }
     /// Give `hash`'s block an extra tx — its merkle root then no longer
     /// matches the stored header (the bad-root case, decision 3).
@@ -311,6 +362,10 @@ impl FakeFetcher {
     }
     fn calls(&self, hash: Hash256) -> u32 {
         *self.calls.lock().unwrap().get(&hash).unwrap_or(&0)
+    }
+    /// P4-B1-F8: the batch sizes the runtime fed to `fetch_many`.
+    fn batch_sizes(&self) -> Vec<usize> {
+        self.batches.lock().unwrap().clone()
     }
 }
 
@@ -331,6 +386,38 @@ impl HiddenBlockFetcher for FakeFetcher {
             }
         })
     }
+
+    /// P4-B1-F8: the default loop-over-`fetch` behaviour, counted — the
+    /// batch path must produce the same results as one-by-one fetches.
+    /// Since P4-B1-F10 it also honours the scripted per-batch pause.
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        self.batches.lock().unwrap().push(hashes.len());
+        // Clone the pause out so no guard lives across the await below.
+        let pause = *self.pause.lock().unwrap();
+        Box::pin(async move {
+            if let Some(p) = pause {
+                std::thread::sleep(p);
+            }
+            let mut out = Vec::with_capacity(hashes.len());
+            for h in hashes {
+                *self.calls.lock().unwrap().entry(*h).or_insert(0) += 1;
+                out.push(match self.blocks.get(h).cloned() {
+                    Some(Ok(b)) => Ok(b),
+                    _ => Err(HiddenFetchError {
+                        endpoint: format!("fake:{h}"),
+                        reason: "the fake has no such block (silent peer)".into(),
+                    }),
+                });
+            }
+            out
+        })
+    }
+}
+
+/// A tiny `Arc<FakeFetcher> → Arc<dyn HiddenBlockFetcher>` coercion
+/// (the unsized coercion does not survive an intervening `Arc::clone`).
+fn arc_dyn(f: Arc<FakeFetcher>) -> Arc<dyn HiddenBlockFetcher> {
+    f
 }
 
 fn tip(height: u64, hash: Hash256) -> SpvEvent {
@@ -504,7 +591,7 @@ fn an_own_hidden_tx_is_mined_at_the_stored_hash_and_its_inputs_stay_spent() {
 }
 
 /// A tiny block_on for the fake's already-resolved future.
-fn block_on<F: Future + std::marker::Unpin>(fut: F) -> F::Output {
+fn block_on<F: Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Wake, Waker};
     struct Noop;
     impl Wake for Noop {
@@ -1641,5 +1728,853 @@ fn a_tx_mined_while_the_chain_time_lags_first_seen_stays_covered() {
     assert!(
         plan.heights.iter().any(|(h, _)| *h == H + 3),
         "the range must cover the tx's block H+3 (its stamp is <= first_seen); plan starts at {start:?}, which is past it"
+    );
+}
+
+/// P4-B1-F8 decision 3: the catch-up fetches its plan IN BATCHES of 16
+/// (one connection per batch in production). The batch path books the
+/// same events as the one-by-one path — here on a 19-height tail (two
+/// chunks: 16 + 3), with a payment in each chunk.
+#[test]
+fn the_batch_path_books_the_same_events_as_the_one_by_one_path() {
+    let h160 = Hash160::from_stored([13; 20]);
+    let times: Vec<u32> = (0..20).map(|i| T0 + i as u32 * 60).collect();
+    // Two incoming hidden payments: one per 16-block chunk.
+    let incoming1 = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let incoming2 = future_tx(&h160, &pay_tx(&h160, 2_000_000), 900_000, 3, -1);
+    let mut extra: Vec<Vec<RawTx>> = (0..20).map(|_| Vec::new()).collect();
+    extra[5].push(incoming1.clone());
+    extra[17].push(incoming2.clone());
+    let (dir_a, hashes, blocks) = make_chain("hc-batch-a", 0, &times, &extra);
+    let (dir_b, _, _) = make_chain("hc-batch-b", 0, &times, &extra);
+
+    // Side A: the one-by-one path (a fetch per height).
+    let (_path_a, ledger_a) = new_ledger("hc-batch-a-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let local_a = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir_a)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 19)));
+    rt_a.on_event(tip(19, hashes[19])).unwrap();
+    let plan_a = rt_a.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan_a.heights.len(),
+        19,
+        "the (0, 19] tail — one height more than a batch"
+    );
+    let fetched_a: Vec<(u64, Hash256, Option<Block>)> = plan_a
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, block_on(local_a.fetch(*hash)).ok()))
+        .collect();
+    let confirmed_a = rt_a.apply_hidden_catchup(&fetched_a).unwrap();
+
+    // Side B: the batch path (`fetch_hidden_blocks`).
+    let (_path_b, ledger_b) = new_ledger("hc-batch-b-w", &h160);
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let fake_b = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir_b)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 19)))
+    .with_hidden_fetcher(Some(arc_dyn(fake_b.clone())));
+    rt_b.on_event(tip(19, hashes[19])).unwrap();
+    let plan_b = rt_b.plan_hidden_catchup().unwrap();
+    assert_eq!(plan_a.heights, plan_b.heights, "same plan");
+    let fetched_b = block_on(fetch_hidden_blocks(&*fake_b, &plan_b.heights));
+    let confirmed_b = rt_b.apply_hidden_catchup(&fetched_b).unwrap();
+
+    // The runtime chunked the 19 heights into batches of 16 + 3.
+    assert_eq!(
+        fake_b.batch_sizes(),
+        vec![16, 3],
+        "one fetch_many per 16-block chunk"
+    );
+
+    assert_eq!(confirmed_a, confirmed_b, "the same confirmations");
+    assert_eq!(confirmed_b, 2, "both incoming payments, one per chunk");
+    for (rt, tag) in [(&rt_a, "one-by-one"), (&rt_b, "batch")] {
+        let l = rt.ledger().unwrap();
+        for (txid, height, bh) in [
+            (incoming1.txid(), 5, hashes[5]),
+            (incoming2.txid(), 17, hashes[17]),
+        ] {
+            let (status, h, b) = tx_row(l, &txid);
+            assert_eq!(
+                (status, h, b),
+                (TxStatus::Confirmed, Some(height), Some(bh)),
+                "{tag}: {txid}"
+            );
+            assert_eq!(utxo_count(l, &txid), 1, "{tag}: the coin is bookable");
+        }
+    }
+}
+
+/// P4-B1-F8 mutation guard: a block from the BATCH path that fails
+/// `verify_full_block` is rejected — its height stays unfetched for the
+/// next pass while its verified batchmates still book. (Skip the check
+/// in the batch path and this test fails: the corrupt block would be
+/// booked and its height marked fetched.)
+#[test]
+fn a_corrupt_block_from_the_batch_path_fails_verification_and_retries() {
+    let h160 = Hash160::from_stored([14; 20]);
+    let (_path, ledger) = new_ledger("hc-batchbad-w", &h160);
+    let incoming = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let (dir, hashes, blocks) = make_chain(
+        "hc-batchbad",
+        0,
+        &[T0, T0 + 601, T0 + 700, T0 + 800],
+        &[vec![], vec![], vec![], vec![incoming.clone()]],
+    );
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut fake = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    // Height 2's block gains an extra tx paying the watched address:
+    // its merkle root then no longer matches the stored header.
+    fake.corrupt_root(hashes[2], pay_tx(&h160, 50_000));
+    let fake = Arc::new(fake);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 3)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+
+    rt.on_event(tip(3, hashes[3])).unwrap();
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights,
+        vec![(1, hashes[1]), (2, hashes[2]), (3, hashes[3])]
+    );
+    let fetched = block_on(fetch_hidden_blocks(&*fake, &plan.heights));
+    assert_eq!(fetched.len(), 3, "all three blocks were SERVED");
+    let confirmed = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        confirmed, 1,
+        "only the verified block books its payment — the corrupt one is rejected"
+    );
+    let l = rt.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(3), Some(hashes[3])),
+        "the batchmate payment books at the stored height and hash"
+    );
+    // Height 2 stayed UNfetched: the next pass plans it again.
+    let again = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        again.heights,
+        vec![(2, hashes[2])],
+        "the failed block is retried on the next pass"
+    );
+}
+
+/// P4-B1-F10 decisions 2+3 (scripted fetcher): a pass whose deadline
+/// passes after batch 2 of 5 stops fetching there — batches 1 and 2 stay
+/// BOOKED (their payments are `Mined` at the stored height and hash),
+/// the rest stays unfetched (zero fetch calls) and unbooked, and still
+/// planned for the next pass.
+#[test]
+fn a_deadline_after_batch_two_of_five_leaves_batches_one_and_two_booked() {
+    let h160 = Hash160::from_stored([15; 20]);
+    // 80 heights = five 16-block batches: 1..=16, 17..=32, 33..=48,
+    // 49..=64, 65..=80. One incoming hidden payment per batch.
+    let times: Vec<u32> = (0..=80).map(|i| T0 + i as u32 * 60).collect();
+    let in1 = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    let in2 = future_tx(&h160, &pay_tx(&h160, 1_100_000), 900_000, 3, -1);
+    let in3 = future_tx(&h160, &pay_tx(&h160, 1_200_000), 900_000, 3, -1);
+    let in4 = future_tx(&h160, &pay_tx(&h160, 1_300_000), 900_000, 3, -1);
+    let in5 = future_tx(&h160, &pay_tx(&h160, 1_400_000), 900_000, 3, -1);
+    let mut extra: Vec<Vec<RawTx>> = (0..=80).map(|_| Vec::new()).collect();
+    extra[8].push(in1.clone()); // batch 1
+    extra[24].push(in2.clone()); // batch 2
+    extra[40].push(in3.clone()); // batch 3
+    extra[56].push(in4.clone()); // batch 4
+    extra[72].push(in5.clone()); // batch 5
+    let (dir, hashes, blocks) = make_chain("hc-dl-cut", 0, &times, &extra);
+
+    let (_path, ledger) = new_ledger("hc-dl-cut-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut fake = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    // 500 ms per batch: batches 1 and 2 start at ~0 and ~500 ms — both
+    // before the 900 ms deadline — batch 3 starts at ~1000 ms, past it.
+    fake.set_pause(Duration::from_millis(500));
+    let fake = Arc::new(fake);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 80)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+    rt.on_event(tip(80, hashes[80])).unwrap();
+
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights.len(),
+        80,
+        "the (0, 80] tail = five 16-block batches"
+    );
+    let deadline = Instant::now() + Duration::from_millis(900);
+    let confirmed = block_on(run_hidden_catchup(
+        &*fake,
+        &plan.heights,
+        Some(deadline),
+        |fetched| rt.apply_hidden_catchup(fetched),
+    ))
+    .unwrap();
+    assert_eq!(
+        confirmed, 2,
+        "exactly the two verified batches' payments — booked as they went"
+    );
+    assert_eq!(
+        fake.batch_sizes(),
+        vec![16, 16],
+        "batch 3 was never fetched"
+    );
+    assert_eq!(
+        fake.calls(hashes[32]),
+        1,
+        "the last height of batch 2 was fetched and booked"
+    );
+    for h in [33u64, 41, 56, 72, 80] {
+        assert_eq!(
+            fake.calls(hashes[h as usize]),
+            0,
+            "height {h} stayed unfetched"
+        );
+    }
+
+    let l = rt.ledger().unwrap();
+    for (txid, height, bh) in [(in1.txid(), 8, hashes[8]), (in2.txid(), 24, hashes[24])] {
+        let (status, h, b) = tx_row(l, &txid);
+        assert_eq!(
+            (status, h, b),
+            (TxStatus::Confirmed, Some(height), Some(bh)),
+            "{txid}: booked by its batch, not at the end"
+        );
+        assert_eq!(utxo_count(l, &txid), 1, "{txid}: the coin is bookable");
+    }
+    for (txid, h) in [(in3.txid(), 40u64), (in4.txid(), 56), (in5.txid(), 72)] {
+        assert_eq!(
+            l.status_of(&txid).unwrap(),
+            None,
+            "unfetched batch {h} unbooked"
+        );
+    }
+    let again = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        again.heights.len(),
+        48,
+        "batches 3-5 stay planned for the next pass"
+    );
+    assert_eq!(again.heights.first().copied(), Some((33, hashes[33])));
+    assert_eq!(again.heights.last().copied(), Some((80, hashes[80])));
+}
+
+/// P4-B1-F10 decision 2 — the mutation guard: an own hidden tx in batch 2
+/// is `Mined` AFTER the pass is cut short (the deadline passes after
+/// batch 2). A pass that applies only at the end would book nothing when
+/// cut short, and this test fails: the tx is never booked, its input
+/// stays free, and the registry keeps tracking it.
+#[test]
+fn an_own_hidden_tx_in_batch_two_is_mined_after_the_cut_short_pass() {
+    let h160 = Hash160::from_stored([16; 20]);
+    let funding = pay_tx(&h160, 1_000_000);
+    let future = future_tx(&h160, &funding, 900_000, 3, -1);
+    let times: Vec<u32> = (0..=80).map(|i| T0 + i as u32 * 60).collect();
+    let mut extra: Vec<Vec<RawTx>> = (0..=80).map(|_| Vec::new()).collect();
+    extra[1].push(funding.clone());
+    extra[24].push(future.clone()); // batch 2 = heights 17..=32
+    let (dir, hashes, blocks) = make_chain("hc-dl-own", 0, &times, &extra);
+
+    let (_path, ledger) = new_ledger("hc-dl-own-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut fake = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    fake.set_pause(Duration::from_millis(500));
+    let fake = Arc::new(fake);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 80)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+    // Funding confirmed at h1 (the scan path). The own future is first
+    // seen at tip 80 (range 80..=80) — but the catch-up tail (0, 80]
+    // covers its block at 24 either way (the no-birthday S2 shape).
+    rt.on_event(SpvEvent::ScanTx {
+        tx: funding.clone(),
+        height: 1,
+        block_hash: hashes[1],
+    })
+    .unwrap();
+    rt.on_event(tip(80, hashes[80])).unwrap();
+    rt.register_own(&future).unwrap();
+
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights.len(),
+        80,
+        "own range ∪ tail = the whole (0, 80]"
+    );
+    let deadline = Instant::now() + Duration::from_millis(900);
+    let confirmed = block_on(run_hidden_catchup(
+        &*fake,
+        &plan.heights,
+        Some(deadline),
+        |fetched| rt.apply_hidden_catchup(fetched),
+    ))
+    .unwrap();
+    assert_eq!(confirmed, 1, "exactly the one own tx, booked from batch 2");
+    assert_eq!(
+        fake.batch_sizes(),
+        vec![16, 16],
+        "cut short after batch 2 — batches 3-5 never fetched"
+    );
+
+    // Mined at the STORED height and hash the moment its block landed —
+    // no end-of-pass apply to wait for.
+    let l = rt.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &future.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(24), Some(hashes[24])),
+        "the own future is Mined after the cut-short pass"
+    );
+    assert_eq!(
+        spent_by(l, &funding),
+        Some(future.txid()),
+        "the funding input stays marked spent"
+    );
+    assert!(
+        !rt.own().is_tracked(future.txid()),
+        "mined own tx leaves the registry"
+    );
+}
+
+/// P4-B1-F10 decision 3: a deadline already past fetches NOTHING and
+/// returns at once — zero `fetch_many` calls, nothing booked, the whole
+/// plan intact for the next pass.
+#[test]
+fn a_deadline_already_past_fetches_nothing_and_returns_at_once() {
+    let h160 = Hash160::from_stored([17; 20]);
+    let times: Vec<u32> = (0..=80).map(|i| T0 + i as u32 * 60).collect();
+    let extra: Vec<Vec<RawTx>> = (0..=80).map(|_| Vec::new()).collect();
+    let (dir, hashes, blocks) = make_chain("hc-dl-past", 0, &times, &extra);
+
+    let (_path, ledger) = new_ledger("hc-dl-past-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let fake = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger),
+    )
+    .with_chain_dir(dir)
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, 80)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+    rt.on_event(tip(80, hashes[80])).unwrap();
+
+    let plan = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(plan.heights.len(), 80, "five 16-block batches to fetch");
+    let past = Instant::now(); // already elapsed by the pass's first check
+    let started = Instant::now();
+    let confirmed = block_on(run_hidden_catchup(
+        &*fake,
+        &plan.heights,
+        Some(past),
+        |fetched| rt.apply_hidden_catchup(fetched),
+    ))
+    .unwrap();
+    assert_eq!(confirmed, 0, "nothing booked");
+    assert!(fake.batch_sizes().is_empty(), "not one fetch_many call");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "returned at once, not after a fetch round"
+    );
+    let again = rt.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        again.heights.len(),
+        80,
+        "the whole plan stays for the next pass"
+    );
+}
+
+/// P4-B1-R5 finding (Claude's 11-05 read): a deadline that cuts session
+/// 1's catch-up pass short leaves part of the full-block tail unfetched.
+/// `hidden_fetched` is per-process memory, while session 1's scan
+/// persists `scanned_height` at the session's tip as it streams (spv.rs
+/// Scan phase: `persist_scanned_height` per batch and at the clean-scan
+/// end) — so session 2's Scan phase freezes
+/// `catchup_range = (scanned_height, tip]`, which starts AFTER the
+/// unfetched tail. The tail is never planned again: a hidden payment in
+/// it (a type 6-10 tx filtered blocks never carry, F6's case) stays
+/// invisible until a rescan. This test expects session 2 to re-plan the
+/// orphaned height; it FAILS against the current code.
+#[test]
+fn a_deadline_cut_tail_is_replanned_by_the_next_session() {
+    let h160 = Hash160::from_stored([17; 20]);
+    let funding = pay_tx(&h160, 1_000_000);
+    // The hidden payment: someone else's future pays us — the shape
+    // filtered blocks leave out (Core merkleblock.cpp 37-53).
+    let incoming = future_tx(&h160, &funding, 500_000, 3, -1);
+    const T1: u64 = 700; // session 1's tip
+    const P: u64 = 650; // the payment's height — deep in session 1's tail
+    const TIP: u64 = T1 + 40; // session 2's tip (chain moved a little)
+    let times: Vec<u32> = (0..=TIP).map(|i| T0 + i as u32).collect();
+    let mut extra: Vec<Vec<RawTx>> = vec![Vec::new(); (TIP + 1) as usize];
+    extra[1] = vec![funding.clone()];
+    extra[P as usize] = vec![incoming.clone()];
+    let (dir, hashes, blocks) = make_chain("hc-tail-gap", 0, &times, &extra);
+
+    // Session 1: the scan covered (0, T1] and persisted
+    // scanned_height = T1 (the Scan phase's clean-scan persist); the
+    // Scan phase froze catchup_range = (0, T1]. The sync's deadline
+    // cuts the catch-up pass after its first two 16-block batches
+    // (80 ms scripted pause per batch, 200 ms deadline): the tail from
+    // 49 on stays unfetched in this process (`hidden_fetched` is per-
+    // process memory; the pass books what it fetched as it went).
+    let (path, ledger_a) = new_ledger("hc-tail-gap-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut fake = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    fake.set_pause(Duration::from_millis(80));
+    let fake = Arc::new(fake);
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone())
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, T1)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+    rt_a.on_event(tip(T1, hashes[T1 as usize])).unwrap();
+
+    let plan = rt_a.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights.len(),
+        700,
+        "session 1 plans the whole (0, 700] tail (gap 700 < window 720: no warning)"
+    );
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let confirmed = block_on(run_hidden_catchup(
+        &*fake,
+        &plan.heights,
+        Some(deadline),
+        |fetched| rt_a.apply_hidden_catchup(fetched),
+    ))
+    .unwrap();
+    assert!(
+        confirmed <= 3,
+        "the cut-short pass booked at most the early batches ({confirmed})"
+    );
+    assert_eq!(fake.calls(hashes[16]), 1, "batch 1 was fetched");
+    assert_eq!(fake.calls(hashes[32]), 1, "batch 2 was fetched");
+    assert_eq!(
+        fake.calls(hashes[P as usize]),
+        0,
+        "height {P} stayed unfetched in session 1 (the pass stopped at the deadline)"
+    );
+    drop(rt_a);
+
+    // Session 2: a fresh process on the same chain dir and wallet DB.
+    // Its Scan phase reads the persisted scanned_height (= T1) and
+    // freezes catchup_range = (scanned_height, tip] = (T1, TIP] — the
+    // production formula (scan_start = scanned_height + 1, floor =
+    // start - 1). The unfetched tail (49..=650) is OUTSIDE that range.
+    let ledger_b = Ledger::open(&path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let fake2 = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone())
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((T1, TIP)))
+    .with_hidden_fetcher(Some(arc_dyn(fake2.clone())));
+    rt_b.on_event(tip(TIP, hashes[TIP as usize])).unwrap();
+
+    let plan2 = rt_b.plan_hidden_catchup().unwrap();
+    assert!(
+        plan2.heights.iter().any(|(h, _)| *h == P),
+        "session 2 must re-plan height {P}: the cut-short pass left it unfetched, and its hidden payment would otherwise stay invisible until a rescan"
+    );
+    // (Consequence, once re-planning is fixed:) the full pass books the
+    // payment at its stored height and hash.
+    let fetched2: Vec<(u64, Hash256, Option<Block>)> = plan2
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, Some(blocks[*h as usize].clone())))
+        .collect();
+    let confirmed2 = rt_b.apply_hidden_catchup(&fetched2).unwrap();
+    assert!(
+        confirmed2 >= 1,
+        "the orphaned hidden payment is booked in session 2"
+    );
+    let l = rt_b.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(P), Some(hashes[P as usize])),
+        "booked Mined at its stored height and hash"
+    );
+}
+
+/// The persisted `catchup_unchecked_from` of the wallet db at `path`
+/// (P4-B1-F11 decision 2) — `None` if never written, `Some("")` when
+/// cleared.
+fn catchup_key(path: &Path) -> Option<String> {
+    WalletDb::open(path)
+        .unwrap()
+        .settings_get("catchup_unchecked_from")
+        .unwrap()
+}
+
+/// P4-B1-F11 decision 2: a completed pass clears `catchup_unchecked_from`
+/// (the whole tail fetched → nothing unchecked), so session 2's range
+/// stays `(scanned_height, tip]` — it does NOT re-fetch session 1's
+/// tail. The cut-short pass first persists the lowest tail height it
+/// left unfetched: only verified blocks join `hidden_fetched`, so a
+/// failed fetch and a missing header both count as unchecked.
+#[test]
+fn a_completed_pass_clears_the_key_and_session_two_does_not_refetch_the_tail() {
+    let h160 = Hash160::from_stored([17; 20]);
+    let funding = pay_tx(&h160, 1_000_000);
+    // The hidden payment: someone else's future pays us — the shape
+    // filtered blocks leave out (Core merkleblock.cpp 37-53).
+    let incoming = future_tx(&h160, &funding, 500_000, 3, -1);
+    const T1: u64 = 700; // session 1's tip
+    const P: u64 = 650; // the payment's height — deep in session 1's tail
+    const TIP: u64 = T1 + 40; // session 2's tip (chain moved a little)
+    let times: Vec<u32> = (0..=TIP).map(|i| T0 + i as u32).collect();
+    let mut extra: Vec<Vec<RawTx>> = vec![Vec::new(); (TIP + 1) as usize];
+    extra[1] = vec![funding.clone()];
+    extra[P as usize] = vec![incoming.clone()];
+    let (dir, hashes, blocks) = make_chain("hc-tail-done", 0, &times, &extra);
+
+    // Session 1: the freeze persists the lowest planned tail height, so
+    // a killed process leaves it set.
+    let (path, ledger_a) = new_ledger("hc-tail-done-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut fake = FakeFetcher::new(&blocks.iter().zip(hashes.iter()).collect::<Vec<_>>());
+    fake.set_pause(Duration::from_millis(500));
+    let fake = Arc::new(fake);
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone())
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, T1)))
+    .with_hidden_fetcher(Some(arc_dyn(fake.clone())));
+    rt_a.on_event(tip(T1, hashes[T1 as usize])).unwrap();
+    assert_eq!(
+        catchup_key(&path).as_deref(),
+        Some("1"),
+        "the freeze persists the lowest planned tail height"
+    );
+
+    // The sync's deadline cuts the first pass after its first two
+    // 16-block batches (500 ms scripted pause per batch, 900 ms
+    // deadline): the pass persisted what it left unfetched.
+    let plan = rt_a.plan_hidden_catchup().unwrap();
+    assert_eq!(plan.heights.len(), 700);
+    let deadline = Instant::now() + Duration::from_millis(900);
+    block_on(run_hidden_catchup(
+        &*fake,
+        &plan.heights,
+        Some(deadline),
+        |fetched| rt_a.apply_hidden_catchup(fetched),
+    ))
+    .unwrap();
+    assert_eq!(
+        catchup_key(&path).as_deref(),
+        Some("33"),
+        "the cut-short pass persisted the lowest tail height it left unfetched"
+    );
+
+    // The next pass (same session) fetches the remainder and, with the
+    // whole tail fetched, clears the key.
+    let again = rt_a.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        again.heights.len(),
+        668,
+        "the remainder stays planned until the tail is fully fetched"
+    );
+    fake.clear_pause(); // the second pass must not sleep
+    let confirmed = block_on(run_hidden_catchup(
+        &*fake,
+        &again.heights,
+        None,
+        |fetched| rt_a.apply_hidden_catchup(fetched),
+    ))
+    .unwrap();
+    assert!(
+        confirmed >= 1,
+        "the completed pass booked the orphaned hidden payment"
+    );
+    assert_eq!(
+        catchup_key(&path).as_deref(),
+        Some(""),
+        "the completed pass cleared the key"
+    );
+    let l = rt_a.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(P), Some(hashes[P as usize])),
+        "the payment is booked Mined at its stored height and hash"
+    );
+    drop(rt_a);
+
+    // Session 2: the key is cleared, so its range stays (T1, TIP] — it
+    // does NOT re-fetch session 1's tail.
+    let ledger_b = Ledger::open(&path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let fake2 = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone())
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((T1, TIP)))
+    .with_hidden_fetcher(Some(arc_dyn(fake2.clone())));
+    rt_b.on_event(tip(TIP, hashes[TIP as usize])).unwrap();
+
+    let plan2 = rt_b.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan2.heights.len(),
+        40,
+        "session 2 plans only (T1, TIP] — it does not re-fetch session 1's tail"
+    );
+    assert_eq!(
+        plan2.heights.first().copied(),
+        Some((T1 + 1, hashes[(T1 + 1) as usize])),
+    );
+}
+
+/// P4-B1-F11 decision 2: a process killed right after the freeze — no
+/// plan, no pass, no post-pass write — still leaves the tail set by the
+/// freeze's persist, so the next session plans it again. The window cap
+/// and the gap warning are unchanged: the extended floor now spans more
+/// than the window, so 720 heights are planned (capped) and the payment
+/// sits inside them.
+#[test]
+fn a_pass_killed_after_the_freeze_is_planned_again_next_session() {
+    let h160 = Hash160::from_stored([17; 20]);
+    let funding = pay_tx(&h160, 1_000_000);
+    // The hidden payment: someone else's future pays us — the shape
+    // filtered blocks leave out (Core merkleblock.cpp 37-53).
+    let incoming = future_tx(&h160, &funding, 500_000, 3, -1);
+    const T1: u64 = 700; // session 1's tip
+    const P: u64 = 650; // the payment's height — deep in session 1's tail
+    const TIP: u64 = T1 + 40; // session 2's tip (chain moved a little)
+    let times: Vec<u32> = (0..=TIP).map(|i| T0 + i as u32).collect();
+    let mut extra: Vec<Vec<RawTx>> = vec![Vec::new(); (TIP + 1) as usize];
+    extra[1] = vec![funding.clone()];
+    extra[P as usize] = vec![incoming.clone()];
+    let (dir, hashes, blocks) = make_chain("hc-tail-killed", 0, &times, &extra);
+
+    // Session 1: the freeze persists the lowest planned tail height,
+    // then the process dies — no plan, no pass, no post-pass write.
+    let (path, ledger_a) = new_ledger("hc-tail-killed-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let fake = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone())
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((0, T1)))
+    .with_hidden_fetcher(Some(arc_dyn(fake)));
+    rt_a.on_event(tip(T1, hashes[T1 as usize])).unwrap();
+    assert_eq!(
+        catchup_key(&path).as_deref(),
+        Some("1"),
+        "the freeze persisted the lowest planned tail height"
+    );
+    drop(rt_a); // the kill: no post-pass write happened
+
+    // Session 2: a fresh process. Its Scan formula would freeze
+    // (scanned_height, tip] = (T1, TIP] — but the persisted key extends
+    // the floor down to the killed session's tail (0, TIP]. The tail
+    // now spans 741 > window 720: the cap stands (720 planned, the
+    // oldest 20 stay for another pass) and the payment is inside.
+    let ledger_b = Ledger::open(&path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let fake2 = Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ));
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone())
+    .with_watch(WatchSet {
+        hash160s: vec![h160],
+        outpoints: Vec::new(),
+    })
+    .with_catchup_range(Some((T1, TIP)))
+    .with_hidden_fetcher(Some(arc_dyn(fake2.clone())));
+    rt_b.on_event(tip(TIP, hashes[TIP as usize])).unwrap();
+
+    let plan2 = rt_b.plan_hidden_catchup().unwrap();
+    assert!(
+        plan2.heights.iter().any(|(h, _)| *h == P),
+        "session 2 must re-plan height {P}: the killed session left it unfetched"
+    );
+    assert_eq!(
+        plan2.heights.len(),
+        720,
+        "the window cap stands on the extended floor"
+    );
+    assert_eq!(
+        plan2.heights.first().copied(),
+        Some((21, hashes[21])),
+        "the oldest 20 of the tail wait for the next pass"
+    );
+
+    // And the re-planned pass books the payment — the end-to-end point
+    // of the finding.
+    let fetched2: Vec<(u64, Hash256, Option<Block>)> = plan2
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, Some(blocks[*h as usize].clone())))
+        .collect();
+    let confirmed2 = rt_b.apply_hidden_catchup(&fetched2).unwrap();
+    assert!(
+        confirmed2 >= 1,
+        "the orphaned hidden payment is booked in session 2"
+    );
+    let l = rt_b.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &incoming.txid());
+    assert_eq!(
+        (status, height, bh),
+        (TxStatus::Confirmed, Some(P), Some(hashes[P as usize])),
+        "booked Mined at its stored height and hash"
     );
 }
