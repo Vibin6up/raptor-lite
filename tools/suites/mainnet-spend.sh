@@ -65,7 +65,8 @@
 #      faucet by Michael on 11-02; any other held asset: 1 unit, or 1 coin
 #      named by its unique id when unique), waits 2 confirmations, and the
 #      wallet self-transfers that amount with rl-cli asset send (success at
-#      2 confirmations). The verified-metadata gate (spec 06 §6.8) refuses
+#      2 confirmations). Both waits read `rl-cli history --asset <id>`: the
+#      base view never lists a tx that touches an asset (S2 run 6). The verified-metadata gate (spec 06 §6.8) refuses
 #      the send unless the wallet DB carries a `verified` asset_meta row;
 #      the resolver's network rungs are not wired into the shipped CLI yet,
 #      so the suite seeds the row itself, exactly as the regtest e2e does
@@ -130,8 +131,10 @@
 # (scenario L reads it), a done run (scenario R: the earlier future step
 # checked on the node, then skipped) and its refusals before any RPC that
 # moves funds (scenario S: the spend did not take the lock, the lock is not
-# a future tx, done and resume both set). It never touches the network or a
-# real wallet.
+# a future tx, done and resume both set). S2 run 6 adds: the stub's history
+# filters by asset like rl-core (an asset tx only under --asset), and scenario
+# L checks that every asset wait reads it that way. It never touches the
+# network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
@@ -485,8 +488,10 @@ def asset_name_dec(aid):
     return KNOWN_ASSETS.get(aid, (aid[:8].upper(), 0))
 
 def asset_recv_txid(aid):
-    # deterministic per asset, disjoint from the fixed a1/b2/e2/f3/c3 txids
-    return format(zlib.crc32(("recv:" + aid).encode()), "016x")[:8] * 8
+    # deterministic per asset, disjoint from the fixed a1/b2/e2/f3/c3 txids.
+    # A crc32 is 8 hex digits: "016x"[:8] was all zeros, so every asset tx
+    # shared one txid (S2 run 6 found it).
+    return format(zlib.crc32(("recv:" + aid).encode()), "08x") * 8
 
 LOCK = threading.Lock()
 BLOCKS = 0
@@ -803,8 +808,9 @@ def opt(r, name):
 
 def asset_spend_txid(n):
     # deterministic per spend number, disjoint from the recv txids (crc32 of
-    # "recv:<id>") and the fixed a1/b2/e2/f3/c3 txids
-    return format(zlib.crc32(("spend:%d" % n).encode()), "016x")[:8] * 8
+    # "recv:<id>") and the fixed a1/b2/e2/f3/c3 txids ("08x": see the stub
+    # node's asset_recv_txid)
+    return format(zlib.crc32(("spend:%d" % n).encode()), "08x") * 8
 
 def main():
     args = sys.argv[1:]
@@ -886,6 +892,34 @@ def main():
         return
     if sub == "history":
         ns = node_state()
+        want = opt(rest, "--asset")
+        if want is not None:
+            # rl-core's history (queries.rs) filters by asset: with --asset,
+            # only the txs that touch that asset; without it, only base RTM
+            # txs (a tx that touches any asset is skipped). S2 run 6 waited
+            # on an asset receipt in the base view. Here: the asset receipts
+            # (the stub node wrote them on sendasset) and the asset spends
+            # (this stub wrote them) of that asset, 0 RTM each.
+            log_cmd("history --asset")
+            rows = []
+            for logname, net in (("asset_recv_log", 0),
+                                 ("asset_spend_log", -MINER_FEE_SATS)):
+                p = os.path.join(ns, logname) if ns else ""
+                if not p or not os.path.exists(p):
+                    continue
+                with open(p) as fh:
+                    for line in fh:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue
+                        if rec.get("asset_id", "").lower() != want.lower():
+                            continue
+                        rows.append({"txid": rec["txid"], "height": None,
+                                     "timestamp": 0, "status": "confirmed",
+                                     "net_sats": net, "label": None})
+            emit({"ok": True, "transactions": rows})
+            return
         topup_seen = bool(ns) and os.path.exists(os.path.join(ns, "topup"))
         st["history_calls"] += 1
         if st["sent"]:
@@ -942,23 +976,7 @@ def main():
                          "status": "final",
                          "net_sats": -(FUTURE_SPECIAL_FEE_SATS + MINER_FEE_SATS),
                          "label": None})
-        # the asset receipts (the stub node wrote them on sendasset) and the
-        # asset spends (this stub wrote them): 0 RTM each
-        if ns:
-            for logname, net in (("asset_recv_log", 0),
-                                 ("asset_spend_log", -MINER_FEE_SATS)):
-                p = os.path.join(ns, logname)
-                if not os.path.exists(p):
-                    continue
-                with open(p) as fh:
-                    for line in fh:
-                        try:
-                            rec = json.loads(line)
-                        except ValueError:
-                            continue
-                        rows.append({"txid": rec["txid"], "height": None,
-                                     "timestamp": 0, "status": "confirmed",
-                                     "net_sats": net, "label": None})
+        # no asset txs here: the base view skips them (see --asset above)
         emit({"ok": True, "transactions": rows})
         return
     if sub == "balance":
@@ -1568,10 +1586,15 @@ STUB_CLI_PY
             check "L: the asset details were read from the node" $?
         if [ "$(grep -c '^asset send$' "$WORK/L-cli.log")" = "2" ]; then RC=0; else RC=1; fi
         check "L: the wallet self-transferred each asset (asset send x2)" "$RC"
+        if [ "$(grep -c '^history --asset$' "$WORK/L-cli.log")" -ge 4 ]; then RC=0; else RC=1; fi
+        check "L: every asset wait read the history under --asset (S2 run 6)" "$RC"
         L_JSON=$(grep '^{\"recv_txid\":' "$WORK/L.out" | tail -n1)
         L_ASSETS=$(printf '%s' "$L_JSON" | jq -c '.assets')
         printf '%s' "$L_ASSETS" | jq -e 'length == 2' >/dev/null; \
             check "L: both assets are in the JSON result" $?
+        printf '%s' "$L_ASSETS" | jq -e \
+            '[.[] | .recv_txid, .spend_txid] | (unique | length) == 4' >/dev/null; \
+            check "L: the four asset txids are distinct" $?
         printf '%s' "$L_ASSETS" | jq -e \
             '[.[] | select(.asset_id == "e50495b6b3ac6283937abc96892c9725bb23b7a5bf848b15b1a8cafe02cfd936")] as $a
              | ($a | length) == 1 and $a[0].decimals == 0 and $a[0].units == "1"
@@ -1973,12 +1996,17 @@ sync_once() {
 # +$FUTSPEND_AMOUNT) and negative when the node wallet is the sender (the
 # topup: -$TOPUP_SATS — S2's real run saw Core report -10200000000 there);
 # a different amount is a hard error. If the CLI shows final,
-# its time is recorded — never waited for. Records the seconds since run
+# its time is recorded — never waited for. $3 (optional) = an asset id: the
+# CLI history is then read with --asset, because rl-core's history (queries.rs)
+# shows a tx that touches an asset only under that asset's filter, never in
+# the base view (S2 run 6 waited 90 minutes for an asset receipt there).
+# Records the seconds since run
 # start in T_PENDING/T_CONFIRMED/T_FINAL (each CLI status first seen) and
 # T_SUCCESS (when the node reached SUCCESS_CONFS).
 wait_success() {
     WS_TX="$1"
     WS_AMOUNT="${2:-}"
+    WS_ASSET="${3:-}"
     # S2 run 5 waited 90 minutes on a whole sendasset reply taken as a txid:
     # anything but a txid is a suite bug, so fail at once.
     if ! is_txid "$WS_TX"; then
@@ -1992,7 +2020,11 @@ wait_success() {
     while :; do
         deadline_hit "waiting for $WS_TX to reach $SUCCESS_CONFS confirmations"
         sync_once
-        cli history --json > "$WORK/history.json" 2> "$WORK/history.err"
+        if [ -n "$WS_ASSET" ]; then
+            cli history --asset "$WS_ASSET" --json > "$WORK/history.json" 2> "$WORK/history.err"
+        else
+            cli history --json > "$WORK/history.json" 2> "$WORK/history.err"
+        fi
         ST=$?
         if [ "$ST" -ne 0 ]; then
             sed 's/^/  /' "$WORK/history.json" >&2
@@ -2635,7 +2667,7 @@ asset_send_one() {
     fi
     printf '%s: asset: watching %s for %s confirmations (asset receipt: 0 RTM moved)\n' \
         "$SUITE" "$AS_RECV_TXID" "$SUCCESS_CONFS"
-    wait_success "$AS_RECV_TXID"
+    wait_success "$AS_RECV_TXID" "" "$AS_ID"
 
     # The metadata the send gate demands: name/decimals/unique straight from
     # the node (on-chain facts; the trusted local node is this suite's
@@ -2690,7 +2722,7 @@ asset_send_one() {
     printf '%s: asset: broadcast %s (fees %s sats)\n' "$SUITE" "$AS_SPEND_TXID" "$AS_FEES_SATS"
     printf '%s: asset: watching %s for %s confirmations (asset send: 0 RTM moved)\n' \
         "$SUITE" "$AS_SPEND_TXID" "$SUCCESS_CONFS"
-    wait_success "$AS_SPEND_TXID"
+    wait_success "$AS_SPEND_TXID" "" "$AS_ID"
     jq -cn --arg id "$AS_ID" --arg name "${AS_NAME:-}" --arg dec "$AS_DEC" \
         --arg uniq "$AS_UNIQ" --arg units "$AS_UNITS" \
         --arg recv "$AS_RECV_TXID" --arg spend "$AS_SPEND_TXID" \
