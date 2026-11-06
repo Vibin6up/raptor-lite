@@ -1,0 +1,5 @@
+crates/rl-spv/src/mempool/watch.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/mempool_bad_lock.rs
+.cards/P4-A5-F1.*
+RETRY-NOTES-p4-lock-drop.md
