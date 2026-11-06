@@ -1,0 +1,5 @@
+# P4-A2-2 — refresh the embedded seed list
+crates/rl-p2p/seeds/mainnet.json
+crates/rl-p2p/src/bin/gen_seeds.rs
+.cards/P4-A2-2.*
+RETRY-NOTES-p4-seeds.md
