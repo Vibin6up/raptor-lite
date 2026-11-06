@@ -1,0 +1,13 @@
+# P4-B1-F10 — the hidden catch-up books as it goes and stops at the sync's deadline
+# Shared-branch group with P4-B1-F8 (both on swarm/p4-block-batch): the gate
+# diffs the whole branch vs merge-base, so this owns is the GROUP gate —
+# F8's files plus this card's files.
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/src/bin/full_block_probe.rs
+crates/rl-spv/tests/full_block_batch.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-cli/src/cli.rs
+.cards/P4-B1-F8.owns
+.cards/P4-B1-F10.*

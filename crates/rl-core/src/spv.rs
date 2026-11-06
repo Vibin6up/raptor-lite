@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, ProxyAddr, VerifiedHistory};
 use rl_primitives::block::{Block, BlockHeader, verify_full_block};
@@ -3103,15 +3103,20 @@ pub async fn fetch_hidden_blocks(
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), fetches them from the wired fetcher IN
-/// BATCHES (P4-B1-F8: one connection per `HIDDEN_FETCH_BATCH` (16) blocks),
-/// proves every block against the STORED header's root
-/// (`verify_full_block`, F4) and books what it contains
-/// ([`SpvRuntime::apply_hidden_catchup`]). A failed check or a silent
-/// peer leaves that height unfetched — the next pass retries it on
-/// another endpoint; the pass never aborts sync. Returns how many txids
-/// were confirmed on this pass.
-pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
+/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch in
+/// batches of `HIDDEN_FETCH_BATCH` (one connection per batch, P4-B1-F8),
+/// prove every block against the STORED header's root (`verify_full_block`,
+/// F4) and book each batch as soon as it verifies
+/// ([`SpvRuntime::apply_hidden_catchup`]) — a pass cut short keeps what it
+/// proved, and an own tx is booked the moment its block lands (P4-B1-F10
+/// decision 2). A failed check or a silent peer leaves that height
+/// unfetched — the next pass retries it on another endpoint; the pass
+/// never aborts sync. `deadline` (P4-B1-F10 decision 3) bounds the whole
+/// sync, including the catch-up: once it passes the pass stops fetching
+/// (what booked stays booked) and lets the sync exit as before. `None`
+/// (no `--timeout`, also `restore --fast`) fetches the whole plan exactly
+/// as before. Returns how many txids were confirmed on this pass.
+pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
     let (heights, fetcher) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
@@ -3126,17 +3131,66 @@ pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
-    let fetched = fetch_hidden_blocks(&*fetcher, &heights).await;
-    if fetched.is_empty() {
-        return Ok(0);
-    }
-    crate::core::with_runtime(|rt| {
-        let spv = rt
-            .spv
-            .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.apply_hidden_catchup(&fetched)
+    run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
+        crate::core::with_runtime(|rt| {
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            spv.apply_hidden_catchup(fetched)
+        })
     })
+    .await
+}
+
+/// P4-B1-F10 decisions 2+3: the catch-up pass body over one fetcher —
+/// testable without the process slot. Fetches `heights` in batches of
+/// `HIDDEN_FETCH_BATCH` (one connection per batch), booking each batch
+/// as soon as it verifies: `apply` (production wires
+/// [`SpvRuntime::apply_hidden_catchup`] through the slot) runs on every
+/// batch — not at the end — so a pass cut short by the `deadline` keeps
+/// what it proved, and an own tx is booked the moment its block lands.
+/// Once the `deadline` passes
+/// the pass stops fetching and returns what earlier batches confirmed;
+/// `None` fetches the whole plan as before. A failed check or a silent
+/// peer leaves that height unfetched for the next pass (rule 8: only the
+/// endpoint and height log).
+pub async fn run_hidden_catchup(
+    fetcher: &dyn HiddenBlockFetcher,
+    heights: &[(u64, Hash256)],
+    deadline: Option<Instant>,
+    mut apply: impl FnMut(&[(u64, Hash256, Option<Block>)]) -> Result<usize, CoreError>,
+) -> Result<usize, CoreError> {
+    let mut confirmed = 0usize;
+    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
+        // Decision 3: the sync's deadline bounds the WHOLE sync, including
+        // the catch-up — stop before a batch once it passes (what booked
+        // stays booked); the sync exits on its own check as before.
+        if let Some(d) = deadline
+            && Instant::now() >= d
+        {
+            return Ok(confirmed);
+        }
+        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+        let results = fetcher.fetch_many(&hashes).await;
+        let mut fetched = Vec::with_capacity(chunk.len());
+        for ((height, hash), result) in chunk.iter().zip(results) {
+            match result {
+                Ok(block) => fetched.push((*height, *hash, Some(block))),
+                Err(e) => {
+                    // endpoint + height only (rule 8): the height stays
+                    // unfetched, the next pass retries it elsewhere.
+                    eprintln!("hidden-catchup: {e} (height {height})");
+                }
+            }
+        }
+        // Decision 2: book each batch as it verifies — never held back
+        // for the end of the pass.
+        if !fetched.is_empty() {
+            confirmed += apply(&fetched)?;
+        }
+    }
+    Ok(confirmed)
 }
 
 /// Mark an address used: extend the gap window and hand the grown watch
