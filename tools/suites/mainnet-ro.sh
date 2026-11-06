@@ -22,6 +22,14 @@
 #                  steady state since the last CL. A verified AND live CL is
 #                  a PASS with a "notable change" note, not a failure
 #                  (PLAN §9.4).
+#   5b. is        InstantSend liveness (P4-A7, A6-R note): beside the
+#                  ChainLock check, using the same local Core node as a
+#                  read-only oracle (no cl_probe). Reports LIVE only when
+#                  spork 2 (SPORK_2_INSTANTSEND_ENABLED) is active AND a
+#                  verified isdlock is in the mempool (getmempoolinfo
+#                  .instantsendlocks > 0). IS locks are transient, so "not
+#                  live" is the steady state; a live reading is a notable
+#                  change, never a FAIL (the same class as a live ChainLock).
 #   6. watch       scan_probe --watch test-vectors/mainnet/watch.json over
 #                  full history (--from 1, the first mined block — the probe
 #                  rejects --from 0): the delivered history and balance equal
@@ -78,6 +86,9 @@
 #   - chainlock:   needs the same local Core node as cl_probe's read-only
 #     oracle (best ChainLock + guard headers). Absent -> documented SKIP,
 #     the same precondition class as checkpoints.
+#   - is:          needs the same local Core node (read-only oracle). Absent
+#     or unreachable -> documented SKIP, the same precondition class as
+#     chainlock. A live IS reading is a PASS (a notable change), never a FAIL.
 #   - p2p / sync:   need outbound network to mainnet :10226. A host without
 #     it FAILs them — this suite is the acceptance oracle, not a
 #     loopback test, so there is no network-isolation skip.
@@ -145,8 +156,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$ONLY" in
-    '' | p2p | sync | checkpoints | sml | chainlock | watch | bloom | fast_restore) : ;;
-    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, watch, bloom, fast_restore)" ;;
+    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore) : ;;
+    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore)" ;;
 esac
 
 # --only fast_restore needs only the section-6 birthday P2P reference
@@ -213,6 +224,7 @@ if [ "$DRYRUN" = 1 ]; then
         "$CKPT_JSON" "$RPC_URL"
     printf '  4. sml         %s --seeds %s\n' "$BIN_SML" "$SEEDS_JSON"
     printf '  5. chainlock   %s --chain mainnet --oracle %s\n' "$BIN_CL" "${RPC_URL#http://}"
+    printf '  5b. is        getmempoolinfo + spork active against the local Core node at %s (read-only; live = notable change, not a FAIL)\n' "$RPC_URL"
     printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (budget %s ms, enforced under --nightly)\n' \
         "$BIN_SCAN" "$WATCH_FROM" "$WATCH_BUDGET_MS"
     printf '  7. bloom       reads the section-6 report (record only)\n'
@@ -613,6 +625,61 @@ EJ
         "$SUITE" "$C_H" "${C_TIP:-?}"
     section_summary "chainlock" "PASS" \
         "\"verified\":true,\"live\":false${C_FIELDS:+,$C_FIELDS}"
+    return 0
+}
+
+# --- section 5b: instantsend (P4-A7: IS liveness, A6-R note) -----------------
+# An InstantSend liveness probe beside the ChainLock one. Same local Core node
+# as a read-only oracle (no cl_probe, no new binary): IS is reported LIVE only
+# when spork 2 (SPORK_2_INSTANTSEND_ENABLED) is active AND the node holds at
+# least one unconfirmed InstantSend lock (`getmempoolinfo .instantsendlocks >
+# 0` — a verified isdlock). IS locks are transient, so the steady state is
+# "not live"; a live reading is a notable change to surface, never a FAIL
+# (PLAN §9.4, the same class as a verified-and-live ChainLock in 5.).
+section_is() {
+    printf '%s: is: getmempoolinfo + spork active via %s (local Core node, read-only)\n' \
+        "$SUITE" "${RPC_URL#http://}"
+
+    # Prerequisite: a local Core node to query (same class as chainlock).
+    if [ ! -f "$RPC_COOKIE" ]; then
+        printf '%s: is: SKIP — no RPC cookie at %s (local Core node prerequisite, same class as chainlock)\n' \
+            "$SUITE" "$RPC_COOKIE"
+        section_summary "is" "SKIP" "\"reason\":\"no local Core node (cookie absent)\""
+        return 0
+    fi
+    RPC_AUTH=$(tr -d '\n' < "$RPC_COOKIE")
+    NODE_TIP=$(rpc_call getblockcount '[]' | jq -r '.result // empty' 2>/dev/null)
+    case "$NODE_TIP" in
+        ''|*[!0-9]*)
+            printf '%s: is: SKIP — local Core node at %s unreachable (read-only oracle prerequisite)\n' \
+                "$SUITE" "$RPC_URL"
+            section_summary "is" "SKIP" "\"reason\":\"local Core node unreachable\""
+            return 0
+            ;;
+    esac
+
+    SPORK_ACTIVE=$(rpc_call spork '["active"]' | jq -r '.result.SPORK_2_INSTANTSEND_ENABLED' 2>/dev/null)
+    ISLOCKS=$(rpc_call getmempoolinfo '[]' | jq -r '.result.instantsendlocks' 2>/dev/null)
+    case "$SPORK_ACTIVE" in
+        true) SPORK_JSON=true ;;
+        *) SPORK_JSON=false ;;
+    esac
+    case "$ISLOCKS" in
+        ''|null|*[!0-9]*) ISLOCKS=0 ;;
+    esac
+
+    if [ "$SPORK_JSON" = "true" ] && [ "$ISLOCKS" -ge 1 ]; then
+        printf '%s: is: PASS — InstantSend is LIVE (spork 2 active, %s verified isdlock(s) in mempool, node tip %s) — notable change\n' \
+            "$SUITE" "$ISLOCKS" "$NODE_TIP"
+        section_summary "is" "PASS" \
+            "\"spork2_active\":true,\"isdlocks\":$ISLOCKS,\"live\":true,\"notable_change\":\"instant send is live\",\"tip\":$NODE_TIP"
+        return 0
+    fi
+
+    printf '%s: is: PASS — InstantSend NOT live (spork 2 %s, %s verified isdlock(s) in mempool, node tip %s) — steady state\n' \
+        "$SUITE" "$SPORK_JSON" "$ISLOCKS" "$NODE_TIP"
+    section_summary "is" "PASS" \
+        "\"spork2_active\":$SPORK_JSON,\"isdlocks\":$ISLOCKS,\"live\":false,\"tip\":$NODE_TIP"
     return 0
 }
 
@@ -1378,6 +1445,7 @@ if sel sync; then section_sync || RC=1; fi
 if sel checkpoints; then section_checkpoints || RC=1; fi
 if sel sml; then section_sml || RC=1; fi
 if sel chainlock; then section_chainlock || RC=1; fi
+if sel is; then section_is || RC=1; fi
 if sel watch; then section_watch || RC=1; fi
 if sel bloom; then section_bloom || RC=1; fi
 if sel fast_restore; then section_fast_restore || RC=1; fi
