@@ -1,0 +1,3 @@
+# P4-T4 acceptance — the agent-cli suite, no network (the Slint tests use a
+# temp fixture tree; the smoke tests skip the Core oracle if it is absent).
+python3 -I tools/test_agent_cli.py

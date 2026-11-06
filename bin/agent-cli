@@ -20,7 +20,8 @@ from pathlib import Path
 CORE = Path(os.environ.get('RL_CORE_SRC', '~/.cache/raptor-lite/raptoreum-src')).expanduser()
 CUT = 160
 SKIP = ['--', ':!target', ':!test-vectors', ':!docs/progress']
-LANG = {'.rs': 'rust', '.py': 'python', '.md': 'markdown', '.cpp': 'cpp', '.cc': 'cpp', '.c': 'cpp', '.h': 'cpp', '.hpp': 'cpp'}
+LANG = {'.rs': 'rust', '.py': 'python', '.md': 'markdown', '.mdx': 'markdown', '.slint': 'slint',
+        '.cpp': 'cpp', '.cc': 'cpp', '.c': 'cpp', '.h': 'cpp', '.hpp': 'cpp'}
 
 
 class Fail(Exception):
@@ -285,12 +286,29 @@ def cpp_items(src):
     return items
 
 
+SLINT_ITEM = re.compile(r'^\s*(?:export\s+)?(?:pub\s+)?(global|window|component|struct)\s+([A-Za-z_]\w*)')
+
+
+def slint_items(src):
+    """Top-level declarations of a .slint file: global, window, component."""
+    lines = src.split('\n')
+    items = []
+    for i, ln in enumerate(lines):
+        m = SLINT_ITEM.match(ln)
+        if m:
+            items.append(dict(kind=m.group(1), name=m.group(2), start=i + 1, end=len(lines), vis='', depth=0,
+                              parent='', test=False))
+    for k, i in enumerate(items):
+        i['end'] = items[k + 1]['start'] - 1 if k + 1 < len(items) else len(lines)
+    return items
+
+
 def items_of(path):
     lang = LANG.get(Path(path).suffix)
     if lang is None:
         raise Fail(f'no outline for {Path(path).suffix or "this file type"}; use show FILE a-b')
     src = Path(path).read_text(errors='replace')
-    return {'rust': rust_items, 'python': py_items, 'markdown': md_items, 'cpp': cpp_items}[lang](src), src
+    return {'rust': rust_items, 'python': py_items, 'markdown': md_items, 'cpp': cpp_items, 'slint': slint_items}[lang](src), src
 
 
 def doc_start(src_lines, start):
@@ -693,6 +711,113 @@ def cmd_core_msg(a):
     return lines, data, 0
 
 
+# --------------------------------------------------------------------------- Slint (pinned reference, read only)
+
+SLINT_SOURCES = ('docs', 'api', 'widgets', 'testing')
+DOCS_DIR = 'docs/astro/src/content'
+
+
+def slint_version(root):
+    """The pinned slint version from the workspace Cargo.toml (slint = "=X.Y.Z")."""
+    m = re.search(r'^slint\s*=\s*"=(\d+\.\d+\.\d+)"', root.joinpath('Cargo.toml').read_text(errors='replace'), re.M)
+    if not m:
+        raise Fail('no pinned slint version in Cargo.toml (want slint = "=X.Y.Z")')
+    return m.group(1)
+
+
+def slint_dirs():
+    """Version-checked reference dirs: the docs checkout plus the three pinned registry crates."""
+    root = repo()
+    v = slint_version(root)
+    src = Path(os.environ.get('RL_SLINT_SRC', '~/.cache/raptor-lite/slint-src')).expanduser()
+    reg = Path(os.environ.get('RL_SLINT_REGISTRY', '~/.cargo/registry/src')).expanduser()
+    if not src.is_dir():
+        raise Fail(f'no Slint reference at {src}; Claude fetches it')
+    rc, out = run(['git', '-C', str(src), 'describe', '--tags'])
+    if rc:
+        raise Fail(f'no Slint reference at {src} (not a tagged git checkout); Claude fetches it')
+    if out.strip() != f'v{v}':
+        raise Fail(f'Slint reference {src} is {out.strip()}, pinned v{v}; Claude fetches it')
+
+    def crate(name):
+        hits = sorted(reg.glob(f'*/{name}-{v}'))
+        if not hits:
+            raise Fail(f'no {name}-{v} under {reg}; Claude fetches it')
+        return hits[0]
+
+    api = crate('slint')
+    widgets = crate('i-slint-compiler') / 'widgets'
+    testing = crate('i-slint-backend-testing')
+    if not (api.is_dir() and widgets.is_dir() and testing.is_dir()):
+        raise Fail(f'incomplete Slint reference under {reg}; Claude fetches it')
+    return v, src, api, widgets, testing
+
+
+def slint_roots():
+    """(label, dir) per source; the docs root is the content dir, never the checkout root."""
+    _, src, api, widgets, testing = slint_dirs()
+    return [('docs', src / DOCS_DIR), ('api', api), ('widgets', widgets), ('testing', testing)]
+
+
+def slint_resolve(name):
+    """(label, path, root) for a reference file: exact under a root, else a unique path suffix."""
+    roots = slint_roots()
+    for label, r in roots:
+        c = r / name
+        if c.is_file():
+            return label, c, r
+    hits = []
+    for label, r in roots:
+        for c in sorted(r.rglob('*')):
+            if c.is_file() and str(c).endswith('/' + name):
+                hits.append((label, c, r))
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise Fail(f'no file matches {name}')
+    raise Fail(f'{name} is ambiguous: ' + ' '.join(f'{l}:{rel(r, c)}' for l, c, r in hits[:8]))
+
+
+def cmd_slint_grep(a):
+    _, src, api, widgets, testing = slint_dirs()
+    only = a.glob if a.glob in SLINT_SOURCES else None
+    suf = a.glob.lstrip('.') if a.glob and a.glob not in SLINT_SOURCES else ''
+    rows = []
+    if only in (None, 'docs'):
+        # git grep keeps the checkout at its pinned tag; the pathspec stays under the
+        # content dir, so the checkout's own AGENTS.md / CLAUDE.md are never searched.
+        ps = [f'{DOCS_DIR}/*.{suf}'] if suf else [f'{DOCS_DIR}/*.mdx', f'{DOCS_DIR}/*.md']
+        _, out = run(['git', 'grep', '-n', '-I', '-E', '-e', a.regex, '--'] + ps, cwd=src)
+        pre = DOCS_DIR + '/'
+        for ln in out.splitlines():
+            rows.append(('docs', ln[len(pre):] if ln.startswith(pre) else ln))
+    for label, d, default in (('api', api, 'rs'), ('widgets', widgets, 'slint'), ('testing', testing, 'rs')):
+        if only and label != only:
+            continue
+        args = ['grep', '-rnI', '-E', '-e', a.regex, '--include', f'*.{suf or default}', str(d)]
+        _, out = run(args)
+        for ln in out.splitlines():
+            f, n, t = ln.split(':', 2)
+            rows.append((label, f'{rel(d, Path(f))}:{n}:{t}'))
+    lines = [cut(f'{label}: {rest}', 130) for label, rest in rows[:a.max]]
+    if len(rows) > a.max:
+        lines.append(f'… +{len(rows) - a.max} more; narrow the regex or add a file glob')
+    return lines or ['no match'], dict(count=len(rows), hits=[f'{l}: {r}' for l, r in rows[:a.max]]), 0 if rows else 1
+
+
+def cmd_slint_outline(a):
+    a.tests, a.pub = False, False
+    label, p, root = slint_resolve(a.file)
+    lines, data, code = outline(root, p, a)
+    return [f'{label}: ' + x for x in lines], data, code
+
+
+def cmd_slint_show(a):
+    label, p, root = slint_resolve(a.file)
+    lines, data, code = show(root, a, p)
+    return [f'{label}: ' + x for x in lines], data, code
+
+
 # --------------------------------------------------------------------------- run state
 
 def regtest_runs(root):
@@ -855,6 +980,19 @@ def build():
     s = add('msg', cmd_core_msg, 'Receive handler and send sites for a P2P command: core msg filteradd', cs)
     s.add_argument('command')
     s.add_argument('--max', type=int, default=60, help='most handler lines to print')
+
+    sl = sub.add_parser('slint', help='The pinned Slint reference (Cargo.toml) read-only: grep, outline, show')
+    ls = sl.add_subparsers(dest='slint_cmd', required=True, metavar='command')
+    s = add('grep', cmd_slint_grep, 'Search the pinned Slint reference: slint grep VecModel, slint grep Button widgets', ls)
+    s.add_argument('regex')
+    s.add_argument('glob', nargs='?', help='a source (docs, api, widgets, testing) or a file suffix such as .mdx')
+    s.add_argument('--max', type=int, default=30, help='most hits to print')
+    s = add('outline', cmd_slint_outline, 'Headings of a .mdx/.md doc; items of a .rs/.slint: slint outline properties.mdx', ls)
+    s.add_argument('file')
+    s = add('show', cmd_slint_show, 'One doc section, Rust/.slint item or range: slint show properties.mdx Properties, slint show std-widgets.slint Button', ls)
+    s.add_argument('file')
+    s.add_argument('what')
+    s.add_argument('--max', type=int, default=160, help='most lines to print')
     return p
 
 
