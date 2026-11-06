@@ -43,7 +43,7 @@
 
 pub mod verifier;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -287,6 +287,24 @@ impl HeadersExit {
     }
 }
 
+/// One connected peer's fork vote record (P4-A4-2, Fable F18): the
+/// classified vote plus what the fold needs for the follow rule that the
+/// bare vote cannot express — the peer's /16 subnet (the quorum is
+/// DISTINCT /16s, so two peers in one /16 count as one) and its
+/// announced tip height (the work proxy: equal per-block work ⇒ higher
+/// tip = more work).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkVote {
+    /// The classified vote.
+    pub vote: PeerForkVote,
+    /// The /16 key of the peer's endpoint
+    /// ([`rl_p2p::peer::manager::sixteen_key`]).
+    pub subnet: u64,
+    /// The peer's announced tip height (0 when unannounced — such a peer
+    /// casts no vote).
+    pub peer_height: u64,
+}
+
 /// One connected peer's fork vote (P3-B4-10, PLAN §5.10), cast by the
 /// pre-sync `getheaders` probe with a locator built from the stored
 /// chain.
@@ -313,53 +331,75 @@ pub enum ForkVerdict {
     /// No fork reported: keep our chain and sync straight on (the
     /// normal case).
     None,
-    /// Every connected peer (at least 2) agrees on this fork point —
-    /// even when its chain has less work (`invalidateblock` gives no
-    /// heavier chain, and a wallet cannot outvote its peers): truncate
-    /// the header store below it, drop the SML state above it, and sync
-    /// the peers' chain.
+    /// The most-work fork clears the quorum (Fable F18: ≥ 2 peers in
+    /// different /16s serve it — regtest, one /16: ≥ 2 peers — and it
+    /// sits above the stored ChainLock): truncate the header store
+    /// below it, drop the SML state above it, and sync the peers' chain.
+    /// One stale or hostile peer (an `Extends` vote or a less-work fork)
+    /// no longer vetoes recovery.
     Follow(u64),
-    /// A fork was reported but is NOT followed — peer disagreement, or
-    /// a fork below the stored ChainLock height ("never past a
-    /// ChainLock"): keep our chain and return the reason as a warning.
+    /// A fork was reported but is NOT followed — the most-work fork
+    /// fails the quorum, or it sits below the stored ChainLock height
+    /// ("never past a ChainLock"): keep our chain and return the reason
+    /// as a warning.
     Refused(String),
 }
 
-/// PLAN §5.10's fork rule, decidable: follow a fork only if EVERY
-/// connected peer, at least 2, agrees on it, even when its chain has
-/// less work; never past a stored ChainLock. Peers whose probe failed
-/// ([`PeerForkVote::Unknown`]) cast no vote: they cannot block a
-/// unanimous fork, but they do not count towards the "at least 2".
-pub fn fold_fork_votes(votes: &[PeerForkVote], chainlock_height: Option<u64>) -> ForkVerdict {
-    let fork_votes = votes
-        .iter()
-        .filter(|v| matches!(v, PeerForkVote::Fork(_)))
-        .count();
-    let decisive = votes
-        .iter()
-        .filter(|v| matches!(v, PeerForkVote::Extends | PeerForkVote::Fork(_)))
-        .count();
-    let heights: BTreeSet<u64> = votes
-        .iter()
-        .filter_map(|v| match v {
-            PeerForkVote::Fork(h) => Some(*h),
-            _ => None,
-        })
-        .collect();
-    if heights.is_empty() {
+/// PLAN §5.10's fork rule, Fable F18 (P4-A4-2): follow the MOST-WORK
+/// fork — highest announced tip among its serving peers, ties keeping
+/// the higher fork point (it orphans less of our chain) — when it sits
+/// above the last verified ChainLock and ≥ 2 peers in different /16s
+/// serve it. One stale or hostile peer (an `Extends` vote, or a vote for
+/// a less-work fork) no longer vetoes recovery: the quorum is the
+/// serving set, not unanimity. Peers whose probe failed
+/// ([`PeerForkVote::Unknown`]) serve nothing: they cast no vote and do
+/// not count towards the quorum. On regtest the /16 distinction is off
+/// (a local harness is ONE /16, as [`relay_networks`]) — two serving
+/// peers suffice.
+pub fn fold_fork_votes(
+    votes: &[ForkVote],
+    chainlock_height: Option<u64>,
+    chain: Chain,
+) -> ForkVerdict {
+    // Group the fork votes by fork point: how many peers serve it, on
+    // which distinct /16s, and the most work (highest announced tip)
+    // among them — equal per-block work ⇒ higher tip = more work.
+    let mut groups: BTreeMap<u64, (u32, BTreeSet<u64>, u64)> = BTreeMap::new();
+    for v in votes {
+        if let PeerForkVote::Fork(h) = v.vote {
+            let g = groups.entry(h).or_insert((0, BTreeSet::new(), 0));
+            g.0 += 1;
+            g.1.insert(v.subnet);
+            g.2 = g.2.max(v.peer_height);
+        }
+    }
+    if groups.is_empty() {
         return ForkVerdict::None;
     }
-    if fork_votes < 2 || decisive != fork_votes || heights.len() != 1 {
+    // The most-work fork wins; a tie on work keeps the HIGHER fork point
+    // (it diverges from our chain later, so it orphans less of it). With
+    // no fork votes at all there is nothing to follow.
+    let (&fork, &(serving, ref subnets, _work)) = match groups
+        .iter()
+        .max_by(|a, b| a.1.2.cmp(&b.1.2).then_with(|| a.0.cmp(b.0)))
+    {
+        Some(winner) => winner,
+        None => return ForkVerdict::None,
+    };
+    // The quorum is serving peers in distinct /16s, not unanimity: a
+    // stale peer still on our chain (Extends) or a hostile peer voting a
+    // less-work fork cannot veto recovery on its own.
+    let quorum_ok = if chain == Chain::Regtest {
+        serving >= 2
+    } else {
+        subnets.len() >= 2
+    };
+    if !quorum_ok {
         return ForkVerdict::Refused(format!(
-            "peers do not unanimously agree on a fork ({} of {} decisive votes report one, {} distinct heights) — keeping our chain",
-            fork_votes,
-            decisive,
-            heights.len()
+            "the most-work fork {fork} is served by only {serving} peer(s) on {} distinct /16 — the 2-peer / 2-/16 quorum is unmet, keeping our chain",
+            subnets.len()
         ));
     }
-    let Some(fork) = heights.into_iter().next() else {
-        return ForkVerdict::None; // unreachable: heights non-empty
-    };
     if let Some(cl) = chainlock_height
         && fork < cl
     {
@@ -902,6 +942,41 @@ impl LiveNet {
             .filter_map(smartnode_endpoint)
             .filter(|ep| self.chain != Chain::Mainnet || ep.port == MAINNET_P2P_PORT)
             .collect()
+    }
+
+    /// The chain directory (`<data_dir>/<chain>`): `chain.sqlite`,
+    /// `headers.dat` and the `wallets/` directory live here (P4-A4-1:
+    /// the pump reads its resume point and the wallet's partition key
+    /// out of it).
+    pub fn store_dir(&self) -> &Path {
+        &self.store_dir
+    }
+
+    /// The network parameters (P4-A4-1: the pump opens the wallet's
+    /// ledger read-only from the same directory).
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    /// The store's current header tip height, or 0 when no headers are
+    /// stored yet (P4-A4-1: the pump's scan range top and the "a peer
+    /// announced a new tip" comparison baseline).
+    pub fn tip_height(&self) -> u64 {
+        Store::open(&self.store_dir)
+            .map(|s| s.dat.tip_height().unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    /// A lightweight tip probe (P4-A4-1): handshake the ordered endpoints
+    /// and return the highest tip any peer ANNOUNCED (the version
+    /// message's starting height) — `None` when no peer answered. No
+    /// header fetch: the caller compares the result against
+    /// [`Self::tip_height`] and runs [`Self::headers`] only when a new
+    /// tip was announced or its fallback timer fired.
+    pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
+        let eps = self.ordered_endpoints();
+        let results = self.rt.block_on(self.handshake_all(&eps));
+        Ok(results.iter().filter_map(|(_, h, _)| *h).max())
     }
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
@@ -1635,28 +1710,23 @@ impl LiveNet {
             .request_mempool()
             .map_err(|e| LiveError::Mempool(e.to_string()))?;
 
-        // Drain until the view settles: nothing new for the quiet window,
-        // or the hard cap. `step` is non-blocking per peer, so the poll
-        // gap only bounds how late an event surfaces.
+        // Drain until the view settles. The settling rule — including the
+        // P4-A5 confirming rescan at the first quiet expiry — lives in
+        // [`MempoolWatcher::drain_until_settled`]; `step` is non-blocking
+        // per peer, so the poll gap only bounds how late an event
+        // surfaces.
         let start = Instant::now();
-        let mut last_event = start;
-        let mut events = Vec::new();
-        loop {
-            let ev = watcher
-                .step()
-                .map_err(|e| LiveError::Mempool(e.to_string()))?;
-            let now = Instant::now();
-            if !ev.is_empty() {
-                last_event = now;
-                events.extend(ev);
-            }
-            if now - last_event >= MEMPOOL_QUIET_SECS || now - start >= MEMPOOL_TOTAL_SECS {
-                break;
-            }
-            std::thread::sleep(MEMPOOL_POLL_SECS);
-        }
+        let events = watcher
+            .drain_until_settled(MEMPOOL_QUIET_SECS, MEMPOOL_TOTAL_SECS, MEMPOOL_POLL_SECS)
+            .map_err(|e| LiveError::Mempool(e.to_string()))?;
+        let dropped = watcher.dropped_locks();
+        let dropped_note = if dropped > 0 {
+            format!(", {dropped} locks dropped")
+        } else {
+            String::new()
+        };
         eprintln!(
-            "live mempool: settled after {:.1}s, {} events",
+            "live mempool: settled after {:.1}s, {} events{dropped_note}",
             start.elapsed().as_secs_f32(),
             events.len()
         );
@@ -1679,7 +1749,7 @@ impl LiveNet {
     /// so at most one `*.sqlite` is expected; anything else (no wallet —
     /// probe/regtest dirs — or a multi-wallet config error upstream)
     /// yields `None`.
-    fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
+    pub fn wallet_db_path(store_dir: &Path) -> Option<PathBuf> {
         let dir = store_dir.join("wallets");
         let mut found: Vec<PathBuf> = Vec::new();
         for entry in std::fs::read_dir(&dir).ok()?.flatten() {
@@ -1859,11 +1929,15 @@ impl LiveNet {
     ///   is BELOW ours puts the fork at that height — which is exactly
     ///   what `invalidateblock` looks like.
     ///
-    /// The votes fold via [`fold_fork_votes`]. A [`ForkVerdict::Follow`]
+    /// The votes fold via [`fold_fork_votes`] (Fable F18: the most-work
+    /// fork clears a 2-peer / 2-/16 quorum above the stored ChainLock —
+    /// one stale or hostile peer no longer vetoes). A
+    /// [`ForkVerdict::Follow`]
     /// truncates the header store below the fork, drops the SML state
     /// above it, and the sync then continues from the truncated tip;
     /// the returned height is what `forked_at` reports. A refusal
-    /// (disagreement, or a fork below the stored ChainLock) keeps our
+    /// (the most-work fork fails the 2-peer / 2-/16 quorum, or it sits
+    /// below the stored ChainLock) keeps our
     /// chain and returns `None` with a warning on stderr.
     ///
     /// With nothing stored yet (`tip_height` `None`, or a tip still
@@ -1901,41 +1975,45 @@ impl LiveNet {
                 None
             }
         };
-        let mut votes: Vec<PeerForkVote> = Vec::with_capacity(results.len());
+        let mut votes: Vec<ForkVote> = Vec::with_capacity(results.len());
         for (ep, height, _ms) in results {
-            let Some(peer_height) = height else {
-                votes.push(PeerForkVote::Unknown);
-                continue;
+            let vote = match height {
+                None => PeerForkVote::Unknown,
+                Some(peer_height) => match fetcher.probe_headers(ep, &locator, tip).await {
+                    Ok(reply) => classify_peer_reply(&reply, *peer_height, tip, base, store),
+                    Err(e) => {
+                        eprintln!("live: fork probe {ep}: {e} — peer casts no vote");
+                        PeerForkVote::Unknown
+                    }
+                },
             };
-            let reply = match fetcher.probe_headers(ep, &locator, tip).await {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("live: fork probe {ep}: {e} — peer casts no vote");
-                    votes.push(PeerForkVote::Unknown);
-                    continue;
-                }
-            };
-            votes.push(classify_peer_reply(&reply, *peer_height, tip, base, store));
+            votes.push(ForkVote {
+                vote,
+                subnet: sixteen_key(&ep.host),
+                peer_height: height.unwrap_or(0),
+            });
         }
-        Ok(match fold_fork_votes(&votes, chainlock_height) {
-            ForkVerdict::None => None,
-            ForkVerdict::Follow(fork) => {
-                eprintln!(
-                    "live: all connected peers agree on a fork at height {fork} — truncating the stored chain below it (PLAN §5.10)"
-                );
-                let new_tip = store.truncate_below(fork + 1);
-                self.drop_sml_above(store, fork)?;
-                eprintln!(
-                    "live: header store truncated {tip} → {}",
-                    new_tip.unwrap_or(fork)
-                );
-                Some(fork)
-            }
-            ForkVerdict::Refused(msg) => {
-                eprintln!("live: {msg}");
-                None
-            }
-        })
+        Ok(
+            match fold_fork_votes(&votes, chainlock_height, self.chain) {
+                ForkVerdict::None => None,
+                ForkVerdict::Follow(fork) => {
+                    eprintln!(
+                        "live: the most-work fork clears the quorum at height {fork} — truncating the stored chain below it (PLAN §5.10, Fable F18)"
+                    );
+                    let new_tip = store.truncate_below(fork + 1);
+                    self.drop_sml_above(store, fork)?;
+                    eprintln!(
+                        "live: header store truncated {tip} → {}",
+                        new_tip.unwrap_or(fork)
+                    );
+                    Some(fork)
+                }
+                ForkVerdict::Refused(msg) => {
+                    eprintln!("live: {msg}");
+                    None
+                }
+            },
+        )
     }
 
     /// P3-B4-10: after truncating below a followed fork, the SML

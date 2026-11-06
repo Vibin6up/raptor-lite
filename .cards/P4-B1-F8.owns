@@ -1,0 +1,9 @@
+# P4-B1-F8 — full blocks: many per connection, so the catch-up window can stay a day
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/src/bin/full_block_probe.rs
+crates/rl-spv/tests/full_block_batch.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/hidden_catchup.rs
+RETRY-NOTES-p4-block-batch.md
+.cards/P4-B1-F8.*

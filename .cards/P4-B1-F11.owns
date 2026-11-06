@@ -1,0 +1,16 @@
+# P4-B1-F11 — a cut-short catch-up tail is planned again next session; fetch_many falls back per hash
+# Shared-branch group with P4-B1-F8 + P4-B1-F10 (all on swarm/p4-block-batch): the gate
+# diffs the whole branch vs merge-base, so this owns is the GROUP gate —
+# F10's list plus this card's files.
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/src/bin/full_block_probe.rs
+crates/rl-spv/tests/full_block_batch.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/fetch_many_endpoints.rs
+RETRY-NOTES-p4-block-batch.md
+.cards/P4-B1-F8.owns
+.cards/P4-B1-F10.*
+.cards/P4-B1-F11.*

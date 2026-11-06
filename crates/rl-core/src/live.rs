@@ -7,25 +7,34 @@
 //! Scan is wired (P3-B4-7): [`LiveSide::scan`] runs a real BIP37 scan and
 //! maps scanner events onto [`SpvEvent`]s. Mempool is wired (P3-B4-8):
 //! [`LiveSide::mempool`] runs the one-shot mempool phase over the watch
-//! scan kept (PLAN §5.9). `pump` and `extend_watch` stay empty until a
-//! later live phase grows the watch while running.
+//! scan kept (PLAN §5.9). Pump is wired (P4-A4-1): while running, a peer
+//! announcing a new tip (or the 30 s fallback timer) re-syncs headers,
+//! the scan continues from `scanned_height + 1` to the new tip (same
+//! scanner, same partition), and one mempool step runs — the runtime
+//! applies the returned [`SpvEvent`]s exactly as the startup phases do.
+//! `extend_watch` stays empty until a later live phase grows the watch
+//! while running.
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::block::Block;
 use rl_primitives::hash::Hash256;
 use rl_spv::bloom::policy::WatchSet;
-use rl_spv::live::LiveNet;
+use rl_spv::live::{LiveNet, LiveScanBatch};
 use rl_spv::peers::Endpoint;
 use rl_spv::scan::scanner::ScanEvent;
 use rl_spv::sync::TcpSegmentFetcher;
+use rl_store::WalletDb;
+use rl_wallet::ledger::Ledger;
 
 use crate::api::CoreError;
 use crate::spv::{
-    ClPhase, HeaderPhase, HiddenBlockFetcher, HiddenFetchError, MempoolPhase, ScanBatch, ScanPhase,
-    SpvError, SpvEvent, SpvSide,
+    ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
+    ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
 };
 
 /// The live SPV side: headers → SML → sporks → ChainLock → scan over real
@@ -37,6 +46,10 @@ pub struct LiveSide {
     /// The last `WatchSet` handed to [`LiveSide::scan`] — the live
     /// extension side (P3-B4-8) needs to know what is already watched.
     last_watch: Mutex<WatchSet>,
+    /// Unix seconds of the last pump header sync (0 = never ran) — the
+    /// fallback timer of P4-A4-1 decision 2 (re-sync every 30 s even
+    /// without a peer announcement).
+    last_headers_at: AtomicU64,
 }
 
 impl LiveSide {
@@ -45,6 +58,7 @@ impl LiveSide {
         Self {
             net,
             last_watch: Mutex::new(WatchSet::default()),
+            last_headers_at: AtomicU64::new(0),
         }
     }
 
@@ -54,6 +68,82 @@ impl LiveSide {
     pub fn last_watch(&self) -> WatchSet {
         let g = self.last_watch.lock().unwrap_or_else(|p| p.into_inner());
         g.clone()
+    }
+
+    /// Map a live scan batch's scanner events onto wallet-facing
+    /// [`SpvEvent`]s (P3-B4-7) — progress ticks are scanner bookkeeping,
+    /// not wallet facts. Shared by the batched scan phase and the
+    /// steady-state pump (P4-A4-1).
+    fn scan_batch_events(batch: &LiveScanBatch) -> Vec<SpvEvent> {
+        batch
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx {
+                    tx,
+                    height,
+                    block_hash,
+                } => Some(SpvEvent::ScanTx {
+                    tx: tx.clone(),
+                    height: *height,
+                    block_hash: *block_hash,
+                }),
+                ScanEvent::Warning { message } => Some(SpvEvent::ScanWarning {
+                    message: message.clone(),
+                }),
+                ScanEvent::Done => Some(SpvEvent::ScanDone),
+                ScanEvent::Progress { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The persisted scan resume point (`scanned_height`, written by the
+    /// startup scan per batch — P4-A6-2). The pump scans from
+    /// `scanned_height + 1` (P4-A4-1 decision 2); `None` when there is
+    /// no wallet db or the startup scan has not persisted a resume
+    /// point yet (the startup scan then owns the range).
+    fn scanned_height(&self) -> Option<u64> {
+        let path = LiveNet::wallet_db_path(self.net.store_dir())?;
+        let db = WalletDb::open(&path).ok()?;
+        db.settings_get("scanned_height")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<u64>().ok())
+    }
+
+    /// Persist the pump's scan resume point (P4-A4-1): per batch, capped
+    /// below the lowest withheld height — the same persistence as the
+    /// startup scan (P3-H7 F20 / P4-A6-2). Best-effort: a write failure
+    /// only means the next scan re-asks from an older resume point — it
+    /// never skips.
+    fn persist_scanned_height(&self, height: u64) {
+        let Some(path) = LiveNet::wallet_db_path(self.net.store_dir()) else {
+            return;
+        };
+        if let Err(e) = WalletDb::open(&path)
+            .and_then(|db| db.settings_set("scanned_height", &height.to_string()))
+        {
+            eprintln!(
+                "live pump: persisting scanned_height failed: {e} (older resume = safe rescan)"
+            );
+        }
+    }
+
+    /// The PoW frontier the ledger already holds (P3-H4 F16 parity for
+    /// the pump): when the pump's tip is not peer-agreed, the ledger
+    /// keeps THIS value — Confirmed rows stay Confirmed until an agreed
+    /// tip carries the frontier past the 6th confirmation. `None` when
+    /// there is no wallet ledger or it cannot be read (the caller skips
+    /// the round's tip rather than pass a wrong value).
+    fn held_pow_verified(&self) -> Option<u64> {
+        let path = LiveNet::wallet_db_path(self.net.store_dir())?;
+        match Ledger::open(&path, self.net.params()) {
+            Ok(l) => Some(l.chain().pow_verified_through),
+            Err(e) => {
+                eprintln!("live pump: reading the held PoW frontier failed: {e}");
+                None
+            }
+        }
     }
 }
 
@@ -125,25 +215,7 @@ impl SpvSide for LiveSide {
             .net
             .scan_batch(watch, start)
             .map_err(|e| phase("scan", e))?;
-        // Progress ticks are scanner bookkeeping, not wallet facts.
-        let events = sc
-            .events
-            .into_iter()
-            .filter_map(|ev| match ev {
-                ScanEvent::Tx {
-                    tx,
-                    height,
-                    block_hash,
-                } => Some(SpvEvent::ScanTx {
-                    tx,
-                    height,
-                    block_hash,
-                }),
-                ScanEvent::Warning { message } => Some(SpvEvent::ScanWarning { message }),
-                ScanEvent::Done => Some(SpvEvent::ScanDone),
-                ScanEvent::Progress { .. } => None,
-            })
-            .collect();
+        let events = Self::scan_batch_events(&sc);
         Ok(ScanBatch {
             scanned: sc.scanned,
             events,
@@ -187,8 +259,121 @@ impl SpvSide for LiveSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
-        // The live side has no background feed yet (P3-B4-7+).
-        Vec::new()
+        // P4-A4-1 decision 2 — one steady-state pump, three steps. The
+        // runtime applies the returned events exactly as the startup
+        // phases do (no new paths into the ledger); every internal
+        // failure is logged and skipped — the next pump retries, and a
+        // missed round never loses a fact (headers resync from the
+        // store, the scan resumes at the persisted point).
+        let mut events = Vec::new();
+
+        // Step 1: sync headers when a peer ANNOUNCED a new tip or the
+        // fallback timer (30 s) fired. The probe is handshake-only — a
+        // peer announces its tip in the version message — so an idle
+        // mesh costs one handshake round, not a header pass.
+        let now = unix_secs();
+        let last = self.last_headers_at.load(Ordering::SeqCst);
+        let due_by_time = last == 0 || now.saturating_sub(last) >= PUMP_HEADER_SECS;
+        let best_announced = match self.net.peer_tips() {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("live pump: peer tip probe failed: {e}");
+                None
+            }
+        };
+        let stored = self.net.tip_height();
+        let due_by_tip = best_announced.is_some_and(|h| h > stored);
+        if due_by_time || due_by_tip {
+            match self.net.headers() {
+                Ok(t) => {
+                    self.last_headers_at.store(now, Ordering::SeqCst);
+                    // P3-B4-10: a fork followed while running rolls back
+                    // first — the startup Headers phase order (Reorg
+                    // before Tip; the runtime caps the resume point).
+                    if let Some(fork) = t.forked_at {
+                        events.push(SpvEvent::Reorg { fork_height: fork });
+                    }
+                    // P3-H4 (Fable F16), as the startup Headers phase:
+                    // an unagreed tip must not advance Final by depth —
+                    // pass the ledger the `pow_verified_through` it
+                    // already holds.
+                    let pow = if t.agreed {
+                        Some(t.pow_verified_through)
+                    } else {
+                        let unit = if t.peers == 1 { "peer" } else { "peers" };
+                        eprintln!(
+                            "live pump: tip not confirmed by peer agreement ({n} {unit}); Final by depth paused",
+                            n = t.peers
+                        );
+                        self.held_pow_verified()
+                    };
+                    match pow {
+                        Some(pow) => events.push(SpvEvent::Tip {
+                            height: t.height,
+                            hash: t.hash,
+                            pow_verified_through: pow,
+                            chainlocked_height: None,
+                        }),
+                        // The held frontier is unreadable: skip this
+                        // round's tip rather than pass a wrong value —
+                        // the next pump re-syncs and retries.
+                        None => eprintln!(
+                            "live pump: held PoW frontier unreadable; skipping this round's tip (retries next pump)"
+                        ),
+                    }
+                }
+                Err(e) => {
+                    eprintln!("live pump: header sync failed: {e}");
+                }
+            }
+        }
+
+        // Step 2: scan from `scanned_height + 1` to the (new) tip — the
+        // same scanner, the same partition: the session resumes at the
+        // persisted resume point, and a fresh session reconnects with
+        // the wallet's stable bloom partition key (P3-H5/F24).
+        let watch = self.last_watch();
+        if !watch.is_empty()
+            && let Some(scanned) = self.scanned_height()
+        {
+            let mut cursor = scanned + 1;
+            let mut lowest_withheld: Option<u64> = None;
+            loop {
+                match self.net.scan_batch(&watch, cursor) {
+                    Ok(batch) => {
+                        // P3-H7 (F20): a payment the peers withheld
+                        // caps the resume point below it — the next
+                        // pump re-asks the range (the startup scan's
+                        // persistence, per batch).
+                        if let Some(h) = batch.withheld.iter().map(|(_, h)| *h).min() {
+                            lowest_withheld = Some(lowest_withheld.map_or(h, |m| m.min(h)));
+                        }
+                        events.extend(Self::scan_batch_events(&batch));
+                        let resume = match lowest_withheld {
+                            Some(h) => batch.scanned.min(h.saturating_sub(1)),
+                            None => batch.scanned,
+                        };
+                        self.persist_scanned_height(resume);
+                        if batch.done {
+                            break;
+                        }
+                        cursor = batch.scanned + 1;
+                    }
+                    Err(e) => {
+                        eprintln!("live pump: scan failed: {e}");
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Step 3: one mempool step over the last watched set — the same
+        // one-shot phase the startup runs (PLAN §5.9).
+        match self.mempool() {
+            Ok(mp) => events.extend(mp.events),
+            Err(e) => eprintln!("live pump: mempool step failed: {e}"),
+        }
+        events
     }
 
     fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
@@ -196,6 +381,18 @@ impl SpvSide for LiveSide {
         Ok(())
     }
 }
+
+/// Unix seconds (the pump's fallback-timer clock).
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// The pump's header-sync fallback interval (P4-A4-1 decision 2): a new
+/// tip announced by a peer re-syncs at once; otherwise every 30 s.
+const PUMP_HEADER_SECS: u64 = 30;
 
 /// Wire the production SPV side into the running core (P3-B4-6): read the
 /// chain directory (`<data_dir>/<chain>`, exactly as `Core::start`
@@ -275,6 +472,61 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
                 endpoint: "<no endpoints>".to_string(),
                 reason: "no endpoints wired".to_string(),
             }))
+        })
+    }
+
+    /// P4-B1-F8 decision 3: the whole batch over as few connections as
+    /// possible. Each endpoint serves the hashes still missing through
+    /// `fetch_full_blocks` (ONE connect + handshake per call, unlike
+    /// `fetch`'s one connection per hash) — P4-B1-F11 decision 3: a hash
+    /// an endpoint FAILED stays in the batch for the next endpoint (only
+    /// a served hash leaves it), so a dead first endpoint cannot poison
+    /// the whole batch; the last endpoint's error is the one reported
+    /// per hash, and a hash no endpoint could serve stays unfetched for
+    /// the next pass — the same contract as `fetch`.
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        Box::pin(async move {
+            let mut results: Vec<Option<Result<Block, HiddenFetchError>>> =
+                (0..hashes.len()).map(|_| None).collect();
+            let mut pending: Vec<usize> = (0..hashes.len()).collect();
+            for ep in &self.endpoints {
+                if pending.is_empty() {
+                    break;
+                }
+                let still: Vec<Hash256> = pending.iter().map(|&i| hashes[i]).collect();
+                for (j, result) in self
+                    .inner
+                    .fetch_full_blocks(ep, &still)
+                    .await
+                    .into_iter()
+                    .enumerate()
+                {
+                    let i = pending[j];
+                    results[i] = Some(match result {
+                        Ok(block) => Ok(block),
+                        Err(e) => Err(HiddenFetchError {
+                            endpoint: format!("{}:{}", ep.host, ep.port),
+                            reason: e.to_string(),
+                        }),
+                    });
+                }
+                // P4-B1-F11 decision 3: keep the hashes an endpoint
+                // FAILED for the next endpoint — only a served hash
+                // leaves the batch. The last endpoint's error overwrites
+                // earlier ones, so it is what gets reported per hash.
+                pending.retain(|&i| !matches!(results[i], Some(Ok(_))));
+            }
+            results
+                .into_iter()
+                .map(|r| {
+                    r.unwrap_or_else(|| {
+                        Err(HiddenFetchError {
+                            endpoint: "<no endpoints>".to_string(),
+                            reason: "no endpoints wired".to_string(),
+                        })
+                    })
+                })
+                .collect()
         })
     }
 }

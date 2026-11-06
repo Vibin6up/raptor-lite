@@ -25,8 +25,9 @@
 //! An unverified lock, whatever its source, never marks a tx Instant.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use rl_p2p::{Inv, InvType, IsLockPayload};
+use rl_p2p::{Inv, InvType, IsLockPayload, IsdLock};
 use rl_primitives::Decodable;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::Decoder;
@@ -210,6 +211,11 @@ pub struct MempoolWatcher<P: MempoolPeer> {
     /// Merkleblocks whose header we stored but whose PMT root mismatched
     /// the stored merkle root (Fable F14's forged proof, rejected).
     forged_merkle_blocks: usize,
+    /// Locks that failed verification — bad lock, unknown cycle, off-interval
+    /// cycle, verify failure, rejected by every quorum — and were dropped
+    /// (Core scores the sender and moves on; P4-A5-F1). The tx is left
+    /// untouched and the mempool phase carries on.
+    dropped_locks: usize,
     /// The lock verifier (needed only when `instant_send` is on).
     verifier: Option<Box<dyn LockVerifier>>,
     /// Tracked txids (unconfirmed + confirmed).
@@ -245,6 +251,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             cycle_lookup: None,
             header_lookup: None,
             forged_merkle_blocks: 0,
+            dropped_locks: 0,
             verifier: None,
             tracked: HashMap::new(),
             mined_at: HashMap::new(),
@@ -278,6 +285,15 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
     /// forged proof, rejected and counted (the caller scores the peer).
     pub fn forged_merkle_blocks(&self) -> usize {
         self.forged_merkle_blocks
+    }
+
+    /// How many locks failed verification — a bad lock, an unknown cycle, an
+    /// off-interval cycle, a verify failure, or one rejected by every quorum
+    /// — and were dropped: logged, counted, the tx left untouched, and the
+    /// mempool phase carried on (Core scores the sender and drops the lock;
+    /// P4-A5-F1). The caller scores the peer from this count.
+    pub fn dropped_locks(&self) -> usize {
+        self.dropped_locks
     }
 
     /// The verifier for deterministic locks (required when InstantSend is
@@ -426,6 +442,69 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                     }
                 }
             }
+        }
+        Ok(events)
+    }
+
+    /// Settle the mempool view: drain [`Self::step`] until nothing new has
+    /// arrived for `quiet` AFTER the confirming rescan, or `cap` expires.
+    /// `poll` is the gap between steps (the peers drain non-blocking, so it
+    /// only bounds how late an event surfaces).
+    ///
+    /// **P4-A5 (root cause of late Pending):** inbound peers share ONE
+    /// Poisson trickle clock in Core (`net_processing.cpp`, ~4500-4640 —
+    /// the initial `mempool` dump AND later tx relays both fire at the
+    /// next shared open, mean 5 s). A tx arriving at the peer just after
+    /// the initial dump is thus announced only at the next shared open —
+    /// typically AFTER a bare quiet window would have closed, so the
+    /// one-shot mempool phase ended with the tx unseen (Pending at
+    /// 60 s / 402 s; mined in the gap, straight to Confirmed).
+    ///
+    /// So the FIRST quiet expiry does not end the drain: it fires one
+    /// confirming `mempool` request — the peer's `filterInventoryKnown`
+    /// makes that dump a diff since the first one — and starts exactly
+    /// ONE further quiet window. Only that second expiry, or the hard
+    /// cap, ends the drain. This is a rescan, not a timeout bump: the
+    /// quiet window itself stays `quiet`. A tx that the peer relays
+    /// during that second window is caught by the trickle path; one the
+    /// relay misses, the confirming dump catches; both paths land inside
+    /// this call.
+    pub fn drain_until_settled(
+        &mut self,
+        quiet: Duration,
+        cap: Duration,
+        poll: Duration,
+    ) -> Result<Vec<MempoolEvent>, MempoolError> {
+        let start = Instant::now();
+        let mut last_event = start;
+        let mut rescan_done = false;
+        let mut events = Vec::new();
+        loop {
+            let ev = self.step()?;
+            let now = Instant::now();
+            if !ev.is_empty() {
+                last_event = now;
+                events.extend(ev);
+            }
+            let settled = now - last_event >= quiet;
+            let capped = now - start >= cap;
+            if !settled && !capped {
+                std::thread::sleep(poll);
+                continue;
+            }
+            if capped || rescan_done {
+                break;
+            }
+            // First quiet expiry: the confirming rescan (a peer-side
+            // diff since the initial dump), then one more quiet window.
+            rescan_done = true;
+            eprintln!(
+                "mempool: quiet after {:.1}s — confirming rescan",
+                start.elapsed().as_secs_f32()
+            );
+            self.request_mempool()?;
+            last_event = now;
+            std::thread::sleep(poll);
         }
         Ok(events)
     }
@@ -579,33 +658,76 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             return Ok(());
         };
         let txid = isd.txid;
-        preverify_isdlock(&isd).map_err(|source| MempoolError::BadLock { peer: p, source })?;
+        // A lock that fails verification is DROPPED, not an error (P4-A5-F1):
+        // Core scores the sender and moves on (quorums_instantsend.cpp
+        // 775-793 / 958-966), so one bad or old lock from one peer must not
+        // stall the sync — `drive_to_steady` retries every 5 s and would get
+        // the same lock back forever (three red gates on main). The tx stays
+        // untouched (no `Tracked` entry, state or event) and the mempool
+        // phase carries on. Only a wiring bug (no cycle lookup, `NoVerifier`)
+        // or a peer transport error (`MempoolError::Peer`, from
+        // `on_inv`/`request_*`) still ends the phase.
+        if let Err(source) = preverify_isdlock(&isd) {
+            self.drop_lock(
+                p,
+                &isd,
+                None,
+                &MempoolError::BadLock { peer: p, source }.to_string(),
+            );
+            return Ok(());
+        }
         let Some(lookup) = self.cycle_lookup.as_deref() else {
-            // No header lookup wired: we cannot ground the lock in our
-            // chain — report it (Core would drop it as unknown-cycle).
+            // No header lookup wired: a wiring bug like `NoVerifier`, not a
+            // peer misbehaviour (Core always has its block index). Dropping
+            // here would drop every lock quietly and nothing would ever turn
+            // Instant, so it still ends the phase (P4-A5-R2 finding 2).
             return Err(MempoolError::CycleBlockUnknown(isd.cycle_hash));
         };
         let Some(cycle_height) = lookup(&isd.cycle_hash) else {
-            // The cycle block is not in our headers yet: fetch headers
-            // first (the A5-1 note), then the lock can be re-checked.
-            return Err(MempoolError::CycleBlockUnknown(isd.cycle_hash));
+            // The cycle block is not in our headers yet: drop it (Core would
+            // drop it as unknown-cycle; a later sync re-checks it).
+            self.drop_lock(
+                p,
+                &isd,
+                None,
+                &MempoolError::CycleBlockUnknown(isd.cycle_hash).to_string(),
+            );
+            return Ok(());
         };
         let Some(verifier) = self.verifier.as_deref() else {
+            // InstantSend is on but no verifier was attached — a wiring bug,
+            // not a peer misbehaviour: still ends the phase.
             return Err(MempoolError::NoVerifier);
         };
         // Core's ProcessMessageInstantSendLock gate: the cycle block must
         // sit on a DKG interval boundary — otherwise the peer misbehaves.
         let interval = verifier.dkg_interval();
         if interval > 0 && cycle_height % u64::from(interval) != 0 {
-            return Err(MempoolError::BadLockCycle {
-                height: cycle_height,
-                interval,
-                peer: p,
-            });
+            self.drop_lock(
+                p,
+                &isd,
+                Some(cycle_height),
+                &MempoolError::BadLockCycle {
+                    height: cycle_height,
+                    interval,
+                    peer: p,
+                }
+                .to_string(),
+            );
+            return Ok(());
         }
-        let check = verifier
-            .verify(&isd, cycle_height, self.tip)
-            .map_err(MempoolError::Verify)?;
+        let check = match verifier.verify(&isd, cycle_height, self.tip) {
+            Ok(check) => check,
+            Err(e) => {
+                self.drop_lock(
+                    p,
+                    &isd,
+                    Some(cycle_height),
+                    &MempoolError::Verify(e).to_string(),
+                );
+                return Ok(());
+            }
+        };
         match check {
             IsdLockCheck::Verified { .. } => {
                 let entry = self.tracked.entry(txid).or_insert(Tracked {
@@ -626,13 +748,38 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                     events.push(MempoolEvent::Locked { txid });
                 }
             }
-            // No quorum verified the signature: untrusted. The caller
-            // scores the peer (Core: Misbehaving 100).
+            // No quorum verified the signature: untrusted — drop it (the
+            // caller scores the peer from `dropped_locks`; Core: Misbehaving 100).
             IsdLockCheck::Rejected => {
-                return Err(MempoolError::LockRejected { peer: p, txid });
+                self.drop_lock(
+                    p,
+                    &isd,
+                    Some(cycle_height),
+                    &MempoolError::LockRejected { peer: p, txid }.to_string(),
+                );
             }
         }
         Ok(())
+    }
+
+    /// Drop a lock that failed verification (P4-A5-F1): log one line (kind,
+    /// peer, txid, cycle height-or-hash, tip, why) and count it. The tx is
+    /// left untouched — no `Tracked` entry, state or event — so the mempool
+    /// phase carries on. `cycle_height` is `Some` once the cycle block was
+    /// resolved (bad cycle / verify / rejected) and `None` before that (bad
+    /// lock, unknown cycle), where the cycle HASH is logged instead.
+    fn drop_lock(&mut self, peer: usize, isd: &IsdLock, cycle_height: Option<u64>, why: &str) {
+        self.dropped_locks += 1;
+        let cycle = match cycle_height {
+            Some(h) => format!("height {h}"),
+            None => format!("hash {}", isd.cycle_hash.to_display_hex()),
+        };
+        eprintln!(
+            "mempool: isdlock dropped (peer {peer}): txid {}, cycle {} (tip {}): {why}",
+            isd.txid.to_display_hex(),
+            cycle,
+            self.tip
+        );
     }
 
     /// A `merkleblock` from peer `p`: PROVE it against our stored headers

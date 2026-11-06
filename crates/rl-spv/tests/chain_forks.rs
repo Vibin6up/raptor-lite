@@ -285,3 +285,168 @@ fn corrupted_link_byte_random_rejected(
     }
 }
 }
+
+// --- P4-A4-2 (Fable F18): work-majority fork following --------------------
+
+use rl_primitives::network::Chain;
+use rl_spv::live::{ForkVerdict, ForkVote, PeerForkVote, fold_fork_votes};
+
+/// A `Fork(h)` vote from a peer on `subnet` announcing tip `peer_height`.
+fn fork_vote(h: u64, subnet: u64, peer_height: u64) -> ForkVote {
+    ForkVote {
+        vote: PeerForkVote::Fork(h),
+        subnet,
+        peer_height,
+    }
+}
+
+/// An `Extends` vote (the peer is still on our chain).
+fn extends(subnet: u64, peer_height: u64) -> ForkVote {
+    ForkVote {
+        vote: PeerForkVote::Extends,
+        subnet,
+        peer_height,
+    }
+}
+
+/// F18: one stale or hostile peer no longer vetoes recovery. Two peers in
+/// different /16s serve the fork at 100; a stale peer still on our chain
+/// (Extends) and a hostile peer voting a less-work fork (90, lower
+/// announced tip) cannot veto on their own.
+#[test]
+fn one_dissenting_peer_no_longer_vetoes() {
+    let v = fold_fork_votes(
+        &[
+            fork_vote(100, 0x0a00, 5_000),
+            fork_vote(100, 0x1400, 5_001),
+            extends(0x1e00, 4_900),
+            fork_vote(90, 0x2800, 4_950),
+        ],
+        None,
+        Chain::Mainnet,
+    );
+    assert_eq!(v, ForkVerdict::Follow(100), "{v:?}");
+
+    // The most-work fork wins even against a bigger serving set: here the
+    // 90-fork's peer announces the HIGHER tip, so it is the most-work fork
+    // — and one serving peer fails ITS quorum.
+    let v = fold_fork_votes(
+        &[
+            fork_vote(100, 0x0a00, 5_000),
+            fork_vote(100, 0x1400, 5_001),
+            fork_vote(90, 0x2800, 6_000),
+        ],
+        None,
+        Chain::Mainnet,
+    );
+    assert!(
+        matches!(v, ForkVerdict::Refused(_)),
+        "hostile most-work fork alone must not be followed: {v:?}"
+    );
+}
+
+/// Two peers in ONE /16 are one /16 on mainnet (quorum unmet); the same
+/// pair follows on regtest, where the /16 distinction is off (a local
+/// harness is one /16, as `relay_networks`).
+#[test]
+fn two_peers_one_subnet_need_the_chain_exception() {
+    let v = fold_fork_votes(
+        &[fork_vote(100, 0x0a00, 5_000), fork_vote(100, 0x0a00, 5_001)],
+        None,
+        Chain::Mainnet,
+    );
+    assert!(
+        matches!(v, ForkVerdict::Refused(_)),
+        "same /16 twice is one /16: {v:?}"
+    );
+    assert_eq!(
+        fold_fork_votes(
+            &[fork_vote(100, 0x7f00, 5_000), fork_vote(100, 0x7f00, 5_001)],
+            None,
+            Chain::Regtest,
+        ),
+        ForkVerdict::Follow(100),
+        "regtest: two peers suffice"
+    );
+}
+
+/// Nothing below a ChainLock ever reorgs: a quorate fork below the stored
+/// ChainLock height is refused; at the ChainLock height it is allowed.
+#[test]
+fn fork_below_chainlock_never_followed() {
+    let v = fold_fork_votes(
+        &[fork_vote(90, 0x0a00, 5_000), fork_vote(90, 0x1400, 5_001)],
+        Some(100),
+        Chain::Mainnet,
+    );
+    assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
+    assert_eq!(
+        fold_fork_votes(
+            &[fork_vote(100, 0x0a00, 5_000), fork_vote(100, 0x1400, 5_001)],
+            Some(100),
+            Chain::Mainnet,
+        ),
+        ForkVerdict::Follow(100),
+        "a fork AT the ChainLock height is allowed"
+    );
+}
+
+/// With two distinct quorate forks, the most-work one (highest announced
+/// tip among its serving peers) is followed; a tie on work keeps the
+/// higher fork point (it orphans less of our chain).
+#[test]
+fn most_work_fork_wins() {
+    let v = fold_fork_votes(
+        &[
+            fork_vote(100, 0x0a00, 5_000),
+            fork_vote(100, 0x1400, 5_001),
+            fork_vote(200, 0x1e00, 6_000),
+            fork_vote(200, 0x2800, 6_001),
+        ],
+        None,
+        Chain::Mainnet,
+    );
+    assert_eq!(v, ForkVerdict::Follow(200), "{v:?}");
+    let v = fold_fork_votes(
+        &[
+            fork_vote(100, 0x0a00, 5_000),
+            fork_vote(100, 0x1400, 5_000),
+            fork_vote(200, 0x1e00, 5_000),
+            fork_vote(200, 0x2800, 5_000),
+        ],
+        None,
+        Chain::Mainnet,
+    );
+    assert_eq!(
+        v,
+        ForkVerdict::Follow(200),
+        "work tie keeps the higher fork point: {v:?}"
+    );
+}
+
+/// A lone fork vote (one serving peer, the rest unknown) fails the quorum.
+#[test]
+fn lone_fork_vote_refused() {
+    let v = fold_fork_votes(
+        &[
+            fork_vote(5, 0x0a00, 50),
+            ForkVote {
+                vote: PeerForkVote::Unknown,
+                subnet: 0x1400,
+                peer_height: 0,
+            },
+        ],
+        None,
+        Chain::Mainnet,
+    );
+    assert!(matches!(v, ForkVerdict::Refused(_)), "{v:?}");
+    // No fork reported at all — none.
+    assert_eq!(
+        fold_fork_votes(
+            &[extends(0x0a00, 50), extends(0x1400, 50)],
+            None,
+            Chain::Mainnet
+        ),
+        ForkVerdict::None
+    );
+}

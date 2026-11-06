@@ -21,11 +21,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, ProxyAddr, VerifiedHistory};
 use rl_primitives::block::{Block, BlockHeader, verify_full_block};
@@ -59,6 +59,16 @@ pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 /// the max of the two floors).
 const OWN_HIDDEN_WINDOW_BLOCKS: u64 = 1_440;
 
+/// P4-B1-R6 finding 1: how far before an own hidden tx's stored
+/// `first_seen` its range starts (15 min). `first_seen` is a wall second on
+/// the wallet host, and block stamps are the miners' clocks: a host a few
+/// minutes ahead of the miners, or an MTP-legal stale stamp (Core enforces
+/// only `nTime > MTP(prev)`, about 5 blocks), puts blocks mined AFTER the
+/// first sight at or below `first_seen`. Resolving `first_seen` itself would
+/// then start the range past the tx's block, and a restarted session would
+/// never find it. Starting a few blocks early costs a few fetches.
+const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
+
 /// P4-B1-F6 decision 1: the full-block catch-up window — 360 blocks
 /// (twelve hours of 2-minute blocks). A wallet that was offline while a
 /// future or asset mint paid it never sees the payment: no filtered block
@@ -67,18 +77,43 @@ const OWN_HIDDEN_WINDOW_BLOCKS: u64 = 1_440;
 /// full; a longer gap warns that the older remainder stays unchecked
 /// until a fast restore (Electrum) covers it.
 ///
-/// P4-B1-F6E measured the 720-block window on mainnet
-/// (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block data — the
-/// bytes were never the cost — but 719 s of wall time, dominated by the
-/// fresh connect + version handshake per block (~1 s/block). Halved to
-/// 360 (~6 min worst case) per the card's >50 MB / >5 min rule.
-const CATCHUP_FULL_BLOCKS: u64 = 360;
+/// P4-B1-F6E measured the 720-block window on mainnet at ONE block per
+/// connection (`full_block_probe`, 1465320..=1466039): 0.7 MiB of block
+/// data — the bytes were never the cost — but 719 s of wall time,
+/// dominated by the fresh connect + version handshake per block
+/// (~1 s/block); it halved the window to 360 per the card's
+/// "over 50 MB or over 5 min" rule. P4-B1-F8 measured it batched 16 per
+/// connection (`full_block_probe --batch 16`, 1465775..=1466494,
+/// 2026-11-05): 0.7 MiB in 25.9 s — 45 connections instead of 720, ~28x
+/// faster — so the window comes back to 720 (a day of 10-minute blocks).
+const CATCHUP_FULL_BLOCKS: u64 = 720;
+
+/// P4-B1-F8 decision 3: how many heights the catch-up fetches per
+/// `fetch_many` call — the same 16 full blocks one `getdata` / one
+/// connection carries in `rl_spv`'s fetcher (its `FULL_BLOCK_BATCH`, in
+/// the crate-private `sync::fetch` module, hence the local copy). One
+/// connection per batch instead of one per block is what makes the
+/// 720-block window affordable again: F6E measured 719 s for 720 blocks
+/// because every block paid ~1 s of connect + version handshake.
+const HIDDEN_FETCH_BATCH: usize = 16;
 
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
 /// address extends the window). Bounded — a wallet whose window grows on
 /// every pass is a bug, not a wallet.
 const SCAN_GROWTH_MAX_PASSES: u64 = 8;
+
+/// Fable F18 (P4-A4-2): how many hashes of the stored tip's ancestry the
+/// runtime keeps to place a new tip by ancestry. A `Tip` on a longer
+/// replacement branch is a reorg at the meeting point with the stored
+/// tip's ancestry — but the side's fork follow truncates the old chain
+/// out of the header store first, so the meeting point is only
+/// recoverable from the hashes the runtime snapshotted when the stored
+/// tip was last applied. 1024 blocks covers every realistic reorg depth
+/// precisely; a fork below the window floor falls back to the store's
+/// base record (the shared checkpoint anchor) — an over-rollback, never
+/// an under-rollback.
+const TIP_ANCESTRY_WINDOW: u64 = 1_024;
 
 // ---------------------------------------------------------------------------
 // errors + seams
@@ -130,6 +165,12 @@ impl std::fmt::Display for HiddenFetchError {
 
 impl std::error::Error for HiddenFetchError {}
 
+/// P4-B1-F8: the future returned by a batch fetch — one element per
+/// requested hash (in input order). Named so the trait + impls stay
+/// under clippy's `type_complexity` threshold.
+pub type HiddenBatchFetch<'a> =
+    Pin<Box<dyn Future<Output = Vec<Result<Block, HiddenFetchError>>> + Send + 'a>>;
+
 /// P4-B1-F5 decision 3: a full-block provider for the hidden-tx
 /// confirmation pass. Production is the TCP fetcher in [`crate::live`]
 /// (one `rl_spv::sync::TcpSegmentFetcher` over the wired endpoints); unit
@@ -141,6 +182,24 @@ pub trait HiddenBlockFetcher: Send + Sync {
         &'a self,
         hash: Hash256,
     ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>;
+
+    /// P4-B1-F8 decision 3: fetch a batch of full blocks. The default
+    /// implementation loops `fetch` one by one, so a provider (or a
+    /// test fake) that implements only `fetch` keeps working unchanged.
+    /// Production (`TcpHiddenFetcher`, [`crate::live`]) overrides it:
+    /// one connection per batch, endpoints tried in order for the hashes
+    /// still missing. Result order matches `hashes`; an `Err` means this
+    /// provider could not serve that hash (the height stays unfetched for
+    /// the next pass).
+    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(hashes.len());
+            for h in hashes {
+                out.push(self.fetch(*h).await);
+            }
+            out
+        })
+    }
 }
 
 /// The production fetcher slot: `wire_live_side` (live.rs) writes it next
@@ -633,6 +692,21 @@ pub struct SpvRuntime {
     /// P4-B1-F5 decision 2: heights already fetched this session — each
     /// height is fetched at most once.
     hidden_fetched: BTreeSet<u64>,
+    /// Fable F18 (P4-A4-2): the stored tip's ancestry snapshot — the
+    /// last [`TIP_ANCESTRY_WINDOW`] `(height, hash)` pairs of the stored
+    /// chain, taken from the header store when the tip was last applied.
+    /// The `Tip`-arm ancestry walk places a new tip against these: a
+    /// reorg on a longer replacement branch is detected even when the
+    /// side did not report it with an explicit `Reorg` — after the
+    /// side's fork follow truncated the old chain out of the store, the
+    /// meeting point is only recoverable from this snapshot.
+    tip_window: Vec<(u64, Hash256)>,
+    /// Fable F18 (P4-A4-2): the fork height the last `Tip`'s ancestry
+    /// walk detected (a reorg the side did not report with an explicit
+    /// `Reorg`). Consumed by [`Self::pump`] to cap the persisted scan
+    /// resume point — the same cap the explicit-`Reorg` path takes via
+    /// `fork_at`.
+    reorg_fork: Option<u64>,
     /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
     /// frozen at scan start (the Scan phase of [`Self::startup`]), where
     /// `floor` is the persisted `scanned_height` (or the fresh-wallet
@@ -710,6 +784,8 @@ impl SpvRuntime {
             hidden_fetcher: None,
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
+            tip_window: Vec::new(),
+            reorg_fork: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
@@ -766,18 +842,38 @@ impl SpvRuntime {
     /// P4-B1-F6 decision 1: freeze the full-block catch-up range
     /// `(floor, tip]` (production sets it in the Scan phase of
     /// [`Self::startup`]; unit tests set it directly, e.g. `(0, 3)`).
+    ///
+    /// P4-B1-F11 decision 2: the same contract as the Scan phase's
+    /// freeze — extend the floor down to a previous session's unfetched
+    /// tail (`catchup_unchecked_from`) and persist the lowest planned
+    /// tail height, so a killed process leaves it set. A `None`
+    /// (the fast-restore shape) clears the key with the range.
     #[must_use]
     pub fn with_catchup_range(mut self, range: Option<(u64, u64)>) -> Self {
-        self.catchup_range = range;
+        let Some((floor, tip)) = range else {
+            self.catchup_range = None;
+            self.persist_catchup_unchecked();
+            return self;
+        };
+        let floor = self
+            .catchup_unchecked_from()
+            .map(|key| floor.min(key.saturating_sub(1)))
+            .unwrap_or(floor);
+        self.catchup_range = Some((floor, tip));
+        self.persist_catchup_unchecked();
         self
     }
 
     /// P4-B1-F6 decision 1: the full-block catch-up window (blocks).
     /// CATCHUP_FULL_BLOCKS by default; unit tests pass a small number
     /// so the over-window warning is reachable.
+    ///
+    /// P4-B1-F11 decision 2: when called after the range froze,
+    /// re-persists the tail key against the (possibly smaller) window.
     #[must_use]
     pub fn with_catchup_window(mut self, window: u64) -> Self {
         self.catchup_window = window;
+        self.persist_catchup_unchecked();
         self
     }
 
@@ -915,6 +1011,16 @@ impl SpvRuntime {
                         pow_verified_through,
                         chainlocked_height: None,
                     })?;
+                    // P4-A4-F1: fill the tip-ancestry window now that
+                    // startup has set the tip — startup applies its tip
+                    // through `apply_ledger` directly (never through the
+                    // `Tip` arm), so without this the window stays empty
+                    // and the first steady-round tip that must be placed
+                    // by the walk (an extension) falls through to the
+                    // store's base (a false reorg of the whole ledger).
+                    // Best-effort: an unreadable store, or one that has
+                    // not reached the tip, keeps the previous snapshot.
+                    self.rebuild_tip_window();
                     self.next_phase = Phase::Sml;
                 }
                 Phase::Sml => {
@@ -974,7 +1080,22 @@ impl SpvRuntime {
                     // fetches its tail (capped at the window). The tip keeps
                     // growing after this point; those blocks' hidden txs
                     // arrive through the mempool (F5's waiting path).
-                    self.catchup_range = Some((start.saturating_sub(1), self.tip.height));
+                    // P4-B1-F11 decision 2: extend the floor down to the
+                    // previous session's unfetched tail — a deadline-cut or
+                    // killed pass left `catchup_unchecked_from` below the
+                    // persisted `scanned_height`. The window cap and the
+                    // over-window warning are unchanged: they work off the
+                    // extended floor.
+                    let floor = start.saturating_sub(1);
+                    let floor = self
+                        .catchup_unchecked_from()
+                        .map(|key| floor.min(key.saturating_sub(1)))
+                        .unwrap_or(floor);
+                    self.catchup_range = Some((floor, self.tip.height));
+                    // P4-B1-F11 decision 2: persist the lowest planned
+                    // tail height, so a process killed before its first
+                    // pass leaves the tail set for the next session.
+                    self.persist_catchup_unchecked();
                     // P4-A1-3 (verified Electrum fast restore): a fresh
                     // wallet (no persisted `scanned_height`) asks an
                     // Electrum server for every watched scripthash's
@@ -1020,6 +1141,9 @@ impl SpvRuntime {
                         // scripthash's full history — the full-block
                         // catch-up tail would only re-fetch it.
                         self.catchup_range = None;
+                        // P4-B1-F11 decision 2: clear the tail key with
+                        // the range — nothing is left unchecked.
+                        self.persist_catchup_unchecked();
                         for ev in &events {
                             self.on_event(ev.clone())?;
                         }
@@ -1200,6 +1324,102 @@ impl SpvRuntime {
         start.max(1)
     }
 
+    /// Fable F18 (P4-A4-2): walk `prev_block` down from the new tip
+    /// through the header store until it meets the stored tip's ancestry
+    /// (the `tip_window` snapshot taken when that tip was
+    /// applied); the meeting point is the fork height.
+    ///
+    /// Returns `None` — the caller falls back to the height/hash
+    /// heuristic — when there is no header store, the store has not
+    /// reached the new tip (or holds a different tip), or the walk hits
+    /// a broken link. An empty `tip_window` also returns `None`: without
+    /// the snapshot the walk cannot distinguish a shared ancestry from a
+    /// fork, so the heuristic applies (P4-A4-F1). Reaching the store's
+    /// base record without a window match returns `Some(base)`: the base
+    /// is the cold-start checkpoint anchor on every chain, so it IS in
+    /// the stored tip's ancestry — a fork below the window floor then
+    /// rolls back above the base (over-rollback, never under).
+    fn ancestry_fork(&self, height: u64, hash: Hash256) -> Option<u64> {
+        let dir = self.chain_dir.as_deref()?;
+        let mut store = Store::open(dir).ok()?;
+        if store.dat.tip_height() != Some(height) {
+            return None;
+        }
+        let mut hdr = store.read_header(height)?;
+        if hdr.hash() != hash {
+            return None;
+        }
+        let base = store.dat.base_height();
+        // The window is contiguous and ascending: index a visited height
+        // directly.
+        let (window_floor, window_top) = match (self.tip_window.first(), self.tip_window.last()) {
+            (Some(&(f, _)), Some(&(t, _))) => (f, t),
+            // P4-A4-F1: an empty window means the walk could not run —
+            // the snapshot was never built (startup applies its tip
+            // through `apply_ledger`, not the `Tip` arm). Return `None`
+            // so the caller falls back to the height/hash heuristic;
+            // reporting `Some(base)` here would cap the ledger at the
+            // store's base on the first tip after a restart — a false
+            // reorg of the whole ledger.
+            _ => return None,
+        };
+        for h in (base..=height).rev() {
+            if window_floor <= h
+                && h <= window_top
+                && self.tip_window[(h - window_floor) as usize].1 == hdr.hash()
+            {
+                return Some(h);
+            }
+            if h == base {
+                // The base record is the shared checkpoint anchor — the
+                // walk meets the stored chain's ancestry here at the
+                // latest.
+                return Some(base);
+            }
+            let prev = store.read_header(h - 1)?;
+            if prev.hash() != hdr.prev_block {
+                return None; // broken link in the store — heuristic fallback
+            }
+            hdr = prev;
+        }
+        Some(base) // unreachable: the loop returns at h == base
+    }
+
+    /// Fable F18 (P4-A4-2): refresh `tip_window` — the last
+    /// [`TIP_ANCESTRY_WINDOW`] `(height, hash)` pairs of the stored
+    /// chain, read from the header store. Called after every applied
+    /// [`SpvEvent::Tip`]: the next tip's ancestry walk needs this chain's
+    /// hashes before the side's fork follow truncates them away.
+    /// Best-effort: an unreadable store, an empty store, or one that has
+    /// not reached (or has moved past) the applied tip keeps the
+    /// previous snapshot.
+    fn rebuild_tip_window(&mut self) {
+        let Some(dir) = self.chain_dir.as_deref() else {
+            return;
+        };
+        let Ok(mut store) = Store::open(dir) else {
+            return;
+        };
+        let Some(tip) = store.dat.tip_height() else {
+            return;
+        };
+        if tip != self.tip.height {
+            return;
+        }
+        let base = store.dat.base_height();
+        let from = tip
+            .saturating_sub(TIP_ANCESTRY_WINDOW.saturating_sub(1))
+            .max(base);
+        let mut window = Vec::with_capacity((tip - from + 1) as usize);
+        for h in from..=tip {
+            match store.read_header(h) {
+                Some(hdr) => window.push((h, hdr.hash())),
+                None => return, // sparse store: keep the previous snapshot
+            }
+        }
+        self.tip_window = window;
+    }
+
     /// P3-B4-10 (PLAN §5.10): after a restart-reorg, cap the persisted
     /// scan resume point at the fork height. `scan_start` returns
     /// `scanned_height + 1`, so the cap makes the Scan phase resume at
@@ -1243,10 +1463,71 @@ impl SpvRuntime {
         }
     }
 
+    /// P4-B1-F11 decision 2: the wallet database path for the catch-up
+    /// tail bookkeeping — the explicit `wallet_db` (production wires it
+    /// in `ensure_spv`), else the ledger's own db (standalone test
+    /// runtimes pass a ledger but no db path).
+    fn catchup_db_path(&self) -> Option<&Path> {
+        if let Some(path) = &self.wallet_db {
+            return Some(path.as_path());
+        }
+        self.ledger.as_ref().map(|ledger| ledger.db().path())
+    }
+
+    /// P4-B1-F11 decision 2: read the persisted `catchup_unchecked_from`
+    /// — the lowest full-block tail height a previous session planned
+    /// but never fetched (a deadline-cut pass or a killed process
+    /// leaves it set). Absent or unparseable = unset.
+    fn catchup_unchecked_from(&self) -> Option<u64> {
+        let path = self.catchup_db_path()?;
+        WalletDb::open(path)
+            .ok()?
+            .settings_get("catchup_unchecked_from")
+            .ok()?
+            .and_then(|value| value.parse::<u64>().ok())
+    }
+
+    /// P4-B1-F11 decision 2: persist (or clear) `catchup_unchecked_from`,
+    /// the lowest tail height of the frozen catch-up range not yet in
+    /// `hidden_fetched`. At the freeze nothing in the tail is fetched, so
+    /// it is the lowest PLANNED tail height; after each pass it is what
+    /// the pass left unfetched — a failed fetch and a missing header both
+    /// count as unchecked (only verified blocks join `hidden_fetched`).
+    /// Cleared (empty value — the settings table has no delete) once the
+    /// whole tail is fetched, or with the range itself (a fast restore).
+    /// Best-effort, like `persist_scanned_height`: a write failure only
+    /// makes the tail re-fetch (safe), never skip.
+    fn persist_catchup_unchecked(&self) {
+        let Some(path) = self.catchup_db_path() else {
+            return;
+        };
+        let mut unchecked: Option<u64> = None;
+        if let Some((floor, tip)) = self.catchup_range {
+            let gap = tip.saturating_sub(floor);
+            if gap > 0 {
+                let take = gap.min(self.catchup_window);
+                let lowest = tip - take + 1;
+                unchecked = (lowest..=tip).find(|height| !self.hidden_fetched.contains(height));
+            }
+        }
+        let value = unchecked
+            .map(|height| height.to_string())
+            .unwrap_or_default();
+        if let Err(e) =
+            WalletDb::open(path).and_then(|db| db.settings_set("catchup_unchecked_from", &value))
+        {
+            eprintln!(
+                "spv: persisting catchup_unchecked_from failed: {e} (the tail re-fetches next session = safe)"
+            );
+        }
+    }
+
     /// Resolve a persisted `birthday` (unix seconds) to a height: the
     /// highest stored header whose `time ≤ birthday`. Binary search over
-    /// `[base ..= tip]` — block times are monotone non-decreasing per
-    /// Core's median-time-past rule (`CheckBlockHeader`). Returns `None`
+    /// `[base ..= tip]`. Block times are NOT strictly monotone: Core only
+    /// enforces `nTime > MTP(prev)` (P4-B1-R6 finding 2), but the search
+    /// never returns a header newer than `birthday`, so a dip can only make
+    /// it under-estimate (an earlier start, never a skipped block). Returns `None`
     /// when there is no chain dir / store, or no header predates the
     /// birthday (the caller falls through the priority chain).
     fn birthday_height(&self, birthday: u64) -> Option<u64> {
@@ -1610,10 +1891,74 @@ impl SpvRuntime {
 
     // -- steady state --------------------------------------------------------
 
-    /// One steady-state pump: drain the side's new facts and apply them.
+    /// One steady-state pump: drain the side's new facts and apply them
+    /// exactly as the startup phases do (P4-A4-1: no new paths into the
+    /// ledger — the side returns [`SpvEvent`]s, each goes through
+    /// [`Self::on_event`]).
+    ///
+    /// A followed fork — the side's `Reorg` before its new `Tip`, a tip
+    /// that moved below the previous one, or a longer replacement branch
+    /// the `Tip`'s ancestry walk detected (Fable F18) — caps the
+    /// persisted `scanned_height` at the fork, as the startup Headers
+    /// phase does (P3-B4-10): the invalidated range is re-scanned on the
+    /// next scan instead of staying booked above the fork.
+    ///
+    /// P4-A4-F2: a fork found in THIS round is special — the side's scan
+    /// step (step 2 of its pump) already left from the old resume point
+    /// before the runtime saw the `Reorg` and could cap, so the
+    /// new-branch range above the fork is still unscanned when the round
+    /// ends. The runtime therefore runs the scan step once more from the
+    /// capped frontier (`fork + 1`) before returning: one round
+    /// converges, so a plain `sync` (startup + one pump) books the
+    /// branch's txs without waiting for the next sync (`--follow` would
+    /// heal on the next 5 s tick instead). Once, never a loop — a
+    /// withheld payment or a deeper fork leaves the capped resume point
+    /// for the next round's normal resume (the older point re-scans, it
+    /// never skips).
     pub fn pump(&mut self) -> Result<(), CoreError> {
+        let prev_tip = self.tip.height;
+        let mut fork_at: Option<u64> = None;
         for ev in self.side.pump() {
+            if let SpvEvent::Reorg { fork_height } = &ev {
+                fork_at = Some(*fork_height);
+            }
             self.on_event(ev)?;
+        }
+        // Fable F18: the walk's detection fires inside `on_event`, after
+        // this loop's explicit-`Reorg` capture — fold the two together.
+        let fork_at = fork_at.or(self.reorg_fork.take());
+        if let Some(f) = fork_at {
+            self.cap_scanned_height(f);
+            // P4-A4-F2: the fork landed in step 1, but the side's scan
+            // step already ran from the pre-cap point inside the same
+            // `side.pump()` call — cap the resume point AND close the
+            // gap in this round (see the doc above). An empty watch set
+            // means step 2 itself ran no scan — nothing to rescan.
+            let watch = self.watch().clone();
+            if !watch.is_empty() {
+                match self.side.scan(&watch, f.saturating_add(1)) {
+                    Ok(ph) => {
+                        // The same resume persistence as the side's scan
+                        // step: below the lowest withheld height when a
+                        // payment was withheld, at the scanned tip
+                        // otherwise.
+                        let resume = match ph.withheld.iter().map(|(_, h)| *h).min() {
+                            Some(h) => ph.scanned.min(h.saturating_sub(1)),
+                            None => ph.scanned,
+                        };
+                        self.persist_scanned_height(resume);
+                        for ev in ph.events {
+                            self.on_event(ev)?;
+                        }
+                    }
+                    Err(e) => eprintln!(
+                        "spv: mid-round fork rescan from {} failed: {e} (the capped resume point stays — the next round re-asks)",
+                        f.saturating_add(1)
+                    ),
+                }
+            }
+        } else if self.tip.height < prev_tip {
+            self.cap_scanned_height(self.tip.height);
         }
         Ok(())
     }
@@ -1760,6 +2105,49 @@ impl SpvRuntime {
         }
     }
 
+    /// P4-B1-F9 decision 2: the range start for a waiting hidden tx NOT
+    /// seen this session (`hidden_start` has no entry for it): the wallet
+    /// floor or the tx's first sight, whichever is higher. A tx cannot be
+    /// mined before it was first seen, so the row's stored `first_seen`
+    /// (unix seconds, resolved like [`Self::birthday_height`]: the newest
+    /// stored header not newer than it) may start the range well past the
+    /// 48 h window — otherwise every restart replans from `tip − 1440`
+    /// and a short sync re-fetches the oldest ~20 blocks forever (P4-S2
+    /// run 2: 90 min of 20 s syncs never reached the own future's block).
+    /// The start sits [`FIRST_SIGHT_MARGIN_SECS`] before the first sight
+    /// (P4-B1-R6). With no usable first sight — no row, `first_seen` 0 (the
+    /// migration default), or no stored header old enough — the floor stands.
+    fn first_sight_start(&self, tip: u64, id: &Txid) -> u64 {
+        let floor = self.hidden_floor(tip);
+        let Some(ledger) = self.ledger.as_ref() else {
+            return floor;
+        };
+        let Ok(first_seen) = ledger
+            .db()
+            .conn()
+            .query_row(
+                "SELECT first_seen FROM transactions WHERE txid = ?1",
+                params![id.as_bytes().to_vec()],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()
+        else {
+            // The row was just read by `waiting_hidden`, so a failure here
+            // is a hard DB error, not a missing row: the floor stands.
+            eprintln!("hidden-catchup: first-sight lookup failed; using the wallet floor");
+            return floor;
+        };
+        let Some(first_seen) = first_seen.flatten().filter(|&f| f > 0) else {
+            return floor; // no usable first sight stored
+        };
+        // The margin covers host-vs-miner clock skew and stale stamps
+        // (see FIRST_SIGHT_MARGIN_SECS): never start past the tx's block.
+        match self.birthday_height((first_seen as u64).saturating_sub(FIRST_SIGHT_MARGIN_SECS)) {
+            Some(h) => floor.max(h),
+            None => floor,
+        }
+    }
+
     /// P4-B1-F5 decision 4: an own tx is protected from the 48 h drop
     /// while it is hidden and some height between its start (or the
     /// session floor) and the tip is still unfetched.
@@ -1837,12 +2225,15 @@ impl SpvRuntime {
             for (id, _tx) in &waiting {
                 let start = match self.hidden_start.get(id) {
                     Some(&s) => s,
-                    None => self.hidden_floor(self.tip.height),
+                    // Seen before this session: its stored first sight may
+                    // bound the range tighter than the wallet floor — a tx
+                    // cannot be mined before it was first seen.
+                    None => self.first_sight_start(self.tip.height, id),
                 };
                 // seen this session: it was NOT mined at or below its
                 // first-sight tip, so its range starts there; seen before
-                // this session: only the wallet window can still contain
-                // its confirmation.
+                // this session: from the wallet floor or its first sight,
+                // whichever is higher.
                 froms.push(start);
             }
             let from = froms.into_iter().min().unwrap_or(0);
@@ -2004,6 +2395,11 @@ impl SpvRuntime {
                 confirmed += 1;
             }
         }
+        // P4-B1-F11 decision 2: persist what the batch left unfetched —
+        // the last batch of a pass writes the post-pass state (a cut-short
+        // pass leaves the remainder set for the next session), and a pass
+        // that fetched the whole tail clears the key.
+        self.persist_catchup_unchecked();
         Ok(confirmed)
     }
 
@@ -2036,9 +2432,14 @@ impl SpvRuntime {
     /// bytes from its `Seen` cache, at the PROVEN block's height/hash
     /// (P3-H1: the stored header's — never the tip); otherwise it is a
     /// no-op — the scanner confirms such txs at scan time. A `Tip` that
-    /// goes backwards (lower height, or a different hash at the same
-    /// height) rolls the ledger back to the fork first: a side that omits
-    /// the explicit `Reorg` cannot push the ledger past an abandoned chain.
+    /// forks the stored chain rolls the ledger back to the fork first, as
+    /// a side that omits the explicit `Reorg` cannot push the ledger past
+    /// an abandoned chain (Fable F18): the fork point is where the new
+    /// tip's ancestry — walked down through the header store — meets the
+    /// stored tip's ancestry (the `tip_window` snapshot), and it
+    /// is below the stored tip whenever the new branch replaces any of
+    /// our blocks — not just when the height drops or a same-height hash
+    /// differs.
     pub fn on_event(&mut self, ev: SpvEvent) -> Result<(), CoreError> {
         match ev {
             SpvEvent::Tip {
@@ -2047,14 +2448,44 @@ impl SpvRuntime {
                 pow_verified_through,
                 chainlocked_height,
             } => {
-                let reorg = self.tip.height > 0
-                    && (height < self.tip.height
-                        || (height == self.tip.height && hash != self.tip.hash));
+                // P4-A4-F1: a tip whose (height, hash) equals ours is the
+                // SAME chain — it can never be a reorg, so skip the
+                // ancestry walk: it would meet the stored ancestry at the
+                // tip itself at best, and with an empty `tip_window` it
+                // would reach the store's base and report a fork there —
+                // rolling the whole ledger back on every plain sync
+                // (the pump re-emits the current tip each steady round).
+                // The event still applies below: it may carry a newer
+                // `chainlocked_height` or `pow_verified_through`.
+                let same_chain = (height, hash) == (self.tip.height, self.tip.hash);
+                // Fable F18: place the new tip by ancestry. Some(f) =
+                // the meeting point with the stored tip's ancestry;
+                // None = no header store / the store has not reached
+                // this tip — fall back to the height/hash heuristic
+                // (lower height, or a different hash at the same
+                // height), which the walk subsumes.
+                let fork = if same_chain {
+                    Some(height)
+                } else {
+                    self.ancestry_fork(height, hash)
+                };
+                let reorg = !same_chain
+                    && self.tip.height > 0
+                    && match fork {
+                        Some(f) => f < self.tip.height,
+                        None => {
+                            height < self.tip.height
+                                || (height == self.tip.height && hash != self.tip.hash)
+                        }
+                    };
+                // Roll back above the meeting point (the heuristic's
+                // `height` when the walk could not run).
+                let fork_height = fork.unwrap_or(height);
                 // Capture the txids the rollback will return to Pending
                 // before the ledger mutates their rows (row 492: a reorg
                 // event yields `TxChanged` back to Pending).
                 let rolled = if reorg {
-                    self.rolled_back_txids(height)?
+                    self.rolled_back_txids(fork_height)?
                 } else {
                     Vec::new()
                 };
@@ -2065,11 +2496,13 @@ impl SpvRuntime {
                     chainlocked_height,
                 };
                 if reorg {
-                    self.apply_ledger(&LedgerEvent::Reorg {
-                        fork_height: height,
-                    })?;
+                    self.reorg_fork = Some(fork_height);
+                    self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
                     self.emit_rolled(&rolled);
                 }
+                // Fable F18: snapshot the (possibly new) stored chain's
+                // tip ancestry for the next tip's ancestry walk.
+                self.rebuild_tip_window();
                 // P4-B1-F2: note the tip header's verified time before the
                 // ledger sees the tip — a mismatch (reorg at the same height
                 // vs the stored header) is a silent no-op.
@@ -2754,20 +3187,56 @@ fn row_heights(value: &str) -> Vec<u64> {
         .collect()
 }
 
+/// P4-B1-F8 decision 3: fetch `heights` through the fetcher's
+/// [`HiddenBlockFetcher::fetch_many`] in batches of `HIDDEN_FETCH_BATCH` (16)
+/// (one connection per batch instead of one per block; the default trait
+/// implementation degrades to one-by-one fetches). Every height still
+/// goes through [`SpvRuntime::apply_hidden_catchup`] — the
+/// `verify_full_block` proof against the STORED header's root: a failed
+/// batch entry is dropped here and its height stays unfetched for the
+/// next pass. Result order matches the plan's.
+pub async fn fetch_hidden_blocks(
+    fetcher: &dyn HiddenBlockFetcher,
+    heights: &[(u64, Hash256)],
+) -> Vec<(u64, Hash256, Option<Block>)> {
+    let mut fetched = Vec::with_capacity(heights.len());
+    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
+        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+        let results = fetcher.fetch_many(&hashes).await;
+        for ((height, hash), result) in chunk.iter().zip(results) {
+            match result {
+                Ok(block) => fetched.push((*height, *hash, Some(block))),
+                Err(e) => {
+                    // endpoint + height only (rule 8): the height stays
+                    // unfetched, the next pass retries it elsewhere.
+                    eprintln!("hidden-catchup: {e} (height {height})");
+                }
+            }
+        }
+    }
+    fetched
+}
+
 /// P4-B1-F5 decision 3: the hidden-tx confirmation pass — an async step
 /// beside [`spv_on_new_peer`], run by the sync loop after `pump` and
 /// before `tick` (decision 4).
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), fetches each full block from the wired
-/// fetcher, proves it against the STORED header's root
-/// (`verify_full_block`, F4) and books what it contains
-/// ([`SpvRuntime::apply_hidden_catchup`]). A failed check or a silent
-/// peer leaves that height unfetched — the next pass retries it on
-/// another endpoint; the pass never aborts sync. Returns how many txids
-/// were confirmed on this pass.
-pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
+/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch in
+/// batches of `HIDDEN_FETCH_BATCH` (one connection per batch, P4-B1-F8),
+/// prove every block against the STORED header's root (`verify_full_block`,
+/// F4) and book each batch as soon as it verifies
+/// ([`SpvRuntime::apply_hidden_catchup`]) — a pass cut short keeps what it
+/// proved, and an own tx is booked the moment its block lands (P4-B1-F10
+/// decision 2). A failed check or a silent peer leaves that height
+/// unfetched — the next pass retries it on another endpoint; the pass
+/// never aborts sync. `deadline` (P4-B1-F10 decision 3) bounds the whole
+/// sync, including the catch-up: once it passes the pass stops fetching
+/// (what booked stays booked) and lets the sync exit as before. `None`
+/// (no `--timeout`, also `restore --fast`) fetches the whole plan exactly
+/// as before. Returns how many txids were confirmed on this pass.
+pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
     let (heights, fetcher) = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
@@ -2782,27 +3251,79 @@ pub async fn spv_catch_up_hidden() -> Result<usize, CoreError> {
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
-    let mut fetched: Vec<(u64, Hash256, Option<Block>)> = Vec::with_capacity(heights.len());
-    for (height, hash) in &heights {
-        match fetcher.fetch(*hash).await {
-            Ok(block) => fetched.push((*height, *hash, Some(block))),
-            Err(e) => {
-                // endpoint + height only (rule 8): the height stays
-                // unfetched, the next pass retries it elsewhere.
-                eprintln!("hidden-catchup: {e} (height {height})");
+    let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
+        crate::core::with_runtime(|rt| {
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            spv.apply_hidden_catchup(fetched)
+        })
+    })
+    .await?;
+    // P4-B1-F11 decision 2: persist what the pass left unfetched after
+    // the pass (the per-batch writes already track it; this covers a pass
+    // whose batches all failed and never applied). An empty plan fetched
+    // nothing — the stored value is already current.
+    if !heights.is_empty() {
+        crate::core::with_runtime(|rt| {
+            if let Some(spv) = rt.spv.as_ref() {
+                spv.persist_catchup_unchecked();
+            }
+            Ok(())
+        })?;
+    }
+    Ok(confirmed)
+}
+
+/// P4-B1-F10 decisions 2+3: the catch-up pass body over one fetcher —
+/// testable without the process slot. Fetches `heights` in batches of
+/// `HIDDEN_FETCH_BATCH` (one connection per batch), booking each batch
+/// as soon as it verifies: `apply` (production wires
+/// [`SpvRuntime::apply_hidden_catchup`] through the slot) runs on every
+/// batch — not at the end — so a pass cut short by the `deadline` keeps
+/// what it proved, and an own tx is booked the moment its block lands.
+/// Once the `deadline` passes
+/// the pass stops fetching and returns what earlier batches confirmed;
+/// `None` fetches the whole plan as before. A failed check or a silent
+/// peer leaves that height unfetched for the next pass (rule 8: only the
+/// endpoint and height log).
+pub async fn run_hidden_catchup(
+    fetcher: &dyn HiddenBlockFetcher,
+    heights: &[(u64, Hash256)],
+    deadline: Option<Instant>,
+    mut apply: impl FnMut(&[(u64, Hash256, Option<Block>)]) -> Result<usize, CoreError>,
+) -> Result<usize, CoreError> {
+    let mut confirmed = 0usize;
+    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
+        // Decision 3: the sync's deadline bounds the WHOLE sync, including
+        // the catch-up — stop before a batch once it passes (what booked
+        // stays booked); the sync exits on its own check as before.
+        if let Some(d) = deadline
+            && Instant::now() >= d
+        {
+            return Ok(confirmed);
+        }
+        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+        let results = fetcher.fetch_many(&hashes).await;
+        let mut fetched = Vec::with_capacity(chunk.len());
+        for ((height, hash), result) in chunk.iter().zip(results) {
+            match result {
+                Ok(block) => fetched.push((*height, *hash, Some(block))),
+                Err(e) => {
+                    // endpoint + height only (rule 8): the height stays
+                    // unfetched, the next pass retries it elsewhere.
+                    eprintln!("hidden-catchup: {e} (height {height})");
+                }
             }
         }
+        // Decision 2: book each batch as it verifies — never held back
+        // for the end of the pass.
+        if !fetched.is_empty() {
+            confirmed += apply(&fetched)?;
+        }
     }
-    if fetched.is_empty() {
-        return Ok(0);
-    }
-    crate::core::with_runtime(|rt| {
-        let spv = rt
-            .spv
-            .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.apply_hidden_catchup(&fetched)
-    })
+    Ok(confirmed)
 }
 
 /// Mark an address used: extend the gap window and hand the grown watch
@@ -3432,6 +3953,228 @@ mod tests {
                 .expect("status read"),
             Some(TxStatus::Final),
             "the row at 42 is 59 deep — Final under the Final rule"
+        );
+    }
+
+    /// Fable F18 (P4-A4-2): a HIGHER-HEIGHT REPLACEMENT branch — the side
+    /// truncated the old chain out of the header store and stored the
+    /// longer fork, with no explicit `Reorg` between the two tips — must
+    /// roll back the rows mined in the orphaned blocks (the old
+    /// height/hash heuristic missed it: 14 > 10 is not a backwards tip).
+    /// A plain extension of the new chain must NOT reorg again.
+    #[test]
+    fn higher_branch_tip_rolls_back_rows_in_orphaned_blocks() {
+        use rl_primitives::address::Address;
+        use rl_primitives::block::{BlockHash, BlockHeader};
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-f18-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+
+        // Synthetic headers (chain_forks' shape): the nonce drives both
+        // the merkle root and the nonce field, so distinct nonces give
+        // distinct hashes; the prev link is what the store verifies.
+        let synth = |prev: BlockHash, nonce: u64| BlockHeader {
+            version: 4,
+            prev_block: prev,
+            merkle_root: Hash256::of(&nonce.to_le_bytes()),
+            time: 1_700_000_000,
+            bits: 0x2000_1fff,
+            nonce: (nonce % 0x100_000_000) as u32,
+        };
+        // Append `n` headers linked from `from` (their nonces from
+        // `start_nonce`); returns their hashes, heights `len..len+n`.
+        let build =
+            |store: &mut Store, from: BlockHash, n: usize, start_nonce: u64| -> Vec<BlockHash> {
+                let mut hs = Vec::with_capacity(n);
+                let mut cur = from;
+                for i in 0..n {
+                    let h = synth(cur, start_nonce.wrapping_add(i as u64));
+                    store.append(&h).expect("append links");
+                    hs.push(h.hash());
+                    cur = h.hash();
+                }
+                hs
+            };
+        // The OLD chain: blocks 0..=10 (base record 0 links from ZERO).
+        let mut store = Store::open_cold(&dir, 0).expect("store opens cold");
+        let old = build(&mut store, BlockHash::ZERO, 11, 7);
+        store.close().expect("old chain flushes");
+
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        let h = [13u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+        let paying_tx = |value: u64| -> RawTx {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&h);
+            script.extend_from_slice(&[0x88, 0xac]);
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        };
+
+        let (sender, _rx) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender.clone(),
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        )
+        .with_chain_dir(dir.clone());
+
+        // Tip at 10 (the old chain) — the runtime snapshots the stored
+        // tip's ancestry; then a payment mines at 8 (orphaned later) and
+        // another at 9.
+        rt.on_event(SpvEvent::Tip {
+            height: 10,
+            hash: old[10],
+            pow_verified_through: 10,
+            chainlocked_height: None,
+        })
+        .expect("old tip applies");
+        let tx8 = paying_tx(4_200);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx8.clone(),
+            peers: 2,
+        })
+        .expect("two-peer seen applies");
+        rt.on_event(SpvEvent::Gone {
+            txid: tx8.txid(),
+            height: 8,
+            block_hash: old[8],
+        })
+        .expect("gone books at 8");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx8.txid())
+                .expect("status read"),
+            Some(TxStatus::Confirmed),
+            "mined at 8, tip 10: Confirmed before the reorg"
+        );
+
+        // The side follows a LONGER replacement branch: truncate the
+        // stored chain below 8 (fork point 7) and store the new branch
+        // 8..=14 — higher than the stored tip, different hashes above
+        // the fork. No explicit Reorg event.
+        let mut store = Store::open(&dir).expect("store reopens");
+        assert_eq!(store.dat.tip_height(), Some(10));
+        store.truncate_below(8);
+        assert_eq!(store.dat.tip_height(), Some(7), "truncated to the fork");
+        let new_branch = build(&mut store, old[7], 7, 1_000);
+        let new_tip = *new_branch.last().expect("branch built");
+        store.close().expect("new branch flushes");
+
+        // The higher tip on the replacement branch: the ancestry walk
+        // places its meeting point with the stored tip's ancestry at 7 —
+        // below the stored tip 10 — and rolls the orphaned rows back.
+        rt.on_event(SpvEvent::Tip {
+            height: 14,
+            hash: new_tip,
+            pow_verified_through: 14,
+            chainlocked_height: None,
+        })
+        .expect("replacing tip applies");
+        assert_eq!(rt.tip.height, 14, "the tip advanced");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx8.txid())
+                .expect("status read"),
+            Some(TxStatus::Pending),
+            "the row mined in orphaned block 8 rolled back to Pending"
+        );
+        let row: Option<(Option<i64>, String)> = rt
+            .ledger
+            .as_ref()
+            .expect("ledger open")
+            .db()
+            .conn()
+            .query_row(
+                "SELECT height, status FROM transactions WHERE txid = ?1",
+                rusqlite::params![tx8.txid().as_bytes().to_vec()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        assert_eq!(
+            row,
+            Some((None, "Pending".into())),
+            "the orphaned row lost its height (a Confirmed row above the fork would stay)"
+        );
+
+        // The row mined at 15 on the NEW chain survives a later plain
+        // extension (15 → 17) untouched — the walk meets the stored
+        // ancestry at 14, which is NOT below the stored tip 14.
+        let tx15 = paying_tx(5_300);
+        rt.on_event(SpvEvent::Seen {
+            tx: tx15.clone(),
+            peers: 2,
+        })
+        .expect("two-peer seen applies");
+        rt.on_event(SpvEvent::Gone {
+            txid: tx15.txid(),
+            height: 15,
+            block_hash: new_branch[1],
+        })
+        .expect("gone books at 15");
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx15.txid())
+                .expect("status read"),
+            Some(TxStatus::Confirmed),
+            "mined at 15 on the new chain: Confirmed"
+        );
+        let ext = {
+            let mut store = Store::open(&dir).expect("store reopens for the extension");
+            let hs = build(&mut store, new_tip, 3, 9_000);
+            store.close().expect("extension flushes");
+            hs
+        };
+        rt.on_event(SpvEvent::Tip {
+            height: 17,
+            hash: *ext.last().expect("extension built"),
+            pow_verified_through: 17,
+            chainlocked_height: None,
+        })
+        .expect("extension tip applies");
+        assert_eq!(rt.tip.height, 17);
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&tx15.txid())
+                .expect("status read"),
+            Some(TxStatus::Confirmed),
+            "an extension is not a reorg: the row at 15 stays Confirmed"
         );
     }
 }

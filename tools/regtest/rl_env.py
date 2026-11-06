@@ -16,6 +16,11 @@ Verbs (dispatched by `cargo xtask regtest <verb>` — xtask/src/regtest.rs):
   down                stop runner + all raptoreumd nodes; remove env json
   status              liveness + tip chainlock + quorums + sporks (exit 3 if down)
   mine N              mine N blocks on the faucet
+  mine-tx TXID [...]  wait for node0's active IS lock on each tx (up to 20 s,
+                      advancing the mocked clock each poll), mine 1 block and
+                      check every tx landed; leftovers get the 3 s bump path
+                      then a 601 s age bump (P4-T5-F1: IsTxSafeForMining drops
+                      unlocked txs younger than WAIT_FOR_ISLOCK_TIMEOUT=600 s)
   settle              bring the ChainLock up to the tip (advance clock + mine a
                       batch until getbestchainlock == getblockcount; a no-op when
                       the tip is already chainlocked — completes the pending
@@ -124,6 +129,9 @@ CONVERGE_TIMEOUT_S = 60
 SETTLE_MAX_CYCLES = 40
 SETTLE_MINE_PER_CYCLE = 5
 SETTLE_CLOCK_PER_CYCLE = 30
+# mine-tx: how long to wait for an active IS lock per tx before mining anyway
+# (the 3 s / 601 s fallback paths below then carry the tx).
+MINETX_LOCK_WAIT_S = 20.0
 
 SHUTDOWN = [False]
 
@@ -822,6 +830,119 @@ def cmd_mine(args):
     return 0
 
 
+def _wait_islock_internal(envj, txid, budget_s):
+    """Wait up to `budget_s` wall seconds for an ACTIVE InstantSend lock on
+    node0: `getrawtransaction TXID 1` must report `instantlock_internal: true`
+    (quorums_instantsend.cpp CInstantSendManager::IsLocked — the verified lock
+    in the quorum DB). That is exactly the gate the miner's
+    BlockAssembler::TestPackageTransactions uses (quorums_chainlocks.cpp
+    IsTxSafeForMining: locked, or age >= WAIT_FOR_ISLOCK_TIMEOUT=600 s), so a
+    mined block cannot drop the tx once this returns. A lock that arrived but
+    is still in pendingInstantSendLocks does NOT count (P4-B5-F1).
+
+    IS quorum signing and lock verification run on the mocked clock (as in the
+    `fund` verb and the framework's wait_for_instantlock), so each poll first
+    advances the clock 3 s. An RPC error (the broadcast has not reached node0
+    yet) is treated as "not locked" and polled on.
+    Returns (locked, elapsed_s, reason).
+    """
+    t0 = time.monotonic()
+    seen = False
+    while True:
+        try:
+            r = faucet_rpc(envj, "getrawtransaction", txid, True, timeout=10)
+            seen = True
+            if r.get("instantlock_internal"):
+                return True, time.monotonic() - t0, ""
+        except Exception:
+            pass  # not on node0 yet (propagation) — keep polling
+        left = budget_s - (time.monotonic() - t0)
+        if left <= 0:
+            break
+        mock_bump(envj, 3)
+        time.sleep(min(0.5, left))
+    reason = "never seen by node0" if not seen else "no active lock within %.0f s" % budget_s
+    return False, time.monotonic() - t0, reason
+
+
+def cmd_mine_tx(args):
+    """Mine the given txs, each only once node0 holds its IS lock (P4-T5-F1)."""
+    if not args:
+        die("usage: mine-tx TXID [TXID...]")
+    txids = args
+    envj = require_env_json()
+
+    paths = {}
+    lock_wait_used = 0
+    for t in txids:
+        locked, el, why = _wait_islock_internal(envj, t, MINETX_LOCK_WAIT_S)
+        if locked:
+            lock_wait_used += 1
+            paths[t] = "IS lock held before the mine (%.1fs)" % el
+        else:
+            paths[t] = "no IS lock (%s) — mining anyway" % why
+
+    addr = faucet_rpc(envj, "getnewaddress")
+    faucet_rpc(envj, "generatetoaddress", 1, addr)
+    mempool = set(faucet_rpc(envj, "getrawmempool"))
+    for t in txids:
+        if t not in mempool:
+            paths[t] += "; in the first block"
+
+    path3 = path601 = 0
+    for t in txids:
+        if t not in mempool:
+            continue
+        # Left out of the first block (unlocked and younger than 600 s): the
+        # harness's 3 s bump path — advance the mocked clock a little and mine
+        # until the lock lets it through.
+        if mine_until_confirmed(envj, t):
+            path3 += 1
+            paths[t] += "; 3 s bump path"
+            continue
+        # Still stuck: age it past WAIT_FOR_ISLOCK_TIMEOUT (601 s > 600 s) and
+        # mine once more (the P4-B5-F1 decisive check).
+        mock_bump(envj, 601)
+        faucet_rpc(envj, "generatetoaddress", 1, addr)
+        if t in faucet_rpc(envj, "getrawmempool"):
+            paths[t] += "; STILL MISSING after the 601 s age bump"
+            continue
+        path601 += 1
+        paths[t] += "; 601 s age bump path"
+
+    # Same whole-mesh convergence wait as `mine` (P3-B4-10).
+    all_nodes_agree(envj, "getbestblockhash", label="mine-tx")
+    still = [t for t in txids if t in faucet_rpc(envj, "getrawmempool")]
+    tip = faucet_rpc(envj, "getbestblockhash")
+    # The verb's stdout is swallowed by cargo test on success, so the path
+    # decisions also go to a persistent log — the card's commit body needs
+    # per-run counts of which path each tx took (lock wait / 3 s / 601 s).
+    lines = ["%s mine-tx %s: %s" % (time.strftime("%F %T"), t[:12], paths[t]) for t in txids]
+    lines.append(
+        "%s mine-tx done: %d tx(s), lock_wait=%d 3s_path=%d 601s_path=%d missing=%d; tip=%s"
+        % (time.strftime("%F %T"), len(txids), lock_wait_used, path3, path601, len(still), tip)
+    )
+    try:
+        with open(os.path.join(RUN_ROOT, "mine-tx.log"), "a") as lf:
+            lf.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
+    for t in txids:
+        log("mine-tx %s: %s" % (t[:12], paths[t]))
+    log(
+        "mine-tx done: %d tx(s), lock_wait=%d 3s_path=%d 601s_path=%d missing=%d; tip=%s"
+        % (len(txids), lock_wait_used, path3, path601, len(still), tip)
+    )
+    print(
+        "mine-tx: %d tx(s); lock_wait=%d 3s_path=%d 601s_path=%d missing=%d"
+        % (len(txids), lock_wait_used, path3, path601, len(still)),
+        flush=True,
+    )
+    if still:
+        die("mine-tx: not mined %s" % ", ".join(still))
+    return 0
+
+
 def _tip_chainlocked(envj):
     """(tip, chainlock_height|None, gap|None) from the faucet's view."""
     tip = faucet_rpc(envj, "getblockcount")
@@ -1314,6 +1435,7 @@ def main():
         "down": lambda rest: cmd_down(),
         "status": lambda rest: cmd_status(),
         "mine": cmd_mine,
+        "mine-tx": cmd_mine_tx,
         "fund": cmd_fund,
         "mocktime": cmd_mocktime,
         "settle": cmd_settle,
@@ -1330,7 +1452,7 @@ def main():
     fn = table.get(verb)
     if fn is None:
         die(
-            "unknown verb %r (up|down|status|mine|settle|fund|mocktime|spork|mode|invalidate|"
+            "unknown verb %r (up|down|status|mine|mine-tx|settle|fund|mocktime|spork|mode|invalidate|"
             "reconsider|rpc|create-asset|mint-asset|send-asset|e2e)" % verb
         )
     return fn(rest)

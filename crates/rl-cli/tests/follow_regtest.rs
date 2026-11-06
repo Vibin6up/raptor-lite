@@ -1,0 +1,573 @@
+//! Live regtest E2E for `sync --follow` (card P4-A4-1).
+//!
+//! The wallet runs `sync --follow` as ONE live process: startup to
+//! steady state, then the steady-state pump every 5 s (peer tip probe →
+//! header sync → scan from `scanned_height + 1` → one mempool step).
+//! While it follows, the harness switches to mainnet mode (no
+//! InstantSend), the faucet pays the wallet, and three blocks are
+//! mined. The single follow process must take the tx from `pending`
+//! (a mempool step — on regtest the /16 second-relay gate is off, so
+//! the two-distinct-peers rule reaches Pending; P4-A2-F3) to
+//! `confirmed` (the incremental scan) and count the credit in the
+//! confirmed balance — all WITHOUT a restart. The process stops cleanly
+//! on `--follow-secs` (exit 0; strict `--json`: exactly one object at
+//! the very end).
+//!
+//! Harness resolution: `$RL_REGTEST_ENV` if set (the G0 workspace gate
+//! sets it after the harness smoke step), else the harness default
+//! path. No env json (or a dead node) prints `SKIP (no harness)` and
+//! passes — bring one up with `cargo xtask regtest up`, or run under
+//! G0.
+//!
+//! PLAN §4.3 keeps this test crate on `rl-cli`'s own deps only:
+//! wallet-side observation goes through the binary from separate
+//! processes against the same data dir (the wallet db is WAL-mode, so
+//! the follow process may hold it open while we read), and
+//! harness-side action goes through `cargo xtask regtest` verbs.
+//!
+//! Clock discipline (learned by the A-lane regtest suites): quorum IS
+//! signing and ChainLock relay run on the *mocked* clock, and a
+//! non-InstantSend-locked tx only enters a block once it is older than
+//! 600 s on that clock, so mining ages it first. The harness is
+//! restored to full mode before exit, as the suites before it left it.
+
+// Clippy's `allow-unwrap-in-tests` (clippy.toml) only recognises
+// `#[cfg(test)]` code, not this integration-test crate. The file-level
+// allow restores that policy (same as rl-spv/tests/dgw_vectors.rs).
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use assert_cmd::Command;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const PASSWORD: &str = "follow-vault";
+/// Faucet funding (RTM, decimal string for the `fund` verb).
+const FUND_RTM: &str = "10";
+/// The fund credit in sats (10 RTM).
+const CREDIT_SATS: u64 = 1_000_000_000;
+/// The follow window in seconds: startup + the faucet's 60 s IS poll +
+/// a few pump cycles on each side of the mine. Bounded, generous.
+const FOLLOW_SECS: u64 = 240;
+/// Polling deadline while waiting for a status/balance to appear
+/// (a missed pump cycle is 5 s; a slow startup is the long pole).
+const DEADLINE_SECS: u64 = 150;
+/// How long to wait for the follow process to exit once its window
+/// has passed. Margin over the window end (spawn + `FOLLOW_SECS`,
+/// which already covers the startup inside the process): the shutdown
+/// itself is immediate once the loop ends, so this only has to absorb
+/// clock skew — a tight margin races the process's shutdown.
+const EXIT_DEADLINE_SECS: u64 = 120;
+
+// ---------------------------------------------------------------------------
+// harness plumbing (same schema as e2e_regtest.rs)
+
+/// Repo root (this file lives in `crates/rl-cli/tests/`).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The env json path: `$RL_REGTEST_ENV` or the harness default.
+fn env_json_path() -> PathBuf {
+    if let Ok(p) = std::env::var("RL_REGTEST_ENV")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    repo_root()
+        .join("tools")
+        .join("regtest")
+        .join("regtest-env.json")
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    idx: usize,
+    role: String,
+    p2p_port: u16,
+    rpc_port: u16,
+    rpc_user: String,
+    rpc_password: String,
+}
+
+/// Parse the env json (schema: `tools/regtest/rl_env.py write_env_json`).
+fn load_env() -> Result<(Vec<Node>, u64), String> {
+    let path = env_json_path();
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("no regtest env ({path:?}): {e} — run `cargo xtask regtest up`"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("bad env json: {e}"))?;
+    let mut nodes = Vec::new();
+    for n in v["nodes"].as_array().ok_or("env json: no nodes")? {
+        nodes.push(Node {
+            idx: n["idx"].as_u64().unwrap_or(0) as usize,
+            role: n["role"].as_str().unwrap_or_default().to_string(),
+            p2p_port: n["p2p_port"].as_u64().ok_or("env json: p2p_port")? as u16,
+            rpc_port: n["rpc_port"].as_u64().ok_or("env json: rpc_port")? as u16,
+            rpc_user: n["rpc_user"].as_str().unwrap_or_default().to_string(),
+            rpc_password: n["rpc_password"].as_str().unwrap_or_default().to_string(),
+        });
+    }
+    nodes.sort_by_key(|n| n.idx);
+    if nodes.is_empty() {
+        return Err("env json: zero nodes".into());
+    }
+    let mocktime = v["mocktime"].as_u64().ok_or("env json: no mocktime")?;
+    Ok((nodes, mocktime))
+}
+
+/// One JSON-RPC call against a node (cookie auth straight from the env
+/// json — the harness owns these credentials). Returns the `result`
+/// field; an RPC error (or transport failure) is an `Err`.
+fn rpc(node: &Node, method: &str, params: Value) -> Result<Value, String> {
+    let body = json!({ "method": method, "params": params });
+    let out = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-S",
+            "--max-time",
+            "60",
+            "-u",
+            &format!("{}:{}", node.rpc_user, node.rpc_password),
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &body.to_string(),
+            &format!("http://127.0.0.1:{}", node.rpc_port),
+        ])
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "rpc {method} on node {}: curl failed: {}",
+            node.idx,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "rpc {method} on node {}: bad reply ({e}): {}",
+            node.idx,
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })?;
+    if v.get("error").is_some_and(|e| !e.is_null()) {
+        return Err(format!("rpc {method} on node {}: {}", node.idx, v["error"]));
+    }
+    Ok(v["result"].clone())
+}
+
+/// `cargo xtask regtest <verb…>` from the repo root.
+fn xtask(verb: &[&str]) -> (i32, String, String) {
+    let mut args = vec!["run", "-q", "-p", "xtask", "--", "regtest"];
+    args.extend_from_slice(verb);
+    let out = std::process::Command::new("cargo")
+        .args(&args)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Run an xtask regtest verb that must succeed.
+fn xtask_ok(verb: &[&str]) -> String {
+    let (code, out, err) = xtask(verb);
+    assert_eq!(
+        code, 0,
+        "xtask regtest {verb:?} failed:\nstdout: {out}\nstderr: {err}"
+    );
+    out
+}
+
+/// Advance the mocked clock on every node.
+fn mocktime(secs: i64) {
+    xtask_ok(&["mocktime", &secs.to_string()]);
+}
+
+/// Mine `n` blocks (the harness `mine` verb; the faucet node mines).
+fn mine(n: i64) {
+    xtask_ok(&["mine", &n.to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// CLI plumbing
+
+/// The built `rl-cli` binary, hermetic (no ambient data-dir/password leak).
+fn cli(args: &[&str]) -> Output {
+    let mut c = Command::cargo_bin("rl-cli").expect("rl-cli binary is built by cargo test");
+    c.env_remove("RL_DATA_DIR");
+    c.env_remove("RL_VAULT_PASSWORD");
+    c.args(args);
+    c.output().unwrap()
+}
+
+/// `--json` stdout is strict: exactly one object on one line.
+fn json_stdout(out: &Output) -> Value {
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    serde_json::from_str(s.trim()).unwrap_or_else(|e| {
+        panic!("strict --json stdout is not one JSON object: {e}\nstdout: {s:?}");
+    })
+}
+
+/// The same for a raw stdout string (the follow process's file-captured
+/// stream).
+fn json_stdout_str(s: &str) -> Value {
+    serde_json::from_str(s.trim()).unwrap_or_else(|e| {
+        panic!("strict --json stdout is not one JSON object: {e}\nstdout: {s:?}");
+    })
+}
+
+/// `receive --json` → the new address (HD derivation needs no unlock).
+fn receive(dir: &str) -> String {
+    let out = cli(&[
+        "receive",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "receive failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_stdout(&out)["address"]
+        .as_str()
+        .expect("receive json carries the address")
+        .to_string()
+}
+
+/// One history row for a txid, or `None` while it is not booked yet
+/// (the follow process has not run a mempool/scan step covering it).
+fn row_for_opt(dir: &str, txid: &str) -> Option<Value> {
+    let out = cli(&[
+        "history",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--limit",
+        "50",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "history failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows = json_stdout(&out)["transactions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    rows.into_iter().find(|r| r["txid"].as_str() == Some(txid))
+}
+
+fn confirmed_sats(dir: &str) -> u64 {
+    let out = cli(&[
+        "balance",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "balance failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_stdout(&out)["confirmed_sats"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("balance json: {}", String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Parse `fund ok txid=<64hex> instantlock=<bool>` from the verb stdout.
+fn parse_fund(out: &str) -> (String, bool) {
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("fund ok"))
+        .unwrap_or(out);
+    let mut txid = String::new();
+    let mut locked = false;
+    for tok in line.split_whitespace() {
+        if let Some(t) = tok.strip_prefix("txid=") {
+            txid = t.to_string();
+        } else if let Some(l) = tok.strip_prefix("instantlock=") {
+            locked = l.eq_ignore_ascii_case("true");
+        }
+    }
+    assert_eq!(txid.len(), 64, "fund stdout missing a 64-char txid: {line}");
+    (txid, locked)
+}
+
+// ---------------------------------------------------------------------------
+// the follow process
+
+/// Start `sync --follow --follow-secs N --json` detached, capturing
+/// stdout/stderr to files (drained at exit — the strict `--json` stream
+/// stays empty until the final object). Hermetic: no ambient data dir
+/// or vault password. Uses `CARGO_BIN_EXE_rl-cli` (the built binary, as
+/// `chainlock_live.rs` does) because assert_cmd's wrapper hides
+/// `Child`.
+fn spawn_follow(dir: &str, endpoints: &str, secs: u64, out_path: &Path, err_path: &Path) -> Child {
+    let out_f = std::fs::File::create(out_path).expect("follow stdout file");
+    let err_f = std::fs::File::create(err_path).expect("follow stderr file");
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_rl-cli"));
+    c.env_remove("RL_DATA_DIR");
+    c.env_remove("RL_VAULT_PASSWORD");
+    c.args([
+        "sync",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--connect",
+        endpoints,
+        "--follow",
+        "--follow-secs",
+        &secs.to_string(),
+        "--json",
+    ]);
+    c.stdin(Stdio::null())
+        .stdout(Stdio::from(out_f))
+        .stderr(Stdio::from(err_f));
+    c.spawn().expect("spawn the follow process")
+}
+
+/// Wait for the follow process to exit: its window (`window_end`)
+/// plus `EXIT_DEADLINE_SECS` of margin. The margin is anchored to the
+/// window end, NOT to this call — the functional waits (fund, mine,
+/// confirm, balance) can finish long before the window does, and a
+/// fixed margin from here would kill the process while it is still
+/// following. Returns (exit code, stdout, stderr).
+fn wait_follow_exit(
+    follow: &mut Child,
+    dir_path: &Path,
+    window_end: Instant,
+) -> (i32, String, String) {
+    let read_streams = |dir_path: &Path| {
+        let stdout = std::fs::read_to_string(dir_path.join("follow.stdout")).unwrap_or_default();
+        let stderr = std::fs::read_to_string(dir_path.join("follow.stderr")).unwrap_or_default();
+        (stdout, stderr)
+    };
+    let deadline = window_end + Duration::from_secs(EXIT_DEADLINE_SECS);
+    loop {
+        if let Some(st) = follow.try_wait().expect("wait on the follow process") {
+            let code = st.code().unwrap_or(-1);
+            let (stdout, stderr) = read_streams(dir_path);
+            // Kept for red runs: the pump's per-round failures land here
+            // (a header/scan/mempool failure logs and retries next round).
+            eprintln!("[follow] stderr: {}", stderr.trim_end());
+            eprintln!("[follow] stdout: {}", stdout.trim_end());
+            return (code, stdout, stderr);
+        }
+        if Instant::now() >= deadline {
+            follow.kill().expect("kill the follow process");
+            let _ = follow.wait();
+            let (stdout, stderr) = read_streams(dir_path);
+            panic!(
+                "follow process did not exit within {EXIT_DEADLINE_SECS}s of its window:\nstdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Poll history until the tx shows one of `want` (the follow process
+/// books it on a pump cycle — at most 5 s once the fact is observable).
+/// Returns the status first observed.
+fn wait_row_status(dir: &str, txid: &str, want: &[&str]) -> String {
+    let deadline = Instant::now() + Duration::from_secs(DEADLINE_SECS);
+    let mut last: String;
+    loop {
+        last = row_for_opt(dir, txid)
+            .map(|r| r["status"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_else(|| "absent".into());
+        if want.contains(&last.as_str()) {
+            return last;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "tx {txid} never showed one of {want:?} in history while the follow \
+                 process ran (last: {last}) — the pump must book it without a restart"
+            );
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// Poll the confirmed balance until it carries the full fund credit.
+fn wait_confirmed_credit(dir: &str) {
+    let deadline = Instant::now() + Duration::from_secs(DEADLINE_SECS);
+    loop {
+        let got = confirmed_sats(dir);
+        if got >= CREDIT_SATS {
+            assert_eq!(
+                got, CREDIT_SATS,
+                "confirmed balance is exactly the fund credit: got {got}"
+            );
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("confirmed balance never carried the credit (last: {got} sats)");
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// entry
+
+/// One live follow against the harness: startup → steady state → the
+/// 5-s pump; while it follows, fund (mainnet mode ⇒ pending) and mine 3;
+/// the SAME process takes the tx pending → confirmed and updates the
+/// confirmed balance; the window ends in a clean exit (0) with the one
+/// strict `--json` object at the very end.
+#[test]
+fn follow_regtest() {
+    if !env_json_path().is_file() {
+        println!("SKIP (no harness)");
+        return;
+    }
+    let (nodes, _mocktime) = match load_env() {
+        Ok(v) => v,
+        Err(e) => {
+            println!("SKIP (no harness: {e})");
+            return;
+        }
+    };
+    // Liveness: node0 must answer. A stale env json is a skip, not a fail
+    // (the G0 gate's harness smoke fails closed first anyway).
+    if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
+        println!("SKIP (no harness: node0 does not answer)");
+        return;
+    }
+
+    // Three smartnode P2P ports feed `--connect` (same mesh as e2e).
+    let endpoints: Vec<String> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .take(3)
+        .map(|n| format!("127.0.0.1:{}", n.p2p_port))
+        .collect();
+    assert_eq!(endpoints.len(), 3, "the harness has five nodes: {nodes:?}");
+    let endpoints = endpoints.join(",");
+
+    // Fresh wallet data dir for this run (temp dirs are ours alone).
+    let dir_path = std::env::temp_dir().join(format!("rl-follow-regtest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_path);
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let dir = dir_path.to_str().unwrap();
+
+    // `create --json` prints the one-time mnemonic — never echo stdout.
+    let out = cli(&[
+        "create",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
+
+    // Mainnet mode: no InstantSend — the faucet tx goes PENDING in the
+    // node mempool, then Confirmed once mined (not Instant→Final).
+    xtask_ok(&["mode", "mainnet"]);
+    let addr = receive(dir);
+
+    // Start the follow process BEFORE funding: its startup runs inside
+    // it, and the 5-s pump begins the moment steady state lands. The
+    // faucet tx is in the node mempool almost immediately (the fund
+    // verb's 60 s wait only polls for an IS lock mainnet mode never
+    // grants), so a few pump cycles later the running process books it
+    // pending — no restart in between.
+    let out_path = dir_path.join("follow.stdout");
+    let err_path = dir_path.join("follow.stderr");
+    // Anchor for the exit wait: the window runs `FOLLOW_SECS` from this
+    // moment (startup inside the process is extra, covered by
+    // EXIT_DEADLINE_SECS' margin over `window_end`).
+    let follow_started = Instant::now();
+    let mut follow = spawn_follow(dir, &endpoints, FOLLOW_SECS, &out_path, &err_path);
+
+    let fund_out = xtask_ok(&["fund", &addr, FUND_RTM]);
+    let (txid, locked) = parse_fund(&fund_out);
+    assert!(!locked, "mainnet mode must not IS-lock: {fund_out}");
+
+    // 1) The running process sees the tx in a pre-mine state (a mempool
+    //    step). Mainnet mode: no InstantSend — the tx sits in the node
+    //    mempool. On regtest the /16 second-relay gate is off (P4-A2-F3:
+    //    a local harness is ONE /16, so the chain params run the legacy
+    //    two-distinct-peers rule), and two relays reach Pending.
+    let pre_mine = wait_row_status(dir, &txid, &["pending"]);
+    println!("follow: pre-mine state observed: {pre_mine}");
+    assert!(
+        follow
+            .try_wait()
+            .expect("wait on the follow process")
+            .is_none(),
+        "the follow process must still be running once the tx is booked"
+    );
+
+    // 2) Age the tx past the 600 s non-IS rule and confirm it: the first
+    //    block carries it, two more give it confirmations. The SAME
+    //    process (still running) must scan the new blocks from
+    //    `scanned_height + 1` and book it confirmed.
+    mocktime(700);
+    mine(3);
+    let post_mine = wait_row_status(dir, &txid, &["confirmed"]);
+    assert_eq!(
+        post_mine, "confirmed",
+        "the tx must be confirmed after the mine"
+    );
+
+    // 3) The confirmed balance carries the credit (the ledger applied
+    //    the scan events through the same on_event path as startup).
+    wait_confirmed_credit(dir);
+    assert!(
+        follow
+            .try_wait()
+            .expect("wait on the follow process")
+            .is_none(),
+        "the follow process must still be running once the tx is confirmed"
+    );
+
+    // 4) The window ends: clean exit 0, strict --json = one object.
+    let (code, stdout, stderr) = wait_follow_exit(
+        &mut follow,
+        &dir_path,
+        follow_started + Duration::from_secs(FOLLOW_SECS),
+    );
+    assert_eq!(
+        code, 0,
+        "follow must exit 0 when --follow-secs elapses:\nstderr: {stderr}"
+    );
+    let v = json_stdout_str(&stdout);
+    assert_eq!(
+        v.get("synced"),
+        Some(&Value::Bool(true)),
+        "the final sync object must be synced: {v}"
+    );
+
+    // Leave the harness as found: full mode, a fresh chainlocked block.
+    xtask_ok(&["mode", "full"]);
+    mocktime(60);
+    mine(1);
+    println!(
+        "follow green: {pre_mine} → confirmed, confirmed balance {CREDIT_SATS} sats, clean stop (no restart)"
+    );
+}
