@@ -664,9 +664,9 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
         // stall the sync — `drive_to_steady` retries every 5 s and would get
         // the same lock back forever (three red gates on main). The tx stays
         // untouched (no `Tracked` entry, state or event) and the mempool
-        // phase carries on. Only a wiring bug (`NoVerifier`) or a peer
-        // transport error (`MempoolError::Peer`, from `on_inv`/`request_*`)
-        // still ends the phase.
+        // phase carries on. Only a wiring bug (no cycle lookup, `NoVerifier`)
+        // or a peer transport error (`MempoolError::Peer`, from
+        // `on_inv`/`request_*`) still ends the phase.
         if let Err(source) = preverify_isdlock(&isd) {
             self.drop_lock(
                 p,
@@ -677,15 +677,11 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             return Ok(());
         }
         let Some(lookup) = self.cycle_lookup.as_deref() else {
-            // No header lookup wired: we cannot ground the lock in our
-            // chain — drop it (Core would drop it as unknown-cycle).
-            self.drop_lock(
-                p,
-                &isd,
-                None,
-                &MempoolError::CycleBlockUnknown(isd.cycle_hash).to_string(),
-            );
-            return Ok(());
+            // No header lookup wired: a wiring bug like `NoVerifier`, not a
+            // peer misbehaviour (Core always has its block index). Dropping
+            // here would drop every lock quietly and nothing would ever turn
+            // Instant, so it still ends the phase (P4-A5-R2 finding 2).
+            return Err(MempoolError::CycleBlockUnknown(isd.cycle_hash));
         };
         let Some(cycle_height) = lookup(&isd.cycle_hash) else {
             // The cycle block is not in our headers yet: drop it (Core would

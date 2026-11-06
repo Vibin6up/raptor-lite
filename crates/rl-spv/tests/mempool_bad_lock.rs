@@ -7,8 +7,8 @@
 //! ("isdlock rejected by every quorum … retrying in 5 s" — three red gates).
 //! Core scores the sender and drops the lock (`quorums_instantsend.cpp`
 //! 775-793 / 958-966). So the watcher now logs one line, counts the drop,
-//! leaves the tx untouched and returns `Ok(())` — while a wiring bug
-//! (`NoVerifier`) and peer transport errors still end the phase.
+//! leaves the tx untouched and returns `Ok(())` — while a wiring bug (no
+//! cycle lookup, `NoVerifier`) and peer transport errors still end the phase.
 //!
 //! Scripted peers, no node (same `ScriptedPeer` pattern as `mempool_forged.rs`).
 //!
@@ -406,4 +406,85 @@ fn no_verifier_still_ends_the_phase() {
         "the error must be NoVerifier, got {err:?}"
     );
     assert!(w.state(&a.txid()).is_none(), "the tx stays untouched");
+}
+
+/// **Still ends the phase (P4-A5-R2 finding 2):** InstantSend is on and a
+/// verifier is attached, but no cycle lookup was wired — a wiring bug like
+/// `NoVerifier`. Dropping would drop every lock quietly, so `step` returns
+/// `Err(CycleBlockUnknown)` and the tx stays untouched.
+#[test]
+fn no_cycle_lookup_still_ends_the_phase() {
+    let cycle = Hash256::of(b"cycle");
+    let a = make_tx(60);
+    let mut peer = ScriptedPeer::new();
+    peer.enqueue(ScanMessage::IsLock(IsLockPayload::IsdLock(make_lock(
+        a.txid(),
+        cycle,
+    ))));
+
+    let verifier = StubVerifier {
+        interval: 10,
+        reject: HashSet::new(),
+        fail_all: false,
+    };
+    let mut w = watcher(vec![peer], Some(Box::new(verifier)), None);
+    let err = w
+        .step()
+        .expect_err("no cycle lookup while InstantSend is on still ends the phase");
+    assert!(
+        matches!(&err, MempoolError::CycleBlockUnknown(h) if *h == cycle),
+        "the error must be CycleBlockUnknown for the lock's cycle, got {err:?}"
+    );
+    assert_eq!(w.dropped_locks(), 0, "a wiring bug is not a dropped lock");
+    assert!(w.state(&a.txid()).is_none(), "the tx stays untouched");
+}
+
+/// **Bad lock (P4-A5-R2 finding 1):** locks that fail the structural
+/// preverify (`MempoolError::BadLock`: a null txid, no inputs, a duplicate
+/// input) are dropped at `on_lock`'s first gate, before any lookup or
+/// verification — even with a verifier that would say `Verified` to
+/// anything. Nothing turns Instant, nothing is tracked, the phase carries on.
+#[test]
+fn structurally_bad_locks_are_dropped() {
+    let cycle = Hash256::of(b"cycle");
+    let a = make_tx(70);
+    let b = make_tx(71);
+    let null_txid = make_lock(Hash256::ZERO, cycle);
+    let mut no_inputs = make_lock(a.txid(), cycle);
+    no_inputs.inputs.clear();
+    let mut dup_input = make_lock(b.txid(), cycle);
+    dup_input.inputs.push(dup_input.inputs[0]);
+    let mut peer = ScriptedPeer::new();
+    for lock in [null_txid, no_inputs, dup_input] {
+        peer.enqueue(ScanMessage::IsLock(IsLockPayload::IsdLock(lock)));
+    }
+
+    let verifier = StubVerifier {
+        interval: 10,
+        reject: HashSet::new(),
+        fail_all: false,
+    };
+    let mut w = watcher(vec![peer], Some(Box::new(verifier)), Some((cycle, 10)));
+
+    let events = w
+        .drain_until_settled(
+            Duration::from_millis(50),
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        )
+        .expect("a structurally bad lock must not end the phase");
+    assert_eq!(w.dropped_locks(), 3, "each bad lock is counted once");
+    for txid in [Hash256::ZERO, a.txid(), b.txid()] {
+        assert!(w.state(&txid).is_none(), "the tx stays untouched");
+        assert!(
+            !w.is_instant(&txid),
+            "a bad lock must not mark a tx Instant"
+        );
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, MempoolEvent::Locked { .. })),
+        "no Locked event fires for a bad lock (events: {events:?})"
+    );
 }
