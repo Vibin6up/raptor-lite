@@ -1,0 +1,18 @@
+# P4-B5-1 — imported keys can spend; rl-cli sweep (Fable F11)
+crates/rl-core/src/send.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/api.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/send.rs
+# Disclosed scope addition (card comment 2026-11-04): the card's decision
+# "SpendInput carries a key source" changes the SpendInput field, which
+# breaks struct literals in these four rl-wallet test files; the updates
+# are mechanical call-site renames (key_path -> key_source), no test is
+# weakened.
+crates/rl-wallet/tests/builder.rs
+crates/rl-wallet/tests/verify_strict.rs
+crates/rl-wallet/tests/future_build.rs
+crates/rl-wallet/tests/asset_build.rs
+.cards/P4-B5-1.*
+RETRY-NOTES-p4-imported.md

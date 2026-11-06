@@ -28,19 +28,21 @@
 //! either confirm take different indexes (the persisted counter only
 //! advances when a confirm persists its change).
 //!
-//! v0 key-path mapping: inputs are matched against addresses derived from
-//! the unlocked keychain (scan window = stored `addresses` rows + gap). A
-//! coin whose address is outside the window is a typed error. The SPV
-//! scan lane (P3-B4) refines this with ledger derivation rows.
+//! v0 key mapping: inputs are matched against addresses derived from the
+//! unlocked keychain (scan window = stored `addresses` rows + gap) AND,
+//! since P4-B5-1 (Fable F11), against the imported keys' addresses (the
+//! WIF pseudo-account). A coin whose address is outside both is a typed
+//! error. The SPV scan lane (P3-B4) refines this with ledger derivation
+//! rows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, RawTx, TxOut};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, RawTx, TxOut};
 use rl_store::WalletDb;
-use rl_wallet::builder::{self, BuildError, PrevOut, SpendInput};
+use rl_wallet::builder::{self, BuildError, KeySource, PrevOut, SpendInput};
 use rl_wallet::coinselect::{self, AssetCoin, Coin, FeeRate};
 use rl_wallet::keys::Keychain;
 use rl_wallet::ledger::{Ledger, LedgerError};
@@ -122,19 +124,47 @@ pub(crate) fn purge_expired_drafts(rt: &mut CoreRuntime) -> usize {
     expired.len()
 }
 
+/// Where a draft's change output goes — or where its single sweep output
+/// goes (P4-B5-1, Fable F11). `prepare_confirm` persists the derived
+/// target BEFORE broadcast (P3-B4-11 item 3): a crash after broadcast must
+/// not lose the destination, and a rescan or a restored wallet can only
+/// record funds for an address it has a row for.
+#[derive(Debug)]
+pub(crate) enum DraftTarget {
+    /// A derived internal-chain address (change, or a sweep
+    /// `--to-internal` target): the reserved index + display address.
+    Internal {
+        /// The reserved internal-chain index.
+        index: u32,
+        /// The derived address (display order).
+        address: String,
+    },
+    /// A derived external-chain address (a sweep default target): the
+    /// reserved receive-chain index + display address.
+    External {
+        /// The reserved external-chain index.
+        index: u32,
+        /// The derived address (display order).
+        address: String,
+    },
+    /// A WIF-only wallet's change: paid to an imported key's address — no
+    /// derived index to reserve, and the SPV scanner already covers
+    /// imported-key addresses without an `addresses` row.
+    ImportedAddress,
+}
+
 /// A stored draft awaiting `confirm`: exactly what the B3-1 builder needs.
 #[derive(Debug)]
 pub(crate) struct StoredDraft {
-    /// The inputs (outpoint, value, prev script, key path) in spend order.
+    /// The inputs (outpoint, value, prev script, key source) in spend order.
     pub inputs: Vec<SpendInput>,
     /// The outputs (payment first, change last when present).
     pub outputs: Vec<TxOut>,
-    /// The change output's `(internal index, display address)` — present when
-    /// a change output was built. `prepare_confirm` persists it into
-    /// `addresses` and bumps the counter BEFORE broadcast (P3-B4-11 item 3):
-    /// a crash after broadcast must not lose the change, and a rescan or a
-    /// restored wallet can only record change for addresses it has a row for.
-    pub change: Option<(u32, String)>,
+    /// The change/sweep output's destination — present when a change
+    /// output was built or the draft is a sweep. `prepare_confirm`
+    /// persists a derived target into `addresses` and bumps the counter
+    /// BEFORE broadcast (P3-B4-11 item 3).
+    pub dest: Option<DraftTarget>,
     /// Unix seconds the draft was made (Fable F13 expiry — a timestamp,
     /// never a secret; AGENTS rule 8).
     pub created_at: i64,
@@ -213,7 +243,15 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // free again).
     purge_expired_drafts(rt);
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
-    let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
+    // Fable F11 (P4-B5-1): a WIF-only wallet unlocks with `keychain == None`
+    // but `imported == Some(..)` — it must still be able to send its
+    // imported coins. Locked means NEITHER key source is loaded; the old
+    // code keyed the lock check on the keychain alone (F11(a)).
+    let keychain = rt.keychain.as_ref();
+    let imported = rt.imported.as_ref();
+    if keychain.is_none() && imported.is_none() {
+        return Err(CoreError::WalletLocked);
+    }
 
     // 1. Coins: the ledger's selectable utxos (read-only open on the same
     //    WAL file; the handle is dropped before any write path).
@@ -264,7 +302,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let reserved: std::collections::BTreeSet<u32> = rt
         .drafts
         .values()
-        .filter_map(|d| d.change.as_ref().map(|(idx, _)| *idx))
+        .filter_map(|d| match &d.dest {
+            Some(DraftTarget::Internal { index, .. }) => Some(*index),
+            _ => None,
+        })
         .collect();
     let mut change_index = base_index;
     while reserved.contains(&change_index) {
@@ -286,10 +327,11 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     }
     .map_err(map_select)?;
 
-    // 4. Key-path map for the scan window (unlocked keychain derivation).
+    // 4. Key-source map for the scan window: derived addresses (when a
+    //    keychain is loaded) plus the imported keys' addresses (Fable F11).
     let keymap = keymap(keychain, rt)?;
 
-    // 5. Inputs: match each selected coin to its derived key.
+    // 5. Inputs: match each selected coin to its derived or imported key.
     // Sub-dust payment outputs are refused at the top of this function
     // (P3-H9), so no dust warning can occur here.
     let mut warnings: Vec<String> = Vec::new();
@@ -303,9 +345,9 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         let addr = Address::parse(&view.address, &rt.params)
             .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
         let script = p2pkh_script(&addr)?;
-        let key_path = keymap.get(&view.address).copied().ok_or_else(|| {
+        let key_source = keymap.get(&view.address).copied().ok_or_else(|| {
             CoreError::Other(format!(
-                "utxo {}:{} not owned by any derived key in the scan window",
+                "utxo {}:{} not owned by any derived or imported key in the scan window",
                 c.outpoint.txid, c.outpoint.vout
             ))
         })?;
@@ -313,7 +355,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             outpoint: c.outpoint,
             value: c.amount_sat,
             prev_script: script.clone(),
-            key_path,
+            key_source,
         });
         input_views.push(ScriptViewLike {
             script,
@@ -350,17 +392,40 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         },
         to_ours,
     )];
-    let mut change_info: Option<(u32, String)> = None;
+    let mut dest: Option<DraftTarget> = None;
     if sel.change_sat > 0 {
         let idx = sel
             .change_index
             .ok_or_else(|| CoreError::Other("selection lost its change index".into()))?;
-        let pk = keychain
-            .pubkey_at(ACCOUNT, true, idx)
-            .map_err(|e| CoreError::Other(e.to_string()))?;
-        let h = Hash160::of(&pk.serialize());
-        let change_addr = Address::p2pkh(h);
-        change_info = Some((idx, change_addr.display(&rt.params)));
+        // Fable F11 (P4-B5-1): a mixed wallet pays change to a fresh
+        // internal-chain address (as before); a WIF-only wallet has no
+        // internal chain — change goes to the first imported key's address
+        // (the same address `receive_address` falls back to, PLAN §6.1).
+        // The derived index is a per-draft reservation placeholder there;
+        // nothing is persisted for the imported destination.
+        let change_addr = match keychain {
+            Some(kc) => {
+                let pk = kc
+                    .pubkey_at(ACCOUNT, true, idx)
+                    .map_err(|e| CoreError::Other(e.to_string()))?;
+                Address::p2pkh(Hash160::of(&pk.serialize()))
+            }
+            None => {
+                let acc = imported.ok_or(CoreError::WalletLocked)?;
+                let first = acc.keys().next().ok_or_else(|| {
+                    CoreError::Other("wallet holds no key for the change output".into())
+                })?;
+                Address::p2pkh(Hash160::of(&first.public_key().serialize()))
+            }
+        };
+        let change_display = change_addr.display(&rt.params);
+        dest = match keychain {
+            Some(_) => Some(DraftTarget::Internal {
+                index: idx,
+                address: change_display,
+            }),
+            None => Some(DraftTarget::ImportedAddress),
+        };
         outputs.push(TxOut {
             value: sel.change_sat,
             script: p2pkh_script(&change_addr)?,
@@ -371,7 +436,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
                 address: change_addr,
                 value: sel.change_sat,
             },
-            true, // the change output sits on our internal chain
+            true, // the change output sits on one of our own addresses
         ));
     }
 
@@ -383,7 +448,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         StoredDraft {
             inputs: inputs.clone(),
             outputs: outputs.clone(),
-            change: change_info,
+            dest,
             created_at: now_unix_secs(),
             future: future_params,
             asset: None,
@@ -570,7 +635,10 @@ pub(crate) fn draft_asset_send(
     let reserved: BTreeSet<u32> = rt
         .drafts
         .values()
-        .filter_map(|d| d.change.as_ref().map(|(idx, _)| *idx))
+        .filter_map(|d| match &d.dest {
+            Some(DraftTarget::Internal { index, .. }) => Some(*index),
+            _ => None,
+        })
         .collect();
     let mut change_index = base_index;
     while reserved.contains(&change_index) {
@@ -587,7 +655,7 @@ pub(crate) fn draft_asset_send(
     };
 
     // 6. Key-path map for the scan window (unlocked keychain derivation).
-    let keymap = keymap(keychain, rt)?;
+    let keymap = keymap(Some(keychain), rt)?;
     let mut warnings: Vec<String> = Vec::new();
 
     // 7. Payment outputs first. A unique send gets one output per
@@ -817,9 +885,9 @@ pub(crate) fn draft_asset_send(
             })?;
         let addr = Address::parse(&view.address, &rt.params)
             .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
-        let key_path = keymap.get(&view.address).copied().ok_or_else(|| {
+        let key_source = keymap.get(&view.address).copied().ok_or_else(|| {
             CoreError::Other(format!(
-                "utxo {}:{} not owned by any derived key in the scan window",
+                "utxo {}:{} not owned by any derived or imported key in the scan window",
                 c.outpoint.txid, c.outpoint.vout
             ))
         })?;
@@ -827,7 +895,7 @@ pub(crate) fn draft_asset_send(
             outpoint: c.outpoint,
             value: 0,
             prev_script: c.prev_script.clone(),
-            key_path,
+            key_source,
         });
         let t = AssetTransfer {
             asset_id: c.asset_id.clone(),
@@ -852,9 +920,9 @@ pub(crate) fn draft_asset_send(
         let addr = Address::parse(&view.address, &rt.params)
             .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
         let script = p2pkh_script(&addr)?;
-        let key_path = keymap.get(&view.address).copied().ok_or_else(|| {
+        let key_source = keymap.get(&view.address).copied().ok_or_else(|| {
             CoreError::Other(format!(
-                "utxo {}:{} not owned by any derived key in the scan window",
+                "utxo {}:{} not owned by any derived or imported key in the scan window",
                 c.outpoint.txid, c.outpoint.vout
             ))
         })?;
@@ -862,7 +930,7 @@ pub(crate) fn draft_asset_send(
             outpoint: c.outpoint,
             value: c.amount_sat,
             prev_script: script.clone(),
-            key_path,
+            key_source,
         });
         input_views.push((
             ScriptViewLike {
@@ -885,7 +953,7 @@ pub(crate) fn draft_asset_send(
         StoredDraft {
             inputs: inputs.clone(),
             outputs: outputs.clone(),
-            change: change_info,
+            dest: change_info.map(|(index, address)| DraftTarget::Internal { index, address }),
             created_at: now_unix_secs(),
             future: None,
             asset: Some((req.asset_id.clone(), asset_meta)),
@@ -1105,13 +1173,17 @@ fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
     }
 }
 
-/// Derived-address → key-path map over the scan window: external
-/// `0..=(stored_max + gap)` and internal likewise (the stored max comes
-/// from the `addresses` rows; an empty table scans `0..gap`).
+/// Key-source map over the spendable addresses: derived addresses from
+/// the scan window (external `0..=(stored_max + gap)` and internal
+/// likewise — the stored max comes from the `addresses` rows; an empty
+/// table scans `0..gap`) when a keychain is loaded, PLUS the imported
+/// keys' addresses (Fable F11, P4-B5-1) when the imported account is
+/// loaded. A WIF-only wallet therefore gets a map of its imported
+/// addresses alone.
 fn keymap(
-    keychain: &Keychain,
+    keychain: Option<&Keychain>,
     rt: &CoreRuntime,
-) -> Result<HashMap<String, rl_wallet::builder::KeyPath>, CoreError> {
+) -> Result<HashMap<String, KeySource>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let max_idx = |chain: i64| -> Result<i64, CoreError> {
         // `MAX` aggregate: one row; NULL (empty table) → -1 (scan 0..gap).
@@ -1125,22 +1197,36 @@ fn keymap(
             .map_err(|e| CoreError::Io(e.to_string()))?;
         Ok(row.unwrap_or(-1))
     };
-    let mut map: HashMap<String, rl_wallet::builder::KeyPath> = HashMap::new();
-    for internal in [false, true] {
-        let chain: i64 = if internal { 1 } else { 0 };
-        let m = max_idx(chain)?;
-        // Empty chain (m == -1): scan 0..SCAN_GAP; else 0..=stored max + gap.
-        let top = (if m < 0 { 0 } else { m + 1 }) as u64 + SCAN_GAP as u64;
-        for idx in 0..top {
-            let addr = keychain
-                .address(ACCOUNT, internal, idx as u32, &rt.params)
+    let mut map: HashMap<String, KeySource> = HashMap::new();
+    if let Some(kc) = keychain {
+        for internal in [false, true] {
+            let chain: i64 = if internal { 1 } else { 0 };
+            let m = max_idx(chain)?;
+            // Empty chain (m == -1): scan 0..SCAN_GAP; else 0..=stored max + gap.
+            let top = (if m < 0 { 0 } else { m + 1 }) as u64 + SCAN_GAP as u64;
+            for idx in 0..top {
+                let addr = kc
+                    .address(ACCOUNT, internal, idx as u32, &rt.params)
+                    .map_err(|e| CoreError::Other(e.to_string()))?;
+                let kp = rl_wallet::builder::KeyPath {
+                    account: ACCOUNT,
+                    internal,
+                    index: idx as u32,
+                };
+                map.insert(addr, KeySource::KeyPath(kp));
+            }
+        }
+    }
+    // Imported keys: each key's address maps to its hash160. `or_insert`
+    // keeps a derived entry when both sources cover the same address (an
+    // HD key imported as WIF) — they spend identically either way.
+    if let Some(acc) = rt.imported.as_ref() {
+        for key in acc.keys() {
+            let addr = key
+                .address(&rt.params)
                 .map_err(|e| CoreError::Other(e.to_string()))?;
-            let kp = rl_wallet::builder::KeyPath {
-                account: ACCOUNT,
-                internal,
-                index: idx as u32,
-            };
-            map.insert(addr, kp);
+            let pkh = Hash160::of(&key.public_key().serialize());
+            map.entry(addr).or_insert(KeySource::Imported(pkh));
         }
     }
     Ok(map)
@@ -1183,7 +1269,13 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
             return Err(CoreError::Other("draft is stale: inputs changed".into()));
         }
     }
-    let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
+    let keychain = rt.keychain.as_ref();
+    let imported = rt.imported.as_ref();
+    // Fable F11 (P4-B5-1): a draft may mix key sources — a WIF-only
+    // wallet's draft spends imported keys with no keychain at all.
+    if keychain.is_none() && imported.is_none() {
+        return Err(CoreError::WalletLocked);
+    }
 
     let prevouts: Vec<PrevOut> = stored
         .inputs
@@ -1196,48 +1288,298 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // P4-B1-2: a future draft signs through `build_future` (type 7,
     // `CFutureTx` payload, nVersion 3) — the locked output is the FIRST
     // one: draft_send builds the payment first and the change last, so
-    // `lockOutputIndex = 0` names the payment exactly.
-    // P4-B3-2: an asset draft signs through `build_asset` (the four
-    // sender-consensus rules, the asset script's 3-byte type prefix, and
-    // the verified `validateAmount` rule all run there; PLAN §6.8).
+    // `lockOutputIndex = 0` names the payment exactly. P4-B5-1: both
+    // resolve each input's key source (derived leaf or imported key) via
+    // the `_with` variants. P4-B3-2: an asset draft signs through
+    // `build_asset_with` (the four sender-consensus rules, the asset
+    // script's 3-byte type prefix, and the verified `validateAmount` rule
+    // all run there; PLAN §6.8).
     let signed = match (&stored.future, &stored.asset) {
-        (Some(fp), _) => builder::build_future(&stored.inputs, &stored.outputs, 0, fp, keychain),
+        (Some(fp), _) => {
+            builder::build_future_with(&stored.inputs, &stored.outputs, 0, fp, keychain, imported)
+        }
         (None, Some((id, meta))) => {
             let mut meta_map: BTreeMap<String, AssetMeta> = BTreeMap::new();
             meta_map.insert(id.clone(), meta.clone());
-            builder::build_asset(&stored.inputs, &stored.outputs, &meta_map, keychain)
+            builder::build_asset_with(
+                &stored.inputs,
+                &stored.outputs,
+                &meta_map,
+                keychain,
+                imported,
+            )
         }
-        (None, None) => builder::build(&stored.inputs, &stored.outputs, keychain),
+        (None, None) => builder::build_with(&stored.inputs, &stored.outputs, keychain, imported),
     }
     .map_err(map_build)?;
     // Re-parse + re-verify guard (B3-1): a tx that does not round-trip or
     // whose signatures do not check fails here, before broadcast.
     builder::verify_signed(&signed.tx, &prevouts).map_err(map_build)?;
-    // P3-B4-11 item 3: persist the change address BEFORE the broadcast. A
-    // crash after broadcast must not lose the change, and neither a rescan
-    // nor a restored wallet can record change for an address with no
-    // `addresses` row (`upsert_mined_utxos` only records known addresses).
-    if let Some((idx, addr)) = &stored.change {
+    // P3-B4-11 item 3: persist a derived destination BEFORE the broadcast.
+    // A crash after broadcast must not lose the destination, and neither
+    // a rescan nor a restored wallet can record funds for an address with
+    // no `addresses` row (`upsert_mined_utxos` only records known
+    // addresses). An imported-key destination needs no row — the scanner
+    // covers imported addresses without one.
+    if let Some(dest) = &stored.dest {
         let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
-        db.conn()
-            .execute(
-                "INSERT OR IGNORE INTO addresses\n             (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![
-                    ACCOUNT as i64,
+        match dest {
+            DraftTarget::Internal { index, address } => {
+                persist_derived_target(
+                    db,
                     crate::wallet_runtime::CHAIN_INTERNAL,
-                    *idx as i64,
-                    addr
-                ],
-            )
-            .map_err(|e| CoreError::Io(e.to_string()))?;
-        db.settings_set(
-            &format!("counter/{ACCOUNT}/internal"),
-            &(*idx + 1).to_string(),
-        )
-        .map_err(core_err)?;
-        rt.gap.mark_used(true, *idx);
+                    "internal",
+                    *index,
+                    address,
+                )?;
+                rt.gap.mark_used(true, *index);
+            }
+            DraftTarget::External { index, address } => {
+                persist_derived_target(
+                    db,
+                    crate::wallet_runtime::CHAIN_EXTERNAL,
+                    "external",
+                    *index,
+                    address,
+                )?;
+                rt.gap.mark_used(false, *index);
+            }
+            DraftTarget::ImportedAddress => {}
+        }
     }
     Ok(signed.tx)
+}
+
+/// Persist a derived destination index (P3-B4-11 item 3): the `addresses`
+/// row plus the per-chain counter, both before the broadcast.
+fn persist_derived_target(
+    db: &WalletDb,
+    chain: i64,
+    counter_name: &str,
+    index: u32,
+    address: &str,
+) -> Result<(), CoreError> {
+    db.conn()
+        .execute(
+            "INSERT OR IGNORE INTO addresses\n             (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![ACCOUNT as i64, chain, index as i64, address],
+        )
+        .map_err(|e| CoreError::Io(e.to_string()))?;
+    db.settings_set(
+        &format!("counter/{ACCOUNT}/{counter_name}"),
+        &(index + 1).to_string(),
+    )
+    .map_err(core_err)?;
+    Ok(())
+}
+
+/// Sweep every imported coin into a fresh address of the HD account
+/// (Fable F11, PLAN §6.1): builds a DRAFT — never broadcasts; the caller
+/// confirms it with [`crate::api::Core::confirm`]. `to_internal` targets
+/// the internal (change) chain; otherwise a fresh external (receive)
+/// address.
+///
+/// Offered, never automatic (PLAN §6.1). Every refusal happens BEFORE any
+/// state is touched:
+/// - locked (no keychain AND no imported account) → [`CoreError::WalletLocked`];
+/// - a WIF-only wallet (keychain `None`) has no HD account to sweep into
+///   — refused with a message explaining why;
+/// - no imported keys / no imported coins in the ledger → nothing to do;
+/// - the miner fee would leave a sub-dust output → refused.
+///
+/// The draft spends ALL selectable coins whose address is an imported
+/// key's address (one payment output, no change), reserves its target
+/// index per draft in memory (as change does — Fable F13), and persists
+/// it at confirm (P3-B4-11 item 3).
+pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<Draft, CoreError> {
+    // Fable F13: release the target indexes held by expired drafts
+    // before reserving a fresh one (an expired draft never signs, so its
+    // index is free again) — same order as `draft_send`.
+    purge_expired_drafts(rt);
+    let keychain = rt.keychain.as_ref();
+    if keychain.is_none() && rt.imported.is_none() {
+        return Err(CoreError::WalletLocked);
+    }
+    let kc = match keychain {
+        Some(kc) => kc,
+        None => {
+            // A WIF-only wallet: there is no HD account, so a sweep —
+            // "move every imported coin into a fresh address of the HD
+            // account" — has nowhere to go.
+            return Err(CoreError::Other(
+                "sweep refuses on a WIF-only wallet: there is no HD account to sweep into — \
+                 imported coins have nowhere derived to go (PLAN §6.1). Restore a wallet \
+                 with a mnemonic first"
+                    .into(),
+            ));
+        }
+    };
+    let acc = rt.imported.as_ref().ok_or_else(|| {
+        CoreError::Other("this wallet holds no imported keys — import one first".into())
+    })?;
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+
+    // 1. Coins: the ledger's selectable utxos (read-only open on the same
+    //    WAL file; the handle is dropped before any write path).
+    let db_path = db.path();
+    let ledger = Ledger::open(db_path, rt.params)
+        .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+    let views = ledger
+        .selectable_utxos()
+        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
+    drop(ledger);
+
+    // 2. Which coins are imported: address → the key's hash160.
+    let mut imported_pkh: HashMap<String, Hash160> = HashMap::new();
+    for k in acc.keys() {
+        let addr = k
+            .address(&rt.params)
+            .map_err(|e| CoreError::Other(e.to_string()))?;
+        imported_pkh.insert(addr, Hash160::of(&k.public_key().serialize()));
+    }
+    let mut coins: Vec<(rl_wallet::ledger::UtxoView, u64, Hash160)> = Vec::new();
+    for v in &views {
+        let Some(pkh) = imported_pkh.get(&v.address).copied() else {
+            continue;
+        };
+        coins.push((v.clone(), v.amount_sat, pkh));
+    }
+    if coins.is_empty() {
+        return Err(CoreError::Other(
+            "no imported coins to sweep (the ledger holds no spendable utxo on an imported address)"
+                .into(),
+        ));
+    }
+
+    // 3. Fee rate (sat/vB): settings > NORMAL preset (no request here).
+    let rate = match settings_fee(db)? {
+        Some(0) => {
+            return Err(CoreError::Other(
+                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
+            ));
+        }
+        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
+            .map_err(|e| CoreError::Other(e.to_string()))?,
+        None => FeeRate::NORMAL,
+    };
+
+    // 4. Size/fee/target: one payment output, no change.
+    let total: u64 = coins.iter().map(|(_, amount, _)| amount).sum();
+    let size = coinselect::p2pkh_tx_size(coins.len(), 1);
+    let fee = coinselect::fee_for_size(rate, size);
+    if total < fee {
+        return Err(CoreError::InsufficientFunds {
+            required_sats: fee,
+            available_sats: total,
+        });
+    }
+    let target_value = total - fee;
+    if target_value < coinselect::DUST_P2PKH {
+        return Err(CoreError::Other(format!(
+            "sweep would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {dust} sat threshold",
+            fee,
+            target_value,
+            dust = coinselect::DUST_P2PKH
+        )));
+    }
+
+    // 5. Target: the first unused derived index on the requested chain,
+    //    reserving per draft in memory (Fable F13), as change does.
+    let base = if to_internal {
+        crate::wallet_runtime::next_internal_index(db)?
+    } else {
+        crate::wallet_runtime::next_external_index(db)?
+    };
+    let reserved: std::collections::BTreeSet<u32> = rt
+        .drafts
+        .values()
+        .filter_map(|d| match &d.dest {
+            Some(DraftTarget::Internal { index, .. }) if to_internal => Some(*index),
+            Some(DraftTarget::External { index, .. }) if !to_internal => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let mut target_index = base;
+    while reserved.contains(&target_index) {
+        target_index += 1;
+    }
+    let pk = kc
+        .pubkey_at(ACCOUNT, to_internal, target_index)
+        .map_err(|e| CoreError::Other(e.to_string()))?;
+    let target_addr = Address::p2pkh(Hash160::of(&pk.serialize()));
+
+    // 6. Inputs: every imported coin, in ledger order.
+    let mut inputs: Vec<SpendInput> = Vec::with_capacity(coins.len());
+    let mut input_views: Vec<crate::api::ScriptView> = Vec::with_capacity(coins.len());
+    for (view, amount, pkh) in &coins {
+        let addr = Address::parse(&view.address, &rt.params)
+            .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
+        let script = p2pkh_script(&addr)?;
+        inputs.push(SpendInput {
+            outpoint: OutPoint {
+                txid: view.txid,
+                vout: view.vout,
+            },
+            value: *amount,
+            prev_script: script.clone(),
+            key_source: KeySource::Imported(*pkh),
+        });
+        input_views.push(crate::api::ScriptView {
+            script,
+            address: Some(addr),
+            value_sats: Some(*amount),
+            is_ours: true,
+            asset: None,
+        });
+    }
+
+    // 7. Store the draft and shape the frozen `Draft`.
+    let id = DraftId(rt.next_draft_id);
+    rt.next_draft_id += 1;
+    rt.drafts.insert(
+        id,
+        StoredDraft {
+            inputs,
+            outputs: vec![TxOut {
+                value: target_value,
+                script: p2pkh_script(&target_addr)?,
+            }],
+            dest: if to_internal {
+                Some(DraftTarget::Internal {
+                    index: target_index,
+                    address: target_addr.display(&rt.params),
+                })
+            } else {
+                Some(DraftTarget::External {
+                    index: target_index,
+                    address: target_addr.display(&rt.params),
+                })
+            },
+            created_at: now_unix_secs(),
+            future: None,
+            asset: None,
+        },
+    );
+
+    Ok(Draft {
+        id,
+        inputs: input_views,
+        outputs: vec![crate::api::ScriptView {
+            script: p2pkh_script(&target_addr)?,
+            address: Some(target_addr),
+            value_sats: Some(target_value),
+            is_ours: true, // the target is one of our own derived addresses
+            asset: None,
+        }],
+        miner_fee_sats: fee,
+        special_fee_sats: None,
+        size_bytes: size as u32,
+        warnings: vec![format!(
+            "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
+            coins.len(),
+            if to_internal { "internal" } else { "receive" }
+        )],
+    })
 }
 
 /// The broadcaster `Core::confirm` hands the signed tx to (`None` when

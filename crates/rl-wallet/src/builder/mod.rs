@@ -30,15 +30,18 @@
 //! every input signature against the supplied prev-outs. A byte flipped in
 //! any scriptSig, a wrong prev script, or an unknown hashtype all fail it.
 //!
-//! Keys come from the wallet keychain: each [`SpendInput`] carries a BIP44
-//! [`KeyPath`] (`m/44'/coin'/<account>'/<chain>/<index>`), and `build` derives
-//! the leaf with [`Keychain::derive_key`] / [`Keychain::pubkey_at`]. The key
-//! must actually spend the input's `scriptPubKey` (hash160(pubkey) == the
-//! script's 20 hash bytes) or the build fails with
-//! [`BuildError::KeyDoesNotMatchScript`] — a mismatch would otherwise produce
-//! an unspendable tx. `sign_input` is the key-level core of the same path,
-//! exposed for direct-key flows (imported keys) and for the
-//! `test-vectors/sighash/` corpus re-sign.
+//! Keys come from the wallet keychain: each [`SpendInput`] carries its key
+//! source ([`KeySource`] — a BIP44 [`KeyPath`] `m/44'/coin'/<account>'/<chain>/<index>`,
+//! or a WIF-imported key named by its hash160, P4-B5-1), and `build`
+//! resolves it — deriving the leaf with [`Keychain::derive_key`] /
+//! [`Keychain::pubkey_at`], or looking the imported key up by its pubkey
+//! hash. The key must actually spend the input's `scriptPubKey`
+//! (hash160(pubkey) == the script's 20 hash bytes) or the build fails with
+//! [`BuildError::KeyDoesNotMatchScript`] /
+//! [`BuildError::ImportedKeyDoesNotMatchScript`] — a mismatch would
+//! otherwise produce an unspendable tx. `sign_input` is the key-level core
+//! of the same path, exposed for direct-key flows (imported keys) and for
+//! the `test-vectors/sighash/` corpus re-sign.
 //!
 //! Secrets never appear in errors, logs, or `Debug` output (AGENTS.md rule 8):
 //! every [`BuildError`] variant names indices, paths, or policy words — never
@@ -51,7 +54,7 @@
 use std::collections::BTreeMap;
 
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
-use rl_primitives::hash::hash160;
+use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::script::Script;
 use rl_primitives::sighash::SighashFlags;
 use rl_primitives::sighash::legacy_sighash;
@@ -62,6 +65,7 @@ use secp256k1::{PublicKey, SecretKey};
 
 use crate::keys::derivation::Keychain;
 use crate::keys::errors::KeyError;
+use crate::keys::imported::ImportedAccount;
 
 use rl_primitives::ecdsa::EcdsaError;
 
@@ -109,8 +113,22 @@ pub struct KeyPath {
     pub index: u32,
 }
 
+/// Where a [`SpendInput`]'s spending key lives (P4-B5-1, Fable F11): a
+/// BIP44 leaf in the wallet's HD keychain, or a WIF-imported key in the
+/// imported pseudo-account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeySource {
+    /// A BIP44 leaf in the HD keychain (derived on sign).
+    KeyPath(KeyPath),
+    /// A WIF-imported key, named by its compressed public key's hash160 —
+    /// the 20 bytes of the input's P2PKH `scriptPubKey` (a [`Hash160`] in
+    /// Core's internal byte order). Public material only (it is in the
+    /// script itself); the key bytes never travel here.
+    Imported(Hash160),
+}
+
 /// An input the wallet will spend (PLAN §6.6): outpoint + amount + P2PKH
-/// `scriptPubKey` + key path.
+/// `scriptPubKey` + key source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpendInput {
     /// The output being consumed.
@@ -121,8 +139,8 @@ pub struct SpendInput {
     /// The P2PKH `scriptPubKey` of that output (25 bytes:
     /// `76 a9 14 <20 hash> 88 ac`).
     pub prev_script: Vec<u8>,
-    /// Where the spending key lives in the keychain.
-    pub key_path: KeyPath,
+    /// Where the spending key lives (a keychain leaf or an imported key).
+    pub key_source: KeySource,
 }
 
 /// A previous output an input spends. `prevouts[i]` corresponds positionally
@@ -181,6 +199,20 @@ pub enum BuildError {
     /// `sign_input` was given a public key that is not the secret key's.
     #[error("public key does not match the secret key")]
     KeyPairMismatch,
+    /// The input's key source is unavailable in this wallet: a
+    /// `KeyPath` input with no HD keychain (a WIF-only wallet), or an
+    /// `Imported` input with no imported account.
+    #[error("input {0}: key source unavailable (the wallet has no keychain or imported account)")]
+    KeySourceUnavailable(usize),
+    /// The named imported key's hash160 differs from the prev script's 20
+    /// pubkey-hash bytes: signing would produce an unspendable tx.
+    #[error("input {index}: imported key (hash160 {pkh}) does not spend its prev script")]
+    ImportedKeyDoesNotMatchScript {
+        /// The offending input.
+        index: usize,
+        /// The named key's hash160 (public material — it is in the script).
+        pkh: Hash160,
+    },
     /// BIP32/BIP44 derivation failed (index ≥ 2³¹, bad seed, …).
     #[error("key derivation failed: {0}")]
     Key(#[from] KeyError),
@@ -306,24 +338,89 @@ pub fn build(
     outputs: &[TxOut],
     keychain: &Keychain,
 ) -> Result<SignedTx, BuildError> {
+    build_with(inputs, outputs, Some(keychain), None)
+}
+
+/// [`build`] with explicit key material (P4-B5-1, Fable F11): each input's
+/// [`KeySource`] is resolved against the supplied HD keychain and/or the
+/// imported pseudo-account — a `KeyPath` input needs the keychain, an
+/// `Imported` input needs the account. A WIF-only wallet passes
+/// `(None, Some(imported))`, a mixed wallet both, a watch-only wallet
+/// `(None, None)` and fails per input with
+/// [`BuildError::KeySourceUnavailable`].
+pub fn build_with(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    keychain: Option<&Keychain>,
+    imported: Option<&ImportedAccount>,
+) -> Result<SignedTx, BuildError> {
     build_impl(
         inputs,
         outputs,
         keychain,
+        imported,
         DEFAULT_VERSION,
         TxType::Normal.to_u8() as u16,
         Vec::new(),
     )
 }
 
-/// Skeleton-sign core shared by [`build`] and [`build_future`]: assemble the
-/// `RawTx` from `version`/`tx_type`/`extra_payload`, check every input is
-/// P2PKH with a keychain leaf that spends its script, then sign all inputs
-/// in place.
+/// Resolve an input's spending key (P4-B5-1): derive the BIP44 leaf from
+/// the keychain, or look up an imported key by its hash160 — and require
+/// that the key actually spends the input's 20 pubkey-hash bytes
+/// (`prev_pkh`), otherwise the signed tx would be unspendable.
+fn key_material_for(
+    index: usize,
+    key_source: KeySource,
+    prev_pkh: &[u8],
+    keychain: Option<&Keychain>,
+    imported: Option<&ImportedAccount>,
+) -> Result<(SecretKey, PublicKey), BuildError> {
+    match key_source {
+        KeySource::KeyPath(kp) => {
+            let kc = keychain.ok_or(BuildError::KeySourceUnavailable(index))?;
+            let leaf = kc.derive_key(kp.account, kp.internal, kp.index)?;
+            let pubkey = kc.pubkey_at(kp.account, kp.internal, kp.index)?;
+            let pkh = hash160(&pubkey.serialize());
+            if pkh != prev_pkh {
+                return Err(BuildError::KeyDoesNotMatchScript {
+                    index,
+                    coin: kc.coin_type(),
+                    account: kp.account,
+                    chain: kp.internal as u8,
+                    leaf: kp.index,
+                });
+            }
+            Ok((leaf.private_key, pubkey))
+        }
+        KeySource::Imported(pkh) => {
+            let acc = imported.ok_or(BuildError::KeySourceUnavailable(index))?;
+            if *pkh.as_bytes() != prev_pkh {
+                return Err(BuildError::ImportedKeyDoesNotMatchScript { index, pkh });
+            }
+            // The stored scalar is validated at ingest (decode_wif), so
+            // `from_slice` cannot fail here; keep the typed error anyway.
+            let key = acc
+                .keys()
+                .find(|k| Hash160::of(&k.public_key().serialize()) == pkh)
+                .ok_or(BuildError::KeySourceUnavailable(index))?;
+            let secret = SecretKey::from_slice(key.bytes().as_slice()).map_err(|_| {
+                BuildError::Key(KeyError::PrivateKey("stored imported key is malformed"))
+            })?;
+            Ok((secret, key.public_key()))
+        }
+    }
+}
+
+/// Skeleton-sign core shared by [`build`], [`build_future`] and
+/// [`build_asset`]: assemble the `RawTx` from `version`/`tx_type`/
+/// `extra_payload`, check every input is P2PKH with a key that spends its
+/// script (keychain leaf or imported key), then sign all inputs in place.
 fn build_impl(
     inputs: &[SpendInput],
     outputs: &[TxOut],
-    keychain: &Keychain,
+    keychain: Option<&Keychain>,
+    imported: Option<&ImportedAccount>,
     version: u32,
     tx_type: u16,
     extra_payload: Vec<u8>,
@@ -356,24 +453,18 @@ fn build_impl(
         if !Script::new(input.prev_script.clone()).is_p2pkh() {
             return Err(BuildError::NotP2pkh(index));
         }
-        let kp = input.key_path;
-        let leaf = keychain.derive_key(kp.account, kp.internal, kp.index)?;
-        let pubkey = keychain.pubkey_at(kp.account, kp.internal, kp.index)?;
-        let pkh = hash160(&pubkey.serialize());
-        if pkh != input.prev_script[3..23] {
-            return Err(BuildError::KeyDoesNotMatchScript {
-                index,
-                coin: keychain.coin_type(),
-                account: kp.account,
-                chain: kp.internal as u8,
-                leaf: kp.index,
-            });
-        }
+        let (secret, pubkey) = key_material_for(
+            index,
+            input.key_source,
+            &input.prev_script[3..23],
+            keychain,
+            imported,
+        )?;
         let sig = sign_input(
             &tx,
             index,
             &prev_script_slices(&prev_scripts),
-            &leaf.private_key,
+            &secret,
             &pubkey,
         )?;
         tx.inputs[index].script_sig = sig;
@@ -446,6 +537,26 @@ pub fn build_future(
     params: &FutureParams,
     keychain: &Keychain,
 ) -> Result<SignedTx, BuildError> {
+    build_future_with(
+        inputs,
+        outputs,
+        lock_output_index,
+        params,
+        Some(keychain),
+        None,
+    )
+}
+
+/// [`build_future`] with explicit key material (P4-B5-1): see
+/// [`build_with`] for the `keychain`/`imported` argument contract.
+pub fn build_future_with(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    lock_output_index: u16,
+    params: &FutureParams,
+    keychain: Option<&Keychain>,
+    imported: Option<&ImportedAccount>,
+) -> Result<SignedTx, BuildError> {
     if (lock_output_index as usize) >= outputs.len() {
         return Err(BuildError::LockOutputIndex {
             index: lock_output_index,
@@ -468,6 +579,7 @@ pub fn build_future(
         inputs,
         outputs,
         keychain,
+        imported,
         FUTURE_VERSION,
         TxType::Future.to_u8() as u16,
         payload,
@@ -508,6 +620,18 @@ pub fn build_asset(
     outputs: &[TxOut],
     meta: &BTreeMap<String, AssetMeta>,
     keychain: &Keychain,
+) -> Result<SignedTx, BuildError> {
+    build_asset_with(inputs, outputs, meta, Some(keychain), None)
+}
+
+/// [`build_asset`] with explicit key material (P4-B5-1): see
+/// [`build_with`] for the `keychain`/`imported` argument contract.
+pub fn build_asset_with(
+    inputs: &[SpendInput],
+    outputs: &[TxOut],
+    meta: &BTreeMap<String, AssetMeta>,
+    keychain: Option<&Keychain>,
+    imported: Option<&ImportedAccount>,
 ) -> Result<SignedTx, BuildError> {
     if inputs.is_empty() {
         return Err(BuildError::EmptyInputs);
@@ -631,23 +755,12 @@ pub fn build_asset(
         } else {
             &input.prev_script[3..23]
         };
-        let kp = input.key_path;
-        let leaf = keychain.derive_key(kp.account, kp.internal, kp.index)?;
-        let pubkey = keychain.pubkey_at(kp.account, kp.internal, kp.index)?;
-        if hash160(&pubkey.serialize()).as_slice() != pkh {
-            return Err(BuildError::KeyDoesNotMatchScript {
-                index,
-                coin: keychain.coin_type(),
-                account: kp.account,
-                chain: kp.internal as u8,
-                leaf: kp.index,
-            });
-        }
+        let (secret, pubkey) = key_material_for(index, input.key_source, pkh, keychain, imported)?;
         let sig = sign_input(
             &tx,
             index,
             &prev_script_slices(&prev_scripts),
-            &leaf.private_key,
+            &secret,
             &pubkey,
         )?;
         tx.inputs[index].script_sig = sig;
@@ -933,11 +1046,11 @@ mod tests {
             outpoint: outpoint(1),
             value: 100_0000,
             prev_script: in_script.clone(),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         };
         let pk2 = kc.pubkey_at(0, true, 0).expect("change leaf");
         let outputs = vec![
@@ -989,11 +1102,11 @@ mod tests {
             outpoint: outpoint(2),
             value: 100_0000,
             prev_script: in_script.clone(),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         };
         let outputs = vec![TxOut {
             value: 99_0000,
@@ -1038,11 +1151,11 @@ mod tests {
                 .chain(vec![0u8; 20])
                 .chain([0x87])
                 .collect(),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         };
         let outputs = vec![TxOut {
             value: 999,
@@ -1060,11 +1173,11 @@ mod tests {
             outpoint: outpoint(4),
             value: 1_0000,
             prev_script: p2pkh(&hash160(&pk_a.serialize())),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 7,
-            },
+            }),
         };
         let outputs = vec![TxOut {
             value: 999,
@@ -1113,11 +1226,11 @@ mod tests {
             outpoint: outpoint(6),
             value: 100_0000,
             prev_script: in_script.clone(),
-            key_path: KeyPath {
+            key_source: KeySource::KeyPath(KeyPath {
                 account: 0,
                 internal: false,
                 index: 0,
-            },
+            }),
         };
         let outputs = vec![TxOut {
             value: 99_0000,
@@ -1158,5 +1271,106 @@ mod tests {
         assert!(split_script_sig(&[0x00, 0x01, 0x01, 2]).is_none());
         // Truncated push payload.
         assert!(split_script_sig(&[0x05, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn build_with_imported_key_spend_imported_coin() {
+        use crate::keys::imported::ImportedAccount;
+
+        // A WIF-only wallet (Fable F11): no keychain, one imported key.
+        let mut imported = ImportedAccount::new();
+        imported.ingest(&[0x42; 32], true).expect("ingest");
+        let pk = imported.keys().next().expect("key").public_key();
+        let in_script = p2pkh(&hash160(&pk.serialize()));
+        let input = SpendInput {
+            outpoint: outpoint(9),
+            value: 100_0000,
+            prev_script: in_script.clone(),
+            key_source: KeySource::Imported(Hash160::of(&pk.serialize())),
+        };
+        let outputs = vec![TxOut {
+            value: 99_0000,
+            script: in_script.clone(),
+        }];
+
+        // Without the imported account the key source is unavailable.
+        assert_eq!(
+            build_with(
+                std::slice::from_ref(&input),
+                &outputs,
+                Some(&regtest()),
+                None
+            ),
+            Err(BuildError::KeySourceUnavailable(0))
+        );
+        // With it: sign (no keychain needed at all) and re-verify.
+        let signed = build_with(&[input], &outputs, None, Some(&imported)).expect("build");
+        let prevouts = vec![PrevOut {
+            value: 100_0000,
+            script: in_script,
+        }];
+        verify_signed(&signed.tx, &prevouts).expect("verify");
+    }
+
+    #[test]
+    fn build_with_rejects_imported_key_that_cannot_spend_the_prevout() {
+        use crate::keys::imported::ImportedAccount;
+
+        let mut imported = ImportedAccount::new();
+        imported.ingest(&[0x7E; 32], true).expect("ingest");
+        let named = Hash160::of(
+            &imported
+                .keys()
+                .next()
+                .expect("key")
+                .public_key()
+                .serialize(),
+        );
+        let other = [0xC3u8; 20];
+        let input = SpendInput {
+            outpoint: outpoint(10),
+            value: 100_0000,
+            prev_script: p2pkh(&other),
+            key_source: KeySource::Imported(named),
+        };
+        let outputs = vec![TxOut {
+            value: 99_0000,
+            script: p2pkh(&other),
+        }];
+        // The named key's hash160 differs from the prev script's 20 hash
+        // bytes — signing it would produce an unspendable tx.
+        assert_eq!(
+            build_with(&[input], &outputs, None, Some(&imported)),
+            Err(BuildError::ImportedKeyDoesNotMatchScript {
+                index: 0,
+                pkh: named
+            })
+        );
+    }
+
+    #[test]
+    fn build_with_keypath_input_refuses_without_keychain() {
+        let kc = regtest();
+        let pk = kc.pubkey_at(0, false, 0).expect("leaf");
+        let script = p2pkh(&hash160(&pk.serialize()));
+        let input = SpendInput {
+            outpoint: outpoint(11),
+            value: 100_0000,
+            prev_script: script.clone(),
+            key_source: KeySource::KeyPath(KeyPath {
+                account: 0,
+                internal: false,
+                index: 0,
+            }),
+        };
+        let outputs = vec![TxOut {
+            value: 99_0000,
+            script,
+        }];
+        // A keychain leaf needs the keychain: a WIF-only wallet has none.
+        assert_eq!(
+            build_with(&[input], &outputs, None, None),
+            Err(BuildError::KeySourceUnavailable(0))
+        );
     }
 }

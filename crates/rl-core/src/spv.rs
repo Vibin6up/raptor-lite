@@ -46,7 +46,7 @@ use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProg
 use crate::broadcast::Broadcaster;
 use crate::events::EventBus;
 use crate::queries::map_balances;
-use crate::wallet_runtime::CoreRuntime;
+use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
@@ -2981,8 +2981,11 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
 }
 
 /// The production wallet-watch source: gap window (both chains) over the
-/// xpub's derived addresses (or the imported keys), plus every unspent
-/// outpoint in the ledger (PLAN §5.8).
+/// xpub's derived addresses, the imported keys' `addresses` rows (P4-B5-F1
+/// — written at restore and re-written by every unlock, so the set is the
+/// same locked or unlocked), plus every unspent outpoint in the ledger
+/// (PLAN §5.8). While the vault is unlocked, `rt.imported` adds the same
+/// imported hash160s too — `push` dedups by hash160.
 pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
     use rl_primitives::address::Address;
 
@@ -3022,6 +3025,21 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
     }
 
     if let Some(db) = rt.db.as_ref() {
+        // P4-B5-F1 decision 3: the imported keys' rows — `watch_set` reads
+        // them whether the vault is locked or not (the in-memory
+        // `rt.imported` above exists only while unlocked), so a locked
+        // wallet watches the same imported hash160s.
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT address FROM addresses WHERE account = ?1")
+            .map_err(|e| SpvError::Watch(e.to_string()))?;
+        let rows = stmt
+            .query_map([IMPORTED_ACCOUNT as i64], |r| r.get::<_, String>(0))
+            .map_err(|e| SpvError::Watch(e.to_string()))?;
+        for row in rows {
+            let s = row.map_err(|e| SpvError::Watch(e.to_string()))?;
+            push(&s)?;
+        }
         match Ledger::open(db.path(), rt.params) {
             Ok(l) => {
                 let utxos = l.utxos().map_err(|e| SpvError::Watch(e.to_string()))?;
