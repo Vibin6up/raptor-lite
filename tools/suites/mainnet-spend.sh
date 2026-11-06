@@ -74,7 +74,7 @@
 #      getassetdetailsbyid — on-chain facts from the trusted local node.
 #      With no asset held the step is SKIP, not FAIL;
 #   7. after a COMPLETED run the wallet file ($DATA_DIR/main/wallets/
-#      main.sqlite) is backed up to
+#      rl-test.sqlite, named after the wallet) is backed up to
 #      ~/.config/raptor-lite-tests/backups/rl-test-<stamp>.sqlite (chmod 600);
 #   8. prints one JSON line:
 #        {"recv_txid":…,"send_txid":…,…,"fees_sats":…,"future_txid":…,"future_mode":"fresh"|"resume"|"done","future_spend_txid":…,"future_topup_sats":…,"future_special_fee_sats":…,"assets":[{…}]}
@@ -133,8 +133,10 @@
 # moves funds (scenario S: the spend did not take the lock, the lock is not
 # a future tx, done and resume both set). S2 run 6 adds: the stub's history
 # filters by asset like rl-core (an asset tx only under --asset), and scenario
-# L checks that every asset wait reads it that way. It never touches the
-# network or a real wallet.
+# L checks that every asset wait reads it that way. S2 run 7 adds: the stub
+# names the wallet file after the wallet, like rl-core (rl-test.sqlite, not
+# main.sqlite), and scenario L checks the seeded rows land there. It never
+# touches the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
@@ -226,7 +228,8 @@ ENV_FILE="${RL_SPEND_ENV_FILE:-$HOME/.config/raptor-lite-tests/mainnet.env}"
 TESTS_DIR=$(dirname -- "$ENV_FILE")
 WORDS_FILE="$TESTS_DIR/$WALLET_NAME.words"
 BACKUP_DIR="$TESTS_DIR/backups"
-WALLET_DB="$DATA_DIR/main/wallets/main.sqlite"   # the wallet file (per-network layout)
+WALLET_DB="$DATA_DIR/main/wallets/$WALLET_NAME.sqlite"   # the wallet file: rl-core names it after the wallet
+                               # (wallet_runtime.rs, wallets_dir/<name>.sqlite; S2 run 7 met main.sqlite)
 POLL_SECS="${RL_SPEND_POLL_SECS:-5}"
 # P4-S1-F2: resume an earlier run's future lock (its 100 RTM special fee is
 # already burned); empty = fresh run. See the Env section above.
@@ -841,9 +844,11 @@ def main():
         # it there, and the end-of-run backup copies it. It is a real SQLite
         # DB carrying the asset_meta table (the rl-store v4 DDL, verbatim):
         # the suite's asset step seeds its verified row there.
+        # Named after the wallet, like rl-core (wallet_runtime.rs:
+        # wallets_dir/<name>.sqlite); S2 run 7 met the old main.sqlite.
         dbdir = os.path.join(data_dir, "main", "wallets")
         os.makedirs(dbdir, exist_ok=True)
-        conn = sqlite3.connect(os.path.join(dbdir, "main.sqlite"))
+        conn = sqlite3.connect(os.path.join(dbdir, (opt(rest, "--name") or "rl-test") + ".sqlite"))
         conn.execute(
             "CREATE TABLE IF NOT EXISTS asset_meta (\n"
             "    asset_id     TEXT    PRIMARY KEY,\n"
@@ -1192,7 +1197,7 @@ STUB_CLI_PY
             printf 'RL_TEST_WALLET=%s\nRL_TEST_PASSWORD=%s\nRL_TEST_XPUB=%s\nRL_TEST_BIRTH=%s\n' \
                 "$1" "$2" "$3" "$5" > "$4"
             mkdir -p "$6/main/wallets"
-            printf 'stub-wallet-db\n' > "$6/main/wallets/main.sqlite"
+            printf 'stub-wallet-db\n' > "$6/main/wallets/$1.sqlite"
         ) || fail_top "could not pre-seed env file $4"
     }
 
@@ -1511,7 +1516,7 @@ STUB_CLI_PY
         [ -n "$BACKUP_J" ]; check "J: the end-of-run wallet backup was written" $?
         if [ -n "$BACKUP_J" ]; then
             [ "$(stat -c %a "$BACKUP_J")" = "600" ]; check "J: the backup is mode 600" $?
-            cmp -s "$BACKUP_J" "$WORK/J-data/main/wallets/main.sqlite"; \
+            cmp -s "$BACKUP_J" "$WORK/J-data/main/wallets/$WALLET_NAME.sqlite"; \
                 check "J: the backup is the wallet file" $?
         fi
     else
@@ -1605,7 +1610,9 @@ STUB_CLI_PY
             '[.[] | select(.asset_id == "5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352")]
              | length == 1 and .[0].decimals == 8 and .[0].units == "0.12345678"' >/dev/null; \
             check "L: RAPTOR_LITE moved 0.12345678 units (all 8 decimals)" $?
-        python3 - "$WORK/L-data/main/wallets/main.sqlite" \
+        [ ! -e "$WORK/L-data/main/wallets/main.sqlite" ]; \
+            check "L: no stray main.sqlite (the wallet file is named after the wallet, S2 run 7)" $?
+        python3 - "$WORK/L-data/main/wallets/$WALLET_NAME.sqlite" \
             "$INODEZ_ID" 0 "$RAPTOR_LITE_ID" 8 <<'LDB'
 import sqlite3, sys
 db, i0, d0, i1, d1 = sys.argv[1:6]
