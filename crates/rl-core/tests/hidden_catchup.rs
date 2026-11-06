@@ -14,7 +14,7 @@
 //! - `tick` at +49 h keeps a hidden tx with unfetched heights;
 //! - a bad root is ignored (the height stays unfetched for retry);
 //! - an incoming tx is `Mined`;
-//! - a restart finds one 100 blocks back (session-start floor);
+//! - a restart finds one 100 blocks back (range from the stored first sight);
 //! - a normal tx makes no fetch;
 //! - each height is fetched once per session.
 //!
@@ -31,6 +31,14 @@
 //! - a height that's in both plans is fetched once;
 //! - a block that fails verification is ignored and retried;
 //! - a hidden asset payment (P2PKH prefix of an asset script) is found.
+//!
+//! P4-B1-F9 (an own hidden tx looked for from its first sight) bounds a
+//! restarted session's range by the row's stored `first_seen` (P4-S2 run 2:
+//! 90 min of 20 s syncs re-fetched the oldest ~20 blocks and never reached
+//! the own future's block):
+//! - a restart plans from the stored first sight (H), not from tip − 1440,
+//!   and the first pass books the tx mined at H+3;
+//! - a row with no usable first sight keeps planning from the floor.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -720,12 +728,18 @@ fn a_restart_finds_one_100_blocks_back() {
         peers: 2,
     })
     .unwrap();
+    // The relay happened when the tip stood at 5 — pin the row's
+    // first_seen to that block's time (the ledger would store wall
+    // seconds, outside the test's 2021 mocktime world).
+    pin_first_seen(rt_a.ledger().unwrap(), &incoming.txid(), T0 as i64 + 5);
     drop(rt_a);
 
     // Session B: a fresh process (no hidden_start — the first-sight tips
-    // are gone) opens the same ledger and chain dir; the floor is
-    // max(birthday, tip − 1440) (decision 2) → the tx 100 blocks back is
-    // in range.
+    // are gone) opens the same ledger and chain dir; the range starts at
+    // the row's stored first sight (P4-B1-F9 decision 2) less the
+    // 15-minute margin (P4-B1-R6). At this test's 1 s spacing the margin
+    // reaches back past the chain's start, so the session floor (0) stands
+    // → the tx 100 blocks back is in range.
     let ledger_b = Ledger::open(&_path, Params::REGTEST).unwrap();
     let (tx, _rx) = broadcast::channel::<Event>(16);
     let c = Arc::clone(&clock);
@@ -745,9 +759,14 @@ fn a_restart_finds_one_100_blocks_back() {
 
     let plan = rt_b.plan_hidden_catchup().unwrap();
     assert_eq!(
+        plan.heights.first().map(|(h, _)| *h),
+        Some(0),
+        "first sight (5) less the margin reaches the session floor (0)"
+    );
+    assert_eq!(
         plan.heights.len(),
         106,
-        "the session-start floor covers the 48 h window (here: the whole short chain)"
+        "the floor (0) to the restart tip covers the tx 100 blocks back"
     );
     let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
         .heights
@@ -1376,5 +1395,251 @@ fn an_asset_payment_via_the_p2pkh_prefix_is_found() {
         l.status_of(&asset_pay.txid()).unwrap(),
         Some(TxStatus::Confirmed),
         "booked at the stored height"
+    );
+}
+
+// ── P4-B1-F9: the range starts at the stored first sight ──────────────────
+
+/// Pin the row's `first_seen`: the ledger stores wall seconds at insert,
+/// while the test chain runs on the 2021 mocktime — on mainnet wall ≈ chain
+/// time and the row already carries the first-sight moment.
+fn pin_first_seen(l: &Ledger, txid: &Txid, first_seen: i64) {
+    l.db()
+        .conn()
+        .execute(
+            "UPDATE transactions SET first_seen = ?1 WHERE txid = ?2",
+            rusqlite::params![first_seen, txid.as_bytes().to_vec()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_restart_plans_from_the_stored_first_sight() {
+    // P4-S2 run 2 (mainnet): the own future registered at tip H was mined
+    // a few blocks later, but 90 min of `rl-cli sync --timeout 20s` never
+    // booked it — every restart replanned from tip − 1440 and each short
+    // sync fetched only the oldest ~20 blocks. The range must start at
+    // the row's first sight instead.
+    let h160 = Hash160::from_stored([9; 20]);
+    let funding = pay_tx(&h160, 1_000_000);
+    let future = future_tx(&h160, &funding, 900_000, 3, -1);
+    const H: u64 = 2000; // session 1's tip (the first sight)
+    const TIP: u64 = H + 200; // session 2's tip
+    let times: Vec<u32> = (0..=TIP).map(|i| T0 + i as u32).collect();
+    let mut extra: Vec<Vec<RawTx>> = vec![Vec::new(); (TIP + 1) as usize];
+    extra[(H - 1) as usize] = vec![funding.clone()];
+    extra[(H + 3) as usize] = vec![future.clone()]; // mined 3 blocks after first sight
+    let (dir, hashes, blocks) = make_chain("hc-first-sight", 0, &times, &extra);
+
+    // Session 1: the `cli future` process registers the own tx at tip H
+    // and dies before it confirms (the row persists as Unverified).
+    let (_path, ledger_a) = new_ledger("hc-first-sight-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone());
+    rt_a.on_event(SpvEvent::ScanTx {
+        tx: funding.clone(),
+        height: H - 1,
+        block_hash: hashes[(H - 1) as usize],
+    })
+    .unwrap();
+    rt_a.on_event(tip(H, hashes[H as usize])).unwrap();
+    rt_a.register_own(&future).unwrap();
+    pin_first_seen(rt_a.ledger().unwrap(), &future.txid(), T0 as i64 + H as i64);
+    drop(rt_a);
+
+    // Session 2: a fresh runtime on the same DB at tip H+200 (the
+    // hidden_start tips are gone). The range starts at the first sight
+    // less the 15-minute margin (P4-B1-R6): 900 blocks at this test's 1 s
+    // spacing, so H − 900 = 1100 — not at tip − 1440 (760 here).
+    let ledger_b = Ledger::open(&_path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone())
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+    rt_b.on_event(tip(TIP, hashes[TIP as usize])).unwrap();
+
+    let plan = rt_b.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights.first().map(|(h, _)| *h),
+        Some(H - 900),
+        "the range starts at the stored first sight less the margin, not at tip − 1440 ({})",
+        TIP.saturating_sub(1440)
+    );
+    assert_eq!(plan.heights.len(), (TIP - (H - 900) + 1) as usize);
+
+    // The first pass reaches the block that mined the tx and books it.
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, Some(blocks[*h as usize].clone())))
+        .collect();
+    let confirmed = rt_b.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        confirmed, 1,
+        "the tx mined at H+3 is found in the first pass"
+    );
+    let l = rt_b.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &future.txid());
+    assert_eq!(status, TxStatus::Confirmed, "booked Mined");
+    assert_eq!(
+        (height, bh),
+        (Some(H + 3), Some(hashes[(H + 3) as usize])),
+        "at its stored height and hash"
+    );
+    assert_eq!(
+        spent_by(l, &funding),
+        Some(future.txid()),
+        "the input stays spent"
+    );
+}
+
+#[test]
+fn a_row_without_a_first_seen_plans_from_the_floor() {
+    // A row with no usable first sight (first_seen 0 — the migration
+    // default) keeps planning from the session floor: nothing narrows the
+    // range.
+    let h160 = Hash160::from_stored([9; 20]);
+    let future = future_tx(&h160, &pay_tx(&h160, 1_000_000), 900_000, 3, -1);
+    const H: u64 = 2000;
+    const TIP: u64 = H + 200;
+    let times: Vec<u32> = (0..=TIP).map(|i| T0 + i as u32).collect();
+    let extra: Vec<Vec<RawTx>> = vec![Vec::new(); (TIP + 1) as usize];
+    let (dir, hashes, _blocks) = make_chain("hc-first-sight-0", 0, &times, &extra);
+
+    let (_path, ledger_a) = new_ledger("hc-first-sight-0-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone());
+    rt_a.on_event(tip(H, hashes[H as usize])).unwrap();
+    rt_a.register_own(&future).unwrap();
+    pin_first_seen(rt_a.ledger().unwrap(), &future.txid(), 0);
+    drop(rt_a);
+
+    let ledger_b = Ledger::open(&_path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone());
+    rt_b.on_event(tip(TIP, hashes[TIP as usize])).unwrap();
+
+    let plan = rt_b.plan_hidden_catchup().unwrap();
+    assert_eq!(
+        plan.heights.first().map(|(h, _)| *h),
+        Some(TIP - 1440),
+        "no usable first sight: the session floor stands"
+    );
+    assert_eq!(plan.heights.len(), 1441);
+}
+
+/// P4-B1-R6 repro: the chain's stamps lag the wallet clock. `first_seen`
+/// is a wall second stored on the wallet host; if that host runs a few
+/// minutes ahead of the dominant miners' clocks, several blocks mined
+/// AFTER first sight carry stamps at or below `first_seen`. The range
+/// ("newest stored header not newer than first_seen") then starts past
+/// the tx's block — even on a perfectly monotone, MTP-valid chain.
+#[test]
+fn a_tx_mined_while_the_chain_time_lags_first_seen_stays_covered() {
+    let h160 = Hash160::from_stored([9; 20]);
+    let funding = pay_tx(&h160, 1_000_000);
+    let future = future_tx(&h160, &funding, 900_000, 3, -1);
+    const H: u64 = 2000; // session 1's tip (the first sight)
+    const TIP: u64 = H + 200; // session 2's tip
+    // 90 s spacing, monotone: MTP-valid (each stamp > the 11-block median).
+    let times: Vec<u32> = (0..=TIP).map(|i| T0 + 90 * i as u32).collect();
+    let mut extra: Vec<Vec<RawTx>> = vec![Vec::new(); (TIP + 1) as usize];
+    extra[(H - 1) as usize] = vec![funding.clone()];
+    extra[(H + 3) as usize] = vec![future.clone()]; // tx mined 3 blocks after first sight
+    let (dir, hashes, blocks) = make_chain("hc-first-sight-lag", 0, &times, &extra);
+
+    // Session 1 registers the own tx at tip H. The wallet clock ran 450 s
+    // ahead of the chain stamps at that moment, so the stored first_seen
+    // (wall seconds) is 450 s NEWER than H's stamp.
+    let (_path, ledger_a) = new_ledger("hc-first-sight-lag-w", &h160);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone());
+    rt_a.on_event(SpvEvent::ScanTx {
+        tx: funding.clone(),
+        height: H - 1,
+        block_hash: hashes[(H - 1) as usize],
+    })
+    .unwrap();
+    rt_a.on_event(tip(H, hashes[H as usize])).unwrap();
+    rt_a.register_own(&future).unwrap();
+    pin_first_seen(
+        rt_a.ledger().unwrap(),
+        &future.txid(),
+        T0 as i64 + 90 * H as i64 + 450,
+    );
+    drop(rt_a);
+
+    // Session 2 at tip H+200.
+    let ledger_b = Ledger::open(&_path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone())
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+    rt_b.on_event(tip(TIP, hashes[TIP as usize])).unwrap();
+
+    let plan = rt_b.plan_hidden_catchup().unwrap();
+    let start = plan.heights.first().map(|(h, _)| *h);
+    assert!(
+        plan.heights.iter().any(|(h, _)| *h == H + 3),
+        "the range must cover the tx's block H+3 (its stamp is <= first_seen); plan starts at {start:?}, which is past it"
     );
 }

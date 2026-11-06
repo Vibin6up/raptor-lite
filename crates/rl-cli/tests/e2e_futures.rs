@@ -263,6 +263,19 @@ fn mine(n: i64) {
     xtask_ok(&["mine", &n.to_string()]);
 }
 
+/// Confirm the given txs with the harness `mine-tx` verb (P4-T5-F1): the
+/// miner drops a tx that is not IS-locked and younger than 600 s on the
+/// mocked clock (Core IsTxSafeForMining), so a tx the next assert needs
+/// mined is mined only once node0 holds its active lock. Prints the verb's
+/// path counts (lock wait / 3 s path / 601 s path) for the run log.
+fn mine_tx(txids: &[&str]) {
+    let verb: Vec<&str> = std::iter::once("mine-tx")
+        .chain(txids.iter().copied())
+        .collect();
+    let out = xtask_ok(&verb);
+    println!("  [mine-tx] {out}");
+}
+
 /// Wait until `txid` sits in node0's mempool. Wallet broadcasts travel
 /// P2P through the smartnodes while `mine` builds blocks on the
 /// controller — mining before propagation completes would leave the
@@ -548,8 +561,18 @@ fn import_wallet(dir: &str) {
 }
 
 /// `fund ADDR AMT` (faucet send; waits for the InstantSend lock).
-fn fund(addr: &str, rtm: &str) {
-    xtask_ok(&["fund", addr, rtm]);
+fn fund(addr: &str, rtm: &str) -> String {
+    let out = xtask_ok(&["fund", addr, rtm]);
+    // The verb prints "fund ok txid=<txid> instantlock=<bool>"; the txid is
+    // what a must-mine confirming mine_tx (P4-T5-F1) needs.
+    let txid = out
+        .lines()
+        .find(|l| l.starts_with("fund ok"))
+        .and_then(|l| l.split_whitespace().find_map(|t| t.strip_prefix("txid=")))
+        .unwrap_or_else(|| panic!("fund stdout carries no txid: {out}"))
+        .to_string();
+    assert_eq!(txid.len(), 64, "fund txid is not 64 chars: {out}");
+    txid
 }
 
 /// `future send` with `--yes --json` → the broadcast txid. Asserts the
@@ -835,7 +858,10 @@ fn mine_and_sync(n: i64, dir_a: Option<&str>, dir_b: Option<&str>, endpoints: &s
 fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &str) {
     let (txid, _fee) = future_send(nodes, dir_a, addr_b, FUTURE_SATS, &["--after-time", "600"]);
     wait_mempool(nodes, &txid, "the S2 future send");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    // The future must be confirmed at the tip (P4-T5-F1): mine it only once
+    // node0 holds its IS lock.
+    mine_tx(&[&txid]);
+    sync(dir_a, endpoints);
 
     // NODE side (its mocked clock has not advanced 600 s past the
     // confirmed block): the spend is rejected — naming the reason.
@@ -857,10 +883,10 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &st
             .is_some_and(|m| m.iter().any(|t| t.as_str() == Some(&spent_txid))),
         "accepted spend {spent_txid} must sit in the mempool: {mempool}"
     );
-    // Faucet-local spend: IS-lock it before the confirming mine
-    // (mining policy: locked, or 10 min old).
-    wait_islock(nodes, &spent_txid, "the S2 accepted spend");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    // Confirm the spend: mine-tx holds its IS lock before mining (mining
+    // policy: locked, or 10 min old — P4-T5-F1).
+    mine_tx(&[&spent_txid]);
+    sync(dir_a, endpoints);
 }
 
 /// Decision 1 (+4) — the blocks path: `--after-blocks 3`. Premature
@@ -891,7 +917,10 @@ fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &st
 fn scenario_1_blocks(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &str) {
     let (txid, _fee) = future_send(nodes, dir_a, addr_b, FUTURE_SATS, &["--after-blocks", "3"]);
     wait_mempool(nodes, &txid, "the S1 future send");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    // The future must be confirmed at the tip (P4-T5-F1): mine it only once
+    // node0 holds its IS lock.
+    mine_tx(&[&txid]);
+    sync(dir_a, endpoints);
 
     // Confirmed at the tip (tip − H = 0): spendHeight − H = 1 < 3 —
     // the node rejects the premature spend.
@@ -915,10 +944,10 @@ fn scenario_1_blocks(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &str)
             .is_some_and(|m| m.iter().any(|t| t.as_str() == Some(&spent_txid))),
         "accepted spend {spent_txid} must sit in the mempool: {mempool}"
     );
-    // Faucet-local spend: IS-lock it before the confirming mine
-    // (mining policy: locked, or 10 min old).
-    wait_islock(nodes, &spent_txid, "the S1 accepted spend");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    // Confirm the spend: mine-tx holds its IS lock before mining (mining
+    // policy: locked, or 10 min old — P4-T5-F1).
+    mine_tx(&[&spent_txid]);
+    sync(dir_a, endpoints);
 }
 
 /// Decision 3 — receiving a future: the faucet node sends one to
@@ -938,13 +967,10 @@ fn scenario_3_receive(nodes: &[Node], addr_b: &str) {
         .as_str()
         .map(String::from)
         .unwrap_or_else(|| panic!("faucet future sendtoaddress returned no txid: {v}"));
-    // Faucet-local broadcast: IS-lock it before the confirming mine
-    // (mining policy: locked, or 10 min old).
-    wait_islock(nodes, &txid, "the S3 future sendtoaddress");
-
-    // Confirm it (depth 0): the node rejects the premature spend
-    // (spendHeight − H = 1 < 2)…
-    mine(1);
+    // Confirm it once node0 holds its IS lock (mining policy: locked, or
+    // 10 min old — P4-T5-F1); depth 0: the node rejects the premature
+    // spend (spendHeight − H = 1 < 2)…
+    mine_tx(&[&txid]);
     // The wallet puts the change output first: find the 5 RTM future
     // by its value, not by a fixed index.
     let vout = vout_of_value(nodes, &txid, FAUCET_FUTURE_SATS);
@@ -964,10 +990,9 @@ fn scenario_3_receive(nodes: &[Node], addr_b: &str) {
             .is_some_and(|m| m.iter().any(|t| t.as_str() == Some(&spent_txid))),
         "accepted spend {spent_txid} must sit in the mempool: {mempool}"
     );
-    // Faucet-local spend: IS-lock it before the confirming mine
-    // (mining policy: locked, or 10 min old).
-    wait_islock(nodes, &spent_txid, "the S3 accepted spend");
-    mine(1);
+    // Confirm the spend: mine-tx holds its IS lock before mining (mining
+    // policy: locked, or 10 min old — P4-T5-F1).
+    mine_tx(&[&spent_txid]);
 }
 
 /// Decision 2 — the wallet-side proof, BLOCKS path (P4-B1-F5E finishes
@@ -1001,7 +1026,9 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
         &["--after-blocks", "3"],
     );
     wait_mempool(nodes, &txid, "the S4 future send");
-    mine(1);
+    // The future must be confirmed at the tip (P4-T5-F1): mine it only once
+    // node0 holds its IS lock.
+    mine_tx(&[&txid]);
     sync(dir_a, endpoints);
 
     // The sync loop's hidden-tx catch-up (P4-B1-F5) fetched the full
@@ -1159,10 +1186,10 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
         .expect("the mature send returns a txid")
         .to_string();
     wait_mempool(nodes, &spend_txid, "the S4 mature spend");
-    // Wallet broadcast: IS-lock it before the confirming mine (mining
-    // policy: locked, or 10 min old).
-    wait_islock(nodes, &spend_txid, "the S4 mature spend");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    // Confirm the spend: mine-tx holds its IS lock before mining (mining
+    // policy: locked, or 10 min old — P4-T5-F1).
+    mine_tx(&[&spend_txid]);
+    sync(dir_a, endpoints);
 }
 
 /// Decision 4 (P4-B1-F2, finished by P4-B1-F5E) — the wallet-side TIME
@@ -1200,8 +1227,9 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // to ~5 RTM of change. S5 needs 10 RTM of its own, so top A up
     // again before the time-path proof.
     let fund_addr = receive(dir_a);
-    fund(&fund_addr, FUND_RTM);
-    mine(1);
+    let fund_txid = fund(&fund_addr, FUND_RTM);
+    // The top-up must be confirmed before the send (P4-T5-F1).
+    mine_tx(&[&fund_txid]);
     sync(dir_a, endpoints);
     assert!(
         balance_field(dir_a, "confirmed_sats") >= FUND_RTM.parse::<u64>().unwrap() * 100_000_000,
@@ -1224,7 +1252,9 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
         &["--after-time", "600"],
     );
     wait_mempool(nodes, &txid, "the S5 time future");
-    mine(1);
+    // The future must be confirmed at the tip (P4-T5-F1): mine it only once
+    // node0 holds its IS lock.
+    mine_tx(&[&txid]);
     sync(dir_a, endpoints);
     let h = node_tip(nodes);
 
@@ -1392,13 +1422,15 @@ fn scenario_6_offline_receive(nodes: &[Node], dir_a: &str, addr_a: &str, endpoin
         .as_str()
         .map(String::from)
         .unwrap_or_else(|| panic!("S6 future sendtoaddress returned no txid: {v}"));
-    // Faucet-local broadcast: IS-lock it before the confirming mine
-    // (mining policy: locked, or 10 min old).
+    // …and two blocks confirm it while A is offline: the first mines the
+    // future, the second is padding — mined at h = tip0 + 1, the tip is
+    // now tip0 + 2. The exact 2-block offline window requires the future
+    // in the FIRST block, so hold its IS lock here (a cold quorum may
+    // sign slowly) and let mine_tx's single confirming block be
+    // deterministic (P4-T5-F1).
     wait_islock(nodes, &txid, "the S6 future sendtoaddress");
-
-    // …and two blocks confirm it while A is offline: mined at
-    // h = tip0 + 1, the tip is now tip0 + 2.
-    mine(2);
+    mine_tx(&[&txid]);
+    mine(1);
 
     // A comes back: ONE sync. The 2-block gap fits in the catch-up
     // window, so both blocks arrive in full and the hidden future is
@@ -1526,10 +1558,10 @@ fn scenario_6_offline_receive(nodes: &[Node], dir_a: &str, addr_a: &str, endpoin
         .expect("the mature S6 send returns a txid")
         .to_string();
     wait_mempool(nodes, &spend_txid, "the S6 mature spend");
-    // Wallet broadcast: IS-lock it before the confirming mine (mining
-    // policy: locked, or 10 min old).
-    wait_islock(nodes, &spend_txid, "the S6 mature spend");
-    mine_and_sync(1, Some(dir_a), None, endpoints);
+    // Confirm the spend: mine-tx holds its IS lock before mining (mining
+    // policy: locked, or 10 min old — P4-T5-F1).
+    mine_tx(&[&spend_txid]);
+    sync(dir_a, endpoints);
 }
 
 // ---------------------------------------------------------------------------
@@ -1602,9 +1634,11 @@ fn e2e_futures_scenarios() {
     // by the faucet.
     // `fund` only lands the tx in the mempool (IS-locked, unconfirmed), and
     // `top_up_faucet` may have mined nothing (faucet already topped up) — so
-    // mine explicitly to confirm the funding before the sync below.
-    fund(&addr_a, FUND_RTM);
-    mine(2);
+    // mine explicitly to confirm the funding before the sync below (the
+    // funding tx must land: P4-T5-F1).
+    let fund_txid = fund(&addr_a, FUND_RTM);
+    mine_tx(&[&fund_txid]);
+    mine(1);
     sync(&dir_a, &endpoints);
     assert!(
         balance_field(&dir_a, "confirmed_sats") >= FUND_RTM.parse::<u64>().unwrap() * 100_000_000,

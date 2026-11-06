@@ -59,6 +59,16 @@ pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 /// the max of the two floors).
 const OWN_HIDDEN_WINDOW_BLOCKS: u64 = 1_440;
 
+/// P4-B1-R6 finding 1: how far before an own hidden tx's stored
+/// `first_seen` its range starts (15 min). `first_seen` is a wall second on
+/// the wallet host, and block stamps are the miners' clocks: a host a few
+/// minutes ahead of the miners, or an MTP-legal stale stamp (Core enforces
+/// only `nTime > MTP(prev)`, about 5 blocks), puts blocks mined AFTER the
+/// first sight at or below `first_seen`. Resolving `first_seen` itself would
+/// then start the range past the tx's block, and a restarted session would
+/// never find it. Starting a few blocks early costs a few fetches.
+const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
+
 /// P4-B1-F6 decision 1: the full-block catch-up window — 360 blocks
 /// (twelve hours of 2-minute blocks). A wallet that was offline while a
 /// future or asset mint paid it never sees the payment: no filtered block
@@ -1380,8 +1390,10 @@ impl SpvRuntime {
 
     /// Resolve a persisted `birthday` (unix seconds) to a height: the
     /// highest stored header whose `time ≤ birthday`. Binary search over
-    /// `[base ..= tip]` — block times are monotone non-decreasing per
-    /// Core's median-time-past rule (`CheckBlockHeader`). Returns `None`
+    /// `[base ..= tip]`. Block times are NOT strictly monotone: Core only
+    /// enforces `nTime > MTP(prev)` (P4-B1-R6 finding 2), but the search
+    /// never returns a header newer than `birthday`, so a dip can only make
+    /// it under-estimate (an earlier start, never a skipped block). Returns `None`
     /// when there is no chain dir / store, or no header predates the
     /// birthday (the caller falls through the priority chain).
     fn birthday_height(&self, birthday: u64) -> Option<u64> {
@@ -1959,6 +1971,49 @@ impl SpvRuntime {
         }
     }
 
+    /// P4-B1-F9 decision 2: the range start for a waiting hidden tx NOT
+    /// seen this session (`hidden_start` has no entry for it): the wallet
+    /// floor or the tx's first sight, whichever is higher. A tx cannot be
+    /// mined before it was first seen, so the row's stored `first_seen`
+    /// (unix seconds, resolved like [`Self::birthday_height`]: the newest
+    /// stored header not newer than it) may start the range well past the
+    /// 48 h window — otherwise every restart replans from `tip − 1440`
+    /// and a short sync re-fetches the oldest ~20 blocks forever (P4-S2
+    /// run 2: 90 min of 20 s syncs never reached the own future's block).
+    /// The start sits [`FIRST_SIGHT_MARGIN_SECS`] before the first sight
+    /// (P4-B1-R6). With no usable first sight — no row, `first_seen` 0 (the
+    /// migration default), or no stored header old enough — the floor stands.
+    fn first_sight_start(&self, tip: u64, id: &Txid) -> u64 {
+        let floor = self.hidden_floor(tip);
+        let Some(ledger) = self.ledger.as_ref() else {
+            return floor;
+        };
+        let Ok(first_seen) = ledger
+            .db()
+            .conn()
+            .query_row(
+                "SELECT first_seen FROM transactions WHERE txid = ?1",
+                params![id.as_bytes().to_vec()],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()
+        else {
+            // The row was just read by `waiting_hidden`, so a failure here
+            // is a hard DB error, not a missing row: the floor stands.
+            eprintln!("hidden-catchup: first-sight lookup failed; using the wallet floor");
+            return floor;
+        };
+        let Some(first_seen) = first_seen.flatten().filter(|&f| f > 0) else {
+            return floor; // no usable first sight stored
+        };
+        // The margin covers host-vs-miner clock skew and stale stamps
+        // (see FIRST_SIGHT_MARGIN_SECS): never start past the tx's block.
+        match self.birthday_height((first_seen as u64).saturating_sub(FIRST_SIGHT_MARGIN_SECS)) {
+            Some(h) => floor.max(h),
+            None => floor,
+        }
+    }
+
     /// P4-B1-F5 decision 4: an own tx is protected from the 48 h drop
     /// while it is hidden and some height between its start (or the
     /// session floor) and the tip is still unfetched.
@@ -2036,12 +2091,15 @@ impl SpvRuntime {
             for (id, _tx) in &waiting {
                 let start = match self.hidden_start.get(id) {
                     Some(&s) => s,
-                    None => self.hidden_floor(self.tip.height),
+                    // Seen before this session: its stored first sight may
+                    // bound the range tighter than the wallet floor — a tx
+                    // cannot be mined before it was first seen.
+                    None => self.first_sight_start(self.tip.height, id),
                 };
                 // seen this session: it was NOT mined at or below its
                 // first-sight tip, so its range starts there; seen before
-                // this session: only the wallet window can still contain
-                // its confirmation.
+                // this session: from the wallet floor or its first sight,
+                // whichever is higher.
                 froms.push(start);
             }
             let from = froms.into_iter().min().unwrap_or(0);

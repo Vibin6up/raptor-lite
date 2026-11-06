@@ -201,6 +201,20 @@ fn mine(n: i64) {
     xtask_ok(&["mine", &n.to_string()]);
 }
 
+/// Confirm the given txs with the harness `mine-tx` verb (P4-T5-F1): the
+/// miner drops a tx that is not IS-locked and younger than 600 s on the
+/// mocked clock (Core IsTxSafeForMining), so a tx the next assert needs
+/// mined is mined only once node0 holds its active lock (or the verb's 3 s
+/// / 601 s age paths carry it — mainnet mode never IS-locks). Prints the
+/// verb's path counts (lock wait / 3 s path / 601 s path) for the run log.
+fn mine_tx(txids: &[&str]) {
+    let verb: Vec<&str> = std::iter::once("mine-tx")
+        .chain(txids.iter().copied())
+        .collect();
+    let out = xtask_ok(&verb);
+    println!("  [mine-tx] {out}");
+}
+
 /// Settle the harness: bring its ChainLock up to the tip (the `settle` verb
 /// advances the mocked clock + mines a batch until `getbestchainlock` reaches
 /// `getblockcount`; a no-op when the tip is already chainlocked). Unlike
@@ -578,7 +592,10 @@ fn scenario_1_full_mode(dir: &str, endpoints: &str) {
         "10 RTM credit"
     );
 
-    mine(1);
+    // The fund tx must land: mine it only once node0 holds its IS lock
+    // (P4-T5-F1) — the fund verb already waited for the lock, so this
+    // returns at the first poll.
+    mine_tx(&[&txid]);
     sync(dir, endpoints);
     let row = row_for(dir, &txid);
     assert_eq!(
@@ -615,9 +632,10 @@ fn scenario_2_mainnet(dir: &str, endpoints: &str) {
     );
 
     // A non-IS-locked tx only mines once it is 600 s old on the mocked
-    // clock: age it, then confirm in one block.
+    // clock: age it, then confirm in one block (the fund tx must land —
+    // P4-T5-F1; here the lock wait times out and the age path carries it).
     mocktime(700);
-    mine(1);
+    mine_tx(&[&txid]);
     sync(dir, endpoints);
     assert_eq!(row_status(dir, &txid), "confirmed");
 
@@ -700,9 +718,10 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
         "the sent tx must still be known after the next sync (ledger OwnBroadcast row)"
     );
 
-    // Age past the 600 s rule (no IS lock in mainnet mode), then mine it.
+    // Age past the 600 s rule (no IS lock in mainnet mode), then mine it
+    // (the spend tx must land — P4-T5-F1; the age path carries it).
     mocktime(700);
-    mine(1);
+    mine_tx(&[&txid]);
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
@@ -771,9 +790,10 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
         .to_string();
     let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
 
-    // Mainnet mode: a non-IS-locked tx mines once it is 600 s old.
+    // Mainnet mode: a non-IS-locked tx mines once it is 600 s old (the
+    // fresh spend must land — P4-T5-F1; the age path carries it).
     mocktime(700);
-    mine(1);
+    mine_tx(&[&txid]);
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
@@ -943,9 +963,10 @@ fn scenario_5_send_without_connect(dir: &str, nodes: &[Node], endpoints: &str) {
         "our tx {txid} must be in the node mempool: {mempool}"
     );
 
-    // Same tail as scenario 3: age past the 600 s rule, mine, confirm.
+    // Same tail as scenario 3: age past the 600 s rule, mine, confirm
+    // (the broadcast spend must land — P4-T5-F1; the age path carries it).
     mocktime(700);
-    mine(1);
+    mine_tx(&[&txid]);
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
