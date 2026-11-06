@@ -195,6 +195,19 @@ fn mine(n: i64) {
     xtask_ok(&["mine", &n.to_string()]);
 }
 
+/// Confirm the given txs with the harness `mine-tx` verb (P4-T5-F1): the
+/// miner drops a tx that is not IS-locked and younger than 600 s on the
+/// mocked clock (Core IsTxSafeForMining), so a tx the next assert needs
+/// mined is mined only once node0 holds its active lock. Prints the verb's
+/// path counts (lock wait / 3 s path / 601 s path) for the run log.
+fn mine_tx(txids: &[&str]) {
+    let verb: Vec<&str> = std::iter::once("mine-tx")
+        .chain(txids.iter().copied())
+        .collect();
+    let out = xtask_ok(&verb);
+    println!("  [mine-tx] {out}");
+}
+
 // ---------------------------------------------------------------------------
 // CLI plumbing (mirrors e2e_regtest.rs)
 
@@ -777,7 +790,9 @@ fn e2e_assets_flow() {
         .as_str()
         .unwrap_or_else(|| panic!("asset send json: {}", String::from_utf8_lossy(&out.stdout)))
         .to_string();
-    mine(1);
+    // The send tx must land: mine it only once node0 holds its IS lock
+    // (P4-T5-F1) — a plain mine(1) races the lock's verification.
+    mine_tx(&[&fungible_txid]);
     sync(dir, &endpoints);
     let assets = assets_list(dir);
     let fungible = assets
@@ -810,7 +825,9 @@ fn e2e_assets_flow() {
         .as_str()
         .unwrap_or_else(|| panic!("asset send json: {}", String::from_utf8_lossy(&out.stdout)))
         .to_string();
-    mine(1);
+    // The send tx must land: mine it only once node0 holds its IS lock
+    // (P4-T5-F1) — a plain mine(1) races the lock's verification.
+    mine_tx(&[&unique_txid]);
     sync(dir, &endpoints);
     let assets = assets_list(dir);
     let unique = assets
