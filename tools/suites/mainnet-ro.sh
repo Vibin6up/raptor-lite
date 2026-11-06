@@ -36,6 +36,32 @@
 #                  < 60 s budget always enforced.
 #   7. bloom       records the bloom privacy stats of the section-6 scan
 #                  (no threshold — record only).
+#   8. fast_restore  PLAN §5.11 oracle mode, timed (P4-A1-4): for the test
+#                  wallet's xpub (when P3-B5-1's env file names one), run
+#                  `rl-cli restore --fast` (watch-only, the verified-Electrum
+#                  fast path from P4-A1-3) on a fresh temp dir, full history
+#                  (scan_from 1). Its balance and history must equal the
+#                  section-6 P2P scan of the same xpub in the same run (the
+#                  birthday restore's report). Each restore is timed; the
+#                  PLAN §2.3 < 30 s budget is ENFORCED only under --nightly,
+#                  as for the P2P full-history budget. Disagreement is a
+#                  FAIL (PLAN §5.11 oracle mode): both views are printed.
+#                  The watch-set (corpus) addresses cannot be restored
+#                  watch-only in v0: rl-cli restore has no bare-address
+#                  source (WIF/words/xpub/dump file; dump `script=1` lines
+#                  are parsed then dropped — v0 has no P2SH — and the corpus
+#                  addresses are native P2PKH). That is a recorded note
+#                  inside the section, never a section-level outcome.
+#
+# Flags: --nightly (or NIGHTLY=1) enforces the 10-minute full-history and
+# 30-second fast-restore budgets; --selftest runs the fast_restore section
+# against a stub rl-cli (python3, no network) and exits; --dry-run prints
+# the plan and exits 0 (no builds, no network); --only NAME runs just the
+# the named section plus its prerequisites (bloom needs the section-6 scan
+# report and fast_restore needs the section-6 birthday P2P reference, so
+# --only fast_restore / --only bloom run watch first; under --only
+# fast_restore the watch section skips the full-history corpus walk and
+# runs its birthday sub-run alone).
 #
 # Thresholds are PLAN constants, NOT worker-tunable (P2-A5-3): the recorded
 # A5-2 acceptance numbers (newest->tip synced at 23.8 s, tip 1,462,026,
@@ -81,19 +107,55 @@
 #      NIGHTLY=1    equivalent to the `--nightly` arg (the xtask suite hook
 #                   forwards no arguments): enforce the watch section's
 #                   10-minute full-history budget (PLAN §2.3).
+#      RL_TEST_ENV_FILE  override the test-wallet env file location (default
+#                   ~/.config/raptor-lite-tests/mainnet.env); --selftest
+#                   points it at a fixture.
 
 set -u
 
-# --nightly (or NIGHTLY=1): enforce the watch section's 10-minute
-# full-history budget. The xtask suite hook forwards no arguments, so the
-# env form is how a nightly profile would flip it; a direct
-# `sh tools/suites/mainnet-ro.sh --nightly` works too.
-NIGHTLY="${NIGHTLY:-0}"
-for _arg in "$@"; do
-    [ "$_arg" = "--nightly" ] && NIGHTLY=1
-done
-
 SUITE="mainnet-ro"
+
+fail_top() {
+    printf '%s: FAIL — %s\n' "$SUITE" "$1" >&2
+    exit 1
+}
+
+# --nightly (or NIGHTLY=1): enforce the watch section's 10-minute
+# full-history budget AND the fast_restore section's 30-second budget.
+# The xtask suite hook forwards no arguments, so the env form is how a
+# nightly profile would flip it; a direct `sh tools/suites/mainnet-ro.sh
+# --nightly` works too. --selftest / --dry-run / --only NAME are direct
+# invocations only (see the Flags note up top).
+NIGHTLY="${NIGHTLY:-0}"
+SELFTEST=0
+DRYRUN=0
+ONLY=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --nightly) NIGHTLY=1 ;;
+        --selftest) SELFTEST=1 ;;
+        --dry-run) DRYRUN=1 ;;
+        --only)
+            [ $# -ge 2 ] || fail_top "--only needs a section name"
+            ONLY=$2
+            shift
+            ;;
+        *) fail_top "unknown argument '$1' (--nightly, --selftest, --dry-run, --only NAME)" ;;
+    esac
+    shift
+done
+case "$ONLY" in
+    '' | p2p | sync | checkpoints | sml | chainlock | watch | bloom | fast_restore) : ;;
+    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, watch, bloom, fast_restore)" ;;
+esac
+
+# --only fast_restore needs only the section-6 birthday P2P reference
+# (birth.out), not the ~40-min full-history corpus walk — the watch
+# section then runs its birthday sub-run alone (WATCH_CORPUS=0). The full
+# suite and --only watch / --only bloom keep the walk.
+WATCH_CORPUS=1
+[ "$ONLY" = fast_restore ] && WATCH_CORPUS=0
+
 PORT=10226
 
 # --- PLAN constants (assertions) -------------------------------------------
@@ -113,11 +175,17 @@ WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
 WATCH_ATTEMPTS=1     # one attempt (the probe itself retries x1 -> x2); more
                      # attempts only if ElectrumX is down (operator 2026-11-01)
 WATCH_BUDGET_MS=600000  # PLAN §2.3: full-history restore < 10 min (--nightly only)
+FAST_BUDGET_MS="${FAST_BUDGET_MS:-30000}"  # PLAN §2.3: full-history restore,
+                                           # Electrum on < 30 s (--nightly only).
+                                           # The env default exists only so
+                                           # --selftest can shrink it; real
+                                           # runs (and the xtask hook) never set
+                                           # FAST_BUDGET_MS.
 BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (always enforced)
 BIRTH_GAP=20           # xpub derivation gap for the birthday restore
 ELECTRUM_X1="x1.raptoreum.com:50001"  # scan_probe's default oracle
 ELECTRUM_X2="x2.raptoreum.com:50001"  # scan_probe's fallback oracle
-TEST_ENV="$HOME/.config/raptor-lite-tests/mainnet.env"  # P3-B5-1 (chmod 600)
+TEST_ENV="${RL_TEST_ENV_FILE:-$HOME/.config/raptor-lite-tests/mainnet.env}"  # P3-B5-1 (chmod 600)
 
 SEEDS_JSON=crates/rl-p2p/seeds/mainnet.json
 CKPT_JSON=crates/rl-spv/checkpoints_mainnet.json
@@ -127,17 +195,34 @@ BIN_SML=target/debug/sml_probe
 BIN_CL=target/debug/cl_probe
 BIN_SCAN=target/release/scan_probe   # watch/bloom run RELEASE (PLAN §2.3 budget
                                      # is meaningless on a debug binary)
+BIN_RLCLI=target/debug/rl-cli        # fast_restore times the real CLI (PLAN §2.3)
 
 RPC_URL="${RL_RPC_URL:-http://127.0.0.1:18776}"
 RPC_COOKIE="${RL_RPC_COOKIE:-$HOME/.cache/raptor-lite/p0-04-node/.cookie}"
 RPC_URL=${RPC_URL%/}   # the node answers JSON-RPC on the root path only
 
-# --- helpers ----------------------------------------------------------------
+# --- dry-run: print the plan, build nothing, touch no network ---------------
 
-fail_top() {
-    printf '%s: FAIL — %s\n' "$SUITE" "$1" >&2
-    exit 1
-}
+if [ "$DRYRUN" = 1 ]; then
+    printf '%s: dry-run — the plan (nothing built, nothing run, no network):\n' "$SUITE"
+    printf '  1. p2p         %s --seeds %s --min %s --timeout-ms %s\n' \
+        "$BIN_P2P" "$SEEDS_JSON" "$P2P_MIN" "$P2P_BUDGET_MS"
+    printf '  2. sync        %s --seeds %s --checkpoint newest (fresh temp dir; budget %s ms)\n' \
+        "$BIN_SYNC" "$SEEDS_JSON" "$SYNC_BUDGET_MS"
+    printf '  3. checkpoints %s cross-checked against the local Core node at %s\n' \
+        "$CKPT_JSON" "$RPC_URL"
+    printf '  4. sml         %s --seeds %s\n' "$BIN_SML" "$SEEDS_JSON"
+    printf '  5. chainlock   %s --chain mainnet --oracle %s\n' "$BIN_CL" "${RPC_URL#http://}"
+    printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (budget %s ms, enforced under --nightly)\n' \
+        "$BIN_SCAN" "$WATCH_FROM" "$WATCH_BUDGET_MS"
+    printf '  7. bloom       reads the section-6 report (record only)\n'
+    printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (budget %s ms, enforced under --nightly); balance+history must equal the section-6 P2P scan\n' \
+        "$BIN_RLCLI" "$TEST_ENV" "$FAST_BUDGET_MS"
+    printf '%s: dry-run — done\n' "$SUITE"
+    exit 0
+fi
+
+# --- helpers ----------------------------------------------------------------
 
 # One-line JSON summary for a finished section.
 #   $1 = section name, $2 = PASS|SKIP|FAIL, $3 = extra JSON fields (no braces)
@@ -194,22 +279,26 @@ fi
 printf '%s: %s seed(s) from %s, all on port %s\n' "$SUITE" "$SEED_COUNT" "$SEEDS_JSON" "$PORT"
 
 # --- build the probe binaries ------------------------------------------------
-# One debug build covers p2p/sync/sml/cl (fast sections); scan_probe is
-# built RELEASE because the watch section measures the PLAN §2.3 full-history
-# budget, which a debug binary cannot answer.
+# One debug build covers p2p/sync/sml/cl + rl-cli (the fast sections);
+# scan_probe is built RELEASE because the watch section measures the PLAN
+# §2.3 full-history budget, which a debug binary cannot answer. --selftest
+# uses a stub rl-cli and builds nothing.
 
-printf '%s: building p2p_probe, sync_probe, sml_probe, cl_probe (cargo build) + scan_probe (release)\n' "$SUITE"
-if ! cargo build -p rl-p2p -p rl-spv; then
-    fail_top "probe build failed (cargo build -p rl-p2p -p rl-spv)"
+if [ "$SELFTEST" != 1 ]; then
+    printf '%s: building p2p_probe, sync_probe, sml_probe, cl_probe, rl-cli (cargo build) + scan_probe (release)\n' "$SUITE"
+    if ! cargo build -p rl-p2p -p rl-spv -p rl-cli; then
+        fail_top "probe build failed (cargo build -p rl-p2p -p rl-spv -p rl-cli)"
+    fi
+    if ! cargo build --release -p rl-spv --bin scan_probe; then
+        fail_top "release scan_probe build failed (cargo build --release -p rl-spv --bin scan_probe)"
+    fi
+    [ -x "$BIN_P2P" ] || fail_top "$BIN_P2P missing after build"
+    [ -x "$BIN_SYNC" ] || fail_top "$BIN_SYNC missing after build"
+    [ -x "$BIN_SML" ] || fail_top "$BIN_SML missing after build"
+    [ -x "$BIN_CL" ] || fail_top "$BIN_CL missing after build"
+    [ -x "$BIN_SCAN" ] || fail_top "$BIN_SCAN missing after build"
+    [ -x "$BIN_RLCLI" ] || fail_top "$BIN_RLCLI missing after build"
 fi
-if ! cargo build --release -p rl-spv --bin scan_probe; then
-    fail_top "release scan_probe build failed (cargo build --release -p rl-spv --bin scan_probe)"
-fi
-[ -x "$BIN_P2P" ] || fail_top "$BIN_P2P missing after build"
-[ -x "$BIN_SYNC" ] || fail_top "$BIN_SYNC missing after build"
-[ -x "$BIN_SML" ] || fail_top "$BIN_SML missing after build"
-[ -x "$BIN_CL" ] || fail_top "$BIN_CL missing after build"
-[ -x "$BIN_SCAN" ] || fail_top "$BIN_SCAN missing after build"
 
 RC=0
 
@@ -590,104 +679,122 @@ date_to_height() {
 }
 
 section_watch() {
+    if [ "$WATCH_CORPUS" = 1 ]; then
     printf '%s: watch: scan_probe --watch test-vectors/mainnet/watch.json over full history (--from %s)\n' \
-        "$SUITE" "$WATCH_FROM"
-    if [ "$NIGHTLY" = "1" ]; then
-        printf '%s: watch: PLAN §2.3 full-history budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$WATCH_BUDGET_MS"
-    else
+        "$SUITE" "$WATCH_FROM"    
+    if [ "$NIGHTLY" = "1" ]; then    
+        printf '%s: watch: PLAN §2.3 full-history budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$WATCH_BUDGET_MS"    
+    else    
         printf '%s: watch: wall time recorded; PLAN §2.3 budget %s ms enforced only under --nightly\n' \
-            "$SUITE" "$WATCH_BUDGET_MS"
-    fi
+            "$SUITE" "$WATCH_BUDGET_MS"    
+    fi    
 
-    CORPUS_ADS=$(jq '.addresses | length' test-vectors/mainnet/watch.json 2>/dev/null)
-    case "$CORPUS_ADS" in
-        ''|*[!0-9]*) fail_top "cannot read the watch corpus (test-vectors/mainnet/watch.json)" ;;
-    esac
+    CORPUS_ADS=$(jq '.addresses | length' test-vectors/mainnet/watch.json 2>/dev/null)    
+    case "$CORPUS_ADS" in    
+        ''|*[!0-9]*) fail_top "cannot read the watch corpus (test-vectors/mainnet/watch.json)" ;;    
+    esac    
 
-    REPORT="$WORK/watch-report.json"
-    rm -f "$REPORT" "$WORK/scan.out" "$WORK/scan.err"
-    ATTEMPT=0
-    ORACLE_DOWN=0
-    while [ "$ATTEMPT" -lt "$WATCH_ATTEMPTS" ]; do
-        ATTEMPT=$(( ATTEMPT + 1 ))
+    REPORT="$WORK/watch-report.json"    
+    rm -f "$REPORT" "$WORK/scan.out" "$WORK/scan.err"    
+    ATTEMPT=0    
+    ORACLE_DOWN=0    
+    while [ "$ATTEMPT" -lt "$WATCH_ATTEMPTS" ]; do    
+        ATTEMPT=$(( ATTEMPT + 1 ))    
         [ "$ATTEMPT" -gt 1 ] && \
-            printf '%s: watch: attempt %s/%s (retry)\n' "$SUITE" "$ATTEMPT" "$WATCH_ATTEMPTS"
+            printf '%s: watch: attempt %s/%s (retry)\n' "$SUITE" "$ATTEMPT" "$WATCH_ATTEMPTS"    
         timeout "$WATCH_TIMEOUT_S" "$BIN_SCAN" \
             --watch test-vectors/mainnet/watch.json --from "$WATCH_FROM" \
-            --seeds "$SEEDS_JSON" > "$WORK/scan.out" 2> "$WORK/scan.err"
-        SCAN_ST=$?
-        if [ -s "$WORK/scan.out" ] && jq -e . "$WORK/scan.out" >/dev/null 2>&1; then
-            mv "$WORK/scan.out" "$REPORT"
-            break
-        fi
-        if [ "$SCAN_ST" -eq 124 ]; then
+            --seeds "$SEEDS_JSON" > "$WORK/scan.out" 2> "$WORK/scan.err"    
+        SCAN_ST=$?    
+        if [ -s "$WORK/scan.out" ] && jq -e . "$WORK/scan.out" >/dev/null 2>&1; then    
+            mv "$WORK/scan.out" "$REPORT"    
+            break    
+        fi    
+        if [ "$SCAN_ST" -eq 124 ]; then    
             printf '%s: watch: attempt %s: outer timeout (%s s), no JSON\n' \
-                "$SUITE" "$ATTEMPT" "$WATCH_TIMEOUT_S" >&2
-        elif electrum_down "$WORK/scan.err"; then
-            ORACLE_DOWN=1
+                "$SUITE" "$ATTEMPT" "$WATCH_TIMEOUT_S" >&2    
+        elif electrum_down "$WORK/scan.err"; then    
+            ORACLE_DOWN=1    
             printf '%s: watch: attempt %s: ElectrumX unreachable on both %s and %s\n' \
-                "$SUITE" "$ATTEMPT" "$ELECTRUM_X1" "$ELECTRUM_X2" >&2
-        else
+                "$SUITE" "$ATTEMPT" "$ELECTRUM_X1" "$ELECTRUM_X2" >&2    
+        else    
             printf '%s: watch: attempt %s: hard error (exit %s), no JSON\n' \
-                "$SUITE" "$ATTEMPT" "$SCAN_ST" >&2
-        fi
-        err_tail "$WORK/scan.err" 10
-    done
+                "$SUITE" "$ATTEMPT" "$SCAN_ST" >&2    
+        fi    
+        err_tail "$WORK/scan.err" 10    
+    done    
 
-    if [ ! -s "$REPORT" ]; then
-        if [ "$ORACLE_DOWN" -eq 1 ]; then
+    if [ ! -s "$REPORT" ]; then    
+        if [ "$ORACLE_DOWN" -eq 1 ]; then    
             printf '%s: watch: FAIL — ElectrumX unreachable on both %s and %s after %s attempt(s); the oracle is required\n' \
-                "$SUITE" "$ELECTRUM_X1" "$ELECTRUM_X2" "$WATCH_ATTEMPTS" >&2
+                "$SUITE" "$ELECTRUM_X1" "$ELECTRUM_X2" "$WATCH_ATTEMPTS" >&2    
             section_summary "watch" "FAIL" \
-                "\"reason\":\"electrum unreachable on both endpoints after ${WATCH_ATTEMPTS} retries\""
-        else
-            printf '%s: watch: FAIL — no valid JSON after %s attempt(s)\n' "$SUITE" "$ATTEMPT" >&2
+                "\"reason\":\"electrum unreachable on both endpoints after ${WATCH_ATTEMPTS} retries\""    
+        else    
+            printf '%s: watch: FAIL — no valid JSON after %s attempt(s)\n' "$SUITE" "$ATTEMPT" >&2    
             section_summary "watch" "FAIL" \
-                "\"reason\":\"no JSON after ${ATTEMPT} attempt(s)\""
-        fi
-        return 1
-    fi
+                "\"reason\":\"no JSON after ${ATTEMPT} attempt(s)\""    
+        fi    
+        return 1    
+    fi    
 
-    W_MATCH=$(jq -r '.electrum_match // empty' "$REPORT")
-    W_MS=$(jq -r '.ms // empty' "$REPORT")
-    # balance_sats is the ElectrumX value the scan must equal: electrum_match
-    # asserts the delivered set covers every in-range paying entry and pays
-    # nothing else, i.e. the scan-derived balance equals the oracle's.
-    W_BAL=$(jq -r '.balance_sats // empty' "$REPORT")
-    W_BLOCKS=$(jq -r '.blocks_scanned // empty' "$REPORT")
-    W_ADS=$(jq -r '.addresses | length' "$REPORT")
-    W_EP=$(jq -r '.details.electrum // empty' "$REPORT")
-    W_MISS=$(jq -r '.details.missing_from_scan | length' "$REPORT" 2>/dev/null)
-    W_EXTRA=$(jq -r '.details.extra_in_scan | length' "$REPORT" 2>/dev/null)
-    W_UNM=$(jq -r '.details.unmatched_payments | length' "$REPORT" 2>/dev/null)
+    W_MATCH=$(jq -r '.electrum_match // empty' "$REPORT")    
+    W_MS=$(jq -r '.ms // empty' "$REPORT")    
+    # balance_sats is the ElectrumX value the scan must equal: electrum_match    
+    # asserts the delivered set covers every in-range paying entry and pays    
+    # nothing else, i.e. the scan-derived balance equals the oracle's.    
+    W_BAL=$(jq -r '.balance_sats // empty' "$REPORT")    
+    W_BLOCKS=$(jq -r '.blocks_scanned // empty' "$REPORT")    
+    W_ADS=$(jq -r '.addresses | length' "$REPORT")    
+    W_EP=$(jq -r '.details.electrum // empty' "$REPORT")    
+    W_MISS=$(jq -r '.details.missing_from_scan | length' "$REPORT" 2>/dev/null)    
+    W_EXTRA=$(jq -r '.details.extra_in_scan | length' "$REPORT" 2>/dev/null)    
+    W_UNM=$(jq -r '.details.unmatched_payments | length' "$REPORT" 2>/dev/null)    
+    # Hidden-type txs (v3 type>5) the oracle lists but a P2P filtered scan can
+    # never deliver (Core drops them from every filtered block); expected missing,
+    # not a mismatch (P4-A1-F1).
+    W_HIDDEN=$(jq -r '.details.hidden_expected | length' "$REPORT" 2>/dev/null)
 
-    W_RC=0
-    W_FIELDS="\"electrum_match\":${W_MATCH:-false}"
-    [ -n "$W_ADS" ] && W_FIELDS="$W_FIELDS,\"addresses\":$W_ADS"
-    [ -n "$W_BLOCKS" ] && W_FIELDS="$W_FIELDS,\"blocks_scanned\":$W_BLOCKS"
-    [ -n "$W_BAL" ] && W_FIELDS="$W_FIELDS,\"balance_sats\":$W_BAL"
-    [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"ms\":$W_MS"
-    [ -n "$W_EP" ] && W_FIELDS="$W_FIELDS,\"electrum\":\"$W_EP\""
+    W_RC=0    
+    W_FIELDS="\"electrum_match\":${W_MATCH:-false}"    
+    [ -n "$W_ADS" ] && W_FIELDS="$W_FIELDS,\"addresses\":$W_ADS"    
+    [ -n "$W_BLOCKS" ] && W_FIELDS="$W_FIELDS,\"blocks_scanned\":$W_BLOCKS"    
+    [ -n "$W_BAL" ] && W_FIELDS="$W_FIELDS,\"balance_sats\":$W_BAL"    
+    [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"ms\":$W_MS"    
+    [ -n "$W_EP" ] && W_FIELDS="$W_FIELDS,\"electrum\":\"$W_EP\""    
+    [ -n "$W_HIDDEN" ] && W_FIELDS="$W_FIELDS,\"hidden_expected\":$W_HIDDEN"
 
-    if [ "$W_MATCH" != "true" ] || [ "$W_ADS" != "$CORPUS_ADS" ]; then
-        W_RC=1
+    if [ "$W_MATCH" != "true" ] || [ "$W_ADS" != "$CORPUS_ADS" ]; then    
+        W_RC=1    
         [ "$W_ADS" != "$CORPUS_ADS" ] && \
             printf '%s: watch: FAIL — corpus covers %s address(es) but the scan reports %s\n' \
-                "$SUITE" "$CORPUS_ADS" "${W_ADS:-0}" >&2
+                "$SUITE" "$CORPUS_ADS" "${W_ADS:-0}" >&2    
         printf '%s: watch: FAIL — electrum_match=%s (missing=%s extra=%s unmatched_payments=%s) — balance/history do not equal ElectrumX\n' \
-            "$SUITE" "${W_MATCH:-?}" "${W_MISS:-?}" "${W_EXTRA:-?}" "${W_UNM:-?}" >&2
-    elif [ "$NIGHTLY" = "1" ] && [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ]; then
-        W_RC=1
+            "$SUITE" "${W_MATCH:-?}" "${W_MISS:-?}" "${W_EXTRA:-?}" "${W_UNM:-?}" >&2    
+    elif [ "$NIGHTLY" = "1" ] && [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ]; then    
+        W_RC=1    
         printf '%s: watch: FAIL — electrum_match=true but %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-            "$SUITE" "$W_MS" "$WATCH_BUDGET_MS" >&2
-    else
-        if [ "$NIGHTLY" = "1" ]; then
+            "$SUITE" "$W_MS" "$WATCH_BUDGET_MS" >&2    
+    else    
+        if [ "$NIGHTLY" = "1" ]; then    
             printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms < %s ms budget\n' \
-                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"
-        else
+                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
+        else    
             printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (budget %s ms not enforced; --nightly)\n' \
-                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"
-        fi
+                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
+        fi    
+    fi    
+    if [ "${W_HIDDEN:-0}" -gt 0 ]; then
+        printf '%s: watch: %s hidden-type tx(s) (v3 type>5) expected missing from the P2P scan (Core drops them from every filtered block; ElectrumX catch-up / restore --fast covers them)' "$SUITE" "$W_HIDDEN"
+    fi
+    else
+        # --only fast_restore: the fast_restore section compares against
+        # the birthday P2P reference below, not the corpus scan — skip
+        # the ~40-min full-history walk. The full suite and --only watch
+        # / --only bloom keep it (WATCH_CORPUS stays 1 for them).
+        printf '%s: watch: --only fast_restore: full-history corpus walk skipped — the fast_restore section compares against the birthday P2P reference below\n' "$SUITE"
+        W_RC=0
+        W_FIELDS='"corpus":"skipped (--only fast_restore)"'
     fi
 
     # Birthday restore of the test wallet's xpub (P3-B5-1's env file). Runs
@@ -865,15 +972,415 @@ section_bloom() {
     return 0
 }
 
-# --- run ----------------------------------------------------------------------
+# --- section 8: fast_restore --------------------------------------------------
+# PLAN §5.11 oracle mode, timed (P4-A1-4). The xpub sub-check is the fast
+# restore proper: a fresh-temp-dir `rl-cli restore --fast` (watch-only, the
+# verified-Electrum fast path from P4-A1-3) of the test wallet's xpub must
+# equal the section-6 P2P scan of the same xpub in the same run (the
+# birthday restore's report) — balance and history. The watch-set (corpus)
+# addresses cannot be restored watch-only in v0 (rl-cli restore has no
+# bare-address source; dump `script=1` lines are parsed then dropped — v0
+# has no P2SH — and the corpus addresses are native P2PKH), so they are a
+# recorded note, never a section-level outcome.
 
-section_p2p || RC=1
-section_sync || RC=1
-section_checkpoints || RC=1
-section_sml || RC=1
-section_chainlock || RC=1
-section_watch || RC=1
-section_bloom || RC=1
+section_fast_restore() {
+    printf '%s: fast_restore: rl-cli restore --fast (watch-only, fresh temp dir) vs the section-6 P2P scan; PLAN §2.3 budget %s ms\n' \
+        "$SUITE" "$FAST_BUDGET_MS"
+    if [ "$NIGHTLY" = 1 ]; then
+        printf '%s: fast_restore: budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$FAST_BUDGET_MS"
+    else
+        printf '%s: fast_restore: wall time recorded; budget %s ms enforced only under --nightly\n' \
+            "$SUITE" "$FAST_BUDGET_MS"
+    fi
+
+    FR_BASE="${FR_WORK:-$WORK}"
+
+    # P2P reference: section 6's verified report from this run (the
+    # full-history corpus scan). Its absence, or a scan that did not
+    # verify, means there is no trusted P2P view to compare against —
+    # documented SKIP, the same precondition class as bloom. Under
+    # --only fast_restore the corpus walk is skipped by design
+    # (WATCH_CORPUS=0), so this precondition does not apply there —
+    # the birthday report below is the reference.
+    REPORT="$FR_BASE/watch-report.json"
+    if [ "$WATCH_CORPUS" = 1 ]; then
+        if [ ! -s "$REPORT" ]; then
+            printf '%s: fast_restore: SKIP — no section-6 scan report to compare against (see the watch section)\n' "$SUITE"
+            section_summary "fast_restore" "SKIP" "\"reason\":\"no section-6 scan report in this run\""
+            return 0
+        fi
+        FR_MATCH=$(jq -r '.electrum_match // empty' "$REPORT")
+        if [ "$FR_MATCH" != "true" ]; then
+            printf '%s: fast_restore: SKIP — the section-6 scan did not verify (electrum_match=%s); no trusted P2P reference\n' \
+                "$SUITE" "${FR_MATCH:-?}"
+            section_summary "fast_restore" "SKIP" "\"reason\":\"section-6 scan not verified (electrum_match != true)\""
+            return 0
+        fi
+    fi
+
+    # Watch-set sub-check: recorded note (v0 limitation, see the section
+    # header) — never a section-level outcome. The xpub sub-check below is
+    # the oracle-mode comparison this section enforces.
+    FR_FIELDS="\"watch_set\":\"v0 has no bare-address watch-only restore (dump script lines dropped; corpus is native P2PKH)\""
+    printf '%s: fast_restore: watch-set addresses — recorded note: v0 rl-cli cannot restore a bare address watch-only; oracle mode is covered by the xpub sub-check\n' "$SUITE"
+
+    if [ ! -f "$TEST_ENV" ]; then
+        FR_FIELDS="$FR_FIELDS,\"xpub\":\"skipped: env file absent (written by P3-B5-1)\""
+        printf '%s: fast_restore: xpub restore skipped — %s absent (written by P3-B5-1)\n' "$SUITE" "$TEST_ENV"
+        section_summary "fast_restore" "PASS" "$FR_FIELDS"
+        return 0
+    fi
+    FR_XPUB=$(env_val 'XPUB')
+    if [ -z "$FR_XPUB" ]; then
+        FR_FIELDS="$FR_FIELDS,\"xpub\":\"skipped: env file holds no *XPUB* key\""
+        printf '%s: fast_restore: xpub restore skipped — %s holds no *XPUB* key\n' "$SUITE" "$TEST_ENV"
+        section_summary "fast_restore" "PASS" "$FR_FIELDS"
+        return 0
+    fi
+
+    # The xpub's P2P reference in this run: section 6's birthday restore
+    # report — the section-6 P2P scan of the same xpub.
+    BIRTH_OUT="$FR_BASE/birth.out"
+    if [ ! -s "$BIRTH_OUT" ]; then
+        FR_FIELDS="$FR_FIELDS,\"xpub\":\"skipped: no section-6 birthday P2P report in this run (the birthday sub-run produced none)\""
+        printf '%s: fast_restore: xpub restore skipped — no section-6 birthday P2P report to compare against\n' "$SUITE"
+        section_summary "fast_restore" "PASS" "$FR_FIELDS"
+        return 0
+    fi
+    FR_B_MATCH=$(jq -r '.electrum_match // empty' "$BIRTH_OUT")
+    if [ "$FR_B_MATCH" != "true" ]; then
+        FR_FIELDS="$FR_FIELDS,\"xpub\":\"skipped: section-6 birthday scan not verified (electrum_match != true)\""
+        printf '%s: fast_restore: xpub restore skipped — the section-6 birthday scan did not verify; no trusted P2P reference\n' "$SUITE"
+        section_summary "fast_restore" "PASS" "$FR_FIELDS"
+        return 0
+    fi
+
+    FR_REF_BAL=$(jq -r '.balance_sats // empty' "$BIRTH_OUT")
+    # txs_found is everything the bloom filter returned, false positives
+    # included (scan_probe reports them under .bloom.fp_observed); the
+    # fast restore's history rows are the real txs only — with
+    # electrum_match true, delivered-minus-FP equals the oracle's.
+    FR_REF_FOUND=$(jq -r '.txs_found // 0' "$BIRTH_OUT")
+    FR_REF_FP=$(jq -r '.bloom.fp_observed // 0' "$BIRTH_OUT")
+    # Hidden-type txs the scan structurally cannot deliver (Core drops a
+    # v3 type>5 tx from every filtered block); the fast restore includes
+    # them, so its history rows equal real + hidden (P4-A1-F1).
+    FR_REF_HIDDEN=$(jq -r '.details.hidden_expected | length' "$BIRTH_OUT")
+    FR_REF_TXS=$(( FR_REF_FOUND - FR_REF_FP + FR_REF_HIDDEN ))
+    FR_REF_FROM=$(jq -r '.details.range.from // empty' "$BIRTH_OUT")
+
+    FR_DIR=$(mktemp -d "$FR_BASE/fast-restore.XXXXXX") || fail_top "mktemp for the fast-restore dir failed"
+    # Throwaway vault password for the throwaway temp-dir wallet (random;
+    # never printed — AGENTS rule 8). The real wallet's password is never
+    # read or reused here.
+    FR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+    FR_TIMEOUT=$(( FAST_BUDGET_MS * 3 / 1000 ))  # 3x the budget: hang guard
+    [ "$FR_TIMEOUT" -lt 30 ] && FR_TIMEOUT=30    # floor: a guard, never a soft limit
+
+    printf '%s: fast_restore: rl-cli restore --fast --xpub <test wallet xpub> (full history, fresh temp dir, hang guard %s s)\n' \
+        "$SUITE" "$FR_TIMEOUT"
+    FR_T0=$(date +%s%N)
+    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT" "$BIN_RLCLI" restore --fast \
+        --xpub "$FR_XPUB" --data-dir "$FR_DIR" --json > "$FR_BASE/restore.out" 2> "$FR_BASE/restore.err"
+    FR_ST=$?
+    FR_MS=$(( ( $(date +%s%N) - FR_T0 ) / 1000000 ))
+
+    if [ "$FR_ST" -ne 0 ] || ! jq -e . "$FR_BASE/restore.out" >/dev/null 2>&1; then
+        if [ "$FR_ST" -eq 124 ]; then
+            printf '%s: fast_restore: FAIL — outer timeout (%s s), no valid JSON\n' "$SUITE" "$FR_TIMEOUT" >&2
+        else
+            printf '%s: fast_restore: FAIL — hard error (exit %s), no valid JSON\n' "$SUITE" "$FR_ST" >&2
+            err_tail "$FR_BASE/restore.err" 10
+        fi
+        section_summary "fast_restore" "FAIL" \
+            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"fail\":\"restore exit ${FR_ST}\"}"
+        return 1
+    fi
+
+    # Read the restored wallet back: store-only commands (no network, no
+    # live side) — the balance and history the restore persisted.
+    FR_BAL_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI" balance --data-dir "$FR_DIR" --json 2>/dev/null)
+    FR_HIST_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI" history --data-dir "$FR_DIR" --json 2>/dev/null)
+    if ! printf '%s' "$FR_BAL_JSON" | jq -e . >/dev/null 2>&1 || ! printf '%s' "$FR_HIST_JSON" | jq -e . >/dev/null 2>&1; then
+        printf '%s: fast_restore: FAIL — balance/history readback failed (no valid JSON)\n' "$SUITE" >&2
+        section_summary "fast_restore" "FAIL" \
+            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"fail\":\"readback failed\"}"
+        return 1
+    fi
+
+    FR_BAL=$(printf '%s' "$FR_BAL_JSON" | jq '[.confirmed_sats, .unconfirmed_sats] | add // 0')
+    FR_N=$(printf '%s' "$FR_HIST_JSON" | jq '.transactions | length')
+    FR_MIN=$(printf '%s' "$FR_HIST_JSON" | jq '[.transactions[].height] | if length == 0 then null else min end')
+
+    FR_OK=1
+    [ "$FR_BAL" = "$FR_REF_BAL" ] || FR_OK=0
+    [ "$FR_N" = "$FR_REF_TXS" ] || FR_OK=0
+    case "$FR_MIN" in
+        null) [ "$FR_N" = "0" ] || FR_OK=0 ;;
+        *) [ "$FR_MIN" -ge "$FR_REF_FROM" ] || FR_OK=0 ;;
+    esac
+
+    if [ "$FR_OK" != 1 ]; then
+        # Disagreement is a FAIL (PLAN §5.11 oracle mode): print both views.
+        printf '%s: fast_restore: FAIL — fast restore disagrees with the section-6 P2P scan:\n' "$SUITE" >&2
+        printf '  fast view: balance %s sats, %s history row(s), min height %s, restore %s ms\n' \
+            "$FR_BAL" "$FR_N" "${FR_MIN:-none}" "$FR_MS" >&2
+        printf '  p2p view : balance %s sats, %s real+hidden tx(s) (%s found, %s bloom FP, %s hidden), scanned from height %s (section-6 birthday restore)\n' \
+            "$FR_REF_BAL" "$FR_REF_TXS" "$FR_REF_FOUND" "$FR_REF_FP" "$FR_REF_HIDDEN" "$FR_REF_FROM" >&2
+        printf '%s' "$FR_HIST_JSON" | jq -r '.transactions[:20][] | "    height=\(.height) net_sats=\(.net_sats) txid=\(.txid)"' >&2
+        section_summary "fast_restore" "FAIL" \
+            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"min_height\":${FR_MIN:-null},\"ref_balance_sats\":$FR_REF_BAL,\"ref_txs\":$FR_REF_TXS,\"ref_fp\":$FR_REF_FP,\"ref_hidden\":$FR_REF_HIDDEN,\"ref_from\":$FR_REF_FROM,\"fail\":\"disagreement\"}"
+        return 1
+    fi
+
+    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_from\":$FR_REF_FROM}"
+    if [ "$NIGHTLY" = 1 ] && [ "$FR_MS" -ge "$FAST_BUDGET_MS" ]; then
+        printf '%s: fast_restore: FAIL — %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
+            "$SUITE" "$FR_MS" "$FAST_BUDGET_MS" >&2
+        section_summary "fast_restore" "FAIL" "$FR_FIELDS,$FR_XF"
+        return 1
+    fi
+
+    if [ "$NIGHTLY" = 1 ]; then
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s tx(s)), %s ms < %s ms budget\n' \
+            "$SUITE" "$FR_BAL" "$FR_N" "$FR_MS" "$FAST_BUDGET_MS"
+    else
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s tx(s)), %s ms (budget %s ms not enforced; --nightly)\n' \
+            "$SUITE" "$FR_BAL" "$FR_N" "$FR_MS" "$FAST_BUDGET_MS"
+    fi
+    section_summary "fast_restore" "PASS" "$FR_FIELDS,$FR_XF"
+    return 0
+}
+
+# --- selftest: fast_restore against a stub rl-cli (no network, no build) -----
+# Card P4-A1-4 decision 4 (the pattern from mainnet-spend's selftest): the
+# stub rl-cli (python3) answers restore/balance/history from STUB_* env
+# vars; the section's fixtures are a verified section-6 report and a
+# verified birthday P2P reference (1,000,000 sats, 5 found − 2 bloom FP =
+# 3 real txs, from 1,464,000).
+
+selftest_fast_restore() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        fail_top "--selftest requires python3 (for the stub rl-cli)"
+    fi
+    printf '%s: selftest: fast_restore section against a stub rl-cli (no network, no build)\n' "$SUITE"
+
+    ST="$WORK/selftest"
+    mkdir -p "$ST"
+
+    printf '{"electrum_match":true,"addresses":["Rstub"],"balance_sats":1000000,"txs_found":3,"details":{"range":{"from":1464000,"to":1465000}}}' \
+        > "$ST/watch-report.json"
+    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000}}}' \
+        > "$ST/birth.out"
+    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000}]}' \
+        > "$ST/hist.json"
+    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"d","height":1464400,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
+        > "$ST/hist4.json"
+    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000},"hidden_expected":[{"txid":"8d17616744fc3e1f3ac4b93693806630739c0898882345bd356da65141ca9c07","height":1466251,"type":7}]}}' \
+        > "$ST/birth_hidden.json"
+    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"h","height":1464500,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
+        > "$ST/hist_hidden.json"
+
+    cat > "$ST/rl-cli" <<'STUB'
+#!/usr/bin/env python3
+"""Selftest stub rl-cli: scripted restore/balance/history, no network."""
+import json
+import os
+import sys
+import time
+
+a = sys.argv[1:]
+if "restore" in a:
+    time.sleep(int(os.environ.get("STUB_RESTORE_MS", "0")) / 1000.0)
+    if os.environ.get("STUB_RESTORE_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_RESTORE_EXIT"]))
+    print(json.dumps({"ok": True, "name": "main", "warnings": []}))
+elif "balance" in a:
+    b = int(os.environ.get("STUB_BAL_SATS", "0"))
+    print(json.dumps({"ok": True, "confirmed_sats": b, "unconfirmed_sats": 0,
+                      "future_locked_sats": 0}))
+elif "history" in a:
+    with open(os.environ["STUB_HIST_FILE"]) as f:
+        sys.stdout.write(f.read() + "\n")
+else:
+    print("stub rl-cli: unknown command", file=sys.stderr)
+    sys.exit(2)
+STUB
+    chmod +x "$ST/rl-cli"
+
+    printf 'RL_TEST_WALLET=stub\nRL_TEST_PASSWORD=stub\nRL_TEST_XPUB=xpubSTUB00000000000000000000000000000000000000000000\nRL_TEST_BIRTH=1464000\n' \
+        > "$ST/mainnet.env"
+
+    # Point the section at the fixtures (same-shell globals; a real run
+    # never reaches this code).
+    BIN_RLCLI="$ST/rl-cli"
+    TEST_ENV="$ST/mainnet.env"
+    STUB_HIST_FILE="$ST/hist.json"
+    STUB_BAL_SATS=1000000
+    STUB_RESTORE_MS=0
+    STUB_RESTORE_EXIT=0
+    export STUB_HIST_FILE STUB_BAL_SATS STUB_RESTORE_MS STUB_RESTORE_EXIT
+
+    FR_FAILS=0
+    st_ok() {
+        # $1 = case name, $2 = actual rc, $3 = expected rc, $4 = grep
+        # pattern (empty = none), $5 = output file
+        if [ "$2" != "$3" ]; then
+            printf '%s: selftest: FAIL — %s (rc %s, want %s)\n' "$SUITE" "$1" "$2" "$3" >&2
+            FR_FAILS=$(( FR_FAILS + 1 ))
+            return
+        fi
+        if [ -n "$4" ] && ! grep -q -- "$4" "$5"; then
+            printf '%s: selftest: FAIL — %s (pattern %s not in output)\n' "$SUITE" "$1" "$4" >&2
+            sed 's/^/  /' "$5" >&2
+            FR_FAILS=$(( FR_FAILS + 1 ))
+        fi
+    }
+
+    # 1. match -> PASS, time recorded in the JSON summary
+    FR_WORK="$ST/c1"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "match -> PASS" "$?" 0 '"status":"PASS"' "$FR_WORK/out"
+
+    # 2. disagreement (balance differs) -> FAIL, both views printed
+    FR_WORK="$ST/c2"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    STUB_BAL_SATS=999999
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "disagreement -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
+    st_ok "disagreement prints both views" 0 0 '999999' "$FR_WORK/out"
+    st_ok "disagreement prints the P2P view" 0 0 'p2p view' "$FR_WORK/out"
+    STUB_BAL_SATS=1000000
+
+    # 3. over budget under --nightly -> FAIL (budget)
+    FR_WORK="$ST/c3"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    FAST_BUDGET_MS=2000
+    NIGHTLY=1
+    STUB_RESTORE_MS=4000
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "over budget under --nightly -> FAIL" "$?" 1 'budget' "$FR_WORK/out"
+
+    # 4. over budget WITHOUT --nightly -> PASS (time recorded, not enforced)
+    FR_WORK="$ST/c4"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    FAST_BUDGET_MS=2000
+    NIGHTLY=0
+    STUB_RESTORE_MS=4000
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "over budget without --nightly -> PASS" "$?" 0 'not enforced' "$FR_WORK/out"
+    FAST_BUDGET_MS=30000
+    STUB_RESTORE_MS=0
+
+    # 5. no section-6 report -> documented SKIP
+    FR_WORK="$ST/c5"
+    mkdir -p "$FR_WORK"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "no section-6 report -> SKIP" "$?" 0 'SKIP' "$FR_WORK/out"
+
+    # 6. env file absent -> recorded note, PASS (the birthday pattern)
+    FR_WORK="$ST/c6"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    TEST_ENV="$ST/absent.env"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "env file absent -> note, PASS" "$?" 0 'env file absent' "$FR_WORK/out"
+    TEST_ENV="$ST/mainnet.env"
+
+    # 7. restore hard error -> FAIL
+    FR_WORK="$ST/c7"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    STUB_RESTORE_EXIT=7
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "restore hard error -> FAIL" "$?" 1 'hard error' "$FR_WORK/out"
+    STUB_RESTORE_EXIT=0
+
+    # 8. history-row count disagrees with (txs_found − fp_observed) -> FAIL
+    # (the selftest fixture: 5 found, 2 FP, 3 real — a 4-row history must
+    # fail; a regression comparing against raw txs_found would also fail
+    # case 1, so the arithmetic is pinned both ways)
+    FR_WORK="$ST/c8"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist4.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist4.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "count disagreement (fp arithmetic) -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
+    STUB_HIST_FILE="$ST/hist.json"
+
+    # 9. hidden-tx arithmetic: P2P reference has 1 hidden tx (found 5 - FP 2 +
+    #    hidden 1 = 4); a 4-row fast-restore history matches -> PASS (a
+    #    regression dropping the +hidden term would fail this case)
+    FR_WORK="$ST/c9"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$FR_WORK/"
+    cp "$ST/birth_hidden.json" "$FR_WORK/birth.out"
+    cp "$ST/hist_hidden.json" "$FR_WORK/hist.json"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "hidden-tx count (match) -> PASS" "$?" 0 '"status":"PASS"' "$FR_WORK/out"
+
+    # 10. hidden-tx short: same reference (4 expected) but a 3-row history ->
+    #     the missing hidden tx is a disagreement -> FAIL
+    FR_WORK="$ST/c10"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$FR_WORK/"
+    cp "$ST/birth_hidden.json" "$FR_WORK/birth.out"
+    cp "$ST/hist.json" "$FR_WORK/hist.json"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "hidden-tx count (short) -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
+    STUB_HIST_FILE="$ST/hist.json"
+    if [ "$FR_FAILS" -gt 0 ]; then
+        printf '%s: selftest: FAIL — %s check(s) failed\n' "$SUITE" "$FR_FAILS" >&2
+        return 1
+    fi
+    printf '%s: selftest: PASS — fast_restore section (10 cases: match, balance disagreement, count disagreement (fp arithmetic), hidden-tx count (match + short), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
+    return 0
+}
+
+# --- selftest entry ------------------------------------------------------------
+
+if [ "$SELFTEST" = 1 ]; then
+    selftest_fast_restore
+    exit $?
+fi
+
+# --- run ----------------------------------------------------------------------
+# With --only NAME: run NAME plus its prerequisites — bloom reads the
+# section-6 scan report and fast_restore reads the section-6 birthday P2P
+# reference, so watch runs for both; under --only fast_restore the watch
+# section skips its full-history corpus walk (WATCH_CORPUS=0 above).
+
+sel() {
+    # Does section $1 run in this invocation?
+    [ -n "$ONLY" ] || return 0
+    [ "$ONLY" = "$1" ] && return 0
+    case "$1" in
+        watch) [ "$ONLY" = bloom ] || [ "$ONLY" = fast_restore ] ;;
+        *) return 1 ;;
+    esac
+}
+
+if sel p2p; then section_p2p || RC=1; fi
+if sel sync; then section_sync || RC=1; fi
+if sel checkpoints; then section_checkpoints || RC=1; fi
+if sel sml; then section_sml || RC=1; fi
+if sel chainlock; then section_chainlock || RC=1; fi
+if sel watch; then section_watch || RC=1; fi
+if sel bloom; then section_bloom || RC=1; fi
+if sel fast_restore; then section_fast_restore || RC=1; fi
 
 if [ "$RC" -eq 0 ]; then
     printf '%s: PASS — all sections PASS or documented SKIP\n' "$SUITE"

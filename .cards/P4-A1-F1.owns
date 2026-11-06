@@ -1,0 +1,18 @@
+# P4-A1-F1 — mainnet-ro: hidden-type txs are expected missing from the P2P
+# reference, not a mismatch. Core never puts a v3 tx of type > 5 in a
+# filtered block (merkleblock.cpp 37-49; RawTx::hidden_from_filtered_blocks),
+# so a P2P filtered scan structurally cannot deliver it. The product covers
+# it with the hidden-tx catch-up / restore --fast; the suite must say so,
+# not fail. scan_probe lists such a tx under details.hidden_expected (not a
+# mismatch); mainnet-ro.sh accounts for it in section_watch and
+# section_fast_restore (txs_found − fp_observed + len(hidden_expected)).
+crates/rl-spv/src/bin/scan_probe.rs
+tools/suites/mainnet-ro.sh
+.cards/P4-A1-F1.*
+# Shared branch swarm/p4-electrum-oracle with A1-4 (30066246): the gate diffs
+# the whole branch vs merge-base-with-main, so this card's owns is the group
+# superset (P3-B1 precedent) and the gate is the group gate. A1-4's own card
+# files ride along; P4-A1-R4 reviews A1-4 + A1-F1 together.
+.cards/P4-A1-4.*
+# Retry notes (deleted before the final commit).
+RETRY-NOTES-p4-electrum-oracle.md

@@ -1,0 +1,15 @@
+# P4-A1-4 — mainnet-ro: fast restore equals the P2P scan, timed
+# Suite: new section 8 (fast_restore) in tools/suites/mainnet-ro.sh —
+# rl-cli restore --fast (watch-only, fresh temp dir) vs the section-6 P2P
+# scan of the same xpub, timed, budget 30 s under --nightly, disagreement
+# = FAIL (PLAN §5.11 oracle mode); plus --dry-run/--selftest/--only and
+# the rl-cli build hook.
+tools/suites/mainnet-ro.sh
+.cards/P4-A1-4.*
+# Claude's fix (a): scan_probe --xpub derives both chains (/0/i and /1/i),
+# so the birthday P2P reference covers the same address set as rl-cli
+# restore --xpub — without it a wallet with change on /1/i can never
+# compare equal (the run-2 disagreement).
+crates/rl-spv/src/bin/scan_probe.rs
+# Retry notes (deleted before the final commit).
+RETRY-NOTES-p4-electrum-oracle.md
