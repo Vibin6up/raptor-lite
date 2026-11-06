@@ -184,6 +184,35 @@ class ApiTest(RepoTest):
         self.card_commit("[C1] extend api", "Contract change: two() is the new surface")
         self.assertEqual(gatecheck.api_problems(self.root, "C1"), [])
 
+    def test_hyphenated_card_contract_change_passes(self):
+        # P4-T3-R F1: every real card ID has hyphens, and `^[P4-X9]` as a git
+        # --grep regex is an invalid range (rc 128), so the exemption was dead.
+        self._touch_core()
+        self.card_commit("[P4-X9] extend api", "Contract change: two() is the new surface")
+        self.assertEqual(gatecheck.api_problems(self.root, "P4-X9"), [])
+
+    def test_hyphenated_card_without_contract_fails(self):
+        self._touch_core()
+        self.card_commit("[P4-X9] extend api")
+        self.assertEqual(gatecheck.api_problems(self.root, "P4-X9"), ["+pub fn two() {}"])
+
+    def test_another_commits_contract_line_does_not_exempt(self):
+        # The old bracket grep `^[C1]` matched any line starting with C or 1,
+        # so a later commit's "Contract change:" body line exempted the card.
+        self._touch_core()
+        self.card_commit("[C1] extend api")
+        sh(self.root, "git", "commit", "-q", "--allow-empty", "-m", "zzz", "-m",
+           "Contract change: not this card")
+        self.assertEqual(gatecheck.api_problems(self.root, "C1"), ["+pub fn two() {}"])
+
+    def test_a_longer_card_id_is_not_this_card(self):
+        # `[C1-F1]` contains `[C1` but is another card: only `[C1] ` counts.
+        self._touch_core()
+        self.card_commit("[C1] extend api")
+        sh(self.root, "git", "commit", "-q", "--allow-empty", "-m", "[C1-F1] fix", "-m",
+           "Contract change: the fix card's own")
+        self.assertEqual(gatecheck.api_problems(self.root, "C1"), ["+pub fn two() {}"])
+
     def test_empty_contract_reason_does_not_exempt(self):
         self._touch_core()
         self.card_commit("[C1] extend api", "Contract change:")

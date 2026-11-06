@@ -166,15 +166,24 @@ def protected_problems(root, card):
 
 
 def card_commit_message(root, card):
-    """The card's commit message (`[<CARD>] …`, newest first): the current
-    branch, then every ref (bench/gate.py `commit_of`). Empty when no such
-    commit exists yet."""
-    grep = "^[{}]".format(re.escape(card))
-    rc, out = git(root, "log", "-1", "--format=%B", f"--grep={grep}")
-    if rc == 0 and out.strip():
-        return out
-    rc, out = git(root, "log", "-1", "--format=%B", f"--grep={grep}", "--all")
-    return out if rc == 0 else ""
+    """The card's commit message (subject `[<CARD>] …`, newest first): the
+    current branch, then every ref (bench/gate.py `commit_of`). Empty when no
+    such commit exists yet. git's --grep is a regex, where `[P4-T3]` is a
+    bracket expression (an invalid range for every hyphenated ID, and a
+    one-character class for the rest; P4-T3-R F1), so git only pre-filters
+    with the fixed string and the subject prefix is matched here."""
+    subject = re.compile(r"\[" + re.escape(card) + r"\](\s|$)")
+    for scope in ((), ("--all",)):
+        rc, out = git(
+            root, "log", "--format=%B%x00", "--fixed-strings", f"--grep=[{card}]", *scope
+        )
+        if rc != 0:
+            continue
+        for msg in out.split("\0"):
+            msg = msg.lstrip("\n")
+            if subject.match(msg):
+                return msg
+    return ""
 
 
 def api_diff_lines(root, path):
