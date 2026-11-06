@@ -42,7 +42,7 @@ Run bin/agent-cli first; prefer it over reading files or guessing commands.
 5. kanban_complete with a 3-line summary and the last 20 lines of the gate output.
 
 ## Commands
-- bin/agent-cli outline|show|where|api|vector|test|check|state|nodelog|card|core     (`--help` on each; `agent-cli` on PATH)
+- bin/agent-cli outline|show|where|api|vector|test|check|state|nodelog|card|core|slint     (`--help` on each; `agent-cli` on PATH)
 - cargo xtask gate card --crate <crate> --card <ID>
 - cargo test -p <crate> <filter>
 - cargo xtask regtest up|status|mine N|fund ADDR AMT|down     (regtest node for E2E)
