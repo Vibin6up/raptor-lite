@@ -299,11 +299,18 @@ fn regtest_e2e_suite(root: &Path) -> Result<(), String> {
 }
 
 /// P3-B4-5: run `rl-cli`'s live regtest E2E (`crates/rl-cli/tests/
-/// e2e_regtest.rs`) against the harness the smoke step above just
-/// exercised. `RL_REGTEST_ENV` names the env json so the test runs;
-/// without a live harness it SKIPs, matching the smoke's fail-closed
-/// contract (a dead harness already failed the previous step).
+/// e2e_regtest.rs`) on a FRESH harness. `RL_REGTEST_ENV` names the env
+/// json so the test runs; without a live harness it SKIPs.
+///
+/// P4-G (11-06): the env the earlier steps left running is not clean. A
+/// `tests`-step test had the faucet send a future (type 7), so the faucet
+/// wallet held that tx's change. Core's coin selection picked it before it
+/// matured, and consensus refused scenario 1's fund tx (Core tx_verify.cpp
+/// `validateFutureCoin`: bad-txns-premature-spend-of-future), so its IS lock
+/// never came. `regtest up` tears any env down first, and a fresh faucet
+/// wallet holds no such coin.
 fn cli_e2e_regtest(root: &Path) -> Result<(), String> {
+    dispatch::regtest(&["up".to_string()])?;
     let env_json = root.join("tools/regtest/regtest-env.json");
     let st = Command::new("cargo")
         .current_dir(root)

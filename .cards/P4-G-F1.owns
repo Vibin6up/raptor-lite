@@ -1,0 +1,3 @@
+# P4-G-F1 (Claude's fix, 11-06) — G1's live-harness step starts a fresh regtest harness
+xtask/src/gate.rs
+.cards/P4-G-F1.owns
