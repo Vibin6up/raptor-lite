@@ -478,9 +478,12 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
     /// P4-B1-F8 decision 3: the whole batch over as few connections as
     /// possible. Each endpoint serves the hashes still missing through
     /// `fetch_full_blocks` (ONE connect + handshake per call, unlike
-    /// `fetch`'s one connection per hash); the last endpoint's error is
-    /// the one reported per hash, and a hash no endpoint could serve
-    /// stays unfetched for the next pass — the same contract as `fetch`.
+    /// `fetch`'s one connection per hash) — P4-B1-F11 decision 3: a hash
+    /// an endpoint FAILED stays in the batch for the next endpoint (only
+    /// a served hash leaves it), so a dead first endpoint cannot poison
+    /// the whole batch; the last endpoint's error is the one reported
+    /// per hash, and a hash no endpoint could serve stays unfetched for
+    /// the next pass — the same contract as `fetch`.
     fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
         Box::pin(async move {
             let mut results: Vec<Option<Result<Block, HiddenFetchError>>> =
@@ -507,7 +510,11 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
                         }),
                     });
                 }
-                pending.retain(|&i| results[i].is_none());
+                // P4-B1-F11 decision 3: keep the hashes an endpoint
+                // FAILED for the next endpoint — only a served hash
+                // leaves the batch. The last endpoint's error overwrites
+                // earlier ones, so it is what gets reported per hash.
+                pending.retain(|&i| !matches!(results[i], Some(Ok(_))));
             }
             results
                 .into_iter()

@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -842,18 +842,38 @@ impl SpvRuntime {
     /// P4-B1-F6 decision 1: freeze the full-block catch-up range
     /// `(floor, tip]` (production sets it in the Scan phase of
     /// [`Self::startup`]; unit tests set it directly, e.g. `(0, 3)`).
+    ///
+    /// P4-B1-F11 decision 2: the same contract as the Scan phase's
+    /// freeze — extend the floor down to a previous session's unfetched
+    /// tail (`catchup_unchecked_from`) and persist the lowest planned
+    /// tail height, so a killed process leaves it set. A `None`
+    /// (the fast-restore shape) clears the key with the range.
     #[must_use]
     pub fn with_catchup_range(mut self, range: Option<(u64, u64)>) -> Self {
-        self.catchup_range = range;
+        let Some((floor, tip)) = range else {
+            self.catchup_range = None;
+            self.persist_catchup_unchecked();
+            return self;
+        };
+        let floor = self
+            .catchup_unchecked_from()
+            .map(|key| floor.min(key.saturating_sub(1)))
+            .unwrap_or(floor);
+        self.catchup_range = Some((floor, tip));
+        self.persist_catchup_unchecked();
         self
     }
 
     /// P4-B1-F6 decision 1: the full-block catch-up window (blocks).
     /// CATCHUP_FULL_BLOCKS by default; unit tests pass a small number
     /// so the over-window warning is reachable.
+    ///
+    /// P4-B1-F11 decision 2: when called after the range froze,
+    /// re-persists the tail key against the (possibly smaller) window.
     #[must_use]
     pub fn with_catchup_window(mut self, window: u64) -> Self {
         self.catchup_window = window;
+        self.persist_catchup_unchecked();
         self
     }
 
@@ -1060,7 +1080,22 @@ impl SpvRuntime {
                     // fetches its tail (capped at the window). The tip keeps
                     // growing after this point; those blocks' hidden txs
                     // arrive through the mempool (F5's waiting path).
-                    self.catchup_range = Some((start.saturating_sub(1), self.tip.height));
+                    // P4-B1-F11 decision 2: extend the floor down to the
+                    // previous session's unfetched tail — a deadline-cut or
+                    // killed pass left `catchup_unchecked_from` below the
+                    // persisted `scanned_height`. The window cap and the
+                    // over-window warning are unchanged: they work off the
+                    // extended floor.
+                    let floor = start.saturating_sub(1);
+                    let floor = self
+                        .catchup_unchecked_from()
+                        .map(|key| floor.min(key.saturating_sub(1)))
+                        .unwrap_or(floor);
+                    self.catchup_range = Some((floor, self.tip.height));
+                    // P4-B1-F11 decision 2: persist the lowest planned
+                    // tail height, so a process killed before its first
+                    // pass leaves the tail set for the next session.
+                    self.persist_catchup_unchecked();
                     // P4-A1-3 (verified Electrum fast restore): a fresh
                     // wallet (no persisted `scanned_height`) asks an
                     // Electrum server for every watched scripthash's
@@ -1106,6 +1141,9 @@ impl SpvRuntime {
                         // scripthash's full history — the full-block
                         // catch-up tail would only re-fetch it.
                         self.catchup_range = None;
+                        // P4-B1-F11 decision 2: clear the tail key with
+                        // the range — nothing is left unchecked.
+                        self.persist_catchup_unchecked();
                         for ev in &events {
                             self.on_event(ev.clone())?;
                         }
@@ -1422,6 +1460,65 @@ impl SpvRuntime {
             .and_then(|db| db.settings_set("scanned_height", &height.to_string()))
         {
             eprintln!("spv: persisting scanned_height failed: {e} (older resume = safe rescan)");
+        }
+    }
+
+    /// P4-B1-F11 decision 2: the wallet database path for the catch-up
+    /// tail bookkeeping — the explicit `wallet_db` (production wires it
+    /// in `ensure_spv`), else the ledger's own db (standalone test
+    /// runtimes pass a ledger but no db path).
+    fn catchup_db_path(&self) -> Option<&Path> {
+        if let Some(path) = &self.wallet_db {
+            return Some(path.as_path());
+        }
+        self.ledger.as_ref().map(|ledger| ledger.db().path())
+    }
+
+    /// P4-B1-F11 decision 2: read the persisted `catchup_unchecked_from`
+    /// — the lowest full-block tail height a previous session planned
+    /// but never fetched (a deadline-cut pass or a killed process
+    /// leaves it set). Absent or unparseable = unset.
+    fn catchup_unchecked_from(&self) -> Option<u64> {
+        let path = self.catchup_db_path()?;
+        WalletDb::open(path)
+            .ok()?
+            .settings_get("catchup_unchecked_from")
+            .ok()?
+            .and_then(|value| value.parse::<u64>().ok())
+    }
+
+    /// P4-B1-F11 decision 2: persist (or clear) `catchup_unchecked_from`,
+    /// the lowest tail height of the frozen catch-up range not yet in
+    /// `hidden_fetched`. At the freeze nothing in the tail is fetched, so
+    /// it is the lowest PLANNED tail height; after each pass it is what
+    /// the pass left unfetched — a failed fetch and a missing header both
+    /// count as unchecked (only verified blocks join `hidden_fetched`).
+    /// Cleared (empty value — the settings table has no delete) once the
+    /// whole tail is fetched, or with the range itself (a fast restore).
+    /// Best-effort, like `persist_scanned_height`: a write failure only
+    /// makes the tail re-fetch (safe), never skip.
+    fn persist_catchup_unchecked(&self) {
+        let Some(path) = self.catchup_db_path() else {
+            return;
+        };
+        let mut unchecked: Option<u64> = None;
+        if let Some((floor, tip)) = self.catchup_range {
+            let gap = tip.saturating_sub(floor);
+            if gap > 0 {
+                let take = gap.min(self.catchup_window);
+                let lowest = tip - take + 1;
+                unchecked = (lowest..=tip).find(|height| !self.hidden_fetched.contains(height));
+            }
+        }
+        let value = unchecked
+            .map(|height| height.to_string())
+            .unwrap_or_default();
+        if let Err(e) =
+            WalletDb::open(path).and_then(|db| db.settings_set("catchup_unchecked_from", &value))
+        {
+            eprintln!(
+                "spv: persisting catchup_unchecked_from failed: {e} (the tail re-fetches next session = safe)"
+            );
         }
     }
 
@@ -2298,6 +2395,11 @@ impl SpvRuntime {
                 confirmed += 1;
             }
         }
+        // P4-B1-F11 decision 2: persist what the batch left unfetched —
+        // the last batch of a pass writes the post-pass state (a cut-short
+        // pass leaves the remainder set for the next session), and a pass
+        // that fetched the whole tail clears the key.
+        self.persist_catchup_unchecked();
         Ok(confirmed)
     }
 
@@ -3131,7 +3233,7 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
-    run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
+    let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
         crate::core::with_runtime(|rt| {
             let spv = rt
                 .spv
@@ -3140,7 +3242,20 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
             spv.apply_hidden_catchup(fetched)
         })
     })
-    .await
+    .await?;
+    // P4-B1-F11 decision 2: persist what the pass left unfetched after
+    // the pass (the per-batch writes already track it; this covers a pass
+    // whose batches all failed and never applied). An empty plan fetched
+    // nothing — the stored value is already current.
+    if !heights.is_empty() {
+        crate::core::with_runtime(|rt| {
+            if let Some(spv) = rt.spv.as_ref() {
+                spv.persist_catchup_unchecked();
+            }
+            Ok(())
+        })?;
+    }
+    Ok(confirmed)
 }
 
 /// P4-B1-F10 decisions 2+3: the catch-up pass body over one fetcher —
