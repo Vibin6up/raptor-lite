@@ -1,0 +1,9 @@
+# P4-T3 — bin/gate: the card gate plus protected paths and the API diff
+
+bin/gate
+tools/gate/**
+docs/GATE.md
+.cards/P4-T3.owns
+.cards/P4-T3.lane
+.cards/P4-T3.accept
+RETRY-NOTES-p4-bin-gate.md

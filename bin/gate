@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""bin/gate — the card gate (P4-T3). See docs/GATE.md.
+
+Runs `cargo xtask gate card` for each named crate, then the protected-path,
+API-diff and lane-report checks. Exit 0 only when every step passes.
+
+  bin/gate P4-T3                    # tools-only cargo gate + the three checks
+  bin/gate P4-T3 --crate rl-core    # gate rl-core instead (repeatable)
+
+Python 3 stdlib only; the checks live in tools/gate/gatecheck.py, tested by
+tools/gate/test_gate.py (`python3 -m unittest discover tools/gate`).
+"""
+import os
+import sys
+
+sys.path.insert(
+    0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "gate"))
+)
+import gatecheck  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(gatecheck.cli())
