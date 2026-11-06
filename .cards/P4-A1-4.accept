@@ -1,0 +1,14 @@
+# P4-A1-4 acceptance — the card's checks, in order:
+#   1. bash -n (POSIX syntax)
+#   2. --selftest: the fast_restore section against a stub rl-cli —
+#      7 cases: match, disagreement (both views printed), budget miss
+#      under --nightly (FAIL), over budget without --nightly (PASS),
+#      no section-6 report (SKIP), env file absent (recorded note),
+#      restore hard error (FAIL)
+#   3. one real read-only run `sh tools/suites/mainnet-ro.sh --only
+#      fast_restore` (builds, then watch + bloom prerequisites, then
+#      restore --fast of the test wallet's xpub vs the section-6 P2P
+#      scan) — done live during the card run; too slow (full-history
+#      P2P scan) to re-run in every G0
+bash -n tools/suites/mainnet-ro.sh
+sh tools/suites/mainnet-ro.sh --selftest
