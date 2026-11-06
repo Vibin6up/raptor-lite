@@ -1,0 +1,3 @@
+crates/rl-cli/tests/e2e_regtest.rs
+tools/regtest/rl_env.py
+.cards/P4-T5-F2.*

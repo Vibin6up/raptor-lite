@@ -225,6 +225,29 @@ fn settle() {
     xtask_ok(&["settle"]);
 }
 
+/// Bounded fallback for a `fund` that reports no InstantSend lock (P4-T5-F2
+/// decision 2): wait for node0's `instantlock` on the same txid, mirroring the
+/// framework's `wait_for_instantlock` — the IS relay runs on the mocked clock,
+/// so advance it 3 s per 0.5 s poll (test_framework.py). Budget ≈ 120 s. This
+/// never mines the tx: scenario 1 is full mode, and the lock is what it tests.
+fn wait_fund_lock(nodes: &[Node], txid: &str, budget_s: u64) -> bool {
+    let t0 = std::time::Instant::now();
+    loop {
+        let locked = rpc(&nodes[0], "getrawtransaction", json!([txid, true]))
+            .ok()
+            .and_then(|v| v.get("instantlock").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if locked {
+            return true;
+        }
+        if std::time::Instant::now().duration_since(t0).as_secs() >= budget_s {
+            return false;
+        }
+        mocktime(3);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // CLI plumbing
 
@@ -567,14 +590,40 @@ fn collect_chain_sqlite(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>
 // ---------------------------------------------------------------------------
 // the four scenarios
 
-fn scenario_1_full_mode(dir: &str, endpoints: &str) {
+fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
     println!("[scenario 1] full mode: receive → instant → confirmed → final (chainlock)");
 
     let addr = receive(dir);
+    // Settle right before the faucet fund (P4-T5-F2): a prior step can leave
+    // the tip beyond the last valid quorum — a DKG pending completion — so
+    // the faucet spend's InstantSend lock does not form until a fresh quorum
+    // re-covers the tip. Both observed failures were exactly this shape: P4-I's
+    // G1 run #2 (11-06 10:33, fund tx 0756506d… no lock in 60 s) and the P4-G
+    // gate run (12:20, tip @ 511 chainlocked, smoke's fresh tx IS-locked in
+    // 0.5 s, 1 s later scenario 1's fund tx 1562a8d1… no lock in 60 s) — each
+    // right after the `regtest e2e` smoke, on a harness the step before had
+    // just used. settle() completes the pending DKG and re-covers the tip; it
+    // is a no-op when the tip is already chainlocked.
+    settle();
     // Faucet pays 10 RTM and waits for the InstantSend lock (full mode:
     // spork 2 on). Parse the txid out of the verb's stdout.
     let out = xtask_ok(&["fund", &addr, FUND_RTM]);
     let (txid, locked) = parse_fund(&out);
+    let locked = if locked {
+        true
+    } else {
+        // The fund's own 60 s wait missed the lock: settle once more (the
+        // pending DKG may complete only now) and give node0 a bounded ~120 s
+        // window to lock the same txid — the framework's wait_for_instantlock
+        // contract (P4-T5-F2 decision 2). Never mine it unlocked: scenario 1
+        // is full mode, and the lock is what it tests.
+        eprintln!(
+            "[scenario 1] fund reported instantlock=false (txid={txid}); \
+            settling and waiting up to 120 s for the lock"
+        );
+        settle();
+        wait_fund_lock(nodes, &txid, 120)
+    };
     assert!(
         locked,
         "scenario 1 runs in full mode — the faucet tx must IS-lock: {out}"
@@ -1085,7 +1134,7 @@ fn e2e_regtest_scenarios() {
     let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5]));
     let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
     if want(1) {
-        scenario_1_full_mode(dir, &endpoints);
+        scenario_1_full_mode(dir, &nodes, &endpoints);
     }
     if want(2) {
         scenario_2_mainnet(dir, &endpoints);
