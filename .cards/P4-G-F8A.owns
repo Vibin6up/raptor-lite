@@ -1,0 +1,10 @@
+# P4-G-F8A — R8's F1: the FLAG's `git log` covers only the watchlist
+# (`log --oneline <pin>..<tip> -- <WATCHLIST>`, mirroring diff_args).
+# Owns the files F8 changed because owned-check diffs the whole branch
+# vs main; this card changes only upstream.rs.
+xtask/src/upstream.rs
+xtask/src/dispatch.rs
+xtask/src/gate.rs
+xtask/src/main.rs
+.cards/P4-G-F8.*
+.cards/P4-G-F8A.*

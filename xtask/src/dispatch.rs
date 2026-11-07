@@ -48,9 +48,12 @@ pub fn dist() -> Result<(), String> {
     Err("dist: not implemented until P6-B1 (PLAN §11 packaging)".into())
 }
 
-/// Appendix D upstream watchlist — P2.
-pub fn upstream_watch() -> Result<(), String> {
-    Err("upstream-watch: not implemented until P2 (PLAN Appendix D watchlist)".into())
+/// Appendix D upstream watchlist — P4-G-F8: diff Raptoreum Core
+/// `develop` against the pinned 458a069 over the 22 consensus paths
+/// (the verdict text is printed; the Ok is the phase-report row, on both
+/// PASS and FLAG).
+pub fn upstream_watch() -> Result<String, String> {
+    crate::upstream::run()
 }
 
 /// Run a phase-gate suite script from tools/suites/ (created by the owning
