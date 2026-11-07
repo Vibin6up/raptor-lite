@@ -1014,7 +1014,7 @@ impl LiveNet {
     /// tip was announced or its fallback timer fired.
     pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
         let eps = self.ordered_endpoints();
-        let results = self.rt.block_on(self.handshake_all(&eps));
+        let results = self.rt.block_on(handshake_all(&self.params, &eps));
         Ok(results.iter().filter_map(|(_, h, _)| *h).max())
     }
 
@@ -2146,7 +2146,7 @@ impl LiveNet {
             // order.
             let eps = self.ordered_endpoints();
             eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
-            let results = self.handshake_all(&eps).await;
+            let results = handshake_all(&self.params, &eps).await;
             // P4-A2-F1: the handshaken list is cumulative across passes —
             // earlier entries are carried into `settle_handshaken`: every
             // peer that answered this pass stays (or enters) regardless of
@@ -2224,10 +2224,23 @@ impl LiveNet {
             let resume_from = store.dat.tip_height().filter(|&t| t >= cold_base);
             let pre_tip = store.dat.tip_height().unwrap_or(0);
 
+            // P4-G-F3 decision 1: hand the driver its peers pre-sorted
+            // fastest-handshake-first (this pass measured each handshake);
+            // failed handshakes are excluded — they cannot serve batches.
+            // The driver serves batches from the head of the list and
+            // demotes a peer whose batch times out.
+            let mut batch_peers: Vec<(u64, Endpoint)> = results
+                .iter()
+                .filter(|(_, h, _)| h.is_some())
+                .map(|(ep, _, ms)| (*ms, ep.clone()))
+                .collect();
+            batch_peers.sort_by_key(|(ms, _)| *ms);
+            let batch_peers: Vec<Endpoint> = batch_peers.into_iter().map(|(_, ep)| ep).collect();
+
             let result = driver
                 .run(
                     &mut store,
-                    &eps,
+                    &batch_peers,
                     &tips,
                     &RunRequest {
                         cps_override,
@@ -2363,79 +2376,125 @@ impl LiveNet {
             agreed,
         })
     }
+}
 
-    /// Handshake the ordered endpoint list concurrently; return (endpoint,
-    /// announced height, per-peer wall ms). A failed handshake yields
-    /// `height = None` (sync_probe's `handshake_all`).
-    ///
-    /// P4-G-F2 decision 3: one dead seed must not stall the pass. Once 8
-    /// peers have answered (success or failure), the rest get a shared 2 s
-    /// grace; when it runs out the pass goes on without them — their tasks
-    /// keep running in the background and any late result is discarded.
-    async fn handshake_all(&self, eps: &[Endpoint]) -> Vec<(Endpoint, Option<u64>, u64)> {
-        const ANSWERS_BEFORE_GRACE: usize = 8;
-        const GRACE: Duration = Duration::from_secs(2);
-        let cfg = HandshakeConfig::from_params(&self.params);
-        let mut handles = Vec::new();
-        for ep in eps {
+/// One concurrent handshake pass, collected in **completion order**
+/// (P4-G-F3; the fix for R2's non-blocking note on F2 — awaiting the
+/// spawned handles in seed order made "the 8th answer" mean "the 8th seed
+/// in the list", so a dead or slow seed among the first eight held the
+/// whole pass for its connect + handshake timeouts).
+///
+/// Grace (P4-G-F2 decision 3): once the **8th successful** handshake has
+/// arrived (a failure does not count — it is the absence of an answer),
+/// the rest get a shared 2 s grace; when it runs out the pass goes on
+/// without them — their tasks keep running in the background and any late
+/// result is discarded. If fewer than 8 peers succeed, the pass ends when
+/// every task has finished.
+///
+/// Each handle resolves to (endpoint, announced height — `None` when the
+/// handshake failed, wall ms). Each task owns its failure logging; `label`
+/// is the log prefix (`"live"`, `"sync_probe"`).
+pub async fn handshake_grace_pass(
+    label: &str,
+    handles: Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>>,
+) -> Vec<(Endpoint, Option<u64>, u64)> {
+    const ANSWERS_BEFORE_GRACE: usize = 8;
+    const GRACE: Duration = Duration::from_secs(2);
+    // Results flow through a channel so the collector sees them in
+    // completion order (a JoinSet cannot adopt externally spawned handles,
+    // and the `futures` crate is not on the deps-allowlist). A forwarder
+    // per handle also turns a task panic into a reported error, so no
+    // well-behaved or panicking task can strand the pass.
+    let total = handles.len();
+    let (tx, mut rx) =
+        tokio::sync::mpsc::unbounded_channel::<Result<(Endpoint, Option<u64>, u64), String>>();
+    for handle in handles {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let res = handle.await.map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+    }
+    drop(tx); // the forwarders' clones keep the channel open until they finish
+    let mut out = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut grace: Option<Instant> = None;
+    let mut done = 0usize;
+    loop {
+        let recv = rx.recv();
+        let item = match grace {
+            // The grace has run out: stop waiting on the stragglers.
+            Some(g) if g <= Instant::now() => break,
+            Some(g) => tokio::select! {
+                m = recv => Some(m),
+                _ = tokio::time::sleep(g - Instant::now()) => None,
+            },
+            None => Some(recv.await),
+        };
+        let msg = match item {
+            Some(m) => m,
+            None => break, // grace ran out while the last message was pending
+        };
+        match msg {
+            Some(Ok((ep, height, ms))) => {
+                if height.is_some() {
+                    succeeded += 1;
+                    if succeeded == ANSWERS_BEFORE_GRACE && grace.is_none() {
+                        grace = Some(Instant::now() + GRACE);
+                    }
+                } else {
+                    eprintln!("{label}: {ep}: handshake failed (see the worker's log line)");
+                }
+                out.push((ep, height, ms));
+            }
+            Some(Err(join_err)) => {
+                eprintln!("{label}: a handshake task did not finish: {join_err}");
+            }
+            None => break, // every forwarder finished
+        }
+        done += 1;
+        if done >= total {
+            break;
+        }
+    }
+    out
+}
+
+/// Handshake the ordered endpoint list concurrently; return (endpoint,
+/// announced height, per-peer wall ms). A failed handshake yields
+/// `height = None`.
+///
+/// Completion-order grace semantics: see [`handshake_grace_pass`] (shared
+/// with sync_probe's `handshake_all` — P4-G-F3).
+async fn handshake_all(params: &Params, eps: &[Endpoint]) -> Vec<(Endpoint, Option<u64>, u64)> {
+    let cfg = HandshakeConfig::from_params(params);
+    let handles: Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>> = eps
+        .iter()
+        .map(|ep| {
             let ep = ep.clone();
             let cfg = cfg.clone();
-            handles.push((
-                ep.clone(),
-                tokio::spawn(async move {
-                    let t0 = Instant::now();
-                    let result = async {
-                        let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
-                        let mut hs = Handshake::new(transport, cfg);
-                        let info = hs.start(CONNECT_TIMEOUT).await?;
-                        Ok::<_, HandshakeError>(info)
-                    }
-                    .await;
-                    let ms = t0.elapsed().as_millis() as u64;
-                    (ep, result, ms)
-                }),
-            ));
-        }
-        let mut out = Vec::with_capacity(handles.len());
-        let mut answered = 0usize;
-        let mut grace: Option<Instant> = None;
-        for (ep, handle) in handles {
-            // While the grace is pending, wait at most until it runs out;
-            // once it has, do not wait at all (the pass goes on).
-            let wait = grace.and_then(|g| (g > Instant::now()).then_some(g - Instant::now()));
-            let fut = async {
-                handle.await.unwrap_or_else(|e| {
-                    eprintln!("live: handshake task did not finish: {e}");
-                    (ep.clone(), Err(HandshakeError::Cancelled), 0)
-                })
-            };
-            let (ep, result, ms) = match wait {
-                Some(d) => match tokio::time::timeout(d, fut).await {
-                    Ok(t) => t,
-                    Err(_) => {
-                        eprintln!("live: {ep}: handshake grace ran out — going on without it");
-                        (ep, Err(HandshakeError::Cancelled), 0)
-                    }
-                },
-                None => fut.await,
-            };
-            answered += 1;
-            if answered == ANSWERS_BEFORE_GRACE && grace.is_none() {
-                grace = Some(Instant::now() + GRACE);
-            }
-            match result {
-                Ok(info) => {
-                    let height = info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0);
-                    out.push((ep, Some(height), ms));
+            tokio::spawn(async move {
+                let t0 = Instant::now();
+                let result = async {
+                    let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
+                    let mut hs = Handshake::new(transport, cfg);
+                    let info = hs.start(CONNECT_TIMEOUT).await?;
+                    Ok::<_, HandshakeError>(info)
                 }
-                Err(err) => {
-                    eprintln!("live: {ep}: {err}");
-                    out.push((ep, None, ms));
-                }
-            }
-        }
-        out
-    }
+                .await;
+                let ms = t0.elapsed().as_millis() as u64;
+                let height = match result {
+                    Ok(info) => Some(info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0)),
+                    Err(err) => {
+                        eprintln!("live: {ep}: {err}");
+                        None
+                    }
+                };
+                (ep, height, ms)
+            })
+        })
+        .collect();
+    handshake_grace_pass("live", handles).await
 }
 
 #[cfg(test)]
@@ -2855,5 +2914,70 @@ mod tests {
         );
         assert!(batches[2].done, "the last batch ends the scan");
         assert!(!batches[0].done && !batches[1].done);
+    }
+
+    /// P4-G-F3 (R2's non-blocking note on F2): the first of 9 handles never
+    /// answers while the other 8 answer at once — the pass returns the 8
+    /// after the 2 s grace (~2 s), NOT after the straggler's 10 s timeout.
+    /// Paused tokio time makes the straggler's sleep a virtual 10 s.
+    #[tokio::test(start_paused = true)]
+    async fn handshake_grace_pass_returns_at_eight_successes_plus_grace() {
+        let ep = |i: u8| Endpoint::new(format!("10.0.{i}.1"), 10226);
+        let mut handles = Vec::new();
+        // Peer 0 never answers within the pass window: its task sits out
+        // the full per-attempt connect/handshake budget (10 s).
+        handles.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            (ep(0), Some(1), 10_000)
+        }));
+        // Peers 1..=8 answer at once (t = 0).
+        for i in 1..=8u8 {
+            handles.push(tokio::spawn(async move {
+                (ep(i), Some(1_000_000 + i as u64), 5)
+            }));
+        }
+        let t0 = tokio::time::Instant::now();
+        let out = handshake_grace_pass("test", handles).await;
+        let elapsed = t0.elapsed();
+        // 8 peers back, the straggler left behind (its late result is
+        // discarded when the pass ends).
+        assert_eq!(out.len(), 8);
+        assert!(
+            out.iter()
+                .all(|(e, h, _)| e.host != "10.0.0.1" && h.is_some()),
+            "straggler must not be in the result: {out:?}"
+        );
+        // ~2 s (8th success + grace), not the straggler's 10 s.
+        assert_eq!(elapsed.as_millis(), 2_000, "grace timing off: {elapsed:?}");
+    }
+
+    /// Fewer than 8 peers succeed: the pass waits for EVERY task (no grace
+    /// starts) and reports all of them, successes and failures alike.
+    #[tokio::test(start_paused = true)]
+    async fn handshake_grace_pass_waits_for_all_when_under_eight_succeed() {
+        let ep = |i: u8| Endpoint::new(format!("10.1.{i}.1"), 10226);
+        let mut handles = Vec::new();
+        // 3 fast successes, 2 tasks that fail late (connect timeout, 10 s).
+        for i in 0..3u8 {
+            handles.push(tokio::spawn(
+                async move { (ep(i), Some(500 + i as u64), 3) },
+            ));
+        }
+        for i in 3..5u8 {
+            handles.push(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                (ep(i), None, 10_000)
+            }));
+        }
+        let t0 = tokio::time::Instant::now();
+        let out = handshake_grace_pass("test", handles).await;
+        let elapsed = t0.elapsed();
+        assert_eq!(out.len(), 5, "all five results must be reported: {out:?}");
+        assert_eq!(out.iter().filter(|(_, h, _)| h.is_some()).count(), 3);
+        assert_eq!(
+            elapsed.as_millis(),
+            10_000,
+            "must wait for the late tasks: {elapsed:?}"
+        );
     }
 }
