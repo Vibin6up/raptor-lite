@@ -329,90 +329,45 @@ fn now_unix() -> u32 {
 /// Handshake every seed concurrently; return (endpoint, announced height,
 /// per-peer wall ms). A failed handshake yields `height = None`.
 ///
-/// P4-G-F2 decision 3: one dead seed must not stall a pass. Once 8 seeds
-/// have answered (success or failure), the rest get a shared 2 s grace; when
-/// it runs out the pass goes on without them — their tasks keep running in
-/// the background and any late result is discarded.
+/// Shared grace-pass: [`rl_spv::live::handshake_grace_pass`] — completion
+/// order, grace at the 8th *successful* handshake (P4-G-F3; the fix for
+/// R2's non-blocking note on F2's seed-order await).
 async fn handshake_all(
     seeds: &[Seed],
     params: &Params,
     proxy: &Proxy,
     timeout: Duration,
 ) -> Vec<(Endpoint, Option<u64>, u64)> {
-    const ANSWERS_BEFORE_GRACE: usize = 8;
-    const GRACE: Duration = Duration::from_secs(2);
     let cfg = HandshakeConfig::from_params(params);
-    let mut handles = Vec::new();
-    for seed in seeds {
-        let ep = Endpoint::new(seed.host.clone(), seed.port);
-        let cfg = cfg.clone();
-        let proxy = *proxy;
-        handles.push(tokio::spawn(async move {
-            let t0 = Instant::now();
-            let result = async {
-                let transport = connect(&ep, proxy, timeout).await?;
-                let mut hs = Handshake::new(transport, cfg);
-                let info = hs.start(timeout).await?;
-                Ok::<_, HandshakeError>(info)
-            }
-            .await;
-            let ms = t0.elapsed().as_millis() as u64;
-            (ep, result, ms)
-        }));
-    }
-    let mut out = Vec::with_capacity(handles.len());
-    let mut answered = 0usize;
-    let mut grace: Option<Instant> = None;
-    for (seed, handle) in seeds.iter().zip(handles) {
-        // While the grace is pending, wait at most until it runs out; once
-        // it has, do not wait at all (the pass goes on).
-        let wait = grace.and_then(|g| (g > Instant::now()).then_some(g - Instant::now()));
-        let fut = async {
-            handle.await.unwrap_or_else(|e| {
-                eprintln!(
-                    "sync_probe: {}: probe task did not finish: {e}",
-                    seed.display
-                );
-                (
-                    Endpoint::new(seed.host.clone(), seed.port),
-                    Err(HandshakeError::Cancelled),
-                    0,
-                )
-            })
-        };
-        let (ep, result, ms) = match wait {
-            Some(d) => match tokio::time::timeout(d, fut).await {
-                Ok(t) => t,
-                Err(_) => {
-                    eprintln!(
-                        "sync_probe: {}: handshake grace ran out — going on without it",
-                        seed.display
-                    );
-                    (
-                        Endpoint::new(seed.host.clone(), seed.port),
-                        Err(HandshakeError::Cancelled),
-                        0,
-                    )
+    let handles: Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>> = seeds
+        .iter()
+        .map(|seed| {
+            let ep = Endpoint::new(seed.host.clone(), seed.port);
+            let display = seed.display.clone();
+            let cfg = cfg.clone();
+            let proxy = *proxy;
+            tokio::spawn(async move {
+                let t0 = Instant::now();
+                let result = async {
+                    let transport = connect(&ep, proxy, timeout).await?;
+                    let mut hs = Handshake::new(transport, cfg);
+                    let info = hs.start(timeout).await?;
+                    Ok::<_, HandshakeError>(info)
                 }
-            },
-            None => fut.await,
-        };
-        answered += 1;
-        if answered == ANSWERS_BEFORE_GRACE && grace.is_none() {
-            grace = Some(Instant::now() + GRACE);
-        }
-        match result {
-            Ok(info) => {
-                let height = info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0);
-                out.push((ep, Some(height), ms));
-            }
-            Err(err) => {
-                eprintln!("sync_probe: {}: {err}", seed.display);
-                out.push((ep, None, ms));
-            }
-        }
-    }
-    out
+                .await;
+                let ms = t0.elapsed().as_millis() as u64;
+                let height = match result {
+                    Ok(info) => Some(info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0)),
+                    Err(err) => {
+                        eprintln!("sync_probe: {display}: {err}");
+                        None
+                    }
+                };
+                (ep, height, ms)
+            })
+        })
+        .collect();
+    rl_spv::live::handshake_grace_pass("sync_probe", handles).await
 }
 
 #[tokio::main]
@@ -619,11 +574,24 @@ async fn main() -> Result<(), ProbeError> {
         // guard (foreign dat layout), unchanged from A5-1.
         let resume_from = store.dat.tip_height().filter(|&t| t >= cold_base);
 
+        // P4-G-F3 decision 1: hand the driver its peers pre-sorted
+        // fastest-handshake-first (this pass measured each handshake);
+        // failed handshakes are excluded — they cannot serve batches. The
+        // driver serves batches from the head of the list and demotes a
+        // peer whose batch times out.
+        let mut batch_peers: Vec<(u64, Endpoint)> = results
+            .iter()
+            .filter(|(_, h, _)| h.is_some())
+            .map(|(ep, _, ms)| (*ms, ep.clone()))
+            .collect();
+        batch_peers.sort_by_key(|(ms, _)| *ms);
+        let batch_peers: Vec<Endpoint> = batch_peers.into_iter().map(|(_, ep)| ep).collect();
+
         let t_s = Instant::now();
         let result = driver
             .run(
                 &mut store,
-                &endpoints,
+                &batch_peers,
                 &tips,
                 &rl_spv::sync::RunRequest {
                     cps_override,
