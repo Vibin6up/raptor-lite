@@ -15,8 +15,14 @@
 //! 2. **Segmented download** — each segment runs from the current local tip
 //!    to the next embedded checkpoint (or the agreed target). Batches of
 //!    ≤ [`super::fetch::MAX_HEADERS_RESULTS`] (2000) headers per `getheaders`
-//!    reply come from rotating peers (`getheaders` locator = segment start /
-//!    current cursor hash). Every batch verifies in full **before** anything
+//!    reply come from the fastest-handshaking peer first (`getheaders`
+//!    locator = segment start / current cursor hash): the caller hands the
+//!    driver its peers pre-sorted by measured handshake time (P4-G-F3
+//!    decision 1), the run serves batches from the head of that list, a
+//!    batch not complete in [`BATCH_FETCH_TIMEOUT`] (5 s) is re-requested
+//!    from the next peer with the slow peer moved to the back for the rest
+//!    of the run, and an empty reply / fetch error / corrupt batch rotates
+//!    to a different peer. Every batch verifies in full **before** anything
 //!    is appended — linkage, then the A4 gate (pre-checkpoint: linkage+DGW;
 //!    post-checkpoint per policy; the batch's TipWindow headers get full
 //!    GhostRider PoW synchronously — parallel on at most four threads,
@@ -25,8 +31,10 @@
 //!    exactly at the next checkpoint hash; otherwise the batch is discarded,
 //!    the serving peer is banned, and the segment is refetched from a
 //!    different peer.
-//! 3. **Audit drain** — `wait_idle` on the background pool, collect failures
-//!    (the policy's ban hook fires for each). A failure means the store's tip
+//! 3. **Audit drain** — the background audits queued this run are released
+//!    to the pool only once the download is done (the tip window has passed
+//!    its synchronous gate — P4-G-F3 decision 2), then collected: the
+//!    policy's ban hook fires for each failure. A failure means the store's tip
 //!    sits over a bad-PoW header: roll it back below the lowest failed
 //!    height (`Store::truncate_below`; the base record survives) and end the
 //!    pass not-synced, so the next pass refetches the range from a peer that
@@ -240,10 +248,27 @@ fn ep_str(ep: &Endpoint) -> String {
     format!("{}:{}", ep.host, ep.port)
 }
 
-fn pick<'p>(rr: &mut usize, peers: &'p [Endpoint]) -> &'p Endpoint {
-    let e = &peers[*rr % peers.len()];
-    *rr += 1;
-    e
+/// P4-G-F3 decision 1: a header batch (or the cold-start base header) whose
+/// fetch is not complete within this time is re-requested from the next
+/// peer; the slow peer moves to the back of the run's peer order.
+const BATCH_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A batch that timed out on the head peer moves that peer to the back of
+/// the run's peer order (fastest handshake first; the relative order of the
+/// rest is kept) and the pick stays put, so the *next* batch goes to the
+/// next-fastest peer.
+fn demote(order: &mut Vec<Endpoint>, head: &mut usize) {
+    let e = order.remove(*head);
+    order.push(e);
+    if *head == order.len().saturating_sub(1) {
+        *head = 0;
+    }
+}
+
+/// Advance the pick to the next peer (empty reply, fetch error, or a banned
+/// batch — the batch is re-requested from a different peer).
+fn rotate(head: &mut usize, len: usize) {
+    *head = (*head + 1) % len;
 }
 
 /// The sync driver. `F` defaults to [`TcpSegmentFetcher`]; tests substitute a
@@ -522,6 +547,9 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 },
             })
             .collect();
+        // P4-G-F3 decision 3: the synchronous tip-window gate gets one
+        // stderr line per batch (headers it gated, ms).
+        let gate_t0 = Instant::now();
         let classes = self
             .policy
             .verify_batch_sync(&items)
@@ -529,6 +557,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 height: e.height().unwrap_or(local + 1),
                 reason: format!("{e}"),
             })?;
+        eprintln!(
+            "tip-window gate: headers={} ms={}",
+            items.len(),
+            gate_t0.elapsed().as_millis()
+        );
         for (i, (hdr, class)) in batch.iter().zip(classes.iter()).enumerate() {
             if *class == HeaderClass::Audit {
                 let height = local + 1 + i as u64;
@@ -568,7 +601,9 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
     /// One full run (see module docs for the flow).
     ///
-    /// * `peers` — handshaked peer endpoints (rotation pool).
+    /// * `peers` — handshaked peer endpoints, **pre-sorted fastest
+    ///   handshake first** (P4-G-F3 decision 1: the caller measures each
+    ///   pass's handshakes; batches are served from the head of the list).
     /// * `tips` — their announced tips (tip agreement input).
     ///
     /// Execute one sync pass (see `run_inner`).
@@ -641,17 +676,38 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         progress.transition_to(SyncPhase::ColdStart);
 
         // ---- 2. cold start: fetch the base header (record 0) -----------
-        // One rotation counter shared by the base fetch and the segmented
-        // download: the first segment goes to the peer *after* the one that
-        // served the base header (no peer is asked for both in a row).
-        let mut rr = 0;
+        // P4-G-F3 decision 1: `peers` arrives pre-sorted (fastest handshake
+        // first — the caller measures it each pass). The run serves fetches
+        // from the head of that list; a fetch not complete in
+        // `BATCH_FETCH_TIMEOUT` is re-requested from the next peer and the
+        // slow peer moves to the back for the rest of the run. The same
+        // `order`/`head` drive the segmented download below (a successful
+        // fetch keeps the head — the fastest healthy peer does the work).
+        let mut order: Vec<Endpoint> = peers.to_vec();
+        let mut head = 0usize;
         if cold {
             let mut last_err: Option<SyncError> = None;
             let mut got: Option<BlockHeader> = None;
+            let mut attempts = 0u32;
             while got.is_none() {
-                let ep = pick(&mut rr, peers);
-                match self.fetcher.fetch_block_header(ep, base_hash).await {
-                    Ok(h) => {
+                let ep = order[head].clone();
+                attempts += 1;
+                let t0 = Instant::now();
+                match tokio::time::timeout(
+                    BATCH_FETCH_TIMEOUT,
+                    self.fetcher.fetch_block_header(&ep, base_hash),
+                )
+                .await
+                {
+                    Err(_) => {
+                        eprintln!(
+                            "batch: {ep} headers=1 bytes=0 ms={} (base-header fetch timed \
+                             out — {ep} moved to the back)",
+                            t0.elapsed().as_millis()
+                        );
+                        demote(&mut order, &mut head);
+                    }
+                    Ok(Ok(h)) => {
                         if base_height == 0 && h.hash() != self.genesis {
                             return Err(SyncError::FetchBlock {
                                 hash: format!("{}", self.genesis),
@@ -667,11 +723,23 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                     .to_string(),
                             });
                         }
+                        eprintln!(
+                            "batch: {ep} headers=1 bytes=80 ms={}",
+                            t0.elapsed().as_millis()
+                        );
                         got = Some(h);
                     }
-                    Err(e) => last_err = Some(e),
+                    Ok(Err(e)) => {
+                        eprintln!(
+                            "batch: {ep} headers=1 bytes=0 ms={} (base-header fetch failed: \
+                             {e} — next peer)",
+                            t0.elapsed().as_millis()
+                        );
+                        last_err = Some(e);
+                        rotate(&mut head, order.len());
+                    }
                 }
-                if rr > peers.len().saturating_mul(2) {
+                if attempts > order.len() as u32 * 2 {
                     break;
                 }
             }
@@ -733,6 +801,13 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // Audit-class headers enqueued this run (drain deadline + the
         // run's audit summary; P3-H2).
         let mut audit_queued = 0u64;
+        // P4-G-F3 decision 2: the pool gets no audit items until the tip
+        // window has passed its synchronous gate. Everything queued during
+        // the run (the stale-audit requeue below + each batch's Audit class)
+        // sits here and is released once, after the download — the pool
+        // stays idle during the run, so it no longer slows the synchronous
+        // tip-window gate (ADR-0002).
+        let mut deferred: Vec<AuditItem> = Vec::new();
         // ---- 3b. stale-audit requeue (P3-H3, Fable F15 part 2) ----------
         // A previous run's drain may have left Audit-class headers
         // unfinished: its persisted mark (meta `pow_audited_through`) sits
@@ -782,15 +857,14 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 });
             }
             if !requeue.is_empty() {
-                for chunk in requeue.chunks(64) {
-                    let _ = self.policy.audit(audit_seq, chunk.to_vec());
-                    audit_seq += 1;
-                }
-                audit_queued += requeue.len() as u64;
+                // P4-G-F3 decision 2: queued now, released only after the
+                // tip window passes its synchronous gate (step 4b below).
+                let n = requeue.len();
+                audit_queued += n as u64;
+                deferred.extend(requeue);
                 eprintln!(
-                    "sync: requeuing {} stored header(s) above the audited mark \
+                    "sync: requeuing {n} stored header(s) above the audited mark \
                      ({mark}) for background PoW ({} still live in the pool, skipped)",
-                    requeue.len(),
                     skipped_live
                 );
             }
@@ -800,7 +874,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             let dl_started = Instant::now();
             let mut downloaded = 0u64;
             let mut stalls = 0u32;
-            let stall_cap = peers.len() as u32 * 2;
+            let stall_cap = order.len() as u32 * 2;
 
             while local < target {
                 self.check_deadline(*deadline)?;
@@ -812,14 +886,25 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                     let remaining = seg_end - local;
                     let max = (remaining as usize).min(MAX_HEADERS_RESULTS);
                     let cursor = Self::tip_hash(store, local)?;
-                    let ep = pick(&mut rr, peers);
-                    match self
-                        .fetcher
-                        .fetch_headers(ep, cursor, local + 1, max, seg_end_hash)
-                        .await
+                    let ep = order[head].clone();
+                    let t0 = Instant::now();
+                    match tokio::time::timeout(
+                        BATCH_FETCH_TIMEOUT,
+                        self.fetcher
+                            .fetch_headers(&ep, cursor, local + 1, max, seg_end_hash),
+                    )
+                    .await
                     {
-                        Ok(batch) if batch.is_empty() => {
-                            // Peer is behind our cursor (or silent): rotate.
+                        // The batch was not complete in time: re-request it
+                        // from the next peer; the slow one moves to the back
+                        // for the rest of the run (P4-G-F3 decision 1).
+                        Err(_) => {
+                            eprintln!(
+                                "batch: {ep} headers=0 bytes=0 ms={} (timed out — \
+                                 {ep} moved to the back)",
+                                t0.elapsed().as_millis()
+                            );
+                            demote(&mut order, &mut head);
                             stalls += 1;
                             if stalls >= stall_cap {
                                 return Err(SyncError::NoSegment {
@@ -827,19 +912,46 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                 });
                             }
                         }
-                        Err(e) => {
+                        Ok(Ok(batch)) if batch.is_empty() => {
+                            // Peer is behind our cursor (or silent): rotate.
+                            eprintln!(
+                                "batch: {ep} headers=0 bytes=0 ms={} (empty — peer behind \
+                                 the cursor; next peer)",
+                                t0.elapsed().as_millis()
+                            );
+                            rotate(&mut head, order.len());
+                            stalls += 1;
+                            if stalls >= stall_cap {
+                                return Err(SyncError::NoSegment {
+                                    expected: target.to_string(),
+                                });
+                            }
+                        }
+                        Ok(Err(e)) => {
                             // Fetch failure: rotate to the next peer.
+                            eprintln!(
+                                "batch: {ep} headers=0 bytes=0 ms={} (fetch failed: {e} — \
+                                 next peer)",
+                                t0.elapsed().as_millis()
+                            );
+                            rotate(&mut head, order.len());
                             stalls += 1;
                             if stalls >= stall_cap {
                                 return Err(e);
                             }
                         }
-                        Ok(mut batch) => {
+                        Ok(Ok(mut batch)) => {
                             // A peer may overshoot the segment boundary
                             // (it stops at its own tip); truncate to the
                             // segment so the end-hash check still applies.
                             let take = batch.len().min(remaining as usize);
                             batch.truncate(take);
+                            eprintln!(
+                                "batch: {ep} headers={} bytes={} ms={}",
+                                batch.len(),
+                                batch.len() * 80,
+                                t0.elapsed().as_millis()
+                            );
                             // The end-hash check only has an anchor when the
                             // segment ends at a real checkpoint; a batch
                             // reaching the plain target has no expected hash
@@ -856,7 +968,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                 &batch,
                                 local,
                                 &vctx,
-                                &ep_str(ep),
+                                &ep_str(&ep),
                                 &mut window,
                                 &mut audit_queue,
                             ) {
@@ -869,16 +981,20 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                     // the run hostage in a refetch loop).
                                     stalls = 0;
                                     audit_queued += audit_queue.len() as u64;
-                                    for chunk in audit_queue.chunks(64) {
-                                        let _ = self.policy.audit(audit_seq, chunk.to_vec());
-                                        audit_seq += 1;
-                                    }
+                                    // P4-G-F3 decision 2: the batch's
+                                    // Audit-class headers stay queued here
+                                    // and are released once, after the
+                                    // download (step 4b) — the pool stays
+                                    // idle during the run, so it no longer
+                                    // slows the synchronous tip-window gate
+                                    // (ADR-0002).
+                                    deferred.extend(audit_queue);
                                     for h in &batch {
                                         store
                                             .append(h)
                                             .map_err(|e| SyncError::Store(e.to_string()))?;
                                     }
-                                    served.insert(ep_str(ep));
+                                    served.insert(ep_str(&ep));
                                     local += batch.len() as u64;
                                     downloaded += batch.len() as u64;
                                     progress.advance(local);
@@ -904,6 +1020,13 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                         endpoint: ep.clone(),
                                         reason,
                                     });
+                                    // The bad batch's peer serves no further
+                                    // batches this run — re-request it from
+                                    // the next peer (P4-G-F3 decision 1:
+                                    // rotation was already the F2 behaviour;
+                                    // explicit now that there is no shared
+                                    // round-robin counter).
+                                    rotate(&mut head, order.len());
                                     stalls += 1;
                                     if stalls >= stall_cap {
                                         return Err(e);
@@ -914,6 +1037,19 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                     }
                 }
             }
+        }
+
+        // ---- 4b. release the background audits (P4-G-F3 decision 2) ---
+        // The pool got nothing during the run: the tip window has now
+        // passed its synchronous gate (the download is done — or there was
+        // nothing to download), so everything queued this run is released
+        // at once. Audits only gate Final, not "synced" (PLAN §5.5 row 3),
+        // so seconds of delay don't matter — and an idle pool during the
+        // run removes its contention with the gate (GhostRider is
+        // memory-bound; ADR-0002 saw no gain past 8 threads).
+        for chunk in deferred.chunks(64) {
+            let _ = self.policy.audit(audit_seq, chunk.to_vec());
+            audit_seq += 1;
         }
 
         // ---- 5. audit drain --------------------------------------------
@@ -986,14 +1122,17 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             eprintln!("sync: warning: {w}");
         }
         if decision.extra_fetch_peers > 0 {
-            // §5.13: fetch headers from 2 more peers (unused ones first).
-            let mut extras: Vec<&Endpoint> = peers
+            // §5.13: fetch headers from 2 more peers (unused ones first),
+            // in the run's order (fastest handshake first — P4-G-F3
+            // decision 1; `order` is `peers` with timed-out peers moved to
+            // the back).
+            let mut extras: Vec<&Endpoint> = order
                 .iter()
                 .filter(|p| !served.contains(&ep_str(p)))
                 .take(2)
                 .collect();
             if extras.len() < 2 {
-                extras = peers.iter().take(2).collect();
+                extras = order.iter().take(2).collect();
             }
             for ep in extras {
                 let cursor = Self::tip_hash(store, local)?;

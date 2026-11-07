@@ -373,19 +373,22 @@ fn out_of_window_bad_pow_bans_peer_and_flags_branch_drop() {
 }
 
 // --------------------------------------------------------------------------
-// Pool size formula (PLAN §5.5: max(1, cores − 2))
+// Pool size formula (PLAN §5.5: max(1, cores − 2), capped at 8 —
+// P4-G-F3: GhostRider is memory-bound, ADR-0002 saw no gain past 8 threads)
 // --------------------------------------------------------------------------
 
 #[test]
-fn pool_size_is_max_one_cores_minus_two() {
+fn pool_size_is_max_one_cores_minus_two_capped_at_eight() {
     assert_eq!(pool_size(0), 1);
     assert_eq!(pool_size(1), 1);
     assert_eq!(pool_size(2), 1);
     assert_eq!(pool_size(3), 1);
     assert_eq!(pool_size(4), 2);
     assert_eq!(pool_size(8), 6);
-    assert_eq!(pool_size(16), 14);
-    assert_eq!(pool_size(1_000), 998);
+    assert_eq!(pool_size(10), 8);
+    assert_eq!(pool_size(12), 8, "the cap starts binding at 10 cores");
+    assert_eq!(pool_size(16), 8);
+    assert_eq!(pool_size(1_000), 8);
 }
 
 // --------------------------------------------------------------------------

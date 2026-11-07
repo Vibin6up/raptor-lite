@@ -8,9 +8,12 @@
 //! triggers).
 //!
 //! The pool is a dedicated rayon thread pool sized
-//! [`pool_size`](`max(1, cores − 2)`): two cores stay reserved for the
-//! synchronous path and the audit pool never contends with it — that is
-//! PLAN §5.5's "low priority". Batches are cancellable: a reorg/fork-drop
+//! [`pool_size`](`min(8, max(1, cores − 2))`): two cores stay reserved for
+//! the synchronous path and the audit pool never contends with it — that is
+//! PLAN §5.5's "low priority". The cap at 8 (P4-G-F3, ADR-0002): GhostRider
+//! is memory-bound — gr_bench shows no throughput gain past 8 threads, and
+//! a 30-thread pool hashing *during* the sync measurably slowed the
+//! synchronous tip-window gate. Batches are cancellable: a reorg/fork-drop
 //! cancels pending work for the orphaned height range
 //! ([`AuditPool::drop_range`]), and a result from a cancelled batch is
 //! never accepted (no zombie results).
@@ -28,10 +31,12 @@ use rayon::ThreadPoolBuilder;
 
 use super::verify::{PowHasher, pow_within_target};
 
-/// Thread-count formula: `max(1, cores − 2)` (PLAN §5.5 — two cores
-/// reserved for the synchronous path).
+/// Thread-count formula: `min(8, max(1, cores − 2))` (PLAN §5.5 — two cores
+/// reserved for the synchronous path; cap at 8 — P4-G-F3 decision 2,
+/// ADR-0002: GhostRider is memory-bound, gr_bench shows no gain past 8
+/// threads, and a bigger pool only contends with the tip-window gate).
 pub fn pool_size(cores: usize) -> usize {
-    cores.saturating_sub(2).max(1)
+    cores.saturating_sub(2).clamp(1, 8)
 }
 
 /// Thread count for the **dedicated** tip-window gate pool

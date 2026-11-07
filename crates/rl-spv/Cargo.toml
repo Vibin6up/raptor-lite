@@ -42,6 +42,10 @@ proptest = { workspace = true }
 # dash-pkc is already allowlisted (deps-allowlist.toml) and in Cargo.lock via
 # rl-bls; dev-only use, no new dep.
 dash-pkc = { workspace = true }
+# P4-G-F3: #[tokio::test(start_paused)] mock clock for the handshake
+# grace-pass tests. A feature of the already-allowlisted tokio (and an
+# entry already in Cargo.lock), dev-only — no new dependency.
+tokio = { workspace = true, features = ["test-util"] }
 
 
 [lints]

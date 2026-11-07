@@ -1,0 +1,12 @@
+# P4-G-F3 — sync: header batches from fast peers; the audit waits for the tip window
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-spv/src/pow/*
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/sync_probe.rs
+crates/rl-spv/Cargo.toml
+crates/rl-spv/tests/pow_policy.rs
+crates/rl-spv/tests/sync_segments.rs
+docs/adr/ADR-0002.md
+.cards/P4-G-F3.*
+RETRY-NOTES-p4-sync-audit.md

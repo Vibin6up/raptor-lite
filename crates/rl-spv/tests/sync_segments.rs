@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -415,12 +415,11 @@ fn clean_run_reaches_tip_and_syncs() {
 
 #[test]
 fn segment_end_hash_mismatch_is_refetched_from_another_peer() {
-    // The peer that serves the first segment-completing batch (rotation
-    // starts at 10.2.0.1 after the cold-start pick) ends the batch at a
-    // hash that misses the checkpoint row: ban + refetch from a different
-    // peer.
+    // The head peer (10.1.0.1:10226 — fastest first, P4-G-F3 decision 1)
+    // serves the first segment-completing batch and ends it at a hash that
+    // misses the checkpoint row: ban + refetch from a different peer.
     let poison = Poison {
-        bad_end: HashSet::from(["10.2.0.1:10226".to_string()]),
+        bad_end: HashSet::from(["10.1.0.1:10226".to_string()]),
         ..Default::default()
     };
     let (report, fetcher, dir) = run_sync(poison);
@@ -432,7 +431,7 @@ fn segment_end_hash_mismatch_is_refetched_from_another_peer() {
     let bans = ban_endpoints(&report);
     assert_eq!(
         bans,
-        BTreeMap::from([("10.2.0.1:10226".to_string(), BadData::MalformedMessage)]),
+        BTreeMap::from([("10.1.0.1:10226".to_string(), BadData::MalformedMessage)]),
         "the misbehaving peer is banned"
     );
 
@@ -443,7 +442,7 @@ fn segment_end_hash_mismatch_is_refetched_from_another_peer() {
         .map(|(who, _, _)| who.as_str())
         .collect::<Vec<_>>();
     assert!(
-        refetch.contains(&"10.2.0.1:10226") && refetch.iter().any(|w| *w != "10.2.0.1:10226"),
+        refetch.contains(&"10.1.0.1:10226") && refetch.iter().any(|w| *w != "10.1.0.1:10226"),
         "segment h5..h8 served twice, the second time by another peer: {calls:?}"
     );
 
@@ -459,11 +458,11 @@ fn segment_end_hash_mismatch_is_refetched_from_another_peer() {
 
 #[test]
 fn corrupt_segment_never_lands_in_the_store() {
-    // Both candidates of the first segment serve a batch whose second
-    // header breaks linkage; both are banned and the batch is discarded
-    // whole — the clean third peer's copy is what lands.
+    // Both of the first two peers in the fast-first order serve a batch
+    // whose second header breaks linkage; both are banned and the batches
+    // are discarded whole — the clean third peer's copy is what lands.
     let poison = Poison {
-        bad_link: HashSet::from(["10.2.0.1:10226".to_string(), "10.3.0.1:10226".to_string()]),
+        bad_link: HashSet::from(["10.1.0.1:10226".to_string(), "10.2.0.1:10226".to_string()]),
         ..Default::default()
     };
     let (report, _fetcher, dir) = run_sync(poison);
@@ -471,12 +470,12 @@ fn corrupt_segment_never_lands_in_the_store() {
     assert!(report.decision.synced, "the run still completes");
     let bans = ban_endpoints(&report);
     assert_eq!(
-        bans.get("10.2.0.1:10226"),
+        bans.get("10.1.0.1:10226"),
         Some(&BadData::MalformedMessage),
         "first corrupt server banned"
     );
     assert_eq!(
-        bans.get("10.3.0.1:10226"),
+        bans.get("10.2.0.1:10226"),
         Some(&BadData::MalformedMessage),
         "second corrupt server banned"
     );
@@ -761,18 +760,18 @@ fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
         hook.clone(),
     )
     .unwrap();
-    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.1.0.1:10226", fork);
     let genesis = good[0].hash();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
 
-    // Pass 1 (fresh store): rotation puts the cold-start base on 10.1 and
-    // the first segment on 10.2 — the bad peer serves its fork. The fork
-    // passes linkage and nBits and clears the synchronous gate (its tail is
-    // TipWindow class); its fork header (6) is Audit class and fails in the
-    // background pool.
+    // Pass 1 (fresh store): the head peer 10.1 serves the cold-start base
+    // and the first segment (fastest first, P4-G-F3) — the bad peer serves
+    // its fork. The fork passes linkage and nBits and clears the synchronous
+    // gate (its tail is TipWindow class); its fork header (6) is Audit class
+    // and fails in the background pool.
     let mut store = Store::open_cold(&dir, 4).unwrap();
     let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis)
         .with_drain_floor(std::time::Duration::from_secs(5));
@@ -801,7 +800,7 @@ fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
     );
     assert_eq!(
         *hook.bans.lock().unwrap(),
-        vec![("10.2.0.1:10226".to_string(), 6)],
+        vec![("10.1.0.1:10226".to_string(), 6)],
         "the policy banned the serving peer for the failed height"
     );
 
@@ -826,7 +825,7 @@ fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
     // Pass 2 (wallet re-run): the banned peer is out of the handshake pool,
     // the run resumes from the stored tip, and a good peer's chain replaces
     // the dropped range.
-    let good_peers = ["10.1.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
+    let good_peers = ["10.2.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
     let report = rt
         .block_on(driver.run(
             &mut store,
@@ -994,16 +993,17 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
         hook.clone(),
     )
     .expect("tip pool builds");
-    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.1.0.1:10226", fork);
     let genesis = good[0].hash();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
 
-    // Pass 1 (fresh store): the fork clears the gate, the fork header
-    // (6) is audit-class and fails in the pool; the store rolls back to
-    // 5 and the pass ends not-synced.
+    // Pass 1 (fresh store): the head peer 10.1 serves the cold-start base
+    // and the first segment (fastest first, P4-G-F3) — the fork clears the
+    // gate, the fork header (6) is audit-class and fails in the pool; the
+    // store rolls back to 5 and the pass ends not-synced.
     let mut store = Store::open_cold(&dir, 4).unwrap();
     let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis)
         .with_drain_floor(std::time::Duration::from_secs(5));
@@ -1041,8 +1041,9 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
     );
 
     // Pass 2 (wallet re-run): resumes from the stored tip and refetches
-    // the dropped range from a good peer.
-    let good_peers = ["10.1.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
+    // the dropped range from a good peer (the banned head peer 10.1 is out
+    // of the handshake pool).
+    let good_peers = ["10.2.0.1:10226", "10.3.0.1:10226", "10.4.0.1:10226"];
     let report = rt
         .block_on(driver.run(
             &mut store,
@@ -1212,9 +1213,10 @@ fn bad_pow_mid_batch_fails_the_run_and_rolls_back_below_it() {
         hook.clone(),
     )
     .unwrap();
-    // Rotation puts the cold-start base on 10.1 and the first (and only)
-    // segment on 10.2 — the bad peer serves its coherent fork.
-    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
+    // The head peer 10.1 serves the cold-start base and the single
+    // 2,000-header batch (fastest first, P4-G-F3) — the bad peer serves its
+    // coherent fork.
+    let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.1.0.1:10226", fork);
     let mut store = Store::open_cold(&dir, 4).unwrap();
     let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash())
         .with_drain_floor(std::time::Duration::from_secs(5));
@@ -1249,7 +1251,7 @@ fn bad_pow_mid_batch_fails_the_run_and_rolls_back_below_it() {
     assert_eq!(report.audit.unfinished, 0);
     assert_eq!(
         *hook.bans.lock().unwrap(),
-        vec![("10.2.0.1:10226".to_string(), 1000)],
+        vec![("10.1.0.1:10226".to_string(), 1000)],
         "the policy banned the serving peer for the failed height"
     );
 
@@ -1368,4 +1370,293 @@ fn slow_audits_do_not_block_synced() {
     );
     // Every header landed; only the audit mark lags them.
     assert_eq!(reopened(&dir).dat.tip_height(), Some(TIP2K));
+}
+
+// --------------------------------------------------------------------------
+// P4-G-F3: batches from fast peers; the audit waits for the tip window
+// --------------------------------------------------------------------------
+
+/// A fetcher wrapper whose first batch attempt at `slow` takes longer than
+/// the driver's 5 s batch timeout (P4-G-F3 decision 1): the driver
+/// re-requests the batch from the next peer and the slow one moves to the
+/// back for the rest of the run. The cold-start base header is not slowed
+/// (the test is about header *batches*).
+#[derive(Clone)]
+struct SlowFirstFetcher {
+    inner: StubFetcher,
+    /// The endpoint string that gets the slow first attempt.
+    slow: String,
+    /// The slow-attempt delay (must exceed the driver's 5 s cap).
+    delay: std::time::Duration,
+    /// Whether the slow attempt was already consumed.
+    slow_done: Arc<AtomicBool>,
+    /// `(who, start)` per batch attempt the driver started — including a
+    /// timed-out attempt (the stub's call log records only calls that ran
+    /// to completion; a timed-out future is dropped mid-sleep).
+    attempts: Arc<Mutex<Vec<(String, u64)>>>,
+}
+
+impl SegmentFetcher for SlowFirstFetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        locator: BlockHash,
+        start_height: u64,
+        max: usize,
+        stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let who = format!("{}:{}", endpoint.host, endpoint.port);
+        let inner_fut = self
+            .inner
+            .fetch_headers(endpoint, locator, start_height, max, stop);
+        let slow = self.slow == who && !self.slow_done.swap(true, Ordering::Relaxed);
+        let attempts = Arc::clone(&self.attempts);
+        let delay = self.delay;
+        Box::pin(async move {
+            attempts.lock().unwrap().push((who.clone(), start_height));
+            if slow {
+                tokio::time::sleep(delay).await;
+            }
+            inner_fut.await
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        self.inner.fetch_block_header(endpoint, hash)
+    }
+}
+
+/// P4-G-F3 decision 1: with one slow peer (its batch exceeds the 5 s cap),
+/// the batch is re-requested from the next peer and the slow one moves to
+/// the back — the run still completes, no ban fires (bans are unchanged),
+/// and only the first batch pays the timeout.
+#[test]
+fn a_batch_that_times_out_moves_to_the_next_peer() {
+    let chain = build_chain(TIP);
+    let table = cps(&chain);
+    let dir = tmp_dir("slow-peer");
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
+        Arc::new(NoopHook),
+    )
+    .unwrap();
+    let fetcher = SlowFirstFetcher {
+        inner: StubFetcher::new(chain, Poison::default()),
+        slow: "10.1.0.1:10226".to_string(),
+        delay: std::time::Duration::from_millis(5_200),
+        slow_done: Arc::new(AtomicBool::new(false)),
+        attempts: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut driver =
+        SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), build_chain(0)[0].hash());
+    let t0 = Instant::now();
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(driver.run(
+            &mut store,
+            &endpoints(),
+            &tips(),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("sync run completes");
+    let elapsed = t0.elapsed();
+
+    assert!(
+        report.decision.synced,
+        "the run completes despite the slow peer"
+    );
+    assert!(
+        report.bans.entries().is_empty(),
+        "a timeout is not a ban (bans unchanged)"
+    );
+
+    // The first segment (start 5) was served twice: 10.1's attempt timed
+    // out (5.2 s > the 5 s cap) and 10.2 served it. The second segment
+    // (start 9) went straight to 10.2 — the head peer, a success keeping
+    // the head — so the demoted 10.1 is never visited again.
+    let attempts = fetcher.attempts.lock().unwrap().clone();
+    assert_eq!(
+        attempts,
+        vec![
+            ("10.1.0.1:10226".to_string(), 5),
+            ("10.2.0.1:10226".to_string(), 5),
+            ("10.2.0.1:10226".to_string(), 9),
+        ],
+        "the timed-out batch is re-requested from the next peer; the slow \
+         peer is demoted to the back: {attempts:?}"
+    );
+    // The timed-out batch never landed from the slow peer: its only
+    // attempt was dropped mid-flight.
+    assert!(
+        !fetcher
+            .inner
+            .calls()
+            .iter()
+            .any(|(who, _, _)| who == "10.1.0.1:10226"),
+        "nothing was served by the slow peer: {:?}",
+        fetcher.inner.calls()
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(12),
+        "only the first batch waited on the slow peer (took {elapsed:?})"
+    );
+}
+
+/// A [`PowHasher`] that records the wall time of its first preimage
+/// (P4-G-F3 decision 2: the pool's first hash must come after the run's
+/// last fetch — the pool stays idle during the run).
+#[derive(Clone, Default)]
+struct TimedHasher {
+    first: Arc<Mutex<Option<Instant>>>,
+}
+
+impl PowHasher for TimedHasher {
+    fn pow_hash(&self, _header: &[u8; 80]) -> [u8; 32] {
+        self.first.lock().unwrap().get_or_insert(Instant::now());
+        [0u8; 32]
+    }
+}
+
+/// A fetcher wrapper that records when every `fetch_headers` call returns
+/// (P4-G-F3: the deferred release must come after the last of these).
+#[derive(Clone)]
+struct TimedFetcher {
+    inner: StubFetcher,
+    /// Wall time at which each `fetch_headers` call returned.
+    fetch_returned: Arc<Mutex<Vec<Instant>>>,
+    /// Per-call link delay (keeps the run from degenerating to a
+    /// zero-duration download).
+    delay: std::time::Duration,
+}
+
+impl SegmentFetcher for TimedFetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        locator: BlockHash,
+        start_height: u64,
+        max: usize,
+        stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let inner_fut = self
+            .inner
+            .fetch_headers(endpoint, locator, start_height, max, stop);
+        let times = Arc::clone(&self.fetch_returned);
+        let delay = self.delay;
+        Box::pin(async move {
+            if delay > std::time::Duration::ZERO {
+                tokio::time::sleep(delay).await;
+            }
+            let res = inner_fut.await;
+            times.lock().unwrap().push(Instant::now());
+            res
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        self.inner.fetch_block_header(endpoint, hash)
+    }
+}
+
+/// P4-G-F3 decision 2: the pool gets no audit item until the tip window
+/// has passed its synchronous gate — the pool's first hash comes only
+/// after the last fetch returned — and every item is released afterwards
+/// (all of it queued, all of it audited).
+#[test]
+fn the_pool_stays_idle_until_the_download_is_done() {
+    let good = build_chain_pow(TIP2K);
+    let dir = tmp_dir("audit-deferred");
+    let table = cps4(&good);
+    let params = NetworkParams {
+        newest_checkpoint_height: 4,
+        tip_window: 0,
+        ..MAINNET
+    };
+    let hook = Arc::new(RecordingHook::default());
+    let hashing = Arc::new(TimedHasher::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), hashing.clone()).expect("audit pool builds"),
+        hook.clone(),
+    )
+    .unwrap();
+    let fetcher = TimedFetcher {
+        inner: StubFetcher::new(good.clone(), Poison::default()),
+        fetch_returned: Arc::new(Mutex::new(Vec::new())),
+        delay: std::time::Duration::from_millis(30),
+    };
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher.clone(), good[0].hash())
+        .with_drain_floor(std::time::Duration::from_secs(5));
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips2k(),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("the full batch must sync");
+
+    assert!(report.decision.synced, "synced is the tip window's verdict");
+    // Every item was released — after the run, not during: the pool's
+    // first hash came only after the last fetch returned.
+    assert_eq!(
+        report.audit.queued,
+        TIP2K - 4,
+        "every item queued for the background audit"
+    );
+    assert_eq!(report.audit.passed, TIP2K - 4, "every item audited");
+    assert_eq!(report.audit.unfinished, 0);
+    let first_hash = match *hashing.first.lock().unwrap() {
+        Some(t) => t,
+        None => panic!("the pool hashed the released items"),
+    };
+    let returned = fetcher.fetch_returned.lock().unwrap().clone();
+    assert!(!returned.is_empty(), "the run fetched at least one batch");
+    let last_fetch = *returned.last().unwrap();
+    assert!(
+        first_hash >= last_fetch,
+        "the pool hashed before the download finished (first hash {:?}, \
+         last fetch returned {:?})",
+        first_hash,
+        last_fetch
+    );
+    assert!(hook.bans.lock().unwrap().is_empty(), "nothing banned");
 }
