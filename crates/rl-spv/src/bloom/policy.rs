@@ -132,6 +132,13 @@ pub const RELOAD_EVERY_BLOCKS: u64 = 500;
 /// single peer one observer would see the wallet's full element set.
 pub const MIN_SCAN_PEERS: usize = 2;
 
+/// How many seconds a peer that owes heights may go without advancing a
+/// requested range before it loses that range to the surviving peers
+/// (PLAN §5.3). A peer that keeps the session alive (trickling bytes)
+/// never hits the read timeout, so its range would sit with it forever
+/// without this rule.
+pub const STALL_SECS: u32 = 10;
+
 /// The elements this wallet watches (PLAN §5.8):
 ///
 /// - `hash160s` — the hash160 of each watched pubkey (20 bytes each);

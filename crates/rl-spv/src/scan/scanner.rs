@@ -308,6 +308,14 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// Per peer: next batch index to request (one past the highest
     /// already requested for that peer).
     next_batch: Vec<usize>,
+    /// Per peer: clock time (unix seconds) when it last advanced a
+    /// height it owes — a verified merkleblock confirmation, or a
+    /// tx/notfound settling one of its owed txids. PLAN §5.3 retires a
+    /// peer that has not advanced for [`policy::STALL_SECS`] seconds
+    /// (its range moves to the survivors, see [`Self::retire_stalled`]);
+    /// the initial value is the construction time, so a peer that never
+    /// answers stalls STALL_SECS seconds after its first request.
+    last_advance: Vec<u32>,
     /// Per height: the peers that must confirm it (bit per peer index)
     /// under the current load.
     mask: HashMap<u64, u8>,
@@ -467,6 +475,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         let total = tip - start + 1;
         let nbatches = total.div_ceil(BATCH_SIZE) as usize;
 
+        // Construction time anchors every peer's PLAN §5.3 stall clock
+        // (read before moving the clock into the struct).
+        let t0 = (clock)();
         let mut s = Self {
             headers,
             peers,
@@ -480,6 +491,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             banned: vec![None; n],
             inflight: (0..n).map(|_| VecDeque::new()).collect(),
             next_batch: vec![0; n],
+            last_advance: vec![t0; n],
             mask: HashMap::new(),
             confirmed: HashMap::new(),
             expected: HashMap::new(),
@@ -653,15 +665,20 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 None => acted |= self.flush_dry_peer(i, sink)?,
             }
         }
+        self.retire_dead(sink)?;
+        self.retire_stalled(sink)?;
         if self.done {
-            // The current pass just finished: hand the chain to the next
-            // one — pass 2 (minted outpoints), a growth rescan (if the
-            // watch set grew), the missing-tx defence — which drops
-            // `done` back to false, so `run` keeps polling.
+            // The current pass just finished — by a confirming
+            // round-trip above, or because a retirement (a dead or a
+            // stalled peer, PLAN §5.3) re-partitioned the last unfinished
+            // heights onto survivors that had already confirmed them —
+            // and hand the chain to the next one: pass 2 (minted
+            // outpoints), a growth rescan (if the watch set grew), the
+            // missing-tx defence — which drops `done` back to false, so
+            // `run` keeps polling.
             self.maybe_begin_next_pass()?;
             return Ok(self.done);
         }
-        self.retire_dead(sink)?;
         if !acted {
             let unconfirmed = self
                 .mask
@@ -676,11 +693,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // A quiet round is not a stall while any non-banned peer can
             // still deliver: a live TCP peer is simply mid round-trip
             // (PLAN §5.3 measures stalls in seconds of non-advancement,
-            // not single polls). Wait one beat and keep polling; the
-            // peer's own read timeout bounds how long "live but silent"
-            // can last before it reports dead and the check below fires.
-            // In the defence phase only the defence peers confirm the
-            // remaining heights, so "any peer" narrows to them.
+            // not single polls). Wait one beat and keep polling;
+            // `retire_stalled` retires a peer that has not advanced for
+            // STALL_SECS seconds (moving its range to the survivors),
+            // and the peer's own read timeout bounds how long "live but
+            // silent" can last before it reports dead and the check
+            // below fires. In the defence phase only the defence peers
+            // confirm the remaining heights, so "any peer" narrows to
+            // them.
             let waiting = if self.phase == 3 {
                 self.defence_peers
                     .iter()
@@ -729,8 +749,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// [`ScanError::Stalled`] if every remaining peer goes quiet at once
     /// while heights stay unconfirmed, or
     /// [`ScanError::TooFewPeersAfterDeath`] when a dead peer leaves
-    /// fewer than [`policy::MIN_SCAN_PEERS`] live peers. Live peers are
-    /// polled through network round-trips instead. If pass 1 minted any
+    /// fewer than [`policy::MIN_SCAN_PEERS`] live peers. A peer that
+    /// owes heights and has not advanced a requested range for
+    /// [`policy::STALL_SECS`] seconds loses it to the survivors
+    /// (PLAN §5.3): it is disconnected, not banned, and its share is
+    /// re-partitioned under a fresh load. Live peers are polled through
+    /// network round-trips instead. If pass 1 minted any
     /// outpoints, the minted-outpoint rescan (pass 2) runs before the
     /// scan ends; a mid-scan watch-set growth ([`Self::extend_watch`])
     /// likewise queues a growth rescan, and the missing-tx defence
@@ -1375,6 +1399,112 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.reassign(&deads, &survivors, sink)
     }
 
+    /// Retire peers that stalled without advancing (PLAN §5.3): a
+    /// non-banned peer that still owes confirmations and has not
+    /// advanced a requested range for [`policy::STALL_SECS`] seconds
+    /// loses that range to the survivors — exactly as
+    /// [`Self::retire_dead`] retires a dead peer: its share is
+    /// re-partitioned across the survivors under a fresh load (one
+    /// reload event) and its unfinished heights are asked again.
+    /// Slowness is not misbehaviour: the peer is NOT banned — it is
+    /// disconnected, with one log line naming it. If retiring would
+    /// leave fewer than [`policy::MIN_SCAN_PEERS`] live peers, the
+    /// peers are kept and the scan waits (no error path): they may
+    /// still advance, and a true death still goes through
+    /// [`Self::retire_dead`]. In the defence phase the same rule applies
+    /// to the defence peers, whose mask bits move to the surviving
+    /// defence peers as in the dead case.
+    fn retire_stalled(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        let now = (self.clock)();
+        let stalled: Vec<usize> = if self.phase == 3 {
+            self.defence_peers
+                .iter()
+                .copied()
+                .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
+                .filter(|&i| self.owes_confirmation(i))
+                .filter(|&i| now.saturating_sub(self.last_advance[i]) >= policy::STALL_SECS)
+                .collect()
+        } else {
+            (0..self.peers.len())
+                .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
+                .filter(|&i| self.owes_confirmation(i))
+                .filter(|&i| now.saturating_sub(self.last_advance[i]) >= policy::STALL_SECS)
+                .collect()
+        };
+        if stalled.is_empty() {
+            return Ok(());
+        }
+        if self.phase == 3 {
+            // The defence is best-effort: mirror the dead case — move
+            // each staller's mask bits to the surviving defence peers
+            // (a PMT from another partition still verifies the same
+            // heights), drop it from the defence, and disconnect. When
+            // none survive, `step`'s quiet round abandons the defence —
+            // the main scan already finished, and hardening must not
+            // stall it.
+            for &d in &stalled {
+                let survivors: Vec<usize> = self
+                    .defence_peers
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        i != d
+                            && self.banned[i].is_none()
+                            && !self.peers[i].exhausted()
+                            && !stalled.contains(&i)
+                    })
+                    .collect();
+                if survivors.is_empty() {
+                    break; // no one left to confirm: `step` abandons
+                }
+                tlog!(
+                    "TRACE stall-retire peer={d} stalled_s={} (defence)",
+                    now.saturating_sub(self.last_advance[d])
+                );
+                self.peers[d].disconnect();
+                let bit_d = 1u8 << d;
+                for (h, mask) in self.mask.iter_mut() {
+                    if !self.pass_done.contains(h) && (*mask & bit_d) != 0 {
+                        for &s in &survivors {
+                            *mask |= 1u8 << s;
+                        }
+                    }
+                }
+            }
+            self.defence_peers
+                .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            return Ok(());
+        }
+        let survivors = self.live_peers();
+        if survivors.len().saturating_sub(stalled.len()) < policy::MIN_SCAN_PEERS {
+            // Retiring would leave fewer than MIN_SCAN_PEERS live peers:
+            // keep them and wait (PLAN §5.3) — no error path; they may
+            // still advance, and a true death still goes through
+            // `retire_dead` (which may then stop the scan with
+            // TooFewPeersAfterDeath).
+            return Ok(());
+        }
+        for &d in &stalled {
+            tlog!(
+                "TRACE stall-retire peer={d} stalled_s={}",
+                now.saturating_sub(self.last_advance[d])
+            );
+            self.peers[d].disconnect();
+        }
+        let survivors: Vec<usize> = survivors
+            .into_iter()
+            .filter(|&i| !stalled.contains(&i))
+            .collect();
+        self.reassign(&stalled, &survivors, sink)
+    }
+
+    /// Record that peer `i` just advanced a height it owes (a verified
+    /// merkleblock, or a tx/notfound settling an owed txid): reset its
+    /// PLAN §5.3 stall clock.
+    fn note_advance(&mut self, i: usize) {
+        self.last_advance[i] = (self.clock)();
+    }
+
     /// Whether peer `i` still owes a confirmation: some not-yet-scanned
     /// height carries its mask bit without its confirmation bit.
     fn owes_confirmation(&self, i: usize) -> bool {
@@ -1422,9 +1552,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             return self.ban(p, BadData::InvalidPmt, sink);
         }
 
-        // 4. Record the confirmation under the current load.
+        // 4. Record the confirmation under the current load — and mark
+        //    the advance (PLAN §5.3): this peer just confirmed a height
+        //    it owes, so its stall clock resets.
         let bit = 1u8 << p;
         *self.confirmed.entry(height).or_insert(0) |= bit;
+        self.note_advance(p);
 
         // 5. Register the matched txids we are owed.
         tlog!(
@@ -1521,6 +1654,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         self.delivered.insert(txid);
         self.delivered_by.insert(txid, p);
+        // A genuine delivery of an owed txid — advance (PLAN §5.3).
+        // Duplicates and unsolicited relay noise returned above never
+        // reach this point.
+        self.note_advance(p);
         if let Some(c) = self.remaining.get_mut(&height) {
             *c = c.saturating_sub(1);
         }
@@ -1633,6 +1770,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             tlog!("TRACE notfound-already peer={from} txid={txid} height={height}");
             return Ok(false);
         }
+        // A genuine settlement of an owed txid — advance (PLAN §5.3):
+        // whatever happens next (re-request or withhold), this peer is
+        // done with it.
+        self.note_advance(from);
         if requeued {
             // Second peer also withheld it: record for the missing-tx
             // defence (re-scan with every live peer).
