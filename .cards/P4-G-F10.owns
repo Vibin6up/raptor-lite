@@ -1,0 +1,10 @@
+# P4-G-F10 — mainnet-ro fast_restore: a 180 s hang guard; the 30 s target
+# stays recorded (Michael 11-07). FR_TIMEOUT_S=180 sits next to the other
+# outer hang guards, commented as a guard, not a budget; section_fast_restore
+# uses it (the 3x-of-budget derivation and its floor line are dropped).
+# PLAN §2.3: the "Restore, full history, Electrum on" row's "Measured how"
+# cell now says recorded/enforced under --nightly, plus one note after the
+# sync note. Nothing else in the suite or PLAN.
+tools/suites/mainnet-ro.sh
+docs/PLAN.md
+.cards/P4-G-F10.*

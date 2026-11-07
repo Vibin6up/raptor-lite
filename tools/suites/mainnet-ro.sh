@@ -182,6 +182,10 @@ SYNC_DEADLINE_MS=200000  # probe-internal worst-case bound (JSON still emitted)
 SYNC_TIMEOUT_S=240   # outer hang guard, above the internal deadline
 SML_TIMEOUT_S=600    # sml_probe outer hang guard (internal header deadline 300 s)
 CL_TIMEOUT_S=420     # cl_probe outer hang guard (P2P clsig + SML jump diff)
+FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (Michael 11-07):
+                     # gate attempt 8 hit the old 90 s guard at 93.5 s — the restore
+                     # misses 30 s by design today (PLAN §2.3 note). 180 s catches
+                     # a real hang only; the 30 s target stays, --nightly enforced.
 WATCH_FROM=1         # full history: the first mined block (the probe rejects --from 0)
 WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
                       # PLAN §2.3 budgets <10 min; at ~90 blocks/s that is hours
@@ -1159,20 +1163,18 @@ section_fast_restore() {
     # never printed — AGENTS rule 8). The real wallet's password is never
     # read or reused here.
     FR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
-    FR_TIMEOUT=$(( FAST_BUDGET_MS * 3 / 1000 ))  # 3x the budget: hang guard
-    [ "$FR_TIMEOUT" -lt 30 ] && FR_TIMEOUT=30    # floor: a guard, never a soft limit
 
     printf '%s: fast_restore: rl-cli restore --fast --xpub <test wallet xpub> (full history, fresh temp dir, hang guard %s s)\n' \
-        "$SUITE" "$FR_TIMEOUT"
+        "$SUITE" "$FR_TIMEOUT_S"
     FR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT" "$BIN_RLCLI" restore --fast \
+    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT_S" "$BIN_RLCLI" restore --fast \
         --xpub "$FR_XPUB" --data-dir "$FR_DIR" --json > "$FR_BASE/restore.out" 2> "$FR_BASE/restore.err"
     FR_ST=$?
     FR_MS=$(( ( $(date +%s%N) - FR_T0 ) / 1000000 ))
 
     if [ "$FR_ST" -ne 0 ] || ! jq -e . "$FR_BASE/restore.out" >/dev/null 2>&1; then
         if [ "$FR_ST" -eq 124 ]; then
-            printf '%s: fast_restore: FAIL — outer timeout (%s s), no valid JSON\n' "$SUITE" "$FR_TIMEOUT" >&2
+            printf '%s: fast_restore: FAIL — outer timeout (%s s), no valid JSON\n' "$SUITE" "$FR_TIMEOUT_S" >&2
         else
             printf '%s: fast_restore: FAIL — hard error (exit %s), no valid JSON\n' "$SUITE" "$FR_ST" >&2
             err_tail "$FR_BASE/restore.err" 10
