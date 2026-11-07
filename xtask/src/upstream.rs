@@ -81,8 +81,9 @@ pub(crate) struct Verdict {
 
 /// Build the verdict from fixed text: `diff` is the
 /// `git diff --no-renames --name-status <pin> <tip> -- <watchlist>`
-/// output, `log` the first 30 `git log --oneline <pin>..<tip>` lines,
-/// `n_commits` the `git rev-list --count` of that range.
+/// output, `log` the first 30 `git log --oneline <pin>..<tip> -- <watchlist>`
+/// lines (only the commits that touched watched paths), `n_commits` the
+/// `git rev-list --count` of the whole range.
 pub(crate) fn verdict(
     pin: &str,
     tip: &str,
@@ -143,8 +144,8 @@ pub(crate) fn watch(url: &str, cache: &Path, pin: &str) -> Result<String, String
 }
 
 /// The git work behind [`watch`]: mirror (clone once, fetch every run),
-/// then pin-vs-tip diff over the watchlist. Returns the print block and
-/// the report row.
+/// then pin-vs-tip diff over the watchlist — the FLAG's log is scoped to
+/// the same pathspecs. Returns the print block and the report row.
 fn observe(url: &str, cache: &Path, pin: &str) -> Result<(String, String), String> {
     let mirror = cache.join(MIRROR_NAME);
     if !mirror.is_dir() {
@@ -178,7 +179,9 @@ fn observe(url: &str, cache: &Path, pin: &str) -> Result<(String, String), Strin
     let mut diff_args: Vec<&str> = vec!["diff", "--no-renames", "--name-status", pin, &tip, "--"];
     diff_args.extend(WATCHLIST);
     let diff = git(&mirror, &diff_args)?;
-    let log = git(&mirror, &["log", "--oneline", &range])?;
+    let mut log_args: Vec<&str> = vec!["log", "--oneline", &range, "--"];
+    log_args.extend(WATCHLIST);
+    let log = git(&mirror, &log_args)?;
     let log_lines: Vec<&str> = log.lines().take(30).collect();
     let v = verdict(pin, &tip, n_commits, is_ancestor, &diff, &log_lines);
     Ok((v.block, v.row))
@@ -333,7 +336,8 @@ mod tests {
 
     /// A temp `file://` upstream with three commits (the base adds
     /// `src/pow.cpp` and `README`, then one commit changes each) and a
-    /// temp cache: pin = base → FLAG listing only `src/pow.cpp`;
+    /// temp cache: pin = base → FLAG listing only `src/pow.cpp`, with the
+    /// log listing the `pow change` commit and not the `docs change` one;
     /// pin = tip → PASS (and the second run exercises the fetch path).
     #[test]
     fn temp_file_upstream_base_flags_pow_only_tip_passes() {
@@ -396,6 +400,8 @@ mod tests {
         );
         assert!(block.contains("M\tsrc/pow.cpp"));
         assert!(!block.contains("README")); // the README change is not watched
+        assert!(block.contains("pow change")); // the FLAG log lists the watched-file commit
+        assert!(!block.contains("docs change")); // ...and not the docs-only commit
         let (block, row) =
             observe(&format!("file://{}", upstream.display()), &cache, &tip).unwrap();
         assert_eq!(
