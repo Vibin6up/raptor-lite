@@ -131,7 +131,7 @@ smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH r
 |---|---|---|
 | Cold start → UI interactive (warm DB) | < 1.0 s | GUI startup trace |
 | New wallet → first receive address | < 2 s | CLI timing |
-| New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite |
+| New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite (recorded, not enforced; see note) |
 | Restore, birthday < 1 year | < 60 s | mainnet-ro suite (watch set, §9.4) |
 | Restore, full history, P2P only | < 10 min | mainnet-ro (nightly profile) |
 | Restore, full history, Electrum on | < 30 s | mainnet-ro |
@@ -140,6 +140,12 @@ smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH r
 | GUI binary (stripped) | < 25 MB | `xtask dist` |
 | UI thread stalls | none > 16 ms | Slint frame timing in UI tests |
 | Idle CPU when synced | < 1 % | bench harness |
+
+**Sync budget, 11-07 (Michael):** the mainnet-ro suite records new-wallet sync
+time against 15 s but doesn't fail on it. The same binary measured 6.2-9.4 s
+in reviewed runs, then 56.9 s in gate attempt 5 while public peers were slow
+(handshakes 24 s vs ~0.5 s). Peer and network conditions are outside the
+client's control. Revisit at the end of v1.
 
 ---
 
