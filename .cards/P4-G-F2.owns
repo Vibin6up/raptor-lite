@@ -1,0 +1,11 @@
+# P4-G-F2 — sync: "synced" waits for the tip window, not the full PoW audit
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/pow/*
+crates/rl-spv/src/bin/sync_probe.rs
+crates/rl-spv/tests/pow_policy.rs
+crates/rl-spv/tests/sync_segments.rs
+crates/rl-spv/tests/live_regtest.rs
+docs/adr/ADR-0002.md
+.cards/P4-G-F2.owns
+RETRY-NOTES-p4-sync-audit.md

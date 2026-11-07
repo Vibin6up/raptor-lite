@@ -774,7 +774,8 @@ fn audit_failure_drops_the_branch_and_the_next_pass_refetches() {
     // TipWindow class); its fork header (6) is Audit class and fails in the
     // background pool.
     let mut store = Store::open_cold(&dir, 4).unwrap();
-    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis);
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis)
+        .with_drain_floor(std::time::Duration::from_secs(5));
     let report = rt
         .block_on(driver.run(
             &mut store,
@@ -1004,7 +1005,8 @@ fn second_pass_first_audit_batch_reaches_the_pool() {
     // (6) is audit-class and fails in the pool; the store rolls back to
     // 5 and the pass ends not-synced.
     let mut store = Store::open_cold(&dir, 4).unwrap();
-    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis);
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis)
+        .with_drain_floor(std::time::Duration::from_secs(5));
     let report = rt
         .block_on(driver.run(
             &mut store,
@@ -1144,7 +1146,8 @@ fn full_batch_of_two_thousand_is_background_audited_wholesale() {
     .unwrap();
     let fetcher = StubFetcher::new(good.clone(), Poison::default());
     let mut store = Store::open_cold(&dir, 4).unwrap();
-    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash())
+        .with_drain_floor(std::time::Duration::from_secs(5));
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1213,7 +1216,8 @@ fn bad_pow_mid_batch_fails_the_run_and_rolls_back_below_it() {
     // segment on 10.2 — the bad peer serves its coherent fork.
     let fetcher = StubFetcher::new(good.clone(), Poison::default()).serving("10.2.0.1:10226", fork);
     let mut store = Store::open_cold(&dir, 4).unwrap();
-    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash())
+        .with_drain_floor(std::time::Duration::from_secs(5));
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1266,4 +1270,102 @@ fn bad_pow_mid_batch_fails_the_run_and_rolls_back_below_it() {
         good[999].hash(),
         "prefix intact"
     );
+}
+
+/// P4-G-F2: the drain no longer waits — a slow auditor (5 ms/hash: ~5 s
+/// for the 2,000-header Audit class) keeps hashing **after** the run
+/// returns: `synced` is the tip window's verdict, the mark sits below the
+/// lowest unfinished audit, and the run takes seconds instead of the old
+/// drain's `max(30 s, queued × 50 ms)` floor (100 s here).
+#[test]
+fn slow_audits_do_not_block_synced() {
+    /// Instant-passing hash with a fixed per-hash sleep (the slow auditor).
+    struct SlowAuditor {
+        delay: std::time::Duration,
+    }
+
+    impl PowHasher for SlowAuditor {
+        fn pow_hash(&self, _header: &[u8; 80]) -> [u8; 32] {
+            std::thread::sleep(self.delay);
+            [0u8; 32]
+        }
+    }
+
+    let good = build_chain_pow(TIP2K);
+    let dir = tmp_dir("audit-slow");
+    let table = cps4(&good);
+    let params = NetworkParams {
+        newest_checkpoint_height: 4,
+        tip_window: 0,
+        ..MAINNET
+    };
+    let hook = Arc::new(RecordingHook::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(
+            pool_size(2),
+            Arc::new(SlowAuditor {
+                delay: std::time::Duration::from_millis(5),
+            }),
+        )
+        .expect("audit pool builds"),
+        hook.clone(),
+    )
+    .unwrap();
+    let fetcher = StubFetcher::new(good.clone(), Poison::default());
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    // Production shape: no drain floor — the run must not wait on the
+    // background audits.
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, good[0].hash());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    let report = rt
+        .block_on(driver.run(
+            &mut store,
+            &endpoints_of(&PEERS_AUDIT),
+            &tips2k(),
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ))
+        .expect("the full batch must sync");
+    let elapsed = t0.elapsed();
+
+    assert!(
+        report.decision.synced,
+        "synced waits for the tip window only, not the audit"
+    );
+    assert_eq!(report.decision.consensus, Some(TIP2K));
+    assert_eq!(
+        report.audit.queued,
+        TIP2K - 4,
+        "every batch header queued for the background audit"
+    );
+    assert!(
+        report.audit.unfinished > 0,
+        "the slow auditor is still hashing after the run returned ({} passed)",
+        report.audit.passed
+    );
+    let lowest = report
+        .audit
+        .lowest_unfinished
+        .expect("unfinished has a lowest height");
+    assert!(
+        report.pow_audited_through < lowest,
+        "mark {} must sit below the lowest unfinished audit {lowest}",
+        report.pow_audited_through
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "the run must not wait on the background audits (took {elapsed:?}; \
+         the old drain waited up to 100 s here)"
+    );
+    // Every header landed; only the audit mark lags them.
+    assert_eq!(reopened(&dir).dat.tip_height(), Some(TIP2K));
 }

@@ -257,9 +257,12 @@ pub struct SyncDriver<F: SegmentFetcher = TcpSegmentFetcher> {
     genesis: BlockHash,
     /// Bans collected across runs (the probe re-applies them).
     bans: PendingBans,
-    /// Audit-drain floor override (test seam, P3-H3): production uses the
-    /// 30 s floor; tests set a few hundred ms so a hung pool times out the
-    /// drain without burning a minute of wall time.
+    /// Audit-drain wait (test seam only, P4-G-F2): production drains with
+    /// **no wait** — "synced" blocks on the tip window only (PLAN §5.5,
+    /// ADR-0002); the audits keep hashing in the pool past `run`'s return
+    /// and the next run (a steady round) collects what settled. A test sets
+    /// a bounded wait so its pool settles (early exit on idle) or a hung
+    /// pool times out the drain quickly.
     drain_floor: Option<Duration>,
 }
 
@@ -336,9 +339,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         }
     }
 
-    /// Override the audit-drain floor (test seam, P3-H3): production uses a
-    /// 30 s floor, far beyond a test's budget; a rig sets a few hundred ms
-    /// so a hung pool times out the drain quickly.
+    /// Set the audit-drain wait (test seam, P4-G-F2): production leaves the
+    /// field `None` and drains **without waiting** — "synced" blocks on the
+    /// tip window only; a test sets a bounded duration and the drain waits
+    /// up to it for its pool to settle (early exit on idle), so e.g. a hung
+    /// pool times out the drain in a few hundred ms.
     #[must_use]
     pub fn with_drain_floor(mut self, floor: Duration) -> Self {
         self.drain_floor = Some(floor);
@@ -913,17 +918,19 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 5. audit drain --------------------------------------------
         progress.transition_to(SyncPhase::AuditDrain);
-        // Wait for the whole Audit class to settle: until the pool is idle,
-        // bounded by a floor scaled up at 50 ms per queued header (a full
-        // 2,000-header batch gets 100 s; Fable F15 / P3-H2). The floor is
-        // 30 s in production; `with_drain_floor` shortens it (P3-H3 test
-        // seam).
+        // P4-G-F2: production waits **no** time here. "synced" blocks on
+        // the tip window only (PLAN §5.5 row 3, ADR-0002): the rest keeps
+        // hashing in the pool, which outlives this run (the caller holds
+        // the policy — `LiveNet` across a wallet's steady rounds,
+        // `sync_probe` across its passes). Every later run collects what
+        // settled, advances the persisted `pow_audited_through` mark (step
+        // 7) and rolls back + bans on a failure (A5-1-ER F3, P3-H2).
+        // `with_drain_floor` is the test seam: a set wait lets a test's
+        // drain wait (bounded) for its pool to settle.
         let drain_started = Instant::now();
-        let deadline = self
-            .drain_floor
-            .unwrap_or_else(|| Duration::from_secs(30))
-            .max(Duration::from_millis(audit_queued.saturating_mul(50)));
-        self.policy.wait_idle(Some(deadline));
+        if let Some(deadline) = self.drain_floor {
+            self.policy.wait_idle(Some(deadline));
+        }
         let mut audit_failures = 0u64;
         let mut audit_passed = 0u64;
         let mut lowest_failed: Option<u64> = None;

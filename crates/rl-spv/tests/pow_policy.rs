@@ -1022,6 +1022,35 @@ impl PowHasher for ZeroHasher {
     }
 }
 
+/// P4-G-F2: passes every hash instantly except `fail_nonce`, which sleeps
+/// `delay` (well past the run's return) and then fails PoW — a background
+/// audit whose outcome lands after `run` returned.
+struct LateFailHasher {
+    fail_nonce: u32,
+    delay: Duration,
+}
+
+impl LateFailHasher {
+    fn new(fail_nonce: u32) -> Self {
+        Self {
+            fail_nonce,
+            delay: Duration::from_millis(1500),
+        }
+    }
+}
+
+impl PowHasher for LateFailHasher {
+    fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32] {
+        let nonce = u32::from_le_bytes(header[76..80].try_into().unwrap());
+        if nonce == self.fail_nonce {
+            std::thread::sleep(self.delay);
+            [0xff; 32] // max u256 > any target ⇒ BadPoW
+        } else {
+            [0x00; 32]
+        }
+    }
+}
+
 const H3_PEERS: [&str; 3] = ["10.1.0.1:10226", "10.2.0.1:10226", "10.3.0.1:10226"];
 
 fn h3_endpoints() -> Vec<Endpoint> {
@@ -1055,15 +1084,16 @@ fn h3_tmp_dir(tag: &str) -> std::path::PathBuf {
 
 /// One driver pass against the stub peers in `dir`. `hasher` is the audit
 /// pool's hasher (`HangAfter` times the drain out; `ZeroHasher` catches
-/// up); `drain_floor` shortens the 30 s production floor (P3-H3 test
-/// seam). A non-empty store resumes from its stored tip.
+/// up); `drain_floor` is the drain-wait test seam (P4-G-F2): `Some` waits
+/// up to it (early exit on idle), `None` is production — no wait, collect
+/// whatever settled. A non-empty store resumes from its stored tip.
 fn h3_run(
     newest_cp: u64,
     base: u64,
     tip: u64,
     dir: &std::path::Path,
     hasher: Arc<dyn PowHasher>,
-    drain_floor: Duration,
+    drain_floor: Option<Duration>,
 ) -> rl_spv::sync::SyncReport {
     let chain = Arc::new(h3_chain(base, tip));
     let table = h3_cps(&chain, base);
@@ -1098,7 +1128,7 @@ fn h3_run_with(
     policy: PowPolicy,
     chain: &Arc<Vec<BlockHeader>>,
     table: &CheckpointTable,
-    drain_floor: Duration,
+    drain_floor: Option<Duration>,
 ) -> rl_spv::sync::SyncReport {
     let mut store = Store::open_cold(dir, base).unwrap();
     let resume = if store.dat.is_empty() {
@@ -1111,8 +1141,10 @@ fn h3_run_with(
         chain: Arc::clone(chain),
     };
     let genesis = chain[0].hash();
-    let mut driver =
-        SyncDriver::with_fetcher(params, policy, fetcher, genesis).with_drain_floor(drain_floor);
+    let mut driver = SyncDriver::with_fetcher(params, policy, fetcher, genesis);
+    if let Some(floor) = drain_floor {
+        driver = driver.with_drain_floor(floor);
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1147,7 +1179,7 @@ fn timed_out_drain_leaves_mark_below_unfinished() {
         TIP,
         &dir,
         Arc::new(HangAfter::new(720)),
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(
         report.audit.queued, 280,
@@ -1185,7 +1217,7 @@ fn next_run_reaudits_and_mark_reaches_tip() {
         TIP,
         &dir,
         Arc::new(HangAfter::new(720)),
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert!(
         r1.audit.unfinished > 0,
@@ -1200,7 +1232,7 @@ fn next_run_reaudits_and_mark_reaches_tip() {
         TIP,
         &dir,
         Arc::new(ZeroHasher),
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(
         r2.audit.queued,
@@ -1222,7 +1254,7 @@ fn next_run_reaudits_and_mark_reaches_tip() {
         TIP,
         &dir,
         Arc::new(ZeroHasher),
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(
         r3.audit.queued, 0,
@@ -1247,7 +1279,7 @@ fn nonzero_base_store_audit_mark_works() {
         TIP,
         &dir,
         Arc::new(HangAfter::new(720)),
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(r1.audit.queued, 280, "every out-of-window header queued");
     assert!(
@@ -1274,7 +1306,7 @@ fn nonzero_base_store_audit_mark_works() {
         TIP,
         &dir,
         Arc::new(ZeroHasher),
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(
         r2.audit.queued,
@@ -1323,7 +1355,7 @@ fn same_pool_second_pass_queues_each_height_once() {
         policy.clone(),
         &chain,
         &table,
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(
         r1.audit.queued,
@@ -1350,7 +1382,7 @@ fn same_pool_second_pass_queues_each_height_once() {
         policy.clone(),
         &chain,
         &table,
-        Duration::from_millis(250),
+        Some(Duration::from_millis(250)),
     );
     assert_eq!(
         r2.audit.queued, 4,
@@ -1365,5 +1397,79 @@ fn same_pool_second_pass_queues_each_height_once() {
         r2.audit.unfinished > 0,
         "the hung pool still holds pass 1's audits ({} passed)",
         r2.audit.passed
+    );
+}
+
+/// P4-G-F2: the drain no longer waits — run 1 (production shape, no
+/// floor) returns `synced` with the background audits still in flight; a
+/// slow audit then fails **after** the run returned, and run 2 (the steady
+/// round, same pool) collects it: the failure rolls the store back below
+/// the failed height and bans the serving peer (A5-1-ER F3, P3-H2).
+#[test]
+fn late_audit_failure_collected_after_the_run_rolls_back() {
+    const TIP: u64 = 1000;
+    // Tip window (TIP − 4, TIP]: 997..=1000 → the gate hashes 4 headers;
+    // 1..=996 is Audit class (996 of them — the base record at 0 is never
+    // audited). The failing nonce sits deep in the audit class.
+    const FAIL_NONCE: u64 = 500;
+    let params = NetworkParams {
+        newest_checkpoint_height: 0,
+        tip_window: 4,
+        ..P
+    };
+    let dir = h3_tmp_dir("late-fail");
+    let chain = Arc::new(h3_chain(0, TIP));
+    let table = h3_cps(&chain, 0);
+    let pool = AuditPool::with_threads(2, Arc::new(LateFailHasher::new(FAIL_NONCE as u32)))
+        .expect("audit pool builds");
+    let bans = Arc::new(RecordingBan::default());
+    let policy = PowPolicy::new(PolicyEngine::new(false), pool, bans.clone()).unwrap();
+    // Run 1 — production shape (no drain floor): the tip window verifies
+    // and the run returns; the 996 audits are still hashing in the pool
+    // (the slow one sleeps well past this return).
+    let r1 = h3_run_with(params, 0, TIP, &dir, policy.clone(), &chain, &table, None);
+    assert!(r1.decision.synced, "synced waits for the tip window only");
+    assert_eq!(
+        r1.audit.queued,
+        TIP - 4,
+        "every out-of-window header queued"
+    );
+    assert!(
+        r1.audit.unfinished > 0,
+        "audits still in flight at run 1's return ({} passed)",
+        r1.audit.passed
+    );
+    assert_eq!(
+        r1.audit.failed, 0,
+        "the slow failure has not settled by run 1's collect"
+    );
+    // Let the slow hash settle: the pool completes the failing batch while
+    // the run is not waiting on it.
+    std::thread::sleep(Duration::from_secs(2));
+    // Run 2 — the steady round collects what settled, including the
+    // failure: rollback + ban, not synced.
+    let r2 = h3_run_with(params, 0, TIP, &dir, policy.clone(), &chain, &table, None);
+    assert_eq!(
+        r2.audit.failed, 1,
+        "the late failure is collected in run 2 ({} passed)",
+        r2.audit.passed
+    );
+    assert!(
+        !r2.decision.synced,
+        "the rollback drops the tip below the agreed target — not synced"
+    );
+    assert!(
+        bans.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, h)| *h == FAIL_NONCE),
+        "the serving peer of the failed header is banned"
+    );
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(
+        store.dat.tip_height().unwrap(),
+        FAIL_NONCE - 1,
+        "the branch is dropped below the failed height"
     );
 }

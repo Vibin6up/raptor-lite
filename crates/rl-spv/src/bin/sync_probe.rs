@@ -35,7 +35,9 @@
 //!   "sixteen_groups": 3,
 //!   "time_ms": 42100,
 //!   "bytes": 49000000,
-//!   "phase_events": 4
+//!   "phase_events": 4,
+//!   "pow_audited_through": 612300,
+//!   "audit_unfinished": 45
 //! }
 //! ```
 //!
@@ -50,6 +52,13 @@
 //! * `bytes`: bytes read over the wire by the segment fetcher (all passes).
 //! * `phase_events`: SyncProgress phase transitions recorded by the driver
 //!   (cumulative across passes).
+//! * `pow_audited_through`: the driver's persisted PoW-audit mark of the last
+//!   completed pass (P4-G-F2): the highest stored height whose whole prefix
+//!   is audit-verified. `synced` does not wait for it to reach the tip — the
+//!   audits keep running in the policy's pool and the next run collects them.
+//! * `audit_unfinished`: items still queued/running in that pool at exit
+//!   (0 = fully audited or rolled back); a later run resumes the audit
+//!   (P3-H3 decision 4).
 //!
 //! On a loopback-only cluster (one /16) `synced` stays `false` by design;
 //! acceptance there is tip-follow plus this shape.
@@ -319,12 +328,19 @@ fn now_unix() -> u32 {
 
 /// Handshake every seed concurrently; return (endpoint, announced height,
 /// per-peer wall ms). A failed handshake yields `height = None`.
+///
+/// P4-G-F2 decision 3: one dead seed must not stall a pass. Once 8 seeds
+/// have answered (success or failure), the rest get a shared 2 s grace; when
+/// it runs out the pass goes on without them — their tasks keep running in
+/// the background and any late result is discarded.
 async fn handshake_all(
     seeds: &[Seed],
     params: &Params,
     proxy: &Proxy,
     timeout: Duration,
 ) -> Vec<(Endpoint, Option<u64>, u64)> {
+    const ANSWERS_BEFORE_GRACE: usize = 8;
+    const GRACE: Duration = Duration::from_secs(2);
     let cfg = HandshakeConfig::from_params(params);
     let mut handles = Vec::new();
     for seed in seeds {
@@ -345,18 +361,46 @@ async fn handshake_all(
         }));
     }
     let mut out = Vec::with_capacity(handles.len());
+    let mut answered = 0usize;
+    let mut grace: Option<Instant> = None;
     for (seed, handle) in seeds.iter().zip(handles) {
-        let (ep, result, ms) = handle.await.unwrap_or_else(|e| {
-            eprintln!(
-                "sync_probe: {}: probe task did not finish: {e}",
-                seed.display
-            );
-            (
-                Endpoint::new(seed.host.clone(), seed.port),
-                Err(HandshakeError::Cancelled),
-                0,
-            )
-        });
+        // While the grace is pending, wait at most until it runs out; once
+        // it has, do not wait at all (the pass goes on).
+        let wait = grace.and_then(|g| (g > Instant::now()).then_some(g - Instant::now()));
+        let fut = async {
+            handle.await.unwrap_or_else(|e| {
+                eprintln!(
+                    "sync_probe: {}: probe task did not finish: {e}",
+                    seed.display
+                );
+                (
+                    Endpoint::new(seed.host.clone(), seed.port),
+                    Err(HandshakeError::Cancelled),
+                    0,
+                )
+            })
+        };
+        let (ep, result, ms) = match wait {
+            Some(d) => match tokio::time::timeout(d, fut).await {
+                Ok(t) => t,
+                Err(_) => {
+                    eprintln!(
+                        "sync_probe: {}: handshake grace ran out — going on without it",
+                        seed.display
+                    );
+                    (
+                        Endpoint::new(seed.host.clone(), seed.port),
+                        Err(HandshakeError::Cancelled),
+                        0,
+                    )
+                }
+            },
+            None => fut.await,
+        };
+        answered += 1;
+        if answered == ANSWERS_BEFORE_GRACE && grace.is_none() {
+            grace = Some(Instant::now() + GRACE);
+        }
         match result {
             Ok(info) => {
                 let height = info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0);
@@ -495,6 +539,10 @@ async fn main() -> Result<(), ProbeError> {
     let mut last_tip_peers = 0usize;
     let mut last_sixteen = 0u64;
     let mut last_phase_events = 0u64;
+    // P4-G-F2 decision 4: the persisted `pow_audited_through` mark of the
+    // last completed pass (each run persists it in step 7; a failed pass
+    // leaves the previous run's mark in place).
+    let mut pow_audited_through = 0u64;
     const MAX_PASSES: u32 = 32;
 
     for pass in 1..=MAX_PASSES {
@@ -606,6 +654,7 @@ async fn main() -> Result<(), ProbeError> {
                 last_tip_peers = report.decision.eligible.len();
                 last_sixteen = report.decision.sixteen_groups;
                 last_phase_events = report.progress.phase_events;
+                pow_audited_through = report.pow_audited_through;
                 for w in &report.decision.warnings {
                     eprintln!("sync_probe: warning: {w}");
                 }
@@ -642,6 +691,11 @@ async fn main() -> Result<(), ProbeError> {
     };
     let total_ms = start.elapsed().as_millis() as u64;
     let bytes = driver.bytes_fetched();
+    // P4-G-F2 decision 4: how much of the post-checkpoint audit is still in
+    // flight in the policy's pool when the probe exits (0 = fully audited,
+    // or a failed rollback). A fresh `rl-cli sync` run collects these and
+    // advances the mark (P3-H3 decision 4).
+    let audit_unfinished = driver.policy().pending_items();
 
     let mut out = String::new();
     out.push_str("{\n");
@@ -651,7 +705,11 @@ async fn main() -> Result<(), ProbeError> {
     out.push_str(&format!("  \"sixteen_groups\": {last_sixteen},\n"));
     out.push_str(&format!("  \"time_ms\": {total_ms},\n"));
     out.push_str(&format!("  \"bytes\": {bytes},\n"));
-    out.push_str(&format!("  \"phase_events\": {last_phase_events}\n"));
+    out.push_str(&format!("  \"phase_events\": {last_phase_events},\n"));
+    out.push_str(&format!(
+        "  \"pow_audited_through\": {pow_audited_through},\n"
+    ));
+    out.push_str(&format!("  \"audit_unfinished\": {audit_unfinished}\n"));
     out.push_str("}\n");
     print!("{out}");
 

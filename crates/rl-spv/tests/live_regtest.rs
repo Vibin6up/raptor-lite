@@ -508,9 +508,26 @@ fn live_phases_regtest() {
         "headers must reach the node's tip (node {node_tip}, synced {})",
         tip1.height
     );
+    // The committed prefix is sync-gated through the tip. The background
+    // audit catches up without a restart (P4-G-F2): the drain no longer
+    // waits, so the mark may lag the tip when the first pass returns — a
+    // steady round (`headers()` on the same net) collects what settled and
+    // advances the persisted mark.
+    let mut audited = tip1.pow_verified_through;
+    for _ in 0..20 {
+        if audited >= tip1.height {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let r = net
+            .headers()
+            .unwrap_or_else(|e| panic!("headers (audit poll): {e}"));
+        audited = r.pow_verified_through;
+    }
     assert_eq!(
-        tip1.pow_verified_through, tip1.height,
-        "the committed prefix is sync-gated through the tip"
+        audited, tip1.height,
+        "the audit mark reaches the tip without a restart (tip {}, audited {audited})",
+        tip1.height
     );
     assert!(tip1.forked_at.is_none(), "forked_at is B4-10's");
 
