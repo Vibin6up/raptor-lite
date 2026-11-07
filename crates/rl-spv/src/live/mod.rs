@@ -45,7 +45,7 @@ pub mod verifier;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::rngs::StdRng;
@@ -642,8 +642,17 @@ impl ScanSink for BatchSink<'_> {
 }
 
 /// The live network side (PLAN §5.2). One instance per wallet; the
-/// runtime (tokio + audit pool) is built in [`LiveNet::new`] and the four
-/// phase methods below are the whole surface.
+/// runtime is built in [`LiveNet::new`] and the phase methods below are
+/// the whole surface. The PoW policy (and its background audit pool) is
+/// built on first use and **outlives each `headers()` call** (P4-G-F2):
+/// a startup pass enqueues the post-checkpoint audits and returns as soon
+/// as the tip window is verified; the pool keeps hashing while the wallet
+/// is in steady state, and every steady round — the pump's header resync
+/// (`LiveSide::pump` every 30 s / new tip, via [`LiveNet::headers`]) —
+/// collects what settled, advances the persisted `pow_audited_through`
+/// mark and rolls back + bans on a failure. A new process starts with an
+/// empty pool: its first pass requeues the stored headers above the
+/// persisted mark (driver step 3b) and resumes the audit (P3-H3 decision 4).
 pub struct LiveNet {
     rt: OwnRt,
     chain: Chain,
@@ -661,6 +670,12 @@ pub struct LiveNet {
     /// `fetch_clsigs`, …) try them first, not the raw endpoint list
     /// (P4-A2-1 decisions 1+3).
     handshaken: Mutex<Vec<(Endpoint, f64)>>,
+    /// The persistent PoW policy (owns the background audit pool), built
+    /// on first use (P4-G-F2 decision 2). `None` until the first
+    /// `headers()` call; a build failure (thread-spawn error) leaves it
+    /// `None` so the next call retries. Cloned per call — the clone shares
+    /// the pool, so audits outlive each pass.
+    policy: Mutex<Option<PowPolicy>>,
 }
 
 // P4-A6-2: the open scan session of the current thread (see
@@ -871,7 +886,31 @@ impl LiveNet {
             endpoints: eps,
             ban_hook: Arc::new(RecordedBans::default()),
             handshaken: Mutex::new(Vec::new()),
+            policy: Mutex::new(None),
         })
+    }
+
+    /// The persistent PoW policy, built on first use (P4-G-F2 decision 2):
+    /// the audit pool outlives each `headers()` call, so background audits
+    /// keep hashing through a wallet's steady state and the next run
+    /// collects their settled outcomes (the driver's drain). Synchronous:
+    /// no await inside the critical section.
+    fn policy(&self) -> Result<PowPolicy, LiveError> {
+        let mut slot = self.policy.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(p) = slot.as_ref() {
+            return Ok(p.clone());
+        }
+        let pool = AuditPool::with_threads(
+            pool_size(std::thread::available_parallelism().map_or(4, |p| p.get())),
+            Arc::new(GhostRiderHasher),
+        )
+        .map_err(|e| LiveError::Runtime(format!("audit pool: {e}")))?;
+        let rec = Arc::clone(&self.ban_hook);
+        let ban: Arc<dyn PeerBanHook> = rec;
+        let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban)
+            .map_err(|e| LiveError::Runtime(format!("tip-window gate pool: {e}")))?;
+        *slot = Some(policy.clone());
+        Ok(policy)
     }
 
     /// The ordered endpoint list for a live phase (P4-A2-1 decisions 1+2):
@@ -2071,16 +2110,13 @@ impl LiveNet {
         let cps_override: Option<&CheckpointTable> = cps.as_ref();
         let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
 
-        // One pool + policy + driver per call, shared across passes
-        // (sync_probe's shape; the pool outlives each pass).
-        let pool = AuditPool::with_threads(
-            pool_size(std::thread::available_parallelism().map_or(4, |p| p.get())),
-            Arc::new(GhostRiderHasher),
-        )
-        .map_err(|e| LiveError::Runtime(format!("audit pool: {e}")))?;
-        let ban_hook = Arc::clone(&self.ban_hook);
-        let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban_hook)
-            .map_err(|e| LiveError::Runtime(format!("tip-window gate pool: {e}")))?;
+        // One shared pool + policy + driver (P4-G-F2 decision 2): the
+        // policy is held by the LiveNet — the pool outlives this call, so
+        // audits enqueued on an earlier pass keep hashing in the steady
+        // state and this run collects their settled outcomes (driver step
+        // 5), advancing the persisted mark; a failure rolls back and bans.
+        // The driver (fetcher, agreement) is still per call.
+        let policy = self.policy()?;
         let fetcher =
             TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
         let mut driver = SyncDriver::new(*self.net, policy, fetcher, self.params.genesis_hash);
@@ -2331,35 +2367,62 @@ impl LiveNet {
     /// Handshake the ordered endpoint list concurrently; return (endpoint,
     /// announced height, per-peer wall ms). A failed handshake yields
     /// `height = None` (sync_probe's `handshake_all`).
+    ///
+    /// P4-G-F2 decision 3: one dead seed must not stall the pass. Once 8
+    /// peers have answered (success or failure), the rest get a shared 2 s
+    /// grace; when it runs out the pass goes on without them — their tasks
+    /// keep running in the background and any late result is discarded.
     async fn handshake_all(&self, eps: &[Endpoint]) -> Vec<(Endpoint, Option<u64>, u64)> {
+        const ANSWERS_BEFORE_GRACE: usize = 8;
+        const GRACE: Duration = Duration::from_secs(2);
         let cfg = HandshakeConfig::from_params(&self.params);
         let mut handles = Vec::new();
         for ep in eps {
             let ep = ep.clone();
             let cfg = cfg.clone();
-            handles.push(tokio::spawn(async move {
-                let t0 = Instant::now();
-                let result = async {
-                    let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
-                    let mut hs = Handshake::new(transport, cfg);
-                    let info = hs.start(CONNECT_TIMEOUT).await?;
-                    Ok::<_, HandshakeError>(info)
-                }
-                .await;
-                let ms = t0.elapsed().as_millis() as u64;
-                (ep, result, ms)
-            }));
+            handles.push((
+                ep.clone(),
+                tokio::spawn(async move {
+                    let t0 = Instant::now();
+                    let result = async {
+                        let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
+                        let mut hs = Handshake::new(transport, cfg);
+                        let info = hs.start(CONNECT_TIMEOUT).await?;
+                        Ok::<_, HandshakeError>(info)
+                    }
+                    .await;
+                    let ms = t0.elapsed().as_millis() as u64;
+                    (ep, result, ms)
+                }),
+            ));
         }
         let mut out = Vec::with_capacity(handles.len());
-        for handle in handles {
-            let (ep, result, ms) = handle.await.unwrap_or_else(|e| {
-                eprintln!("live: handshake task did not finish: {e}");
-                (
-                    Endpoint::new(String::new(), 0),
-                    Err(HandshakeError::Cancelled),
-                    0,
-                )
-            });
+        let mut answered = 0usize;
+        let mut grace: Option<Instant> = None;
+        for (ep, handle) in handles {
+            // While the grace is pending, wait at most until it runs out;
+            // once it has, do not wait at all (the pass goes on).
+            let wait = grace.and_then(|g| (g > Instant::now()).then_some(g - Instant::now()));
+            let fut = async {
+                handle.await.unwrap_or_else(|e| {
+                    eprintln!("live: handshake task did not finish: {e}");
+                    (ep.clone(), Err(HandshakeError::Cancelled), 0)
+                })
+            };
+            let (ep, result, ms) = match wait {
+                Some(d) => match tokio::time::timeout(d, fut).await {
+                    Ok(t) => t,
+                    Err(_) => {
+                        eprintln!("live: {ep}: handshake grace ran out — going on without it");
+                        (ep, Err(HandshakeError::Cancelled), 0)
+                    }
+                },
+                None => fut.await,
+            };
+            answered += 1;
+            if answered == ANSWERS_BEFORE_GRACE && grace.is_none() {
+                grace = Some(Instant::now() + GRACE);
+            }
             match result {
                 Ok(info) => {
                     let height = info.starting_height.map(|h| h.max(0) as u64).unwrap_or(0);
