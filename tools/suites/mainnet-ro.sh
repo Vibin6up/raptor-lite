@@ -63,11 +63,13 @@
 #                  inside the section, never a section-level outcome.
 #
 # Flags: --nightly (or NIGHTLY=1) enforces the 10-minute full-history and
-# 30-second fast-restore budgets; --selftest runs the fast_restore section
-# against a stub rl-cli (python3, no network) and exits; --dry-run prints
-# the plan and exits 0 (no builds, no network); --only NAME runs just the
-# the named section plus its prerequisites (bloom needs the section-6 scan
-# report and fast_restore needs the section-6 birthday P2P reference, so
+# 30-second fast-restore budgets; --selftest first checks that BIRTH_GAP
+# still equals rl-wallet's DEFAULT_GAP (read straight from gap.rs; P4-G-F13),
+# then runs the fast_restore section against a stub rl-cli (python3, no
+# network) and exits; --dry-run prints the plan and exits 0 (no builds, no
+# network); --only NAME runs just the named section plus its prerequisites
+# (bloom needs the section-6 scan report and fast_restore needs the section-6
+# birthday P2P reference, so
 # --only fast_restore / --only bloom run watch first; under --only
 # fast_restore the watch section skips the full-history corpus walk and
 # runs its birthday sub-run alone).
@@ -201,7 +203,14 @@ FAST_BUDGET_MS="${FAST_BUDGET_MS:-30000}"  # PLAN §2.3: full-history restore,
                                            # runs (and the xtask hook) never set
                                            # FAST_BUDGET_MS.
 BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (always enforced)
-BIRTH_GAP=20           # xpub derivation gap for the birthday restore
+BIRTH_GAP=50           # xpub derivation gap for the birthday restore. MUST equal
+                      # rl-wallet's DEFAULT_GAP (crates/rl-wallet/src/keys/gap.rs;
+                      # spec 13): fast_restore compares rl-cli's restore (which uses
+                      # DEFAULT_GAP) against this scan, so a gap mismatch changes how
+                      # far each side derives past the last used address and the
+                      # history row counts diverge even though both runs are correct
+                      # (P4-G-F13: gap 20 -> 33 rows vs the wallet's 34). The --selftest
+                      # gap-drift check fails loudly if the two ever diverge again.
 ELECTRUM_X1="x1.raptoreum.com:50001"  # scan_probe's default oracle
 ELECTRUM_X2="x2.raptoreum.com:50001"  # scan_probe's fallback oracle
 TEST_ENV="${RL_TEST_ENV_FILE:-$HOME/.config/raptor-lite-tests/mainnet.env}"  # P3-B5-1 (chmod 600)
@@ -1437,9 +1446,36 @@ STUB
     return 0
 }
 
+# --- selftest: gap drift — BIRTH_GAP must track rl-wallet's DEFAULT_GAP ----
+# P4-G-F13: fast_restore compares rl-cli's restore (rl-wallet's DEFAULT_GAP)
+# against the section-6 birthday scan (BIRTH_GAP). A silent drift between the
+# two gaps changes how far each side derives past the last used address, so
+# the history row counts diverge and the comparison FAILs even though both
+# runs are correct (gap 20 -> 33 rows vs the wallet's 34; P4-G-F10). Reading
+# the constant straight out of gap.rs keeps this an assertion, not a copy —
+# it also catches a signature change in gap.rs loudly instead of silently
+# comparing against nothing.
+
+selftest_gap_drift() {
+    GAP_RS="crates/rl-wallet/src/keys/gap.rs"
+    if [ ! -f "$GAP_RS" ]; then
+        fail_top "--selftest gap drift: $GAP_RS not found (run the suite from the repo root)"
+    fi
+    DEFAULT_GAP=$(awk '$1=="pub" && $2=="const" && $3=="DEFAULT_GAP:" {gsub(/;/,"",$6); print $6}' "$GAP_RS")
+    if [ -z "$DEFAULT_GAP" ]; then
+        fail_top "--selftest gap drift: could not read DEFAULT_GAP from $GAP_RS (signature changed?)"
+    fi
+    if [ "$BIRTH_GAP" != "$DEFAULT_GAP" ]; then
+        fail_top "--selftest gap drift: BIRTH_GAP=$BIRTH_GAP != rl-wallet DEFAULT_GAP=$DEFAULT_GAP ($GAP_RS) — the birthday scan must use the same gap as rl-cli's restore, or fast_restore compares different derivation windows"
+    fi
+    printf '%s: selftest: gap drift: BIRTH_GAP=%s == rl-wallet DEFAULT_GAP=%s — PASS\n' \
+        "$SUITE" "$BIRTH_GAP" "$DEFAULT_GAP"
+}
+
 # --- selftest entry ------------------------------------------------------------
 
 if [ "$SELFTEST" = 1 ]; then
+    selftest_gap_drift
     selftest_fast_restore
     exit $?
 fi
