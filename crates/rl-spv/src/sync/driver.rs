@@ -1044,9 +1044,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // passed its synchronous gate (the download is done — or there was
         // nothing to download), so everything queued this run is released
         // at once. Audits only gate Final, not "synced" (PLAN §5.5 row 3),
-        // so seconds of delay don't matter — and an idle pool during the
-        // run removes its contention with the gate (GhostRider is
-        // memory-bound; ADR-0002 saw no gain past 8 threads).
+        // so seconds of delay don't matter — and the idle pool during the
+        // run never contends with the gate: this release-after-gate timing
+        // is what keeps it off the sync path (the F3 8-thread cap is
+        // withdrawn, P4-G-F5 / ADR-0002).
         for chunk in deferred.chunks(64) {
             let _ = self.policy.audit(audit_seq, chunk.to_vec());
             audit_seq += 1;

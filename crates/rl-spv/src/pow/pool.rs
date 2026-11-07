@@ -8,15 +8,15 @@
 //! triggers).
 //!
 //! The pool is a dedicated rayon thread pool sized
-//! [`pool_size`](`min(8, max(1, cores − 2))`): two cores stay reserved for
-//! the synchronous path and the audit pool never contends with it — that is
-//! PLAN §5.5's "low priority". The cap at 8 (P4-G-F3, ADR-0002): GhostRider
-//! is memory-bound — gr_bench shows no throughput gain past 8 threads, and
-//! a 30-thread pool hashing *during* the sync measurably slowed the
-//! synchronous tip-window gate. Batches are cancellable: a reorg/fork-drop
-//! cancels pending work for the orphaned height range
-//! ([`AuditPool::drop_range`]), and a result from a cancelled batch is
-//! never accepted (no zombie results).
+//! [`pool_size`](`max(1, cores − 2)`): two cores stay reserved for the
+//! synchronous path and the audit pool never contends with it — that is
+//! PLAN §5.5's "low priority". It stays off the sync path by timing, not by
+//! a size cap: the pool receives no items until the tip window has passed
+//! its synchronous gate (P4-G-F3), so it idles while the gate hashes — the
+//! F3 8-thread cap is withdrawn (P4-G-F5 / ADR-0002). Batches are
+//! cancellable: a reorg/fork-drop cancels pending work for the orphaned
+//! height range ([`AuditPool::drop_range`]), and a result from a cancelled
+//! batch is never accepted (no zombie results).
 //!
 //! Each [`AuditItem`] carries the peer that served the header: on a
 //! failed verification, [`crate::pow::verify::PowPolicy`] fires that peer's ban
@@ -31,12 +31,12 @@ use rayon::ThreadPoolBuilder;
 
 use super::verify::{PowHasher, pow_within_target};
 
-/// Thread-count formula: `min(8, max(1, cores − 2))` (PLAN §5.5 — two cores
-/// reserved for the synchronous path; cap at 8 — P4-G-F3 decision 2,
-/// ADR-0002: GhostRider is memory-bound, gr_bench shows no gain past 8
-/// threads, and a bigger pool only contends with the tip-window gate).
+/// Thread-count formula: `max(1, cores − 2)` (PLAN §5.5 — two cores reserved
+/// for the synchronous path; no cap). The F3 8-thread cap is withdrawn
+/// (P4-G-F5 / ADR-0002): gr_bench showed +80 % from 8 to 16 threads, and the
+/// audits start only after the tip-window gate, so a size cap isn't needed.
 pub fn pool_size(cores: usize) -> usize {
-    cores.saturating_sub(2).clamp(1, 8)
+    cores.saturating_sub(2).max(1)
 }
 
 /// Thread count for the **dedicated** tip-window gate pool

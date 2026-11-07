@@ -1,0 +1,7 @@
+# P4-G-F5 — the audit pool goes back to PLAN §5.5's size, max(1, cores − 2)
+crates/rl-spv/src/pow/pool.rs
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/pow_policy.rs
+docs/adr/ADR-0002.md
+.cards/P4-G-F5.*
+RETRY-NOTES-p4-sync-audit.md
