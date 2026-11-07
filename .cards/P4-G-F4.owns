@@ -1,0 +1,15 @@
+# P4-G-F4 — mainnet-ro watch: the scan probe uses the fastest seeds and says
+# where it is. Handshake every seed first (10 s each, in parallel), order by
+# handshake ms (failures last); the header segment comes in 2,000-header
+# batches from the fastest peers, a batch over 10 s is asked again from the
+# next peer (a trickle peer never trips a read timeout), one stderr line
+# every 100,000 headers (height, headers/s, peer); the scan peers are the
+# fastest --peers of that order. Scan phase: one line every 60 s (frontier
+# height, events, per-peer bytes and messages since the last line); a
+# frontier that does not advance for 600 s prints each peer's state and
+# exits 1 naming the stalled peer.
+crates/rl-spv/src/bin/scan_probe.rs
+# mainnet-ro watch section's error output only: on a watch failure, print
+# the last 40 stderr lines that aren't the scan's `<- msg` traces.
+tools/suites/mainnet-ro.sh
+.cards/P4-G-F4.owns
