@@ -701,6 +701,15 @@ err_tail() {
     sed -n "${_ET_START},\$p" "$1" 2>/dev/null | sed 's/^/  /'
 }
 
+# Watch-section stderr dump (P4-G-F4 decision 5): last $2 (default 40)
+# lines of $1 that are NOT the scan's per-message `<- msg` traces — in a
+# full-history run those traces are ~1.5M lines and drown the useful tail
+# (a stalled attempt's last real signal was 10 trace lines deep). Indented.
+watch_err_tail() {
+    _WT_N=${2:-40}
+    grep -v -- '<- msg' "$1" 2>/dev/null | tail -n "$_WT_N" | sed 's/^/  /'
+}
+
 # One KEY=VALUE from P3-B5-1's env file, $1 = ERE the key must match
 # (e.g. 'XPUB'). awk-parsed — the file is never eval'd and its values are
 # never printed by this suite; the xpub is public material, the password
@@ -788,7 +797,7 @@ section_watch() {
             printf '%s: watch: attempt %s: hard error (exit %s), no JSON\n' \
                 "$SUITE" "$ATTEMPT" "$SCAN_ST" >&2    
         fi    
-        err_tail "$WORK/scan.err" 10    
+        watch_err_tail "$WORK/scan.err" 40    
     done    
 
     if [ ! -s "$REPORT" ]; then    

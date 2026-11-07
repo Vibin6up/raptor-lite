@@ -41,6 +41,8 @@
 //! (P4-A1-F1)); non-zero on mismatch or an operational error.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::bip32::{DerivationPath, Xpub};
@@ -54,6 +56,7 @@ use rl_primitives::encoding::Decoder;
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
 use rl_primitives::tx::RawTx;
+use rl_primitives::{Encodable, Encoder};
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{self, WatchSet};
 use rl_spv::electrumx::{ElectrumClient, scripthash_of_script};
@@ -73,6 +76,33 @@ const DEFAULT_GAP: u32 = 20;
 /// Safety cap for header segments when no `--to` is given (the peer stops
 /// at its tip well before this).
 const MAX_SEGMENT_HEADERS: usize = 2_000_000;
+/// P4-G-F4 decision 1: per-seed handshake probe timeout. Every seed is
+/// probed in parallel, so the total cost is the slowest seed's handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// P4-G-F4 decision 2: the header segment is fetched in this many-header
+/// batches — Core's `headers` message cap, so a batch is one roundtrip on
+/// a fresh connection.
+const SEG_BATCH_HEADERS: usize = 2_000;
+/// P4-G-F4 decision 2: wall-clock cap per batch. A trickle peer never
+/// trips the session read timeout, so the wall clock is the guard: a
+/// batch over this is asked again from the next peer.
+const SEG_BATCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// P4-G-F4 decision 2: one stderr line per this many segment headers
+/// (height, headers/s, the serving peer).
+const SEG_PROGRESS_EVERY: usize = 100_000;
+/// P4-G-F4 decision 4: scan-phase progress line interval (seconds).
+const SCAN_PROGRESS_SECS: u64 = 60;
+/// P4-G-F4 decision 4: the stall budget — a frontier that does not advance
+/// for this many seconds prints each peer's state and exits 1 naming the
+/// stalled peers (the trickle-peer failure the read timeout cannot catch).
+const SCAN_STALL_SECS: u64 = 600;
+/// P4-G-F4 decision 4 companion: the byte budget for the stall test. A
+/// frozen frontier is LEGITIMATE while a later pass (the minted rescan,
+/// the defence) drains — they emit no Progress events — so the exit also
+/// requires near-silence: fewer than this many bytes across all peers
+/// since the frontier last advanced. A draining pass moves MB in 600 s;
+/// a trickle peer trickles.
+const STALL_BYTE_BUDGET: u64 = 64 * 1024;
 /// Seed shared with the scanner's initial load so the recomputed load
 /// (bloom report) is bit-identical to what the scanner actually sent.
 const RNG_SEED: u64 = 42;
@@ -424,13 +454,82 @@ fn oracle_host_port(args: &Args) -> [(&str, u16); 2] {
     }
 }
 
+/// One seed's handshake probe (P4-G-F4 decision 1): the connect + handshake
+/// wall time in milliseconds and the height the peer announced (`None` when
+/// it announced none). `ms = None` means the handshake failed or timed out —
+/// those seeds sort last but still serve as a last resort.
+#[derive(Debug)]
+struct SeedScore {
+    ep: Endpoint,
+    ms: Option<u64>,
+    height: Option<u64>,
+}
+
+/// Per-peer counters shared with the scan-phase reporter thread (P4-G-F4
+/// decision 4): inbound messages and their approximate wire bytes, and when
+/// the last one arrived (the trickle peer's evidence).
+#[derive(Debug)]
+struct PeerStats {
+    name: String,
+    msgs: AtomicU64,
+    bytes: AtomicU64,
+    last_msg_at: AtomicU64,
+}
+
+impl PeerStats {
+    fn new(name: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            msgs: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            last_msg_at: AtomicU64::new(0),
+        })
+    }
+}
+
+/// Scan progress shared with the reporter thread (P4-G-F4 decision 4):
+/// the frontier (highest fully-scanned height, initialised to the range
+/// start), the total event count, and when the frontier last advanced
+/// (unix seconds — the stall clock).
+#[derive(Debug)]
+struct ScanProgress {
+    frontier: AtomicU64,
+    events: AtomicU64,
+    last_advance: AtomicU64,
+}
+
+/// The encoded length of one value (0 on an encode error).
+fn enc_len<T: Encodable>(v: &T) -> u64 {
+    let mut e = Encoder::new();
+    if v.encode(&mut e).is_err() {
+        return 0;
+    }
+    e.finish().len() as u64
+}
+
+/// Approximate wire size of one inbound message (the progress line's
+/// per-peer bytes): the encoded length, a sum for the inv batch, a fixed
+/// size for the bare hash. Diagnostic precision, not accounting.
+fn msg_bytes(msg: &ScanMessage) -> u64 {
+    match msg {
+        ScanMessage::MerkleBlock(mb) => enc_len(mb),
+        ScanMessage::Tx(tx) => enc_len(tx),
+        ScanMessage::NotFound(h) => enc_len(h),
+        ScanMessage::Inv(invs) => invs.iter().map(enc_len).sum(),
+        ScanMessage::IsLock(p) => enc_len(p),
+    }
+}
+
 /// Debug wrapper logging every request/response of the wrapped peer,
 /// time-stamped against the probe start. For diagnosing live-scan stalls
 /// (a silent mainnet peer looks identical to a slow one without this).
+/// Also feeds the scan-phase reporter's per-peer counters (P4-G-F4
+/// decision 4).
 struct LoggingPeer {
     inner: Box<dyn ScanPeer>,
     name: String,
     t0: Instant,
+    stats: Arc<PeerStats>,
 }
 
 impl ScanPeer for LoggingPeer {
@@ -487,6 +586,12 @@ impl ScanPeer for LoggingPeer {
 
     fn next_message(&mut self) -> Option<ScanMessage> {
         let msg = self.inner.next_message()?;
+        let now = unix_secs() as u64;
+        self.stats.msgs.fetch_add(1, Ordering::Relaxed);
+        self.stats
+            .bytes
+            .fetch_add(msg_bytes(&msg), Ordering::Relaxed);
+        self.stats.last_msg_at.store(now, Ordering::Relaxed);
         eprintln!(
             "[probe] {} @ {:5.1} <- msg variant={:?}",
             self.name,
@@ -620,6 +725,10 @@ impl std::error::Error for ProbeError {}
 struct ProbeSink {
     /// Every event the scanner emitted (any variant).
     events: u64,
+    /// Shared scan progress for the reporter thread (P4-G-F4 decision 4):
+    /// updated here as events arrive (the sink and the scanner run on the
+    /// same thread; the reporter only reads).
+    progress: Arc<ScanProgress>,
     /// Delivered tx count (the report's `txs_found`).
     txs_found: u64,
     /// Per-delivered-tx item count, delivery order (census input).
@@ -657,6 +766,7 @@ impl ProbeSink {
         from: u64,
         scan_to: u64,
         height_by_hash: &HashMap<Hash256, u64>,
+        progress: Arc<ScanProgress>,
     ) -> Self {
         // Expected: the classified in-range history entries (paying +
         // second-pass spends), capped at what was actually scanned —
@@ -690,6 +800,7 @@ impl ProbeSink {
         }
         Self {
             events: 0,
+            progress,
             txs_found: 0,
             item_counts: Vec::new(),
             pending,
@@ -718,6 +829,7 @@ impl ProbeSink {
 impl ScanSink for ProbeSink {
     fn event(&mut self, ev: ScanEvent) {
         self.events += 1;
+        self.progress.events.fetch_add(1, Ordering::Relaxed);
         match ev {
             ScanEvent::Tx {
                 tx,
@@ -756,7 +868,17 @@ impl ScanSink for ProbeSink {
                         .push(tx);
                 }
             }
-            ScanEvent::Progress { .. } => {}
+            ScanEvent::Progress { height } => {
+                // Frontier: the highest fully-scanned height (a monotone
+                // max — Progress heights never regress). A forward move
+                // re-arms the stall clock (P4-G-F4 decision 4).
+                let prev = self.progress.frontier.fetch_max(height, Ordering::Relaxed);
+                if height > prev {
+                    self.progress
+                        .last_advance
+                        .store(unix_secs() as u64, Ordering::Relaxed);
+                }
+            }
             ScanEvent::Warning { message } => self.warnings.push(message),
             ScanEvent::Done => {}
         }
@@ -801,7 +923,54 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
 
     // ---- Phase 1 (async): oracle records + the P2P header segment --------
     let rt = tokio::runtime::Runtime::new()?;
-    let (anchor, terminus, oracle, headers, ep_used, hidden_oracle) = rt.block_on(async {
+    let (
+        anchor,
+        terminus,
+        oracle,
+        headers,
+        ep_used,
+        hidden_oracle,
+        order,
+    ) = rt.block_on(async {
+        // P4-G-F4 decision 1: handshake every seed now, in parallel, while
+        // the Electrum oracle phase runs — since A2-2 the seed list order
+        // puts the four slowest handshakes (1.7–5.2 s) first, and the old
+        // probe let the first one of them carry the whole header segment.
+        // The scores order everything below (segment batches and scan
+        // peers); failures sort last but stay a last resort.
+        let hs_tasks: Vec<(Endpoint, tokio::task::JoinHandle<SeedScore>)> = seeds
+            .iter()
+            .map(|ep| {
+                let task = tokio::spawn({
+                    let ep = ep.clone();
+                    async move {
+                        let probe = TcpSegmentFetcher::new(params.magic)
+                            .with_read_timeout(HANDSHAKE_TIMEOUT);
+                        let t = Instant::now();
+                        match tokio::time::timeout(HANDSHAKE_TIMEOUT, probe.probe_tip(&ep))
+                            .await
+                        {
+                            Ok(Ok(h)) => SeedScore {
+                                ep,
+                                ms: Some(t.elapsed().as_millis() as u64),
+                                height: h,
+                            },
+                            Ok(Err(e)) => {
+                                eprintln!("[probe] seed handshake {ep}: {e} (sorted last)");
+                                SeedScore { ep, ms: None, height: None }
+                            }
+                            Err(_) => {
+                                eprintln!(
+                                    "[probe] seed handshake {ep}: over {HANDSHAKE_TIMEOUT:?} (sorted last)"
+                                );
+                                SeedScore { ep, ms: None, height: None }
+                            }
+                        }
+                    }
+                });
+                (ep.clone(), task)
+            })
+            .collect();
         let (host, port) = oracle_host_port(&args)[0];
         let (host2, port2) = oracle_host_port(&args)[1];
         let (host, port, client0) = match ElectrumClient::connect(host, port).await {
@@ -928,7 +1097,40 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             );
         }
 
-        // The header segment: only what [from..] needs.
+        // Order the seeds by handshake latency: fastest first, failures
+        // last (P4-G-F4 decision 1).
+        let mut order: Vec<SeedScore> = Vec::with_capacity(seeds.len());
+        for (ep, task) in hs_tasks {
+            match task.await {
+                Ok(s) => order.push(s),
+                Err(e) => {
+                    eprintln!("[probe] seed handshake {ep}: probe task failed ({e}) (sorted last)");
+                    order.push(SeedScore { ep, ms: None, height: None });
+                }
+            }
+        }
+        // Option<u64> ascending would put the failed handshakes (None)
+        // FIRST — Option orders None < Some — so map None to a sentinel:
+        // fastest first, failures last.
+        order.sort_by_key(|s| s.ms.unwrap_or(u64::MAX));
+        {
+            let parts: Vec<String> = order
+                .iter()
+                .map(|s| match (s.ms, s.height) {
+                    (Some(ms), Some(h)) => format!("{}={ms}ms@h{h}", s.ep),
+                    (Some(ms), None) => format!("{}={ms}ms", s.ep),
+                    (None, _) => format!("{}=failed", s.ep),
+                })
+                .collect();
+            eprintln!("[probe] seeds by handshake: {}", parts.join(", "));
+        }
+
+        // The header segment: only what [from..] needs (P4-G-F4 decision 2):
+        // 2,000-header batches from the fastest seeds, in order. A batch
+        // over 10 s is asked again from the next peer — a trickle peer
+        // never trips the session read timeout, so the wall clock is the
+        // guard. One stderr line per 100,000 headers (height, headers/s,
+        // serving peer).
         let fetcher =
             TcpSegmentFetcher::new(params.magic).with_read_timeout(Duration::from_secs(60));
         let max = args
@@ -936,29 +1138,72 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             .map(|t| (t - args.from + 1) as usize)
             .unwrap_or(MAX_SEGMENT_HEADERS);
         let stop = terminus.unwrap_or(BlockHash::ZERO);
-        let mut segment: Option<Vec<BlockHeader>> = None;
-        for ep in &seeds {
-            match fetcher
-                .fetch_headers(ep, anchor.hash(), args.from, max, stop)
-                .await
-            {
-                Ok(hdrs) if !hdrs.is_empty() => {
-                    segment = Some(hdrs);
-                    break;
+        let t_seg = Instant::now();
+        let mut headers: Vec<BlockHeader> = Vec::new();
+        let mut cursor = anchor.hash();
+        let mut height = args.from;
+        let mut next_progress = SEG_PROGRESS_EVERY;
+        while headers.len() < max {
+            let want = SEG_BATCH_HEADERS.min(max - headers.len());
+            let mut got: Option<(Vec<BlockHeader>, String)> = None;
+            for s in &order {
+                let ep = &s.ep;
+                let res = tokio::time::timeout(
+                    SEG_BATCH_TIMEOUT,
+                    fetcher.fetch_headers(ep, cursor, height, want, stop),
+                )
+                .await;
+                match res {
+                    Ok(Ok(hdrs)) if !hdrs.is_empty() => {
+                        got = Some((hdrs, ep.to_string()));
+                        break;
+                    }
+                    Ok(Ok(_)) => eprintln!(
+                        "[probe] {ep}: empty batch @ h{height} (at/behind its tip), trying next seed"
+                    ),
+                    Ok(Err(e)) => eprintln!("[probe] {ep}: batch @ h{height}: {e}"),
+                    Err(_) => eprintln!(
+                        "[probe] {ep}: batch @ h{height} over {SEG_BATCH_TIMEOUT:?}, asking the next peer"
+                    ),
                 }
-                Ok(_) => eprintln!("[probe] {ep}: empty segment, trying next seed"),
-                Err(e) => eprintln!("[probe] {ep}: {e}"),
+            }
+            let Some((hdrs, who)) = got else {
+                if headers.is_empty() {
+                    return Err("no seed returned the header segment".into());
+                }
+                // Every seed is at/behind its tip: the segment is complete.
+                eprintln!(
+                    "[probe] segment ends @ h{}: every seed at/behind its tip",
+                    height - 1
+                );
+                break;
+            };
+            // Chain link before appending (the global check below re-verifies).
+            if hdrs[0].prev_block != cursor {
+                return Err(format!(
+                    "segment batch from {who} does not chain to the cursor (got {}, want {})",
+                    hdrs[0].prev_block.to_display_hex(),
+                    cursor.to_display_hex()
+                )
+                .into());
+            }
+            let last = *hdrs.last().ok_or("batch reported non-empty but is empty (impossible)")?;
+            cursor = last.hash();
+            height = args.from + headers.len() as u64 + hdrs.len() as u64;
+            headers.extend(hdrs);
+            if headers.len() >= next_progress {
+                let secs = t_seg.elapsed().as_secs_f64();
+                eprintln!(
+                    "[probe] segment: {} headers @ h{height} ({:.1} headers/s) via {who}",
+                    headers.len(),
+                    headers.len() as f64 / secs
+                );
+                next_progress += SEG_PROGRESS_EVERY;
             }
         }
-        let headers = segment.ok_or("no seed returned the header segment")?;
-        Ok::<_, Box<dyn std::error::Error>>((
-            anchor,
-            terminus,
-            oracle,
-            headers,
-            ep_used,
-            hidden_oracle,
-        ))
+        Ok::<_, Box<dyn std::error::Error>>(
+            (anchor, terminus, oracle, headers, ep_used, hidden_oracle, order),
+        )
     })?;
     drop(rt);
 
@@ -1006,21 +1251,35 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         headers,
     };
     let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    let mut peer_stats: Vec<Arc<PeerStats>> = Vec::new();
     let t0 = Instant::now();
-    for ep in &seeds {
+    // P4-G-F4 decision 3: the scan peers are the fastest `--peers` of the
+    // handshake order (a failed handshake is still tried — a seed can fail
+    // a probe and answer a real connect).
+    for s in &order {
         if peers.len() >= args.peers {
             break;
         }
-        match TcpScanPeer::connect(params.magic, ep.clone(), &store, args.from) {
+        match TcpScanPeer::connect(params.magic, s.ep.clone(), &store, args.from) {
             Ok(p) => {
-                eprintln!("[probe] scan peer up: {ep}");
+                eprintln!(
+                    "[probe] scan peer up: {} (handshake probe {})",
+                    s.ep,
+                    match s.ms {
+                        Some(ms) => format!("{ms} ms"),
+                        None => "failed".to_string(),
+                    }
+                );
+                let stats = PeerStats::new(s.ep.to_string());
                 peers.push(Box::new(LoggingPeer {
                     inner: Box::new(p),
-                    name: ep.to_string(),
+                    name: s.ep.to_string(),
                     t0,
+                    stats: stats.clone(),
                 }));
+                peer_stats.push(stats);
             }
-            Err(e) => eprintln!("[probe] {ep}: {e}"),
+            Err(e) => eprintln!("[probe] {}: {e}", s.ep),
         }
     }
     let n_peers = peers.len();
@@ -1054,7 +1313,126 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     // The report only needs per-txid sets, per-tx item counts and one raw
     // tx per corpus-payment block, so `ProbeSink` accumulates those inline
     // and drops each RawTx as soon as it is consumed.
-    let mut sink = ProbeSink::new(&oracle, &watched, args.from, scan_to, &height_by_hash);
+    let progress = Arc::new(ScanProgress {
+        frontier: AtomicU64::new(args.from),
+        events: AtomicU64::new(0),
+        last_advance: AtomicU64::new(unix_secs() as u64),
+    });
+    // P4-G-F4 decision 4: the scan runs synchronously, so a reporter
+    // thread observes the shared progress: one stderr line every 60 s
+    // (frontier height, events, per-peer bytes and messages since the last
+    // line), and a stalled scan dies with a diagnosis instead of riding
+    // the suite's outer timeout. The stall test is a frozen frontier for
+    // 600 s AND near-silence: after pass 1 the later passes (the minted
+    // rescan, the defence) drain with NO Progress events — a frozen
+    // frontier alone would be healthy — so the exit additionally requires
+    // less than STALL_BYTE_BUDGET across all peers since the frontier last
+    // advanced (a draining pass moves MB; a trickle peer trickles).
+    {
+        let progress = progress.clone();
+        let peer_stats = peer_stats.clone();
+        let from = args.from;
+        std::thread::spawn(move || {
+            let mut last_msgs = vec![0u64; peer_stats.len()];
+            let mut last_bytes = vec![0u64; peer_stats.len()];
+            let mut base_frontier = from;
+            let mut base_bytes: u64 = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(SCAN_PROGRESS_SECS));
+                let frontier = progress.frontier.load(Ordering::Relaxed);
+                let events = progress.events.load(Ordering::Relaxed);
+                let now = unix_secs() as u64;
+                let total_bytes: u64 = peer_stats
+                    .iter()
+                    .map(|ps| ps.bytes.load(Ordering::Relaxed))
+                    .sum();
+                if frontier > base_frontier {
+                    base_frontier = frontier;
+                    base_bytes = total_bytes;
+                }
+                let mut per_peer: Vec<String> = Vec::with_capacity(peer_stats.len());
+                for (i, ps) in peer_stats.iter().enumerate() {
+                    let msgs = ps.msgs.load(Ordering::Relaxed);
+                    let bytes = ps.bytes.load(Ordering::Relaxed);
+                    let d_msgs = msgs - last_msgs[i];
+                    let d_bytes = bytes - last_bytes[i];
+                    last_msgs[i] = msgs;
+                    last_bytes[i] = bytes;
+                    let last_age = now.saturating_sub(ps.last_msg_at.load(Ordering::Relaxed));
+                    per_peer.push(format!(
+                        "{} {}m/{}B (last msg {last_age}s ago)",
+                        ps.name, d_msgs, d_bytes
+                    ));
+                }
+                let at_tip = frontier >= scan_to;
+                eprintln!(
+                    "[probe] scan: frontier h{frontier} ({} blocks, {} events{}) | {}",
+                    frontier.saturating_sub(from),
+                    events,
+                    if at_tip { ", at terminus" } else { "" },
+                    per_peer.join(" ")
+                );
+                let idle = now.saturating_sub(progress.last_advance.load(Ordering::Relaxed));
+                if idle < SCAN_STALL_SECS {
+                    continue;
+                }
+                let since_advance = total_bytes.saturating_sub(base_bytes);
+                if since_advance >= STALL_BYTE_BUDGET {
+                    // Still moving: a later pass is draining — no Progress
+                    // events expected, but the wire is busy. Keep reporting.
+                    continue;
+                }
+                eprintln!(
+                    "[probe] scan STALLED: frontier h{frontier} unchanged for {idle}s and only {since_advance} B crossed the wire since it last moved"
+                );
+                let mut silent: Vec<String> = Vec::new();
+                let mut trickle: Vec<String> = Vec::new();
+                for (i, ps) in peer_stats.iter().enumerate() {
+                    let msgs = ps.msgs.load(Ordering::Relaxed);
+                    let bytes = ps.bytes.load(Ordering::Relaxed);
+                    let d_msgs = msgs - last_msgs[i];
+                    let d_bytes = bytes - last_bytes[i];
+                    let last_age = now.saturating_sub(ps.last_msg_at.load(Ordering::Relaxed));
+                    // Per-line budget: the stall byte budget spread over the
+                    // lines that make up the stall window (600 s / 60 s =
+                    // 10 lines).
+                    let line_budget = STALL_BYTE_BUDGET / (SCAN_STALL_SECS / SCAN_PROGRESS_SECS);
+                    let marker = if d_bytes == 0 {
+                        silent.push(ps.name.clone());
+                        "  <- SILENT"
+                    } else if d_bytes < line_budget {
+                        trickle.push(ps.name.clone());
+                        "  <- TRICKLE"
+                    } else {
+                        ""
+                    };
+                    eprintln!(
+                        "[probe]   {} — {} msgs / {} B total, {} msgs / {} B since last line, last msg {last_age}s ago{marker}",
+                        ps.name, msgs, bytes, d_msgs, d_bytes
+                    );
+                }
+                eprintln!(
+                    "[probe] scan stalled at h{frontier} (silent: {}trickle: {}) — exiting 1",
+                    silent.join(", "),
+                    trickle.join(", ")
+                );
+                // The verdict is made on the reporter thread while the main
+                // thread is blocked inside the synchronous scan: there is
+                // no caller left to return a Result to, so the process
+                // exits here (P4-G-F4 decision 4's exit 1).
+                #[allow(clippy::disallowed_methods)] // P4-G-F4: no caller to return to
+                std::process::exit(1);
+            }
+        });
+    }
+    let mut sink = ProbeSink::new(
+        &oracle,
+        &watched,
+        args.from,
+        scan_to,
+        &height_by_hash,
+        progress,
+    );
     scanner.run(&mut sink)?;
     let ms = t0.elapsed().as_millis() as u64;
     let reloads = scanner.filter_loads().saturating_sub(1);
