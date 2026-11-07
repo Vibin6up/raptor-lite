@@ -1749,15 +1749,24 @@ impl SpvRuntime {
         let mut seen_txids: HashSet<Hash256> = HashSet::new();
         let mut queried: HashSet<String> = HashSet::new();
         for pass in 0..SCAN_GROWTH_MAX_PASSES {
-            for (_, sh) in Self::electrum_scripthashes(&watch) {
-                if !queried.insert(sh.clone()) {
-                    continue;
-                }
-                let history = client
-                    .scripthash_get_history(&sh)
-                    .await
-                    .map_err(|e| FastRestoreError::Exchange(format!("{sh}: {e}")))?;
-                let vh = VerifiedHistory::prove_all(client, &held, &anchor, &history)
+            // This pass's newly-marked scripthashes, in watch order.
+            let fresh: Vec<String> = Self::electrum_scripthashes(&watch)
+                .into_iter()
+                .map(|(_, sh)| sh)
+                .filter(|sh| queried.insert(sh.clone()))
+                .collect();
+            // P4-G-F11: one pipelined burst per pass — every fresh
+            // scripthash's full history on the one connection, replies
+            // matched by JSON-RPC id (N serial round trips →
+            // ceil(N / window)). Any error or timeout fails the whole
+            // exchange; the scan phase falls back to P2P as before.
+            let sh_refs: Vec<&str> = fresh.iter().map(String::as_str).collect();
+            let histories = client
+                .scripthash_get_histories(&sh_refs)
+                .await
+                .map_err(|e| FastRestoreError::Exchange(format!("history burst: {e}")))?;
+            for (sh, history) in fresh.iter().zip(&histories) {
+                let vh = VerifiedHistory::prove_all(client, &held, &anchor, history)
                     .await
                     .map_err(|e| match e {
                         rl_electrum::ElectrumError::Unproven(u) => FastRestoreError::Unproven(u),
