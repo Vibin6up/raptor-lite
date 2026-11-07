@@ -1,0 +1,10 @@
+# P4-G-F13 — mainnet-ro: the birthday scan uses the wallet's gap (50), so
+# fast_restore compares like with like. BIRTH_GAP 20 -> 50, must equal
+# rl-wallet's DEFAULT_GAP (crates/rl-wallet/src/keys/gap.rs; spec 13) because
+# fast_restore compares rl-cli's restore (DEFAULT_GAP) against this scan.
+# --selftest gains a gap-drift check that reads DEFAULT_GAP straight out of
+# gap.rs and fails loudly on divergence or an unreadable signature. Header
+# flag note mentions the drift check. Nothing else in the suite.
+tools/suites/mainnet-ro.sh
+.cards/P4-G-F13.*
+RETRY-NOTES-p4-birth-gap.md
