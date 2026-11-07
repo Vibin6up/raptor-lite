@@ -1,0 +1,11 @@
+# P4-G-F7 — mainnet-ro sync: the 15 s budget is recorded, not enforced
+# (Michael 11-07). section_sync's verdict: synced=true is PASS at any time;
+# the line records met/over against the PLAN §2.3 target and the JSON adds
+# over_budget and budget_enforced:false. Over target: sync.err's
+# `sync_probe: pass` lines are printed indented. synced=false and every other
+# failure path stay FAIL, unchanged. SYNC_BUDGET_MS stays 15000; its comment,
+# the dry-run line and the header comments say the target is recorded, not
+# enforced, revisit at end of v1. Nothing else in the suite or PLAN.
+tools/suites/mainnet-ro.sh
+docs/PLAN.md
+.cards/P4-G-F7.owns

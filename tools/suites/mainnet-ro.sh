@@ -9,8 +9,9 @@
 #                  -> >= 3 handshakes within 30 s on >= 2 distinct /16
 #                     prefixes, port 10226 only (PLAN §11 P2-A1, §3.14).
 #   2. sync        sync_probe --seeds <same> --checkpoint newest
-#                  -> synced within the PLAN §2.3 budget (< 15 s wall,
-#                     new wallet @ 50 Mbit).
+#                  -> synced (any time): the time is recorded against the
+#                     PLAN §2.3 target (< 15 s wall, new wallet @ 50 Mbit),
+#                     not enforced (Michael 11-07; revisit at end of v1).
 #   3. checkpoints per-checkpoint `getblockhash` cross-check of
 #                  crates/rl-spv/checkpoints_mainnet.json against the local
 #                  Core node (P2-A5-2's cross-check, codified).
@@ -73,10 +74,12 @@
 #
 # Thresholds are PLAN constants, NOT worker-tunable (P2-A5-3): the recorded
 # A5-2 acceptance numbers (newest->tip synced at 23.8 s, tip 1,462,026,
-# 165,266 bytes, single-threaded tip-window gate) are the assertion baseline —
-# a miss against the PLAN budget is a finding to block on, never a threshold
-# to tune. P2-A4-F parallelized the tip-window PoW gate (ADR-0002), after
-# which cold runs measure ~8 s, inside budget.
+# 165,266 bytes, single-threaded tip-window gate) are the assertion baseline
+# — a miss against an enforced PLAN budget is a finding to block on, never
+# a threshold to tune — except sync (Michael 11-07): recorded against the
+# PLAN §2.3 target, not enforced; revisit at the end of v1 (SYNC_BUDGET_MS).
+# P2-A4-F parallelized the tip-window PoW gate (ADR-0002), after which cold
+# runs measure ~8 s.
 #
 # SKIP policy: a section may SKIP only when a prerequisite resource the host
 # lacks makes it impossible (documented per section below); every other
@@ -173,7 +176,8 @@ PORT=10226
 P2P_MIN=3            # >= 3 handshakes (PLAN §11 P2-A1)
 P2P_GROUPS=2         # >= 2 distinct /16 prefixes (PLAN §3.14, §5.13)
 P2P_BUDGET_MS=30000  # within 30 s (PLAN §11 P2-A1)
-SYNC_BUDGET_MS=15000 # new wallet -> synced < 15 s @ 50 Mbit (PLAN §2.3)
+SYNC_BUDGET_MS=15000 # PLAN §2.3 target (new wallet @ 50 Mbit): recorded,
+                      # not enforced (Michael 11-07); revisit at end of v1
 SYNC_DEADLINE_MS=200000  # probe-internal worst-case bound (JSON still emitted)
 SYNC_TIMEOUT_S=240   # outer hang guard, above the internal deadline
 SML_TIMEOUT_S=600    # sml_probe outer hang guard (internal header deadline 300 s)
@@ -218,7 +222,7 @@ if [ "$DRYRUN" = 1 ]; then
     printf '%s: dry-run — the plan (nothing built, nothing run, no network):\n' "$SUITE"
     printf '  1. p2p         %s --seeds %s --min %s --timeout-ms %s\n' \
         "$BIN_P2P" "$SEEDS_JSON" "$P2P_MIN" "$P2P_BUDGET_MS"
-    printf '  2. sync        %s --seeds %s --checkpoint newest (fresh temp dir; budget %s ms)\n' \
+    printf '  2. sync        %s --seeds %s --checkpoint newest (fresh temp dir; PLAN §2.3 target %s ms, recorded not enforced)\n' \
         "$BIN_SYNC" "$SEEDS_JSON" "$SYNC_BUDGET_MS"
     printf '  3. checkpoints %s cross-checked against the local Core node at %s\n' \
         "$CKPT_JSON" "$RPC_URL"
@@ -393,20 +397,25 @@ section_sync() {
         return 1
     fi
 
-    if [ "$SYNC_F" = "true" ] && [ -n "$SYNC_TIME" ] && [ "$SYNC_TIME" -lt "$SYNC_BUDGET_MS" ]; then
-        printf '%s: sync: PASS — synced=true, tip %s, %s ms (< %s ms budget), %s bytes, %s tip peer(s) on %s /16(s)\n' \
-            "$SUITE" "$SYNC_TIP" "$SYNC_TIME" "$SYNC_BUDGET_MS" "$SYNC_BYTES" "$SYNC_PEERS" "$SYNC_GROUPS"
-        section_summary "sync" "PASS" \
-            "\"synced\":true,\"tip\":$SYNC_TIP,\"time_ms\":$SYNC_TIME,\"budget_ms\":$SYNC_BUDGET_MS,\"bytes\":$SYNC_BYTES,\"tip_peers\":$SYNC_PEERS,\"sixteen_groups\":$SYNC_GROUPS"
-        return 0
-    fi
-
     if [ "$SYNC_F" = "true" ]; then
-        printf '%s: sync: FAIL — synced but %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable); tip %s\n' \
-            "$SUITE" "$SYNC_TIME" "$SYNC_BUDGET_MS" "$SYNC_TIP" >&2
-        section_summary "sync" "FAIL" \
-            "\"synced\":true,\"reason\":\"budget exceeded\",\"tip\":$SYNC_TIP,\"time_ms\":$SYNC_TIME,\"budget_ms\":$SYNC_BUDGET_MS"
-        return 1
+        # PLAN §2.3 target is recorded, not enforced (Michael 11-07; revisit
+        # at the end of v1): synced=true is a PASS at any time.
+        if [ -n "$SYNC_TIME" ] && [ "$SYNC_TIME" -ge "$SYNC_BUDGET_MS" ]; then
+            TARGET_STATE=over
+            OVER_BUDGET=true
+        else
+            TARGET_STATE=met
+            OVER_BUDGET=false
+        fi
+        printf '%s: sync: PASS — synced=true, tip %s, %s ms (PLAN §2.3 target %s ms: %s; recorded, not enforced), %s bytes, %s tip peer(s) on %s /16(s)\n' \
+            "$SUITE" "$SYNC_TIP" "$SYNC_TIME" "$SYNC_BUDGET_MS" "$TARGET_STATE" "$SYNC_BYTES" "$SYNC_PEERS" "$SYNC_GROUPS"
+        if [ "$OVER_BUDGET" = "true" ]; then
+            # Over the target: show where the time went (the probe's pass lines).
+            grep '^sync_probe: pass' "$WORK/sync.err" | sed 's/^/  /'
+        fi
+        section_summary "sync" "PASS" \
+            "\"synced\":true,\"tip\":$SYNC_TIP,\"time_ms\":$SYNC_TIME,\"budget_ms\":$SYNC_BUDGET_MS,\"over_budget\":$OVER_BUDGET,\"budget_enforced\":false,\"bytes\":$SYNC_BYTES,\"tip_peers\":$SYNC_PEERS,\"sixteen_groups\":$SYNC_GROUPS"
+        return 0
     fi
 
     printf '%s: sync: FAIL — not synced (synced=false, tip %s, %s ms)\n' \
