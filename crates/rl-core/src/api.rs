@@ -296,7 +296,8 @@ pub struct HistoryQuery {
     pub to: Option<i64>,
     /// Only labelled entries.
     pub label: Option<String>,
-    /// Only one asset (base RTM = `None`).
+    /// One asset (`Some`) or the base-RTM view (`None`): every tx that
+    /// moves RTM, including an asset tx's RTM fee and change.
     pub asset_id: Option<String>,
     /// Cap on returned rows.
     pub limit: Option<u32>,

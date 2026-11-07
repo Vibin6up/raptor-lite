@@ -1,0 +1,6 @@
+# P4-G-F6 — the base-RTM history view lists every tx that moves RTM
+crates/rl-core/src/queries.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/queries.rs
+.cards/P4-G-F6.*
+RETRY-NOTES-p4-history-rtm.md

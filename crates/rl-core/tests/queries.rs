@@ -23,7 +23,8 @@ use rl_core::api::{
 use rl_core::{Address, Chain, Params};
 use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
-use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_primitives::script::Script;
+use rl_primitives::tx::{AssetTransfer, FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 
@@ -340,6 +341,139 @@ async fn history_filters_and_newest_first_ordering() {
         })
         .await;
     assert!(no_asset.is_empty(), "no asset entries: {no_asset:?}");
+
+    core.shutdown().await;
+}
+
+/// P4-G-F6: the base-RTM view (`asset_id: None`) lists every tx that moves
+/// RTM — a pure asset receipt (RTM net 0) stays out of it, while an asset
+/// send that pays its fee from the wallet's RTM (with RTM change) is in it
+/// with `net_sats == -fee`. The base rows' `net_sats` sum equals the
+/// wallet's RTM balance.
+#[tokio::test]
+async fn history_base_view_lists_every_tx_that_moves_rtm() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("hist-base").await;
+    let a = core.receive_address(None).await;
+    let stranger = Address::p2pkh(Hash160::of(&[0x77u8; 20]));
+    const ASSET: &str = "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff0011";
+    let h160 = match a {
+        Address::P2pkh(h) => h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    };
+
+    // An asset-transfer output paying `to` `amount` of ASSET (Core
+    // `BuildAssetTransaction`; `value = 0` — assets are 0 RTM).
+    let asset_out = |to: Hash160, amount: i64| {
+        let transfer = AssetTransfer {
+            asset_id: ASSET.into(),
+            is_unique: false,
+            unique_id: None,
+            amount,
+        };
+        Script::p2pkh_asset_transfer(to, &transfer)
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    };
+
+    // Funding: 100_000 sats of RTM to `a` at h10.
+    let funding = synthetic_funding(&a, 100_000);
+    feed_ledger(&dir, &funding, 10, Hash256::of(b"block-10"));
+    std::thread::sleep(Duration::from_millis(1_100));
+
+    // A pure asset receipt: 5 of ASSET to `a`, 0 RTM — no RTM legs at all.
+    let receipt = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout: 1,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: 0,
+            script: asset_out(h160, 5),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_ledger(&dir, &receipt, 20, Hash256::of(b"block-20"));
+    std::thread::sleep(Duration::from_millis(1_100));
+
+    // An asset send paying its fee from RTM: consumes the funding coin
+    // (100_000), pays 3 of ASSET to a stranger (0 RTM) and 99_900 of RTM
+    // change back to `a` ⇒ fee 100, RTM net −100.
+    let spend = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: funding.txid(),
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![
+            TxOut {
+                value: 0,
+                script: asset_out(
+                    match stranger {
+                        Address::P2pkh(h) => h,
+                        other => panic!("P2PKH-only test: {other:?}"),
+                    },
+                    3,
+                ),
+            },
+            TxOut {
+                value: 99_900,
+                script: p2pkh_script(&a),
+            },
+        ],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_unconfirmed(&dir, &spend, 1);
+    feed_own_broadcast(&dir, &spend);
+
+    // Base view: funding (+100_000) and the spend (−100) — the receipt's
+    // RTM net is 0, so it is not a base-RTM entry.
+    let base = core.history(HistoryQuery::default()).await;
+    assert_eq!(base.len(), 2, "base view: {base:?}");
+    assert_eq!(base[0].txid, spend.txid(), "newest first");
+    assert_eq!(base[1].txid, funding.txid());
+    assert_eq!(base[0].net_sats, -100, "the asset send's base row is −fee");
+    assert_eq!(base[1].net_sats, 100_000);
+    assert!(
+        !base.iter().any(|r| r.txid == receipt.txid()),
+        "pure asset receipt is not in the base view: {base:?}"
+    );
+
+    // The asset view: both asset entries, receipt included.
+    let asset_view = core
+        .history(HistoryQuery {
+            asset_id: Some(ASSET.into()),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(asset_view.len(), 2, "asset view: {asset_view:?}");
+    let ids = [asset_view[0].txid, asset_view[1].txid];
+    assert!(ids.contains(&receipt.txid()), "receipt in asset view");
+    assert!(ids.contains(&spend.txid()), "spend in asset view");
+
+    // The base rows' net_sats sum equals the wallet's RTM balance (asset
+    // rows are 0 RTM and out of it by consensus).
+    let b = open_ledger(&dir)
+        .balances()
+        .unwrap_or_else(|e| panic!("balances: {e}"));
+    let total_rtm = b.available as i64 + b.pending as i64 + b.locked as i64;
+    let sum: i64 = base.iter().map(|r| r.net_sats).sum();
+    assert_eq!(sum, total_rtm, "base rows sum ≠ wallet RTM balance");
+    assert_eq!(total_rtm, 99_900, "funding spent, 99_900 change back");
 
     core.shutdown().await;
 }

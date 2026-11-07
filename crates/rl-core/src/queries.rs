@@ -270,9 +270,10 @@ type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64);
 ///
 /// Filters per [`HistoryQuery`]: inclusive timestamp window (`from`/`to`
 /// against the stored `time`), exact label (the first output address found
-/// in the wallet's `address_book`), one asset — `asset_id: None` is base
-/// RTM (entries with no asset-transfer involvement), `Some(hex)` matches
-/// entries involving that asset (case-insensitive hex) — and the row cap.
+/// in the wallet's `address_book`), one asset — `asset_id: None` is the
+/// base-RTM view: every tx that moves RTM, including an asset tx's RTM
+/// fee and change (`Some(hex)` matches entries involving that asset,
+/// case-insensitive hex) — and the row cap.
 pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummary>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
@@ -326,7 +327,10 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
         let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
         match &q.asset_id {
             Some(want) if involves(want) => {}
-            None if assets.is_empty() => {} // base RTM entry
+            // Base RTM view: every tx that moves RTM — entries without an
+            // asset id, plus asset txs whose RTM legs move value (the RTM
+            // fee an asset send pays and the RTM change it returns).
+            None if assets.is_empty() || received != spent => {}
             _ => continue,
         }
 
