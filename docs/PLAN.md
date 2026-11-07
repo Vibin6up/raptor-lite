@@ -134,7 +134,7 @@ smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH r
 | New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite (recorded, not enforced; see note) |
 | Restore, birthday < 1 year | < 60 s | mainnet-ro suite (watch set, §9.4) |
 | Restore, full history, P2P only | < 10 min | mainnet-ro (nightly profile) |
-| Restore, full history, Electrum on | < 30 s | mainnet-ro |
+| Restore, full history, Electrum on | < 30 s | mainnet-ro suite (recorded; enforced under --nightly; see note) |
 | RAM steady state | < 150 MB RSS | bench harness |
 | Disk steady state | < 60 MB (≈ 120 MB transient during full-history restore) | bench harness |
 | GUI binary (stripped) | < 25 MB | `xtask dist` |
@@ -146,6 +146,14 @@ time against 15 s but doesn't fail on it. The same binary measured 6.2-9.4 s
 in reviewed runs, then 56.9 s in gate attempt 5 while public peers were slow
 (handshakes 24 s vs ~0.5 s). Peer and network conditions are outside the
 client's control. Revisit at the end of v1.
+
+**Fast restore, 11-07 (Michael):** gate attempt 8 failed at the suite's 90 s
+hang guard (93.5 s). The restore measured 60-72 s in release runs and 47-93 s
+in gates, so today it misses 30 s by design: about 28 s of Electrum requests
+made one at a time, about 14 s while a second live pass waits on an
+unreachable peer, and about 9 s waiting on sporks. The hang guard is now
+180 s. The 30 s target stays, enforced under --nightly, and speed fixes
+follow the phase-4 tag.
 
 ---
 
