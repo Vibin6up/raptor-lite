@@ -20,7 +20,7 @@
 //!   gen-seeds                           dispatch → rl-p2p bin gen_seeds (P4-A2)
 //!   bench [--check]                     §2.3 budgets (P2)
 //!   dist                                packaging (P6-B1)
-//!   upstream-watch                      Appendix D watchlist (P2)
+//!   upstream-watch                      Appendix D watchlist (develop vs pinned 458a069)
 //!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
 
 mod bench;
@@ -32,6 +32,7 @@ mod paths;
 mod regtest;
 mod sha256;
 mod toml;
+mod upstream;
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -107,7 +108,10 @@ fn run(args: &[String]) -> Result<(), String> {
         "gen-seeds" => dispatch::run_bin("rl-p2p", "gen_seeds", rest),
         "bench" => dispatch::bench(rest),
         "dist" => dispatch::dist(),
-        "upstream-watch" => dispatch::upstream_watch(),
+        "upstream-watch" => {
+            let _row = dispatch::upstream_watch()?;
+            Ok(())
+        }
         "suite" => dispatch::suite(rest),
         other => Err(format!(
             "unknown subcommand `{other}` — run `cargo xtask help`"

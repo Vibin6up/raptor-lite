@@ -452,7 +452,7 @@ fn phase_gate(phase: u32, tag: Option<String>) -> Result<(), String> {
     // RL_SPEND_CLI; an `RL_SPEND_CLI` already in the environment wins over
     // the freshly built binary (P3's first gate failed on "rl-cli not on
     // PATH"). `bench` builds rl-cli itself and needs no env; `upstream-watch`
-    // is not wired yet.
+    // shells out to git (PLAN Appendix D) and needs none either.
     let existing = std::env::var_os("RL_SPEND_CLI").map(|v| v.to_string_lossy().into_owned());
     if existing.is_none() {
         step("build rl-cli (release)", || {
@@ -510,13 +510,16 @@ fn run_suites(
         // Gate-provided vars (e.g. RL_SPEND_CLI) join the suite's own env;
         // the key sets are disjoint (RL_SPEND_CLI vs RL_ALLOW_MAINNET_SPEND).
         env.extend(extra_env.iter().cloned());
-        let r = match s.name {
-            "bench" => dispatch::bench(&["--check".to_string()]),
+        let r: Result<String, String> = match s.name {
+            "bench" => dispatch::bench(&["--check".to_string()]).map(|()| "PASS".into()),
+            // `upstream-watch` (PLAN Appendix D, P4-G-F8) returns its own
+            // report row: `PASS (0 ...)` or `PASS (FLAG: <k> ...)` — the
+            // gate goes on either way; the report flags the change.
             "upstream-watch" => dispatch::upstream_watch(),
-            other => dispatch::suite_env(&[other.to_string()], &env),
+            other => dispatch::suite_env(&[other.to_string()], &env).map(|()| "PASS".into()),
         };
         match r {
-            Ok(()) => rows.push((s.name.to_string(), "PASS".into())),
+            Ok(row) => rows.push((s.name.to_string(), row)),
             Err(e) => {
                 rows.push((s.name.to_string(), "FAIL".into()));
                 return Err(format!("suite {}: {e}", s.name));

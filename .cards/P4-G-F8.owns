@@ -1,0 +1,11 @@
+# P4-G-F8 — xtask upstream-watch per PLAN Appendix D: diff develop vs
+# pinned 458a069 over the 22 consensus pathspecs; report row PASS /
+# PASS (FLAG: k ...); fail closed on git/network errors, missing pin,
+# empty tip. Pure std, shells out to git; bare blobless mirror under
+# ${RAPTOR_LITE_CACHE:-$HOME/.cache/raptor-lite}/upstream-watch.git.
+xtask/src/upstream.rs
+xtask/src/dispatch.rs
+xtask/src/gate.rs
+xtask/src/main.rs
+.cards/P4-G-F8.*
+RETRY-NOTES-p4-upstream-watch.md
