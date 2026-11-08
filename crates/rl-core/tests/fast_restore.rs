@@ -31,7 +31,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreWarning, Event};
 use rl_core::spv::{
@@ -254,10 +254,39 @@ fn tables_for(sc: &Scenario, tx: &RawTx, h: u64, tables: &mut Tables) {
 }
 
 struct FakeState {
-    /// The 160-hex header served for `block.header(TIP, 0)` — the tip
-    /// check. The disagreement test swaps this for a tampered header.
-    tip_header_hex: String,
+    /// The tip `blockchain.headers.subscribe` reports: the height of
+    /// the header the server claims there (the header itself rides in
+    /// `server_tip_header_hex`).
+    server_tip: u64,
+    /// A JSON-RPC error the server returns for `headers.subscribe`
+    /// (finding 013's "height out of range" failure); honest servers
+    /// leave it `None`.
+    subscribe_error: Option<(i64, String)>,
+    /// How long the server sleeps before every reply (the stall test —
+    /// finding 012: each reply beats the 20 s fast-path read timeout,
+    /// only the 60 s exchange deadline can stop the restore).
+    reply_delay: Duration,
+    /// The 160-hex encoding of the header the server claims to hold at
+    /// `server_tip`: served both as the `block.header(server_tip, 0)`
+    /// reply (server-ahead tip check) and inside the subscribe status
+    /// `{"height", "hex"}` (the live Raptoreum ElectrumX wire form — the
+    /// client hashes it; the disagreement test swaps it for a tampered
+    /// header, the lagging test for our block TIP-1).
+    server_tip_header_hex: String,
     tables: Tables,
+}
+
+/// The honest fake: tip at `TIP`, header = the scenario's tip block
+/// header (its hash is what the client derives), no subscribe error, no
+/// reply delay.
+fn honest_state(sc: &Scenario, tables: Tables) -> FakeState {
+    FakeState {
+        server_tip: TIP,
+        subscribe_error: None,
+        reply_delay: Duration::ZERO,
+        server_tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
+        tables,
+    }
 }
 
 /// A single-connection fake ElectrumX over loopback TCP (no tokio needed
@@ -328,53 +357,84 @@ fn serve_conn(stream: TcpStream, state: &FakeState, log: &Mutex<Vec<String>>) {
             .unwrap_or("")
             .to_string();
         log.lock().unwrap().push(format!("{method} {first}"));
-        let result = match method.as_str() {
-            "server.version" => Value::String("rl-fake-electrum 1.0".to_string()),
-            "blockchain.block.header" => {
-                let h = req
-                    .get("params")
-                    .and_then(|p| p.get(0))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(u64::MAX);
-                if h == TIP {
-                    Value::String(state.tip_header_hex.clone())
-                } else {
-                    Value::Null
-                }
-            }
-            "blockchain.scripthash.get_history" => {
-                let els = state
-                    .tables
-                    .histories
-                    .get(&first)
-                    .cloned()
-                    .unwrap_or_default();
-                Value::Array(
-                    els.iter()
-                        .map(|(t, h)| json!({ "tx_hash": t, "height": h }))
-                        .collect(),
-                )
-            }
-            "blockchain.transaction.get_merkle" => match state.tables.merkle.get(&first) {
-                Some((bh, pos, br)) => json!({ "block_height": bh, "pos": pos, "merkle": br }),
-                None => Value::Null,
-            },
-            "blockchain.transaction.get" => state
-                .tables
-                .raw
-                .get(&first)
-                .cloned()
-                .map(Value::String)
-                .unwrap_or(Value::Null),
-            _ => Value::Null,
-        };
-        let mut out = serde_json::to_string(&json!({ "id": id, "result": result })).unwrap();
+        if state.reply_delay > Duration::ZERO {
+            thread::sleep(state.reply_delay);
+        }
+        let mut obj = json!({ "id": id });
+        match respond(&method, &req, state) {
+            Ok(result) => obj["result"] = result,
+            Err((code, msg)) => obj["error"] = json!({ "code": code, "message": msg }),
+        }
+        let mut out = serde_json::to_string(&obj).unwrap();
         out.push('\n');
         if writer.write_all(out.as_bytes()).is_err() {
             break;
         }
         let _ = writer.flush();
     }
+}
+
+/// The fake's answer to one method — `Ok(result)`, or the JSON-RPC
+/// error object (finding 013: a server that errors on
+/// `headers.subscribe` makes the exchange try the next server).
+fn respond(method: &str, req: &Value, state: &FakeState) -> Result<Value, (i64, String)> {
+    let first = req
+        .get("params")
+        .and_then(|p| p.get(0))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(match method {
+        "server.version" => Value::String("rl-fake-electrum 1.0".to_string()),
+        "blockchain.headers.subscribe" => {
+            if let Some((code, msg)) = &state.subscribe_error {
+                return Err((*code, msg.clone()));
+            }
+            // The live Raptoreum ElectrumX wire form (verified 11-08
+            // against x1.raptoreum.com:50001): an object
+            // {"height", "hex"} carrying the tip header itself — no
+            // hash field; the client hashes the header.
+            json!({ "height": state.server_tip, "hex": state.server_tip_header_hex })
+        }
+        "blockchain.headers.unsubscribe" => Value::Bool(true),
+        "blockchain.block.header" => {
+            let h = req
+                .get("params")
+                .and_then(|p| p.get(0))
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX);
+            if h == state.server_tip {
+                Value::String(state.server_tip_header_hex.clone())
+            } else {
+                Value::Null
+            }
+        }
+        "blockchain.scripthash.get_history" => {
+            let els = state
+                .tables
+                .histories
+                .get(&first)
+                .cloned()
+                .unwrap_or_default();
+            Value::Array(
+                els.iter()
+                    .map(|(t, h)| json!({ "tx_hash": t, "height": h }))
+                    .collect(),
+            )
+        }
+        "blockchain.transaction.get_merkle" => match state.tables.merkle.get(&first) {
+            Some((bh, pos, br)) => json!({ "block_height": bh, "pos": pos, "merkle": br }),
+            None => Value::Null,
+        },
+        "blockchain.transaction.get" => state
+            .tables
+            .raw
+            .get(&first)
+            .cloned()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -702,10 +762,7 @@ fn proven_history_restores_same_ledger_rows_as_p2p_scan() {
     tables
         .histories
         .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables,
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -807,10 +864,7 @@ fn one_unproven_item_falls_back_with_warning_and_keeps_nothing() {
             (forged.to_display_hex(), 7),
         ],
     );
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables,
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -853,14 +907,15 @@ fn one_unproven_item_falls_back_with_warning_and_keeps_nothing() {
 fn tip_disagreement_falls_back_with_warning() {
     let sc = scenario();
     let a = addr(1);
-    // The server's tip header: our block 11 with a different nonce → a
-    // different hash.
+    // The server's tip: our block 11 with a different nonce → a
+    // different hash at the same height — a tip disagreement.
     let mut bad = sc.blocks[TIP as usize];
     bad.nonce += 1;
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&bad),
-        tables: Tables::default(),
-    });
+    let mut st = honest_state(&sc, Tables::default());
+    // The claimed tip header is the tampered one: the hash the client
+    // derives from it differs at the same height → a tip disagreement.
+    st.server_tip_header_hex = header_hex(&bad);
+    let fe = FakeElectrum::start(st);
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -916,10 +971,7 @@ fn gap_growth_reasks_the_newly_marked_window() {
     tables
         .histories
         .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables,
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -975,10 +1027,7 @@ fn gap_growth_reasks_the_newly_marked_window() {
 fn scanned_height_set_skips_the_fast_path() {
     let sc = scenario();
     let a = addr(1);
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables: Tables::default(),
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, Tables::default()));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     let (calls, events, _dir, db) = run_runtime(
@@ -1005,5 +1054,208 @@ fn scanned_height_set_skips_the_fast_path() {
         vec![(1, 11)],
         "the P2P scan resumes from scanned_height + 1"
     );
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// P4F-6: the reply cap is unit-tested in rl-electrum; here the deadline
+// (finding 012), the next-server try (finding 013) and the "tip within
+// 2 blocks is accepted" decision.
+// ---------------------------------------------------------------------------
+
+/// Finding 013 / decision: a server whose tip lags ours by a block or
+/// two (its index has not caught our newest block yet) is still
+/// accepted — its tip hash is one of our stored headers, and the restore
+/// runs fully proven without a P2P fallback. Before P4F-6 such a server
+/// answered `block.header(our tip)` with a JSON-RPC error and the whole
+/// exchange aborted for no reason.
+#[test]
+fn lagging_server_within_two_blocks_restores() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // The server is one block behind us: its tip is our block TIP-1 —
+    // it serves that header in the subscribe status.
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP - 1;
+    st.server_tip_header_hex = header_hex(&sc.blocks[(TIP - 1) as usize]);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f6-lag",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "a server one block behind must still serve the restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "no disagreement for a 1-block-lagging server: {:?}",
+        disagreements(&events)
+    );
+    let got = fe.calls();
+    assert!(
+        got.iter()
+            .any(|c| c.starts_with("blockchain.headers.subscribe")),
+        "the tip is read via headers.subscribe: {got:?}"
+    );
+    assert!(
+        !got.iter().any(|c| c.starts_with("blockchain.block.header")),
+        "a lagging tip settles from the subscribe hash — no block.header round trip: {got:?}"
+    );
+    assert_eq!(fe.history_requests().len(), 2);
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 013 / card test: server 1 answers `headers.subscribe` with a
+/// JSON-RPC error (the "height out of range" of the finding) — before
+/// P4F-6 that `Exchange` error abandoned the whole fast restore. Now
+/// the exchange moves on, and the honest server 2 restores.
+#[test]
+fn first_server_error_restores_from_the_second() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // Server 1: subscribe errors (the finding's failure mode); it serves
+    // nothing and must be skipped, not fatal.
+    let mut bad = honest_state(&sc, Tables::default());
+    bad.subscribe_error = Some((-8, "height out of range".to_string()));
+    let fe1 = FakeElectrum::start(bad);
+    let fe2 = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f6-two",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe1.server.clone(), fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "the restore must come from server 2, not the P2P scan: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "a recovered fast restore warns nothing: {:?}",
+        disagreements(&events)
+    );
+    assert!(
+        fe1.history_requests().is_empty(),
+        "server 1 served no history: {:?}",
+        fe1.calls()
+    );
+    assert_eq!(fe2.history_requests().len(), 2);
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 012 / card test: a server that answers every reply after 15 s
+/// beats the 20 s fast-path read timeout on every single reply — only
+/// the one 60 s exchange deadline can stop the restore. The scan phase
+/// then falls back to the P2P scan with a warning naming the cause, and
+/// the exchange ends in ~60 s, not per-reply-timeout-per-request.
+#[test]
+fn stalled_server_hits_the_exchange_deadline() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // Every reply comes 15 s late: each one individually beats the 20 s
+    // read timeout, so the cumulative 60 s deadline is the only bound.
+    let mut st = honest_state(&sc, tables);
+    st.reply_delay = Duration::from_secs(15);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let started = Instant::now();
+    let (calls, events, _dir, db) = run_runtime(
+        "f6-stall",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+    let elapsed = started.elapsed();
+
+    let warns = disagreements(&events);
+    assert_eq!(
+        warns.len(),
+        1,
+        "one ElectrumDisagreement (the deadline), not a per-request storm: {warns:?}"
+    );
+    assert!(
+        warns[0].contains("deadline"),
+        "the warning names the cause: {}",
+        warns[0]
+    );
+    assert_eq!(calls.len(), 1, "the P2P fallback scan ran once: {calls:?}");
+    assert!(
+        elapsed < Duration::from_secs(90),
+        "the 60 s deadline must end the exchange (elapsed {elapsed:?})"
+    );
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    for &(ref tx, _h) in [&sc.pay_a, &sc.pay_b] {
+        let st = l.status_of(&tx.txid()).unwrap().unwrap();
+        assert!(
+            matches!(st, TxStatus::Confirmed | TxStatus::Final),
+            "the fallback landed both payments: {tx:?} {st:?}"
+        );
+    }
     assert_eq!(scanned_height(&db), Some("11".to_string()));
 }

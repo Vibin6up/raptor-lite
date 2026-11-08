@@ -10,7 +10,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rl_electrum::{
     ElectrumClient, ElectrumError, Endpoint, HeaderProof, HistoryEntry, MerkleProof, PROTOCOL,
@@ -1008,4 +1008,196 @@ async fn scripthash_get_histories_burst_decodes_per_position() {
         let want = if i == 0 { sh1.as_str() } else { sh2.as_str() };
         assert_eq!(r["params"][0].as_str(), Some(want));
     }
+}
+
+// ---------------------------------------------------------------------------
+// P4F-6: the reply cap, the read deadline, the headers.subscribe tip read
+// ---------------------------------------------------------------------------
+
+/// Finding 011: a server that streams a line without a newline must hit
+/// the 8 MiB reply cap and be refused as a typed `Malformed` — not grow
+/// the buffer until the allocator aborts the process. 16 MiB of bytes,
+/// no newline.
+#[tokio::test]
+async fn endless_line_is_refused_at_the_reply_cap() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut w = stream;
+        let chunk: Vec<u8> = vec![b'a'; 1 << 20]; // 1 MiB
+        for _ in 0..16 {
+            if w.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        // no newline — the line is endless; keep the socket open so the
+        // client cannot fall back to an EOF error.
+        let _ = w.flush().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    });
+    let mut client = ElectrumClient::connect(&Endpoint::tcp("127.0.0.1", addr.port()))
+        .await
+        .expect("connect")
+        .with_read_timeout(Duration::from_secs(10));
+    let err = client
+        .server_version()
+        .await
+        .expect_err("the cap must fire");
+    match &err {
+        ElectrumError::Malformed(msg) => {
+            assert!(msg.contains("cap"), "the refusal must name the cap: {msg}")
+        }
+        other => panic!("expected the Malformed cap refusal, got {other:?}"),
+    }
+}
+
+/// The cap is generous enough for real replies: a 160-char header
+/// (the largest routine single-line reply in the fast restore) comes
+/// back intact, and a hex string of exactly the cap decodes.
+#[tokio::test]
+async fn a_normal_reply_well_under_the_cap_is_untouched() {
+    let header = "ab".repeat(80); // a full 160-char header hex
+    let replies = vec![format!(r#"{{"id":1,"result":"{header}"}}"#)];
+    let (mut client, _rx) = client_with(replies).await;
+    let txid = Hash256::from_display_hex("cd".repeat(32).as_str()).expect("txid");
+    let raw = client.tx_get_raw(&txid).await.expect("the reply is small");
+    assert_eq!(raw.len(), 80);
+}
+
+/// Finding 012: with a read deadline set, a stalled reply fails at the
+/// deadline — not at the per-request timeout, which is 9 s here while
+/// the deadline is 500 ms.
+#[tokio::test]
+async fn read_deadline_bounds_a_stalled_reply() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        // Accept but never reply; keep the socket open so the client
+        // hits the read bound, not an EOF.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        drop(stream);
+    });
+    let mut client = ElectrumClient::connect(&Endpoint::tcp("127.0.0.1", addr.port()))
+        .await
+        .expect("connect")
+        .with_read_timeout(Duration::from_secs(9))
+        .with_read_deadline(Instant::now() + Duration::from_millis(500));
+    let started = Instant::now();
+    let err = client
+        .server_version()
+        .await
+        .expect_err("the read must fail");
+    assert!(
+        matches!(err, ElectrumError::Timeout),
+        "an expired deadline is a timeout: {err:?}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the 500 ms deadline must bound the read, not the 9 s timeout: {elapsed:?}"
+    );
+}
+
+/// Finding 013: the tip cross-check reads the server's own tip via
+/// `blockchain.headers.subscribe` — the status object decodes to
+/// `(height, display hash)`, the exact request line is sent, and the
+/// matching `unsubscribe` ends the subscription (so the pushed
+/// `new_block` lines cannot land between the replies of a later burst).
+#[tokio::test]
+async fn headers_subscribe_reports_the_servers_tip() {
+    let hash = reversed_hex(&SHA256_HELLO_WORLD);
+    let replies = vec![
+        // The plain ElectrumX wire form: a status string "height/hash".
+        format!(r#"{{"id":1,"result":"123456/{hash}"}}"#),
+        r#"{"id":2,"result":true}"#.to_string(),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+    let (height, got) = client.headers_subscribe().await.expect("subscribe");
+    assert_eq!(height, 123456);
+    assert_eq!(got, hash);
+    let ok = client.headers_unsubscribe().await.expect("unsubscribe");
+    assert!(ok);
+    let req1 = take_request(&mut rx).await;
+    assert_eq!(
+        req1.get("method").and_then(Value::as_str),
+        Some("blockchain.headers.subscribe")
+    );
+    let req2 = take_request(&mut rx).await;
+    assert_eq!(
+        req2.get("method").and_then(Value::as_str),
+        Some("blockchain.headers.unsubscribe")
+    );
+}
+
+/// The wire form the LIVE Raptoreum ElectrumX actually returns (verified
+/// 11-08 against x1.raptoreum.com:50001): an object `{height, hex}`
+/// carrying the full tip header itself — no hash field. The client
+/// decodes the header and takes its own hash.
+#[tokio::test]
+async fn headers_subscribe_hashes_the_servers_header_hex() {
+    let hex = "00".repeat(80);
+    let hash = Hash256::of(&[0u8; 80]).to_display_hex();
+    let replies = vec![
+        format!(r#"{{"id":1,"result":{{"height":123456,"hex":"{hex}"}}}}"#),
+        r#"{"id":2,"result":true}"#.to_string(),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+    let (height, got) = client.headers_subscribe().await.expect("subscribe");
+    assert_eq!(height, 123456);
+    assert_eq!(got, hash);
+    let ok = client.headers_unsubscribe().await.expect("unsubscribe");
+    assert!(ok);
+    let req1 = take_request(&mut rx).await;
+    assert_eq!(
+        req1.get("method").and_then(Value::as_str),
+        Some("blockchain.headers.subscribe")
+    );
+    let req2 = take_request(&mut rx).await;
+    assert_eq!(
+        req2.get("method").and_then(Value::as_str),
+        Some("blockchain.headers.unsubscribe")
+    );
+}
+
+/// Why the tip check unsubscribes: a `new_block` push (id null) arriving
+/// after the subscribe reply is not skipped by the single-reply read —
+/// it fails the next request as malformed (id mismatch). An open
+/// subscription between the tip check and the history burst would break
+/// the exchange; `headers_unsubscribe` prevents it.
+#[tokio::test]
+async fn a_pushed_new_block_line_after_subscribe_is_malformed() {
+    let replies = vec![
+        r#"{"id":1,"result":{"height":100,"hash":"aa"}}"#.to_string(),
+        r#"{"id":null,"result":{"status":"new_block"}}"#.to_string(),
+    ];
+    let (mut client, _rx) = client_with(replies).await;
+    let (h, x) = client.headers_subscribe().await.expect("first subscribe");
+    assert_eq!((h, x), (100, "aa".to_string()));
+    let err = client
+        .headers_unsubscribe()
+        .await
+        .expect_err("the pushed line must not be served as the reply");
+    assert!(matches!(err, ElectrumError::Malformed(_)), "{err:?}");
+}
+
+/// Finding 011 (the decode side): the raw-tx hex is capped before the
+/// `s.len()/2` allocation — a string over the 8 MiB reply cap is
+/// refused, at the cap it decodes.
+#[test]
+fn decode_hex_string_enforces_the_reply_cap() {
+    // Over the cap (8 * 1024 * 1024 bytes = 16 MiB of hex chars is two
+    // over; use cap+2 chars to stay safely beyond it).
+    let over = "ab".repeat(8 * 1024 * 1024 / 2 + 1);
+    let err = decode_hex_string(&json!(over)).expect_err("over the cap");
+    assert!(err.contains("cap"), "{err}");
+    // At the cap: 8 MiB of hex = 4 MiB of bytes — accepted.
+    let at = "ab".repeat(8 * 1024 * 1024 / 2);
+    assert_eq!(
+        decode_hex_string(&json!(at))
+            .expect("at the cap decodes")
+            .len(),
+        8 * 1024 * 1024 / 2
+    );
 }

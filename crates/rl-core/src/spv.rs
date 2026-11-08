@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_electrum::{CheckpointAnchor, ElectrumClient, Endpoint, ProxyAddr, VerifiedHistory};
 use rl_primitives::block::{Block, BlockHeader, verify_full_block};
@@ -102,6 +102,21 @@ const HIDDEN_FETCH_BATCH: usize = 16;
 /// address extends the window). Bounded — a wallet whose window grows on
 /// every pass is a bug, not a wallet.
 const SCAN_GROWTH_MAX_PASSES: u64 = 8;
+
+/// P4F-6 (finding 012): the fast-restore per-reply read timeout. The
+/// ElectrumX server is one hop away and every fast-restore request is
+/// small, so a reply that does not arrive within 20 s is treated as
+/// lost (the exchange falls back to the P2P scan). The crate default of
+/// 120 s is the gen_checkpoints bound and is never used on this path.
+const ELECTRUM_FAST_READ_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// P4F-6 (finding 012): one overall deadline for the whole Electrum
+/// exchange — the tip check plus every history burst of every server
+/// tried must finish within 60 s (twice PLAN §2.3's 30 s target for the
+/// step). A slow or trickling server then loses: the scan phase falls
+/// back to the P2P scan with a warning naming the cause, instead of the
+/// restore hanging out the per-reply timeout per request.
+const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Fable F18 (P4-A4-2): how many hashes of the stored tip's ancestry the
 /// runtime keeps to place a new tip by ancestry. A `Tip` on a longer
@@ -604,7 +619,7 @@ impl rl_electrum::HeldHeaders for StoreHeldHeaders {
 /// class yields the same outcome: a `CoreWarning::ElectrumDisagreement`
 /// and the P2P scan running as today — nothing Electrum said is kept.
 /// Carries no secrets (rule 8): server names, heights and digests.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum FastRestoreError {
     /// Every configured server was unreachable (or unparseable).
     Unreachable(String),
@@ -1674,39 +1689,111 @@ impl SpvRuntime {
         }
     }
 
-    /// The server must agree on our tip (decision 2): ask for the header
-    /// at our tip height in the plain form and require it to hash to our
-    /// tip hash. A missing or different header is a disagreement — the
-    /// caller tries the next server, then falls back to P2P.
+    /// Cross-check the server's tip against ours (P4F-6, finding 013 —
+    /// decision: a tip within 2 blocks of ours is accepted):
+    ///
+    /// 1. `blockchain.headers.subscribe` reports the server's own tip
+    ///    `(height, hash)` — a server that has not yet indexed our
+    ///    newest block answers `block.header(our tip)` with a JSON-RPC
+    ///    error, but it always knows its own tip. The subscription is
+    ///    only used to read the tip; [`ElectrumClient::headers_unsubscribe`]
+    ///    ends it so the pushed `new_block` lines cannot land between
+    ///    the replies of a later pipelined burst (an unsolicited line
+    ///    would fail the burst as malformed). An unsubscribe failure is
+    ///    tolerated: at worst a push lands later and fails the burst
+    ///    with a typed error — the next server is tried then.
+    /// 2. A server 2+ blocks behind us cannot prove any entry at or
+    ///    above its height — a disagreement (before, the
+    ///    `block.header` JSON-RPC error was an exchange error instead).
+    /// 3. Otherwise its tip hash must be on our chain: at equal
+    ///    heights it must equal our tip hash; if we are 1–2 ahead it
+    ///    must equal the hash of the stored header at the server's
+    ///    height (we hold those — this covers an index that lags by a
+    ///    block or two); if the server is ahead we ask for the plain
+    ///    form of `block.header(our tip)` and require the header to
+    ///    hash to our tip hash, as before (we cannot confirm a tip
+    ///    above ours from the store).
     async fn electrum_tip_check(
         &self,
         client: &mut ElectrumClient,
+        held: &StoreHeldHeaders,
     ) -> Result<(), FastRestoreError> {
-        let proof = client
-            .block_header_proof(self.tip.height, 0)
+        let (server_tip, server_tip_hash) = client
+            .headers_subscribe()
             .await
-            .map_err(|e| FastRestoreError::Exchange(format!("block.header at our tip: {e}")))?;
-        let hex = proof.header_hex.ok_or_else(|| {
-            FastRestoreError::Exchange("tip header proof carried no header".into())
-        })?;
-        let raw = Self::electrum_header_bytes(&hex).ok_or_else(|| {
-            FastRestoreError::TipMismatch(format!(
-                "tip header is not 160 hex chars (got {})",
-                hex.len()
-            ))
-        })?;
-        let header = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|e| {
-            FastRestoreError::TipMismatch(format!("tip header does not decode: {e}"))
-        })?;
-        if header.hash() != self.tip.hash {
-            return Err(FastRestoreError::TipMismatch(format!(
-                "server's header at our tip height {} hashes to {} but ours is {}",
-                self.tip.height,
-                header.hash().to_display_hex(),
-                self.tip.hash.to_display_hex(),
-            )));
+            .map_err(|e| FastRestoreError::Exchange(format!("headers.subscribe: {e}")))?;
+        // Best effort: end the subscription (see the doc above).
+        let _ = client.headers_unsubscribe().await;
+
+        match self.tip.height.cmp(&server_tip) {
+            std::cmp::Ordering::Equal => {
+                if !self
+                    .tip
+                    .hash
+                    .to_display_hex()
+                    .eq_ignore_ascii_case(&server_tip_hash)
+                {
+                    return Err(FastRestoreError::TipMismatch(format!(
+                        "electrum tip mismatch: server's tip hash at height {} is {server_tip_hash} but ours is {}",
+                        self.tip.height,
+                        self.tip.hash.to_display_hex(),
+                    )));
+                }
+                Ok(())
+            }
+            std::cmp::Ordering::Greater => {
+                // The server is behind us (by 1 or 2): its tip must be
+                // one of our headers — checked against the store.
+                let stored =
+                    rl_electrum::HeldHeaders::header_at(held, server_tip).ok_or_else(|| {
+                        FastRestoreError::Exchange(format!(
+                            "header store has no header at server tip height {server_tip}"
+                        ))
+                    })?;
+                if !stored
+                    .hash()
+                    .to_display_hex()
+                    .eq_ignore_ascii_case(&server_tip_hash)
+                {
+                    return Err(FastRestoreError::TipMismatch(format!(
+                        "electrum tip mismatch: server's tip hash at height {server_tip} is {server_tip_hash} but ours is {}",
+                        stored.hash().to_display_hex(),
+                    )));
+                }
+                Ok(())
+            }
+            std::cmp::Ordering::Less => {
+                // The server is ahead of us: require the header it
+                // holds at our tip height to hash to our tip hash.
+                let proof = client
+                    .block_header_proof(self.tip.height, 0)
+                    .await
+                    .map_err(|e| {
+                        FastRestoreError::Exchange(format!("block.header at our tip: {e}"))
+                    })?;
+                let hex = proof.header_hex.ok_or_else(|| {
+                    FastRestoreError::Exchange("tip header proof carried no header".into())
+                })?;
+                let raw = Self::electrum_header_bytes(&hex).ok_or_else(|| {
+                    FastRestoreError::TipMismatch(format!(
+                        "tip header is not 160 hex chars (got {})",
+                        hex.len()
+                    ))
+                })?;
+                let header = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|e| {
+                    FastRestoreError::TipMismatch(format!("tip header does not decode: {e}"))
+                })?;
+                if header.hash() != self.tip.hash {
+                    return Err(FastRestoreError::TipMismatch(format!(
+                        "server's header at our tip height {} hashes to {} but ours is {}",
+                        self.tip.height,
+                        header.hash().to_display_hex(),
+                        self.tip.hash.to_display_hex(),
+                    )));
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     /// One Electrum exchange on a connected client (decisions 1+3): the
@@ -1723,7 +1810,6 @@ impl SpvRuntime {
         initial_watch: &WatchSet,
         start: u64,
     ) -> Result<(u64, WatchSet, Vec<SpvEvent>), FastRestoreError> {
-        self.electrum_tip_check(client).await?;
         let dir = self
             .chain_dir
             .as_deref()
@@ -1740,6 +1826,10 @@ impl SpvRuntime {
                 self.tip.height
             )));
         }
+        // The tip cross-check reads the server's own tip via
+        // headers.subscribe; a tip up to 2 blocks behind ours is
+        // confirmed against `held` (P4F-6, finding 013).
+        self.electrum_tip_check(client, &held).await?;
         let anchor = Self::electrum_anchor(self.chain).ok_or_else(|| {
             FastRestoreError::Exchange("no checkpoint anchor below the header store base".into())
         })?;
@@ -1842,6 +1932,16 @@ impl SpvRuntime {
     /// scan phase turns into the fallback. The async exchange runs on a
     /// short-lived current-thread runtime (this call site works from a
     /// plain thread; the broadcaster side builds its own runtimes).
+    ///
+    /// P4F-6 (findings 012+013): the whole exchange — every server
+    /// tried — runs under one [`ELECTRUM_EXCHANGE_DEADLINE`] budget, and
+    /// each client's reply reads are additionally bounded by the
+    /// remaining time (plus a 20 s per-reply timeout,
+    /// [`ELECTRUM_FAST_READ_TIMEOUT`]). No failure class aborts the
+    /// restore: unreachable, tip disagreement, exchange and unproven
+    /// errors all move on to the next server, and only when every
+    /// server has failed is the last error returned (named "the
+    /// deadline" when the budget ran out).
     fn electrum_fast_restore(
         &mut self,
         wallet: &impl WalletWatch,
@@ -1862,38 +1962,65 @@ impl SpvRuntime {
             .build()
             .map_err(|e| FastRestoreError::Exchange(format!("tokio runtime: {e}")))?;
         rt.block_on(async {
-            let mut last_unreachable = String::from("no servers tried");
-            let mut last_tip: Option<String> = None;
+            // One deadline for the whole exchange (P4F-6, finding 012):
+            // the budget is shared by every server tried, and each
+            // client's reply reads are shortened by the remaining time —
+            // neither a stalled socket nor a trickling server can hold
+            // the restore out the per-reply timeout per request.
+            let deadline = Instant::now() + ELECTRUM_EXCHANGE_DEADLINE;
+            let deadline_err = || {
+                FastRestoreError::Exchange(format!(
+                    "electrum exchange deadline ({ELECTRUM_EXCHANGE_DEADLINE:?}) exceeded: a server was too slow or trickled"
+                ))
+            };
+            let mut last_error: Option<FastRestoreError> = None;
             for server in &cfg.servers {
+                if Instant::now() >= deadline {
+                    last_error = Some(deadline_err());
+                    break;
+                }
                 let endpoint = match Self::electrum_endpoint(server, cfg.socks5.as_deref()) {
                     Some(e) => e,
                     None => {
-                        last_unreachable = format!("{last_unreachable}; {server}: not a host:port");
+                        last_error = Some(FastRestoreError::Unreachable(
+                            format!("{server}: not a host:port"),
+                        ));
                         continue;
                     }
                 };
                 let mut client = match ElectrumClient::connect(&endpoint).await {
                     Ok(c) => c,
                     Err(e) => {
-                        last_unreachable = format!("{last_unreachable}; {server}: {e}");
+                        last_error = Some(FastRestoreError::Unreachable(format!(
+                            "{server}: {e}"
+                        )));
                         continue;
                     }
-                };
+                }
+                .with_read_timeout(ELECTRUM_FAST_READ_TIMEOUT)
+                .with_read_deadline(deadline);
                 match self
                     .electrum_exchange_one(&mut client, wallet, initial_watch, start)
                     .await
                 {
                     Ok(r) => return Ok(r),
-                    Err(e @ FastRestoreError::TipMismatch(_)) => {
-                        last_tip = Some(e.to_string());
-                        continue;
+                    // P4F-6 (finding 013): no failure class abandons the
+                    // restore — the next server is tried, and only when
+                    // every server has failed is the last error
+                    // returned. (Buffered events are discarded on any
+                    // failure, so nothing unproven is kept.)
+                    Err(e) => {
+                        if Instant::now() >= deadline {
+                            last_error = Some(deadline_err());
+                        } else {
+                            last_error = Some(e);
+                        }
                     }
-                    Err(e) => return Err(e),
                 }
             }
-            match last_tip {
-                Some(d) => Err(FastRestoreError::TipMismatch(d)),
-                None => Err(FastRestoreError::Unreachable(last_unreachable)),
+            match last_error {
+                Some(e) => Err(e),
+                None => Err(FastRestoreError::Unreachable("no servers tried".into())),
             }
         })
     }

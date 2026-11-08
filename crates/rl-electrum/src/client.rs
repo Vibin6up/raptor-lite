@@ -15,8 +15,10 @@
 //! without a socket, like `rl-spv::electrumx`).
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rl_primitives::block::BlockHeader;
+use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
@@ -37,6 +39,16 @@ pub const PROTOCOL: &str = "1.4";
 /// (~5–6 s of work in flight at ~180 ms RTT) without buffering an
 /// unbounded burst of replies (P4-G-F11).
 pub const PIPELINE_WINDOW: usize = 32;
+
+/// The per-line reply size cap (P4F-6, finding 011): 8 MiB is generous —
+/// a `get_history` of a very busy scripthash is ~100 B per entry, and the
+/// largest raw-tx hex (a max-size transaction) is far under it. A line
+/// that reaches the cap without a newline is refused as
+/// [`ElectrumError::Malformed`] and the connection is dropped — a
+/// malicious server (or a MITM, since TLS is unverified, finding 010)
+/// must not be able to exhaust the wallet's memory with one endless line
+/// (the old `read_line` grew a `String` unbounded until an OOM abort).
+pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Provenance of one connected ElectrumX server (PLAN §5.11: every fact
 /// is proven — this records *who* the facts came from).
@@ -143,6 +155,11 @@ pub struct ElectrumClient {
     reader: BufReader<ReadHalf<ErasedStream>>,
     next_id: u64,
     read_timeout: Duration,
+    /// Optional overall deadline for this connection's reads (P4F-6,
+    /// finding 012): every reply read is additionally bounded by the time
+    /// left until the instant, so a slow or trickling server cannot
+    /// stretch an exchange past its budget.
+    read_deadline: Option<Instant>,
 }
 
 impl fmt::Debug for ElectrumClient {
@@ -153,6 +170,7 @@ impl fmt::Debug for ElectrumClient {
             .field("info", &self.info)
             .field("next_id", &self.next_id)
             .field("read_timeout", &self.read_timeout)
+            .field("read_deadline", &self.read_deadline)
             .finish()
     }
 }
@@ -176,6 +194,7 @@ impl ElectrumClient {
             reader: c.reader,
             next_id: 1,
             read_timeout: READ_TIMEOUT,
+            read_deadline: None,
         })
     }
 
@@ -185,6 +204,19 @@ impl ElectrumClient {
     #[must_use]
     pub fn with_read_timeout(mut self, d: Duration) -> Self {
         self.read_timeout = d;
+        self
+    }
+
+    /// Bound every reply read by an overall deadline (P4F-6, finding
+    /// 012): the per-request timeout still applies, but a read may not
+    /// outlive `deadline` — the remaining time shortens it, and an
+    /// expired deadline fails the read immediately as a timeout. The
+    /// fast-restore exchange shares one deadline across the whole
+    /// exchange, so a slow or trickling server hits it instead of
+    /// holding the restore out the per-reply timeout per request.
+    #[must_use]
+    pub fn with_read_deadline(mut self, deadline: Instant) -> Self {
+        self.read_deadline = Some(deadline);
         self
     }
 
@@ -384,6 +416,45 @@ impl ElectrumClient {
         decode_header_proof(&result, height).map_err(ElectrumError::Malformed)
     }
 
+    /// `blockchain.headers.subscribe` — the server's current tip as the
+    /// status object `{height, hash}` (`hash`: display-order hex of the
+    /// tip header). After the initial reply the server pushes
+    /// `{"id": null, "result": {"status": "new_block"}}` on every new
+    /// block, so the caller ends the subscription with
+    /// [`Self::headers_unsubscribe`] (P4F-6, finding 013: the fast
+    /// restore reads the server's tip this way — a server that has not
+    /// yet indexed our newest block answers `block.header(our tip)`
+    /// with a JSON-RPC error, but always knows its own tip).
+    pub async fn headers_subscribe(&mut self) -> Result<(u64, String), ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.headers.subscribe",
+            "params": [],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        decode_headers_status(&result).map_err(ElectrumError::Malformed)
+    }
+
+    /// `blockchain.headers.unsubscribe` — end the subscription started
+    /// by [`Self::headers_subscribe`], so the `new_block` pushes cannot
+    /// land between the replies of a later pipelined burst (where an
+    /// unsolicited line would fail the burst as malformed).
+    pub async fn headers_unsubscribe(&mut self) -> Result<bool, ElectrumError> {
+        let id = self.next_id();
+        self.write_line(&json!({
+            "id": id,
+            "method": "blockchain.headers.unsubscribe",
+            "params": [],
+        }))
+        .await?;
+        let result = self.result(id).await?;
+        result
+            .as_bool()
+            .ok_or_else(|| ElectrumError::Malformed("unsubscribe result is not a boolean".into()))
+    }
+
     /// Fire a burst of requests on this one connection and collect their
     /// replies matched by JSON-RPC id (P4-G-F11: the fast-restore
     /// pipeline). Up to `PIPELINE_WINDOW` (32) replies are in flight at
@@ -512,21 +583,75 @@ impl ElectrumClient {
         Ok(())
     }
 
-    /// Read one non-empty line within the per-request timeout;
-    /// [`ReadEnd::Timeout`] on timeout, [`ReadEnd::Eof`] on close.
+    /// Read one non-empty line within the effective read bound (the
+    /// per-request timeout, shortened by the read deadline's remaining
+    /// time, [`Self::with_read_deadline`]). A line that reaches
+    /// [`MAX_REPLY_BYTES`] without a newline is refused as
+    /// [`ReadEnd::OverCap`] (finding 011); [`ReadEnd::Timeout`] on
+    /// timeout, [`ReadEnd::Eof`] on close.
     async fn read_line(&mut self) -> Result<String, ReadEnd> {
         loop {
-            let mut line = String::new();
-            let n = match timeout(self.read_timeout, self.reader.read_line(&mut line)).await {
-                Ok(Ok(n)) => n,
-                Ok(Err(e)) => return Err(ReadEnd::Io(e)),
+            let bound = self.read_bound();
+            if bound.is_zero() {
+                return Err(ReadEnd::Timeout);
+            }
+            let line = match timeout(bound, self.read_capped_line()).await {
+                Ok(Ok(l)) => l,
+                Ok(Err(e)) => return Err(e),
                 Err(_) => return Err(ReadEnd::Timeout),
             };
-            if n == 0 {
-                return Err(ReadEnd::Eof);
+            if line.iter().all(|b| b.is_ascii_whitespace()) {
+                continue; // blank line
             }
-            if !line.trim().is_empty() {
+            return Ok(String::from_utf8_lossy(&line).into_owned());
+        }
+    }
+
+    /// The bound for the next read: the per-request timeout, shortened
+    /// by the read deadline's remaining time (an expired deadline →
+    /// zero, so the read fails immediately).
+    fn read_bound(&self) -> Duration {
+        match self.read_deadline {
+            Some(deadline) => self
+                .read_timeout
+                .min(deadline.saturating_duration_since(Instant::now())),
+            None => self.read_timeout,
+        }
+    }
+
+    /// Read one line (up to and including the newline) into a byte
+    /// buffer bounded by [`MAX_REPLY_BYTES`] (P4F-6, finding 011): the
+    /// old unbounded `read_line` let a server streaming bytes without a
+    /// newline grow a `String` until the allocator failed — an abort,
+    /// not a typed error. Here the buffer stops at the cap; the caller
+    /// sees [`ReadEnd::OverCap`] and drops the connection.
+    async fn read_capped_line(&mut self) -> Result<Vec<u8>, ReadEnd> {
+        let mut line: Vec<u8> = Vec::with_capacity(4 * 1024);
+        loop {
+            let filled = self.reader.fill_buf().await.map_err(ReadEnd::Io)?;
+            if filled.is_empty() {
+                if line.is_empty() {
+                    return Err(ReadEnd::Eof);
+                }
+                // EOF before the newline: hand back what we have (a
+                // partial line fails the JSON parse, as before).
                 return Ok(line);
+            }
+            match filled.iter().position(|&b| b == b'\n') {
+                Some(pos) => {
+                    let n = pos + 1;
+                    line.extend_from_slice(&filled[..n]);
+                    self.reader.consume(n);
+                    return Ok(line);
+                }
+                None => {
+                    let n = filled.len();
+                    if line.len() + n > MAX_REPLY_BYTES {
+                        return Err(ReadEnd::OverCap);
+                    }
+                    line.extend_from_slice(&filled[..n]);
+                    self.reader.consume(n);
+                }
             }
         }
     }
@@ -562,12 +687,16 @@ impl ElectrumClient {
 /// Why [`ElectrumClient::read_line`] ended without a line.
 #[derive(Debug)]
 enum ReadEnd {
-    /// The per-request timeout expired.
+    /// The per-request timeout (or the read deadline) expired.
     Timeout,
     /// The server closed the connection (clean EOF).
     Eof,
     /// An I/O error on the socket.
     Io(std::io::Error),
+    /// The line reached [`MAX_REPLY_BYTES`] without a newline (P4F-6,
+    /// finding 011) — the reply is too large to serve; the caller
+    /// drops the connection.
+    OverCap,
 }
 
 fn read_end_error(e: ReadEnd) -> ElectrumError {
@@ -575,6 +704,9 @@ fn read_end_error(e: ReadEnd) -> ElectrumError {
         ReadEnd::Timeout => ElectrumError::Timeout,
         ReadEnd::Eof => ElectrumError::Disconnected,
         ReadEnd::Io(e) => ElectrumError::Io(e),
+        ReadEnd::OverCap => ElectrumError::Malformed(format!(
+            "reply line exceeds the {MAX_REPLY_BYTES}-byte cap — disconnecting"
+        )),
     }
 }
 
@@ -679,6 +811,15 @@ pub fn decode_hex_string(v: &Value) -> Result<Vec<u8>, String> {
     let s = v
         .as_str()
         .ok_or_else(|| "result is not a hex string".to_string())?;
+    // Cap before allocating (P4F-6, finding 011): the raw-tx hex rides
+    // on a reply line already bounded by MAX_REPLY_BYTES; a string over
+    // the cap is a lie and is refused before the `s.len()/2` allocation.
+    if s.len() > MAX_REPLY_BYTES {
+        return Err(format!(
+            "hex string is {} chars, over the {MAX_REPLY_BYTES}-byte reply cap",
+            s.len()
+        ));
+    }
     if s.len() % 2 != 0 {
         return Err(format!("hex string is {} chars (odd)", s.len()));
     }
@@ -788,6 +929,50 @@ pub fn decode_header_proof(v: &Value, fallback_height: u64) -> Result<HeaderProo
     })
 }
 
+/// Decode a `blockchain.headers.subscribe` status into `(height, the
+/// display-order hex hash of the server's tip header)`. Wire forms
+/// (P4F-6, finding 013 — verified against the live ElectrumX 1.16.0 at
+/// x1.raptoreum.com:50001): Raptoreum's server returns an object
+/// `{height, hex}` carrying the full tip header itself — no hash field,
+/// so the client hashes the header; the plain ElectrumX string
+/// `"height/hash"` and the `{height, hash}` object are also accepted.
+pub fn decode_headers_status(v: &Value) -> Result<(u64, String), String> {
+    // Plain ElectrumX form: a status STRING "height/hash" (hash =
+    // display hex, per the protocol).
+    if let Some(s) = v.as_str() {
+        let (h, x) = s
+            .rsplit_once('/')
+            .ok_or_else(|| format!("status string {s:?} is not \"height/hash\""))?;
+        let height = h
+            .parse::<u64>()
+            .map_err(|e| format!("status height {h:?}: {e}"))?;
+        return Ok((height, x.to_string()));
+    }
+    let height = v
+        .get("height")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "status object has no integer height".to_string())?;
+    if let Some(h) = v.get("hash").and_then(Value::as_str) {
+        return Ok((height, h.to_string()));
+    }
+    // The real Raptoreum ElectrumX form: the tip header itself
+    // (`{height, hex}`) — decode it and take its own hash (sha256d of
+    // the 80 encoded bytes).
+    let hex = v
+        .get("hex")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "status object has neither a hash string nor a header hex".to_string())?;
+    let hex = hex160(hex, "status header hex")?;
+    let mut bytes = [0u8; 80];
+    for i in 0..80 {
+        bytes[i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+            .map_err(|e| format!("status header hex at byte {i}: {e}"))?;
+    }
+    let header = BlockHeader::decode(&mut Decoder::new(&bytes))
+        .map_err(|e| format!("status header hex does not decode: {e}"))?;
+    Ok((height, header.hash().to_display_hex()))
+}
+
 /// Validate a 160-char (80-byte header) hex string; returned unchanged.
 fn hex160(s: &str, what: &str) -> Result<String, String> {
     if s.len() != 160 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -812,5 +997,52 @@ fn truncate(s: &str, n: usize) -> String {
         format!("{t}…")
     } else {
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// All three `blockchain.headers.subscribe` wire forms decode
+    /// (P4F-6, finding 013); malformed shapes are errors, never panics.
+    #[test]
+    fn decode_headers_status_wire_forms() {
+        // Plain ElectrumX string "height/hash".
+        let (h, x) = decode_headers_status(&json!("123456/abcd")).expect("string form");
+        assert_eq!((h, x), (123456, "abcd".to_string()));
+        // Object with an explicit hash.
+        let (h, x) =
+            decode_headers_status(&json!({"height": 5, "hash": "beef"})).expect("hash object");
+        assert_eq!((h, x), (5, "beef".to_string()));
+        // The live Raptoreum ElectrumX form: the header itself — the
+        // hash is the header's own sha256d.
+        let (h, x) = decode_headers_status(&json!({"height": 7, "hex": "00".repeat(80)}))
+            .expect("hex object");
+        assert_eq!(h, 7);
+        assert_eq!(x, Hash256::of(&[0u8; 80]).to_display_hex());
+        // Malformed shapes.
+        assert!(
+            decode_headers_status(&json!("no-slash")).is_err(),
+            "string without /"
+        );
+        assert!(
+            decode_headers_status(&json!("x/abcd")).is_err(),
+            "non-numeric height"
+        );
+        assert!(decode_headers_status(&json!({})).is_err(), "no height");
+        assert!(
+            decode_headers_status(&json!({"height": 9})).is_err(),
+            "neither hash nor hex"
+        );
+        assert!(
+            decode_headers_status(&json!({"height": 9, "hex": "00".repeat(79)})).is_err(),
+            "short hex"
+        );
+        assert!(
+            decode_headers_status(&json!({"height": 9, "hex": "zz".repeat(80)})).is_err(),
+            "non-hex hex"
+        );
     }
 }
