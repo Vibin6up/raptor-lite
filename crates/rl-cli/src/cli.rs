@@ -39,15 +39,16 @@ use rl_core::{
     // `peers` table through the §4.3 boundary (re-exports, rl-core lib.rs).
     AddressStore,
     Chain,
+    MetaSource,
     Params,
     PeerRecord,
     RecordingBroadcaster,
     SqliteAddressStore,
     api::{
         AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
-        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, RestoreSource, RestoreWallet,
-        ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot, SyncPhase, TxStatus,
-        TxSummary, WalletInfo,
+        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride, RestoreSource,
+        RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot,
+        SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -302,6 +303,24 @@ pub struct SyncArgs {
     /// run until Ctrl-C).
     #[arg(long, value_name = "SECS")]
     pub follow_secs: Option<u64>,
+    /// Turn verified-Electrum asset metadata resolution on (P4F-5
+    /// decision 1): after the scan and mempool phases — and in each
+    /// steady round — every held asset without a verified metadata row
+    /// is resolved from the configured servers. A failure is a warning,
+    /// never an exit; an asset retries at most every 10 minutes.
+    #[arg(long)]
+    pub electrum: bool,
+    /// Override the curated Electrum servers for `--electrum`:
+    /// comma-separated `host:port` (repeatable; port 50002 selects TLS,
+    /// 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum_server: Vec<String>,
     /// Strict JSON output (one object at the end, nothing before).
     #[arg(long)]
     pub json: bool,
@@ -392,7 +411,9 @@ pub struct AssetArgs {
     pub kind: AssetAction,
 }
 
-/// `asset <action>`: v0 has one action — `send`.
+/// `asset <action>`: `send` drafts an asset transfer (P4-B3-2, spec 06
+/// §6.8); `resolve` runs the metadata ladder for one id now (P4F-5
+/// decision 2).
 #[derive(Subcommand, Debug)]
 pub enum AssetAction {
     /// Draft an asset transfer, show it, then confirm (`--yes` or at the
@@ -401,6 +422,13 @@ pub enum AssetAction {
     /// equal their count. The fee is RTM-funded (asset outputs carry 0
     /// RTM); the asset's decimals must be verified (PLAN §6.8).
     Send(AssetSendArgs),
+    /// Resolve one asset's metadata now (P4F-5 decision 2): run the
+    /// Electrum rung once against the configured servers — held headers
+    /// and the checkpoint anchor when the chain store exists, the height
+    /// derived from the tx itself — and cache the result. Works with
+    /// `sync --electrum` off (this command turns it on for its own run);
+    /// no vault needed.
+    Resolve(AssetResolveArgs),
 }
 
 #[derive(Args, Debug)]
@@ -429,6 +457,26 @@ pub struct AssetSendArgs {
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
     pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct AssetResolveArgs {
+    /// The asset id (the creating NewAsset txid, 64 hex chars).
+    #[arg(value_name = "ID")]
+    pub asset: String,
+    /// Override the curated Electrum servers: comma-separated `host:port`
+    /// (repeatable; port 50002 selects TLS, 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum_server: Vec<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -479,16 +527,33 @@ pub struct FutureSendArgs {
     /// Amount in satoshi (0.5 RTM = 50000000).
     #[arg(long, value_name = "SAT")]
     pub amount: u64,
-    /// Unlock after this many blocks (the maturity trigger). At least one
-    /// of `--after-blocks` / `--after-time` is required.
-    #[arg(long, value_name = "N")]
+    /// Unlock after this many blocks (the maturity trigger): 0..=i32::MAX
+    /// (a bigger count would wrap negative and DISABLE the trigger —
+    /// finding 003). At least one of `--after-blocks` / `--after-time`
+    /// is required.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(0..=i32::MAX as i64))]
     pub after_blocks: Option<u32>,
-    /// Unlock after this time (the lock-time trigger, in seconds): Unix
-    /// seconds, or an ISO-8601 date/time — naive values read as UTC
-    /// (`2026-12-01T12:00:00Z`, `2026-12-01 12:00`, `2026-12-01`). At
-    /// least one of `--after-blocks` / `--after-time` is required.
+    /// Unlock after this much time has passed (the lock-time trigger, in
+    /// seconds): the value is an instant — Unix seconds, or an ISO-8601
+    /// date/time, naive values read as UTC (`2026-12-01T12:00:00Z`,
+    /// `2026-12-01 12:00`, `2026-12-01`) — converted to a DURATION
+    /// against the current time. Core counts from the confirming
+    /// block's time, so the coin unlocks a few minutes AFTER that date.
+    /// An instant in the past is refused. At least one of
+    /// `--after-blocks` / `--after-time` is required.
     #[arg(long, value_name = "UNIX|ISO8601")]
     pub after_time: Option<String>,
+    /// Allow a lock-time trigger over one year (31 536 000 s) or a
+    /// maturity trigger over 262 800 blocks (P4F-1). With
+    /// `--allow-very-long-lock` (both flags), triggers over ten years
+    /// (315 360 000 s / 2 628 000 blocks) are allowed too.
+    #[arg(long)]
+    pub allow_long_lock: bool,
+    /// WITH `--allow-long-lock`: allow triggers over ten years (P4F-1).
+    /// Alone it is a usage error — the tiers stack, so the ten-year tier
+    /// always implies the one-year tier.
+    #[arg(long)]
+    pub allow_very_long_lock: bool,
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
@@ -626,6 +691,7 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Balance(a) => cmd_balance(cli, a),
         Cmd::Assets(a) => cmd_assets(cli, a),
         Cmd::Asset(a) => match &a.kind {
+            AssetAction::Resolve(r) => cmd_asset_resolve(cli, r),
             AssetAction::Send(s) => cmd_asset_send(cli, s),
         },
         Cmd::History(a) => cmd_history(cli, a),
@@ -1607,13 +1673,26 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let address_book = load_address_book(&data_dir, cli.network);
+    // P4F-5 decision 1: `--electrum` turns the verified-Electrum asset
+    // resolver on with the curated servers (or the `--electrum-server`
+    // overrides); `--socks5` rides along the same way `restore --fast`
+    // routes its connections.
+    let electrum_servers: Vec<String> = if a.electrum_server.is_empty() {
+        CURATED_ELECTRUM_SERVERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        a.electrum_server.clone()
+    };
+    let electrum_on = a.electrum || !a.electrum_server.is_empty();
     let core = match start_core(
         &data_dir,
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        electrum_on.then_some(electrum_servers.as_slice()),
+        electrum_on.then_some(cli.socks5.as_deref()).flatten(),
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1788,19 +1867,28 @@ fn drive_to_steady(
             // round): pump → hidden-tx catch-up → tick. Best-effort;
             // warnings only.
             steady_round(guard, deadline);
+            // P4F-5 decision 1/3: the sync-side resolver ran with the
+            // phases (and the steady round just now) — count what it
+            // verified this process (0 with Electrum off / no held
+            // assets); a per-asset failure is a warning, never an exit.
+            let assets_resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
             if log_done {
                 if json {
-                    print_json_line(&sync_json(true, &snap));
+                    print_json_line(&sync_json(true, &snap, assets_resolved));
                 } else {
                     println!("synced: steady state at height {}", snap.tip_height);
+                    if assets_resolved > 0 {
+                        println!("resolved {assets_resolved} asset(s)");
+                    }
                 }
             }
             break EXIT_OK;
         }
         match timeout {
             Some(t) if started.elapsed() >= t => {
+                let assets_resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
                 if json {
-                    print_json_line(&sync_json(false, &snap));
+                    print_json_line(&sync_json(false, &snap, assets_resolved));
                 } else {
                     println!(
                         "not synced after {:?}: {} {}/{}",
@@ -1848,6 +1936,9 @@ fn drive_to_steady(
 fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 {
     let started = Instant::now();
     let mut last_tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
+    // P4F-5: the steady rounds re-run the resolver (the pump); report
+    // newly verified assets as they arrive, cumulatively.
+    let mut last_resolved = 0u32;
     if !json {
         println!(
             "following: steady state at height {} — one pump every 5 s{} (Ctrl-C exits; --follow-secs stops cleanly)",
@@ -1873,6 +1964,16 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         // P4-B1-F10: `None` — the sync's deadline has already passed here;
         // follow rounds keep catching up unbounded, as before this card.
         steady_round(guard, None);
+        // P4F-5 decision 3: the steady round re-ran the resolver — report
+        // newly verified assets as they arrive (cumulative; a per-asset
+        // failure is a warning there, never an exit).
+        let resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
+        if resolved > last_resolved {
+            last_resolved = resolved;
+            if !json {
+                println!("resolved {resolved} asset(s)");
+            }
+        }
         match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => {
                 if Some(s.tip_height) != last_tip {
@@ -1889,10 +1990,15 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         }
     }
     let snap = guard.run(|c, _rt| c.snapshot()).ok();
+    let resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
     match &snap {
         Some(s) => {
             if json {
-                print_json_line(&sync_json(s.sync.phase == SyncPhase::SteadyState, s));
+                print_json_line(&sync_json(
+                    s.sync.phase == SyncPhase::SteadyState,
+                    s,
+                    resolved,
+                ));
             } else {
                 println!(
                     "follow: stopped at height {} ({})",
@@ -1902,6 +2008,9 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
                         None => "interrupted".to_string(),
                     }
                 );
+                if resolved > 0 {
+                    println!("resolved {resolved} asset(s)");
+                }
             }
         }
         None => {
@@ -1914,7 +2023,7 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
 }
 
 /// The one `sync` object (success and timeout paths).
-fn sync_json(synced: bool, snap: &Snapshot) -> Value {
+fn sync_json(synced: bool, snap: &Snapshot, assets_resolved: u32) -> Value {
     json!({
         "ok": true,
         "synced": synced,
@@ -1926,6 +2035,10 @@ fn sync_json(synced: bool, snap: &Snapshot) -> Value {
         "tip_height": snap.tip_height,
         "tip_hash": snap.tip_hash.to_string(),
         "tip_chainlocked": snap.tip_chainlocked,
+        // P4F-5 decision 3: asset ids that reached a `Verified` metadata
+        // row through the sync-side resolver during this process's life
+        // (0 with Electrum off or no held assets).
+        "assets_resolved": assets_resolved,
     })
 }
 
@@ -2795,6 +2908,24 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
+    // P4F-5 decision 3: the verified-only send rule — refuse early with
+    // an actionable message when the asset has no cached metadata row yet
+    // or its source is not `Verified` (the wallet gate would refuse the
+    // draft anyway; this names the fix before any draft work).
+    let meta_source = guard
+        .run(|c, rt| rt.block_on(c.asset_meta_source(&a.asset)))
+        .ok()
+        .flatten();
+    if meta_source != Some(MetaSource::Verified) {
+        return report_error(
+            &format!(
+                "metadata not verified yet: run `rl-cli asset resolve {}` (or turn on Electrum)",
+                a.asset
+            ),
+            a.json,
+            EXIT_STORE,
+        );
+    }
     // Unlock first: drafting needs the keychain (wrong password -> exit 2
     // before any draft work).
     match guard
@@ -2889,6 +3020,88 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
     }
 }
 
+/// `asset resolve <id>` (P4F-5 decision 2): run the metadata ladder's
+/// Electrum rung once for one asset id, cache the result in the wallet
+/// database, and print what the rung said. Works with `sync --electrum`
+/// off — this command starts its own run with Electrum on (the curated
+/// servers, or the `--electrum-server` overrides; `--socks5` routes the
+/// connections). No vault needed: nothing here touches keys.
+///
+/// A wallet that has not synced yet (no chain store) cannot prove the
+/// payload, so the ladder falls through to a `raw` row: the id is cached
+/// without metadata and a later `sync --electrum` verifies it for real.
+fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    if a.asset.len() != 64 || !a.asset.chars().all(|c| c.is_ascii_hexdigit()) {
+        return report_error(
+            &format!("invalid asset id: {} (expected 64 hex chars)", a.asset),
+            a.json,
+            EXIT_USAGE,
+        );
+    }
+    let address_book = load_address_book(&data_dir, cli.network);
+    let servers: Vec<String> = if a.electrum_server.is_empty() {
+        CURATED_ELECTRUM_SERVERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        a.electrum_server.clone()
+    };
+    // Electrum on by construction (decision 2); no live side — resolving
+    // one id needs no peer connection.
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        Some(servers.as_slice()),
+        cli.socks5.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let _guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // SYNC: builds its own current-thread runtime (do not nest it under
+    // the guard's).
+    let meta = match rl_core::spv::spv_resolve_asset(&a.asset) {
+        Ok(m) => m,
+        Err(e) => return report_error(&e.to_string(), a.json, EXIT_STORE),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "asset_id": meta.asset_id,
+            "name": meta.name,
+            "decimals": meta.decimals,
+            "unique": meta.unique,
+            "source": meta.source.as_str(),
+        }));
+    } else {
+        let name = if meta.name.is_empty() {
+            "unknown"
+        } else {
+            &meta.name
+        };
+        let decimals = meta
+            .decimals
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        println!("asset:    {}", meta.asset_id);
+        println!("name:     {name}");
+        println!("decimals: {decimals}");
+        println!("unique:   {}", meta.unique);
+        println!("source:   {}", meta.source.as_str());
+    }
+    EXIT_OK
+}
+
 /// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
 /// wrapper — the special fee comes from spork 22 (refused typed when the
 /// sporks phase hasn't run), the draft shows it on top of the miner fee,
@@ -2913,33 +3126,31 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
             );
         }
     };
-    // Unlock triggers: at least one is required — the API refuses a
-    // trigger-less future with a typed error (card test), so an absent
-    // pair just falls through to that error after the wallet starts.
-    // The lock-time trigger is i32 seconds (the builder's payload field),
-    // so times beyond 2038 are a usage error.
-    let maturity = a.after_blocks.map(|n| n as i32);
+    // Unlock triggers (P4F-1): `--after-blocks` is a block count clamped
+    // to 0..=i32::MAX by clap (a bigger count would wrap negative and
+    // DISABLE the trigger in Core — finding 003); `--after-time` is an
+    // instant converted to the DURATION Core's relative lockTime needs —
+    // `instant − now` — so the coin unlocks a few minutes after the
+    // given date (Core counts from the confirming block's time,
+    // tx_verify.cpp:109-111). An absent pair falls through to the API's
+    // typed refusal after the wallet starts.
+    let maturity = a.after_blocks.map(|n| n as i32); // clap range-clamped
+    let now = now_unix();
     let lock_time: Option<i32> = match a.after_time.as_deref() {
         None => None,
-        Some(s) => match parse_after_time(s) {
-            Some(t) if t <= i32::MAX as i64 => Some(t as i32),
-            Some(_) => {
-                return report_error(
-                    &format!(
-                        "invalid --after-time {s}: beyond 2038-01-19 (the v0 trigger is i32 seconds)"
-                    ),
-                    a.json,
-                    EXIT_USAGE,
-                );
-            }
-            None => {
-                return report_error(
-                    &format!("invalid --after-time {s} (Unix seconds or ISO-8601)"),
-                    a.json,
-                    EXIT_USAGE,
-                );
-            }
+        Some(s) => match after_time_to_lock(s, now) {
+            Ok(d) => Some(d),
+            Err(m) => return report_error(&m, a.json, EXIT_USAGE),
         },
+    };
+    // The long-lock tiers stack (P4F-1): `--allow-long-lock` lifts the
+    // one-year ceiling, both flags lift the ten-year ceiling, and
+    // `--allow-very-long-lock` alone is a usage error. They apply with
+    // or without `--yes` (confirmation stays orthogonal — it gates the
+    // broadcast, not the guard).
+    let long_lock = match resolve_long_lock(a.allow_long_lock, a.allow_very_long_lock) {
+        Ok(t) => t,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
@@ -2974,6 +3185,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         future: Some(FutureParams {
             maturity,
             lock_time,
+            long_lock,
             updatable_by_destination: false,
         }),
     };
@@ -2982,7 +3194,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
     if !a.json {
-        print_future_unlock_rule(a, lock_time);
+        print_future_unlock_rule(a, lock_time, now);
         print_draft_human(&draft, &params);
     }
     let confirmed = if a.yes { true } else { ask_confirm(a.json) };
@@ -3020,15 +3232,24 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
 }
 
 /// The unlock rule line(s) above the draft in human mode: the amount and
-/// each requested trigger (`None` triggers are omitted).
-fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>) {
+/// each requested trigger (`None` triggers are omitted). The time trigger
+/// shows the DURATION ("unlocks 30 days after it confirms") plus the
+/// ESTIMATED unlock instant — `now + lock_time` for this draft (a
+/// confirmed future would use its `confirmed_time` — see the `future
+/// list` display; never `fmt_unix_utc(lock_time)`, which prints the
+/// duration as if it were an epoch instant — finding 001).
+fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>, now: i64) {
     println!("future to {}: {} sat ({})", a.to, a.amount, rtm(a.amount));
     let mut rules: Vec<String> = Vec::new();
     if let Some(n) = a.after_blocks {
         rules.push(format!("{n} blocks (maturity)"));
     }
     if let Some(t) = lock_time {
-        rules.push(format!("{t} ({})", fmt_unix_utc(t as i64)));
+        rules.push(format!(
+            "{} after it confirms (unlocks ~{})",
+            fmt_duration_h(t as i64),
+            fmt_unix_utc(now + t as i64)
+        ));
     }
     if rules.is_empty() {
         rules.push("(none — the API will refuse this draft)".into());
@@ -3123,12 +3344,21 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
                 );
             }
             if let Some(s) = obj.get("seconds_left").and_then(Value::as_i64) {
+                let t = l.lock_time.unwrap_or(-1);
+                // P4F-1: the duration in human form plus the ESTIMATED unlock
+                // instant, `confirmed_time + lock_time` — the trigger is a
+                // relative duration (never an epoch instant).
+                let est = l
+                    .confirmed_time
+                    .map(|ct| format!(", unlocks ~{}", fmt_unix_utc(ct + t as i64)));
                 println!(
-                    "  time:      {} s (confirmed @ {}) — {s} s left",
-                    l.lock_time.unwrap_or(-1),
+                    "  time:      {} ({}) after confirmation (confirmed @ {}) — {s} s left{}",
+                    t,
+                    fmt_duration_h(t as i64),
                     l.confirmed_time
                         .map(|t| t.to_string())
                         .unwrap_or_else(|| "?".into()),
+                    est.unwrap_or_default()
                 );
             }
         }
@@ -3253,6 +3483,49 @@ fn parse_after_time(s: &str) -> Option<i64> {
     )
 }
 
+/// `--after-time` (P4F-1, finding 001): an instant (Unix seconds or
+/// ISO-8601) converted to the DURATION Core's relative `lockTime` needs —
+/// `instant − now`. Core counts from the confirming block's time
+/// (tx_verify.cpp:109-111), so the coin unlocks a few minutes AFTER the
+/// given instant. An instant at or before `now` ("in the past") is
+/// refused, and a duration beyond i32::MAX (the trigger is i32 seconds)
+/// overflows the v0 payload.
+fn after_time_to_lock(s: &str, now: i64) -> Result<i32, String> {
+    let instant = parse_after_time(s)
+        .ok_or_else(|| format!("invalid --after-time {s} (Unix seconds or ISO-8601)"))?;
+    let duration = instant - now;
+    if duration <= 0 {
+        return Err(format!(
+            "--after-time {s} is in the past ({}, now is {}); pass a later time",
+            fmt_unix_utc(instant),
+            fmt_unix_utc(now)
+        ));
+    }
+    if duration > i32::MAX as i64 {
+        return Err(format!(
+            "--after-time {s} is {duration} s ahead of now — beyond the i32 trigger maximum ({})",
+            i32::MAX
+        ));
+    }
+    Ok(duration as i32)
+}
+
+/// The `--allow-long-lock` / `--allow-very-long-lock` pair (P4F-1):
+/// `--allow-long-lock` alone lifts the one-year tier, both flags lift the
+/// ten-year tier, and `--allow-very-long-lock` alone is a usage error —
+/// the tiers stack, so the ten-year tier always implies the one-year
+/// tier (Michael, 11-07: a double override for 10 years).
+fn resolve_long_lock(allow_long: bool, allow_very_long: bool) -> Result<LongLockOverride, String> {
+    match (allow_long, allow_very_long) {
+        (false, false) => Ok(LongLockOverride::None),
+        (true, false) => Ok(LongLockOverride::OverOneYear),
+        (true, true) => Ok(LongLockOverride::OverTenYears),
+        (false, true) => {
+            Err("--allow-very-long-lock needs --allow-long-lock too (the tiers stack)".into())
+        }
+    }
+}
+
 /// Days since 1970-01-01 for a civil date (Hinnant `days_from_civil`).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -3298,6 +3571,38 @@ fn fmt_unix_utc(ts: i64) -> String {
         (rem % 3600) / 60,
         rem % 60
     )
+}
+
+/// A duration in seconds as the two largest non-zero units ("30 days",
+/// "1 day 2 hours", "90 minutes", "45 seconds") — the unlock rule's
+/// human form ("unlocks 30 days after it confirms", P4F-1).
+fn fmt_duration_h(s: i64) -> String {
+    if s <= 0 {
+        return "0 seconds".into();
+    }
+    let days = s / 86_400;
+    let hours = (s % 86_400) / 3_600;
+    let mins = (s % 3_600) / 60;
+    let secs = s % 60;
+    let mut parts: Vec<String> = Vec::new();
+    for (n, unit) in [
+        (days, "day"),
+        (hours, "hour"),
+        (mins, "minute"),
+        (secs, "second"),
+    ] {
+        if n > 0 {
+            parts.push(if n == 1 {
+                format!("1 {unit}")
+            } else {
+                format!("{n} {unit}s")
+            });
+        }
+        if parts.len() == 2 {
+            break;
+        }
+    }
+    parts.join(" ")
 }
 
 /// Days in a civil month (leap-aware) — validates `--after-time` dates.
@@ -3550,6 +3855,90 @@ mod tests {
         assert_eq!(fmt_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(fmt_unix_utc(946_684_800), "2000-01-01T00:00:00Z");
         assert_eq!(fmt_unix_utc(-86_400), "1969-12-31T00:00:00Z");
+    }
+
+    /// `after_time_to_lock` (P4F-1, finding 001): an instant becomes a
+    /// DURATION against a fixed `now`; instants in the past and durations
+    /// beyond i32 are refused. (Today this conversion did not exist — the
+    /// instant went straight into Core's relative `lockTime`.)
+    #[test]
+    fn after_time_is_converted_to_a_duration() {
+        let now = 1_700_000_000i64; // 2023-11-14T22:13:20Z
+        // ISO instant 3600 s ahead → duration 3600 (±0 — pure function).
+        assert_eq!(after_time_to_lock(&fmt_unix_utc(now + 3600), now), Ok(3600));
+        // Unix seconds go through the same conversion.
+        assert_eq!(after_time_to_lock(&(now + 7200).to_string(), now), Ok(7200));
+        // Exactly `now` → duration 0 → "in the past" (refused too).
+        let e = after_time_to_lock(&fmt_unix_utc(now), now).unwrap_err();
+        assert!(e.contains("in the past"), "{e}");
+        // A yesterday-ish instant is a usage error.
+        let e = after_time_to_lock("2023-11-14", now).unwrap_err();
+        assert!(e.contains("in the past"), "{e}");
+        // Unparseable stays a usage error.
+        assert!(after_time_to_lock("nope", now).is_err());
+        // A duration beyond i32::MAX (≈ 68 years) is refused.
+        let far = now + i32::MAX as i64 + 1;
+        let e = after_time_to_lock(&fmt_unix_utc(far), now).unwrap_err();
+        assert!(e.contains("i32"), "{e}");
+    }
+
+    /// The long-lock flag pair (P4F-1): `--allow-long-lock` =
+    /// `OverOneYear`, both flags = `OverTenYears`, `--allow-very-long-lock`
+    /// alone is a usage error (the tiers stack).
+    #[test]
+    fn long_lock_flags_stack() {
+        assert_eq!(resolve_long_lock(false, false), Ok(LongLockOverride::None));
+        assert_eq!(
+            resolve_long_lock(true, false),
+            Ok(LongLockOverride::OverOneYear)
+        );
+        assert_eq!(
+            resolve_long_lock(true, true),
+            Ok(LongLockOverride::OverTenYears)
+        );
+        let e = resolve_long_lock(false, true).unwrap_err();
+        assert!(e.contains("--allow-long-lock"), "{e}");
+    }
+
+    /// `--after-blocks` above i32::MAX is a CLAP usage error (finding 003):
+    /// the old `as i32` cast wrapped 2^31 to i32::MIN — a negative trigger
+    /// Core silently disables. i32::MAX itself still parses.
+    #[test]
+    fn after_blocks_above_i32_max_is_a_usage_error() {
+        fn parse(args: &[&str]) -> Result<Option<u32>, clap::Error> {
+            let cli = Cli::try_parse_from(std::iter::once("rl-cli").chain(args.iter().copied()))?;
+            match &cli.cmd {
+                Cmd::Future(f) => match &f.kind {
+                    FutureKind::Send(a) => Ok(a.after_blocks),
+                    _ => panic!("not a future send"),
+                },
+                _ => panic!("not a future command"),
+            }
+        }
+        let base = ["future", "send", "--to", "Rt1", "--amount", "1"];
+        // 2^31 wraps negative → refused at parse time.
+        let mut args: Vec<&str> = base.to_vec();
+        args.extend_from_slice(&["--after-blocks", "2147483648"]);
+        let e = parse(&args).unwrap_err();
+        assert!(matches!(e.kind(), ErrorKind::ValueValidation), "{e:?}");
+        // ...and i32::MAX itself parses (the trigger's own maximum).
+        let mut args: Vec<&str> = base.to_vec();
+        args.extend_from_slice(&["--after-blocks", "2147483647"]);
+        let a = parse(&args).unwrap();
+        assert_eq!(a, Some(i32::MAX as u32));
+    }
+
+    /// `fmt_duration_h` humanizes the unlock-rule duration (P4F-1): the
+    /// two largest non-zero units.
+    #[test]
+    fn duration_human_form() {
+        assert_eq!(fmt_duration_h(0), "0 seconds");
+        assert_eq!(fmt_duration_h(45), "45 seconds");
+        assert_eq!(fmt_duration_h(90), "1 minute 30 seconds");
+        assert_eq!(fmt_duration_h(5940), "1 hour 39 minutes");
+        assert_eq!(fmt_duration_h(86_400), "1 day");
+        assert_eq!(fmt_duration_h(30 * 86_400), "30 days");
+        assert_eq!(fmt_duration_h(86_400 + 7200), "1 day 2 hours");
     }
 
     /// The Hinnant civil-date walk round-trips over 40 years from the
@@ -3843,7 +4232,7 @@ mod tests {
                 distinct_subnets: 2,
             },
         };
-        let v = sync_json(false, &snap);
+        let v = sync_json(false, &snap, 0);
         assert_eq!(v["synced"], false);
         assert_eq!(v["phase"], "headers");
         assert_eq!(v["height"], 10);
@@ -3854,6 +4243,7 @@ mod tests {
             "0000000000000000000000000000000000000000000000000000000000000000"
         );
         assert_eq!(v["tip_chainlocked"], false);
+        assert_eq!(v["assets_resolved"], 0);
     }
 
     #[test]

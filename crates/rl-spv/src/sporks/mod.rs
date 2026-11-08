@@ -198,6 +198,28 @@ pub fn decode_special_tx_fee(value: i64) -> SpecialTxFee {
     }
 }
 
+/// Core's spork-22 fee rule: the decoded fee only while the spork is
+/// active; `0`/`0` otherwise. Core's `getFutureFees` and `getAssetsFees`
+/// both `return 0` BEFORE decoding when
+/// `!IsSporkActive(SPORK_22_SPECIAL_TX_FEE)` (src/future/fee.cpp:14-19,
+/// src/assets/assets.cpp:34-39), and `IsSporkActive` is
+/// `value < GetAdjustedTime()` (src/spork.cpp:210-228) — the same
+/// strict test as [`is_active`].
+///
+/// The gate matters because the network switches the spork OFF by
+/// storing a FUTURE timestamp (the compile-time default `4070908800` =
+/// 0xF2A52380, src/spork.h:80), which blindly decoded would read as a
+/// 128 RTM futures fee / 35 RTM asset fee.
+pub fn special_fee_when_active(value: i64, adjusted_now: i64) -> SpecialTxFee {
+    if value >= adjusted_now {
+        return SpecialTxFee {
+            futures_fee_rtm: 0,
+            asset_fee_rtm: 0,
+        };
+    }
+    decode_special_tx_fee(value)
+}
+
 /// The `name` column is the decimal spork id (matches Core's
 /// `mapSporksActive` string keys).
 fn msg_name(spork_id: i32) -> String {

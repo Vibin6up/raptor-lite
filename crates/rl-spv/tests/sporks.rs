@@ -203,6 +203,49 @@ fn spork22_decodes_to_plan_fees() {
     );
 }
 
+/// P4F-2: Core's fee rule (src/future/fee.cpp:14-19) — the decoded fee
+/// only while the spork is active. An OFF spork stores a future
+/// timestamp (the year-2100 default 4070908800 = 0xF2A52380); decoded
+/// blindly it would read as 128 RTM futures / 35 RTM asset.
+#[test]
+fn special_fee_is_zero_while_the_spork_is_inactive() {
+    let now = 1_762_000_000; // any "now"; the values below are relative
+    // Year 2100 (Core's OFF default, src/spork.h:80): inactive.
+    assert_eq!(
+        rl_spv::sporks::special_fee_when_active(4_070_908_800, now),
+        SpecialTxFee {
+            futures_fee_rtm: 0,
+            asset_fee_rtm: 0
+        }
+    );
+    // The boundary is strict (IsSporkActive: `value < adjusted_now`):
+    // `value == now` is not active.
+    assert_eq!(
+        rl_spv::sporks::special_fee_when_active(now, now),
+        SpecialTxFee {
+            futures_fee_rtm: 0,
+            asset_fee_rtm: 0
+        }
+    );
+    // Active (value < now): the decoded bytes — mainnet-today vector
+    // (25700 → 100 RTM each) and the regtest harness value (25600 →
+    // 0 RTM futures / 100 RTM asset).
+    assert_eq!(
+        rl_spv::sporks::special_fee_when_active(25_700, now),
+        SpecialTxFee {
+            futures_fee_rtm: 100,
+            asset_fee_rtm: 100
+        }
+    );
+    assert_eq!(
+        rl_spv::sporks::special_fee_when_active(25_600, now),
+        SpecialTxFee {
+            futures_fee_rtm: 0,
+            asset_fee_rtm: 100
+        }
+    );
+}
+
 fn fresh_db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     rl_spv::store::migrations::migrate(&conn).unwrap();

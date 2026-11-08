@@ -43,6 +43,7 @@ use tokio::runtime::Builder;
 use tokio::sync::broadcast;
 
 use crate::api::{CoreError, CoreWarning, Event, PeerSummary, SyncPhase, SyncProgress};
+use crate::asset_meta::MetaSource;
 use crate::broadcast::Broadcaster;
 use crate::events::EventBus;
 use crate::queries::map_balances;
@@ -51,6 +52,10 @@ use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+/// P4F-5 decision 1: the sync-side asset resolver retries a failed asset
+/// at most every 10 minutes.
+pub const ASSET_RESOLVE_RETRY_SECS: u64 = 10 * 60;
 
 /// P4-B1-F5 decision 2: the 48 h relay window in blocks (48 h ÷ 2 min
 /// = 1440). At session start a hidden tx may have been mined at most
@@ -696,6 +701,14 @@ pub struct SpvRuntime {
     /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
     /// in tests. `None` keeps the P2P-only scan.
     electrum: Option<ElectrumConfig>,
+    /// P4F-5 decision 1: asset ids that reached a `Verified` row through
+    /// the sync-side resolver during this runtime's life — the sync
+    /// summary reports the count (`resolved N asset(s)`).
+    assets_resolved: u32,
+    /// P4F-5 decision 1: last attempt time (wall clock, seconds) per
+    /// asset id for the sync-side resolver — a failed asset is retried
+    /// at most every [`ASSET_RESOLVE_RETRY_SECS`].
+    asset_resolve_last: HashMap<String, u64>,
     /// P4-B1-F5 decision 3: the full-block provider for the hidden-tx
     /// confirmation pass (production: wired by `wire_live_side`; unit
     /// tests: a fake via [`Self::with_hidden_fetcher`]).
@@ -796,6 +809,8 @@ impl SpvRuntime {
             wallet_db: None,
             chain_dir: None,
             electrum: None,
+            assets_resolved: 0,
+            asset_resolve_last: HashMap::new(),
             hidden_fetcher: None,
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
@@ -1273,6 +1288,11 @@ impl SpvRuntime {
                     for ev in mp.events {
                         self.on_event(ev)?;
                     }
+                    // P4F-5 decision 1: with Electrum on, every held
+                    // asset id without a `Verified` row resolves here —
+                    // after the scan and mempool phases, once per
+                    // startup (each steady round re-runs it in pump).
+                    self.resolve_held_assets();
                     self.emit_sync(SyncPhase::SteadyState, self.tip.height, self.tip.height);
                     self.next_phase = Phase::Steady;
                     self.started = true;
@@ -2027,6 +2047,157 @@ impl SpvRuntime {
 
     // -- steady state --------------------------------------------------------
 
+    /// P4F-5 decision 1: the sync-side asset-metadata resolution step.
+    /// Every held asset id (a selectable UTXO carrying an asset id — the
+    /// same source `queries::assets` reads) without a `Verified` cache
+    /// row goes through [`crate::asset_meta::resolve`]: the ladder's
+    /// Electrum rung, client to the configured servers (SOCKS5 honoured
+    /// exactly as fast restore does), our held headers and the chain's
+    /// checkpoint anchor. A tx with no caller-known height derives it
+    /// from its own first output; the merkle proof binds it. A failure
+    /// is a `Warning`, never an exit; an asset is retried at most every
+    /// [`ASSET_RESOLVE_RETRY_SECS`]. Electrum off → nothing contacts
+    /// Electrum, nothing resolves. Returns the ids that gained a
+    /// `Verified` row on THIS call.
+    pub fn resolve_held_assets(&mut self) -> u32 {
+        let Some(cfg) = self.electrum.clone() else {
+            return 0;
+        };
+        if cfg.servers.is_empty() {
+            return 0;
+        }
+        let Some(ledger) = self.ledger.as_ref() else {
+            return 0;
+        };
+        let utxos = match ledger.selectable_utxos() {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("spv: asset resolve: selectable utxos read failed ({e})");
+                return 0;
+            }
+        };
+        let ids: BTreeSet<String> = utxos
+            .iter()
+            .filter(|u| u.is_asset())
+            .filter_map(|u| u.asset_id.clone())
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        // The resolver's cache is the wallet database (the `asset_meta`
+        // table, migration 4).
+        let Some(db_path) = self
+            .wallet_db
+            .clone()
+            .or_else(|| self.ledger.as_ref().map(|l| l.db().path().to_path_buf()))
+        else {
+            return 0;
+        };
+        let db = match WalletDb::open(&db_path) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("spv: asset resolve: wallet db open failed ({e})");
+                return 0;
+            }
+        };
+        let now = (self.clock)();
+        let pending: Vec<String> = ids
+            .iter()
+            .filter(|id| match crate::asset_meta::cache_get(db.conn(), id) {
+                Ok(Some(row)) => row.source != MetaSource::Verified,
+                Ok(None) => true,
+                Err(e) => {
+                    eprintln!("spv: asset resolve: cache read failed for {id} ({e})");
+                    true
+                }
+            })
+            // Decision 1: retry an asset at most every 10 minutes.
+            .filter(|id| {
+                self.asset_resolve_last
+                    .get(id.as_str())
+                    .is_none_or(|t| now.saturating_sub(*t) >= ASSET_RESOLVE_RETRY_SECS)
+            })
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return 0;
+        }
+        for id in &pending {
+            self.asset_resolve_last.insert(id.clone(), now);
+        }
+        let Some(chain_dir) = self.chain_dir.clone() else {
+            return 0;
+        };
+        let store = match Store::open(&chain_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("spv: asset resolve: header store open failed ({e})");
+                return 0;
+            }
+        };
+        let held = StoreHeldHeaders {
+            store: std::sync::Mutex::new(store),
+        };
+        let Some(anchor) = Self::electrum_anchor(self.chain) else {
+            return 0;
+        };
+        let runtime = match Builder::new_current_thread().enable_all().build() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("spv: asset resolve: runtime build failed ({e})");
+                return 0;
+            }
+        };
+        let (resolved, last_err) = runtime.block_on(async {
+            let mut resolved = 0u32;
+            let mut last_err = String::from("no electrum server was reachable");
+            for server in &cfg.servers {
+                let endpoint = match Self::electrum_endpoint(server, cfg.socks5.as_deref()) {
+                    Some(e) => e,
+                    None => {
+                        last_err = format!("bad electrum server {server:?}");
+                        continue;
+                    }
+                };
+                let mut client = match ElectrumClient::connect(&endpoint).await {
+                    Ok(c) => c.with_read_timeout(Duration::from_secs(30)),
+                    Err(e) => {
+                        last_err = format!("{server}: {e}");
+                        continue;
+                    }
+                };
+                // The first reachable server answers every id (the
+                // fast-restore policy); the others are fallbacks.
+                for id in &pending {
+                    let row = crate::asset_meta::resolve(
+                        db.conn(),
+                        Some(&mut client),
+                        Some(&held),
+                        &anchor,
+                        None,
+                        None,
+                        id,
+                    )
+                    .await;
+                    match &row {
+                        Ok(res) if res.meta.source == MetaSource::Verified => resolved += 1,
+                        _ => last_err = format!("{id}: {row:?}"),
+                    }
+                }
+                break;
+            }
+            (resolved, last_err)
+        });
+        if resolved > 0 {
+            self.assets_resolved = self.assets_resolved.saturating_add(resolved);
+        } else {
+            self.emit(Event::Warning(CoreWarning::Message(format!(
+                "asset metadata: {last_err} (retry in ≤10 min)"
+            ))));
+        }
+        resolved
+    }
+
     /// One steady-state pump: drain the side's new facts and apply them
     /// exactly as the startup phases do (P4-A4-1: no new paths into the
     /// ledger — the side returns [`SpvEvent`]s, each goes through
@@ -2039,18 +2210,8 @@ impl SpvRuntime {
     /// phase does (P3-B4-10): the invalidated range is re-scanned on the
     /// next scan instead of staying booked above the fork.
     ///
-    /// P4-A4-F2: a fork found in THIS round is special — the side's scan
-    /// step (step 2 of its pump) already left from the old resume point
-    /// before the runtime saw the `Reorg` and could cap, so the
-    /// new-branch range above the fork is still unscanned when the round
-    /// ends. The runtime therefore runs the scan step once more from the
-    /// capped frontier (`fork + 1`) before returning: one round
-    /// converges, so a plain `sync` (startup + one pump) books the
-    /// branch's txs without waiting for the next sync (`--follow` would
-    /// heal on the next 5 s tick instead). Once, never a loop — a
-    /// withheld payment or a deeper fork leaves the capped resume point
-    /// for the next round's normal resume (the older point re-scans, it
-    /// never skips).
+    /// P4F-5 decision 1: the steady round re-runs the asset-metadata
+    /// resolution step (throttled per asset inside).
     pub fn pump(&mut self) -> Result<(), CoreError> {
         let prev_tip = self.tip.height;
         let mut fork_at: Option<u64> = None;
@@ -2096,6 +2257,9 @@ impl SpvRuntime {
         } else if self.tip.height < prev_tip {
             self.cap_scanned_height(self.tip.height);
         }
+        // P4F-5 decision 1: each steady round re-runs the asset-metadata
+        // resolution step (throttled per asset inside).
+        self.resolve_held_assets();
         Ok(())
     }
 
@@ -3261,6 +3425,114 @@ pub fn spv_startup() -> Result<(), CoreError> {
         Ok(())
     })?;
     res
+}
+
+/// P4F-5 decision 1: asset ids that reached a `Verified` row through
+/// the sync-side resolver during this process's life — the sync
+/// summary's `resolved N asset(s)` line. `0` before a runtime exists or
+/// with Electrum off.
+pub fn spv_assets_resolved() -> Result<u32, CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        Ok(rt
+            .spv
+            .as_ref()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".to_string()))?
+            .assets_resolved)
+    })
+}
+
+/// P4F-5 decision 2: resolve ONE asset id now (the `asset resolve`
+/// command; Electrum may be off). Runs the ladder's Electrum rung once
+/// against the configured servers — held headers and the chain's
+/// checkpoint anchor when the chain store exists, the height derived
+/// from the tx itself — and caches the result in the wallet database.
+/// No vault needed; a failure is an error the CLI prints, never a crash.
+///
+/// A chain store that does not exist yet (an unsynced wallet) cannot
+/// prove, so the ladder falls through to a `raw` row: the id is cached
+/// without metadata, and a later `sync --electrum` (with the store in
+/// place) verifies it for real.
+pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta, CoreError> {
+    let (servers, socks5, db_path, chain_dir, chain) = crate::core::with_runtime(|rt| {
+        if !rt.cfg.electrum_enabled || rt.cfg.electrum_servers.is_empty() {
+            return Err(CoreError::Other(
+                "electrum is off or has no servers: turn it on (`sync --electrum`)".to_string(),
+            ));
+        }
+        let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+        Ok((
+            rt.cfg.electrum_servers.clone(),
+            rt.cfg.socks5.clone(),
+            db.path().to_path_buf(),
+            rt.cfg.data_dir.join(rt.cfg.network.name()),
+            rt.cfg.network,
+        ))
+    })?;
+    let db = match WalletDb::open(&db_path) {
+        Ok(d) => d,
+        Err(e) => return Err(CoreError::Io(format!("wallet db open: {e}"))),
+    };
+    // The checkpoint anchor is a pure function of the chain (the store
+    // is not needed); held headers exist only when the store does —
+    // without them rung 2 cannot prove and the ladder falls through to
+    // a `raw` row.
+    let Some(anchor) = SpvRuntime::electrum_anchor(chain) else {
+        return Err(CoreError::Other(
+            "no checkpoint anchor for this chain".to_string(),
+        ));
+    };
+    let held = match Store::open(&chain_dir) {
+        Ok(store) => Some(StoreHeldHeaders {
+            store: std::sync::Mutex::new(store),
+        }),
+        Err(_) => None,
+    };
+    let held_dyn: Option<&dyn rl_electrum::HeldHeaders> =
+        held.as_ref().map(|h| h as &dyn rl_electrum::HeldHeaders);
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| CoreError::Other(format!("runtime build: {e}")))?;
+    let outcome = runtime.block_on(async {
+        let mut last_err = String::from("no electrum server was reachable");
+        for server in &servers {
+            let endpoint = match SpvRuntime::electrum_endpoint(server, socks5.as_deref()) {
+                Some(e) => e,
+                None => {
+                    last_err = format!("bad electrum server {server:?}");
+                    continue;
+                }
+            };
+            let mut client = match ElectrumClient::connect(&endpoint).await {
+                Ok(c) => c.with_read_timeout(Duration::from_secs(30)),
+                Err(e) => {
+                    last_err = format!("{server}: {e}");
+                    continue;
+                }
+            };
+            let res = crate::asset_meta::resolve(
+                db.conn(),
+                Some(&mut client),
+                held_dyn,
+                &anchor,
+                None,
+                None,
+                asset_id,
+            )
+            .await;
+            match res {
+                Ok(r) => return Ok(r.meta),
+                Err(e) => last_err = e.to_string(),
+            }
+            break; // first reachable server wins (fast-restore policy)
+        }
+        Err(last_err)
+    });
+    match outcome {
+        Ok(meta) => Ok(meta),
+        Err(msg) => Err(CoreError::Other(msg)),
+    }
 }
 
 /// One steady-state pump (phase 7).

@@ -18,7 +18,7 @@ use std::process::{Command, Output};
 
 use rl_core::api::{
     AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams,
-    RestoreSource, RestoreWallet, SecretString, SendRequest,
+    LongLockOverride, RestoreSource, RestoreWallet, SecretString, SendRequest,
 };
 use rl_core::broadcast::P2pBroadcaster;
 use rl_core::spv::{RuntimeWatch, WalletWatch};
@@ -250,6 +250,7 @@ async fn future_draft_covers_the_special_fee() {
             future: Some(FutureParams {
                 maturity: Some(5),
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: false,
             }),
         })
@@ -275,6 +276,54 @@ async fn future_draft_covers_the_special_fee() {
     core.shutdown().await;
 }
 
+/// P4F-2 (Fable 002): an INACTIVE spork 22 costs 0 RTM — Core's
+/// `getFutureFees` returns 0 before decoding (src/future/fee.cpp:14-19),
+/// and the network switches the spork OFF by storing a future timestamp
+/// (the year-2100 default 4070908800 = 0xF2A52380, which decoded blindly
+/// would read as a 128 RTM futures fee). The draft must not pull that
+/// extra from the inputs — the miner could never claim it (burned) —
+/// and its future payload carries `fee == 0` (the builder takes the fee
+/// from the same value, send.rs `FutureParams { fee }`).
+#[tokio::test]
+async fn inactive_spork_22_means_zero_futures_fee() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("futureoff").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    seed_spork22(&dir, 4_070_908_800);
+    let dest = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&dest, 2 * 100_000_000),
+        100,
+        Hash256::of(b"futureoff-block"),
+    );
+    let d = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount_sats: 50_000_000,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                long_lock: LongLockOverride::None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("future draft: {e}"));
+    // Core's rule: the special fee is 0 while the spork is inactive…
+    assert_eq!(d.special_fee_sats, Some(0));
+    // …and nothing beyond the miner fee leaves the inputs (before P4F-2
+    // this draft pulled 128 RTM extra for the fee).
+    let inputs: u64 = d.inputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    let outputs: u64 = d.outputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    assert_eq!(inputs - outputs, d.miner_fee_sats);
+    core.shutdown().await;
+}
+
 #[tokio::test]
 async fn future_without_any_trigger_is_refused() {
     let _lock = lock().await;
@@ -293,6 +342,7 @@ async fn future_without_any_trigger_is_refused() {
             future: Some(FutureParams {
                 maturity: None,
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: false,
             }),
         })
@@ -323,6 +373,7 @@ async fn future_updatable_by_destination_is_refused() {
             future: Some(FutureParams {
                 maturity: Some(5),
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: true,
             }),
         })
@@ -358,6 +409,7 @@ async fn future_is_refused_when_spork22_is_unknown() {
             future: Some(FutureParams {
                 maturity: Some(5),
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: false,
             }),
         })

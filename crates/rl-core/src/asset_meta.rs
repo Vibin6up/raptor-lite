@@ -21,11 +21,18 @@
 //! 4. the raw id only (`raw`: no metadata fields at all).
 //!
 //! The verified step needs the block height the NewAsset tx was mined
-//! in — the (filtered) ElectrumX protocol has no tx→height lookup, so
-//! the caller supplies it (`height`, e.g. from a node or a scan);
-//! without it the step is skipped and the ladder falls through. Any
-//! rung that fails or yields nothing falls through to the next; only a
-//! bad asset id or a cache failure is an error.
+//! in. A caller may supply it (`height`); without one, rung 2 derives
+//! it from the fetched tx itself — `blockchain.scripthash.get_history`
+//! on the scripthash of the tx's first output carries `(tx_hash,
+//! height)` (finding 004 step 2). That value is untrusted input: the
+//! merkle proof binds it to a held header. A tx with no outputs has no
+//! height to derive, and rung 2 is skipped for it. Any rung that fails
+//! or yields nothing falls through to the next; only a bad asset id or
+//! a cache failure is an error.
+//!
+//! A sub-asset's name is stored the way Core shows it (`ROOT|sub`,
+//! finding 008): when the payload's `isRoot` is false, the `rootId` is
+//! resolved through this same ladder and the root's name is prefixed.
 
 use std::str::FromStr;
 
@@ -347,8 +354,10 @@ pub fn cache_upsert(cache: &rusqlite::Connection, row: &CachedMeta) -> Result<()
 /// * `explorer` — rung 3; `None` (the default: no URL configured) skips
 ///   it.
 /// * `height` — the block height the creating NewAsset tx was mined in,
-///   when known (the filtered ElectrumX protocol cannot look it up).
-///   Rung 2 is skipped without it.
+///   when known. `None` derives it from the fetched tx (rung 2's
+///   `get_history` of the first output's scripthash, finding 004 step
+///   2); a tx with no outputs has no height, so rung 2 is skipped for
+///   it.
 /// * `asset_id` — the asset id (display hex of the NewAsset txid).
 pub async fn resolve(
     cache: &rusqlite::Connection,
@@ -358,6 +367,30 @@ pub async fn resolve(
     explorer: Option<&Explorer>,
     height: Option<u64>,
     asset_id: &str,
+) -> Result<Resolution, AssetMetaError> {
+    resolve_depth(
+        cache, electrum, headers, anchor, explorer, height, asset_id, 0,
+    )
+    .await
+}
+
+/// Join-depth cap (finding 008): a sub-asset's `rootId` is resolved
+/// through this same ladder, one `|` level at a time; the cap stops a
+/// hostile `rootId` chain from recursing.
+const JOIN_DEPTH_CAP: u8 = 2;
+
+/// [`resolve`] with the join-depth bookkeeping (internal — the public
+/// entry point resets the depth to zero).
+#[allow(clippy::too_many_arguments)]
+async fn resolve_depth(
+    cache: &rusqlite::Connection,
+    electrum: Option<&mut ElectrumClient>,
+    headers: Option<&dyn HeldHeaders>,
+    anchor: &CheckpointAnchor,
+    explorer: Option<&Explorer>,
+    height: Option<u64>,
+    asset_id: &str,
+    depth: u8,
 ) -> Result<Resolution, AssetMetaError> {
     let txid = Hash256::from_display_hex(asset_id).map_err(|_| AssetMetaError::InvalidAssetId)?;
 
@@ -371,7 +404,10 @@ pub async fn resolve(
 
     // Rungs 2–4 (network phases; the cache is touched before and after
     // them only, never held across an await).
-    let row = resolve_remote(electrum, headers, anchor, explorer, height, &txid, asset_id).await?;
+    let row = resolve_remote(
+        cache, electrum, headers, anchor, explorer, height, &txid, asset_id, depth,
+    )
+    .await?;
     cache_upsert(cache, &row)?;
     Ok(Resolution {
         meta: row,
@@ -382,7 +418,9 @@ pub async fn resolve(
 /// Rungs 2–4. Every rung that fails or finds nothing falls through;
 /// rung 4 (`raw`) always yields a row, so this cannot fail once rung 1
 /// has not answered.
+#[allow(clippy::too_many_arguments)]
 async fn resolve_remote(
+    cache: &rusqlite::Connection,
     electrum: Option<&mut ElectrumClient>,
     headers: Option<&dyn HeldHeaders>,
     anchor: &CheckpointAnchor,
@@ -390,9 +428,14 @@ async fn resolve_remote(
     height: Option<u64>,
     txid: &Hash256,
     asset_id: &str,
+    depth: u8,
 ) -> Result<CachedMeta, AssetMetaError> {
     // Rung 2: Electrum + A1-2's verifier → `verified`.
-    if let Some(row) = proven_meta(electrum, headers, anchor, height, txid, asset_id).await {
+    if let Some(row) = proven_meta(
+        cache, electrum, headers, anchor, explorer, height, txid, asset_id, depth,
+    )
+    .await
+    {
         return Ok(row);
     }
 
@@ -408,20 +451,27 @@ async fn resolve_remote(
 }
 
 /// Rung 2: fetch the raw tx, confirm it IS the claimed tx and a NewAsset,
-/// then prove it against our headers via A1-2's verifier. Any refusal —
-/// unreachable server, tampered proof, header not held, not a NewAsset —
-/// returns `None` (the ladder falls through; nothing unproven is ever
-/// returned as proven).
+/// decode its head (and the `isRoot`/`rootId` tail, finding 008), bind
+/// the height to a held header via A1-2's verifier, and — for a
+/// sub-asset — resolve the root through this same ladder so the stored
+/// name is `ROOT|sub` as Core shows it. Any refusal — unreachable
+/// server, tampered proof, header not held, not a NewAsset — returns
+/// `None` (the ladder falls through; nothing unproven is ever returned
+/// as proven).
+#[allow(clippy::too_many_arguments)]
 async fn proven_meta(
+    cache: &rusqlite::Connection,
     electrum: Option<&mut ElectrumClient>,
     headers: Option<&dyn HeldHeaders>,
     anchor: &CheckpointAnchor,
+    explorer: Option<&Explorer>,
     height: Option<u64>,
     txid: &Hash256,
     asset_id: &str,
+    depth: u8,
 ) -> Option<CachedMeta> {
-    let (client, headers, h) = match (electrum, headers, height) {
-        (Some(client), Some(headers), Some(h)) => (client, headers, h),
+    let (client, headers) = match (electrum, headers) {
+        (Some(client), Some(headers)) => (client, headers),
         _ => return None,
     };
 
@@ -455,6 +505,20 @@ async fn proven_meta(
             .map(str::to_string),
         Err(_) => None, // truncated tail: the head is what we need
     };
+    // The tail after referenceHash (Core CNewAssetTx serialization
+    // order): fee u16, type u8, targetAddress (20 B), issueFrequency u8,
+    // amount i64, ownerAddress (20 B), collateralAddress (20 B), then
+    // isRoot u8 and — when the asset is a sub-asset — the root id
+    // varstr (finding 008).
+    let (is_root, root_id) = decode_new_asset_tail(&mut pd);
+
+    // The height the tx was mined in: caller-provided, or derived from
+    // the tx's first output (finding 004 step 2) — untrusted until the
+    // merkle proof binds it to a held header.
+    let h = match height {
+        Some(h) => h,
+        None => derive_height(client, &tx, txid).await?,
+    };
 
     // The proof against our headers (A1-2): the get_merkle branch folds
     // to the held (or checkpoint-proven) header's merkle root, and the
@@ -467,14 +531,112 @@ async fn proven_meta(
         .await
         .ok()?;
 
+    // Finding 008: Core names a sub-asset `ROOT|sub` (CAssetMetaData
+    // constructor). Resolve the root through this same ladder (its own
+    // rung 2 proves the root against our headers) and prefix its name.
+    // A root that cannot be resolved keeps the bare sub-name — a
+    // documented deviation: Core would show `|sub` for a root missing
+    // from ITS cache, a state this resolver treats as unresolved.
+    let name = match (&root_id, is_root) {
+        (Some(root_id), false)
+            if !root_id.is_empty() && root_id != asset_id && depth < JOIN_DEPTH_CAP =>
+        {
+            match Box::pin(resolve_depth(
+                cache,
+                Some(&mut *client),
+                Some(headers),
+                anchor,
+                explorer,
+                None,
+                root_id,
+                depth + 1,
+            ))
+            .await
+            {
+                Ok(res) if !res.meta.name.is_empty() => format!("{}|{}", res.meta.name, meta.name),
+                _ => meta.name,
+            }
+        }
+        _ => meta.name,
+    };
+
     Some(CachedMeta {
         asset_id: asset_id.to_string(),
-        name: meta.name,
+        name,
         decimals: Some(meta.decimals),
         unique: meta.unique,
         reference_hash,
         source: MetaSource::Verified,
     })
+}
+
+/// The block height of the fetched NewAsset tx (finding 004 step 2):
+/// `blockchain.scripthash.get_history` on the scripthash of the tx's
+/// FIRST output returns `(tx_hash, height)` pairs; the mined entry whose
+/// tx_hash is the claimed id carries the height. Untrusted input — the
+/// merkle proof binds it. `None` when the tx has no outputs (nothing to
+/// look up) or the history has no mined entry for the id.
+async fn derive_height(client: &mut ElectrumClient, tx: &RawTx, txid: &Hash256) -> Option<u64> {
+    let script = tx.outputs.first()?.script.clone();
+    let scripthash = rl_electrum::scripthash_of_script(&script).to_display_hex();
+    let history = client.scripthash_get_history(&scripthash).await.ok()?;
+    history
+        .iter()
+        .find(|e| e.tx_hash == *txid && e.height >= 0)
+        .map(|e| e.height as u64)
+}
+
+/// The CNewAssetTx tail after the AssetMeta head + referenceHash (Core
+/// serialization order): fee u16, type u8, targetAddress (20 B),
+/// issueFrequency u8, amount i64, ownerAddress (20 B),
+/// collateralAddress (20 B), then `isRoot` u8 and — when false — the
+/// root id varstr. A truncated tail never fails the rung: the head
+/// (name/decimals) is what the send gate needs, so an unreadable tail
+/// reports `is_root = true` and no root id.
+fn decode_new_asset_tail(d: &mut Decoder) -> (bool, Option<String>) {
+    let _fee = match d.u16() {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let _tx_type = match d.u8() {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let _target = match d.bytes(20) {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let _issue_frequency = match d.u8() {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let _amount = match d.i64() {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let _owner = match d.bytes(20) {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let _collateral = match d.bytes(20) {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    let is_root = match d.u8() {
+        Ok(v) => v,
+        Err(_) => return (true, None),
+    };
+    if is_root != 0 {
+        return (true, None);
+    }
+    let root_id = match d.var_bytes() {
+        Ok(b) => std::str::from_utf8(&b)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        Err(_) => return (false, None),
+    };
+    (false, root_id)
 }
 
 // ---------------------------------------------------------------------------
