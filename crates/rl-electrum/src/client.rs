@@ -2,10 +2,14 @@
 //! (protocol 1.4).
 //!
 //! Framing (ElectrumX protocol): one JSON object per request line + `\n`;
-//! a reply carries the same `id`. The client is strictly sequential —
-//! one outstanding request at a time — so a reply line that is not the
-//! one requested (wrong `id`, an unsolicited notification while a request
-//! is pending) is a malformed response, never silently consumed.
+//! a reply carries the same `id`. Single-request calls are strictly
+//! sequential — one outstanding request at a time — so a reply line that
+//! is not the one requested (wrong `id`, an unsolicited notification
+//! while a request is pending) is a malformed response, never silently
+//! consumed. Pipelined bursts ([`ElectrumClient::request_many`] and the
+//! typed [`ElectrumClient::scripthash_get_histories`]) keep up to the
+//! 32-reply window (`PIPELINE_WINDOW`) in flight on the same connection
+//! and match each reply by its id, in any arrival order.
 //!
 //! Request builders and result decoders are pure functions (unit-tested
 //! without a socket, like `rl-spv::electrumx`).
@@ -26,6 +30,13 @@ use crate::transport::{ErasedStream, READ_TIMEOUT};
 pub const USER_AGENT: &str = "RaptorLite/0.1";
 /// Protocol version advertised to `server.version`.
 pub const PROTOCOL: &str = "1.4";
+
+/// The pipelined burst's in-flight cap ([`ElectrumClient::request_many`]):
+/// the client never sends a request while this many replies are still
+/// uncollected. 32 keeps the pipe full over a transatlantic round trip
+/// (~5–6 s of work in flight at ~180 ms RTT) without buffering an
+/// unbounded burst of replies (P4-G-F11).
+pub const PIPELINE_WINDOW: usize = 32;
 
 /// Provenance of one connected ElectrumX server (PLAN §5.11: every fact
 /// is proven — this records *who* the facts came from).
@@ -123,7 +134,9 @@ pub struct HeaderProof {
 ///
 /// Construct with [`ElectrumClient::connect`]; then call
 /// [`ElectrumClient::server_version`] once (provenance) and the typed
-/// calls as needed. One outstanding request at a time.
+/// calls as needed. Single-request calls run one outstanding request at
+/// a time; bursts of requests run pipelined ([`ElectrumClient::request_many`])
+/// with up to the 32-reply window in flight.
 pub struct ElectrumClient {
     info: ServerInfo,
     writer: WriteHalf<ErasedStream>,
@@ -369,6 +382,118 @@ impl ElectrumClient {
         .await?;
         let result = self.result(id).await?;
         decode_header_proof(&result, height).map_err(ElectrumError::Malformed)
+    }
+
+    /// Fire a burst of requests on this one connection and collect their
+    /// replies matched by JSON-RPC id (P4-G-F11: the fast-restore
+    /// pipeline). Up to `PIPELINE_WINDOW` (32) replies are in flight at
+    /// once
+    /// — the client never sends a request while the window is full, so a
+    /// burst of N requests costs `ceil(N / window)` round trips instead
+    /// of N. Replies may arrive in any order; each is matched by its id.
+    ///
+    /// One JSON-RPC error object (any id), a malformed line, a reply for
+    /// an id this burst did not assign (including a pushed
+    /// notification), a timeout or an EOF fails the whole burst — nothing
+    /// is returned partial. Returns one `result` value per request, in
+    /// request order.
+    pub async fn request_many(
+        &mut self,
+        reqs: &[(&str, Value)],
+    ) -> Result<Vec<Value>, ElectrumError> {
+        // Every reply still awaited, as `(id, position in reqs)`.
+        let mut pending: Vec<(u64, usize)> = Vec::new();
+        let mut out: Vec<Value> = vec![Value::Null; reqs.len()];
+        for (i, (method, params)) in reqs.iter().enumerate() {
+            while pending.len() == PIPELINE_WINDOW {
+                let (pos, result) = self.take_reply(&pending).await?;
+                out[pos] = result;
+                pending.retain(|&p| p.1 != pos);
+            }
+            let id = self.next_id();
+            self.write_line(&json!({
+                "id": id,
+                "method": method,
+                "params": params,
+            }))
+            .await?;
+            pending.push((id, i));
+        }
+        while !pending.is_empty() {
+            let (pos, result) = self.take_reply(&pending).await?;
+            out[pos] = result;
+            pending.retain(|&p| p.1 != pos);
+        }
+        Ok(out)
+    }
+
+    /// The typed history burst: every `scripthash`'s full history in one
+    /// pipelined exchange (see [`Self::request_many`]). Position `i` of
+    /// the result is `scripthashes[i]`'s history, decoded — a bad reply
+    /// shape for one scripthash names it in the error and fails the
+    /// whole burst.
+    pub async fn scripthash_get_histories(
+        &mut self,
+        scripthashes: &[&str],
+    ) -> Result<Vec<Vec<HistoryEntry>>, ElectrumError> {
+        let reqs: Vec<(&str, Value)> = scripthashes
+            .iter()
+            .map(|sh| ("blockchain.scripthash.get_history", json!([sh])))
+            .collect();
+        let results = self.request_many(&reqs).await?;
+        let mut histories = Vec::with_capacity(scripthashes.len());
+        for (i, result) in results.into_iter().enumerate() {
+            let history = decode_history_result(&result)
+                .map_err(|m| ElectrumError::Malformed(format!("{}: {m}", scripthashes[i])))?;
+            histories.push(history);
+        }
+        Ok(histories)
+    }
+
+    /// Read one line and match it against `pending` by JSON-RPC id (the
+    /// replies of a pipelined burst may arrive in any order). A line
+    /// whose id is not among the pending ids — including a pushed
+    /// null-id notification — is [`ElectrumError::Malformed`]; a JSON-RPC
+    /// error object is [`ElectrumError::Rpc`]; a missing `result` is
+    /// [`ElectrumError::Malformed`]. Hands back the reply's position in
+    /// the burst and its `result` value.
+    async fn take_reply(
+        &mut self,
+        pending: &[(u64, usize)],
+    ) -> Result<(usize, Value), ElectrumError> {
+        let line = self.read_line().await.map_err(read_end_error)?;
+        let v: Value = serde_json::from_str(&line).map_err(|e| {
+            ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
+        })?;
+        let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
+            ElectrumError::Malformed(format!(
+                "reply without an unsigned-integer id in {}",
+                truncate(&line, 120)
+            ))
+        })?;
+        let pos = pending
+            .iter()
+            .find(|&&(pid, _)| pid == id)
+            .map(|&(_, p)| p)
+            .ok_or_else(|| {
+                ElectrumError::Malformed(format!(
+                    "reply for id {id} is not among the {} pending ids",
+                    pending.len()
+                ))
+            })?;
+        if let Some(err) = v.get("error") {
+            let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
+            let message = err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("<no message>")
+                .to_string();
+            return Err(ElectrumError::Rpc { code, message });
+        }
+        let result = v.get("result").cloned().ok_or_else(|| {
+            ElectrumError::Malformed(format!("id {id}: neither result nor error"))
+        })?;
+        Ok((pos, result))
     }
 
     /// The next request id (counting up from 1).

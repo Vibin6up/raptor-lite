@@ -8,6 +8,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rl_electrum::{
@@ -777,4 +779,233 @@ async fn socks5_routes_domain_target_and_carries_frames() {
             cert_fingerprint: None,
         }
     );
+}
+
+// ---------------------------------------------------------------------------
+// pipelined bursts (P4-G-F11): id matching, one bad reply fails the batch,
+// the 32-in-flight window cap
+// ---------------------------------------------------------------------------
+
+/// A GATED scripted server: unlike [`spawn_scripted`] (which writes every
+/// reply up front), this one answers each request only after reading it,
+/// and it READS AHEAD — a reader task counts every request the client
+/// sent as soon as it arrives (that is the client's in-flight count, as
+/// observed from the server side) while a writer task replies one every
+/// few milliseconds. The maximum counted is what
+/// `request_many_window_cap_holds` asserts against the window.
+async fn spawn_gated(max_pending_out: Arc<AtomicUsize>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let max_pending = max_pending_out;
+    tokio::spawn(async move {
+        let (stream, _) = match listener.accept().await {
+            Ok(conn) => conn,
+            Err(_) => return,
+        };
+        let (read_half, mut write_half) = tokio::io::split(stream);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let r_p = pending.clone();
+        let reader = tokio::spawn(async move {
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let v: Value = match serde_json::from_str(trimmed) {
+                    Ok(v) => v,
+                    Err(_) => break,
+                };
+                let n = r_p.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = max_pending.fetch_max(n, Ordering::Relaxed);
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        });
+        let w_p = pending;
+        let writer = async {
+            while let Some(v) = rx.recv().await {
+                let id = v.get("id").cloned().unwrap_or(Value::Null);
+                // Slow replies: the client's window must do the pacing.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let out = format!("{{\"id\":{id},\"result\":\"r{id}\"}}\n");
+                if write_half.write_all(out.as_bytes()).await.is_err() {
+                    break;
+                }
+                let _ = write_half.flush().await;
+                w_p.fetch_sub(1, Ordering::Relaxed);
+            }
+        };
+        let (reader_result, _) = tokio::join!(reader, writer);
+        // The reader task owns the socket's read half; a join error here
+        // means the test runtime panicked — nothing else to do.
+        let _ = reader_result;
+    });
+    addr
+}
+
+/// Out-of-order replies match their requests by JSON-RPC id: the server
+/// answers 5..1 while the client asked 1..5, and each position of the
+/// result still carries its own request's reply.
+#[tokio::test]
+async fn request_many_out_of_order_replies_match_their_requests() {
+    let replies: Vec<String> = (1..=5u64)
+        .rev()
+        .map(|id| format!("{{\"id\":{id},\"result\":\"r{id}\"}}"))
+        .collect();
+    let (mut client, mut rx) = client_with(replies).await;
+    let reqs: Vec<(&str, Value)> = (0..5)
+        .map(|i| ("blockchain.transaction.get", json!([format!("tx{i}")])))
+        .collect();
+
+    let out = client.request_many(&reqs).await.expect("burst completes");
+
+    assert_eq!(out.len(), 5, "one result per request");
+    for (i, v) in out.iter().enumerate() {
+        assert_eq!(
+            v.as_str(),
+            Some(format!("r{}", i + 1).as_str()),
+            "position {i} carries its own request's reply"
+        );
+    }
+    // The request lines keep their methods and params in ask order.
+    for i in 0..5 {
+        let r = take_request(&mut rx).await;
+        assert_eq!(
+            r.get("method").and_then(Value::as_str),
+            Some("blockchain.transaction.get")
+        );
+        assert_eq!(r["params"][0].as_str(), Some(format!("tx{i}").as_str()));
+    }
+}
+
+/// One JSON-RPC error object among valid replies fails the whole burst —
+/// nothing partial is returned (P4-G-F11 decision 2).
+#[tokio::test]
+async fn request_many_one_bad_reply_fails_the_batch() {
+    let replies: Vec<String> = [
+        r#"{"id":1,"result":"ok1"}"#,
+        r#"{"id":2,"error":{"code":-8,"message":"Unknown method"}}"#,
+        r#"{"id":3,"result":"ok3"}"#,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    let (mut client, _rx) = client_with(replies).await;
+    let reqs: Vec<(&str, Value)> = [
+        ("blockchain.transaction.get", json!([])),
+        ("blockchain.transaction.get", json!([])),
+        ("blockchain.transaction.get", json!([1])),
+    ]
+    .to_vec();
+
+    let err = client
+        .request_many(&reqs)
+        .await
+        .expect_err("one error object must fail the whole burst");
+    match &err {
+        ElectrumError::Rpc { code, message } => {
+            assert_eq!(*code, -8);
+            assert_eq!(message, "Unknown method");
+        }
+        other => panic!("expected the Rpc error object, got {other:?}"),
+    }
+}
+
+/// A reply line whose id is not among the burst's ids is malformed (a
+/// pushed notification or a stray numbered reply in burst mode).
+#[tokio::test]
+async fn request_many_unsolicited_line_is_malformed() {
+    let replies: Vec<String> = [
+        r#"{"id":null,"method":"blockchain.scripthash.subscribe","params":[{"scripthash":"ab","status":"cd"}]}"#,
+        r#"{"id":1,"result":"ok1"}"#,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    let (mut client, _rx) = client_with(replies).await;
+    let reqs: Vec<(&str, Value)> = vec![("m", json!([]))];
+
+    let err = client
+        .request_many(&reqs)
+        .await
+        .expect_err("a null-id notification in burst mode is malformed");
+    assert!(matches!(err, ElectrumError::Malformed(_)));
+}
+
+/// The window cap holds: 40 requests on a gated server never leave more
+/// than the 32-reply window in flight (a client without the window would
+/// let all 40 pile up), and all 40 still complete.
+#[tokio::test]
+async fn request_many_window_cap_holds() {
+    let max_pending = Arc::new(AtomicUsize::new(0));
+    let addr = spawn_gated(max_pending.clone()).await;
+    let mut client = ElectrumClient::connect(&Endpoint::tcp("127.0.0.1", addr.port()))
+        .await
+        .expect("connect")
+        .with_read_timeout(Duration::from_secs(10));
+
+    let reqs: Vec<(&str, Value)> = (0..40).map(|_| ("m", json!([]))).collect();
+    let out = client.request_many(&reqs).await.expect("burst completes");
+
+    assert_eq!(out.len(), 40, "every request is answered");
+    assert!(
+        max_pending.load(Ordering::Relaxed) <= 32,
+        "the window cap was exceeded: {} requests in flight at once",
+        max_pending.load(Ordering::Relaxed)
+    );
+    assert!(
+        max_pending.load(Ordering::Relaxed) >= 16,
+        "the burst never kept the pipe full (max {} in flight)",
+        max_pending.load(Ordering::Relaxed)
+    );
+}
+
+/// The typed history burst: two scripthashes, replies arriving out of
+/// order — each decoded history lands under its own request's position,
+/// mempool entries (`height == -1`) included.
+#[tokio::test]
+async fn scripthash_get_histories_burst_decodes_per_position() {
+    let sh1 = reversed_hex(&SHA256_HELLO_WORLD);
+    let sh2 = "bb".repeat(32);
+    let replies = vec![
+        // id 2 (the second ask) arrives first.
+        format!(r#"{{"id":2,"result":[{{"tx_hash":"{sh2}","height":7}}]}}"#),
+        format!(
+            r#"{{"id":1,"result":[{{"tx_hash":"{sh1}","height":3}},{{"tx_hash":"{sh1}","height":-1}}]}}"#
+        ),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+
+    let hs = client
+        .scripthash_get_histories(&[&sh1, &sh2])
+        .await
+        .expect("burst decodes");
+
+    assert_eq!(hs.len(), 2);
+    assert_eq!(hs[0].len(), 2);
+    assert_eq!(hs[0][0].tx_hash.to_display_hex(), sh1);
+    assert_eq!(hs[0][0].height, 3);
+    assert_eq!(hs[0][1].height, -1);
+    assert_eq!(hs[1].len(), 1);
+    assert_eq!(hs[1][0].tx_hash.to_display_hex(), sh2);
+    assert_eq!(hs[1][0].height, 7);
+
+    for i in 0..2 {
+        let r = take_request(&mut rx).await;
+        assert_eq!(
+            r.get("method").and_then(Value::as_str),
+            Some("blockchain.scripthash.get_history")
+        );
+        let want = if i == 0 { sh1.as_str() } else { sh2.as_str() };
+        assert_eq!(r["params"][0].as_str(), Some(want));
+    }
 }
