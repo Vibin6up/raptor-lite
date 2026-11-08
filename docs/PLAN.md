@@ -628,7 +628,9 @@ mode back automatically.
 - Elements: hash160 of every derived pubkey in the gap window (both chains), plus our unspent outpoints
   (we insert them ourselves; `BLOOM_UPDATE_NONE`), plus watched asset IDs during metadata lookups.
 - **Privacy hardening:** fp rate 2 % by default (cheap on this chain, §3.11); filters are split across ≥ 2
-  scan peers with the element set partitioned and padded with decoy elements; `nTweak` re-randomised and
+  scan peers with the element set partitioned and padded with decoy elements (a peer's share depends on its
+  identity, so it is stable per wallet and per peer and changes only when the peer set changes; P4F-14);
+  `nTweak` re-randomised and
   filters reloaded on every reconnect and every 500 blocks scanned; never send the same full element set to
   two peers.
 - Pipeline: `getdata` 500 `MSG_FILTERED_BLOCK`s per batch, up to 4 batches in flight per peer, 4 scan peers.
@@ -637,7 +639,9 @@ mode back automatically.
 - Gap limit 50 (default), "deep scan" 1000. When a used address extends the window, the filter is
   extended (`filteradd` on a fresh peer) and the affected range re-scanned.
 - Missing-tx defence: after a full scan, a second peer re-scans the last 2,000 blocks with a different
-  filter partition; disagreement → warning + re-scan on a third peer.
+  filter partition; disagreement → warning + re-scan on a third peer. Outside that window, a random 10 % of
+  each scan's batches is re-requested from a different peer under a re-salted split; a missing match bans
+  the peer and re-scans the batch (probabilistic cover, P4F-14).
 
 ### 5.9 Mempool and InstantSend
 
@@ -651,6 +655,8 @@ mode back automatically.
 
 ### 5.10 Reorgs
 
+A fork is followed only after its headers are fetched from the voting peers, pass validation, and carry
+more chainwork above the fork point than ours; an empty reply is never a fork vote (P4F-11).
 On a reorg (never past a ChainLock): roll the ledger back to the fork point, mark affected txs
 "Unconfirmed", re-scan the new branch, and emit `TxChanged` for each. Coinbase/futures maturity is
 recomputed from the new heights.
@@ -663,6 +669,10 @@ recomputed from the new heights.
   we hold. For old heights we don't hold, use `blockchain.block.header(height, cp_height)` and verify the
   branch against the **header-merkle root embedded with each checkpoint** (computed by `gen-checkpoints`).
   That lets a full-history restore finish in seconds without downloading 117 MB of headers.
+- **Completeness is not proven:** a server can leave history out. After a fast restore, the other curated
+  server's `scripthash.subscribe` status hashes are compared with the first's; a mismatch raises
+  `ElectrumDisagreement` and falls back to the P2P scan; if it is unreachable the restore stands, with a
+  warning (P4F-7). TLS certificates are not verified yet (Fable 010, layer 2 deferred).
 - Oracle mode: tests (and a hidden diagnostics view) compare Electrum's view of a watch-only wallet with the
   P2P scan; disagreement is a bug or an attack and is reported.
 
@@ -670,9 +680,9 @@ recomputed from the new heights.
 
 | Attacker | Can | Cannot / mitigation |
 |---|---|---|
-| One malicious peer | Withhold txs; send junk; delay | Fake a confirmed tx (PMT + header proof); fake finality (BLS). Multi-peer scans and re-scans catch withholding. |
+| One malicious peer | Withhold txs; send junk; delay | Fake a confirmed tx (PMT + header proof); fake finality (BLS). Withholding is caught by the 2,000-block re-scan near the tip and by random re-check batches elsewhere (probabilistic outside the window, §5.8). A lone inflated tip announcement is ignored (§5.13). |
 | Eclipse (all peers hostile) | Feed a private chain with real-looking headers | Must mine every fed block at real GhostRider difficulty (we verify it), and at least 6 of them to make a tx Final. Peer diversity (≥ 2 /16s, smartnode peers), tip agreement (§5.13) and the Electrum tip cross-check (when enabled) make a full eclipse hard. Without ChainLocks this is the main residual risk: the same one Core's own wallet accepts. |
-| Electrum operator | Withhold history, lie about mempool | Can't fake confirmed txs (proofs); P2P remains source of truth. |
+| Electrum operator (or a network attacker on its path) | Withhold history, lie about mempool | Can't fake confirmed txs (proofs); omitted history is caught by the second-server status check unless both servers collude (§5.11); P2P remains source of truth. |
 | Network observer | See you use Raptoreum; correlate addresses via bloom filters | SOCKS5/Tor, high fp rate, partitioned filters. Residual risk is documented. |
 | Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; Final needs 6 confirmations (or a live 12-of-20 ChainLock). Moot while mainnet produces no IS locks. |
 
@@ -694,7 +704,10 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - **Tip agreement:** "Synced" requires ≥ `MIN_TIP_PEERS` = 3 handshaked peers on ≥ 2 distinct /16
   networks (smartnodes preferred) whose announced tips are on our best chain or within 2 blocks of it. If
   peers disagree, follow most work, raise a `Warning`, and fetch headers from 2 more peers. With Electrum
-  enabled, its tip header is one more cross-check.
+  enabled, its tip header is one more cross-check. "Most work" means headers a peer actually serves, never
+  an announced number: the download target is the highest tip announced by ≥ 2 peers on distinct /16s
+  (else the median); a lone higher announcement is ignored and its peer demoted for the run, and a full
+  round of empty replies at our tip means we are at the tip (P4F-10).
 - Coinbase/smartnode rewards still need 100 confirmations (maturity) before they can be spent.
 - Constants live in `rl-spv::params`, one table per network (`FINALITY_DEPTH = 6`, `CL_LIVE_WINDOW = 24`,
   `MIN_TIP_PEERS = 3`). Regtest tests both modes: sporks 2 and 19 on (Instant/ChainLock paths) and off
@@ -761,8 +774,11 @@ it can be confirmed.
 
 ### 6.7 Futures
 
-- Send form: recipient, amount, unlock rule — "on date/time", "after N blocks", or both ("whichever comes
-  first"); shows the **special fee from spork 22** (100 RTM today) above the miner fee with a warning.
+- Send form: recipient, amount, unlock rule — "N blocks after it confirms", "a time after it confirms", or
+  both ("whichever comes first"); Core counts both from the confirming block (`lockTime` is seconds after
+  confirmation). The CLI also takes a date and converts it to seconds from now; the GUI offers durations
+  only. Over 1 year needs an override, over 10 years a double override (P4F-1). Shows the **special fee
+  from spork 22** (100 RTM today, when the spork is active) above the miner fee with a warning.
 - Build: `nVersion 3, nType 7`, payload per §3.5 with `lockOutputIndex` = recipient output index,
   `fee` = spork 22 value, `inputsHash` over the final input set.
 - Receive: a type-7 tx paying us at `lockOutputIndex` creates a `FutureLocked` coin. Countdown =
@@ -774,7 +790,8 @@ it can be confirmed.
 - **Metadata resolver** (needed for display and for valid amounts): local cache → Electrum
   `transaction.get(assetId)` + merkle proof against our headers (verified) → explorer API (marked
   "unverified") → raw ID only. Sending an asset is **disabled until its decimals are known from a verified
-  source**.
+  source**. Electrum is asked automatically only when it is enabled; otherwise only when the user asks for
+  that asset (`asset resolve`, or a one-time sheet in the GUI) (P4F-5).
 - Send: select asset coins for the amount (and exact unique ranges for NFTs), add an asset change output to
   self, fund the miner fee with separate RTM inputs, outputs with 0 RTM. Validate amount against decimals
   locally before building.
