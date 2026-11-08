@@ -144,12 +144,44 @@ pub enum ServiceError {
     /// A service body was not the expected JSON shape (price/update check).
     #[error("malformed JSON from service: {0}")]
     BadJson(String),
+    /// The response body exceeded its per-use cap — 64 KiB for the
+    /// price/release JSON, 256 KiB for the explorer rung,
+    /// [`MAX_PREVIEW_BYTES`] for previews (P4F-9): refused by the declared
+    /// Content-Length or by the capped read, so remote data never drives
+    /// an unbounded allocation.
+    #[error("body too large: {got} bytes (limit {cap} bytes)")]
+    BodyTooLarge { got: usize, cap: usize },
+    /// The persisted fiat currency is not exactly three lowercase letters
+    /// (`^[a-z]{3}$`) — it is interpolated into the CoinGecko URL, so it
+    /// is refused before the request goes out (P4F-9).
+    #[error("invalid fiat currency: {0} (want three lowercase letters, a-z)")]
+    BadCurrency(String),
+    /// The release body's `html_url` does not point at the verified repo's
+    /// release pages ([`RELEASE_PAGE_PREFIX`]) — a spoofed API response
+    /// must not steer the release-notes link (P4F-9).
+    #[error("release URL does not point at the verified repo: {0}")]
+    BadReleaseUrl(String),
 }
 
 /// The preview size limits (PLAN §6.10 / decision 3, 11-02): at most 2 MiB
 /// and at most 2048 px per side.
 pub const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_PREVIEW_DIMENSION: u32 = 2048;
+
+/// The cap for the service JSON bodies (P4F-9): 64 KiB for the CoinGecko
+/// price and GitHub release replies — a larger body is refused (declared
+/// Content-Length or capped read) instead of buffered.
+pub const MAX_SERVICE_JSON_BODY: usize = 64 * 1024;
+
+/// The cap for the user-configured explorer rung's bodies (P4F-9): 256
+/// KiB — larger than any documented `/api/asset` reply, small enough that
+/// a hostile gateway cannot allocate arbitrarily.
+pub const MAX_EXPLORER_BODY: usize = 256 * 1024;
+
+/// The only release-page URLs the wallet surfaces (P4F-9): the verified
+/// repo's release pages (P4-B4-2 pinned `inodezRW/raptor-lite`). A
+/// spoofed `html_url` must not steer the release-notes link anywhere else.
+pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/inodezRW/raptor-lite/releases/";
 
 /// The service endpoints a [`ServiceClient`] talks to. Production uses
 /// [`Default`] (the named consts); tests point both at a local mock.
@@ -199,6 +231,11 @@ const PRICE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The update-check lifetime (decision 2: "at most once a day"): after an
 /// attempt — success or recorded failure — no new attempt for 24 h.
 const UPDATE_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The pause before the one retry when the first answer is a 429 rate
+/// limit (P4F-9): back off instead of hammering a limiter that just told
+/// us to slow down.
+const RETRY_BACKOFF_429: Duration = Duration::from_millis(250);
 
 /// Fiat price for RTM (CoinGecko simple-price; decision 1).
 #[derive(Clone, Debug, PartialEq)]
@@ -314,6 +351,22 @@ pub enum CidError {
     Invalid(String),
 }
 
+/// The persisted fiat currency, validated before use (P4F-9): exactly
+/// three lowercase letters (`^[a-z]{3}$`). It is interpolated into the
+/// CoinGecko URL, so a value such as `usd&x_cg=1` or one with spaces
+/// would change the request the server sees.
+pub fn valid_fiat_currency(c: &str) -> bool {
+    c.len() == 3 && c.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Whether a release `html_url` points at the verified repo's release
+/// pages (P4F-9): `https://github.com/<owner>/<repo>/releases/…` for the
+/// pinned repo. A spoofed API response must not steer the wallet's
+/// release-notes link to a foreign page.
+pub fn is_release_page_url(url: &str) -> bool {
+    url.starts_with(RELEASE_PAGE_PREFIX) && url.len() > RELEASE_PAGE_PREFIX.len()
+}
+
 /// Whether a release `tag` (e.g. `v1.2.0`) is strictly newer than
 /// `build_version` (e.g. `0.9.1`): dot-separated numeric components
 /// compared left to right, missing components counting as 0. A leading
@@ -340,6 +393,34 @@ pub fn release_is_newer(tag: &str, build_version: &str) -> bool {
         }
     }
     false
+}
+
+/// Read a response body to completion, refusing once it exceeds `max`
+/// (P4F-9 — one helper for every body read in the service client): a
+/// declared Content-Length above the cap is dropped before a single body
+/// byte, and a lying declaration is stopped by the capped chunked read.
+/// Buffered memory stays bounded by `max` plus one chunk.
+async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ServiceError> {
+    if let Some(len) = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        && len > max
+    {
+        return Err(ServiceError::BodyTooLarge { got: len, cap: max });
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(ServiceError::Http)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > max {
+            return Err(ServiceError::BodyTooLarge {
+                got: bytes.len(),
+                cap: max,
+            });
+        }
+    }
+    Ok(bytes)
 }
 
 /// The wallet's one outbound HTTP client (PLAN §4.2 / §6.10).
@@ -453,29 +534,56 @@ impl ServiceClient {
 
     /// A GET plus its one retry (decision 1). The request is rebuilt for
     /// the second attempt (`RequestBuilder` is not cloneable in reqwest
-    /// 0.13); the first error is reported if both attempts fail.
+    /// 0.13); the first error is reported if both attempts fail. A 429
+    /// rate limit on the first answer is met with a short backoff before
+    /// the retry (P4F-9) — the other statuses retry immediately.
     async fn send(&self, url: &str) -> Result<reqwest::Response, ServiceError> {
-        match self.attempt(url).await {
-            Ok(resp) => Ok(resp),
-            Err(first) => self.attempt(url).await.map_err(|_| first),
+        let first = match self.attempt(url).await {
+            Ok(resp) => return Ok(resp),
+            Err(e) => e,
+        };
+        let is_429 = matches!(
+            &first,
+            ServiceError::HttpStatus(s) if *s == reqwest::StatusCode::TOO_MANY_REQUESTS
+        );
+        if is_429 {
+            // A rate limit: back off before the one retry (P4F-9) so we
+            // do not hammer a limiter that just told us to slow down.
+            tokio::time::sleep(RETRY_BACKOFF_429).await;
+        }
+        self.attempt(url).await.map_err(|_| first)
+    }
+
+    /// Fetch a URL as text (P4F-9: the body is capped — 64 KiB for the
+    /// two service endpoints, 256 KiB for the explorer rung; a lying
+    /// Content-Length is stopped by the capped read). Ungated — the
+    /// service methods below apply the wallet's toggles.
+    pub async fn fetch_text(&self, url: &str) -> Result<String, ServiceError> {
+        let resp = self.send(url).await?;
+        let body = read_capped(resp, self.text_body_cap(url)).await?;
+        String::from_utf8(body)
+            .map_err(|e| ServiceError::BadJson(format!("response is not UTF-8: {e}")))
+    }
+
+    /// The body cap for a [`Self::fetch_text`] target (P4F-9): 64 KiB for
+    /// the price/release JSON endpoints, 256 KiB for everything else (the
+    /// user-configured explorer rung).
+    fn text_body_cap(&self, url: &str) -> usize {
+        if url.starts_with(self.endpoints.coingecko_simple_price.as_str())
+            || url.starts_with(self.endpoints.github_releases_latest.as_str())
+        {
+            MAX_SERVICE_JSON_BODY
+        } else {
+            MAX_EXPLORER_BODY
         }
     }
 
-    /// Fetch a URL as text. Ungated — the service methods below apply the
-    /// wallet's toggles.
-    pub async fn fetch_text(&self, url: &str) -> Result<String, ServiceError> {
-        let resp = self.send(url).await?;
-        resp.text().await.map_err(ServiceError::Http)
-    }
-
-    /// Fetch a URL as bytes (image previews, …). Ungated, like
-    /// [`Self::fetch_text`].
+    /// Fetch a URL as bytes (image previews, …) — the body is capped at
+    /// [`MAX_PREVIEW_BYTES`], like [`Self::fetch_preview`] (P4F-9).
+    /// Ungated, like [`Self::fetch_text`].
     pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, ServiceError> {
         let resp = self.send(url).await?;
-        resp.bytes()
-            .await
-            .map_err(ServiceError::Http)
-            .map(Vec::from)
+        read_capped(resp, MAX_PREVIEW_BYTES).await
     }
 
     /// Fiat price for a coin id (CoinGecko simple-price JSON body).
@@ -485,6 +593,10 @@ impl ServiceClient {
     pub async fn fiat_price(&self, coin_id: &str) -> Result<String, ServiceError> {
         if !self.settings.fiat_price {
             return Err(ServiceError::Disabled(Service::FiatPrice));
+        }
+        let currency = self.settings.fiat_currency.as_str();
+        if !valid_fiat_currency(currency) {
+            return Err(ServiceError::BadCurrency(currency.to_string()));
         }
         let url = format!(
             "{}?ids={coin_id}&vs_currencies={}",
@@ -550,6 +662,9 @@ impl ServiceClient {
     /// network side of [`Self::price`]; the raw-body form is
     /// [`Self::fiat_price`]).
     async fn coin_price(&self, coin_id: &str, currency: &str) -> Result<f64, ServiceError> {
+        if !valid_fiat_currency(currency) {
+            return Err(ServiceError::BadCurrency(currency.to_string()));
+        }
         let url = format!(
             "{}?ids={coin_id}&vs_currencies={currency}",
             self.endpoints.coingecko_simple_price
@@ -621,6 +736,11 @@ impl ServiceClient {
             .and_then(Value::as_str)
             .ok_or_else(|| ServiceError::BadJson("no html_url in the release body".into()))?
             .to_string();
+        // P4F-9: a spoofed body must not steer the release-notes link —
+        // the URL has to point at the verified repo's release pages.
+        if !is_release_page_url(&url) {
+            return Err(ServiceError::BadReleaseUrl(url));
+        }
         let newer = release_is_newer(&tag, build_version);
         Ok(UpdateInfo { tag, url, newer })
     }
@@ -640,25 +760,16 @@ impl ServiceClient {
         }
         let gateway = self.settings.ipfs_gateway.trim_end_matches('/');
         let url = format!("{gateway}/{cid}");
-        let mut resp = self.send(&url).await?;
-        // Refuse early: a declared size above the cap is dropped before
-        // reading a single body byte.
-        if let Some(len) = resp
-            .headers()
-            .get(reqwest::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok())
-            && len > MAX_PREVIEW_BYTES
-        {
-            return Err(ServiceError::ImageTooLarge(len));
-        }
-        let mut bytes: Vec<u8> = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(ServiceError::Http)? {
-            bytes.extend_from_slice(&chunk);
-            if bytes.len() > MAX_PREVIEW_BYTES {
-                return Err(ServiceError::ImageTooLarge(bytes.len()));
-            }
-        }
+        let resp = self.send(&url).await?;
+        // The shared capped read (P4F-9): a declared size above the cap
+        // is dropped before a single body byte, a lying header stops the
+        // read; the preview keeps its `ImageTooLarge` error shape.
+        let bytes = read_capped(resp, MAX_PREVIEW_BYTES)
+            .await
+            .map_err(|e| match e {
+                ServiceError::BodyTooLarge { got, .. } => ServiceError::ImageTooLarge(got),
+                other => other,
+            })?;
         let format = detect_format(&bytes).ok_or_else(|| {
             ServiceError::NotARasterImage(format!("first bytes: {}", hex_prefix(&bytes)))
         })?;

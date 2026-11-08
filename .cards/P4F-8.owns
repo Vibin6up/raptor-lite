@@ -1,0 +1,5 @@
+# P4F-8 — SOCKS5 for every command and the services client
+crates/rl-cli/src/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-cli/tests/socks5_services.rs
+.cards/P4F-8.owns

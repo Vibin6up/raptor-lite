@@ -1486,3 +1486,31 @@ async fn unresolvable_root_keeps_bare_sub_name() {
         "unresolvable root → bare sub-name"
     );
 }
+
+// ---------------------------------------------------------------------------
+// P4F-9: the explorer rung's body is capped (256 KiB)
+// ---------------------------------------------------------------------------
+
+/// An over-cap reply from the (user-configured) gateway is refused before
+/// it is buffered: the declared Content-Length alone exceeds the 256 KiB
+/// cap, so `fetch` fails as a cache-layer error (the ladder falls through)
+/// instead of allocating arbitrarily (P4F-9).
+#[tokio::test]
+async fn explorer_reply_over_the_body_cap_is_refused() {
+    // ~300 KiB reply: the declaration alone already exceeds the cap.
+    let body = format!(
+        "{{\"success\":\"true\",\"pad\":\"{}\"}}",
+        "x".repeat(300 * 1024)
+    );
+    let addr = spawn_explorer(body).await;
+    let svc = ServiceClient::new(None, Default::default()).expect("service client");
+    let ex = Explorer::new(format!("http://{addr}"), &svc);
+    let err = ex
+        .fetch(&"ab".repeat(32))
+        .await
+        .expect_err("over-cap body refused");
+    assert!(
+        err.to_string().contains("too large"),
+        "expected the body-cap refusal, got: {err}"
+    );
+}

@@ -1,0 +1,12 @@
+# P4F-9 — services: body size caps and URL checks
+crates/rl-services/src/lib.rs
+crates/rl-services/Cargo.toml
+crates/rl-services/tests/services.rs
+crates/rl-core/tests/asset_meta.rs
+.cards/P4F-9.owns
+# Predecessor card on this branch (P4F-8, same slug — its files count in
+# this card's owned-files check against main).
+.cards/P4F-8.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/socks5_services.rs
+crates/rl-core/src/api.rs
