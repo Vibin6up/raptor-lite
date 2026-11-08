@@ -30,8 +30,13 @@ use thiserror::Error;
 /// Settle window after the first `spork` arrives before the burst is
 /// considered complete: Core sends the whole burst synchronously inside the
 /// `getsporks` handler, so everything lands within milliseconds of each
-/// other — 2 s of slack is far more than inter-process latency.
-const SETTLE: Duration = Duration::from_secs(2);
+/// other. A 2 s window was already generous, and it was never actually
+/// enforced — the completion check ran only between frames, so a peer that
+/// went quiet right after the burst held the fetch out past the settle (the
+/// P4-G-F12 timed run measured ~10.5 s of "settle"). The read loop now caps
+/// its budget at this window as a hard timer, so the burst settles fast:
+/// 500 ms is a wide margin over the observed sub-millisecond burst spread.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// Why no spork messages were obtained.
 #[derive(Debug, Error)]
@@ -112,18 +117,30 @@ pub async fn fetch_sporks(
     let mut sporks = Vec::new();
     let mut first_spork: Option<Instant> = None;
     loop {
-        if started.elapsed() >= deadline {
+        let now = Instant::now();
+        let elapsed = now.duration_since(started);
+        if elapsed >= deadline {
             break;
         }
-        if let Some(first) = first_spork
-            && !sporks.is_empty()
-            && first.elapsed() >= SETTLE
-        {
-            break;
-        }
+        // P4-G-F12: Core pushes the whole spork set in one synchronous burst
+        // (the GETSPORKS handler sends every stored message back-to-back), so
+        // once the first spork has arrived the burst is done `SETTLE` later.
+        // Cap the read budget at that window — a real timer, not a check that
+        // only runs between frames — so a peer that goes quiet right after the
+        // burst does not hold the fetch out to the full deadline. Before the
+        // first spork the budget is just the remaining deadline.
+        let budget = match first_spork {
+            Some(first) => {
+                let settle_at = first + SETTLE;
+                if now >= settle_at {
+                    break;
+                }
+                std::cmp::min(deadline - elapsed, settle_at - now)
+            }
+            None => deadline - elapsed,
+        };
         let raw =
-            match tokio::time::timeout(deadline.saturating_sub(started.elapsed()), t.read_frame())
-                .await
+            match tokio::time::timeout(budget, t.read_frame()).await
             {
                 Ok(Ok(raw)) => raw,
                 Ok(Err(e)) => {

@@ -1,0 +1,5 @@
+# P4-G-F12 — live pass: don't wait out a dead peer; sporks off the restore's critical path
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/sporks/fetch.rs
+crates/rl-spv/tests/sporks.rs
+.cards/P4-G-F12.owns
