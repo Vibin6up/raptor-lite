@@ -271,6 +271,30 @@ fn rotate(head: &mut usize, len: usize) {
     *head = (*head + 1) % len;
 }
 
+/// Move each demoted endpoint to the back of the run's serve order
+/// (P4F-10, Fable F015): a lone outlier above the quorum target cannot be
+/// the tip, so it stops leading the fetch rotation for the rest of the run.
+/// The relative order of everyone else (and of the demoted peers) is kept;
+/// the pick is adjusted so it never lands on a demoted peer — a head *at*
+/// one skips over it to the next peer.
+fn demote_tipped(order: &mut Vec<Endpoint>, head: &mut usize, demoted: &[Endpoint]) {
+    for d in demoted {
+        if let Some(pos) = order.iter().position(|e| e == d) {
+            let len = order.len();
+            order.remove(pos);
+            // Keep the pick on the same peer it pointed at — or wrap to
+            // the front when the demoted peer was the pick *and* the last
+            // entry (the pick would otherwise run past the shrunk list).
+            if pos == *head && pos == len - 1 {
+                *head = 0;
+            } else if pos < *head {
+                *head -= 1;
+            }
+        }
+        order.push(d.clone());
+    }
+}
+
 /// The sync driver. `F` defaults to [`TcpSegmentFetcher`]; tests substitute a
 /// stub implementing [`SegmentFetcher`].
 pub struct SyncDriver<F: SegmentFetcher = TcpSegmentFetcher> {
@@ -690,6 +714,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             let mut got: Option<BlockHeader> = None;
             let mut attempts = 0u32;
             while got.is_none() {
+                // P4F-10 (Fable F019): the cold-start fetch honours the
+                // absolute deadline too — an unresponsive base peer must
+                // not burn its full 5 s timeout ladder past it (the
+                // download loop's check was the only one before).
+                self.check_deadline(*deadline)?;
                 let ep = order[head].clone();
                 attempts += 1;
                 let t0 = Instant::now();
@@ -757,8 +786,19 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 3. first agreement pass (target + ctx tip height) ---------
         let decision0 = self.agreement.decide(tips, local);
-        let target = decision0.target.max(local);
+        let mut target = decision0.target.max(local);
         progress.set_target(target);
+        // P4F-10 (Fable F015): a lone outlier above the quorum target is
+        // demoted for the run — it leads the rotation no further (it cannot
+        // serve headers above the quorum, so it would only burn stalls).
+        if !decision0.demoted.is_empty() {
+            eprintln!(
+                "sync: demoting {} peer(s) announcing above the quorum target {target} \
+                 (lone outlier — inflated starting_height suspected)",
+                decision0.demoted.len()
+            );
+            demote_tipped(&mut order, &mut head, &decision0.demoted);
+        }
         let ctx_tip = Self::net_tip(&decision0, tips, local);
 
         // Difficulty window: the up-to-61 stored headers ending at the local
@@ -875,6 +915,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             let mut downloaded = 0u64;
             let mut stalls = 0u32;
             let stall_cap = order.len() as u32 * 2;
+            // P4F-10 (Fable F015): peers that answered **empty** at the
+            // current cursor. Cleared on any served batch; a full rotation
+            // of them means the network is at the tip (see below).
+            let mut empty_peers: BTreeSet<String> = BTreeSet::new();
 
             while local < target {
                 self.check_deadline(*deadline)?;
@@ -921,6 +965,25 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                             );
                             rotate(&mut head, order.len());
                             stalls += 1;
+                            // P4F-10 (decision 2): a full rotation of empty
+                            // replies at the same cursor (no batch served in
+                            // between) means the network is AT the tip —
+                            // every peer has nothing beyond the local one,
+                            // so the announced target above it was inflated
+                            // (unauthenticated `starting_height`). Lower the
+                            // target to the local tip and finish the pass
+                            // normally instead of burning stalls into
+                            // NoSegment.
+                            if empty_peers.insert(ep_str(&ep)) && empty_peers.len() == order.len() {
+                                eprintln!(
+                                    "sync: full rotation of empty replies at height {local} — \
+                                     every peer is at its tip; lowering the target to the \
+                                     local tip"
+                                );
+                                target = local;
+                                progress.set_target(target);
+                                break;
+                            }
                             if stalls >= stall_cap {
                                 return Err(SyncError::NoSegment {
                                     expected: target.to_string(),
@@ -978,8 +1041,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                     // stall count (bad batches accumulate
                                     // against the cap instead — a peer that
                                     // keeps serving corrupt data cannot hold
-                                    // the run hostage in a refetch loop).
+                                    // the run hostage in a refetch loop) and
+                                    // the at-tip rotation (the cursor moved —
+                                    // the empty replies were for the old one).
                                     stalls = 0;
+                                    empty_peers.clear();
                                     audit_queued += audit_queue.len() as u64;
                                     // P4-G-F3 decision 2: the batch's
                                     // Audit-class headers stay queued here
@@ -1121,6 +1187,12 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         let decision = self.agreement.decide(tips, local);
         for w in &decision.warnings {
             eprintln!("sync: warning: {w}");
+        }
+        // P4F-10: re-apply the demotion at the run's end (the extra fetches
+        // below walk `order` — an outlier that announced above the re-decided
+        // target stays at the back for them too).
+        if !decision.demoted.is_empty() {
+            demote_tipped(&mut order, &mut head, &decision.demoted);
         }
         if decision.extra_fetch_peers > 0 {
             // §5.13: fetch headers from 2 more peers (unused ones first),
