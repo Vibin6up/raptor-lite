@@ -49,7 +49,7 @@ use rl_wallet::ledger::{Ledger, LedgerError};
 use rusqlite::{Connection, params};
 
 use crate::Address;
-use crate::api::{AssetSendRequest, CoreError, Draft, DraftId, SendRequest};
+use crate::api::{AssetSendRequest, CoreError, Draft, DraftId, LongLockOverride, SendRequest};
 use crate::broadcast::Broadcaster;
 use crate::wallet_runtime::CoreRuntime;
 
@@ -184,6 +184,25 @@ pub(crate) struct StoredDraft {
 // ---------------------------------------------------------------------------
 // 553 — draft_send
 
+/// The smallest long-lock tier (P4F-1, finding 001) covering these
+/// effective triggers (`-1` = disabled): over one year — 31 536 000 s or
+/// 262 800 blocks at the 2-minute target — needs at least `OverOneYear`;
+/// over ten years — 315 360 000 s or 2 628 000 blocks — needs
+/// `OverTenYears`. Exactly-at values stay in the lower tier.
+fn long_lock_needed(maturity: i32, lock_time: i32) -> LongLockOverride {
+    const TEN_YEARS_S: i32 = 315_360_000;
+    const TEN_YEARS_BLOCKS: i32 = 2_628_000;
+    const YEAR_S: i32 = 31_536_000;
+    const YEAR_BLOCKS: i32 = 262_800;
+    if lock_time > TEN_YEARS_S || maturity > TEN_YEARS_BLOCKS {
+        return LongLockOverride::OverTenYears;
+    }
+    if lock_time > YEAR_S || maturity > YEAR_BLOCKS {
+        return LongLockOverride::OverOneYear;
+    }
+    LongLockOverride::None
+}
+
 /// Build a spend draft (api.rs row 553). Requires an unlocked wallet (the
 /// key paths are derived from the keychain — see the module doc).
 pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
@@ -214,6 +233,35 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
                     "future send needs at least one unlock trigger (--after-blocks or --after-time)"
                         .into(),
                 ));
+            }
+            // P4F-1 (finding 003): a NEGATIVE trigger disables itself in
+            // Core — tx_verify.cpp:109 gates both on `>= 0` — so a wrapped
+            // u32 (2^31 → i32::MIN) or a negative API value would build a
+            // future with no live trigger: unspendable forever, the 100 RTM
+            // special fee paid for it. Refuse it here; `-1` on the wire
+            // stays the DISABLED marker written by `unwrap_or(-1)` below.
+            if let Some(n) = p.maturity
+                && n < 0
+            {
+                return Err(CoreError::Other(format!(
+                    "future trigger maturity is {n}: triggers are non-negative block counts (omit the flag to disable the trigger)"
+                )));
+            }
+            if let Some(n) = p.lock_time
+                && n < 0
+            {
+                return Err(CoreError::Other(format!(
+                    "future trigger lock_time is {n}: triggers are non-negative second durations (omit the flag to disable the trigger)"
+                )));
+            }
+            // P4F-1 (finding 001): long-lock tiers. Core counts both
+            // triggers from the confirming block, so a typo'd huge value
+            // locks the coins for decades; a tiered override
+            // (`LongLockOverride`) must be passed explicitly. The typed
+            // error names the tier needed.
+            let needed = long_lock_needed(p.maturity.unwrap_or(-1), p.lock_time.unwrap_or(-1));
+            if needed > p.long_lock {
+                return Err(CoreError::FutureTriggerTooLong { needed });
             }
             if p.updatable_by_destination {
                 return Err(CoreError::Other(
@@ -1085,11 +1133,16 @@ fn select_unique_by_ids(
 }
 
 /// The network's futures special fee in whole RTM — spork 22's
-/// `futures_fee_rtm`, decoded from the SPV chain store's `sporks` table
+/// `futures_fee_rtm`, read from the SPV chain store's `sporks` table
 /// (`<data_dir>/<chain>/chain.sqlite`, written by the sporks phase, PLAN
-/// §5.2 step 5). Read-only open: a missing store (no sync yet) or a
-/// missing row is `None` (the caller refuses the future send) — never a
-/// created file or a side effect (AGENTS rule 5).
+/// §5.2 step 5) and gated on the spork's active state exactly like
+/// Core's `getFutureFees` (src/future/fee.cpp:14-19): `0` while the
+/// spork is inactive (an OFF spork stores a future timestamp, never a
+/// fee — blindly decoding one would burn its low bytes), the decoded
+/// low byte while active. Read-only open: a missing store (no sync yet)
+/// or a missing row is `None` (the caller refuses the future send) —
+/// unknown is not zero — never a created file or a side effect
+/// (AGENTS rule 5).
 fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
     let db = rt
         .cfg
@@ -1104,7 +1157,7 @@ fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
             |r| r.get(0),
         )
         .ok()?;
-    Some(rl_spv::sporks::decode_special_tx_fee(value).futures_fee_rtm)
+    Some(rl_spv::sporks::special_fee_when_active(value, now_unix_secs()).futures_fee_rtm)
 }
 
 /// A scratch output/input view assembled before lifting to `ScriptView`

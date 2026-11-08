@@ -114,6 +114,7 @@ use crate::store::headers_dat;
 use crate::store::{CheckpointTable, Store};
 use crate::sync::{
     GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
+    TipAgreement,
 };
 
 /// Core's `MAX_HEADERS_RESULTS` (spec 10) — the fork-probe walk bound:
@@ -676,6 +677,10 @@ pub struct LiveNet {
     /// `None` so the next call retries. Cloned per call — the clone shares
     /// the pool, so audits outlive each pass.
     policy: Mutex<Option<PowPolicy>>,
+    /// Per-call budget for the header pass loop (P4F-10, Fable F019):
+    /// [`HEADERS_DEADLINE`] by default; tests shorten it with
+    /// [`with_headers_deadline`](Self::with_headers_deadline).
+    headers_deadline: Duration,
 }
 
 // P4-A6-2: the open scan session of the current thread (see
@@ -887,7 +892,16 @@ impl LiveNet {
             ban_hook: Arc::new(RecordedBans::default()),
             handshaken: Mutex::new(Vec::new()),
             policy: Mutex::new(None),
+            headers_deadline: HEADERS_DEADLINE,
         })
+    }
+
+    /// Override the header pass loop's per-call deadline (P4F-10, Fable F019)
+    /// for tests: production keeps the `HEADERS_DEADLINE` default. Additive —
+    /// the default [`LiveNet::new`] behaviour is unchanged.
+    pub fn with_headers_deadline(mut self, deadline: Duration) -> Self {
+        self.headers_deadline = deadline;
+        self
     }
 
     /// The persistent PoW policy, built on first use (P4-G-F2 decision 2):
@@ -1988,7 +2002,21 @@ impl LiveNet {
         results: &[(Endpoint, Option<u64>, u64)],
         store: &mut Store,
         cold_base: u64,
+        remaining: Duration,
     ) -> Result<Option<u64>, LiveError> {
+        // P4F-10 (Fable F019): the probe opens a fresh `getheaders`
+        // connection per peer (read timeout [`SEGMENT_READ_TIMEOUT`] each).
+        // With less than one read-timeout left in the pass budget, a single
+        // slow peer would swallow the rest of it, so the probe is skipped
+        // (a reorg still surfaces on the next call) and the run goes
+        // straight to the driver.
+        if remaining < SEGMENT_READ_TIMEOUT {
+            eprintln!(
+                "live: fork probe skipped ({remaining:?} left in the pass budget, \
+                 under one {SEGMENT_READ_TIMEOUT:?} read timeout)"
+            );
+            return Ok(None);
+        }
         let Some(tip) = store.dat.tip_height() else {
             return Ok(None);
         };
@@ -2122,7 +2150,7 @@ impl LiveNet {
         let mut driver = SyncDriver::new(*self.net, policy, fetcher, self.params.genesis_hash);
 
         let start = Instant::now();
-        let overall = start + HEADERS_DEADLINE;
+        let overall = start + self.headers_deadline;
         // P3-B4-10: the fork height a pass's probe followed, if any —
         // reported through `forked_at` on the returned tip.
         let mut forked_at: Option<u64> = None;
@@ -2136,8 +2164,15 @@ impl LiveNet {
             TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
 
         for pass in 1..=MAX_PASSES {
-            let remaining = overall - start;
+            // P4F-10 (Fable F019): the remaining budget must SHRINK — the
+            // old `overall - start` was the full deadline, so the loop's
+            // own exit never fired and every pass after the deadline still
+            // paid for a full handshake round. `saturating_duration_since`
+            // is zero once the deadline passes; we break out and leave via
+            // the budget exit below.
+            let remaining = overall.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                eprintln!("live: deadline reached — leaving the pass loop");
                 break;
             }
             let now = now_unix();
@@ -2169,7 +2204,6 @@ impl LiveNet {
                 return Err(LiveError::NoPeers);
             }
             last_peers = tips.len();
-            let best_announced = tips.iter().map(|t| t.height).max().unwrap_or(0);
 
             let mut store = match Store::open(&self.store_dir) {
                 Ok(s) => s,
@@ -2187,7 +2221,7 @@ impl LiveNet {
             // invalidated block). A followed fork truncates the store;
             // the sync below then resumes from the truncated tip.
             if let Some(fork) = self
-                .resolve_fork(&probe_fetcher, &results, &mut store, cold_base)
+                .resolve_fork(&probe_fetcher, &results, &mut store, cold_base, remaining)
                 .await?
             {
                 forked_at = Some(fork);
@@ -2246,7 +2280,10 @@ impl LiveNet {
                         cps_override,
                         mode,
                         resume_from,
-                        deadline: Some(start + remaining),
+                        // The absolute overall deadline (Fable F019): the
+                        // driver honours it on its own; the loop's shrinking
+                        // `remaining` only gates *starting* another pass.
+                        deadline: Some(overall),
                     },
                 )
                 .await;
@@ -2297,15 +2334,24 @@ impl LiveNet {
                 }
                 Err(e) => return Err(LiveError::Sync(e.to_string())),
             }
-            // No progress while sitting at the announced tip: caught up.
+            // No progress while sitting at the quorum target: caught up.
             // (A loopback-only cluster — one /16 — never reaches the
             // §5.13 synced verdict, so this is what stops the loop.)
             // P3-H4 (Fable F16): only regtest's exit is peer-agreed —
             // on mainnet a handful of peers' tips (possibly one) is not
             // agreement, and the tip reports `agreed: false`.
-            if cur_tip == pre_tip && cur_tip >= best_announced.saturating_sub(2) {
+            // P4F-10 (Fable F015/F018): compare against the QUORUM target,
+            // not the maximum announced — a lone liar announcing
+            // `tip + 100` must not keep the loop spinning past the tip.
+            let agreed_target = match &result {
+                Ok(report) => report.decision.target,
+                // Deadline inside the run: no report; re-derive the quorum
+                // target from the handshaken tips at the current tip.
+                Err(_) => TipAgreement::default().decide(&tips, cur_tip).target,
+            };
+            if cur_tip == pre_tip && cur_tip >= agreed_target.saturating_sub(2) {
                 eprintln!(
-                    "live: pass {pass}: no progress at {cur_tip} ({} peers, best announced {best_announced})",
+                    "live: pass {pass}: no progress at {cur_tip} ({} peers, quorum target {agreed_target})",
                     tips.len()
                 );
                 return self.tip_from(

@@ -444,10 +444,11 @@ fn send_asset(asset_id: &str, qty: &str, addr: &str) -> String {
 }
 
 /// Write a `verified` `asset_meta` row into the wallet DB (python3 + its
-/// stdlib sqlite3 — the rl-cli test crate has no rusqlite dep). Mirrors
-/// what P4-A3's resolver rung 2 writes; rung 2 needs mainnet Electrum + a
-/// header proof, which a regtest harness cannot provide. Runs only while
-/// no rl-cli process holds the DB open.
+/// stdlib sqlite3 — the rl-cli test crate has no rusqlite dep). The
+/// P4F-5 stand-in for the resolver: `sync --electrum` wires rung 2 into
+/// every held asset, but a regtest harness has no Electrum server, so the
+/// test writes the same rows the resolver would (P4-A3's rung 2 shape).
+/// Runs only while no rl-cli process holds the DB open.
 fn seed_verified_meta(dir: &str, asset_id: &str, name: &str, decimals: u8, unique: bool) {
     let db = format!("{dir}/regtest/wallets/main.sqlite");
     // The values ride argv, not the script text: the asset id and name come

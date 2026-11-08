@@ -41,6 +41,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use rl_p2p::cmd::names;
+use rl_p2p::framing::Frame;
+use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
+use rl_p2p::peer::transport::Transport;
 use rl_primitives::address::Address as PrimAddress;
 use rl_primitives::hash::Hash256;
 use rl_primitives::network::{Chain, Params as PrimParams};
@@ -51,6 +55,9 @@ use rl_spv::mempool::watch::MempoolEvent;
 use rl_spv::scan::scanner::ScanEvent;
 use rl_spv::store::Store;
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::net::TcpListener;
 
 type Json = serde_json::Value;
 
@@ -474,6 +481,109 @@ fn new_watched_address(faucet: &Node) -> (String, rl_primitives::hash::Hash160) 
         other => panic!("faucet address {addr} did not parse as P2PKH: {other:?}"),
     };
     (addr, hash)
+}
+
+// ---------------------------------------------------------------------------
+// Scripted P2P peer (the `sml_sync` pattern) — P4F-10
+// ---------------------------------------------------------------------------
+
+/// A scripted regtest P2P peer: accepts any number of connections on a
+/// fresh localhost port, completes the handshake announcing
+/// `starting_height`, then answers every `getheaders` with an EMPTY
+/// `headers` frame — nothing beyond the announced height (the Fable F015
+/// lie: an unauthenticated, inflated `starting_height`). `delay` is how
+/// long the peer stays silent on each new connection before it speaks
+/// (F019: the deadline test makes the handshake outlast the pass
+/// deadline). Runs on its own thread + runtime so it is independent of
+/// `LiveNet`'s runtime; the thread is detached and lives until the test
+/// process ends.
+struct ScriptedPeer {
+    addr: (String, u16),
+    handshakes: Arc<AtomicUsize>,
+}
+
+impl ScriptedPeer {
+    fn on(host: &str, starting_height: u32, delay: Duration) -> Self {
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&handshakes);
+        let (tx, rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
+        let host = host.to_string();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("peer runtime builds");
+            rt.block_on(async move {
+                let listener = TcpListener::bind((host, 0)).await.expect("bind loopback:0");
+                let addr = listener.local_addr().expect("local addr");
+                tx.send(addr).expect("addr channel open");
+                loop {
+                    let (stream, _) = listener.accept().await.expect("accept");
+                    let cfg = HandshakeConfig {
+                        magic: PrimParams::REGTEST.magic,
+                        starting_height: starting_height as i32,
+                        ..HandshakeConfig::new(PrimParams::REGTEST.magic)
+                    };
+                    let mut hs = Handshake::new(Transport::Direct(stream), cfg);
+                    if delay > Duration::ZERO {
+                        tokio::time::sleep(delay).await;
+                    }
+                    match hs.start(Duration::from_secs(10)).await {
+                        Ok(_info) => {
+                            let mut t = hs.into_inner();
+                            count.fetch_add(1, Ordering::SeqCst);
+                            loop {
+                                let raw = match t.read_frame().await {
+                                    Ok(r) => r,
+                                    Err(_) => break, // client closed
+                                };
+                                let f = match Frame::decode(&raw) {
+                                    Ok(f) => f,
+                                    Err(_) => continue,
+                                };
+                                match f.command.as_str() {
+                                    // The F015 lie: nothing above the
+                                    // announced height — an empty `headers`.
+                                    names::GETHEADERS => {
+                                        let frame = Frame::new(
+                                            PrimParams::REGTEST.magic,
+                                            rl_p2p::cmd::Command::new(names::HEADERS).unwrap(),
+                                            Vec::new(),
+                                        )
+                                        .unwrap();
+                                        if t.write_frame(&frame).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    // The handshake's verack is fire-and-forget
+                                    // on both sides — drain it.
+                                    names::VERACK => {}
+                                    other => eprintln!("scripted peer: unexpected {other}"),
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("scripted peer: handshake failed: {e}"),
+                    }
+                }
+            });
+        });
+        let addr = rx.recv().expect("peer bound");
+        Self {
+            addr: (addr.ip().to_string(), addr.port()),
+            handshakes,
+        }
+    }
+
+    /// Completed handshakes so far — the F019 count (one per pass).
+    /// Bind on `127.0.0.1` (the harness /16).
+    fn new(starting_height: u32, delay: Duration) -> Self {
+        Self::on("127.0.0.1", starting_height, delay)
+    }
+
+    /// Completed handshakes so far — the F019 count (one per pass).
+    fn handshake_count(&self) -> usize {
+        self.handshakes.load(Ordering::SeqCst)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1155,5 +1265,106 @@ fn live_mempool_mode_mainnet() {
         events.len(),
         elapsed.as_secs_f32(),
         seen
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P4F-10 — the header target comes from a quorum; empty replies at the tip
+// mean "synced"; the pass deadline fires.
+// ---------------------------------------------------------------------------
+
+/// Fable F015 card test: a scripted peer announces
+/// `starting_height = tip + 100` and serves nothing beyond the real tip.
+/// `sync` (the `headers()` pass loop) must reach steady state at the real
+/// tip — pre-P4F-10 the announced max was the download target, so the
+/// run stalled into `Err(NoSegment)` and never settled.
+#[test]
+fn liar_announcing_tip_plus_100_keeps_steady_state() {
+    let _lock = lock_live();
+    let Some((nodes, _mock_time)) = skip_if_no_env() else {
+        return;
+    };
+    let node_tip = height_of(&nodes[0]).unwrap_or_else(|e| panic!("oracle getblockcount: {e}"));
+    settle_tip(&nodes, node_tip);
+
+    let dir = fresh_dir();
+    let endpoints: Vec<(String, u16)> = nodes
+        .iter()
+        .map(|n| ("127.0.0.1".to_string(), n.p2p_port))
+        .collect();
+
+    // Phase 1: the honest harness cluster — sync to the real tip.
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+    let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
+    assert_eq!(tip1.height, node_tip, "phase 1 syncs to the node tip");
+
+    // Phase 2: add the liar (the `sml_sync` pattern): `starting_height`
+    // = tip + 100, every `getheaders` answered with an empty `headers`.
+    // The liar sits on a DIFFERENT /16 (127.1.0.0/16 vs the harness's
+    // 127.0.0.0/16) so the manager's per-/16 slot policy (2 peers per /16)
+    // still gives it a slot — a liar hiding inside the harness /16 behind
+    // four honest peers would never get one.
+    let liar = ScriptedPeer::on(
+        "127.1.0.1",
+        node_tip.saturating_add(100) as u32,
+        Duration::ZERO,
+    );
+    let mut eps = endpoints;
+    eps.push(liar.addr.clone());
+    let net2 = LiveNet::new(Chain::Regtest, &dir, eps)
+        .unwrap_or_else(|e| panic!("LiveNet::new (liar): {e}"));
+    let dat_len = || {
+        std::fs::metadata(dir.join("headers.dat"))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    };
+    let before = dat_len();
+    let tip2 = net2
+        .headers()
+        .unwrap_or_else(|e| panic!("headers with the liar present (F015): {e}"));
+    assert_eq!(
+        tip2.height, node_tip,
+        "steady state: the liar's inflated height must not move the tip"
+    );
+    assert_eq!(dat_len(), before, "nothing is stored past the tip");
+    assert!(liar.handshake_count() >= 1, "the liar did handshake");
+
+    // A second round on the same net stays put (steady, not flapping).
+    let tip3 = net2
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (second liar round): {e}"));
+    assert_eq!(tip3.height, node_tip, "still steady on the next pass");
+    assert_eq!(dat_len(), before, "and still nothing new stored");
+}
+
+/// Fable F019 card test: the pass loop's deadline must fire. A scripted
+/// peer that only speaks 300 ms after each connection outlasts a 100 ms
+/// pass deadline: pass 1's handshake crosses the deadline, the driver
+/// returns `Deadline`, and the loop's own exit breaks before pass 2 —
+/// the peer sees exactly ONE handshake. With the old constant
+/// `remaining`, the loop re-handshaked every peer up to
+/// `MAX_PASSES = 32` times after the deadline (the finding's repro).
+#[test]
+fn the_pass_deadline_fires_after_one_pass() {
+    let dir = fresh_dir();
+    let peer = ScriptedPeer::new(500, Duration::from_millis(300));
+    let addr = peer.addr.clone();
+    let net = LiveNet::new(Chain::Regtest, &dir, [addr].to_vec())
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
+        .with_headers_deadline(Duration::from_millis(100));
+    let t0 = Instant::now();
+    // No headers can be stored (the peer serves nothing); the result is
+    // immaterial — the handshake count is the assertion.
+    let _ = net.headers();
+    let elapsed = t0.elapsed();
+    let n = peer.handshake_count();
+    assert_eq!(
+        n, 1,
+        "exactly one handshake round before the deadline fires (pre-fix: up to 32 passes)"
+    );
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "no multi-pass tail after the deadline (took {elapsed:?})"
     );
 }

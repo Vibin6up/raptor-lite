@@ -82,6 +82,21 @@ use super::fetch::{MAX_HEADERS_RESULTS, TcpSegmentFetcher};
 use super::progress::{SyncPhase, SyncProgress};
 use super::tip_agreement::{MIN_TIP_PEERS, PeerTip, TipAgreement, TipDecision};
 
+/// P4F-18: the production audit-drain wait cap. P4-G-F2 made the drain wait
+/// zero so `synced` blocks on the tip window only — but the pool keeps
+/// hashing after the run returns only while *this* process lives: a
+/// one-shot `rl-cli sync` exits with its unsettled audits, so the
+/// persisted `pow_audited_through` mark never advanced across runs
+/// (P4F-T1 measured it: at chain 872, 24 syncs, mark stuck at 0, rows
+/// Confirmed forever in mainnet mode). Production now waits up to this
+/// cap (or less, when the run's deadline is nearer): the mainnet backlog
+/// (~6.3 k headers past the checkpoint) settles in well under the cap on
+/// this host's 30-thread pool (~680–764 hashes/s, P4F-T1's bench), so a
+/// single run converges the mark; on slower machines it lags and later
+/// runs catch up (decision 3) without ever breaking the one-shot < 15 s
+/// mainnet-ro target (worst case ≈ observed 10.1 s base + 4 s).
+const AUDIT_DRAIN_CAP: Duration = Duration::from_secs(4);
+
 /// Real GhostRider hasher wrapping `rl_ghostrider::pow_hash`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GhostRiderHasher;
@@ -269,6 +284,30 @@ fn demote(order: &mut Vec<Endpoint>, head: &mut usize) {
 /// batch — the batch is re-requested from a different peer).
 fn rotate(head: &mut usize, len: usize) {
     *head = (*head + 1) % len;
+}
+
+/// Move each demoted endpoint to the back of the run's serve order
+/// (P4F-10, Fable F015): a lone outlier above the quorum target cannot be
+/// the tip, so it stops leading the fetch rotation for the rest of the run.
+/// The relative order of everyone else (and of the demoted peers) is kept;
+/// the pick is adjusted so it never lands on a demoted peer — a head *at*
+/// one skips over it to the next peer.
+fn demote_tipped(order: &mut Vec<Endpoint>, head: &mut usize, demoted: &[Endpoint]) {
+    for d in demoted {
+        if let Some(pos) = order.iter().position(|e| e == d) {
+            let len = order.len();
+            order.remove(pos);
+            // Keep the pick on the same peer it pointed at — or wrap to
+            // the front when the demoted peer was the pick *and* the last
+            // entry (the pick would otherwise run past the shrunk list).
+            if pos == *head && pos == len - 1 {
+                *head = 0;
+            } else if pos < *head {
+                *head -= 1;
+            }
+        }
+        order.push(d.clone());
+    }
 }
 
 /// The sync driver. `F` defaults to [`TcpSegmentFetcher`]; tests substitute a
@@ -690,6 +729,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             let mut got: Option<BlockHeader> = None;
             let mut attempts = 0u32;
             while got.is_none() {
+                // P4F-10 (Fable F019): the cold-start fetch honours the
+                // absolute deadline too — an unresponsive base peer must
+                // not burn its full 5 s timeout ladder past it (the
+                // download loop's check was the only one before).
+                self.check_deadline(*deadline)?;
                 let ep = order[head].clone();
                 attempts += 1;
                 let t0 = Instant::now();
@@ -757,8 +801,19 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 3. first agreement pass (target + ctx tip height) ---------
         let decision0 = self.agreement.decide(tips, local);
-        let target = decision0.target.max(local);
+        let mut target = decision0.target.max(local);
         progress.set_target(target);
+        // P4F-10 (Fable F015): a lone outlier above the quorum target is
+        // demoted for the run — it leads the rotation no further (it cannot
+        // serve headers above the quorum, so it would only burn stalls).
+        if !decision0.demoted.is_empty() {
+            eprintln!(
+                "sync: demoting {} peer(s) announcing above the quorum target {target} \
+                 (lone outlier — inflated starting_height suspected)",
+                decision0.demoted.len()
+            );
+            demote_tipped(&mut order, &mut head, &decision0.demoted);
+        }
         let ctx_tip = Self::net_tip(&decision0, tips, local);
 
         // Difficulty window: the up-to-61 stored headers ending at the local
@@ -808,23 +863,34 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // stays idle during the run, so it no longer slows the synchronous
         // tip-window gate (ADR-0002).
         let mut deferred: Vec<AuditItem> = Vec::new();
-        // ---- 3b. stale-audit requeue (P3-H3, Fable F15 part 2) ----------
+        // ---- 3b. stale-audit requeue (P3-H3, Fable F15 part 2; P4F-18) ---
         // A previous run's drain may have left Audit-class headers
         // unfinished: its persisted mark (meta `pow_audited_through`) sits
         // below the lowest of them. Re-audit every stored header above the
         // mark that the pool does not already hold (P3-H3-F1) — at or
         // below the store base nothing is stored, and at or below the
         // newest checkpoint the coverage is the checkpoint table's job
-        // (never unverified). The drain below settles them (or times out
-        // again, leaving the mark put); a failure among them rolls back
-        // exactly like the drain's (below).
-        let mark = get_meta(store.db(), "pow_audited_through")
+        // (never unverified). P4F-18 (decision 2): the run's tip window is
+        // excluded from the requeue — its headers passed the synchronous
+        // gate when they were stored (`classify`: height > ctx_tip −
+        // tip_window), so re-auditing them is pure duplicate work (P4F-T1
+        // measured it: at chain 872, 153..872 re-audited on every pass).
+        // The drain below settles what is queued (or times out, leaving
+        // the mark put); a failure among them rolls back exactly like the
+        // drain's (below).
+        let old_mark = get_meta(store.db(), "pow_audited_through")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
-        let lo = mark
+        let lo = old_mark
             .max(self.params.newest_checkpoint_height)
             .max(store.dat.base_height());
-        if lo < local {
+        // Highest height the tip window does NOT cover: `classify` calls
+        // a header TipWindow (gated synchronously, never audited) when
+        // `height > ctx_tip − tip_window`, so only heights ≤ this bound
+        // can still need a background audit.
+        let window_hi = ctx_tip.saturating_sub(self.params.tip_window);
+        let upper = local.min(window_hi);
+        if lo < upper {
             // P3-H3-R note 2 (P3-H3-F1): a previous pass's timed-out drain
             // may have left headers still settling in the pool. The pool
             // dedups by batch id only, so fresh ids for the same heights
@@ -834,7 +900,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             let live: BTreeSet<u64> = self.policy.live_heights().into_iter().collect();
             let mut requeue: Vec<AuditItem> = Vec::new();
             let mut skipped_live = 0usize;
-            for h in (lo + 1)..=local {
+            for h in (lo + 1)..=upper {
                 if live.contains(&h) {
                     skipped_live += 1;
                     continue; // still settling in the pool from an earlier pass
@@ -864,7 +930,8 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 deferred.extend(requeue);
                 eprintln!(
                     "sync: requeuing {n} stored header(s) above the audited mark \
-                     ({mark}) for background PoW ({} still live in the pool, skipped)",
+                     ({old_mark}) below the tip window (≤ {upper}) for background PoW \
+                     ({} still live in the pool, skipped)",
                     skipped_live
                 );
             }
@@ -875,6 +942,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             let mut downloaded = 0u64;
             let mut stalls = 0u32;
             let stall_cap = order.len() as u32 * 2;
+            // P4F-10 (Fable F015): peers that answered **empty** at the
+            // current cursor. Cleared on any served batch; a full rotation
+            // of them means the network is at the tip (see below).
+            let mut empty_peers: BTreeSet<String> = BTreeSet::new();
 
             while local < target {
                 self.check_deadline(*deadline)?;
@@ -921,6 +992,25 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                             );
                             rotate(&mut head, order.len());
                             stalls += 1;
+                            // P4F-10 (decision 2): a full rotation of empty
+                            // replies at the same cursor (no batch served in
+                            // between) means the network is AT the tip —
+                            // every peer has nothing beyond the local one,
+                            // so the announced target above it was inflated
+                            // (unauthenticated `starting_height`). Lower the
+                            // target to the local tip and finish the pass
+                            // normally instead of burning stalls into
+                            // NoSegment.
+                            if empty_peers.insert(ep_str(&ep)) && empty_peers.len() == order.len() {
+                                eprintln!(
+                                    "sync: full rotation of empty replies at height {local} — \
+                                     every peer is at its tip; lowering the target to the \
+                                     local tip"
+                                );
+                                target = local;
+                                progress.set_target(target);
+                                break;
+                            }
                             if stalls >= stall_cap {
                                 return Err(SyncError::NoSegment {
                                     expected: target.to_string(),
@@ -978,8 +1068,11 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                     // stall count (bad batches accumulate
                                     // against the cap instead — a peer that
                                     // keeps serving corrupt data cannot hold
-                                    // the run hostage in a refetch loop).
+                                    // the run hostage in a refetch loop) and
+                                    // the at-tip rotation (the cursor moved —
+                                    // the empty replies were for the old one).
                                     stalls = 0;
+                                    empty_peers.clear();
                                     audit_queued += audit_queue.len() as u64;
                                     // P4-G-F3 decision 2: the batch's
                                     // Audit-class headers stay queued here
@@ -1055,22 +1148,46 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 5. audit drain --------------------------------------------
         progress.transition_to(SyncPhase::AuditDrain);
-        // P4-G-F2: production waits **no** time here. "synced" blocks on
-        // the tip window only (PLAN §5.5 row 3, ADR-0002): the rest keeps
-        // hashing in the pool, which outlives this run (the caller holds
-        // the policy — `LiveNet` across a wallet's steady rounds,
-        // `sync_probe` across its passes). Every later run collects what
-        // settled, advances the persisted `pow_audited_through` mark (step
-        // 7) and rolls back + bans on a failure (A5-1-ER F3, P3-H2).
-        // `with_drain_floor` is the test seam: a set wait lets a test's
-        // drain wait (bounded) for its pool to settle.
+        // P4F-18: production waits a **bounded** time here (P4-G-F2 made
+        // it zero). The pool keeps hashing after the run returns only
+        // while this process lives — a one-shot `rl-cli sync` exits with
+        // its unsettled audits, so the persisted mark never advanced
+        // across runs (P4F-T1: at chain 872, 24 syncs, mark stuck at 0,
+        // rows Confirmed forever in mainnet mode). The bounded cap lets
+        // the backlog settle within the run, and later runs requeue any
+        // residue (step 3b) and ratchet `pow_audited_through` forward
+        // (decision 1) — while keeping one-shot syncs under mainnet-ro's
+        // 15 s target (see `AUDIT_DRAIN_CAP`). "synced" still blocks on
+        // the tip window only (PLAN §5.5 row 3, ADR-0002): the wait is
+        // after the gate and after `decision0`; it delays the run's
+        // return, never its verdict. In a long-lived caller (`LiveNet`
+        // steady rounds, `sync_probe` passes) the pool keeps hashing
+        // between runs as before; every later run collects what settled
+        // and rolls back + bans on a failure (A5-1-ER F3, P3-H2).
+        // `with_drain_floor` is the test seam: a set floor overrides the
+        // cap (a test's drain waits exactly its floor for its pool to
+        // settle).
         let drain_started = Instant::now();
-        if let Some(deadline) = self.drain_floor {
-            self.policy.wait_idle(Some(deadline));
-        }
+        let drain_budget = match self.drain_floor {
+            Some(floor) => floor,
+            None => match deadline {
+                Some(d) => d
+                    .saturating_duration_since(Instant::now())
+                    .min(AUDIT_DRAIN_CAP),
+                None => AUDIT_DRAIN_CAP,
+            },
+        };
+        self.policy.wait_idle(Some(drain_budget));
         let mut audit_failures = 0u64;
         let mut audit_passed = 0u64;
         let mut lowest_failed: Option<u64> = None;
+        // P4F-18: heights whose background audit settled with a pass this
+        // run — step 7 extends the verified prefix over them (the mark
+        // ratchet). Outcomes carry their own heights (P4F-18), so a
+        // previous pass's batch settling in this one counts too: every
+        // settled height above the persisted mark is either counted here
+        // or requeued by step 3b — nothing verified is lost.
+        let mut settled_passed: BTreeSet<u64> = BTreeSet::new();
         for outcome in self.policy.collect() {
             // The policy's ban hook has already fired per failed header (the
             // serving peer is out of the next pass' pool). A failed header is
@@ -1080,6 +1197,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             // would resume from the stored tip (the ban stops the peer, not
             // the data — A5-1-ER F3).
             audit_passed += outcome.passed as u64;
+            settled_passed.extend(outcome.passed_heights);
             for f in &outcome.failures {
                 audit_failures += 1;
                 lowest_failed = Some(lowest_failed.map_or(f.height, |m| m.min(f.height)));
@@ -1121,6 +1239,12 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         let decision = self.agreement.decide(tips, local);
         for w in &decision.warnings {
             eprintln!("sync: warning: {w}");
+        }
+        // P4F-10: re-apply the demotion at the run's end (the extra fetches
+        // below walk `order` — an outlier that announced above the re-decided
+        // target stays at the back for them too).
+        if !decision.demoted.is_empty() {
+            demote_tipped(&mut order, &mut head, &decision.demoted);
         }
         if decision.extra_fetch_peers > 0 {
             // §5.13: fetch headers from 2 more peers (unused ones first),
@@ -1185,21 +1309,37 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         }
 
         // ---- 7. finish ----------------------------------------------------
-        // Honest `pow_verified_through` (P3-H3, Fable F15 part 2): the
-        // highest stored height whose whole prefix is PoW-verified. A
-        // stored header counts as verified once it passed the synchronous
-        // tip-window gate, once its background audit settled, or while it
-        // sits at or below the newest checkpoint. Audits the drain left
-        // unfinished (plus the §5.13 extras' unsettled ones) pin the mark
-        // below their lowest height; the next run requeues them (step 3b)
-        // and the mark advances. Persisted in the store's meta so it
-        // survives the process (`tip_from` reports it to the ledger).
-        let mut mark = match self.policy.lowest_pending_height() {
-            Some(lowest) => lowest.saturating_sub(1).min(local),
-            None => local,
-        };
-        if mark < local.min(self.params.newest_checkpoint_height) {
-            mark = local.min(self.params.newest_checkpoint_height);
+        // Honest `pow_verified_through` (P3-H3, Fable F15 part 2; P4F-18
+        // ratchet): the highest stored height whose whole prefix is
+        // PoW-verified. A stored height counts as verified once it passed
+        // the synchronous tip-window gate when it was stored, once its
+        // background audit settled, or while it sits at or below the
+        // newest checkpoint. P4F-18 (decision 1): the mark **ratchets** —
+        // it starts at the persisted mark (everything ≤ it is verified by
+        // invariant) and extends over this run's settled audits (from the
+        // drain above) and the current tip window (its headers were gated
+        // at storage). It never passes an unfinished or failed audit: a
+        // failure already rolled the store back below it (so the scan is
+        // bounded by the new tip), and any height still live in the pool
+        // stops the scan — the next run requeues the gap (step 3b) and the
+        // mark catches up. Persisted in the store's meta so it survives
+        // the process (`tip_from` reports it to the ledger).
+        let window_lo = local
+            .saturating_add(1)
+            .saturating_sub(self.params.tip_window);
+        let live_now: BTreeSet<u64> = self.policy.live_heights().into_iter().collect();
+        let mut mark = old_mark
+            .max(self.params.newest_checkpoint_height)
+            .max(store.dat.base_height())
+            .min(local);
+        while mark < local {
+            let k = mark + 1;
+            let verified =
+                settled_passed.contains(&k) || (k >= window_lo && !live_now.contains(&k));
+            if !verified {
+                break; // unfinished audit (or a reorg gap) below the window
+            }
+            mark = k;
         }
         set_meta(store.db(), "pow_audited_through", &mark.to_string())
             .map_err(|e| SyncError::Store(e.to_string()))?;

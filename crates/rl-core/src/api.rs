@@ -91,6 +91,12 @@ pub enum CoreError {
     Service(String),
     /// I/O failure (data dir, DB, network).
     Io(String),
+    /// A future unlock trigger exceeds the duration its `long_lock`
+    /// override tier allows (P4F-1); the message names the tier needed.
+    FutureTriggerTooLong {
+        /// The smallest tier that covers the requested triggers.
+        needed: LongLockOverride,
+    },
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -115,6 +121,19 @@ impl std::fmt::Display for CoreError {
             CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),
             CoreError::Service(msg) => write!(f, "service error: {msg}"),
             CoreError::Io(msg) => write!(f, "I/O error: {msg}"),
+            CoreError::FutureTriggerTooLong { needed } => match needed {
+                LongLockOverride::OverOneYear => write!(
+                    f,
+                    "future unlock trigger exceeds one year; pass long_lock >= LongLockOverride::OverOneYear (CLI: --allow-long-lock)"
+                ),
+                LongLockOverride::OverTenYears => write!(
+                    f,
+                    "future unlock trigger exceeds ten years; pass long_lock >= LongLockOverride::OverTenYears (CLI: --allow-long-lock --allow-very-long-lock)"
+                ),
+                LongLockOverride::None => {
+                    write!(f, "future unlock trigger exceeds the allowed duration")
+                }
+            },
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -400,6 +419,28 @@ pub struct FutureLock {
 // ---------------------------------------------------------------------------
 // spending values (build → review → confirm)
 
+/// The long-lock tier a future request is allowed to reach (P4F-1).
+///
+/// Core's `lockTime`/`maturity` are i32 DURATIONS counted from the
+/// confirming block's time (`tx_verify.cpp:109-111`), so a typo'd huge
+/// value locks the coins for decades. `draft_send` therefore refuses a
+/// trigger beyond one year unless the request carries the matching tier:
+/// over one year needs at least `OverOneYear`, over ten years
+/// `OverTenYears`. The tiers stack (the ten-year tier implies the
+/// one-year tier — see `LongLockOverride: Ord`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LongLockOverride {
+    /// (default) every trigger must fit within one year
+    /// (31 536 000 s / 262 800 blocks at the 2-minute target).
+    #[default]
+    None,
+    /// Triggers up to ten years (315 360 000 s / 2 628 000 blocks) are
+    /// allowed.
+    OverOneYear,
+    /// Triggers up to the i32 maximum are allowed.
+    OverTenYears,
+}
+
 /// Fee/trigger parameters for an optional future in a send (§6.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FutureParams {
@@ -407,6 +448,10 @@ pub struct FutureParams {
     pub maturity: Option<i32>,
     /// Seconds lock-time trigger (`None` disables).
     pub lock_time: Option<i32>,
+    /// Long-lock tier for triggers beyond a year (P4F-1): `None` keeps
+    /// the one-year ceiling; over one year needs at least `OverOneYear`,
+    /// over ten years `OverTenYears`.
+    pub long_lock: LongLockOverride,
     /// Allow the destination to update the future.
     pub updatable_by_destination: bool,
 }

@@ -11,25 +11,42 @@
 //! - the cache (migration 4) survives a restart, and a cached row
 //!   short-circuits the ladder without a request;
 //! - writes are rank-monotone (`verified` > `unverified` > `raw`);
-//! - `Core::asset_meta_source` reads the cache for P4-B3-2's refusal.
+//! - `Core::asset_meta_source` reads the cache for P4-B3-2's refusal;
+//! - P4F-5: the sync-side step (`SpvRuntime::resolve_held_assets`) takes an
+//!   empty table to a `Verified` row for every held asset (the wiring the
+//!   send gate needs), derives the height from the first output's
+//!   `get_history` when none is supplied, stores sub-assets as `ROOT|sub`
+//!   (finding 008), and stays silent toward Electrum when it is off.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use rl_core::api::{Core, CoreConfig, CreateWallet, SecretString};
+use rl_core::api::{Core, CoreConfig, CreateWallet, Event, SecretString};
 use rl_core::asset_meta::{CachedMeta, Explorer, cache_get, cache_upsert, resolve};
-use rl_core::{Chain, MetaSource};
+use rl_core::spv::{
+    ClPhase, ElectrumConfig, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime,
+    SpvSide,
+};
+use rl_core::{Chain, MetaSource, Params};
 use rl_electrum::{
     CheckpointAnchor, ElectrumClient, Endpoint, HeldHeaders, raw_tx_id, verify_raw_tx_id,
 };
-use rl_primitives::block::BlockHeader;
-use rl_primitives::hash::Hash256;
+use rl_primitives::address::Address;
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::encoding::Decodable;
+use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::merkle_root;
 use rl_primitives::tx::AssetMeta;
 use rl_services::ServiceClient;
+use rl_spv::bloom::policy::WatchSet;
+use rl_spv::store::Store as ChainStore;
 use rl_store::WalletDb;
+use rl_wallet::ledger::{Ledger, LedgerEvent};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -269,6 +286,83 @@ fn plain_raw() -> Vec<u8> {
     raw
 }
 
+/// A NewAsset raw with the FULL `CNewAssetTx` tail (Core serialization
+/// order, after the head and referenceHash): fee u16, type u8,
+/// targetAddress (20 B), issueFrequency u8, amount i64 LE, ownerAddress
+/// (20 B), collateralAddress (20 B), `isRoot` u8 — and, when `is_root` is
+/// false, the root id varstr (finding 008). `output` adds one zero-value
+/// output whose script gives `derive_height`'s `get_history` a scripthash
+/// to query.
+#[allow(clippy::too_many_arguments)] // the full CNewAssetTx tail, Core field order
+fn new_asset_tail_raw(
+    name: &str,
+    decimals: u8,
+    unique: bool,
+    reference_hash: &str,
+    amount: i64,
+    is_root: bool,
+    root_id: Option<&str>,
+    output: Option<Vec<u8>>,
+) -> Vec<u8> {
+    let mut ep = Vec::new();
+    ep.extend_from_slice(&1u16.to_le_bytes()); // CNewAssetTx version
+    assert!(name.len() < 0xfd, "fixture name stays a 1-byte varstr");
+    ep.push(name.len() as u8);
+    ep.extend_from_slice(name.as_bytes());
+    ep.push(1); // updatable
+    ep.push(u8::from(unique));
+    ep.extend_from_slice(&0u16.to_le_bytes()); // maxMintCount
+    ep.push(decimals);
+    assert!(
+        reference_hash.len() < 0xfd,
+        "fixture referenceHash stays a 1-byte varstr"
+    );
+    ep.push(reference_hash.len() as u8);
+    ep.extend_from_slice(reference_hash.as_bytes());
+    // The tail (CNewAssetTx order): fee, type, target, frequency, amount,
+    // owner, collateral, isRoot [, rootId].
+    ep.extend_from_slice(&0u16.to_le_bytes()); // fee
+    ep.push(0); // type
+    ep.extend_from_slice(&[0u8; 20]); // targetAddress
+    ep.push(0); // issueFrequency
+    ep.extend_from_slice(&amount.to_le_bytes()); // amount (base units)
+    ep.extend_from_slice(&[0u8; 20]); // ownerAddress
+    ep.extend_from_slice(&[0u8; 20]); // collateralAddress
+    ep.push(u8::from(is_root)); // isRoot
+    if let Some(root_id) = root_id {
+        assert!(root_id.len() < 0xfd, "fixture rootId stays a 1-byte varstr");
+        ep.push(root_id.len() as u8);
+        ep.extend_from_slice(root_id.as_bytes());
+    }
+
+    let n_out = output.is_some() as u8;
+    let mut raw = Vec::new();
+    // n32bitVersion packs nVersion (low 16) | nType (high 16) into ONE u32.
+    let n32 = 3u32 | (8u32 << 16);
+    raw.extend_from_slice(&n32.to_le_bytes());
+    raw.push(0); // 0 inputs
+    raw.push(n_out); // outputs
+    if let Some(script) = &output {
+        raw.extend_from_slice(&0i64.to_le_bytes()); // value (asset txs pay 0 RTM)
+        assert!(script.len() < 0xfd, "fixture script stays a 1-byte varint");
+        raw.push(script.len() as u8);
+        raw.extend_from_slice(script);
+    }
+    raw.extend_from_slice(&0u32.to_le_bytes()); // nLockTime
+    assert!(ep.len() < 0xfd, "fixture payload stays a 1-byte varint");
+    raw.push(ep.len() as u8); // vExtraPayload length
+    raw.extend_from_slice(&ep);
+    raw
+}
+
+/// One output's script for `derive_height` (a P2PKH paying a fixed hash).
+fn derive_output_script() -> Vec<u8> {
+    let mut s = vec![0x76, 0xa9, 0x14];
+    s.extend_from_slice(&[0x77u8; 20]);
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
 /// One NewAsset under test: raw bytes whose sha256d IS the asset id,
 /// placed in a 4-leaf fake block tree (txid at position 2) with the
 /// header held at height 5.
@@ -307,6 +401,64 @@ fn fixture(name: &str, decimals: u8, unique: bool, reference_hash: &str) -> Fixt
     }
 }
 
+/// P4F-5 fixture: a NewAsset with the full tail (isRoot/rootId) and one
+/// output, in a 4-leaf tree (txid at position 1) with the header held at
+/// height 5 — for the direct-`resolve` tests (the on-disk SpvRuntime
+/// tests build the same tree into a real [`Store`]).
+struct TailFixture {
+    raw: Vec<u8>,
+    id_hex: String,
+    store: Store,
+    anchor: CheckpointAnchor,
+    height: u64,
+    branch: Vec<Hash256>,
+    /// The fake block's merkle root (for the on-disk header store).
+    root: Hash256,
+}
+
+fn tail_fixture(
+    name: &str,
+    decimals: u8,
+    unique: bool,
+    reference_hash: &str,
+    is_root: bool,
+    root_id: Option<&str>,
+) -> TailFixture {
+    let raw = new_asset_tail_raw(
+        name,
+        decimals,
+        unique,
+        reference_hash,
+        100,
+        is_root,
+        root_id,
+        Some(derive_output_script()),
+    );
+    let txid = raw_tx_id(&raw);
+    let leaves = [h(1), txid, h(3), h(4)];
+    let branch = branch_for(&leaves, 1);
+    let root = merkle_root(&leaves);
+    let height = 5u64;
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(height, header_with(root));
+    TailFixture {
+        raw,
+        id_hex: txid.to_display_hex(),
+        store,
+        anchor: CheckpointAnchor {
+            height: 100,
+            root: h(99),
+        },
+        height,
+        branch,
+        root,
+    }
+}
+
 fn merkle_reply(id: u64, block_height: u64, pos: u64, merkle: &[Hash256]) -> String {
     json!({
         "id": id,
@@ -315,6 +467,16 @@ fn merkle_reply(id: u64, block_height: u64, pos: u64, merkle: &[Hash256]) -> Str
             "pos": pos,
             "merkle": merkle.iter().map(|m| m.to_display_hex()).collect::<Vec<_>>(),
         },
+    })
+    .to_string()
+}
+
+/// A `scripthash.get_history` reply: one mined entry for `txid_hex` at
+/// `height` (display hex — the decoder reverses it into wire bytes).
+fn history_reply(id: u64, txid_hex: &str, height: u64) -> String {
+    json!({
+        "id": id,
+        "result": [{ "tx_hash": txid_hex, "height": height }],
     })
     .to_string()
 }
@@ -465,15 +627,17 @@ async fn tampered_proof_without_explorer_falls_to_raw() {
     assert!(res.meta.meta().is_none());
 }
 
-/// Rung 2 is skipped without the creating tx's block height (the filtered
-/// ElectrumX protocol has no tx→height lookup, so the caller supplies it).
-/// Even with valid proven replies available, `height = None` means NO
-/// electrum request is sent and the ladder falls through to the configured
-/// explorer (`unverified`).
+/// Rung 2 without a caller-supplied height: the raw tx is fetched (so
+/// the head can be decoded) and the height is derived from the first
+/// output's `get_history` — a tx with NO outputs has nothing to look up,
+/// so rung 2 stops after that ONE request and the ladder falls through
+/// to the configured explorer (`unverified`).
 #[tokio::test]
-async fn rung2_skipped_when_height_is_none() {
+async fn rung2_fetches_raw_then_skips_when_no_outputs() {
     let f = fixture("TESTCOIN", 4, true, "QmTestRef");
-    // Valid proven replies WOULD yield `verified` if rung 2 ran.
+    // Valid proven replies WOULD yield `verified` if rung 2 ran to its
+    // proof — but the fixture tx has no outputs, so it stops after the
+    // raw fetch.
     let (mut client, mut rx) = client_with(replies_ok(&f)).await;
     let addr = spawn_explorer(explorer_body("TESTCOIN", 4, true, "QmTestRef")).await;
     let svc = ServiceClient::new(None, Default::default()).expect("service client");
@@ -486,17 +650,19 @@ async fn rung2_skipped_when_height_is_none() {
         Some(&f.store),
         &f.anchor,
         Some(&ex),
-        None, // no height → rung 2 must be skipped
+        None, // no height, no outputs → rung 2 stops after the raw fetch
         &f.id_hex,
     )
     .await
     .expect("resolves");
 
-    // No electrum request was sent at all — rung 2 bailed before any call.
-    assert!(
-        rx.try_recv().is_err(),
-        "rung 2 must not reach Electrum without a height"
-    );
+    // Exactly one request left: the raw fetch. No history (no outputs),
+    // no merkle (no height).
+    let r1 = take_request(&mut rx).await;
+    assert_eq!(r1["method"], "blockchain.transaction.get");
+    tokio::time::timeout(Duration::from_millis(300), rx.recv())
+        .await
+        .expect_err("only the raw fetch may leave the process");
     // Fell through to the configured explorer (rung 3).
     assert!(!res.from_cache);
     assert_eq!(res.meta.source, MetaSource::Unverified);
@@ -790,6 +956,535 @@ async fn asset_meta_source_reads_the_cache() {
     // feed the ladder for assets actually held).
     assert!(core.assets().await.is_empty());
     core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P4F-5 — the sync-side wiring: `SpvRuntime::resolve_held_assets` takes an
+// empty `asset_meta` table to `Verified` rows for every held asset (the
+// precondition `draft_asset_send`'s verified-only gate reads), the height
+// falls out of the first output's `get_history`, sub-assets store
+// `ROOT|sub` (finding 008), and Electrum off means zero connections.
+// ---------------------------------------------------------------------------
+
+/// The rung-2 replies for one held asset, in the order the step sends
+/// them (height `None` → derive): raw, first-output history, merkle at
+/// the derived height, raw re-fetch.
+fn step_replies(f: &TailFixture) -> Vec<String> {
+    vec![
+        raw_reply(1, &f.raw),
+        history_reply(2, &f.id_hex, f.height),
+        merkle_reply(3, f.height, 1, &f.branch),
+        raw_reply(4, &f.raw),
+    ]
+}
+
+/// A side whose phases are all no-ops (the unit-test NullSide shape): the
+/// resolve step never drives phases.
+struct NullSide;
+
+impl SpvSide for NullSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: 5,
+            hash: h(5),
+            pow_verified_through: 5,
+            forked_at: None,
+            peers: 0,
+            agreed: true,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: None,
+            live: false,
+        })
+    }
+
+    fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+        Ok(ScanPhase {
+            scanned: 0,
+            events: Vec::new(),
+            withheld: Vec::new(),
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        Ok(())
+    }
+}
+
+/// A disposable on-disk `Store` (base 0) with headers 0..=`top`; the
+/// header at `root_height` carries merkle root `root`, so a proof checked
+/// at that height binds to this store.
+fn disk_store(tag: &str, root: Hash256, top: u64, root_height: u64) -> PathBuf {
+    let dir = fresh_dir(tag).join("headers");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        let mut store = ChainStore::open_cold(&dir, 0).expect("cold open");
+        let mut prev = BlockHash::ZERO;
+        for h in 0..=top {
+            let header = BlockHeader {
+                version: 4,
+                prev_block: prev,
+                merkle_root: if h == root_height {
+                    root
+                } else {
+                    Hash256::of(&(h + 1).to_le_bytes())
+                },
+                time: 1_700_000_000,
+                bits: 0x2000_1fff,
+                nonce: h as u32,
+            };
+            store.append(&header).expect("append links");
+            prev = header.hash();
+        }
+        store.close().expect("chain flushes");
+    }
+    dir
+}
+
+/// A full P2PKH script (`76 a9 14 <20> 88 ac`).
+fn p2pkh_script(h: [u8; 20]) -> Vec<u8> {
+    let mut s = vec![0x76, 0xa9, 0x14];
+    s.extend_from_slice(&h);
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
+fn p2pkh_addr(h: [u8; 20]) -> String {
+    Address::p2pkh(Hash160::from_stored(h)).display(&Params::REGTEST)
+}
+
+/// An asset-transfer output script paying `h` a fungible amount of
+/// `asset_id` (spec 06: `rtm` marker, varstr id, 1-byte `is_unique`,
+/// 8-byte LE `nAmount`) — short push when ≤ 75 bytes, OP_PUSHDATA1
+/// otherwise (the 64-hex id makes the message 77 bytes).
+fn asset_script(h: [u8; 20], asset_id: &str, n_coins: u64) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"rtm");
+    msg.push(asset_id.len() as u8);
+    msg.extend_from_slice(asset_id.as_bytes());
+    msg.push(0); // is_unique
+    msg.extend_from_slice(&(n_coins as i64 * 100_000_000).to_le_bytes()); // nAmount
+    let mut s = p2pkh_script(h);
+    s.push(0xBC); // OP_ASSET_ID
+    if msg.len() <= 75 {
+        s.push(msg.len() as u8);
+    } else {
+        s.push(0xBD); // OP_PUSHDATA1
+        s.push(msg.len() as u8);
+    }
+    s.extend_from_slice(&msg);
+    s.push(0x75); // OP_DROP
+    s
+}
+
+/// A single-output tx paying one asset coin (0 RTM) to `script`.
+fn asset_tx(script: &[u8]) -> rl_primitives::tx::RawTx {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&1u32.to_le_bytes()); // version 1, type 0
+    raw.push(1); // one input
+    raw.extend_from_slice(&[0xAAu8; 32]); // prev txid
+    raw.extend_from_slice(&0u32.to_le_bytes()); // vout 0
+    raw.push(0); // empty scriptSig
+    raw.extend_from_slice(&0xFFFFFFFFu32.to_le_bytes()); // sequence
+    raw.push(1); // one output
+    raw.extend_from_slice(&0i64.to_le_bytes()); // value
+    raw.push(script.len() as u8);
+    raw.extend_from_slice(script);
+    raw.extend_from_slice(&0u32.to_le_bytes()); // nLockTime
+    let tx: rl_primitives::tx::RawTx =
+        rl_primitives::tx::RawTx::decode(&mut rl_primitives::encoding::Decoder::new(&raw))
+            .expect("decodes");
+    tx
+}
+
+/// A regtest wallet holding ONE confirmed, selectable asset coin of
+/// `asset_id` (seen by 2 peers, mined at `height`): its external address
+/// receives the coin, so the ledger credits it. Returns the ledger and
+/// the db path (the resolver's cache file).
+fn wallet_with_asset_coin(tag: &str, asset_id: &str, height: u64) -> (Ledger, PathBuf) {
+    let dir = fresh_dir(tag);
+    let path = dir.join("wallet.sqlite");
+    let ext = [0x51u8; 20];
+    let chg = [0x52u8; 20];
+    let mut l = Ledger::create(&path, Params::REGTEST).unwrap();
+    let conn = l.db().conn();
+    conn.execute(
+        "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+        rusqlite::params![p2pkh_addr(ext)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 1, 0, ?1)",
+        rusqlite::params![p2pkh_addr(chg)],
+    )
+    .unwrap();
+    let tx = asset_tx(&asset_script(ext, asset_id, 5));
+    l.apply(&LedgerEvent::SeenUnconfirmed {
+        tx: tx.clone(),
+        peers: 2,
+    })
+    .unwrap();
+    l.apply(&LedgerEvent::Mined {
+        tx,
+        height,
+        block_hash: Hash256::of(&[height as u8; 32]),
+    })
+    .unwrap();
+    (l, path)
+}
+
+/// A `SpvRuntime` (NullSide) holding `ledger`, pointed at `chain_dir`,
+/// with Electrum on (one scripted server) — the exact shape `ensure_spv`
+/// builds before the mempool phase calls `resolve_held_assets`.
+fn resolve_runtime(ledger: Ledger, chain_dir: PathBuf, server: String) -> SpvRuntime {
+    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(NullSide),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_chain_dir(chain_dir)
+    .with_electrum(Some(ElectrumConfig {
+        servers: vec![server],
+        socks5: None,
+    }))
+}
+
+/// Finding 004's test: the wallet holds one asset coin, the `asset_meta`
+/// table is empty, the sync-side step runs — the ladder (height derived
+/// from the first output's history, proven against the held header) ends
+/// in a `Verified` row, and the send gate's read (`cache_get` → source)
+/// now passes. Mutation guard: un-wire the step (drop the
+/// `resolve_held_assets` call) and the row never appears.
+#[tokio::test]
+async fn sync_step_wires_the_resolver_empty_table_to_verified() {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let (addr, mut rx) = spawn_scripted(step_replies(&f)).await;
+    let (ledger, wallet_path) = wallet_with_asset_coin("p4f5-step", &f.id_hex, f.height);
+    let chain_dir = disk_store("p4f5-step-chain", f.root, f.height, f.height);
+    let mut rt = resolve_runtime(ledger, chain_dir, format!("127.0.0.1:{}", addr.port()));
+
+    // The step blocks its own current-thread runtime; run it on the
+    // blocking pool so the scripted server (this runtime's task) keeps
+    // answering while the client talks to it.
+    let resolved = tokio::task::spawn_blocking(move || rt.resolve_held_assets())
+        .await
+        .expect("resolve");
+    assert_eq!(resolved, 1, "the held asset gains a Verified row");
+
+    // Request order the step sent: raw → first-output history → merkle
+    // at the derived height (5) → raw re-fetch.
+    let r1 = take_request(&mut rx).await;
+    assert_eq!(r1["method"], "blockchain.transaction.get");
+    assert_eq!(r1["params"][0], f.id_hex);
+    let r2 = take_request(&mut rx).await;
+    assert_eq!(r2["method"], "blockchain.scripthash.get_history");
+    let r3 = take_request(&mut rx).await;
+    assert_eq!(r3["method"], "blockchain.transaction.get_merkle");
+    assert_eq!(r3["params"][1], f.height);
+    let r4 = take_request(&mut rx).await;
+    assert_eq!(r4["method"], "blockchain.transaction.get");
+
+    // The gate's read, through a fresh connection (a new "process").
+    let db = WalletDb::open(&wallet_path).expect("wallet db");
+    let row = cache_get(db.conn(), &f.id_hex)
+        .expect("cache read")
+        .expect("the step wrote a row");
+    assert_eq!(row.source, MetaSource::Verified);
+    assert_eq!(row.name, "TESTCOIN");
+    assert_eq!(row.decimals, Some(8), "decimals verified → sends unblocked");
+}
+
+/// Electrum off: the same held asset, but `resolve_held_assets` must not
+/// connect anywhere — a listening server sees zero connections.
+#[tokio::test]
+async fn electrum_off_never_contacts_a_server() {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let (ledger, _wallet_path) = wallet_with_asset_coin("p4f5-off", &f.id_hex, f.height);
+    let chain_dir = disk_store("p4f5-off-chain", f.root, f.height, f.height);
+
+    // A plain listener counting incoming connections.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let count = Arc::new(AtomicU32::new(0));
+    let count_task = count.clone();
+    tokio::spawn(async move {
+        // Accept and immediately drop each connection: the count is the
+        // point (the step must not open ANY socket with Electrum off).
+        while listener.accept().await.is_ok() {
+            count_task.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    // NB: the listener moves into the task; no client may reach it.
+
+    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(NullSide),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_chain_dir(chain_dir)
+    .with_electrum(None); // electrum off
+    let resolved = tokio::task::spawn_blocking(move || rt.resolve_held_assets())
+        .await
+        .expect("resolve");
+    assert_eq!(resolved, 0, "nothing resolves with Electrum off");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "Electrum off must not open a connection"
+    );
+}
+
+/// `height = None` + a tx WITH an output: the height comes out of the
+/// first output's `get_history` and the merkle proof is requested AT that
+/// height — so the derived height is bound to a held header before the
+/// row may be `Verified`.
+#[tokio::test]
+async fn height_none_derived_from_first_output_history() {
+    let f = tail_fixture("TESTCOIN", 4, true, "QmTestRef", true, None);
+    let (mut client, mut rx) = client_with(step_replies(&f)).await;
+    let (db, _dir) = fresh_db("am-hist");
+
+    let res = resolve(
+        db.conn(),
+        Some(&mut client),
+        Some(&f.store),
+        &f.anchor,
+        None,
+        None, // the step never knows the height
+        &f.id_hex,
+    )
+    .await
+    .expect("resolves");
+    assert_eq!(res.meta.source, MetaSource::Verified);
+    assert_eq!(res.meta.decimals, Some(4));
+
+    // raw → first-output history → merkle at the DERIVED height → raw.
+    let r1 = take_request(&mut rx).await;
+    assert_eq!(r1["method"], "blockchain.transaction.get");
+    let r2 = take_request(&mut rx).await;
+    assert_eq!(r2["method"], "blockchain.scripthash.get_history");
+    let r3 = take_request(&mut rx).await;
+    assert_eq!(r3["method"], "blockchain.transaction.get_merkle");
+    assert_eq!(
+        r3["params"][1], f.height,
+        "the proof binds the derived height"
+    );
+    let r4 = take_request(&mut rx).await;
+    assert_eq!(r4["method"], "blockchain.transaction.get");
+}
+
+/// Finding 008: a sub-asset (tail `isRoot = 0` + `rootId`) stores as
+/// `ROOT|sub` — the root resolved through the same ladder and its name
+/// prefixed. The request order is the sub's ladder, then the root's.
+#[tokio::test]
+async fn sub_asset_stores_root_sub_name() {
+    let root_raw = new_asset_tail_raw(
+        "ROOTCOIN",
+        2,
+        false,
+        "QmRoot",
+        100,
+        true,
+        None,
+        Some(derive_output_script()),
+    );
+    let root_txid = raw_tx_id(&root_raw);
+    let root_id = root_txid.to_display_hex();
+    let sub_raw = new_asset_tail_raw(
+        "subcoin",
+        2,
+        false,
+        "QmSub",
+        100,
+        false,
+        Some(&root_id),
+        Some(derive_output_script()),
+    );
+    let sub_txid = raw_tx_id(&sub_raw);
+    let sub_id = sub_txid.to_display_hex();
+
+    // One block holding both txs: sub at position 1, root at position 2.
+    let leaves = [h(1), sub_txid, root_txid, h(4)];
+    let branch_sub = branch_for(&leaves, 1);
+    let branch_root = branch_for(&leaves, 2);
+    let root5 = merkle_root(&leaves);
+    let height = 5u64;
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(height, header_with(root5));
+    let anchor = CheckpointAnchor {
+        height: 100,
+        root: h(99),
+    };
+
+    // The sub's ladder, then the root's (the join), in request order.
+    let replies = vec![
+        raw_reply(1, &sub_raw),
+        history_reply(2, &sub_id, height),
+        merkle_reply(3, height, 1, &branch_sub),
+        raw_reply(4, &sub_raw),
+        raw_reply(5, &root_raw),
+        history_reply(6, &root_id, height),
+        merkle_reply(7, height, 2, &branch_root),
+        raw_reply(8, &root_raw),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+    let (db, _dir) = fresh_db("am-join");
+
+    let res = resolve(
+        db.conn(),
+        Some(&mut client),
+        Some(&store),
+        &anchor,
+        None,
+        None,
+        &sub_id,
+    )
+    .await
+    .expect("resolves");
+    assert_eq!(res.meta.source, MetaSource::Verified);
+    assert_eq!(res.meta.name, "ROOTCOIN|subcoin", "Core's ROOT|sub name");
+    assert_eq!(res.meta.decimals, Some(2));
+
+    // The eight requests: sub raw/history/merkle/raw, then root's.
+    let mut methods: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        let r = take_request(&mut rx).await;
+        methods.push(r["method"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        methods,
+        vec![
+            "blockchain.transaction.get",
+            "blockchain.scripthash.get_history",
+            "blockchain.transaction.get_merkle",
+            "blockchain.transaction.get",
+        ]
+    );
+    for i in 0..4u64 {
+        let r = take_request(&mut rx).await;
+        let expect = [
+            "blockchain.transaction.get",
+            "blockchain.scripthash.get_history",
+            "blockchain.transaction.get_merkle",
+            "blockchain.transaction.get",
+        ][i as usize];
+        assert_eq!(
+            r["method"].as_str().unwrap(),
+            expect,
+            "root ladder request {i}"
+        );
+    }
+
+    // The root was cached as its own verified row (the join resolved it
+    // through the ladder, rung 1 for any later id).
+    let root_row = cache_get(db.conn(), &root_id)
+        .expect("cache read")
+        .expect("the join cached the root");
+    assert_eq!(root_row.source, MetaSource::Verified);
+    assert_eq!(root_row.name, "ROOTCOIN");
+    // …and the stored sub row carries the joined name.
+    let sub_row = cache_get(db.conn(), &sub_id)
+        .expect("cache read")
+        .expect("sub row");
+    assert_eq!(sub_row.name, "ROOTCOIN|subcoin");
+}
+
+/// A root the ladder CANNOT resolve keeps the bare sub-name (documented
+/// deviation: Core would show `|sub` for a root missing from ITS cache —
+/// this resolver treats that state as unresolved and says so plainly).
+#[tokio::test]
+async fn unresolvable_root_keeps_bare_sub_name() {
+    let root_id = "ab".repeat(32); // a root the scripted server never serves
+    let sub_raw = new_asset_tail_raw(
+        "subcoin",
+        2,
+        false,
+        "QmSub",
+        100,
+        false,
+        Some(&root_id),
+        Some(derive_output_script()),
+    );
+    let sub_txid = raw_tx_id(&sub_raw);
+    let sub_id = sub_txid.to_display_hex();
+    let leaves = [h(1), sub_txid, h(3), h(4)];
+    let branch_sub = branch_for(&leaves, 1);
+    let root5 = merkle_root(&leaves);
+    let height = 5u64;
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(height, header_with(root5));
+    let anchor = CheckpointAnchor {
+        height: 100,
+        root: h(99),
+    };
+
+    // The sub proves fine; the root's raw fetch is the last reply the
+    // scripted server has (no history/merkle follow) → root unresolved.
+    let replies = vec![
+        raw_reply(1, &sub_raw),
+        history_reply(2, &sub_id, height),
+        merkle_reply(3, height, 1, &branch_sub),
+        raw_reply(4, &sub_raw),
+        raw_reply(5, &plain_raw()), // the "root": not a NewAsset → rung 2 aborts
+    ];
+    let (mut client, _rx) = client_with(replies).await;
+    let (db, _dir) = fresh_db("am-rootmiss");
+
+    let res = resolve(
+        db.conn(),
+        Some(&mut client),
+        Some(&store),
+        &anchor,
+        None,
+        None,
+        &sub_id,
+    )
+    .await
+    .expect("resolves");
+    assert_eq!(
+        res.meta.source,
+        MetaSource::Verified,
+        "the sub itself proved"
+    );
+    assert_eq!(
+        res.meta.name, "subcoin",
+        "unresolvable root → bare sub-name"
+    );
 }
 
 // ---------------------------------------------------------------------------
