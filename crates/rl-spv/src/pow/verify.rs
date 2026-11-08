@@ -278,6 +278,12 @@ pub struct AuditOutcome {
     /// Headers that passed PoW in this batch (P3-H2: the audit drain
     /// counts them for its summary).
     pub passed: usize,
+    /// The heights that passed PoW in this batch, ascending (P4F-18: the
+    /// driver's mark ratchet extends the verified prefix over exactly
+    /// these — an outcome may settle in a *later* run than the one that
+    /// enqueued its batch, so the outcome carries its own heights rather
+    /// than the driver tracking them per batch id).
+    pub passed_heights: Vec<u64>,
     /// Failed headers (bans already fired). Non-empty ⇒ drop the branch
     /// and resync from another peer (the driver's job — P2-A5).
     pub failures: Vec<AuditFailure>,
@@ -534,6 +540,7 @@ impl PowPolicy {
         for batch in self.pool.drain_completed() {
             let mut passed = 0usize;
             let mut failures: Vec<AuditFailure> = Vec::new();
+            let mut passed_heights: Vec<u64> = Vec::new();
             for it in batch.items {
                 if it.result == ItemResult::BadPoW {
                     self.ban.ban(&it.item.peer, it.item.height);
@@ -543,11 +550,14 @@ impl PowPolicy {
                     });
                 } else {
                     passed += 1;
+                    passed_heights.push(it.item.height);
                 }
             }
+            passed_heights.sort_unstable();
             outcomes.push(AuditOutcome {
                 id: batch.id,
                 passed,
+                passed_heights,
                 failures,
             });
         }
