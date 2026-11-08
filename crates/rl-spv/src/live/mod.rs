@@ -144,7 +144,7 @@ const CLSIG_DEADLINE: Duration = Duration::from_secs(120);
 /// peer kind that sends CLSIGs — got its turn.
 const CLSIG_PEER_BUDGET: Duration = Duration::from_secs(20);
 /// Budget for one peer's spork burst (the fetch's own settle window is
-/// 2 s; a slow peer gets the rest).
+/// 500 ms; a slow peer gets the rest up to this deadline).
 const SPORK_DEADLINE: Duration = Duration::from_secs(30);
 /// The one-shot mempool call ends when nothing new has arrived for this
 /// long (PLAN §5.9 one-shot: the current view plus its locks).
@@ -2384,12 +2384,16 @@ impl LiveNet {
 /// in the list", so a dead or slow seed among the first eight held the
 /// whole pass for its connect + handshake timeouts).
 ///
-/// Grace (P4-G-F2 decision 3): once the **8th successful** handshake has
+/// Grace (P4-G-F2 decision 3): once enough successful handshakes have
 /// arrived (a failure does not count — it is the absence of an answer),
 /// the rest get a shared 2 s grace; when it runs out the pass goes on
 /// without them — their tasks keep running in the background and any late
-/// result is discarded. If fewer than 8 peers succeed, the pass ends when
-/// every task has finished.
+/// result is discarded. The threshold is `min(8, total - 1)`: on a pool
+/// bigger than 8 that is the 8th success, but a single dead peer caps an
+/// 8-endpoint pass at 7 successes, so the threshold drops to "all but one
+/// have answered" and the lone straggler gets the grace instead of holding
+/// the pass for its full connect timeout (P4-G-F12). Below the threshold
+/// the pass ends when every task has finished.
 ///
 /// Each handle resolves to (endpoint, announced height — `None` when the
 /// handshake failed, wall ms). Each task owns its failure logging; `label`
@@ -2406,6 +2410,14 @@ pub async fn handshake_grace_pass(
     // per handle also turns a task panic into a reported error, so no
     // well-behaved or panicking task can strand the pass.
     let total = handles.len();
+    // P4-G-F12: a straggler (dead or just slow) must not hold the pass for its
+    // full connect timeout once enough peers have answered. On a pool of
+    // `total` endpoints the grace therefore arms at the
+    // `ANSWERS_BEFORE_GRACE`-th success, or earlier — at "all but one have
+    // answered" (`total - 1`) — so a dead peer among a small pool (8
+    // endpoints, one dead → only 7 can succeed) cannot stall the pass for its
+    // whole 10 s connect budget.
+    let grace_at = ANSWERS_BEFORE_GRACE.min(total.saturating_sub(1));
     let (tx, mut rx) =
         tokio::sync::mpsc::unbounded_channel::<Result<(Endpoint, Option<u64>, u64), String>>();
     for handle in handles {
@@ -2439,7 +2451,7 @@ pub async fn handshake_grace_pass(
             Some(Ok((ep, height, ms))) => {
                 if height.is_some() {
                     succeeded += 1;
-                    if succeeded == ANSWERS_BEFORE_GRACE && grace.is_none() {
+                    if succeeded >= grace_at && grace.is_none() {
                         grace = Some(Instant::now() + GRACE);
                     }
                 } else {
@@ -2979,5 +2991,38 @@ mod tests {
             10_000,
             "must wait for the late tasks: {elapsed:?}"
         );
+    }
+
+    /// Eight endpoints, one dead (its task sits out the full 10 s connect
+    /// timeout): the pass returns the 7 live peers after the 2 s grace, NOT
+    /// after the dead peer's 10 s (P4-G-F12 — once enough peers have answered,
+    /// a straggler can't hold the pass for its full connect timeout).
+    #[tokio::test(start_paused = true)]
+    async fn handshake_grace_pass_does_not_wait_out_a_dead_peer() {
+        let ep = |i: u8| Endpoint::new(format!("10.2.{i}.1"), 10226);
+        let mut handles = Vec::new();
+        // Peer 0 is dead: its task sits out the full per-attempt budget (10 s).
+        handles.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            (ep(0), None, 10_000)
+        }));
+        // Peers 1..=7 answer at once (t = 0): 7 successes. On an 8-endpoint
+        // pool the grace arms at the 7th (total - 1), not the 8th.
+        for i in 1..=7u8 {
+            handles.push(tokio::spawn(async move {
+                (ep(i), Some(1_000_000 + i as u64), 5)
+            }));
+        }
+        let t0 = tokio::time::Instant::now();
+        let out = handshake_grace_pass("test", handles).await;
+        let elapsed = t0.elapsed();
+        // 7 peers back (the dead one's late result is discarded); ~2 s grace,
+        // NOT the dead peer's 10 s.
+        assert_eq!(out.len(), 7, "the 7 live peers must come back: {out:?}");
+        assert!(
+            out.iter().all(|(_, h, _)| h.is_some()),
+            "the dead peer must not be in the result: {out:?}"
+        );
+        assert_eq!(elapsed.as_millis(), 2_000, "grace timing off: {elapsed:?}");
     }
 }
