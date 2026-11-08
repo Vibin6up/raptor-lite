@@ -162,12 +162,16 @@ fn cps(t: &[BlockHeader], base: u64) -> CheckpointTable {
 }
 
 /// Serves a fixed chain: `getheaders` returns `start_height..=(start + max
-/// − 1)` clipped to the chain (empty past its tip).
+/// − 1)` clipped to the chain and to `serve_to` (empty past either) — a
+/// quorum that announces a tip but serves only up to `serve_to` (the
+/// P4F-19 "quorum withdraws" shape).
 #[derive(Clone)]
 struct Fetcher {
     /// Store base height of `chain[0]` (the vector is positional).
     base: u64,
     chain: Arc<Vec<BlockHeader>>,
+    /// Highest height this fetcher serves (empty replies above it).
+    serve_to: u64,
 }
 
 impl SegmentFetcher for Fetcher {
@@ -184,8 +188,9 @@ impl SegmentFetcher for Fetcher {
     {
         let base = self.base;
         let chain = Arc::clone(&self.chain);
+        let serve_to = self.serve_to;
         Box::pin(async move {
-            let tip_h = base + chain.len() as u64 - 1;
+            let tip_h = (base + chain.len() as u64 - 1).min(serve_to);
             let last = start_height
                 .saturating_add(max as u64)
                 .saturating_sub(1)
@@ -241,16 +246,20 @@ fn tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// One driver pass against the stub peers in `dir`. `drain_floor` is the
-/// drain-wait test seam: `Some` overrides the production cap, `None` is
-/// production (the driver's bounded `AUDIT_DRAIN_CAP`). A non-empty store
-/// resumes from its stored tip.
-fn run_pass(
+/// One driver pass against the stub peers in `dir`: every peer announces
+/// `tips_height` and serves headers only up to `serve_to` (empty replies
+/// past it — a quorum that announced further than it serves, P4F-19).
+/// `drain_floor` is the drain-wait test seam: `Some` overrides the
+/// production cap, `None` is production (the driver's bounded
+/// `AUDIT_DRAIN_CAP`). A non-empty store resumes from its stored tip.
+fn run_pass_cfg(
     dir: &std::path::Path,
-    policy: PowPolicy,
+    policy: &PowPolicy,
     chain: &Arc<Vec<BlockHeader>>,
     table: &CheckpointTable,
     drain_floor: Option<Duration>,
+    tips_height: u64,
+    serve_to: u64,
 ) -> rl_spv::sync::SyncReport {
     let mut store = Store::open_cold(dir, 0).unwrap();
     let resume = if store.dat.is_empty() {
@@ -261,9 +270,10 @@ fn run_pass(
     let fetcher = Fetcher {
         base: 0,
         chain: Arc::clone(chain),
+        serve_to,
     };
     let genesis = chain[0].hash();
-    let mut driver = SyncDriver::with_fetcher(params(0), policy, fetcher, genesis);
+    let mut driver = SyncDriver::with_fetcher(params(0), policy.clone(), fetcher, genesis);
     if let Some(floor) = drain_floor {
         driver = driver.with_drain_floor(floor);
     }
@@ -274,7 +284,7 @@ fn run_pass(
         .block_on(driver.run(
             &mut store,
             &endpoints(),
-            &tips(chain.len() as u64 - 1),
+            &tips(tips_height),
             &RunRequest {
                 cps_override: Some(table),
                 mode: SyncMode::Base(0),
@@ -285,16 +295,29 @@ fn run_pass(
         .expect("sync run succeeds")
 }
 
+/// One driver pass where every peer serves its announced tip (the shape of
+/// the earlier tests): [`run_pass_cfg`] at the chain's own tip.
+fn run_pass(
+    dir: &std::path::Path,
+    policy: &PowPolicy,
+    chain: &Arc<Vec<BlockHeader>>,
+    table: &CheckpointTable,
+    drain_floor: Option<Duration>,
+) -> rl_spv::sync::SyncReport {
+    let tip = chain.len() as u64 - 1;
+    run_pass_cfg(dir, policy, chain, table, drain_floor, tip, tip)
+}
+
 // --------------------------------------------------------------------------
 // Tests
 // --------------------------------------------------------------------------
 
 /// The ratchet (decision 1): on a chain a tip window + 200 headers above
 /// the audit base, a first run whose drain cap outruns the slow auditor
-/// lands the mark partway up the backlog; the next pass requeues only the
-/// unsettled tail (the settled prefix counts — P4F-18) and carries the
-/// mark past the tip-window base to the tip; a caught-up pass requeues
-/// nothing.
+/// lands the mark partway up the backlog; the next pass requeues the tail
+/// above the mark (P4F-19: a prior run's tip window is no longer trusted —
+/// the live tail is skipped) and carries the mark to the tip from settled
+/// audits; a caught-up pass requeues nothing.
 #[test]
 fn repeated_runs_ratchet_the_mark_past_the_tip_window() {
     let dir = tmp_dir("ratchet");
@@ -322,7 +345,7 @@ fn repeated_runs_ratchet_the_mark_past_the_tip_window() {
     // Run 1 — production shape (bounded cap): synced (the tip window is
     // gated synchronously) but the mark sits mid-backlog, below the
     // window base, and below the lowest unfinished audit.
-    let r1 = run_pass(&dir, policy.clone(), &chain, &table, None);
+    let r1 = run_pass(&dir, &policy, &chain, &table, None);
     assert!(r1.decision.synced, "synced waits for the tip window only");
     assert!(
         r1.audit.queued >= WINDOW_BASE,
@@ -346,17 +369,18 @@ fn repeated_runs_ratchet_the_mark_past_the_tip_window() {
     );
 
     // Run 2 — same pool (it kept hashing after run 1's return): step 3b
-    // requeues at most the unsettled tail (what the pool already holds —
-    // settled or still live — is never requeued; the settled prefix
-    // counts), the drain settles the rest, and the mark reaches the tip.
-    let r2 = run_pass(&dir, policy.clone(), &chain, &table, None);
+    // requeues the stored tail above the mark up to the pre-download tip
+    // (P4F-19: a prior run's tip window is no longer trusted — its gate ran
+    // under that run's target, not this run's; what the pool still holds —
+    // the live tail — is skipped), the drain settles the rest, and the
+    // mark reaches the tip from settled audits.
+    let r2 = run_pass(&dir, &policy, &chain, &table, None);
     assert!(
-        r2.audit.queued <= WINDOW_BASE - r1.audit.passed,
-        "only the unsettled tail is requeued ({} queued; run 1 settled {} \
-         — the settled prefix counts, P4F-18; the pre-fix code requeued the \
-         whole window on top)",
+        r2.audit.queued <= TIP - r1.pow_audited_through,
+        "the tail above the mark is requeued once ({} queued; the mark sat at \
+         {}; the live tail is skipped — P4F-19)",
         r2.audit.queued,
-        r1.audit.passed
+        r1.pow_audited_through
     );
     assert_eq!(
         r2.pow_audited_through, TIP,
@@ -364,7 +388,7 @@ fn repeated_runs_ratchet_the_mark_past_the_tip_window() {
     );
 
     // Run 3 — caught up: nothing to requeue, the persisted mark held.
-    let r3 = run_pass(&dir, policy.clone(), &chain, &table, None);
+    let r3 = run_pass(&dir, &policy, &chain, &table, None);
     assert_eq!(r3.audit.queued, 0, "no stored header needs re-audit");
     assert_eq!(r3.pow_audited_through, TIP);
 }
@@ -394,7 +418,7 @@ fn a_failed_audit_stops_the_ratchet_and_rolls_back() {
     // batch fails → rollback below it, ban, not synced. The mark stops
     // below the failed height (the rest of its batch passed, but the
     // store no longer holds the failed suffix).
-    let r1 = run_pass(&dir, policy.clone(), &chain, &table, None);
+    let r1 = run_pass(&dir, &policy, &chain, &table, None);
     assert_eq!(r1.audit.failed, 1, "the bad header fails its batch");
     assert!(
         !r1.decision.synced,
@@ -430,7 +454,7 @@ fn a_failed_audit_stops_the_ratchet_and_rolls_back() {
     )
     .expect("audit pool builds");
     let policy2 = PowPolicy::new(PolicyEngine::new(false), pool2, bans.clone()).unwrap();
-    let r2 = run_pass(&dir, policy2, &chain, &table, None);
+    let r2 = run_pass(&dir, &policy2, &chain, &table, None);
     assert_eq!(r2.audit.failed, 1, "the refetched bad header fails again");
     assert!(!r2.decision.synced);
     let store = Store::open(&dir).unwrap();
@@ -444,4 +468,142 @@ fn a_failed_audit_stops_the_ratchet_and_rolls_back() {
         "mark {} still stops below the failed height {FAIL_NONCE}",
         r2.pow_audited_through
     );
+}
+
+/// Two runs over one store, each with a fresh pool (two processes, P4F-19
+/// decision 1): run A's quorum announces a high target but serves only to
+/// 1200, so the run ends there with Audit-class headers unsettled — and
+/// its pool dies with the process; run B announces a lower target, so its
+/// tip window (heights > 1500 − 720 = 780) no longer covers the gap run A
+/// left. Step 7 may count a stored height only if THIS run verified it —
+/// its own download (gated synchronously at storage) or a settled audit —
+/// so run B must re-audit the whole gap, not trust it.
+#[test]
+fn two_runs_a_lower_target_cannot_trust_unaudited_gap() {
+    const A_TARGET: u64 = 2000; // run A's announced target
+    const A_SERVE_TO: u64 = 1200; // ...but its quorum serves only this far
+    const B_TARGET: u64 = 1500; // run B's (lower) announced target
+
+    let dir = tmp_dir("target-drop");
+    let chain = Arc::new(chain(0, A_TARGET));
+    let table = cps(&chain, 0);
+
+    // Run A — high target, serving stops at A_SERVE_TO: the run stores
+    // 0..=A_SERVE_TO, then every peer goes empty at A_SERVE_TO + 1 (a full
+    // rotation lowers the target to the local tip and the pass ends).
+    // Every stored header is Audit class (≤ A_TARGET − 720 = 1280), so
+    // none passed a synchronous gate; the slow single-threaded pool
+    // settles a fraction of the backlog inside the 4 s drain cap, and the
+    // process exits with the rest unsettled — its pool dies with it.
+    let r1: rl_spv::sync::SyncReport;
+    {
+        let pool = AuditPool::with_threads(
+            1,
+            Arc::new(SlowBelow {
+                slow_below: A_SERVE_TO + 1,
+                delay: Duration::from_millis(25),
+            }),
+        )
+        .expect("audit pool builds");
+        let policy = PowPolicy::new(
+            PolicyEngine::new(false),
+            pool,
+            Arc::new(RecordingBan::default()),
+        )
+        .unwrap();
+        r1 = run_pass_cfg(&dir, &policy, &chain, &table, None, A_TARGET, A_SERVE_TO);
+    }
+    {
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(
+            store.dat.tip_height().unwrap(),
+            A_SERVE_TO,
+            "run A stored up to the quorum's served tip"
+        );
+    }
+    assert!(
+        !r1.decision.synced,
+        "run A ended short of the agreed target ({} vs {A_TARGET})",
+        A_SERVE_TO
+    );
+    assert_eq!(
+        r1.audit.queued, A_SERVE_TO,
+        "every stored header queued for background audit (Audit class ≤ 1280)"
+    );
+    assert!(
+        r1.pow_audited_through > 0 && r1.pow_audited_through < 781,
+        "the mark settled partway up the backlog ({}) — the rest died with the pool",
+        r1.pow_audited_through
+    );
+
+    // Run B — fresh pool (fresh process), lower target: its window no
+    // longer covers the gap (run A's mark, A_SERVE_TO] that never settled.
+    let pool_b = AuditPool::with_threads(
+        2,
+        Arc::new(SlowBelow {
+            slow_below: 0, // every nonce ≥ 0 → instant
+            delay: Duration::from_millis(25),
+        }),
+    )
+    .expect("audit pool builds");
+    let policy_b = PowPolicy::new(
+        PolicyEngine::new(false),
+        pool_b,
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+    let r2 = run_pass_cfg(&dir, &policy_b, &chain, &table, None, B_TARGET, A_TARGET);
+    {
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(
+            store.dat.tip_height().unwrap(),
+            B_TARGET,
+            "run B downloaded up to its target"
+        );
+    }
+    assert!(r2.decision.synced, "run B reached its target");
+    assert_eq!(
+        r2.audit.passed, r2.audit.queued,
+        "the requeue settled inside the drain ({} passed)",
+        r2.audit.passed
+    );
+
+    // The mark may extend over heights run B verified itself: the requeue
+    // (contiguous, from run A's mark up to the pre-download tip) plus its
+    // own download (gated synchronously at storage, heights > 780). The
+    // gap the quorum's retreat left — stored by run A, above run B's
+    // window base, audited by neither run — the mark must not pass.
+    let reach = r1.pow_audited_through + r2.audit.queued;
+    let dl_start = A_SERVE_TO + 1; // run B's first downloaded height
+    let trusted_reach = if reach + 1 == dl_start {
+        B_TARGET
+    } else {
+        reach
+    };
+    assert!(
+        r2.pow_audited_through <= trusted_reach,
+        "mark {} passed height {} — stored by run A, never audited (run B requeued \
+         only to {reach}) and not gated by run B (below its window base 781)",
+        r2.pow_audited_through,
+        trusted_reach + 1
+    );
+
+    // Run C — caught up: nothing to requeue, the mark held.
+    let pool_c = AuditPool::with_threads(
+        1,
+        Arc::new(SlowBelow {
+            slow_below: 0,
+            delay: Duration::from_millis(25),
+        }),
+    )
+    .expect("audit pool builds");
+    let policy_c = PowPolicy::new(
+        PolicyEngine::new(false),
+        pool_c,
+        Arc::new(RecordingBan::default()),
+    )
+    .unwrap();
+    let r3 = run_pass_cfg(&dir, &policy_c, &chain, &table, None, B_TARGET, A_TARGET);
+    assert_eq!(r3.audit.queued, 0, "no stored header needs re-audit");
+    assert_eq!(r3.pow_audited_through, B_TARGET);
 }

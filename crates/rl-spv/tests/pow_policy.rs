@@ -1241,10 +1241,10 @@ fn next_run_reaudits_and_mark_reaches_tip() {
     );
     assert_eq!(
         r2.audit.queued,
-        TIP - 720 - mark1,
+        TIP - mark1,
         "run 2 requeues exactly the stored headers above the persisted mark \
-         below the tip window — the window's headers were gated at storage \
-         (P4F-18 decision 2)"
+         up to the pre-download tip — a prior run's window is re-audited, not \
+         trusted (P4F-19)"
     );
     assert_eq!(
         r2.audit.unfinished, 0,
@@ -1317,9 +1317,9 @@ fn nonzero_base_store_audit_mark_works() {
     );
     assert_eq!(
         r2.audit.queued,
-        TIP - 720 - BASE,
-        "requeue spans (base, tip-window-base] — the mark sat at the base; \
-         the tip window was gated at storage (P4F-18 decision 2)"
+        TIP - BASE,
+        "requeue spans (base, tip] — the mark sat at the base; a prior run's \
+         window is re-audited, not trusted (P4F-19)"
     );
     assert_eq!(r2.pow_audited_through, TIP);
 }
@@ -1328,10 +1328,10 @@ fn nonzero_base_store_audit_mark_works() {
 /// batch ids even when the pool still held them from a previous pass whose
 /// drain timed out — the pool dedups by batch id only, so the same heights
 /// would be audited twice and the drain deadline would stretch. The
-/// requeue now skips heights the pool still holds: a timed-out drain
+/// The requeue now skips heights the pool still holds: a timed-out drain
 /// followed by a second pass on the same pool queues each height once.
-/// (P4F-18 decision 2: the tip-window heights are excluded from the
-/// requeue outright — they were gated at storage.)
+/// (P4F-19: the prior pass's window heights are re-audited once — the
+/// shared pool's live tail is still skipped.)
 #[test]
 fn same_pool_second_pass_queues_each_height_once() {
     const TIP: u64 = 1000;
@@ -1395,10 +1395,10 @@ fn same_pool_second_pass_queues_each_height_once() {
         Some(Duration::from_millis(250)),
     );
     assert_eq!(
-        r2.audit.queued, 0,
-        "heights still live in the pool are not requeued — new items only \
-         (the 4 window heights were gated at storage and never need audit \
-         — P4F-18 decision 2)"
+        r2.audit.queued, 4,
+        "heights still live in the pool are not requeued — new items plus \
+         the 4 window heights of the prior pass, which no gate of this \
+         shared-pool shape has settled (re-audited once — P4F-19)"
     );
     assert_eq!(
         r1.audit.queued,
