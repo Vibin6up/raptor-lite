@@ -358,6 +358,49 @@ fn run_sync(poison: Poison) -> (rl_spv::sync::SyncReport, StubFetcher, std::path
     (report, fetcher, dir)
 }
 
+/// As [`run_sync`] but with caller-supplied announced tips — the Fable
+/// F015/F018 repro rig (a liar announcing `TIP + 500`). Returns the raw
+/// `Result` so the test asserts the run is `Ok` (it used to be
+/// `Err(NoSegment)`).
+fn run_sync_with_tips(
+    poison: Poison,
+    tips: Vec<PeerTip>,
+) -> (
+    Result<rl_spv::sync::SyncReport, rl_spv::sync::SyncError>,
+    StubFetcher,
+    std::path::PathBuf,
+) {
+    let chain = build_chain(TIP);
+    let table = cps(&chain);
+    let dir = tmp_dir("run-tips");
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
+        Arc::new(NoopHook),
+    )
+    .unwrap();
+    let fetcher = StubFetcher::new(chain, poison);
+    let mut driver =
+        SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), build_chain(0)[0].hash());
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(driver.run(
+            &mut store,
+            &endpoints(),
+            &tips,
+            &RunRequest {
+                cps_override: Some(&table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline: None,
+            },
+        ));
+    (result, fetcher, dir)
+}
+
 fn reopened(dir: &std::path::Path) -> Store {
     Store::open(dir).expect("store reopens")
 }
@@ -542,7 +585,10 @@ fn tip_agreement_three_peers_on_two_sixteens_is_synced() {
 }
 
 #[test]
-fn tip_agreement_disagreeing_fourth_peer_warns_and_fetches_twice() {
+fn tip_agreement_fourth_peer_one_ahead_in_band_is_agreement() {
+    // P4F-10 (Fable F018): a peer one ahead inside the ±2 band is
+    // block propagation, not disagreement — the pre-P4F-10 unanimity rule
+    // let it block "synced" forever; the eligible-band rule does not.
     let a = TipAgreement::default();
     let tips = vec![
         PeerTip {
@@ -560,13 +606,229 @@ fn tip_agreement_disagreeing_fourth_peer_warns_and_fetches_twice() {
         PeerTip {
             endpoint: ep("10.3.0.1:10226"),
             height: 101,
-        }, // disagrees, in band
+        }, // in band — agrees
     ];
     let d = a.decide(&tips, 100);
-    assert!(!d.synced, "disagreement => not synced");
-    assert!(!d.warnings.is_empty(), "a warning is raised");
+    assert!(
+        d.synced,
+        "a peer one ahead in band does not block agreement"
+    );
+    assert_eq!(
+        d.target, 100,
+        "quorum target: 100 has two /16s, 101 only one"
+    );
+    assert!(d.warnings.is_empty(), "no warning for in-band propagation");
+    assert_eq!(d.extra_fetch_peers, 0);
+    assert_eq!(
+        d.demoted,
+        vec![ep("10.3.0.1:10226")],
+        "the lone higher announcer is demoted to the back of the run"
+    );
+}
+
+#[test]
+fn tip_agreement_leading_peer_beyond_the_band_dissents() {
+    // Fable F018's case B: [t, t, t, t+5]. The t+5 peer leads the ±2 band
+    // by more than 2: disagreement — warn, keep the quorum target (100),
+    // fetch from 2 more peers, demote the outlier.
+    let a = TipAgreement::default();
+    let tips = vec![
+        PeerTip {
+            endpoint: ep("10.1.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.2.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.3.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.4.0.1:10226"),
+            height: 105,
+        }, // leads the band by 5
+    ];
+    let d = a.decide(&tips, 100);
+    assert!(
+        !d.synced,
+        "a leading outlier beyond the band breaks agreement"
+    );
+    assert_eq!(d.target, 100, "quorum target — the outlier is ignored");
+    assert!(
+        d.warnings.iter().any(|w| w.contains("tip disagreement")),
+        "the disagreement is reported: {:?}",
+        d.warnings
+    );
     assert_eq!(d.extra_fetch_peers, 2, "fetch headers from 2 more peers");
-    assert_eq!(d.target, 101, "follow most work");
+    assert_eq!(
+        d.demoted,
+        vec![ep("10.4.0.1:10226")],
+        "the dissenting peer is demoted for the run"
+    );
+}
+
+#[test]
+fn tip_agreement_stale_peer_does_not_block_sync() {
+    // Fable F018's case A: [t, t, t, t-1]. A peer one behind is inside the
+    // band — it counts toward agreement instead of blocking it.
+    let a = TipAgreement::default();
+    let tips = vec![
+        PeerTip {
+            endpoint: ep("10.1.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.2.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.3.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.4.0.1:10226"),
+            height: 99,
+        }, // stale but in band
+    ];
+    let d = a.decide(&tips, 100);
+    assert!(d.synced, "a peer one behind does not block agreement");
+    assert_eq!(d.target, 100);
+    assert_eq!(d.extra_fetch_peers, 0);
+    assert!(d.warnings.is_empty());
+    assert!(d.demoted.is_empty(), "no peer is above the target");
+}
+
+#[test]
+fn tip_agreement_quorum_target_ignores_lone_inflated_outlier() {
+    // Fable F015's stub in pure-decide form: tips (tip, tip, tip+500).
+    // The target must be the tip — two peers on distinct /16s — not the
+    // inflated announcement, and the liar is demoted.
+    let a = TipAgreement::default();
+    let tips = vec![
+        PeerTip {
+            endpoint: ep("10.1.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.2.0.1:10226"),
+            height: 100,
+        },
+        PeerTip {
+            endpoint: ep("10.3.0.1:10226"),
+            height: 600,
+        }, // inflated starting_height
+    ];
+    let d = a.decide(&tips, 100);
+    assert_eq!(d.target, 100, "the quorum target, not the max");
+    assert_eq!(
+        d.demoted,
+        vec![ep("10.3.0.1:10226")],
+        "the liar is demoted for the run"
+    );
+    assert!(!d.synced, "a leading outlier ⇒ not synced");
+}
+
+#[test]
+fn tip_agreement_median_fallback_when_no_quorum() {
+    // Two peers on distinct /16s announcing different heights: no height
+    // has a quorum, so the target falls back to the median (lower
+    // middle) — a lone inflated announcement cannot pull it up.
+    let a = TipAgreement::default();
+    let d = a.decide(
+        &[
+            PeerTip {
+                endpoint: ep("10.1.0.1:10226"),
+                height: 100,
+            },
+            PeerTip {
+                endpoint: ep("10.2.0.1:10226"),
+                height: 500,
+            },
+        ],
+        100,
+    );
+    assert_eq!(d.target, 100, "median (lower middle), not the outlier");
+    assert_eq!(d.demoted, vec![ep("10.2.0.1:10226")]);
+}
+
+// ------------------------------------- driver runs against lying announcers
+
+#[test]
+fn one_peer_announcing_tip_plus_500_cannot_break_header_sync() {
+    // Fable F015's stub, driven: three peers announce (TIP, TIP, TIP+500)
+    // and all serve only the real chain (the third's height is an
+    // unauthenticated `starting_height`). Pre-P4F-10 the target was the
+    // max → empty replies at TIP → stalls → `Err(NoSegment)`. Now the
+    // quorum target is TIP, the liar is demoted, and the run reaches the
+    // real tip: `Ok` with `progress.height == tip`.
+    let tips = vec![
+        PeerTip {
+            endpoint: ep("10.1.0.1:10226"),
+            height: TIP,
+        },
+        PeerTip {
+            endpoint: ep("10.2.0.1:10226"),
+            height: TIP,
+        },
+        PeerTip {
+            endpoint: ep("10.3.0.1:10226"),
+            height: TIP + 500,
+        },
+    ];
+    let (result, _fetcher, dir) = run_sync_with_tips(Poison::default(), tips);
+    let report = result.expect("the run reaches the real tip (used to be Err(NoSegment))");
+    assert_eq!(report.progress.height, TIP);
+    assert_eq!(
+        report.decision.target, TIP,
+        "the quorum target — the inflated announcement is ignored"
+    );
+    assert_eq!(
+        report.decision.demoted,
+        vec![ep("10.3.0.1:10226")],
+        "the liar stays demoted for the run"
+    );
+    let store = reopened(&dir);
+    assert_eq!(store.dat.tip_height(), Some(TIP));
+}
+
+#[test]
+fn a_full_rotation_of_empty_replies_at_the_tip_means_synced() {
+    // Fable F015/F019: every peer announces TIP+500 (distinct /16s, so it
+    // is the quorum target) but serves nothing beyond TIP. A full
+    // rotation of empty replies at the same cursor means the network is AT
+    // the tip — the target is lowered to the local tip and the run ends
+    // normally instead of burning stalls into `NoSegment`.
+    let tips = vec![
+        PeerTip {
+            endpoint: ep("10.1.0.1:10226"),
+            height: TIP + 500,
+        },
+        PeerTip {
+            endpoint: ep("10.2.0.1:10226"),
+            height: TIP + 500,
+        },
+        PeerTip {
+            endpoint: ep("10.3.0.1:10226"),
+            height: TIP + 500,
+        },
+    ];
+    let (result, fetcher, dir) = run_sync_with_tips(Poison::default(), tips);
+    let report = result.expect("at-tip detection ends the run normally");
+    assert_eq!(
+        report.progress.height, TIP,
+        "no invented headers past the real tip"
+    );
+    // The empty replies were served at the same cursor (TIP+1): no batch
+    // past it ever landed.
+    let calls = fetcher.calls();
+    assert!(
+        !calls.iter().any(|(_who, start, n)| *start > TIP && *n > 0),
+        "no non-empty reply above the tip: {calls:?}"
+    );
+    let store = reopened(&dir);
+    assert_eq!(store.dat.tip_height(), Some(TIP));
 }
 
 // -------------------------------------------------- SyncProgress semantics
