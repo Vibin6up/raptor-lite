@@ -653,6 +653,21 @@ impl ScanPeer for TcpScanPeer {
     fn dead(&self) -> bool {
         self.dead
     }
+
+    /// Tear the session down (PLAN §5.3 range stall): mark it dead so
+    /// the scanner retires it into the survivors, name the cause for
+    /// `failure_reason`, and ask the worker to close the socket. Drop
+    /// joins the worker.
+    fn disconnect(&mut self) {
+        self.last_error = Some(
+            "disconnected by the scanner: stalled without advancing its range (PLAN §5.3)"
+                .to_string(),
+        );
+        self.dead = true;
+        if let Some(out) = self.out.as_ref() {
+            let _ = out.try_send(OutCmd::Close);
+        }
+    }
 }
 
 impl MempoolPeer for TcpScanPeer {

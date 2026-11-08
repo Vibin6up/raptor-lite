@@ -1,0 +1,14 @@
+# P4-G-F11 — fast restore: pipeline the Electrum requests (PLAN §2.3).
+# One pipelined burst per exchange phase on the one connection: JSON-RPC ids
+# matched on reply, 32-in-flight window (client.rs `request_many` +
+# `scripthash_get_histories`; proof.rs `prove_all` fires each entry's
+# get_merkle / below-base block.header / transaction.get in one burst;
+# spv.rs `electrum_exchange_one` bursts the pass's get_history calls).
+# lib.rs / error.rs untouched (no new public types cross the crate boundary).
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-core/src/spv.rs
+crates/rl-electrum/tests/electrum_client.rs
+crates/rl-electrum/tests/proof.rs
+crates/rl-core/tests/fast_restore.rs
+.cards/P4-G-F11.*

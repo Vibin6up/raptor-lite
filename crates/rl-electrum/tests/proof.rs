@@ -619,6 +619,11 @@ async fn partial_history_fails_whole() {
         merkle_reply(1, 5, t.pos, &t.branch),
         raw_reply(2, &t.raw),
         merkle_reply(3, 6, t.pos, &t.branch),
+        // The pipelined burst (P4-G-F11) fires the bad entry's raw
+        // request up front, alongside its merkle — the scripted server
+        // answers it as a real one would; the failure still comes from
+        // verification (no header held at 6), not from this reply.
+        raw_reply(4, &t.raw),
     ];
     let (mut client, _rx) = client_with(replies).await;
 
@@ -691,6 +696,117 @@ async fn empty_histories_prove_to_empty() {
         .expect("empty history proves to empty");
     assert!(v.is_empty());
     assert_eq!(v.into_entries().len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// P4-G-F11 — pipelined prove_all: one burst per history, replies in any
+// order, entries still proven (and returned) in history order
+// ---------------------------------------------------------------------------
+
+/// A below-base entry (checkpoint-proven header) and a held-header entry
+/// in one history: five burst replies arrive out of order (the second
+/// entry's merkle first, the last reply the first entry's raw tx) and
+/// every entry still proves; the verified entries keep history order.
+#[tokio::test]
+async fn prove_all_out_of_order_replies_prove_in_history_order() {
+    let t = tx_tree();
+    let b = below_base();
+    let held_header = header_with(t.root);
+    // Store holds height 5 (t's header); height 1 (b's header) is below
+    // the base and must come from the checkpoint proof.
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(5, held_header);
+    let below = HistoryEntry {
+        tx_hash: b.tx.txid,
+        height: b.height as i64,
+    };
+    let above = HistoryEntry {
+        tx_hash: t.txid,
+        height: 5,
+    };
+    // Requests fire as: below {merkle 1, block.header 2, raw 3},
+    // above {merkle 4, raw 5}. Replies arrive: 4, 2, 5, 1, 3.
+    let replies = vec![
+        merkle_reply(4, 5, t.pos, &t.branch),
+        header_proof_reply(2, &b.header, &b.cp_branch, &b.anchor.root),
+        raw_reply(5, &t.raw),
+        merkle_reply(1, b.height, b.tx.pos, &b.tx.branch),
+        raw_reply(3, &b.tx.raw),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+
+    let v = VerifiedHistory::prove_all(&mut client, &store, &b.anchor, &[below, above])
+        .await
+        .expect("out-of-order burst replies prove");
+
+    assert_eq!(v.len(), 2);
+    assert_eq!(v.entries()[0].height, 1);
+    assert_eq!(v.entries()[0].block_hash, b.header.hash());
+    assert_eq!(v.entries()[0].raw_tx, b.tx.raw);
+    assert_eq!(v.entries()[1].height, 5);
+    assert_eq!(v.entries()[1].block_hash, held_header.hash());
+    assert_eq!(v.entries()[1].raw_tx, t.raw);
+
+    // The burst asked exactly the five network checks, in that order.
+    let mut methods = Vec::new();
+    for _ in 0..5 {
+        let r = take_request(&mut rx).await;
+        methods.push(r["method"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        methods,
+        vec![
+            "blockchain.transaction.get_merkle",
+            "blockchain.block.header",
+            "blockchain.transaction.get",
+            "blockchain.transaction.get_merkle",
+            "blockchain.transaction.get",
+        ]
+    );
+}
+
+/// A bad burst reply (an RPC error object on one id) fails the whole
+/// history — no partial result, even though the other replies are valid.
+#[tokio::test]
+async fn prove_all_one_bad_burst_reply_fails_the_history() {
+    let t = tx_tree();
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(5, header_with(t.root));
+    let anchor = CheckpointAnchor {
+        height: 100,
+        root: h(99),
+    };
+    let entry = HistoryEntry {
+        tx_hash: t.txid,
+        height: 5,
+    };
+    // {merkle 1 ok, raw 2: JSON-RPC error object}
+    let replies: Vec<String> = [
+        merkle_reply(1, 5, t.pos, &t.branch),
+        r#"{"id":2,"error":{"code":-8,"message":"Unknown tx hash"}}"#.to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let (mut client, _rx) = client_with(replies).await;
+
+    let err = VerifiedHistory::prove_all(&mut client, &store, &anchor, &[entry])
+        .await
+        .expect_err("one bad burst reply must fail the whole history");
+    match &err {
+        ElectrumError::Rpc { code, message } => {
+            assert_eq!(*code, -8);
+            assert_eq!(message, "Unknown tx hash");
+        }
+        other => panic!("expected the Rpc error object, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -17,11 +17,12 @@
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
+use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::client::{ElectrumClient, HeaderProof, HistoryEntry};
-use crate::decode_hex_string;
 use crate::error::ElectrumError;
+use crate::{decode_header_proof, decode_hex_string, decode_merkle_result};
 
 /// The failed check that made an Electrum fact unproven (decision 4's
 /// rejection cases, one per kind).
@@ -112,18 +113,100 @@ impl VerifiedHistory {
     /// Mempool entries (`height == -1`) are excluded — they have no
     /// block to prove against; the P2P scan owns them. Any mined entry
     /// that fails fails the whole call.
+    ///
+    /// P4-G-F11: the network checks of every mined entry — each entry's
+    /// `get_merkle`, its below-base `block.header` proof, and its raw
+    /// `transaction.get` — go out as ONE pipelined burst on the one
+    /// connection (up to the 32-reply window, `PIPELINE_WINDOW` in
+    /// `client.rs`, in flight; replies matched by JSON-RPC id in any
+    /// order). Same queries to the
+    /// same server as the sequential path; the entries are then
+    /// verified in history order with the very same checks as
+    /// [`VerifiedEntry::prove`].
     pub async fn prove_all(
         client: &mut ElectrumClient,
         headers: &dyn HeldHeaders,
         anchor: &CheckpointAnchor,
         history: &[HistoryEntry],
     ) -> Result<Self, ElectrumError> {
-        let mut entries = Vec::with_capacity(history.len());
-        for entry in history {
-            if entry.height < 0 {
-                continue;
+        let mined: Vec<&HistoryEntry> = history.iter().filter(|e| e.height >= 0).collect();
+        if mined.is_empty() {
+            return Ok(Self {
+                entries: Vec::new(),
+            });
+        }
+
+        // Fire phase: every network check of every mined entry.
+        let mut reqs: Vec<(&str, Value)> = Vec::with_capacity(mined.len() * 3);
+        for e in &mined {
+            let h = e.height as u64;
+            let txid_hex = e.tx_hash.to_display_hex();
+            reqs.push(("blockchain.transaction.get_merkle", json!([txid_hex, h])));
+            if h < headers.base() {
+                reqs.push(("blockchain.block.header", json!([h, anchor.height])));
             }
-            entries.push(VerifiedEntry::prove(client, headers, anchor, entry).await?);
+            reqs.push(("blockchain.transaction.get", json!([txid_hex])));
+        }
+        let results = client.request_many(&reqs).await?;
+
+        // Verify phase: history order, the very same checks
+        // [`VerifiedEntry::prove`] runs per entry (P4-G-F11 keeps both
+        // in lockstep); any unproven entry fails the whole history
+        // (decision 3).
+        let mut entries = Vec::with_capacity(mined.len());
+        let mut r = 0usize;
+        for e in &mined {
+            let h = e.height as u64;
+            let txid_hex = e.tx_hash.to_display_hex();
+
+            // The claimed branch — and the block it claims to sit in.
+            let merkle = decode_merkle_result(&results[r])
+                .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
+            r += 1;
+            if merkle.block_height != h {
+                return Err(Unproven {
+                    kind: UnprovenKind::TxBranchMismatch,
+                    detail: format!(
+                        "get_merkle reported block_height {} for requested height {h}",
+                        merkle.block_height
+                    ),
+                }
+                .into());
+            }
+
+            // The header at `h`: held (decision 1) or checkpoint-proven
+            // (decision 2, heights below the store's base).
+            let header = if h >= headers.base() {
+                headers.header_at(h).ok_or_else(|| Unproven {
+                    kind: UnprovenKind::HeaderNotHeld,
+                    detail: format!(
+                        "no held header at height {h} (store base {}, tip {})",
+                        headers.base(),
+                        headers.tip()
+                    ),
+                })?
+            } else {
+                let proof = decode_header_proof(&results[r], h)
+                    .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
+                r += 1;
+                checkpoint_proven_header(&proof, h, anchor)?
+            };
+
+            // The branch must fold to the header's merkle root.
+            verify_tx_merkle(&e.tx_hash, merkle.pos, &merkle.merkle, &header.merkle_root)?;
+
+            // The raw tx must actually be the claimed tx.
+            let raw_tx = decode_hex_string(&results[r])
+                .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
+            r += 1;
+            verify_raw_tx_id(&raw_tx, &e.tx_hash)?;
+
+            entries.push(VerifiedEntry {
+                txid: e.tx_hash,
+                height: h,
+                block_hash: header.hash(),
+                raw_tx,
+            });
         }
         Ok(Self { entries })
     }
@@ -156,7 +239,11 @@ impl VerifiedHistory {
 impl VerifiedEntry {
     /// Prove one mined history entry end to end: the `get_merkle`
     /// branch, the header (held at or above the store's base, or
-    /// checkpoint-proven below it), and the raw tx's own txid.
+    /// checkpoint-proven below it), and the raw tx's own txid. The
+    /// requests go out one at a time, and each check runs before the
+    /// next request — a refusal costs only the requests up to it.
+    /// (`VerifiedHistory::prove_all` pipelines the same checks over a
+    /// whole history's burst, P4-G-F11.)
     pub async fn prove(
         client: &mut ElectrumClient,
         headers: &dyn HeldHeaders,

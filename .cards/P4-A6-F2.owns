@@ -1,0 +1,9 @@
+# P4-A6-F2 — scanner: a peer that stalls 10 s loses its range (PLAN §5.3)
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/scan/peer.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/tests/scan_core.rs
+crates/rl-spv/tests/scan_hardening.rs
+RETRY-NOTES-p4-scan-stall.md
+.cards/P4-A6-F2.*
