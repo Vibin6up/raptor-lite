@@ -161,8 +161,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$ONLY" in
-    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore) : ;;
-    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore)" ;;
+    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore | asset_resolve) : ;;
+    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore, asset_resolve)" ;;
 esac
 
 # --only fast_restore needs only the section-6 birthday P2P reference
@@ -188,6 +188,15 @@ FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (Michael 11-0
                      # gate attempt 8 hit the old 90 s guard at 93.5 s — the restore
                      # misses 30 s by design today (PLAN §2.3 note). 180 s catches
                      # a real hang only; the 30 s target stays, --nightly enforced.
+ASR_ASSET_ID=5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352  # the suite asset (P4F-5)
+ASR_ASSET_NAME=RAPTOR_LITE
+ASR_ASSET_DECIMALS=8
+ASR_ASSET_HEIGHT=1464619   # the NewAsset height (rung 2 proves against the held header there)
+ASR_SYNC_TIMEOUT_S=1800    # asset_resolve sync hang guard: a fresh wallet starts at the
+                           # newest checkpoint (~8 k blocks from the tip), so a full steady
+                           # state lands well inside; the guard only kills a true hang.
+                           # The headers stay on disk either way — resolve is the oracle.
+ASR_RESOLVE_TIMEOUT_S=300  # asset resolve hang guard (one Electrum rung, seconds)
 WATCH_FROM=1         # full history: the first mined block (the probe rejects --from 0)
 WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
                       # PLAN §2.3 budgets <10 min; at ~90 blocks/s that is hours
@@ -1248,6 +1257,74 @@ section_fast_restore() {
     return 0
 }
 
+# --- section: asset_resolve (P4F-5) -----------------------------------------
+#
+# Live read-only check (P4F-5 decision 7): in a FRESH temp wallet,
+# `rl-cli asset resolve <suite asset>` runs the metadata ladder's Electrum
+# rung once for RAPTOR_LITE. Rung 2 proves the payload against the wallet's
+# held headers at the asset's height, so the section first runs a plain
+# `sync`: a fresh wallet starts at the newest checkpoint (~8 k blocks from
+# the tip), and the headers land in the chain store either way — if the
+# sync hits its hang guard mid-scan the on-disk headers still stand. The
+# resolve output is the oracle: source `verified` with the asset's true
+# name and decimals. Nothing spends; only read-only P2P + Electrum
+# (x1/x2.raptoreum.com) are contacted; the local node is not involved.
+
+section_asset_resolve() {
+    printf '%s: asset_resolve: rl-cli asset resolve %s in a fresh temp wallet (read-only; P4F-5 decision 7)\n' \
+        "$SUITE" "$ASR_ASSET_ID"
+
+    ASR_DIR="$WORK/asset-resolve"
+    mkdir -p "$ASR_DIR"
+    # Throwaway vault password for the throwaway temp-dir wallet (random;
+    # never printed — AGENTS rule 8).
+    ASR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+
+    ASR_CREATE=$(RL_VAULT_PASSWORD="$ASR_PW" timeout 120 "$BIN_RLCLI" create \
+        --data-dir "$ASR_DIR" --json 2> "$ASR_DIR/create.err")
+    ASR_CREATE_ST=$?
+    if [ "$ASR_CREATE_ST" -ne 0 ] || ! printf '%s' "$ASR_CREATE" | jq -e '.ok == true' >/dev/null 2>&1; then
+        printf '%s: asset_resolve: FAIL — wallet create failed\n' "$SUITE" >&2
+        err_tail "$ASR_DIR/create.err" 10
+        section_summary "asset_resolve" "FAIL" "\"fail\":\"wallet create failed\""
+        return 1
+    fi
+
+    printf '%s: asset_resolve: sync — fresh mainnet header download from the newest checkpoint (hang guard %s s)\n' \
+        "$SUITE" "$ASR_SYNC_TIMEOUT_S"
+    RL_VAULT_PASSWORD="$ASR_PW" timeout "$ASR_SYNC_TIMEOUT_S" "$BIN_RLCLI" sync \
+        --data-dir "$ASR_DIR" --json > "$ASR_DIR/sync.out" 2> "$ASR_DIR/sync.err"
+    ASR_SYNC_ST=$?
+    ASR_SYNCED=$(jq -r '.synced // empty' "$ASR_DIR/sync.out" 2>/dev/null)
+    ASR_TIP=$(jq -r '.tip_height // empty' "$ASR_DIR/sync.out" 2>/dev/null)
+
+    printf '%s: asset_resolve: rl-cli asset resolve %s (one Electrum rung; hang guard %s s)\n' \
+        "$SUITE" "$ASR_ASSET_ID" "$ASR_RESOLVE_TIMEOUT_S"
+    RL_VAULT_PASSWORD="$ASR_PW" timeout "$ASR_RESOLVE_TIMEOUT_S" "$BIN_RLCLI" \
+        asset resolve "$ASR_ASSET_ID" --data-dir "$ASR_DIR" --json \
+        > "$ASR_DIR/resolve.out" 2> "$ASR_DIR/resolve.err"
+    ASR_RES_ST=$?
+    ASR_NAME=$(jq -r '.name // empty' "$ASR_DIR/resolve.out" 2>/dev/null)
+    ASR_DEC=$(jq -r '.decimals // empty' "$ASR_DIR/resolve.out" 2>/dev/null)
+    ASR_SRC=$(jq -r '.source // empty' "$ASR_DIR/resolve.out" 2>/dev/null)
+
+    if [ "$ASR_SRC" = "verified" ] && [ "$ASR_NAME" = "$ASR_ASSET_NAME" ] && [ "$ASR_DEC" = "$ASR_ASSET_DECIMALS" ]; then
+        printf '%s: asset_resolve: PASS — resolve returned verified %s (decimals %s) from the Electrum rung; sync: exit %s synced=%s tip %s (asset height %s)\n' \
+            "$SUITE" "$ASR_NAME" "$ASR_DEC" "$ASR_SYNC_ST" "${ASR_SYNCED:-n/a}" "${ASR_TIP:-?}" "$ASR_ASSET_HEIGHT"
+        section_summary "asset_resolve" "PASS" \
+            "\"source\":\"$ASR_SRC\",\"name\":\"$ASR_NAME\",\"decimals\":$ASR_DEC,\"sync_exit\":$ASR_SYNC_ST,\"synced\":${ASR_SYNCED:-false},\"tip\":${ASR_TIP:-null},\"asset_height\":$ASR_ASSET_HEIGHT"
+        return 0
+    fi
+
+    printf '%s: asset_resolve: FAIL — resolve returned source=%s name=%s decimals=%s (want verified/%s/%s); resolve exit %s; sync exit %s synced=%s tip %s\n' \
+        "$SUITE" "${ASR_SRC:-none}" "${ASR_NAME:-none}" "${ASR_DEC:-none}" \
+        "$ASR_ASSET_NAME" "$ASR_ASSET_DECIMALS" "$ASR_RES_ST" "$ASR_SYNC_ST" "${ASR_SYNCED:-n/a}" "${ASR_TIP:-?}" >&2
+    err_tail "$ASR_DIR/resolve.err" 10
+    section_summary "asset_resolve" "FAIL" \
+        "\"fail\":\"resolve mismatch\",\"source\":\"${ASR_SRC:-none}\",\"name\":\"${ASR_NAME:-none}\",\"decimals\":${ASR_DEC:-null},\"resolve_exit\":$ASR_RES_ST,\"sync_exit\":$ASR_SYNC_ST,\"synced\":${ASR_SYNCED:-false},\"tip\":${ASR_TIP:-null}"
+    return 1
+}
+
 # --- selftest: fast_restore against a stub rl-cli (no network, no build) -----
 # Card P4-A1-4 decision 4 (the pattern from mainnet-spend's selftest): the
 # stub rl-cli (python3) answers restore/balance/history from STUB_* env
@@ -1505,6 +1582,7 @@ if sel is; then section_is || RC=1; fi
 if sel watch; then section_watch || RC=1; fi
 if sel bloom; then section_bloom || RC=1; fi
 if sel fast_restore; then section_fast_restore || RC=1; fi
+if sel asset_resolve; then section_asset_resolve || RC=1; fi
 
 if [ "$RC" -eq 0 ]; then
     printf '%s: PASS — all sections PASS or documented SKIP\n' "$SUITE"

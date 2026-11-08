@@ -1,0 +1,8 @@
+crates/rl-core/src/asset_meta.rs
+crates/rl-core/src/spv.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/asset_meta.rs
+crates/rl-cli/tests/e2e_assets.rs
+tools/suites/mainnet-ro.sh
+.cards/P4F-5.*
+RETRY-NOTES-p4f-asset-meta.md
