@@ -1525,10 +1525,12 @@ mod tests {
 
         #[tokio::test]
         async fn update_check_reports_latest_release_and_caches() {
+            // P4F-9: the release-notes link only survives if it points at
+            // the verified repo — the fixture uses the pinned prefix.
             let mock = mock_server(vec![
                 ("/releases/latest".to_string(),
                  200,
-                 br#"{"tag_name":"v9.9.9","html_url":"https://example.test/releases/tag/v9.9.9"}"#
+                 br#"{"tag_name":"v9.9.9","html_url":"https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"}"#
                      .to_vec(),
                  None),
                 ("/simple/price".to_string(), 200, b"{}".to_vec(), None),
@@ -1541,7 +1543,10 @@ mod tests {
                 panic!("update check should succeed");
             };
             assert_eq!(u.tag, "v9.9.9");
-            assert_eq!(u.url, "https://example.test/releases/tag/v9.9.9");
+            assert_eq!(
+                u.url,
+                "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"
+            );
             let build = env!("CARGO_PKG_VERSION");
             assert_eq!(u.newer, rl_services::release_is_newer("v9.9.9", build));
             assert_eq!(

@@ -18,6 +18,10 @@ thiserror = { workspace = true }
 # GitHub Releases) — parsed here, not with a hand-rolled scanner. Already an
 # allowlisted workspace dep (rl-core/rl-cli); no new crate enters the build.
 serde_json = { workspace = true }
+# P4F-9: the 429 backoff sleeps on the runtime's clock before the one
+# retry — tokio is already an allowlisted workspace dep (rl-core owns the
+# runtimes); no new crate enters the build.
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 # Unit tests run a mock HTTP server on 127.0.0.1 and need a tokio runtime
