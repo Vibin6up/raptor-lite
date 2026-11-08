@@ -39,6 +39,7 @@ use rl_core::{
     // `peers` table through the §4.3 boundary (re-exports, rl-core lib.rs).
     AddressStore,
     Chain,
+    MetaSource,
     Params,
     PeerRecord,
     RecordingBroadcaster,
@@ -302,6 +303,24 @@ pub struct SyncArgs {
     /// run until Ctrl-C).
     #[arg(long, value_name = "SECS")]
     pub follow_secs: Option<u64>,
+    /// Turn verified-Electrum asset metadata resolution on (P4F-5
+    /// decision 1): after the scan and mempool phases — and in each
+    /// steady round — every held asset without a verified metadata row
+    /// is resolved from the configured servers. A failure is a warning,
+    /// never an exit; an asset retries at most every 10 minutes.
+    #[arg(long)]
+    pub electrum: bool,
+    /// Override the curated Electrum servers for `--electrum`:
+    /// comma-separated `host:port` (repeatable; port 50002 selects TLS,
+    /// 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum_server: Vec<String>,
     /// Strict JSON output (one object at the end, nothing before).
     #[arg(long)]
     pub json: bool,
@@ -392,7 +411,9 @@ pub struct AssetArgs {
     pub kind: AssetAction,
 }
 
-/// `asset <action>`: v0 has one action — `send`.
+/// `asset <action>`: `send` drafts an asset transfer (P4-B3-2, spec 06
+/// §6.8); `resolve` runs the metadata ladder for one id now (P4F-5
+/// decision 2).
 #[derive(Subcommand, Debug)]
 pub enum AssetAction {
     /// Draft an asset transfer, show it, then confirm (`--yes` or at the
@@ -401,6 +422,13 @@ pub enum AssetAction {
     /// equal their count. The fee is RTM-funded (asset outputs carry 0
     /// RTM); the asset's decimals must be verified (PLAN §6.8).
     Send(AssetSendArgs),
+    /// Resolve one asset's metadata now (P4F-5 decision 2): run the
+    /// Electrum rung once against the configured servers — held headers
+    /// and the checkpoint anchor when the chain store exists, the height
+    /// derived from the tx itself — and cache the result. Works with
+    /// `sync --electrum` off (this command turns it on for its own run);
+    /// no vault needed.
+    Resolve(AssetResolveArgs),
 }
 
 #[derive(Args, Debug)]
@@ -429,6 +457,26 @@ pub struct AssetSendArgs {
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
     pub yes: bool,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct AssetResolveArgs {
+    /// The asset id (the creating NewAsset txid, 64 hex chars).
+    #[arg(value_name = "ID")]
+    pub asset: String,
+    /// Override the curated Electrum servers: comma-separated `host:port`
+    /// (repeatable; port 50002 selects TLS, 50001 plain TCP).
+    #[arg(
+        long,
+        num_args = 1,
+        value_delimiter = ',',
+        value_parser = parse_electrum_server,
+        value_name = "HOST:PORT[,...]"
+    )]
+    pub electrum_server: Vec<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -643,6 +691,7 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Balance(a) => cmd_balance(cli, a),
         Cmd::Assets(a) => cmd_assets(cli, a),
         Cmd::Asset(a) => match &a.kind {
+            AssetAction::Resolve(r) => cmd_asset_resolve(cli, r),
             AssetAction::Send(s) => cmd_asset_send(cli, s),
         },
         Cmd::History(a) => cmd_history(cli, a),
@@ -1624,13 +1673,26 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let address_book = load_address_book(&data_dir, cli.network);
+    // P4F-5 decision 1: `--electrum` turns the verified-Electrum asset
+    // resolver on with the curated servers (or the `--electrum-server`
+    // overrides); `--socks5` rides along the same way `restore --fast`
+    // routes its connections.
+    let electrum_servers: Vec<String> = if a.electrum_server.is_empty() {
+        CURATED_ELECTRUM_SERVERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        a.electrum_server.clone()
+    };
+    let electrum_on = a.electrum || !a.electrum_server.is_empty();
     let core = match start_core(
         &data_dir,
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        electrum_on.then_some(electrum_servers.as_slice()),
+        electrum_on.then_some(cli.socks5.as_deref()).flatten(),
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1805,19 +1867,28 @@ fn drive_to_steady(
             // round): pump → hidden-tx catch-up → tick. Best-effort;
             // warnings only.
             steady_round(guard, deadline);
+            // P4F-5 decision 1/3: the sync-side resolver ran with the
+            // phases (and the steady round just now) — count what it
+            // verified this process (0 with Electrum off / no held
+            // assets); a per-asset failure is a warning, never an exit.
+            let assets_resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
             if log_done {
                 if json {
-                    print_json_line(&sync_json(true, &snap));
+                    print_json_line(&sync_json(true, &snap, assets_resolved));
                 } else {
                     println!("synced: steady state at height {}", snap.tip_height);
+                    if assets_resolved > 0 {
+                        println!("resolved {assets_resolved} asset(s)");
+                    }
                 }
             }
             break EXIT_OK;
         }
         match timeout {
             Some(t) if started.elapsed() >= t => {
+                let assets_resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
                 if json {
-                    print_json_line(&sync_json(false, &snap));
+                    print_json_line(&sync_json(false, &snap, assets_resolved));
                 } else {
                     println!(
                         "not synced after {:?}: {} {}/{}",
@@ -1865,6 +1936,9 @@ fn drive_to_steady(
 fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 {
     let started = Instant::now();
     let mut last_tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
+    // P4F-5: the steady rounds re-run the resolver (the pump); report
+    // newly verified assets as they arrive, cumulatively.
+    let mut last_resolved = 0u32;
     if !json {
         println!(
             "following: steady state at height {} — one pump every 5 s{} (Ctrl-C exits; --follow-secs stops cleanly)",
@@ -1890,6 +1964,16 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         // P4-B1-F10: `None` — the sync's deadline has already passed here;
         // follow rounds keep catching up unbounded, as before this card.
         steady_round(guard, None);
+        // P4F-5 decision 3: the steady round re-ran the resolver — report
+        // newly verified assets as they arrive (cumulative; a per-asset
+        // failure is a warning there, never an exit).
+        let resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
+        if resolved > last_resolved {
+            last_resolved = resolved;
+            if !json {
+                println!("resolved {resolved} asset(s)");
+            }
+        }
         match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => {
                 if Some(s.tip_height) != last_tip {
@@ -1906,10 +1990,15 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         }
     }
     let snap = guard.run(|c, _rt| c.snapshot()).ok();
+    let resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
     match &snap {
         Some(s) => {
             if json {
-                print_json_line(&sync_json(s.sync.phase == SyncPhase::SteadyState, s));
+                print_json_line(&sync_json(
+                    s.sync.phase == SyncPhase::SteadyState,
+                    s,
+                    resolved,
+                ));
             } else {
                 println!(
                     "follow: stopped at height {} ({})",
@@ -1919,6 +2008,9 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
                         None => "interrupted".to_string(),
                     }
                 );
+                if resolved > 0 {
+                    println!("resolved {resolved} asset(s)");
+                }
             }
         }
         None => {
@@ -1931,7 +2023,7 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
 }
 
 /// The one `sync` object (success and timeout paths).
-fn sync_json(synced: bool, snap: &Snapshot) -> Value {
+fn sync_json(synced: bool, snap: &Snapshot, assets_resolved: u32) -> Value {
     json!({
         "ok": true,
         "synced": synced,
@@ -1943,6 +2035,10 @@ fn sync_json(synced: bool, snap: &Snapshot) -> Value {
         "tip_height": snap.tip_height,
         "tip_hash": snap.tip_hash.to_string(),
         "tip_chainlocked": snap.tip_chainlocked,
+        // P4F-5 decision 3: asset ids that reached a `Verified` metadata
+        // row through the sync-side resolver during this process's life
+        // (0 with Electrum off or no held assets).
+        "assets_resolved": assets_resolved,
     })
 }
 
@@ -2812,6 +2908,24 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
+    // P4F-5 decision 3: the verified-only send rule — refuse early with
+    // an actionable message when the asset has no cached metadata row yet
+    // or its source is not `Verified` (the wallet gate would refuse the
+    // draft anyway; this names the fix before any draft work).
+    let meta_source = guard
+        .run(|c, rt| rt.block_on(c.asset_meta_source(&a.asset)))
+        .ok()
+        .flatten();
+    if meta_source != Some(MetaSource::Verified) {
+        return report_error(
+            &format!(
+                "metadata not verified yet: run `rl-cli asset resolve {}` (or turn on Electrum)",
+                a.asset
+            ),
+            a.json,
+            EXIT_STORE,
+        );
+    }
     // Unlock first: drafting needs the keychain (wrong password -> exit 2
     // before any draft work).
     match guard
@@ -2904,6 +3018,88 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         }
         Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     }
+}
+
+/// `asset resolve <id>` (P4F-5 decision 2): run the metadata ladder's
+/// Electrum rung once for one asset id, cache the result in the wallet
+/// database, and print what the rung said. Works with `sync --electrum`
+/// off — this command starts its own run with Electrum on (the curated
+/// servers, or the `--electrum-server` overrides; `--socks5` routes the
+/// connections). No vault needed: nothing here touches keys.
+///
+/// A wallet that has not synced yet (no chain store) cannot prove the
+/// payload, so the ladder falls through to a `raw` row: the id is cached
+/// without metadata and a later `sync --electrum` verifies it for real.
+fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    if a.asset.len() != 64 || !a.asset.chars().all(|c| c.is_ascii_hexdigit()) {
+        return report_error(
+            &format!("invalid asset id: {} (expected 64 hex chars)", a.asset),
+            a.json,
+            EXIT_USAGE,
+        );
+    }
+    let address_book = load_address_book(&data_dir, cli.network);
+    let servers: Vec<String> = if a.electrum_server.is_empty() {
+        CURATED_ELECTRUM_SERVERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        a.electrum_server.clone()
+    };
+    // Electrum on by construction (decision 2); no live side — resolving
+    // one id needs no peer connection.
+    let core = match start_core(
+        &data_dir,
+        cli.network,
+        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
+        false,
+        Some(servers.as_slice()),
+        cli.socks5.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    };
+    let _guard = match CoreGuard::new(core) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    // SYNC: builds its own current-thread runtime (do not nest it under
+    // the guard's).
+    let meta = match rl_core::spv::spv_resolve_asset(&a.asset) {
+        Ok(m) => m,
+        Err(e) => return report_error(&e.to_string(), a.json, EXIT_STORE),
+    };
+    if a.json {
+        print_json_line(&json!({
+            "ok": true,
+            "asset_id": meta.asset_id,
+            "name": meta.name,
+            "decimals": meta.decimals,
+            "unique": meta.unique,
+            "source": meta.source.as_str(),
+        }));
+    } else {
+        let name = if meta.name.is_empty() {
+            "unknown"
+        } else {
+            &meta.name
+        };
+        let decimals = meta
+            .decimals
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        println!("asset:    {}", meta.asset_id);
+        println!("name:     {name}");
+        println!("decimals: {decimals}");
+        println!("unique:   {}", meta.unique);
+        println!("source:   {}", meta.source.as_str());
+    }
+    EXIT_OK
 }
 
 /// `future send` (card P4-B1-2): exactly the `send` flow with a type-7
@@ -4036,7 +4232,7 @@ mod tests {
                 distinct_subnets: 2,
             },
         };
-        let v = sync_json(false, &snap);
+        let v = sync_json(false, &snap, 0);
         assert_eq!(v["synced"], false);
         assert_eq!(v["phase"], "headers");
         assert_eq!(v["height"], 10);
@@ -4047,6 +4243,7 @@ mod tests {
             "0000000000000000000000000000000000000000000000000000000000000000"
         );
         assert_eq!(v["tip_chainlocked"], false);
+        assert_eq!(v["assets_resolved"], 0);
     }
 
     #[test]
