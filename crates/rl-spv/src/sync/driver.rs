@@ -46,11 +46,14 @@
 //!
 //! The run also persists the honest `pow_verified_through` mark (P3-H3,
 //! meta `pow_audited_through`): the highest stored height whose whole prefix
-//! passed the synchronous tip-window PoW gate or a completed background
-//! audit — headers at or below the newest checkpoint count as verified.
-//! Audits the drain left unfinished pin the mark below their lowest height;
-//! the next run requeues the stored headers above the mark (its step 3b) and
-//! the mark advances.
+//! is PoW-verified — through a background audit that settled or the
+//! synchronous tip-window gate that ran when the storing run held it
+//! (P4F-19: a prior run's wider window is never trusted as-is, so its
+//! headers re-audit when a later run starts with an unfinished gap) — and
+//! headers at or below the newest checkpoint count as verified. Audits the
+//! drain left unfinished pin the mark below their lowest height; the next
+//! run requeues the stored headers above the mark (its step 3b) and the
+//! mark advances.
 //!
 //! **Tip-height semantics** (operator note 2026-10-29): `SyncContext.tip_height`
 //! is the best-known *network* height — the consensus height once tip
@@ -863,33 +866,45 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // stays idle during the run, so it no longer slows the synchronous
         // tip-window gate (ADR-0002).
         let mut deferred: Vec<AuditItem> = Vec::new();
-        // ---- 3b. stale-audit requeue (P3-H3, Fable F15 part 2; P4F-18) ---
+        // ---- 3b. stale-audit requeue (P3-H3, Fable F15 part 2; P4F-18,
+        // P4F-19) ---
         // A previous run's drain may have left Audit-class headers
         // unfinished: its persisted mark (meta `pow_audited_through`) sits
         // below the lowest of them. Re-audit every stored header above the
-        // mark that the pool does not already hold (P3-H3-F1) — at or
-        // below the store base nothing is stored, and at or below the
-        // newest checkpoint the coverage is the checkpoint table's job
-        // (never unverified). P4F-18 (decision 2): the run's tip window is
-        // excluded from the requeue — its headers passed the synchronous
-        // gate when they were stored (`classify`: height > ctx_tip −
-        // tip_window), so re-auditing them is pure duplicate work (P4F-T1
-        // measured it: at chain 872, 153..872 re-audited on every pass).
-        // The drain below settles what is queued (or times out, leaving
-        // the mark put); a failure among them rolls back exactly like the
-        // drain's (below).
+        // mark, up to the store tip from before this run's download, that
+        // the pool does not already hold (P3-H3-F1) — at or below the store
+        // base nothing is stored, and at or below the newest checkpoint the
+        // coverage is the checkpoint table's job (never unverified).
+        // P4F-19 widened this from `local.min(window_hi)`: a run under a
+        // higher target stored headers above THIS run's window that cleared
+        // no gate of this run (and, Audit-class there, cleared none at
+        // all), and that run's pool is gone — a one-shot sync exits with it
+        // — so step 7 may not count them (a height counts only when this
+        // run verified it); the gap is re-audited instead. The cost of the
+        // widening is at most one tip window on a run that starts with an
+        // unfinished gap (decision 3); a caught-up run (mark at the tip)
+        // still requeues nothing, and what the pool still holds is skipped
+        // below — a shared pool never requeues a live header (the P4F-18
+        // gain). The drain below settles what is queued (or times out,
+        // leaving the mark put); a failure among them rolls back exactly
+        // like the drain's (below).
         let old_mark = get_meta(store.db(), "pow_audited_through")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
         let lo = old_mark
             .max(self.params.newest_checkpoint_height)
             .max(store.dat.base_height());
-        // Highest height the tip window does NOT cover: `classify` calls
-        // a header TipWindow (gated synchronously, never audited) when
-        // `height > ctx_tip − tip_window`, so only heights ≤ this bound
-        // can still need a background audit.
+        // This run's tip-window bound: `classify` gates a header
+        // synchronously (never audits it) when `height > ctx_tip −
+        // tip_window`. Step 7 counts a stored height as verified only when
+        // THIS run gated it at storage (P4F-19) — see there. `ctx_tip` is
+        // fixed for the run, so the bound cannot move within it.
         let window_hi = ctx_tip.saturating_sub(self.params.tip_window);
-        let upper = local.min(window_hi);
+        // Every stored height above the mark (up to the pre-download tip)
+        // can still need a background audit — including heights above
+        // `window_hi` that a previous run under a higher target stored
+        // (P4F-19).
+        let upper = local;
         if lo < upper {
             // P3-H3-R note 2 (P3-H3-F1): a previous pass's timed-out drain
             // may have left headers still settling in the pool. The pool
@@ -930,12 +945,17 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                 deferred.extend(requeue);
                 eprintln!(
                     "sync: requeuing {n} stored header(s) above the audited mark \
-                     ({old_mark}) below the tip window (≤ {upper}) for background PoW \
+                     ({old_mark}) up to the pre-download tip (≤ {upper}) for background PoW \
                      ({} still live in the pool, skipped)",
                     skipped_live
                 );
             }
         }
+        // P4F-19: the store tip before this run's download. Step 7's window
+        // clause counts a stored height as verified only when THIS run
+        // stored it (heights above this bound, gated synchronously at
+        // storage); a previous run's window is never trusted as-is.
+        let local_before_download = local;
         if local < target {
             progress.transition_to(SyncPhase::HeaderSync);
             let dl_started = Instant::now();
@@ -1310,23 +1330,30 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 
         // ---- 7. finish ----------------------------------------------------
         // Honest `pow_verified_through` (P3-H3, Fable F15 part 2; P4F-18
-        // ratchet): the highest stored height whose whole prefix is
-        // PoW-verified. A stored height counts as verified once it passed
-        // the synchronous tip-window gate when it was stored, once its
-        // background audit settled, or while it sits at or below the
-        // newest checkpoint. P4F-18 (decision 1): the mark **ratchets** —
-        // it starts at the persisted mark (everything ≤ it is verified by
-        // invariant) and extends over this run's settled audits (from the
-        // drain above) and the current tip window (its headers were gated
-        // at storage). It never passes an unfinished or failed audit: a
-        // failure already rolled the store back below it (so the scan is
-        // bounded by the new tip), and any height still live in the pool
-        // stops the scan — the next run requeues the gap (step 3b) and the
-        // mark catches up. Persisted in the store's meta so it survives
-        // the process (`tip_from` reports it to the ledger).
-        let window_lo = local
-            .saturating_add(1)
-            .saturating_sub(self.params.tip_window);
+        // ratchet; P4F-19 window trust): the highest stored height whose
+        // whole prefix is PoW-verified. A stored height above the old mark
+        // counts once a run's gate verified it: either a background audit
+        // that settled (step 3b requeues every stored height above the mark
+        // up to this run's pre-download tip, so heights a previous run left
+        // unsettled re-audit here), or the synchronous tip-window gate that
+        // ran when THIS run stored it (heights above
+        // `local_before_download` and above `window_hi` — it downloads only
+        // those, and it gates them synchronously, never audited). A prior
+        // run's window is never counted as-is (P4F-19): its target — and
+        // hence its `window_hi` — may have been higher than this run's, so
+        // a header inside it can sit outside this run's window having
+        // cleared no gate of this run (and, Audit-class there, none at
+        // all) — its pool is gone with the process, so only a settled
+        // audit verifies it. Headers at or below the newest checkpoint
+        // count as verified. The mark **ratchets** — it starts at the
+        // persisted mark (everything ≤ it is verified by invariant) and
+        // extends over this run's settled audits and its own download. It
+        // never passes an unfinished or failed audit: a failure already
+        // rolled the store back below it (so the scan is bounded by the new
+        // tip), and any height still live in the pool stops the scan — the
+        // next run requeues the gap (step 3b) and the mark catches up.
+        // Persisted in the store's meta so it survives the process
+        // (`tip_from` reports it to the ledger).
         let live_now: BTreeSet<u64> = self.policy.live_heights().into_iter().collect();
         let mut mark = old_mark
             .max(self.params.newest_checkpoint_height)
@@ -1334,8 +1361,8 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             .min(local);
         while mark < local {
             let k = mark + 1;
-            let verified =
-                settled_passed.contains(&k) || (k >= window_lo && !live_now.contains(&k));
+            let verified = settled_passed.contains(&k)
+                || (k > local_before_download && k > window_hi && !live_now.contains(&k));
             if !verified {
                 break; // unfinished audit (or a reorg gap) below the window
             }

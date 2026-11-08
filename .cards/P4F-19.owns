@@ -1,0 +1,6 @@
+# P4F-19 — PoW audit: the mark only trusts window headers this run gated
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/pow_mark_ratchet.rs
+crates/rl-spv/tests/pow_policy.rs
+.cards/P4F-19.owns
+RETRY-NOTES-p4f-mark-window.md
