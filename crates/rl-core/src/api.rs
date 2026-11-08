@@ -47,8 +47,9 @@ pub struct CoreConfig {
     pub network: Chain,
     /// Outbound peer slots (PLAN §5.3: 8).
     pub peer_limit: u32,
-    /// Optional SOCKS5 proxy URL (`socks5://host:port`) — P2P, Electrum and
-    /// services traffic all honour it (PLAN §5.3).
+    /// Optional SOCKS5 proxy URL (`socks5://host:port`) — the Electrum and
+    /// online services traffic goes through it (PLAN §5.3); the P2P side
+    /// honours it from P4F-12.
     pub socks5: Option<String>,
     /// Whether the Electrum fast path is enabled (PLAN §5.11).
     pub electrum_enabled: bool,

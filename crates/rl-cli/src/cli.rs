@@ -115,9 +115,9 @@ pub struct Cli {
     )]
     pub connect: Option<Vec<(String, u16)>>,
 
-    /// SOCKS5 proxy URL (`socks5://host:port`) — honoured by
-    /// `restore --fast`, which routes the Electrum connections through it
-    /// (P4-A1-3 decision 4); the v0 P2P side stays direct.
+    /// SOCKS5 proxy URL (`socks5://host:port`) — the Electrum and online
+    /// services connections (price, update check, IPFS preview) go through
+    /// it; peer connections from P4F-12.
     #[arg(long, global = true, value_name = "SOCKS5_URL")]
     pub socks5: Option<String>,
 
@@ -930,9 +930,10 @@ fn best_score_first(rows: Vec<&PeerRecord>) -> Vec<&PeerRecord> {
 /// `rl-core` that builds its own runtime inside `start` must not be entered
 /// Config values per PLAN: `peer_limit` 8 (§5.3), paranoid off (PLAN
 /// line 700 default). P4-A1-3 adds `electrum`/`socks5`: only `restore
-/// --fast` sets them (the curated or `--electrum` servers behind the
-/// verified-Electrum fast restore, optionally through a SOCKS5 proxy);
-/// every other command keeps them off — v0 stays local-only.
+/// --fast` enables the Electrum servers (the curated or `--electrum`
+/// servers behind the verified-Electrum fast restore). P4F-8: every
+/// command passes `--socks5` through — the Electrum and online services
+/// traffic goes through it; the P2P side honours it from P4F-12.
 ///
 /// When `endpoints` is non-empty (the `--connect` flag), wire
 /// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
@@ -1215,8 +1216,8 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1267,8 +1268,8 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
@@ -1362,8 +1363,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         a.fast, // only `--fast` drives the live side (like `sync`)
         a.fast.then_some(electrum_servers.as_slice()),
-        // `--socks5` rides along only with `--fast` (the v0 P2P side stays direct).
-        if a.fast { cli.socks5.as_deref() } else { None },
+        cli.socks5.as_deref(), // P4F-8: rides along for every command
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
@@ -1473,8 +1473,8 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
@@ -1611,9 +1611,9 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         &data_dir,
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
-        true, // only `sync` drives the live side (P3-B4-9 item 2)
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        true,                  // only `sync` drives the live side (P3-B4-9 item 2)
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -1943,8 +1943,8 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2097,8 +2097,8 @@ fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2162,8 +2162,8 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2254,8 +2254,8 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2327,8 +2327,8 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2429,8 +2429,8 @@ fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2476,8 +2476,8 @@ fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2536,8 +2536,8 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
@@ -2595,8 +2595,8 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2687,8 +2687,8 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
             &load_address_book(&data_dir, cli.network),
         ),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2785,8 +2785,8 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2947,8 +2947,8 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -3050,8 +3050,8 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
         cli.network,
         &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
-        None, // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        None, // SOCKS5 likewise
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
     ) {
         Ok(c) => c,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
