@@ -9,10 +9,13 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rl_services::{
-    Cid, Endpoints, ImageFormat, IpfsPreviews, MAX_PREVIEW_BYTES, Service, ServiceClient,
-    ServiceError, ServicesSettings, detect_format, image_dimensions, release_is_newer,
+    Cid, Endpoints, ImageFormat, IpfsPreviews, MAX_EXPLORER_BODY, MAX_PREVIEW_BYTES,
+    MAX_SERVICE_JSON_BODY, RELEASE_PAGE_PREFIX, Service, ServiceClient, ServiceError,
+    ServicesSettings, detect_format, image_dimensions, is_release_page_url, release_is_newer,
+    valid_fiat_currency,
 };
 
 /// A minimal single-threaded HTTP/1.1 mock on 127.0.0.1 (ephemeral port).
@@ -1030,4 +1033,332 @@ async fn every_format_a_magic_only_header_is_a_graceful_not_raster_error() {
             "{format:?}: a magic-only header must be Err(NotARasterImage), got {err:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// P4F-9: body size caps, currency validation, release-URL hygiene, 429 backoff
+// ---------------------------------------------------------------------------
+
+/// A mock whose first `n429` answers are 429 and the rest 200 with a `{}`
+/// body; hit count recorded (P4F-9: back off on a rate limit before the
+/// one retry, then go on).
+struct RateMock {
+    base: String,
+    hits: Arc<AtomicUsize>,
+}
+
+fn start_rate_limit_mock(n429: usize) -> RateMock {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            // Read the request head (a tiny GET).
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 512];
+            while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(_) => break,
+                }
+            }
+            let n = h.fetch_add(1, Ordering::SeqCst);
+            let (status, reason, body) = if n < n429 {
+                (429, "Too Many Requests", "rate limited")
+            } else {
+                (200, "OK", "{}")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            if stream.write_all(resp.as_bytes()).is_err() {
+                continue;
+            }
+            let _ = stream.flush();
+        }
+    });
+    RateMock {
+        base: format!("http://{addr}"),
+        hits,
+    }
+}
+
+#[tokio::test]
+async fn price_and_release_bodies_capped_at_64_kib() {
+    // P4F-9: `resp.text()` used to buffer the whole body — a compromised
+    // endpoint or CDN cache could allocate unbounded memory. The capped
+    // read refuses once the body crosses 64 KiB (the price/release JSON
+    // cap), so memory stays bounded by the cap plus one chunk.
+    let big = vec![b'a'; MAX_SERVICE_JSON_BODY + 1];
+    let m = start_router(vec![
+        (
+            "/coingecko?ids=raptoreum&vs_currencies=usd".into(),
+            200,
+            "application/json",
+            big.clone(),
+            0,
+            Cl::Omit,
+        ),
+        ("/github".into(), 200, "application/json", big, 0, Cl::Omit),
+    ]);
+    let svc =
+        ServiceClient::with_endpoints(None, Default::default(), mock_endpoints(&m.base)).unwrap();
+    let e = svc
+        .fiat_price("raptoreum")
+        .await
+        .expect_err("over-cap price body refused");
+    assert!(
+        matches!(&e, ServiceError::BodyTooLarge { cap, .. } if *cap == MAX_SERVICE_JSON_BODY),
+        "{e:?}"
+    );
+    let e = svc
+        .update_check()
+        .await
+        .expect_err("over-cap release body refused");
+    assert!(
+        matches!(&e, ServiceError::BodyTooLarge { cap, .. } if *cap == MAX_SERVICE_JSON_BODY),
+        "{e:?}"
+    );
+}
+
+#[tokio::test]
+async fn explorer_style_body_capped_at_256_kib_and_lies_refused_early() {
+    // P4F-9: a URL that is not one of the two service endpoints (the
+    // user-configured explorer rung) gets the 256 KiB cap — both as a
+    // lying declaration (refused before a single body byte) and as an
+    // actual over-cap body (refused by the capped read).
+    let big = vec![b'x'; MAX_EXPLORER_BODY + 1];
+    let m = start_router(vec![
+        (
+            "/api/asset".into(),
+            200,
+            "application/json",
+            big,
+            0,
+            Cl::Omit,
+        ),
+        (
+            "/api/asset-big".into(),
+            200,
+            "application/json",
+            b"{}".to_vec(),
+            0,
+            Cl::Declared(300 * 1024),
+        ),
+    ]);
+    let svc =
+        ServiceClient::with_endpoints(None, Default::default(), mock_endpoints(&m.base)).unwrap();
+    let e = svc
+        .fetch_text(&format!("{}/api/asset", m.base))
+        .await
+        .expect_err("capped read refuses the over-cap body");
+    assert!(
+        matches!(&e, ServiceError::BodyTooLarge { cap, .. } if *cap == MAX_EXPLORER_BODY),
+        "{e:?}"
+    );
+    let e = svc
+        .fetch_text(&format!("{}/api/asset-big", m.base))
+        .await
+        .expect_err("declared size above the cap refused early");
+    assert!(
+        matches!(&e, ServiceError::BodyTooLarge { got, cap }
+            if *got == 300 * 1024 && *cap == MAX_EXPLORER_BODY),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn fiat_currency_must_be_three_lowercase_letters() {
+    // P4F-9: the persisted currency is interpolated into the CoinGecko
+    // URL, so it is validated against `^[a-z]{3}$` before use — a value
+    // such as `usd&x_cg=1` or one with spaces would change the request
+    // the server sees.
+    assert!(valid_fiat_currency("usd"));
+    assert!(valid_fiat_currency("eur"));
+    assert!(!valid_fiat_currency(""), "empty");
+    assert!(!valid_fiat_currency("USD"), "uppercase");
+    assert!(!valid_fiat_currency("usdc"), "four letters");
+    assert!(!valid_fiat_currency("us d"), "space");
+    assert!(!valid_fiat_currency("usd&x=1"), "query injection");
+    assert!(!valid_fiat_currency("u$1"), "symbol");
+    assert!(!valid_fiat_currency("üß€"), "non-ASCII");
+}
+
+#[tokio::test]
+async fn bad_currency_refused_before_the_request() {
+    // The bad currency stops the client before any request goes out —
+    // the mock would answer if one did (so the hit count proves absence).
+    let m = start_router(vec![(
+        "/coingecko?ids=raptoreum&vs_currencies=usd&x_cg=1".into(),
+        200,
+        "application/json",
+        br#"{"raptoreum":{"usd":1.5}}"#.to_vec(),
+        0,
+        Cl::Actual,
+    )]);
+    let s = ServicesSettings {
+        fiat_currency: "usd&x_cg=1".into(),
+        ..Default::default()
+    };
+    let svc = ServiceClient::with_endpoints(None, s, mock_endpoints(&m.base)).unwrap();
+    let e = svc
+        .fiat_price("raptoreum")
+        .await
+        .expect_err("bad currency refused");
+    assert!(matches!(e, ServiceError::BadCurrency(_)), "{e:?}");
+    assert_eq!(
+        m.hit("/coingecko?ids=raptoreum&vs_currencies=usd&x_cg=1"),
+        0,
+        "no request goes out for a bad currency"
+    );
+    assert!(
+        svc.price().await.is_none(),
+        "price() bails without a request"
+    );
+    assert_eq!(
+        m.hit("/coingecko?ids=raptoreum&vs_currencies=usd&x_cg=1"),
+        0
+    );
+}
+
+#[test]
+fn release_url_must_point_at_the_verified_repo() {
+    // P4F-9: a spoofed `html_url` must not steer the wallet's
+    // release-notes link anywhere but the verified repo's release pages.
+    assert!(is_release_page_url(
+        "https://github.com/inodezRW/raptor-lite/releases/tag/v1.2.3"
+    ));
+    assert!(
+        !is_release_page_url("https://github.com/inodezRW/raptor-lite/releases"),
+        "no release behind the prefix"
+    );
+    assert!(
+        !is_release_page_url(RELEASE_PAGE_PREFIX),
+        "the prefix itself is not a release page"
+    );
+    assert!(
+        !is_release_page_url("https://github.com/other/repo/releases/tag/v1"),
+        "foreign repo"
+    );
+    assert!(
+        !is_release_page_url("http://github.com/inodezRW/raptor-lite/releases/tag/v1"),
+        "not https"
+    );
+    assert!(
+        !is_release_page_url("https://evil.example/"),
+        "the finding's evil.example"
+    );
+}
+
+#[tokio::test]
+async fn foreign_html_url_is_refused_and_verified_url_passes() {
+    fn release_body(tag: &str, url: &str) -> Vec<u8> {
+        format!("{{\"tag_name\":\"{tag}\",\"html_url\":\"{url}\"}}").into_bytes()
+    }
+    // Spoofed `html_url`: the check fails (recorded as the day's attempt),
+    // the URL never reaches the UI.
+    let evil = start_router(vec![(
+        "/github".into(),
+        200,
+        "application/json",
+        release_body("v9.9.9", "https://evil.example/steal"),
+        0,
+        Cl::Actual,
+    )]);
+    let sev = ServiceClient::with_endpoints(None, Default::default(), mock_endpoints(&evil.base))
+        .unwrap();
+    assert!(
+        sev.update_info("0.9.0").await.is_none(),
+        "spoofed html_url refused"
+    );
+
+    // Verified `html_url`: passes and flags the newer release.
+    let ok = start_router(vec![(
+        "/github".into(),
+        200,
+        "application/json",
+        release_body(
+            "v9.9.9",
+            "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9",
+        ),
+        0,
+        Cl::Actual,
+    )]);
+    let sok =
+        ServiceClient::with_endpoints(None, Default::default(), mock_endpoints(&ok.base)).unwrap();
+    let u = sok
+        .update_info("0.9.0")
+        .await
+        .expect("verified release passes");
+    assert_eq!(u.tag, "v9.9.9");
+    assert_eq!(
+        u.url,
+        "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"
+    );
+    assert!(u.newer, "v9.9.9 is newer than the 0.9.0 build");
+}
+
+#[test]
+fn release_is_newer_against_the_placeholder_build() {
+    // P4F-9 (finding 027.3, recorded for the first-release card): the
+    // verdict compares against the build's own CARGO_PKG_VERSION; while
+    // the workspace is still at 0.0.0 every published release reads as
+    // newer.
+    assert!(
+        release_is_newer("v1.2.0", "0.0.0"),
+        "any release is newer than the placeholder build"
+    );
+    assert!(release_is_newer("v0.0.1", "0.0.0"));
+    assert!(
+        !release_is_newer("v0.0.0", "0.0.0"),
+        "placeholder vs placeholder is not newer"
+    );
+    assert!(!release_is_newer("v0.0.0", "1.0.0"), "older than the build");
+}
+
+#[tokio::test]
+async fn a_429_answer_backs_off_before_the_one_retry() {
+    // P4F-9: a rate-limited answer is met with a short backoff before
+    // the one retry — the request recovers, and the pause is real.
+    let m = start_rate_limit_mock(1);
+    let svc =
+        ServiceClient::with_endpoints(None, Default::default(), mock_endpoints(&m.base)).unwrap();
+    let t0 = Instant::now();
+    let body = svc
+        .fiat_price("raptoreum")
+        .await
+        .expect("recovers after the backoff");
+    let elapsed = t0.elapsed();
+    assert_eq!(body, "{}", "the second answer is served");
+    assert_eq!(m.hits.load(Ordering::SeqCst), 2, "exactly one retry");
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "backed off before retrying (elapsed {elapsed:?})"
+    );
+}
+
+#[tokio::test]
+async fn a_persistent_429_reports_the_status_after_two_attempts() {
+    // The backoff does not turn the one retry into a loop: a limiter
+    // that keeps answering 429 fails after the two attempts with the
+    // status, like any other retryable error.
+    let m = start_rate_limit_mock(usize::MAX);
+    let svc =
+        ServiceClient::with_endpoints(None, Default::default(), mock_endpoints(&m.base)).unwrap();
+    let e = svc
+        .fiat_price("raptoreum")
+        .await
+        .expect_err("429 twice is a failure");
+    assert!(
+        matches!(
+            e,
+            ServiceError::HttpStatus(reqwest::StatusCode::TOO_MANY_REQUESTS)
+        ),
+        "{e:?}"
+    );
+    assert_eq!(m.hits.load(Ordering::SeqCst), 2, "still exactly one retry");
 }

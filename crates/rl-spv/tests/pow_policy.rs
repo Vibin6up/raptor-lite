@@ -1024,8 +1024,9 @@ impl PowHasher for ZeroHasher {
     }
 }
 
-/// P4-G-F2: passes every hash instantly except `fail_nonce`, which sleeps
-/// `delay` (well past the run's return) and then fails PoW — a background
+/// P4-G-F2 / P4F-18: passes every hash instantly except `fail_nonce`,
+/// which sleeps `delay` — well past the run's bounded drain cap (the
+/// production wait, since P4F-18) — and then fails PoW: a background
 /// audit whose outcome lands after `run` returned.
 struct LateFailHasher {
     fail_nonce: u32,
@@ -1036,7 +1037,7 @@ impl LateFailHasher {
     fn new(fail_nonce: u32) -> Self {
         Self {
             fail_nonce,
-            delay: Duration::from_millis(1500),
+            delay: Duration::from_secs(5),
         }
     }
 }
@@ -1087,8 +1088,10 @@ fn h3_tmp_dir(tag: &str) -> std::path::PathBuf {
 /// One driver pass against the stub peers in `dir`. `hasher` is the audit
 /// pool's hasher (`HangAfter` times the drain out; `ZeroHasher` catches
 /// up); `drain_floor` is the drain-wait test seam (P4-G-F2): `Some` waits
-/// up to it (early exit on idle), `None` is production — no wait, collect
-/// whatever settled. A non-empty store resumes from its stored tip.
+/// up to it (early exit on idle) and overrides the production cap; `None`
+/// is production — a bounded wait (the driver's `AUDIT_DRAIN_CAP`, P4F-18),
+/// then collect whatever settled. A non-empty store resumes from its stored
+/// tip.
 fn h3_run(
     newest_cp: u64,
     base: u64,
@@ -1239,7 +1242,9 @@ fn next_run_reaudits_and_mark_reaches_tip() {
     assert_eq!(
         r2.audit.queued,
         TIP - mark1,
-        "run 2 must requeue exactly the stored headers above the persisted mark"
+        "run 2 requeues exactly the stored headers above the persisted mark \
+         up to the pre-download tip — a prior run's window is re-audited, not \
+         trusted (P4F-19)"
     );
     assert_eq!(
         r2.audit.unfinished, 0,
@@ -1313,7 +1318,8 @@ fn nonzero_base_store_audit_mark_works() {
     assert_eq!(
         r2.audit.queued,
         TIP - BASE,
-        "requeue spans (base, tip] — the mark sat at the base"
+        "requeue spans (base, tip] — the mark sat at the base; a prior run's \
+         window is re-audited, not trusted (P4F-19)"
     );
     assert_eq!(r2.pow_audited_through, TIP);
 }
@@ -1322,8 +1328,10 @@ fn nonzero_base_store_audit_mark_works() {
 /// batch ids even when the pool still held them from a previous pass whose
 /// drain timed out — the pool dedups by batch id only, so the same heights
 /// would be audited twice and the drain deadline would stretch. The
-/// requeue now skips heights the pool still holds: a timed-out drain
+/// The requeue now skips heights the pool still holds: a timed-out drain
 /// followed by a second pass on the same pool queues each height once.
+/// (P4F-19: the prior pass's window heights are re-audited once — the
+/// shared pool's live tail is still skipped.)
 #[test]
 fn same_pool_second_pass_queues_each_height_once() {
     const TIP: u64 = 1000;
@@ -1388,12 +1396,14 @@ fn same_pool_second_pass_queues_each_height_once() {
     );
     assert_eq!(
         r2.audit.queued, 4,
-        "heights still live in the pool are not requeued — new items only"
+        "heights still live in the pool are not requeued — new items plus \
+         the 4 window heights of the prior pass, which no gate of this \
+         shared-pool shape has settled (re-audited once — P4F-19)"
     );
     assert_eq!(
-        r1.audit.queued + r2.audit.queued,
-        TIP,
-        "each stored height queued exactly once"
+        r1.audit.queued,
+        TIP - 4,
+        "each stored audit-class height queued exactly once across both passes"
     );
     assert!(
         r2.audit.unfinished > 0,
@@ -1402,11 +1412,12 @@ fn same_pool_second_pass_queues_each_height_once() {
     );
 }
 
-/// P4-G-F2: the drain no longer waits — run 1 (production shape, no
-/// floor) returns `synced` with the background audits still in flight; a
-/// slow audit then fails **after** the run returned, and run 2 (the steady
-/// round, same pool) collects it: the failure rolls the store back below
-/// the failed height and bans the serving peer (A5-1-ER F3, P3-H2).
+/// P4-G-F2 / P4F-18: run 1 (production shape — the bounded drain cap, no
+/// test floor) returns `synced` while the background audits are still in
+/// flight; a slow audit then fails **after** the run returned (past the
+/// cap), and run 2 (the steady round, same pool) collects it: the failure
+/// rolls the store back below the failed height and bans the serving peer
+/// (A5-1-ER F3, P3-H2).
 #[test]
 fn late_audit_failure_collected_after_the_run_rolls_back() {
     const TIP: u64 = 1000;
@@ -1426,9 +1437,10 @@ fn late_audit_failure_collected_after_the_run_rolls_back() {
         .expect("audit pool builds");
     let bans = Arc::new(RecordingBan::default());
     let policy = PowPolicy::new(PolicyEngine::new(false), pool, bans.clone()).unwrap();
-    // Run 1 — production shape (no drain floor): the tip window verifies
-    // and the run returns; the 996 audits are still hashing in the pool
-    // (the slow one sleeps well past this return).
+    // Run 1 — production shape (no drain floor; the bounded 4 s cap
+    // applies): the tip window verifies and the run returns; the 996
+    // audits are still hashing in the pool (the slow one sleeps past the
+    // cap, so it settles after this return).
     let r1 = h3_run_with(params, 0, TIP, &dir, policy.clone(), &chain, &table, None);
     assert!(r1.decision.synced, "synced waits for the tip window only");
     assert_eq!(
