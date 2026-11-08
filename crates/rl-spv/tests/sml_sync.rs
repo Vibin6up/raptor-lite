@@ -22,6 +22,7 @@ use std::time::Duration;
 use rl_p2p::cmd::{Command, names};
 use rl_p2p::framing::Frame;
 use rl_p2p::mn::MnListDiff;
+use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
 use rl_p2p::peer::transport::{Endpoint, Transport};
 use rl_primitives::block::BlockHeader;
@@ -224,12 +225,40 @@ async fn fetcher_round_trips_mnlistdiff_against_a_live_peer() {
     let v = load(REGTEST_FULL);
     let expected = decode_diff(&v);
     let payload = hex_bytes(v["raw_payload_hex"].as_str().unwrap());
+    let want_block = expected.block_hash;
 
-    let addr = in_memory_peer(|t| async move {
+    let addr = in_memory_peer(move |t| async move {
         let mut t = t;
-        let _req = t.read_frame().await.unwrap(); // the client's getmnlistd
+        // The handshake's verack is fire-and-forget on both sides (spec 10
+        // §3.10), so the client's verack lands in this buffer BEFORE the
+        // getmnlistd. A real Core peer's receive path processes it; a
+        // scripted peer must drain it explicitly.
+        loop {
+            let raw = t.read_frame().await.unwrap();
+            let f = Frame::decode(&raw).unwrap();
+            match f.command.as_str() {
+                names::GETMNLISTD => {
+                    match Payload::decode(&f.command, &f.payload).unwrap() {
+                        Payload::GetMnListD(g) => {
+                            assert_eq!(g.base_block_hash, Hash256::ZERO, "base hash");
+                            assert_eq!(g.block_hash, want_block, "block hash");
+                        }
+                        other => panic!("unexpected getmnlistd payload: {other:?}"),
+                    }
+                    break;
+                }
+                names::VERACK => {} // handshake residue — drain
+                other => panic!("unexpected frame before the getmnlistd: {other}"),
+            }
+        }
         let frame = Frame::new(MAGIC, Command::new(names::MNLISTDIFF).unwrap(), payload).unwrap();
         t.write_frame(&frame).await.unwrap();
+        // Keep reading until the client closes: dropping a socket with
+        // unread client data answers with RST, and an RST landing before
+        // the client reads the reply fails the fetch ("Connection reset by
+        // peer" — gate 7). Core never hangs up after one reply; it keeps
+        // the connection open, so draining is the faithful behaviour.
+        while t.read_frame().await.is_ok() {}
     })
     .await;
 
