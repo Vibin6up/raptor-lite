@@ -160,8 +160,9 @@ impl HeldHeaders for Store {
 }
 
 /// The tx under test: raw bytes whose sha256d IS the txid, placed in a
-/// 4-leaf fake block tree (txid at position 2, like a real block with a
-/// coinbase ahead of it).
+/// 4-leaf fake block tree (like a real block with a coinbase ahead of
+/// it). `raw_seed` makes each tree's tx unique; `pos` picks where the
+/// txid sits in the leaves.
 struct TxTree {
     raw: Vec<u8>,
     txid: Hash256,
@@ -170,11 +171,11 @@ struct TxTree {
     branch: Vec<Hash256>,
 }
 
-fn tx_tree() -> TxTree {
-    let raw: Vec<u8> = (0..37u8).cycle().take(37).collect();
+fn tree(raw_seed: u8, pos: usize) -> TxTree {
+    let raw: Vec<u8> = (raw_seed..raw_seed + 37u8).collect();
     let txid = raw_tx_id(&raw);
-    let leaves = [h(1), h(2), txid, h(4)];
-    let pos = 2usize;
+    let mut leaves: Vec<Hash256> = (0..4u8).map(|n| h(n + 1)).collect();
+    leaves[pos] = txid;
     let branch = branch_for(&leaves, pos);
     TxTree {
         raw,
@@ -183,6 +184,11 @@ fn tx_tree() -> TxTree {
         pos: pos as u64,
         branch,
     }
+}
+
+/// The canonical tree: the tx at position 2 (the tests' fixture).
+fn tx_tree() -> TxTree {
+    tree(0, 2)
 }
 
 fn merkle_reply(id: u64, block_height: u64, pos: u64, merkle: &[Hash256]) -> String {
@@ -260,6 +266,12 @@ async fn held_header_proof_ok() {
     assert_eq!(v.height, 5);
     assert_eq!(v.block_hash, header.hash());
     assert_eq!(v.raw_tx, t.raw);
+    // P4F-7 (finding 009): the PROVEN position is carried — the
+    // fast restore sorts same-block events by it (parents before
+    // their spends), and the header time rides along for below-base
+    // heights' `note_header_times`.
+    assert_eq!(v.pos, t.pos);
+    assert_eq!(v.header_time, header.time);
 
     let req1 = take_request(&mut rx).await;
     assert_eq!(req1["method"], "blockchain.transaction.get_merkle");
@@ -807,6 +819,132 @@ async fn prove_all_one_bad_burst_reply_fails_the_history() {
         }
         other => panic!("expected the Rpc error object, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// P4F-7 (finding 014): several histories, one pipelined burst
+// ---------------------------------------------------------------------------
+
+/// `prove_many` sends ALL mined entries of ALL histories in one
+/// pipelined burst (the requests interleave history by history, entry
+/// by entry — the same three checks per entry as `prove_all`) and
+/// keeps history order in the result. Each `VerifiedEntry` carries its
+/// PROVEN position and the containing header's time (finding 009: the
+/// fast restore sorts same-block events by `(height, pos)`).
+#[tokio::test]
+async fn prove_many_one_burst_keeps_pos_and_header_time() {
+    // Two histories, one mined entry each, at DIFFERENT positions in
+    // their blocks and on headers with different times.
+    let t1 = tree(1, 2); // pos 2
+    let t2 = tree(2, 1); // pos 1
+    let mut h1 = header_with(t1.root);
+    h1.time = 1_700_000_111;
+    let h2 = header_with(t2.root); // time 1_700_000_000
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(5, h1)
+    .hold(6, h2);
+    let anchor = CheckpointAnchor {
+        height: 100,
+        root: h(99),
+    };
+    let hist1 = vec![HistoryEntry {
+        tx_hash: t1.txid,
+        height: 5,
+    }];
+    let hist2 = vec![HistoryEntry {
+        tx_hash: t2.txid,
+        height: 6,
+    }];
+    // ONE burst over both histories: t1 {merkle 1, raw 2},
+    // t2 {merkle 3, raw 4}.
+    let replies = vec![
+        merkle_reply(1, 5, t1.pos, &t1.branch),
+        raw_reply(2, &t1.raw),
+        merkle_reply(3, 6, t2.pos, &t2.branch),
+        raw_reply(4, &t2.raw),
+    ];
+    let (mut client, mut rx) = client_with(replies).await;
+
+    let vhs = VerifiedHistory::prove_many(&mut client, &store, &anchor, &[&hist1, &hist2])
+        .await
+        .expect("one burst proves both histories");
+
+    assert_eq!(vhs.len(), 2);
+    assert_eq!(vhs[0].entries().len(), 1);
+    assert_eq!(vhs[1].entries().len(), 1);
+    // Position i of the result is histories[i]'s proven entries —
+    // history order kept.
+    assert_eq!(vhs[0].entries()[0].txid, t1.txid);
+    assert_eq!(vhs[0].entries()[0].height, 5);
+    assert_eq!(vhs[0].entries()[0].pos, t1.pos);
+    assert_eq!(vhs[0].entries()[0].header_time, h1.time);
+    assert_eq!(vhs[1].entries()[0].txid, t2.txid);
+    assert_eq!(vhs[1].entries()[0].height, 6);
+    assert_eq!(vhs[1].entries()[0].pos, t2.pos);
+    assert_eq!(vhs[1].entries()[0].header_time, h2.time);
+
+    // The burst asked exactly the four network checks, interleaved in
+    // history order (no per-scripthash round trips between them).
+    let mut methods = Vec::new();
+    for _ in 0..4 {
+        let r = take_request(&mut rx).await;
+        methods.push(r["method"].as_str().unwrap().to_string());
+    }
+    assert_eq!(
+        methods,
+        vec![
+            "blockchain.transaction.get_merkle",
+            "blockchain.transaction.get",
+            "blockchain.transaction.get_merkle",
+            "blockchain.transaction.get",
+        ]
+    );
+}
+
+/// `prove_many` with a history that has NO mined entries still yields
+/// an (empty) proven history at its position, and the empty-histories
+/// call sends no requests at all.
+#[tokio::test]
+async fn prove_many_empty_history_keeps_its_slot() {
+    let t = tx_tree();
+    let store = Store {
+        base: 3,
+        tip: 10,
+        map: BTreeMap::new(),
+    }
+    .hold(5, header_with(t.root));
+    let anchor = CheckpointAnchor {
+        height: 100,
+        root: h(99),
+    };
+    let mined = vec![HistoryEntry {
+        tx_hash: t.txid,
+        height: 5,
+    }];
+    let empty: Vec<HistoryEntry> = Vec::new();
+    // One entry's worth of burst replies: {merkle 1, raw 2}.
+    let replies = vec![merkle_reply(1, 5, t.pos, &t.branch), raw_reply(2, &t.raw)];
+    let (mut client, _rx) = client_with(replies).await;
+
+    let vhs = VerifiedHistory::prove_many(&mut client, &store, &anchor, &[&mined, &empty])
+        .await
+        .expect("the mixed pair proves");
+
+    assert_eq!(vhs.len(), 2);
+    assert_eq!(vhs[0].entries().len(), 1);
+    assert!(vhs[1].entries().is_empty(), "the empty history stays empty");
+
+    // All-memool/empty input: no network checks at all.
+    let (mut client2, mut rx2) = client_with(Vec::new()).await;
+    let vhs2 = VerifiedHistory::prove_many(&mut client2, &store, &anchor, &[&empty])
+        .await
+        .expect("no mined entries: nothing to prove");
+    assert!(vhs2[0].entries().is_empty());
+    assert!(rx2.try_recv().is_err(), "no request may have been sent");
 }
 
 // ---------------------------------------------------------------------------

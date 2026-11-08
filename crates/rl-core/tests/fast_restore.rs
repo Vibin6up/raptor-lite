@@ -220,7 +220,7 @@ fn fold_branch(leaf: &Hash256, pos: u64, branch: &[Hash256]) -> Hash256 {
 // the fake ElectrumX 1.4 server (plain TCP, JSON line per call)
 
 /// The rows one fake server serves. Keys are display-hex ids.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Tables {
     /// `scripthash → [(txid, height)]`.
     histories: BTreeMap<String, Vec<(String, i64)>>,
@@ -291,10 +291,15 @@ fn honest_state(sc: &Scenario, tables: Tables) -> FakeState {
 
 /// A single-connection fake ElectrumX over loopback TCP (no tokio needed
 /// server-side): one JSON line request in, one JSON line response out.
-/// `calls` records every `method first-param` the client made.
+/// `calls` records every `method first-param` the client made; `bursts`
+/// records the same with the client's pipelined-window epoch — the
+/// fake bumps the epoch when a request arrives while zero replies are
+/// still outstanding, i.e. when the client starts a new
+/// `request_many` burst (finding 014's round-trip counter).
 struct FakeElectrum {
     server: String,
     calls: Arc<Mutex<Vec<String>>>,
+    bursts: Arc<Mutex<Vec<(u64, String)>>>,
     _thread: JoinHandle<()>,
 }
 
@@ -303,7 +308,9 @@ impl FakeElectrum {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let bursts = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
+        let bursts_thread = bursts.clone();
         let thread = thread::Builder::new()
             .name("fake-electrum".into())
             .spawn(move || {
@@ -311,13 +318,14 @@ impl FakeElectrum {
                     let Ok(stream) = stream else {
                         break;
                     };
-                    serve_conn(stream, &state, &log);
+                    serve_conn(stream, &state, &log, &bursts_thread);
                 }
             })
             .unwrap();
         Self {
             server: format!("127.0.0.1:{port}"),
             calls,
+            bursts,
             _thread: thread,
         }
     }
@@ -334,13 +342,73 @@ impl FakeElectrum {
             .filter(|c| c.starts_with("blockchain.scripthash.get_history"))
             .collect()
     }
+
+    /// The largest single arrival group of PROOF requests
+    /// (`transaction.get_merkle` / `transaction.get`). The fake's
+    /// scripted reply delay makes Nagle hold a burst's lines until the
+    /// first one is ACKed by that first reply — so one `request_many`
+    /// burst of N proof requests arrives as 1 line, then N-1; a burst
+    /// of 2 or fewer never yields a group bigger than 2. One burst
+    /// over BOTH histories (finding 014) yields a group of >= 3; the
+    /// old per-scripthash bursts (2 requests each) cannot.
+    fn max_proof_group(&self) -> usize {
+        let bursts = self.bursts.lock().unwrap();
+        let mut epoch: Option<u64> = None;
+        let mut count = 0;
+        let mut max = 0;
+        for (e, c) in bursts.iter() {
+            let is_proof = c.starts_with("blockchain.transaction.get_merkle")
+                || c.starts_with("blockchain.transaction.get ");
+            count = if Some(*e) == epoch {
+                count + usize::from(is_proof)
+            } else {
+                epoch = Some(*e);
+                usize::from(is_proof)
+            };
+            max = max.max(count);
+        }
+        max
+    }
 }
 
-fn serve_conn(stream: TcpStream, state: &FakeState, log: &Mutex<Vec<String>>) {
+fn serve_conn(
+    stream: TcpStream,
+    state: &FakeState,
+    log: &Mutex<Vec<String>>,
+    bursts: &Mutex<Vec<(u64, String)>>,
+) {
     let reader = stream.try_clone().unwrap();
     let mut writer = stream;
-    let mut lines = std::io::BufReader::new(reader).lines();
-    while let Some(Ok(line)) = lines.next() {
+    // Burst bookkeeping (finding 014) needs the client's WRITE times,
+    // which a sequential read-then-sleep loop would distort (the fake
+    // answers each request after `reply_delay`, so it only "sees" the
+    // next pipelined line long after it arrived). A dedicated reader
+    // records each line's true arrival instant; a new burst starts
+    // when a line arrives >= half the scripted reply delay after the
+    // previous one — within one burst the client writes every request
+    // back-to-back, between bursts it blocks on a reply (>= the
+    // delay). The processing below keeps the old sleep-then-answer
+    // shape (the stall tests depend on it).
+    let (tx, rx) = std::sync::mpsc::channel::<(Instant, String)>();
+    let reader_thread = thread::Builder::new()
+        .name("fake-electrum-reader".into())
+        .spawn(move || {
+            let mut lines = std::io::BufReader::new(reader).lines();
+            while let Some(Ok(line)) = lines.next() {
+                if tx.send((Instant::now(), line)).is_err() {
+                    break;
+                }
+            }
+        })
+        .unwrap();
+    let threshold = if state.reply_delay > Duration::ZERO {
+        state.reply_delay / 2
+    } else {
+        Duration::from_millis(5)
+    };
+    let mut epoch: u64 = 0;
+    let mut last_arrival: Option<Instant> = None;
+    while let Ok((arrival, line)) = rx.recv() {
         let Ok(req) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -356,7 +424,17 @@ fn serve_conn(stream: TcpStream, state: &FakeState, log: &Mutex<Vec<String>>) {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        log.lock().unwrap().push(format!("{method} {first}"));
+        let what = format!("{method} {first}");
+        let new_burst = match last_arrival {
+            Some(prev) => arrival.duration_since(prev) > threshold,
+            None => true,
+        };
+        if new_burst {
+            epoch += 1;
+        }
+        last_arrival = Some(arrival);
+        log.lock().unwrap().push(what.clone());
+        bursts.lock().unwrap().push((epoch, what));
         if state.reply_delay > Duration::ZERO {
             thread::sleep(state.reply_delay);
         }
@@ -372,6 +450,7 @@ fn serve_conn(stream: TcpStream, state: &FakeState, log: &Mutex<Vec<String>>) {
         }
         let _ = writer.flush();
     }
+    let _ = reader_thread.join();
 }
 
 /// The fake's answer to one method — `Ok(result)`, or the JSON-RPC
@@ -421,6 +500,29 @@ fn respond(method: &str, req: &Value, state: &FakeState) -> Result<Value, (i64, 
                     .map(|(t, h)| json!({ "tx_hash": t, "height": h }))
                     .collect(),
             )
+        }
+        // The P4F-7 completeness cross-check asks this: the status is
+        // the `tx_hash#height` entries of the history, or null for an
+        // empty one (the live ElectrumX shape). Both scripted servers
+        // derive it from their tables, so honest ones agree and a
+        // divergent table disagrees.
+        "blockchain.scripthash.subscribe" => {
+            let els = state
+                .tables
+                .histories
+                .get(&first)
+                .cloned()
+                .unwrap_or_default();
+            if els.is_empty() {
+                Value::Null
+            } else {
+                let status = els
+                    .iter()
+                    .map(|(t, h)| format!("{t}#{h}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Value::String(status)
+            }
         }
         "blockchain.transaction.get_merkle" => match state.tables.merkle.get(&first) {
             Some((bh, pos, br)) => json!({ "block_height": bh, "pos": pos, "merkle": br }),
@@ -506,6 +608,12 @@ impl SpvSide for FakeSide {
         s.scan_calls.push((watch.hash160s.len(), start));
         let mut events = Vec::new();
         let mut i = 0;
+        // BIP37-style delivery: a queued tx is delivered when it pays
+        // the watch set, OR when it spends the output of a queued tx
+        // (the outpoint filter — a spend of a coin we track, P4F-7
+        // finding 009's spend S pays a foreign address).
+        let queued_txids: std::collections::HashSet<Txid> =
+            s.queued.iter().map(|(t, _)| t.txid()).collect();
         while i < s.queued.len() {
             let payees = s.queued[i]
                 .0
@@ -513,7 +621,12 @@ impl SpvSide for FakeSide {
                 .iter()
                 .filter_map(|o| p2pkh_hash160(&o.script))
                 .collect::<Vec<_>>();
-            if payees.iter().any(|p| watch.hash160s.contains(p)) {
+            let spends_tracked = s.queued[i]
+                .0
+                .inputs
+                .iter()
+                .any(|in_| queued_txids.contains(&in_.prev_out.txid));
+            if payees.iter().any(|p| watch.hash160s.contains(p)) || spends_tracked {
                 let (tx, height) = s.queued.remove(i);
                 events.push(SpvEvent::ScanTx {
                     tx,
@@ -1148,9 +1261,12 @@ fn first_server_error_restores_from_the_second() {
     tables
         .histories
         .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
-    // Server 1: subscribe errors (the finding's failure mode); it serves
-    // nothing and must be skipped, not fatal.
-    let mut bad = honest_state(&sc, Tables::default());
+    // Server 1: subscribe errors (the finding's failure mode); it is
+    // otherwise honest — it holds the same tables, so when the restore
+    // comes from server 2 the P4F-7 completeness cross-check can ask
+    // it for the statuses and they agree. It must be skipped by the
+    // tip check, not fatal.
+    let mut bad = honest_state(&sc, tables.clone());
     bad.subscribe_error = Some((-8, "height out of range".to_string()));
     let fe1 = FakeElectrum::start(bad);
     let fe2 = FakeElectrum::start(honest_state(&sc, tables));
@@ -1257,5 +1373,440 @@ fn stalled_server_hits_the_exchange_deadline() {
             "the fallback landed both payments: {tx:?} {st:?}"
         );
     }
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// P4F-7: block order (009), one proof burst (014), completeness
+// cross-check (010, layer 1).
+// ---------------------------------------------------------------------------
+
+/// The free-text warnings the bus carried — the "completeness not
+/// cross-checked" notice is one of these, NOT an
+/// `ElectrumDisagreement`.
+fn message_warnings(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Warning(CoreWarning::Message(m)) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Finding 009's repro chain: like `scenario`, but block 4 holds a
+/// filler (pos 0), the funding tx F (pos 1, pays our address) and the
+/// spend S (pos 2, spends F's output, pays a foreign address) — with
+/// S's display txid chosen to sort BEFORE F's, so the old
+/// `(height, txid)` key applied the spend before its parent.
+fn spend_scenario() -> (Scenario, RawTx, RawTx) {
+    let a = addr(1);
+    let foreign = addr(9);
+    let f_tx = pay_tx(&a, 1);
+    let f_txid = f_tx.txid();
+    let f_disp = f_txid.to_display_hex();
+    // S spends F's output and pays a foreign address; vary nlocktime
+    // until S's display txid sorts before F's (≈ 50 % per try).
+    let mut s_tx = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: f_txid,
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 90_000_000,
+            script: p2pkh_script(&foreign),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+    loop {
+        if s_tx.txid().to_display_hex() < f_disp {
+            break;
+        }
+        s_tx.nlocktime += 1;
+        assert!(s_tx.nlocktime < 10_000, "no nlocktime sorts S before F");
+    }
+    let s_tx = s_tx;
+
+    let mut blocks = Vec::with_capacity(TIP as usize + 1);
+    let mut block_txids = Vec::with_capacity(TIP as usize + 1);
+    let mut prev = Hash256::ZERO;
+    for h in 0..=TIP {
+        let txs: Vec<RawTx> = if h == 4 {
+            vec![pay_tx(&foreign, 44), f_tx.clone(), s_tx.clone()]
+        } else {
+            vec![
+                pay_tx(&foreign, 10 + h as u8),
+                pay_tx(&foreign, 100 + h as u8),
+            ]
+        };
+        let txids: Vec<Hash256> = txs.iter().map(RawTx::txid).collect();
+        let blk = BlockHeader {
+            version: 0,
+            prev_block: prev,
+            merkle_root: merkle_root(&txids),
+            time: (h * 10) as u32,
+            bits: 0x207_ffff,
+            nonce: h as u32,
+        };
+        prev = blk.hash();
+        blocks.push(blk);
+        block_txids.push(txids);
+    }
+    (
+        Scenario {
+            blocks,
+            block_txids,
+            pay_a: (pay_tx(&a, 1), 3),
+            pay_b: (pay_tx(&addr(2), 2), 5),
+        },
+        f_tx,
+        s_tx,
+    )
+}
+
+/// Finding 009 / card test: block 4 holds F (pays our address, pos 1)
+/// and S (spends F's output, pays a foreign address, pos 2), and S's
+/// display txid sorts BEFORE F's. The old `(height, txid)` key applied
+/// S first — with no funding row yet, `relevant_on` dropped it, and F's
+/// coin stayed wrongly spendable (and `scanned_height` pinned at the
+/// tip means no P2P pass ever repairs it). Ordering by the PROVEN
+/// position — Core's within-block order, parents before spends —
+/// records the spend: F's coin ends spent in the fast restore AND in
+/// its P2P twin.
+#[test]
+fn same_block_spend_applied_after_its_funding_tx() {
+    let (sc, f_tx, s_tx) = spend_scenario();
+    let a = addr(1);
+    let s_txid = s_tx.txid();
+    assert!(
+        s_txid.to_display_hex() < f_tx.txid().to_display_hex(),
+        "the repro needs the spend sorting before its funding tx"
+    );
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &f_tx, 4, &mut tables);
+    tables_for(&sc, &s_tx, 4, &mut tables);
+    // Electrum's history of a scripthash includes the spends of its
+    // outputs: F pays A, so S (spending F) sits in A's history too.
+    tables.histories.insert(
+        sh_of(&a),
+        vec![
+            (f_tx.txid().to_display_hex(), 4),
+            (s_txid.to_display_hex(), 4),
+        ],
+    );
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(f_tx.clone(), 4);
+    side.queue_payment(s_tx.clone(), 4);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-order",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "no P2P scan on a proven restore: {calls:?}"
+    );
+    assert!(disagreements(&events).is_empty());
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    // The spend was APPLIED: F's coin carries the spend mark…
+    let f_row = l
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.txid == f_tx.txid())
+        .expect("F's coin row");
+    assert_eq!(
+        f_row.spent_by,
+        Some((s_txid, 0)),
+        "the spend must mark F's coin spent"
+    );
+    // …and the balance does not over-report it.
+    assert_eq!(
+        l.balances().unwrap().available,
+        0,
+        "the spent coin is not available"
+    );
+    // The spend itself is recorded (relevant through its input).
+    assert!(l.status_of(&s_txid).unwrap().is_some(), "S is recorded");
+
+    // -- the P2P twin (same block, block order) --------------------------
+    let side2 = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side2.queue_payment(f_tx.clone(), 4);
+    side2.queue_payment(s_tx.clone(), 4);
+    let (calls2, _events2, _dir2, db2) = run_runtime(
+        "f7-order-p2p",
+        &sc,
+        side2,
+        ScriptedWallet::new(vec![a]),
+        &[],
+        None,
+        &[a],
+    );
+    assert_eq!(calls2.len(), 1, "one P2P pass: {calls2:?}");
+    assert_eq!(
+        utxo_rows(&db),
+        utxo_rows(&db2),
+        "the fast path and the P2P scan must agree on the ledger rows"
+    );
+    let l2 = Ledger::open(&db2, Params::REGTEST).unwrap();
+    let f2 = l2
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.txid == f_tx.txid())
+        .expect("F's coin row");
+    assert_eq!(f2.spent_by, Some((s_txid, 0)));
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 014 / card test: two paid scripthashes, ONE proof burst.
+/// Before P4F-7 the fire phase ran one `request_many` window per
+/// scripthash — at least one round trip per paid address. Now all
+/// histories' mined entries go out as one burst: the scripted server
+/// counts exactly ONE pipelined window carrying `get_merkle` requests,
+/// and the request multiset is unchanged from the per-history path.
+#[test]
+fn one_proof_burst_over_all_histories() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // A little reply latency makes the client's pipelined windows
+    // observable as distinct bursts on the fake.
+    let mut st = honest_state(&sc, tables);
+    st.reply_delay = Duration::from_millis(25);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-burst",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(calls.is_empty(), "no P2P scan: {calls:?}");
+    assert!(disagreements(&events).is_empty());
+    // ONE burst over both histories — not one per scripthash. Both
+    // histories' proof requests must ride together in a single
+    // `request_many` window: their arrival group holds >= 3 requests,
+    // which the old per-scripthash bursts (2 each) can never do.
+    assert!(
+        fe.max_proof_group() >= 3,
+        "both histories' proofs must share one pipelined burst: bursts={:?} calls={:?}",
+        fe.bursts.lock().unwrap().clone(),
+        fe.calls()
+    );
+    // The request multiset is the per-entry set — nothing more.
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for c in fe.calls() {
+        let m = c.split(' ').next().unwrap().to_string();
+        *counts.entry(m).or_insert(0) += 1;
+    }
+    assert_eq!(counts.get("blockchain.headers.subscribe"), Some(&1));
+    assert_eq!(counts.get("blockchain.scripthash.get_history"), Some(&2));
+    assert_eq!(counts.get("blockchain.transaction.get_merkle"), Some(&2));
+    assert_eq!(counts.get("blockchain.transaction.get"), Some(&2));
+    assert_eq!(counts.len(), 5, "no other requests: {counts:?}");
+    // Single server: the completeness cross-check cannot run — the
+    // restore is kept with the warning (decision 3).
+    let mw = message_warnings(&events);
+    assert_eq!(mw.len(), 1, "{mw:?}");
+    assert!(
+        mw[0].contains("completeness not cross-checked"),
+        "{}",
+        mw[0]
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 010 (layer 1) / card test: the primary server omits the
+/// spend S from A's history (the finding's "withhold the spend").
+/// Every served entry proves, so the exchange succeeds — but the
+/// completeness cross-check asks the second server for the statuses
+/// and they disagree: the restore is discarded, the
+/// `ElectrumDisagreement` warning names the difference, and the P2P
+/// fallback re-finds BOTH F and S from the chain.
+#[test]
+fn second_server_status_disagreement_falls_back() {
+    let (sc, f_tx, s_tx) = spend_scenario();
+    let a = addr(1);
+
+    // Primary (served first): the OMISSION — F's row only.
+    let mut omitted = Tables::default();
+    tables_for(&sc, &f_tx, 4, &mut omitted);
+    omitted
+        .histories
+        .insert(sh_of(&a), vec![(f_tx.txid().to_display_hex(), 4)]);
+    let fe1 = FakeElectrum::start(honest_state(&sc, omitted));
+    // The honest second server: the full history (F and its spend S).
+    let mut full = Tables::default();
+    tables_for(&sc, &f_tx, 4, &mut full);
+    tables_for(&sc, &s_tx, 4, &mut full);
+    full.histories.insert(
+        sh_of(&a),
+        vec![
+            (f_tx.txid().to_display_hex(), 4),
+            (s_tx.txid().to_display_hex(), 4),
+        ],
+    );
+    let fe2 = FakeElectrum::start(honest_state(&sc, full));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(f_tx.clone(), 4);
+    side.queue_payment(s_tx.clone(), 4);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-xcheck",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe1.server.clone(), fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a],
+    );
+
+    let warns = disagreements(&events);
+    assert_eq!(
+        warns.len(),
+        1,
+        "one ElectrumDisagreement for the omitted spend: {warns:?}"
+    );
+    assert!(
+        warns[0].contains("status differs"),
+        "the warning names the disagreement: {}",
+        warns[0]
+    );
+    assert_eq!(calls.len(), 1, "the P2P fallback scan ran: {calls:?}");
+    // The cross-check asked the second server for STATUSES only. Its
+    // lone `get_history` is the round-1 exchange (fe2 is primary after
+    // fe1's cross-check fails) — the cross-check itself never fetches
+    // histories.
+    assert_eq!(fe2.history_requests().len(), 1, "{:?}", fe2.calls());
+    assert!(
+        fe2.calls()
+            .iter()
+            .filter(|c| c.starts_with("blockchain.scripthash.subscribe"))
+            .count()
+            >= 1,
+        "{:?}",
+        fe2.calls()
+    );
+    // Nothing Electrum said was kept… the fallback books the truth:
+    // F spent by S.
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    let s_txid = s_tx.txid();
+    let f_row = l
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.txid == f_tx.txid())
+        .expect("F's coin row");
+    assert_eq!(
+        f_row.spent_by,
+        Some((s_txid, 0)),
+        "the fallback applied the spend"
+    );
+    assert!(
+        l.status_of(&s_txid).unwrap().is_some(),
+        "S is recorded via the fallback"
+    );
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 010 (layer 1): the second server is unreachable — the
+/// restore is KEPT (the proofs stand), with the "completeness not
+/// cross-checked" warning instead of a fallback.
+#[test]
+fn unreachable_second_server_keeps_restore_with_warning() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let fe1 = FakeElectrum::start(honest_state(&sc, tables));
+    // A dead port: bind, read, drop — nothing listens there.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    let dead_server = format!("127.0.0.1:{dead}");
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-xcheck-dead",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe1.server.clone(), dead_server],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "the restore stands — no P2P fallback: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "an unreachable checker is not a disagreement: {:?}",
+        disagreements(&events)
+    );
+    let mw = message_warnings(&events);
+    assert_eq!(mw.len(), 1, "{mw:?}");
+    assert!(
+        mw[0].contains("completeness not cross-checked"),
+        "{}",
+        mw[0]
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
     assert_eq!(scanned_height(&db), Some("11".to_string()));
 }

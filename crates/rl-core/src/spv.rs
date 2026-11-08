@@ -39,6 +39,7 @@ use rl_spv::store::Store;
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use tokio::sync::broadcast;
 
@@ -122,6 +123,25 @@ const ELECTRUM_FAST_READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// back to the P2P scan with a warning naming the cause, instead of the
 /// restore hanging out the per-reply timeout per request.
 const ELECTRUM_EXCHANGE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// P4F-7 (finding 010, layer 1): the per-reply read timeout of the
+/// completeness cross-check's subscribe burst to the other server —
+/// the same small-reply shape as the exchange, so the same 20 s bound.
+/// The cross-check runs on the exchange's overall deadline; this only
+/// bounds a reply that never comes on an otherwise live connection.
+const ELECTRUM_CROSS_READ_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The completeness cross-check's outcome (P4F-7, finding 010, layer
+/// 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrossCheck {
+    /// At least one other server agreed on every queried scripthash's
+    /// status.
+    Agree,
+    /// No other server was reachable (or none configured): the restore
+    /// is kept, with a "completeness not cross-checked" warning.
+    NotChecked,
+}
 
 /// Fable F18 (P4-A4-2): how many hashes of the stored tip's ancestry the
 /// runtime keeps to place a new tip by ancestry. A `Tip` on a longer
@@ -773,6 +793,28 @@ enum Phase {
     Scan,
     Mempool,
     Steady,
+}
+
+/// One status in the completeness cross-check's bursts (P4F-7,
+/// finding 010).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CrossStatus<'a> {
+    /// `null` — an empty history (the live ElectrumX shape).
+    Empty,
+    /// A status hash string.
+    Hash(&'a str),
+    /// Neither a string nor null — malformed, untrusted.
+    Malformed,
+}
+
+/// Decode one `blockchain.scripthash.subscribe` burst reply into a
+/// [`CrossStatus`].
+fn cross_status(v: &Value) -> CrossStatus<'_> {
+    match v {
+        Value::Null => CrossStatus::Empty,
+        Value::String(s) => CrossStatus::Hash(s.as_str()),
+        _ => CrossStatus::Malformed,
+    }
 }
 
 impl SpvRuntime {
@@ -1823,13 +1865,17 @@ impl SpvRuntime {
     /// marks the paid addresses so the next pass sees a wider window.
     /// The buffered events are returned only when the window is stable
     /// and every asked scripthash proved; any failure discards them all.
+    /// The fourth result element (P4F-7, finding 009) is the deduped
+    /// proven header times for heights below the header store's base —
+    /// no stored header exists there, so they feed
+    /// `Ledger::note_header_times` directly.
     async fn electrum_exchange_one(
         &mut self,
         client: &mut ElectrumClient,
         wallet: &impl WalletWatch,
         initial_watch: &WatchSet,
         start: u64,
-    ) -> Result<(u64, WatchSet, Vec<SpvEvent>), FastRestoreError> {
+    ) -> Result<(u64, WatchSet, Vec<SpvEvent>, Vec<(u64, i64)>), FastRestoreError> {
         let dir = self
             .chain_dir
             .as_deref()
@@ -1857,6 +1903,12 @@ impl SpvRuntime {
         let mut watch = initial_watch.clone();
         let mut events: Vec<SpvEvent> = Vec::new();
         let mut seen_txids: HashSet<Hash256> = HashSet::new();
+        // P4F-7 (finding 009): the PROVEN merkle position of each
+        // buffered event's tx — the within-block sort key.
+        let mut pos_of: HashMap<Hash256, u64> = HashMap::new();
+        // P4F-7 (finding 009): the proven header times for heights
+        // below the store's base (the checkpoint-proven headers' time).
+        let mut header_times: Vec<(u64, i64)> = Vec::new();
         let mut queried: HashSet<String> = HashSet::new();
         for pass in 0..SCAN_GROWTH_MAX_PASSES {
             // This pass's newly-marked scripthashes, in watch order.
@@ -1875,13 +1927,17 @@ impl SpvRuntime {
                 .scripthash_get_histories(&sh_refs)
                 .await
                 .map_err(|e| FastRestoreError::Exchange(format!("history burst: {e}")))?;
-            for (sh, history) in fresh.iter().zip(&histories) {
-                let vh = VerifiedHistory::prove_all(client, &held, &anchor, history)
-                    .await
-                    .map_err(|e| match e {
-                        rl_electrum::ElectrumError::Unproven(u) => FastRestoreError::Unproven(u),
-                        other => FastRestoreError::Exchange(format!("prove {sh}: {other}")),
-                    })?;
+            // P4F-7 (finding 014): ONE proof burst over every fresh
+            // history's mined entries — same proofs, same window —
+            // instead of one round trip per paid scripthash.
+            let hist_slices: Vec<_> = histories.iter().map(Vec::as_slice).collect();
+            let vhs = VerifiedHistory::prove_many(client, &held, &anchor, &hist_slices)
+                .await
+                .map_err(|e| match e {
+                    rl_electrum::ElectrumError::Unproven(u) => FastRestoreError::Unproven(u),
+                    other => FastRestoreError::Exchange(format!("prove burst: {other}")),
+                })?;
+            for vh in &vhs {
                 for entry in vh.entries() {
                     if entry.height >= start
                         && entry.height <= self.tip.height
@@ -1893,6 +1949,17 @@ impl SpvRuntime {
                                 entry.txid.to_display_hex()
                             ))
                         })?;
+                        // P4F-7 (finding 009): remember the PROVEN
+                        // position — the sort below orders same-block
+                        // events by it (parents before their spends).
+                        pos_of.insert(entry.txid, entry.pos);
+                        // Below the store's base there is no stored
+                        // header for `note_verified_header_time` to
+                        // read; the proven header's time feeds
+                        // `Ledger::note_header_times` instead.
+                        if entry.height < rl_electrum::HeldHeaders::base(&held) {
+                            header_times.push((entry.height, entry.header_time as i64));
+                        }
                         events.push(SpvEvent::ScanTx {
                             tx,
                             height: entry.height,
@@ -1932,15 +1999,24 @@ impl SpvRuntime {
                 }
                 continue; // wider window, same range
             }
-            // Stable window, everything proved: the scan is done. Sort by
-            // mined order (height, then txid) like the P2P scanner's
-            // ascending-height delivery.
+            // Stable window, everything proved: the scan is done. Sort
+            // by mined order — height, then the PROVEN merkle position
+            // (P4F-7, finding 009): within a block Core orders
+            // transactions by exactly this position, parents before
+            // their spends. The old (height, txid) key ordered
+            // same-block txs arbitrarily, so a spend sorting before its
+            // funding tx was applied (and dropped) first, leaving the
+            // coin wrongly spendable in the restored ledger.
             let key = |ev: &SpvEvent| match ev {
-                SpvEvent::ScanTx { tx, height, .. } => (*height, tx.txid().to_display_hex()),
-                _ => (0, String::new()),
+                SpvEvent::ScanTx { tx, height, .. } => {
+                    (*height, pos_of.get(&tx.txid()).copied().unwrap_or(u64::MAX))
+                }
+                _ => (0, u64::MAX),
             };
             events.sort_by_key(|a| key(a));
-            return Ok((self.tip.height, watch, events));
+            header_times.sort();
+            header_times.dedup();
+            return Ok((self.tip.height, watch, events, header_times));
         }
         Err(FastRestoreError::Exchange("no scan pass completed".into()))
     }
@@ -1994,7 +2070,7 @@ impl SpvRuntime {
                 ))
             };
             let mut last_error: Option<FastRestoreError> = None;
-            for server in &cfg.servers {
+            for (idx, server) in cfg.servers.iter().enumerate() {
                 if Instant::now() >= deadline {
                     last_error = Some(deadline_err());
                     break;
@@ -2023,7 +2099,56 @@ impl SpvRuntime {
                     .electrum_exchange_one(&mut client, wallet, initial_watch, start)
                     .await
                 {
-                    Ok(r) => return Ok(r),
+                    Ok(r) => {
+                        // P4F-7 (finding 010, layer 1): cross-check
+                        // completeness with the OTHER curated server.
+                        // The proofs cover what this server ASSERTS;
+                        // this covers what it OMITs (a withheld spend
+                        // would otherwise inflate the restored balance
+                        // for good — nothing P2P ever re-scans it).
+                        let others: Vec<&String> = cfg
+                            .servers
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| *j != idx)
+                            .map(|(_, s)| s)
+                            .collect();
+                        match self
+                            .cross_check_completeness(&cfg, &mut client, &others, &r.1, deadline)
+                            .await
+                        {
+                            Ok(CrossCheck::Agree) => {}
+                            Ok(CrossCheck::NotChecked) => {
+                                // Kept, with the warning (the finding's
+                                // "completeness not cross-checked").
+                                self.emit(Event::Warning(CoreWarning::Message(
+                                    "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept".into(),
+                                )));
+                            }
+                            Err(detail) => {
+                                // Disagreement: discard this restore.
+                                // The failover order is unchanged — the
+                                // next server is tried, and when every
+                                // server has failed the scan phase warns
+                                // `ElectrumDisagreement` and the P2P
+                                // fallback runs.
+                                last_error = Some(FastRestoreError::Exchange(format!(
+                                    "electrum completeness cross-check disagreed: {detail}"
+                                )));
+                                continue;
+                            }
+                        }
+                        // P4F-7 (finding 009): record the proven header
+                        // times below the store base before the events
+                        // are applied (they feed the futures trigger).
+                        self.note_proven_header_times(&r.3)
+                            .map_err(|e| {
+                                FastRestoreError::Exchange(format!(
+                                    "note proven header times: {e}"
+                                ))
+                            })?;
+                        return Ok((r.0, r.1, r.2));
+                    }
                     // P4F-6 (finding 013): no failure class abandons the
                     // restore — the next server is tried, and only when
                     // every server has failed is the last error
@@ -2043,6 +2168,133 @@ impl SpvRuntime {
                 None => Err(FastRestoreError::Unreachable("no servers tried".into())),
             }
         })
+    }
+
+    /// P4F-7 (finding 010, layer 1): cross-check COMPLETENESS with the
+    /// other curated server. The proofs cover what a server ASSERTS;
+    /// this covers what it OMITs: one pipelined
+    /// `blockchain.scripthash.subscribe` burst per side — the primary
+    /// on its live connection, then each other server on a fresh
+    /// connection — and the status hashes compared per queried
+    /// scripthash. A status that differs, or is neither a hash nor
+    /// null (an empty history), is an `Err` with the difference: the
+    /// caller turns it into the `ElectrumDisagreement` fallback. When
+    /// no other server can be checked at all, [`CrossCheck::NotChecked`]
+    /// — the restore is kept with a warning; silently omitting now
+    /// needs both servers to collude (or the attacker to sit on both
+    /// paths). The proof rules and the single-server fallback order are
+    /// untouched.
+    async fn cross_check_completeness(
+        &self,
+        cfg: &ElectrumConfig,
+        primary: &mut ElectrumClient,
+        other_servers: &[&String],
+        watch: &WatchSet,
+        deadline: Instant,
+    ) -> Result<CrossCheck, String> {
+        // Every queried scripthash: the final watch set's, in order
+        // (each pass re-asks only the newly marked ones, so the union
+        // over the passes is exactly this set).
+        let shs: Vec<String> = Self::electrum_scripthashes(watch)
+            .into_iter()
+            .map(|(_, sh)| sh)
+            .collect();
+        if shs.is_empty() {
+            return Ok(CrossCheck::Agree);
+        }
+        // Single-server configuration: there is nothing to compare
+        // against — the restore is kept with the "completeness not
+        // cross-checked" warning (decision 3). No extra burst is sent.
+        if other_servers.is_empty() {
+            return Ok(CrossCheck::NotChecked);
+        }
+        let reqs: Vec<(&str, Value)> = shs
+            .iter()
+            .map(|sh| ("blockchain.scripthash.subscribe", json!([sh])))
+            .collect();
+
+        // The primary's own statuses, on its live connection (one
+        // burst). A transport failure here is a check that could not
+        // run, not a disagreement — the exchange already proved
+        // everything the primary served.
+        let primary_results = match primary.request_many(&reqs).await {
+            Ok(results) => results,
+            Err(_) => return Ok(CrossCheck::NotChecked),
+        };
+        if primary_results
+            .iter()
+            .any(|v| matches!(cross_status(v), CrossStatus::Malformed))
+        {
+            return Err("the primary server's subscribe burst carried a malformed status".into());
+        }
+        let primary_status: Vec<CrossStatus> = primary_results.iter().map(cross_status).collect();
+
+        let mut any_checked = false;
+        for other in other_servers {
+            if Instant::now() >= deadline {
+                break; // budget spent: the rest cannot be checked
+            }
+            let Some(endpoint) = Self::electrum_endpoint(other, cfg.socks5.as_deref()) else {
+                continue; // not a host:port — unreachable
+            };
+            let mut client = match ElectrumClient::connect(&endpoint).await {
+                Ok(c) => c,
+                Err(_) => continue, // unreachable — try the next
+            }
+            .with_read_timeout(ELECTRUM_CROSS_READ_TIMEOUT)
+            .with_read_deadline(deadline);
+            let results = match client.request_many(&reqs).await {
+                Ok(r) => r,
+                // Hung or dead mid-burst: this server could not be
+                // checked (the read timeout / deadline bounds it).
+                Err(_) => continue,
+            };
+            for (sh, (p, o)) in shs
+                .iter()
+                .zip(primary_status.iter().zip(results.iter().map(cross_status)))
+            {
+                match (p, o) {
+                    (CrossStatus::Empty, CrossStatus::Empty) => {} // both empty
+                    (CrossStatus::Hash(a), CrossStatus::Hash(b)) if a.eq_ignore_ascii_case(b) => {}
+                    (CrossStatus::Malformed, _) => {
+                        return Err(format!(
+                            "scripthash {sh} status from {other} is malformed (neither a status hash nor null)"
+                        ));
+                    }
+                    (pa, ob) => {
+                        return Err(format!(
+                            "scripthash {sh} status differs: primary reports {pa:?}, {other} reports {ob:?}"
+                        ));
+                    }
+                }
+            }
+            any_checked = true;
+        }
+        if any_checked {
+            Ok(CrossCheck::Agree)
+        } else {
+            Ok(CrossCheck::NotChecked)
+        }
+    }
+
+    /// Record the proven header times for heights BELOW the header
+    /// store's base (P4F-7, finding 009): [`Self::note_verified_header_time`]
+    /// reads the stored header at the height and no-ops below the base,
+    /// so without this a restored time-locked future from an old height
+    /// would fall back to the wall clock. The times come from the
+    /// checkpoint-proven (or held) headers of the proven entries —
+    /// already verified — so they are handed to
+    /// [`Ledger::note_header_times`] directly. No-op without a ledger;
+    /// a ledger error propagates (a corrupt DB fails the next ledger
+    /// apply anyway — failing loudly is the safe direction).
+    fn note_proven_header_times(&mut self, times: &[(u64, i64)]) -> Result<(), CoreError> {
+        if times.is_empty() {
+            return Ok(());
+        }
+        let Some(l) = self.ledger.as_mut() else {
+            return Ok(());
+        };
+        l.note_header_times(times).map_err(map_ledger)
     }
 
     // -- steady state --------------------------------------------------------

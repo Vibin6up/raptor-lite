@@ -1,0 +1,8 @@
+crates/rl-electrum/src/proof.rs
+crates/rl-core/src/spv.rs
+crates/rl-electrum/tests/proof.rs
+crates/rl-core/tests/fast_restore.rs
+.cards/P4F-7.*
+.cards/P4F-6.owns
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/tests/electrum_client.rs
