@@ -132,6 +132,11 @@ const MAX_PASSES: u32 = 32;
 const SEGMENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Per-attempt connect/handshake budget (probes: 10 s).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a steady-state tip probe's handshake results stay reusable
+/// by a following `headers` pass's pass 1 (P4F-13, Fable F020): within
+/// one pump round the gap is milliseconds; the window only guards a
+/// stale probe from an older round leaking into a fresh call.
+const PROBE_REUSE_SECS: u32 = 60;
 /// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
 /// multi-megabyte on mainnet).
 pub(crate) const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -681,7 +686,17 @@ pub struct LiveNet {
     /// [`HEADERS_DEADLINE`] by default; tests shorten it with
     /// [`with_headers_deadline`](Self::with_headers_deadline).
     headers_deadline: Duration,
+    /// The last steady-state tip probe's handshake results (P4F-13,
+    /// Fable F020): `(unix secs, results)` from [`peer_tips`](Self::peer_tips).
+    /// A `headers` pass that follows the probe in the same pump round
+    /// reuses them on pass 1 instead of dialing every peer a second
+    /// time — a quiet round opens at most one connection per peer.
+    last_probe: Mutex<Option<TipProbe>>,
 }
+
+/// A cached tip probe (P4F-13, Fable F020): unix-seconds timestamp plus
+/// the per-peer handshake results of one [`LiveNet::peer_tips`] call.
+type TipProbe = (u32, Vec<(Endpoint, Option<u64>, u64)>);
 
 // P4-A6-2: the open scan session of the current thread (see
 // [`ScanSession`]). `Cell` because the session is not `Send`; the
@@ -893,6 +908,7 @@ impl LiveNet {
             handshaken: Mutex::new(Vec::new()),
             policy: Mutex::new(None),
             headers_deadline: HEADERS_DEADLINE,
+            last_probe: Mutex::new(None),
         })
     }
 
@@ -1029,6 +1045,11 @@ impl LiveNet {
     pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
         let eps = self.ordered_endpoints();
         let results = self.rt.block_on(handshake_all(&self.params, &eps));
+        // P4F-13 (Fable F020): keep this round's handshake results — a
+        // `headers` pass that follows in the same pump round reuses them
+        // on pass 1 instead of dialing every peer again.
+        *self.last_probe.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((now_unix(), results.to_vec()));
         Ok(results.iter().filter_map(|(_, h, _)| *h).max())
     }
 
@@ -2180,8 +2201,32 @@ impl LiveNet {
             // pass 2 on, §5.3 caps, shuffled ties), not the raw endpoint
             // order.
             let eps = self.ordered_endpoints();
-            eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
-            let results = handshake_all(&self.params, &eps).await;
+            // P4F-13 (Fable F020): the steady pump probes first
+            // (`peer_tips`) and only then runs a pass when the probe saw
+            // a new tip — pass 1 reuses the fresh probe's handshake
+            // results instead of opening one more connection per peer.
+            // Passes 2+ always dial: they exist because pass 1 did not
+            // converge, so its handshake round is spent.
+            let cached = if pass == 1 {
+                let g = self.last_probe.lock().unwrap_or_else(|p| p.into_inner());
+                g.as_ref()
+                    .filter(|(ts, c)| {
+                        now.saturating_sub(*ts) < PROBE_REUSE_SECS && same_endpoints(&eps, c)
+                    })
+                    .map(|(_, c)| c.clone())
+            } else {
+                None
+            };
+            let results = match cached {
+                Some(c) => {
+                    eprintln!("live: pass {pass}: reusing the round's tip-probe handshakes");
+                    c
+                }
+                None => {
+                    eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
+                    handshake_all(&self.params, &eps).await
+                }
+            };
             // P4-A2-F1: the handshaken list is cumulative across passes —
             // earlier entries are carried into `settle_handshaken`: every
             // peer that answered this pass stays (or enters) regardless of
@@ -2516,6 +2561,20 @@ pub async fn handshake_grace_pass(
         }
     }
     out
+}
+
+/// P4F-13 (Fable F020): the probe's cached endpoints cover exactly the
+/// pass's current endpoint set (order-insensitive — `ordered_endpoints`
+/// re-sorts across passes while the peer set itself is unchanged).
+/// `Endpoint` is `Eq` but neither `Ord` nor `Hash`, so compare the
+/// sorted (host, port) key multisets.
+fn same_endpoints(eps: &[Endpoint], cached: &[(Endpoint, Option<u64>, u64)]) -> bool {
+    let key = |e: &Endpoint| (e.host.clone(), e.port);
+    let mut a: Vec<(String, u16)> = eps.iter().map(key).collect();
+    let mut b: Vec<(String, u16)> = cached.iter().map(|(ep, _, _)| key(ep)).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
 }
 
 /// Handshake the ordered endpoint list concurrently; return (endpoint,

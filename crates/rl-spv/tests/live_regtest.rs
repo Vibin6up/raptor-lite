@@ -500,12 +500,15 @@ fn new_watched_address(faucet: &Node) -> (String, rl_primitives::hash::Hash160) 
 struct ScriptedPeer {
     addr: (String, u16),
     handshakes: Arc<AtomicUsize>,
+    rounds: Arc<AtomicUsize>,
 }
 
 impl ScriptedPeer {
     fn on(host: &str, starting_height: u32, delay: Duration) -> Self {
         let handshakes = Arc::new(AtomicUsize::new(0));
+        let rounds = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&handshakes);
+        let round_count = Arc::clone(&rounds);
         let (tx, rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
         let host = host.to_string();
         std::thread::spawn(move || {
@@ -532,6 +535,14 @@ impl ScriptedPeer {
                         Ok(_info) => {
                             let mut t = hs.into_inner();
                             count.fetch_add(1, Ordering::SeqCst);
+                            round_count.fetch_add(1, Ordering::SeqCst);
+                            // A completed handshake counts as a probe/pass
+                            // round connection until its first SUBSTANTIVE
+                            // frame says otherwise: the base-header fetcher
+                            // dials fresh and leads with `getdata` (P4F-13) —
+                            // subtract it then. A late `verack` (fire-and-
+                            // forget) never classifies.
+                            let mut first_substantive = true;
                             loop {
                                 let raw = match t.read_frame().await {
                                     Ok(r) => r,
@@ -558,7 +569,19 @@ impl ScriptedPeer {
                                     // The handshake's verack is fire-and-forget
                                     // on both sides — drain it.
                                     names::VERACK => {}
+                                    // The fetcher's own connection: it
+                                    // serves nothing here (no store behind
+                                    // the scripted peer), so just drain it.
+                                    names::GETDATA => {
+                                        if first_substantive {
+                                            round_count.fetch_sub(1, Ordering::SeqCst);
+                                        }
+                                    }
                                     other => eprintln!("scripted peer: unexpected {other}"),
+                                }
+                                if matches!(f.command.as_str(), names::GETHEADERS | names::GETDATA)
+                                {
+                                    first_substantive = false;
                                 }
                             }
                         }
@@ -571,6 +594,7 @@ impl ScriptedPeer {
         Self {
             addr: (addr.ip().to_string(), addr.port()),
             handshakes,
+            rounds,
         }
     }
 
@@ -583,6 +607,15 @@ impl ScriptedPeer {
     /// Completed handshakes so far — the F019 count (one per pass).
     fn handshake_count(&self) -> usize {
         self.handshakes.load(Ordering::SeqCst)
+    }
+
+    /// Probe/pass-round connections only (P4F-13): completed handshakes
+    /// minus the base-header fetcher's own dials (classified by their
+    /// first substantive frame, `getdata`). A quiet round costs exactly
+    /// one of these per peer (the probe); a non-quiet round's pass
+    /// adds none when it reuses the probe's handshakes.
+    fn round_handshake_count(&self) -> usize {
+        self.rounds.load(Ordering::SeqCst)
     }
 }
 
@@ -1366,5 +1399,112 @@ fn the_pass_deadline_fires_after_one_pass() {
     assert!(
         elapsed < Duration::from_secs(30),
         "no multi-pass tail after the deadline (took {elapsed:?})"
+    );
+}
+
+/// P4F-13 card test (Fable F020): a quiet round opens at most one
+/// connection per peer. Two scripted peers sit exactly at the stored
+/// tip (the empty store's 0, announced as 0). Round 1 probes and then
+/// advances (the first round); its header pass REUSES the probe's
+/// handshakes (F020: "reuse that round's handshakes") instead of
+/// re-dialing every peer. Every later round is quiet — best announced
+/// == stored tip: probe only, no header pass, no fork-probe dial. So
+/// each peer sees exactly one handshake per round; with the pre-fix
+/// pass (always dial on pass 1) round 1 alone would have cost two.
+#[test]
+fn a_quiet_round_opens_one_connection_per_peer() {
+    let dir = fresh_dir();
+    let a = ScriptedPeer::new(0, Duration::ZERO);
+    let b = ScriptedPeer::new(0, Duration::ZERO);
+    // A short pass deadline keeps the test hermetic: the scripted peers
+    // serve no base header, so without it the pass would retry peer
+    // after peer (5 s fetch timeout each, a fresh dial per retry pass)
+    // and the round-1 count would depend on how many retries fit the
+    // default deadline. The deadline cuts the single reused pass short
+    // (the deadline test's pattern): the handshake count stays the
+    // assertion, the result immaterial.
+    let net = LiveNet::new(Chain::Regtest, &dir, vec![a.addr.clone(), b.addr.clone()])
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
+        .with_headers_deadline(Duration::from_millis(150));
+
+    // Round 1: the probe (one handshake per peer), then the pass —
+    // reused, not re-dialed.
+    assert_eq!(
+        net.peer_tips().unwrap(),
+        Some(0),
+        "the peers announce the stored tip (0)"
+    );
+    // The peers serve no headers above 0, so the pass cannot store any
+    // and returns an error — the result is immaterial (the deadline
+    // test's shape): the handshake COUNT is the assertion. It reaching
+    // the fetch phase is what proves the pass established its
+    // connections (reused here, re-dialed pre-fix).
+    let _ = net.headers();
+    assert_eq!(
+        a.round_handshake_count(),
+        1,
+        "round 1: probe + reused pass = one handshake (pre-fix: two)"
+    );
+    assert_eq!(
+        b.round_handshake_count(),
+        1,
+        "round 1: probe + reused pass = one handshake (pre-fix: two)"
+    );
+
+    // Quiet rounds: best announced == stored tip → probe only.
+    for _ in 0..3 {
+        assert_eq!(
+            net.peer_tips().unwrap(),
+            Some(0),
+            "a quiet round announces nothing new"
+        );
+    }
+    assert_eq!(
+        a.round_handshake_count(),
+        4,
+        "one handshake per round — no pass or fork re-handshake (peer A)"
+    );
+    assert_eq!(
+        b.round_handshake_count(),
+        4,
+        "one handshake per round — no pass or fork re-handshake (peer B)"
+    );
+}
+
+/// P4F-13 (Fable F020): the reuse itself — every `headers` pass that
+/// follows a fresh tip probe within the reuse window reuses that
+/// round's handshakes on pass 1; repeated passes in the same window
+/// (a fork-probe round / driver round in between) open no further
+/// connections per peer.
+#[test]
+fn a_header_pass_reuses_a_fresh_tip_probe() {
+    let dir = fresh_dir();
+    let a = ScriptedPeer::new(0, Duration::ZERO);
+    let b = ScriptedPeer::new(0, Duration::ZERO);
+    // Same hermetic deadline as the sibling test: the peers serve no
+    // base header, so each pass is cut short instead of retrying peer
+    // after peer (a fresh dial per retry pass).
+    let net = LiveNet::new(Chain::Regtest, &dir, vec![a.addr.clone(), b.addr.clone()])
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
+        .with_headers_deadline(Duration::from_millis(150));
+
+    assert_eq!(net.peer_tips().unwrap(), Some(0));
+    // As in the sibling test: the peers serve nothing, so each pass
+    // returns an error — immaterial; the handshake count is the
+    // assertion. Every pass here opens no new connection because it
+    // reuses the fresh probe's handshakes (within the reuse window).
+    let _ = net.headers();
+    let _ = net.headers();
+    let _ = net.headers();
+
+    assert_eq!(
+        a.round_handshake_count(),
+        1,
+        "three passes after one probe open no further connections (peer A)"
+    );
+    assert_eq!(
+        b.round_handshake_count(),
+        1,
+        "three passes after one probe open no further connections (peer B)"
     );
 }

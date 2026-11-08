@@ -1,0 +1,10 @@
+# P4F-13 — steady state: the watch set grows; quiet rounds stop re-handshaking
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/tests/events.rs
+crates/rl-core/tests/spv_startup.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-cli/tests/follow_regtest.rs
+.cards/P4F-13.owns
+RETRY-NOTES-p4f-watch-grow.md
