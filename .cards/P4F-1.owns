@@ -1,0 +1,9 @@
+# P4F-1 — futures: --after-time is a duration from now; trigger guards
+crates/rl-cli/src/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/send.rs
+crates/rl-core/tests/futures_triggers.rs
+crates/rl-cli/tests/e2e_futures.rs
+RETRY-NOTES-p4f-futures.md
+.cards/P4F-1.*

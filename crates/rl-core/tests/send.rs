@@ -18,7 +18,7 @@ use std::process::{Command, Output};
 
 use rl_core::api::{
     AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams,
-    RestoreSource, RestoreWallet, SecretString, SendRequest,
+    LongLockOverride, RestoreSource, RestoreWallet, SecretString, SendRequest,
 };
 use rl_core::broadcast::P2pBroadcaster;
 use rl_core::spv::{RuntimeWatch, WalletWatch};
@@ -250,6 +250,7 @@ async fn future_draft_covers_the_special_fee() {
             future: Some(FutureParams {
                 maturity: Some(5),
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: false,
             }),
         })
@@ -293,6 +294,7 @@ async fn future_without_any_trigger_is_refused() {
             future: Some(FutureParams {
                 maturity: None,
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: false,
             }),
         })
@@ -323,6 +325,7 @@ async fn future_updatable_by_destination_is_refused() {
             future: Some(FutureParams {
                 maturity: Some(5),
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: true,
             }),
         })
@@ -358,6 +361,7 @@ async fn future_is_refused_when_spork22_is_unknown() {
             future: Some(FutureParams {
                 maturity: Some(5),
                 lock_time: None,
+                long_lock: LongLockOverride::None,
                 updatable_by_destination: false,
             }),
         })

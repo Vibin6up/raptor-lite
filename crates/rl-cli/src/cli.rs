@@ -45,9 +45,9 @@ use rl_core::{
     SqliteAddressStore,
     api::{
         AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
-        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, RestoreSource, RestoreWallet,
-        ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot, SyncPhase, TxStatus,
-        TxSummary, WalletInfo,
+        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride, RestoreSource,
+        RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot,
+        SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     broadcast::P2pBroadcaster,
     embedded_seeds,
@@ -479,16 +479,33 @@ pub struct FutureSendArgs {
     /// Amount in satoshi (0.5 RTM = 50000000).
     #[arg(long, value_name = "SAT")]
     pub amount: u64,
-    /// Unlock after this many blocks (the maturity trigger). At least one
-    /// of `--after-blocks` / `--after-time` is required.
-    #[arg(long, value_name = "N")]
+    /// Unlock after this many blocks (the maturity trigger): 0..=i32::MAX
+    /// (a bigger count would wrap negative and DISABLE the trigger —
+    /// finding 003). At least one of `--after-blocks` / `--after-time`
+    /// is required.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(0..=i32::MAX as i64))]
     pub after_blocks: Option<u32>,
-    /// Unlock after this time (the lock-time trigger, in seconds): Unix
-    /// seconds, or an ISO-8601 date/time — naive values read as UTC
-    /// (`2026-12-01T12:00:00Z`, `2026-12-01 12:00`, `2026-12-01`). At
-    /// least one of `--after-blocks` / `--after-time` is required.
+    /// Unlock after this much time has passed (the lock-time trigger, in
+    /// seconds): the value is an instant — Unix seconds, or an ISO-8601
+    /// date/time, naive values read as UTC (`2026-12-01T12:00:00Z`,
+    /// `2026-12-01 12:00`, `2026-12-01`) — converted to a DURATION
+    /// against the current time. Core counts from the confirming
+    /// block's time, so the coin unlocks a few minutes AFTER that date.
+    /// An instant in the past is refused. At least one of
+    /// `--after-blocks` / `--after-time` is required.
     #[arg(long, value_name = "UNIX|ISO8601")]
     pub after_time: Option<String>,
+    /// Allow a lock-time trigger over one year (31 536 000 s) or a
+    /// maturity trigger over 262 800 blocks (P4F-1). With
+    /// `--allow-very-long-lock` (both flags), triggers over ten years
+    /// (315 360 000 s / 2 628 000 blocks) are allowed too.
+    #[arg(long)]
+    pub allow_long_lock: bool,
+    /// WITH `--allow-long-lock`: allow triggers over ten years (P4F-1).
+    /// Alone it is a usage error — the tiers stack, so the ten-year tier
+    /// always implies the one-year tier.
+    #[arg(long)]
+    pub allow_very_long_lock: bool,
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
@@ -2913,33 +2930,31 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
             );
         }
     };
-    // Unlock triggers: at least one is required — the API refuses a
-    // trigger-less future with a typed error (card test), so an absent
-    // pair just falls through to that error after the wallet starts.
-    // The lock-time trigger is i32 seconds (the builder's payload field),
-    // so times beyond 2038 are a usage error.
-    let maturity = a.after_blocks.map(|n| n as i32);
+    // Unlock triggers (P4F-1): `--after-blocks` is a block count clamped
+    // to 0..=i32::MAX by clap (a bigger count would wrap negative and
+    // DISABLE the trigger in Core — finding 003); `--after-time` is an
+    // instant converted to the DURATION Core's relative lockTime needs —
+    // `instant − now` — so the coin unlocks a few minutes after the
+    // given date (Core counts from the confirming block's time,
+    // tx_verify.cpp:109-111). An absent pair falls through to the API's
+    // typed refusal after the wallet starts.
+    let maturity = a.after_blocks.map(|n| n as i32); // clap range-clamped
+    let now = now_unix();
     let lock_time: Option<i32> = match a.after_time.as_deref() {
         None => None,
-        Some(s) => match parse_after_time(s) {
-            Some(t) if t <= i32::MAX as i64 => Some(t as i32),
-            Some(_) => {
-                return report_error(
-                    &format!(
-                        "invalid --after-time {s}: beyond 2038-01-19 (the v0 trigger is i32 seconds)"
-                    ),
-                    a.json,
-                    EXIT_USAGE,
-                );
-            }
-            None => {
-                return report_error(
-                    &format!("invalid --after-time {s} (Unix seconds or ISO-8601)"),
-                    a.json,
-                    EXIT_USAGE,
-                );
-            }
+        Some(s) => match after_time_to_lock(s, now) {
+            Ok(d) => Some(d),
+            Err(m) => return report_error(&m, a.json, EXIT_USAGE),
         },
+    };
+    // The long-lock tiers stack (P4F-1): `--allow-long-lock` lifts the
+    // one-year ceiling, both flags lift the ten-year ceiling, and
+    // `--allow-very-long-lock` alone is a usage error. They apply with
+    // or without `--yes` (confirmation stays orthogonal — it gates the
+    // broadcast, not the guard).
+    let long_lock = match resolve_long_lock(a.allow_long_lock, a.allow_very_long_lock) {
+        Ok(t) => t,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let address_book = load_address_book(&data_dir, cli.network);
     let core = match start_core(
@@ -2974,6 +2989,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         future: Some(FutureParams {
             maturity,
             lock_time,
+            long_lock,
             updatable_by_destination: false,
         }),
     };
@@ -2982,7 +2998,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
     if !a.json {
-        print_future_unlock_rule(a, lock_time);
+        print_future_unlock_rule(a, lock_time, now);
         print_draft_human(&draft, &params);
     }
     let confirmed = if a.yes { true } else { ask_confirm(a.json) };
@@ -3020,15 +3036,24 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
 }
 
 /// The unlock rule line(s) above the draft in human mode: the amount and
-/// each requested trigger (`None` triggers are omitted).
-fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>) {
+/// each requested trigger (`None` triggers are omitted). The time trigger
+/// shows the DURATION ("unlocks 30 days after it confirms") plus the
+/// ESTIMATED unlock instant — `now + lock_time` for this draft (a
+/// confirmed future would use its `confirmed_time` — see the `future
+/// list` display; never `fmt_unix_utc(lock_time)`, which prints the
+/// duration as if it were an epoch instant — finding 001).
+fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>, now: i64) {
     println!("future to {}: {} sat ({})", a.to, a.amount, rtm(a.amount));
     let mut rules: Vec<String> = Vec::new();
     if let Some(n) = a.after_blocks {
         rules.push(format!("{n} blocks (maturity)"));
     }
     if let Some(t) = lock_time {
-        rules.push(format!("{t} ({})", fmt_unix_utc(t as i64)));
+        rules.push(format!(
+            "{} after it confirms (unlocks ~{})",
+            fmt_duration_h(t as i64),
+            fmt_unix_utc(now + t as i64)
+        ));
     }
     if rules.is_empty() {
         rules.push("(none — the API will refuse this draft)".into());
@@ -3123,12 +3148,21 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
                 );
             }
             if let Some(s) = obj.get("seconds_left").and_then(Value::as_i64) {
+                let t = l.lock_time.unwrap_or(-1);
+                // P4F-1: the duration in human form plus the ESTIMATED unlock
+                // instant, `confirmed_time + lock_time` — the trigger is a
+                // relative duration (never an epoch instant).
+                let est = l
+                    .confirmed_time
+                    .map(|ct| format!(", unlocks ~{}", fmt_unix_utc(ct + t as i64)));
                 println!(
-                    "  time:      {} s (confirmed @ {}) — {s} s left",
-                    l.lock_time.unwrap_or(-1),
+                    "  time:      {} ({}) after confirmation (confirmed @ {}) — {s} s left{}",
+                    t,
+                    fmt_duration_h(t as i64),
                     l.confirmed_time
                         .map(|t| t.to_string())
                         .unwrap_or_else(|| "?".into()),
+                    est.unwrap_or_default()
                 );
             }
         }
@@ -3253,6 +3287,49 @@ fn parse_after_time(s: &str) -> Option<i64> {
     )
 }
 
+/// `--after-time` (P4F-1, finding 001): an instant (Unix seconds or
+/// ISO-8601) converted to the DURATION Core's relative `lockTime` needs —
+/// `instant − now`. Core counts from the confirming block's time
+/// (tx_verify.cpp:109-111), so the coin unlocks a few minutes AFTER the
+/// given instant. An instant at or before `now` ("in the past") is
+/// refused, and a duration beyond i32::MAX (the trigger is i32 seconds)
+/// overflows the v0 payload.
+fn after_time_to_lock(s: &str, now: i64) -> Result<i32, String> {
+    let instant = parse_after_time(s)
+        .ok_or_else(|| format!("invalid --after-time {s} (Unix seconds or ISO-8601)"))?;
+    let duration = instant - now;
+    if duration <= 0 {
+        return Err(format!(
+            "--after-time {s} is in the past ({}, now is {}); pass a later time",
+            fmt_unix_utc(instant),
+            fmt_unix_utc(now)
+        ));
+    }
+    if duration > i32::MAX as i64 {
+        return Err(format!(
+            "--after-time {s} is {duration} s ahead of now — beyond the i32 trigger maximum ({})",
+            i32::MAX
+        ));
+    }
+    Ok(duration as i32)
+}
+
+/// The `--allow-long-lock` / `--allow-very-long-lock` pair (P4F-1):
+/// `--allow-long-lock` alone lifts the one-year tier, both flags lift the
+/// ten-year tier, and `--allow-very-long-lock` alone is a usage error —
+/// the tiers stack, so the ten-year tier always implies the one-year
+/// tier (Michael, 11-07: a double override for 10 years).
+fn resolve_long_lock(allow_long: bool, allow_very_long: bool) -> Result<LongLockOverride, String> {
+    match (allow_long, allow_very_long) {
+        (false, false) => Ok(LongLockOverride::None),
+        (true, false) => Ok(LongLockOverride::OverOneYear),
+        (true, true) => Ok(LongLockOverride::OverTenYears),
+        (false, true) => {
+            Err("--allow-very-long-lock needs --allow-long-lock too (the tiers stack)".into())
+        }
+    }
+}
+
 /// Days since 1970-01-01 for a civil date (Hinnant `days_from_civil`).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -3298,6 +3375,38 @@ fn fmt_unix_utc(ts: i64) -> String {
         (rem % 3600) / 60,
         rem % 60
     )
+}
+
+/// A duration in seconds as the two largest non-zero units ("30 days",
+/// "1 day 2 hours", "90 minutes", "45 seconds") — the unlock rule's
+/// human form ("unlocks 30 days after it confirms", P4F-1).
+fn fmt_duration_h(s: i64) -> String {
+    if s <= 0 {
+        return "0 seconds".into();
+    }
+    let days = s / 86_400;
+    let hours = (s % 86_400) / 3_600;
+    let mins = (s % 3_600) / 60;
+    let secs = s % 60;
+    let mut parts: Vec<String> = Vec::new();
+    for (n, unit) in [
+        (days, "day"),
+        (hours, "hour"),
+        (mins, "minute"),
+        (secs, "second"),
+    ] {
+        if n > 0 {
+            parts.push(if n == 1 {
+                format!("1 {unit}")
+            } else {
+                format!("{n} {unit}s")
+            });
+        }
+        if parts.len() == 2 {
+            break;
+        }
+    }
+    parts.join(" ")
 }
 
 /// Days in a civil month (leap-aware) — validates `--after-time` dates.
@@ -3550,6 +3659,90 @@ mod tests {
         assert_eq!(fmt_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(fmt_unix_utc(946_684_800), "2000-01-01T00:00:00Z");
         assert_eq!(fmt_unix_utc(-86_400), "1969-12-31T00:00:00Z");
+    }
+
+    /// `after_time_to_lock` (P4F-1, finding 001): an instant becomes a
+    /// DURATION against a fixed `now`; instants in the past and durations
+    /// beyond i32 are refused. (Today this conversion did not exist — the
+    /// instant went straight into Core's relative `lockTime`.)
+    #[test]
+    fn after_time_is_converted_to_a_duration() {
+        let now = 1_700_000_000i64; // 2023-11-14T22:13:20Z
+        // ISO instant 3600 s ahead → duration 3600 (±0 — pure function).
+        assert_eq!(after_time_to_lock(&fmt_unix_utc(now + 3600), now), Ok(3600));
+        // Unix seconds go through the same conversion.
+        assert_eq!(after_time_to_lock(&(now + 7200).to_string(), now), Ok(7200));
+        // Exactly `now` → duration 0 → "in the past" (refused too).
+        let e = after_time_to_lock(&fmt_unix_utc(now), now).unwrap_err();
+        assert!(e.contains("in the past"), "{e}");
+        // A yesterday-ish instant is a usage error.
+        let e = after_time_to_lock("2023-11-14", now).unwrap_err();
+        assert!(e.contains("in the past"), "{e}");
+        // Unparseable stays a usage error.
+        assert!(after_time_to_lock("nope", now).is_err());
+        // A duration beyond i32::MAX (≈ 68 years) is refused.
+        let far = now + i32::MAX as i64 + 1;
+        let e = after_time_to_lock(&fmt_unix_utc(far), now).unwrap_err();
+        assert!(e.contains("i32"), "{e}");
+    }
+
+    /// The long-lock flag pair (P4F-1): `--allow-long-lock` =
+    /// `OverOneYear`, both flags = `OverTenYears`, `--allow-very-long-lock`
+    /// alone is a usage error (the tiers stack).
+    #[test]
+    fn long_lock_flags_stack() {
+        assert_eq!(resolve_long_lock(false, false), Ok(LongLockOverride::None));
+        assert_eq!(
+            resolve_long_lock(true, false),
+            Ok(LongLockOverride::OverOneYear)
+        );
+        assert_eq!(
+            resolve_long_lock(true, true),
+            Ok(LongLockOverride::OverTenYears)
+        );
+        let e = resolve_long_lock(false, true).unwrap_err();
+        assert!(e.contains("--allow-long-lock"), "{e}");
+    }
+
+    /// `--after-blocks` above i32::MAX is a CLAP usage error (finding 003):
+    /// the old `as i32` cast wrapped 2^31 to i32::MIN — a negative trigger
+    /// Core silently disables. i32::MAX itself still parses.
+    #[test]
+    fn after_blocks_above_i32_max_is_a_usage_error() {
+        fn parse(args: &[&str]) -> Result<Option<u32>, clap::Error> {
+            let cli = Cli::try_parse_from(std::iter::once("rl-cli").chain(args.iter().copied()))?;
+            match &cli.cmd {
+                Cmd::Future(f) => match &f.kind {
+                    FutureKind::Send(a) => Ok(a.after_blocks),
+                    _ => panic!("not a future send"),
+                },
+                _ => panic!("not a future command"),
+            }
+        }
+        let base = ["future", "send", "--to", "Rt1", "--amount", "1"];
+        // 2^31 wraps negative → refused at parse time.
+        let mut args: Vec<&str> = base.to_vec();
+        args.extend_from_slice(&["--after-blocks", "2147483648"]);
+        let e = parse(&args).unwrap_err();
+        assert!(matches!(e.kind(), ErrorKind::ValueValidation), "{e:?}");
+        // ...and i32::MAX itself parses (the trigger's own maximum).
+        let mut args: Vec<&str> = base.to_vec();
+        args.extend_from_slice(&["--after-blocks", "2147483647"]);
+        let a = parse(&args).unwrap();
+        assert_eq!(a, Some(i32::MAX as u32));
+    }
+
+    /// `fmt_duration_h` humanizes the unlock-rule duration (P4F-1): the
+    /// two largest non-zero units.
+    #[test]
+    fn duration_human_form() {
+        assert_eq!(fmt_duration_h(0), "0 seconds");
+        assert_eq!(fmt_duration_h(45), "45 seconds");
+        assert_eq!(fmt_duration_h(90), "1 minute 30 seconds");
+        assert_eq!(fmt_duration_h(5940), "1 hour 39 minutes");
+        assert_eq!(fmt_duration_h(86_400), "1 day");
+        assert_eq!(fmt_duration_h(30 * 86_400), "30 days");
+        assert_eq!(fmt_duration_h(86_400 + 7200), "1 day 2 hours");
     }
 
     /// The Hinnant civil-date walk round-trips over 40 years from the
