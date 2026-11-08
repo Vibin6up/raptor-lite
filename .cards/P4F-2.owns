@@ -1,0 +1,30 @@
+# P4F-2 — futures: the spork 22 fee only when the spork is active
+#
+# Shared-branch group gate: swarm/p4f-futures carries P4F-1 + P4F-2, and
+# the gate diffs the WHOLE branch vs the merge-base with main, so this
+# owns is the SUPERSET of both cards' files (P3-B1 precedent — the later
+# card's gate is the group gate).
+#
+# P4F-2's own changes:
+#   crates/rl-spv/src/sporks/mod.rs (shared helper special_fee_when_active)
+#   crates/rl-spv/tests/sporks.rs   (helper unit test)
+#   crates/rl-core/src/send.rs      (spork22_futures_fee_rt active gate)
+#   crates/rl-core/tests/send.rs    (inactive_spork_22_means_zero_futures_fee)
+#   .cards/P4F-2.owns
+# P4F-1's files (carried on the shared branch):
+#   crates/rl-cli/src/cli.rs
+#   crates/rl-cli/tests/e2e_futures.rs
+#   crates/rl-core/src/api.rs
+#   crates/rl-core/tests/futures_triggers.rs
+#   .cards/P4F-1.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_futures.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/send.rs
+crates/rl-core/tests/futures_triggers.rs
+crates/rl-spv/src/sporks/mod.rs
+crates/rl-spv/tests/sporks.rs
+RETRY-NOTES-p4f-futures.md
+.cards/P4F-1.*
+.cards/P4F-2.*

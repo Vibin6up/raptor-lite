@@ -1133,11 +1133,16 @@ fn select_unique_by_ids(
 }
 
 /// The network's futures special fee in whole RTM — spork 22's
-/// `futures_fee_rtm`, decoded from the SPV chain store's `sporks` table
+/// `futures_fee_rtm`, read from the SPV chain store's `sporks` table
 /// (`<data_dir>/<chain>/chain.sqlite`, written by the sporks phase, PLAN
-/// §5.2 step 5). Read-only open: a missing store (no sync yet) or a
-/// missing row is `None` (the caller refuses the future send) — never a
-/// created file or a side effect (AGENTS rule 5).
+/// §5.2 step 5) and gated on the spork's active state exactly like
+/// Core's `getFutureFees` (src/future/fee.cpp:14-19): `0` while the
+/// spork is inactive (an OFF spork stores a future timestamp, never a
+/// fee — blindly decoding one would burn its low bytes), the decoded
+/// low byte while active. Read-only open: a missing store (no sync yet)
+/// or a missing row is `None` (the caller refuses the future send) —
+/// unknown is not zero — never a created file or a side effect
+/// (AGENTS rule 5).
 fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
     let db = rt
         .cfg
@@ -1152,7 +1157,7 @@ fn spork22_futures_fee_rt(rt: &CoreRuntime) -> Option<u32> {
             |r| r.get(0),
         )
         .ok()?;
-    Some(rl_spv::sporks::decode_special_tx_fee(value).futures_fee_rtm)
+    Some(rl_spv::sporks::special_fee_when_active(value, now_unix_secs()).futures_fee_rtm)
 }
 
 /// A scratch output/input view assembled before lifting to `ScriptView`
