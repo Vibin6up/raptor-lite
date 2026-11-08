@@ -5,6 +5,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rand::SeedableRng;
@@ -13,6 +14,7 @@ use rand::rngs::StdRng;
 use rl_p2p::MerkleBlock;
 use rl_p2p::peer::manager::BadData;
 use rl_p2p::pmt::PartialMerkleTree as WirePmt;
+use rl_p2p::{Inv, InvType};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
@@ -22,7 +24,9 @@ use rl_primitives::{Decodable, Encodable};
 
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::WatchSet;
-use rl_spv::scan::{BAN_DURATION_SECS, BATCH_SIZE, ScanEvent, ScanMessage, ScanPeer, VecSink};
+use rl_spv::scan::{
+    BAN_DURATION_SECS, BATCH_SIZE, ScanEvent, ScanMessage, ScanPeer, ScanSink, VecSink,
+};
 // P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
 // work; the tests exercise stability of the split, not secrecy of the key.
 const PART_KEY: [u8; 32] = [7u8; 32];
@@ -49,6 +53,7 @@ fn make_tx(seed: u32) -> RawTx {
 
 /// One test block: `2` transactions, a valid merkle root, a distinct
 /// header.
+#[derive(Clone)]
 struct Block {
     /// The stored (verified) header.
     header: BlockHeader,
@@ -171,12 +176,18 @@ struct PeerLog {
     requested_txs: Vec<Vec<Hash256>>,
     /// Every `filteradd` element (outpoint wire bytes).
     added: Vec<Vec<u8>>,
+    /// Whether the scanner disconnected the session (PLAN §5.3
+    /// retirement).
+    disconnected: bool,
 }
 
 /// An in-memory [`ScanPeer`] with a scripted message queue.
 struct MemPeer {
     log: Arc<Mutex<PeerLog>>,
     queue: std::collections::VecDeque<ScanMessage>,
+    /// Set by `disconnect` (PLAN §5.3 retirement): the session is gone —
+    /// nothing more is delivered, like a closed socket.
+    dead: bool,
 }
 
 impl MemPeer {
@@ -186,6 +197,7 @@ impl MemPeer {
             Self {
                 log: log.clone(),
                 queue: std::collections::VecDeque::new(),
+                dead: false,
             },
             log,
         )
@@ -218,14 +230,75 @@ impl ScanPeer for MemPeer {
     }
 
     fn next_message(&mut self) -> Option<ScanMessage> {
+        if self.dead {
+            return None; // the socket is closed — nothing more arrives
+        }
         self.queue.pop_front()
     }
 
-    /// The scripted queue IS the peer's whole future: drained means it
-    /// will never send again (a scripted death mid-range retires it into
-    /// the survivors exactly like a dead session).
+    /// A disconnected session is dead; otherwise the scripted queue IS
+    /// the peer's whole future: drained means it will never send again
+    /// (a scripted death mid-range retires it into the survivors exactly
+    /// like a dead session).
     fn exhausted(&self) -> bool {
-        self.queue.is_empty()
+        self.dead || self.queue.is_empty()
+    }
+
+    fn disconnect(&mut self) {
+        self.dead = true;
+        self.log.lock().unwrap().disconnected = true;
+    }
+}
+
+/// Whether the session is gone (set by [`MemPeer::disconnect`]).
+impl MemPeer {
+    fn is_dead(&self) -> bool {
+        self.dead
+    }
+}
+
+/// A [`MemPeer`] whose session stays alive once the scripted queue
+/// drains (like an idle TCP socket: only a dead session exhausts — a
+/// drained queue is an in-flight round-trip, not a death). The stall
+/// tests need such survivors: a scripted peer whose queue merely ends
+/// would be retired as dead before the 10 s rule gets to say anything.
+struct LivePeer(MemPeer);
+
+impl LivePeer {
+    fn enqueue(&mut self, msg: ScanMessage) {
+        self.0.enqueue(msg);
+    }
+}
+
+impl ScanPeer for LivePeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.0.load_filter(filter)
+    }
+
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.0.request_filtered_blocks(heights)
+    }
+
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.0.request_txs(txids)
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.0.add_elements(items)
+    }
+
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.0.next_message()
+    }
+
+    /// An idle socket is not dead — a silent round is an in-flight
+    /// round-trip (PLAN §5.3 measures stalls in seconds, not polls).
+    fn exhausted(&self) -> bool {
+        self.0.is_dead()
+    }
+
+    fn disconnect(&mut self) {
+        self.0.disconnect();
     }
 }
 
@@ -1501,4 +1574,335 @@ fn no_minted_outpoints_no_second_pass() {
             .count(),
         1
     );
+}
+
+// --------------------------------------------------------------------
+// P4-A6-F2 — PLAN §5.3: a peer that hasn't advanced its range in
+// STALL_SECS seconds loses it to the survivors
+// --------------------------------------------------------------------
+
+/// The injected-clock scanner of the stall tests (the clock is an
+/// external counter the driver advances one second per step).
+type TestScanner = rl_spv::scan::Scanner<rl_spv::scan::MemoryHeaders, StdRng>;
+
+/// Drive one step per simulated second (the injected clock advances
+/// +1 s before each step) until the scanner reports done, emitting the
+/// terminal `Done` event the same way [`TestScanner::run`] does. Fails
+/// when `max_steps` pass without done — a scan that would wait forever
+/// must be ended by the PLAN §5.3 retirement, not by the test budget.
+fn drive_until_done(
+    scanner: &mut TestScanner,
+    time: &AtomicU32,
+    sink: &mut VecSink,
+    max_steps: u32,
+) -> Result<u32, rl_spv::scan::ScanError> {
+    let mut steps = 0u32;
+    loop {
+        time.store(NOW + steps, Ordering::Relaxed);
+        let done = scanner.step(sink)?;
+        if done {
+            sink.event(ScanEvent::Done);
+            return Ok(steps);
+        }
+        steps += 1;
+        if steps > max_steps {
+            return Err(rl_spv::scan::ScanError::Stalled {
+                unconfirmed: 0,
+                reasons: format!("test: still not done after {max_steps} simulated seconds"),
+            });
+        }
+    }
+}
+
+/// `n` non-advancing `inv` announcements: they keep the scripted peer
+/// "alive" (a non-empty queue is not exhausted) while confirming no
+/// height — the trickle of bytes PLAN §5.3 exists to retire.
+fn spam(n: usize) -> Vec<ScanMessage> {
+    (0..n)
+        .map(|i| {
+            ScanMessage::Inv(vec![Inv {
+                inv_type: InvType::Tx,
+                hash: Hash256::from_stored([i as u8; 32]),
+            }])
+        })
+        .collect()
+}
+
+/// A peer that keeps the session alive (trickling invs) but never
+/// advances its requested range loses the range after STALL_SECS: it is
+/// disconnected (not banned), its share re-partitions across the two
+/// survivors under one fresh load, and the scan finishes on them with
+/// the same events it would have produced without the staller.
+#[test]
+fn stalled_peer_loses_range_after_ten_seconds() {
+    let blocks = build_chain(7);
+
+    let (a, alog) = MemPeer::new();
+    let (b, blog) = FilterPeer::new(blocks.clone());
+    let (c, clog) = FilterPeer::new(blocks.clone());
+    let (mut a, b, c) = (a, b, c);
+
+    // A never answers a getdata — 1000 invs keep it "alive" well past
+    // the 10 s mark, so without the retirement the scan could not
+    // finish inside the budget below. B and C answer every request —
+    // the range, then the missing-tx defence (PLAN §5.8) — dynamically,
+    // like nodes that reply only to what they are asked for.
+    for m in spam(1000) {
+        a.enqueue(m);
+    }
+
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    let finished_at =
+        drive_until_done(&mut scanner, &time, &mut sink, 50).expect("the retirement ends the scan");
+    assert!(
+        finished_at <= 20,
+        "A lost its range at the 10 s mark; the survivors then drained the missing-tx defence in ~7 more steps, got {finished_at}"
+    );
+
+    // The full range was covered, Done last.
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, (0..7).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+
+    // A was disconnected, not banned; the survivors stay connected.
+    assert!(alog.lock().unwrap().disconnected);
+    assert!(!blog.lock().unwrap().disconnected);
+    assert!(!clog.lock().unwrap().disconnected);
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    assert!(scanner.banned_until(2).is_none());
+
+    // The retire re-partitions A's share across the survivors: no fresh
+    // load for A, one for each survivor (one reload event); the
+    // missing-tx defence then loads both survivors a third time.
+    assert_eq!(alog.lock().unwrap().filters.len(), 1);
+    assert_eq!(blog.lock().unwrap().filters.len(), 3);
+    assert_eq!(clog.lock().unwrap().filters.len(), 3);
+    assert_eq!(scanner.filter_loads(), 3);
+
+    // Same events as a scan the two survivors would have run alone
+    // (compared as multisets: the retirement completes several heights
+    // at once, so order between them is not asserted).
+    let (b2, _) = MemPeer::new();
+    let (c2, _) = MemPeer::new();
+    let (mut b2, mut c2) = (b2, c2);
+    for h in 0..7u64 {
+        b2.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        c2.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    let mut control = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(b2), Box::new(c2)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(8),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut control_sink = VecSink::default();
+    control.run(&mut control_sink).unwrap();
+
+    let multiset = |v: &Vec<ScanEvent>| {
+        let mut m: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for e in v {
+            *m.entry(format!("{e:?}")).or_insert(0) += 1;
+        }
+        m
+    };
+    assert_eq!(
+        multiset(&sink.0),
+        multiset(&control_sink.0),
+        "the scan on the survivors produces the same events"
+    );
+    assert!(matches!(control_sink.0.last(), Some(ScanEvent::Done)));
+}
+
+/// At exactly MIN_SCAN_PEERS a staller cannot lose its range — retiring
+/// it would leave a single observer holding the wallet's whole element
+/// set. The scanner keeps it and waits (no error path): the peer's late
+/// answers finish the scan, and nothing was re-partitioned.
+#[test]
+fn stalled_peer_kept_at_min_peers() {
+    let blocks = build_chain(7);
+
+    let (a, alog) = MemPeer::new();
+    let (b0, blog) = MemPeer::new();
+    let (mut a, mut b) = (a, LivePeer(b0));
+
+    // A trickles invs past the 10 s mark (12 steps), then finally
+    // answers the whole range.
+    for m in spam(12) {
+        a.enqueue(m);
+    }
+    for h in 0..7u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    // B answers the whole range early.
+    for h in 0..7u64 {
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(9),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 50)
+        .expect("A's late answers finish the scan");
+    assert!(
+        finished_at > 10,
+        "the scan waited for the kept peer past the 10 s mark, finished at {finished_at}"
+    );
+
+    // The full range was covered, Done last.
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, (0..7).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+
+    // Kept, not retired: never disconnected and nothing re-partitioned
+    // (no reload for anyone beyond the initial load).
+    assert!(!alog.lock().unwrap().disconnected);
+    assert!(!blog.lock().unwrap().disconnected);
+    assert_eq!(alog.lock().unwrap().filters.len(), 1);
+    assert_eq!(blog.lock().unwrap().filters.len(), 1);
+    assert_eq!(scanner.filter_loads(), 1);
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+}
+
+/// A peer that advances its range every 9 s (under the STALL_SECS
+/// threshold) never loses it: no retirement, no re-partition — the scan
+/// finishes with its range intact. The gaps are bridged by inv trickles
+/// so the session stays "alive" the whole time.
+#[test]
+fn peer_advancing_every_nine_seconds_keeps_its_range() {
+    let blocks = build_chain(900);
+
+    let (a, alog) = MemPeer::new();
+    let (b, blog) = FilterPeer::new(blocks.clone());
+    let (c, clog) = FilterPeer::new(blocks.clone());
+    let (mut a, b, c) = (a, b, c);
+
+    // A confirms batch 0 (500 heights), trickles 8 s of invs (gap <
+    // STALL_SECS), then confirms batch 1. B and C answer every request
+    // dynamically — the range, then the missing-tx defence (PLAN §5.8,
+    // whose 2000-block window covers this 900-block chain) — like nodes
+    // that reply only to what they are asked for.
+    for h in 0..500u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    for m in spam(8) {
+        a.enqueue(m);
+    }
+    for h in 500..900u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(10),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 2500)
+        .expect("a peer advancing every 9 s never stalls");
+    assert!(finished_at <= 1900, "got {finished_at}");
+
+    // The full range was covered, Done last.
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, (0..900).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+
+    // A kept its range: never disconnected, no ban, and no retirement
+    // reload — A sees exactly the initial load plus the 500-block
+    // cadence (the defence loads reached only B and C, which were the
+    // live peers when pass 0 ended; the defence's own 900 scanned
+    // heights trip the 500-block cadence a second time).
+    let af = alog.lock().unwrap().filters.len();
+    let bf = blog.lock().unwrap().filters.len();
+    let cf = clog.lock().unwrap().filters.len();
+    assert!(!alog.lock().unwrap().disconnected);
+    assert_eq!(af, 2, "A: initial load + the 500-block cadence");
+    assert_eq!(
+        bf, 4,
+        "B: those two + the defence load + the defence's own cadence"
+    );
+    assert_eq!(
+        cf, 4,
+        "C: those two + the defence load + the defence's own cadence"
+    );
+    assert_eq!(scanner.filter_loads(), 4);
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    assert!(scanner.banned_until(2).is_none());
 }

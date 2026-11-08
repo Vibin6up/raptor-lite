@@ -123,6 +123,17 @@ pub trait ScanPeer {
     fn exhausted(&self) -> bool {
         true
     }
+
+    /// Tear down this peer's session WITHOUT banning it (PLAN §5.3):
+    /// the scanner retires a peer that has not advanced a requested
+    /// range for [`crate::bloom::policy::STALL_SECS`] seconds and disconnects
+    /// it — slowness is not misbehaviour, but a connected session that
+    /// will not confirm its share keeps the wallet's elements in the
+    /// view of one observer. After this call [`Self::dead`] should
+    /// report `true`, so the peer is retired into the survivors exactly
+    /// like a naturally dead session. In-memory scripted peers have no
+    /// session to tear down; the default is a no-op.
+    fn disconnect(&mut self) {}
 }
 
 /// A scan peer that also answers the `mempool` command (PLAN §5.9).
