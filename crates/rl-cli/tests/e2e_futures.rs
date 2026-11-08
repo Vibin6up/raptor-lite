@@ -68,8 +68,9 @@
 //! ledger EVERY sync, so the wallet's clock advances with no wallet
 //! activity at all (a bare tip block suffices; scenario 5's trigger
 //! mine is EMPTY). Scenario 2 pins the
-//! NODE side of that agreement (`mocktime 601` + mine 1 matures the
-//! coin on the node: reject before, accept after); scenario 5 pins the
+//! NODE side of that agreement (`mocktime <decoded duration + 1>` +
+//! mine 1 matures the coin on the node: reject before, accept after);
+//! scenario 5 pins the
 //! wallet side of the whole agreement — the decode, the stability, and
 //! the post-lock selection (see the wallet-side proof section above).
 //!
@@ -255,6 +256,46 @@ fn xtask_ok(verb: &[&str]) -> String {
 /// the current tip's block time, so consecutive calls are monotonic).
 fn mocktime(secs: i64) {
     xtask_ok(&["mocktime", &secs.to_string()]);
+}
+
+/// Unix seconds → `YYYY-MM-DDTHH:MM:SSZ` (the test crate has no date
+/// dependency; the same Hinnant civil walk as the CLI's parser).
+fn iso_utc(ts: i64) -> String {
+    let days = ts.div_euclid(86_400);
+    let rem = ts.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        (rem % 3_600) / 60,
+        rem % 60
+    )
+}
+
+/// The ISO-8601 instant `--after-time` takes for a DURATION of ~`secs`
+/// (P4F-1, finding 001): wall-clock now + `secs`. The CLI converts the
+/// instant to a duration against ITS OWN wall clock, so the resulting
+/// `lock_time` is ~`secs` (±1–2 s of process scheduling between here and
+/// the CLI parse). The harness's 2021-era mock clock only matters to the
+/// trigger itself: the coin matures at `confirmed_time + lock_time` on
+/// the mocked clock, which `mocktime` advances below. (An instant 600 s
+/// past the harness mocktime would sit YEARS in the wallet's past — the
+/// conversion refuses it as "in the past".)
+fn after_time_iso(secs: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    iso_utc(now + secs)
 }
 
 /// Mine `n` blocks (the faucet node mines; rewards to its wallet,
@@ -502,6 +543,27 @@ fn lock_for(dir: &str, txid: &str) -> Value {
         Some(l) => l.clone(),
         None => panic!("tx {txid} not in future list: {locks:?}"),
     }
+}
+
+/// Poll `future list` until `txid` appears (or the 30 s deadline — the
+/// same polling idiom as `wait_mempool`). The full-block catch-up
+/// (P4-B1-F5) books a type-7 future out of its mined block on the
+/// wallet's steady rounds, and the FIRST read right after `sync` can
+/// predate the catch-up completing; every `future list` starts its own
+/// Core and runs another sync round, so the polls drive the catch-up
+/// forward. Re-reads after further activity keep using `lock_for`.
+fn wait_lock(dir: &str, txid: &str) -> Value {
+    for attempt in 0..60 {
+        let locks = future_locks(dir);
+        if let Some(l) = locks.iter().find(|l| l["txid"].as_str() == Some(txid)) {
+            return l.clone();
+        }
+        if attempt < 59 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    let locks = future_locks(dir);
+    panic!("tx {txid} not in future list within 30 s: {locks:?}");
 }
 
 /// `receive --json` → the fresh external address. For wallet B (WIF) this
@@ -847,31 +909,41 @@ fn mine_and_sync(n: i64, dir_a: Option<&str>, dir_b: Option<&str>, endpoints: &s
 // ---------------------------------------------------------------------------
 // scenarios
 
-/// Decision 1 (mocktime half) — the NODE-side proof: `--after-time 600`.
-/// The node's clock is mocked, so `mocktime 601` + mine 1 matures the
-/// coin on the node (reject before, accept after — the same explicit
-/// input spend). The wallet-side twin on the time path is
-/// P4-B1-F2's: until the SPV layer records header times, the wallet's
-/// time trigger measures REAL wall-clock seconds and never sees
-/// regtest mocktime (F1 added `Ledger::note_header_times`; nothing in
-/// rl-core calls it yet).
+/// Decision 1 (mocktime half) — the NODE-side proof: `--after-time` given
+/// as an ISO-8601 instant ~600 s past the wallet's wall clock (P4F-1),
+/// converted by the CLI to a ~600 s duration. The node's clock is mocked,
+/// so `mocktime <duration+1>` + mine 1 matures the coin on the node
+/// (reject before, accept after — the same explicit input spend). The
+/// wallet-side twin on the time path is P4-B1-F2's: until the SPV layer
+/// records header times, the wallet's time trigger measures REAL
+/// wall-clock seconds and never sees regtest mocktime (F1 added
+/// `Ledger::note_header_times`; nothing in rl-core calls it yet).
 fn scenario_2_mocktime(nodes: &[Node], dir_a: &str, addr_b: &str, endpoints: &str) {
-    let (txid, _fee) = future_send(nodes, dir_a, addr_b, FUTURE_SATS, &["--after-time", "600"]);
+    let iso = after_time_iso(600);
+    let (txid, _fee) = future_send(nodes, dir_a, addr_b, FUTURE_SATS, &["--after-time", &iso]);
     wait_mempool(nodes, &txid, "the S2 future send");
     // The future must be confirmed at the tip (P4-T5-F1): mine it only once
     // node0 holds its IS lock.
     mine_tx(&[&txid]);
     sync(dir_a, endpoints);
 
-    // NODE side (its mocked clock has not advanced 600 s past the
-    // confirmed block): the spend is rejected — naming the reason.
+    // P4F-1: the ISO instant (~600 s past the wallet's wall clock) was
+    // converted to a DURATION by the CLI (`after_time_to_lock`): the
+    // decoded value is 600 minus the CLI's process-start lag — at most
+    // 600, never more. A does not own this coin (it pays B), so the
+    // wallet's `future list` cannot show it; the duration is verified
+    // NODE-side: the spend below is rejected while the mocked clock has
+    // not advanced past it, then accepted once it has. The WALLET-side
+    // decode of an ISO-converted duration (~600 read back from
+    // `future list`) is scenario 5's, where A keeps the coin.
     let vout = 0u32; // lockOutputIndex = the recipient output (single output here)
     let err = faucet_spend(nodes, &txid, vout, "9.90000000")
         .expect_err("pre-maturity spend must be rejected");
     assert_premature_reject(&err);
 
-    // Advance the node's clock past the confirmed block time + 600 s and
-    // mine: the same explicit-input spend is now ACCEPTED.
+    // Advance the node's clock PAST the confirmed block time + 600 s and
+    // mine: the same explicit-input spend is now ACCEPTED (the converted
+    // duration is < 600 — it can only be shorter than 600, never longer).
     mocktime(601);
     mine_and_sync(1, Some(dir_a), None, endpoints);
     let spent_txid = faucet_spend(nodes, &txid, vout, "9.90000000")
@@ -1036,7 +1108,7 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // booked the coin Mined — `future list` says confirmed, at the
     // block it was mined in (the node's tip).
     let h = node_tip(nodes);
-    let lock = lock_for(dir_a, &txid);
+    let lock = wait_lock(dir_a, &txid);
     assert_eq!(
         lock["confirmed_height"].as_u64(),
         Some(h),
@@ -1192,12 +1264,14 @@ fn scenario_4_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     sync(dir_a, endpoints);
 }
 
-/// Decision 4 (P4-B1-F2, finished by P4-B1-F5E) — the wallet-side TIME
-/// path: A self-sends a time-only future (`--after-time 600`,
-/// `maturity -1`) to ITS OWN fresh address. The ledger decodes the
-/// time trigger from A's own broadcast (maturity null — the -1 lives
-/// in the Core RPC params, not the ledger DTO — and `lock_time` 600);
-/// before the lock fires, a normal `send` of an amount that needs the
+/// Decision 4 (P4-B1-F2, finished by P4-B1-F5E; P4F-1's S5 variant) —
+/// the wallet-side TIME path: A self-sends a time-only future
+/// (`--after-time` as an ISO-8601 instant ~600 s past the wallet's wall
+/// clock, `maturity -1`) to ITS OWN fresh address. The CLI converts the
+/// instant to a ~600 s DURATION (P4F-1), and the ledger decodes the time
+/// trigger from A's own broadcast (maturity null — the -1 lives in the
+/// Core RPC params, not the ledger DTO — and `lock_time` ~600); before
+/// the lock fires, a normal `send` of an amount that needs the
 /// coin fails as insufficient funds (coin selection excludes it). The
 /// hidden-tx catch-up (P4-B1-F5) confirms the coin out of the full
 /// block like scenario 4's; the lock has not fired then — the recorded
@@ -1238,18 +1312,20 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     );
 
     // Create the time future in-scenario: A self-sends 10 RTM to its
-    // own fresh address with a 600s time trigger. Confirmed on the
-    // current harness clock — 2021-era, years below the wall — its
+    // own fresh address with a ~600s time trigger — the ISO instant is
+    // ~600 s past the CLI's wall clock (P4F-1). Confirmed on the current
+    // harness clock — 2021-era, years below the wall — its
     // `confirmed_time` can be reached by the mocked advance below (F2
     // caps `effective_now` at `min(wall, recorded)`, and on this
     // harness the wall sits far above every block time).
     let own_addr = receive(dir_a);
+    let iso = after_time_iso(600);
     let (txid, _s5_fee) = future_send(
         nodes,
         dir_a,
         &own_addr,
         FUTURE_SATS,
-        &["--after-time", "600"],
+        &["--after-time", &iso],
     );
     wait_mempool(nodes, &txid, "the S5 time future");
     // The future must be confirmed at the tip (P4-T5-F1): mine it only once
@@ -1264,7 +1340,7 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // time is the coin's own block, so `effective_now` (capped at
     // `min(wall, recorded)`) equals `confirmed_time` — the 600s lock
     // is not close to passing.
-    let lock = lock_for(dir_a, &txid);
+    let lock = wait_lock(dir_a, &txid);
     assert_eq!(
         lock["confirmed_height"].as_u64(),
         Some(h),
@@ -1285,7 +1361,8 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
 
     // The ledger decoded the TIME trigger from the payload (twin of
     // scenario 4's block trigger): maturity is off (null — the -1
-    // lives in the Core RPC params, not the ledger DTO), lock_time 600,
+    // lives in the Core RPC params, not the ledger DTO), lock_time ~600
+    // (P4F-1: the ISO instant converted against the CLI's wall clock),
     // not spendable while the coin is unconfirmed and/or the lock has
     // not fired.
     let lock = lock_for(dir_a, &txid);
@@ -1294,7 +1371,13 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
         lock["maturity"].is_null(),
         "a time-only future carries no block trigger (maturity is null): {lock}"
     );
-    assert_eq!(lock["lock_time"].as_i64(), Some(600), "{lock}");
+    let dur5 = lock["lock_time"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("S5 future must decode the time trigger: {lock}"));
+    assert!(
+        (598..=602).contains(&dur5),
+        "S5 lock_time should be ~600 (ISO instant − wall now): {lock}"
+    );
     assert!(lock["spendable"].as_bool() == Some(false), "locked: {lock}");
 
     // A normal send of an amount ABOVE the confirmed balance: it can
@@ -1337,9 +1420,10 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // ONE EMPTY block and sync — no wallet activity. P4-B1-F7: the
     // sync's startup Headers phase records the stored tip header's
     // verified time (the tip's time reaches the ledger every sync;
-    // before that only a block carrying a wallet tx got its time
-    // recorded, so F5E had to mine a 1 RTM self-send to pin this
-    // advance), so `effective_now` passes `confirmed_time + 600`. This
+    // before that only a block carrying a wallet tx got its
+    // time recorded, so F5E had to mine a 1 RTM self-send to pin this
+    // advance), so `effective_now` passes `confirmed_time + dur5`
+    // (700 ≥ 602 covers the full ±2 s conversion jitter). This
     // harness's genesis clock sits years below the wall, so F2's
     // `min(wall, recorded)` cap never binds and the mocked advance
     // reaches the trigger.
@@ -1350,7 +1434,7 @@ fn scenario_5_time_self_send(nodes: &[Node], dir_a: &str, endpoints: &str) {
     // The time trigger fires: spendable with a null countdown — the
     // locked 10 RTM joins confirmed, nothing fabricated, nothing lost.
     let lock = lock_for(dir_a, &txid);
-    assert_eq!(lock["lock_time"].as_i64(), Some(600), "{lock}");
+    assert_eq!(lock["lock_time"].as_i64(), Some(dur5), "{lock}");
     assert!(lock["maturity"].is_null(), "{lock}");
     assert!(
         lock["spendable"].as_bool() == Some(true),
@@ -1437,7 +1521,7 @@ fn scenario_6_offline_receive(nodes: &[Node], dir_a: &str, addr_a: &str, endpoin
     // booked Mined at the block it was mined in.
     sync(dir_a, endpoints);
     let h = tip0 + 1;
-    let lock = lock_for(dir_a, &txid);
+    let lock = wait_lock(dir_a, &txid);
     assert_eq!(
         lock["confirmed_height"].as_u64(),
         Some(h),
