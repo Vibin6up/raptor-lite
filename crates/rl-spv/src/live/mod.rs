@@ -94,14 +94,15 @@ impl Drop for OwnRt {
 }
 
 use crate::bloom::policy::{MIN_SCAN_PEERS, RandomSource, WatchSet, mempool_load};
-use crate::chain::HeaderChain;
+use crate::chain::{HeaderChain, block_work};
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
 use crate::mempool::{MempoolEvent, MempoolWatcher};
 use crate::params::{MAINNET, NetworkParams, REGTEST};
 use crate::peers::{PeerSlot, PeerTier, SqliteAddressStore, pick_slots, smartnode_endpoint};
+use crate::pow::HeaderMeta;
 use crate::pow::pool::{AuditPool, pool_size};
-use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
+use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy, SyncBatchItem, SyncContext};
 use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::ScanPeer;
 use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, ScanSink, Scanner};
@@ -111,7 +112,7 @@ use crate::sml::{
 };
 use crate::sporks::fetch::fetch_sporks;
 use crate::store::headers_dat;
-use crate::store::{CheckpointTable, Store};
+use crate::store::{CheckpointTable, Store, U256};
 use crate::sync::{
     GhostRiderHasher, PeerTip, RunRequest, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher,
     TipAgreement,
@@ -123,6 +124,13 @@ use crate::sync::{
 /// case we must distinguish. (The constant lives in a private sync
 /// submodule; mirroring it here keeps the live module self-contained.)
 const FORK_WALK_MAX: u64 = 2000;
+
+/// P4F-11: the most branch headers the fork probe will FETCH for the
+/// work comparison (Core serves ≤ 2000 records per reply; the cap is the
+/// probe phase's resource bound — a longer branch is refused, PLAN
+/// §5.10 never reorgs past a ChainLock, so no compliant branch needs
+/// more).
+const FORK_BRANCH_MAX_HEADERS: usize = 50_000;
 
 /// Per-call budget for the header pass loop (sync_probe default: 300 s).
 const HEADERS_DEADLINE: Duration = Duration::from_secs(300);
@@ -314,11 +322,17 @@ pub enum PeerForkVote {
     /// The peer's active chain builds directly on our stored tip (or
     /// extends it): no fork as far as this peer can see.
     Extends,
-    /// Our stored tip is gone: the reply names the fork point — the
-    /// height at which the peer's active chain diverges from the stored
-    /// chain. An EMPTY reply (Core ignores a locator it does not know)
-    /// from a peer whose probed height is below ours votes `Fork(h_p)`,
-    /// which is exactly what `invalidateblock` looks like.
+    /// Our stored tip is gone: the (non-empty) reply names the fork
+    /// point — the height at which the peer's active chain diverges from
+    /// the stored chain. P4F-11 (Fable F016): only a reply that SHOWS
+    /// the branch's headers can cast this vote — an empty reply casts no
+    /// vote at all; the headerless `invalidateblock` shape (the whole
+    /// mesh lost blocks, the regtest reorg test) is handled by
+    /// `resolve_fork`'s quorum rollback instead. And a `Fork` vote never
+    /// moves the store on its own: `resolve_fork` fetches the named
+    /// branch from the voting peers, gate-verifies it, and follows it
+    /// only when it carries more chainwork above the fork point than
+    /// ours (PLAN §5.10).
     Fork(u64),
     /// The probe failed (handshake, read timeout, reply that could not
     /// be placed): this peer casts no vote.
@@ -440,18 +454,16 @@ fn classify_peer_reply(
     base: u64,
     store: &mut Store,
 ) -> PeerForkVote {
+    // P4F-11 (Fable F016): an empty reply is NEVER a vote. It used to
+    // read `Fork(peer_height)` for a peer below our tip — a free fork
+    // vote cast with no header, no PoW and no work: two peers in two /16s
+    // could force a store truncation, ledger rollback and rescan on every
+    // sync without showing a single header. The `invalidateblock` shape
+    // (the whole mesh lost the tip blocks — the regtest reorg test) has
+    // no branch headers to vote with anyway; `resolve_fork` handles it
+    // from the handshake's announced heights (quorum rollback).
     let Some(first) = reply.first() else {
-        // Empty reply: the peer's active chain shares none of our
-        // locator hashes (Core ignores an unknown locator — no genesis
-        // fallback, unlike Bitcoin). Below our tip, its fork point is
-        // its own height (the `invalidateblock` shape); level with our
-        // tip, it extends us from the tip; above it we cannot place it
-        // — cast no vote.
-        return match peer_height.cmp(&tip) {
-            std::cmp::Ordering::Less => PeerForkVote::Fork(peer_height),
-            std::cmp::Ordering::Equal => PeerForkVote::Extends,
-            std::cmp::Ordering::Greater => PeerForkVote::Unknown,
-        };
+        return PeerForkVote::Unknown;
     };
     // A non-empty reply starts at the block AFTER the deepest locator
     // hash the peer's chain contains — so the parent of the first
@@ -465,26 +477,116 @@ fn classify_peer_reply(
         if let Some(stored) = store.read_header(h)
             && stored.hash() == first.prev_block
         {
-            return if h == tip {
+            if h == tip {
                 // The reply builds directly on our stored tip: the
                 // peer extends us — no fork.
-                PeerForkVote::Extends
-            } else {
-                // The fork parent is below our tip. Same stored
-                // block at h+1: the peer is merely BEHIND on our
-                // own chain (following it would drop our own
-                // blocks) — no fork. Different block: the fork
-                // point is h.
-                match store.read_header(h + 1) {
-                    Some(next) if next.hash() == first.hash() => PeerForkVote::Extends,
-                    _ => PeerForkVote::Fork(h),
+                return PeerForkVote::Extends;
+            }
+            // The reply builds on the stored `h`, so its first header
+            // sits at h+1. The first header may itself still be shared
+            // (the fork, if any, diverges HIGHER): walk the reply up
+            // through the stored chain — shared headers mean no fork
+            // yet, the first differing one names the fork point, and a
+            // missing stored header means the peer is simply ahead of
+            // us on our own chain.
+            // P4F-11: the old code compared only the first header, so a
+            // fork whose point sat between locator hashes (e.g. tip−3,
+            // tip−5) read `Extends` — the branch was never followed, even
+            // when it carried more work.
+            for (i, hdr) in reply.iter().enumerate() {
+                let height = h + 1 + i as u64;
+                match store.read_header(height) {
+                    Some(stored_next) if stored_next.hash() == hdr.hash() => {} // still shared
+                    Some(_) => return PeerForkVote::Fork(height - 1),
+                    None => return PeerForkVote::Extends, // we are behind; nothing to fork
                 }
-            };
+            }
+            // The reply ran out while still shared: the peer is ahead of
+            // us on our own chain (a divergence beyond the reply's 2000
+            // records is not visible — and PLAN §5.10 never reorgs past
+            // a ChainLock, so no compliant fork hides that deep).
+            return PeerForkVote::Extends;
         }
         h -= 1;
         walked += 1;
     }
     PeerForkVote::Unknown
+}
+
+/// P4F-11 (decision 2): the headerless `invalidateblock` shape — no peer
+/// served a competing branch (no `Fork` vote), but a QUORUM of serving
+/// peers sits below our stored tip and NO peer answers at or above it:
+/// the mesh lost blocks below our tip (regtest: ≥ 2 peers; mainnet: ≥ 2
+/// peers in ≥ 2 /16s — the same quorum as [`fold_fork_votes`]). Roll the
+/// store back to the HIGHEST such quorum height — never below the stored
+/// ChainLock floor (kept). A peer at or above our tip vetoes the
+/// rollback (the stored tip still exists somewhere).
+pub fn rollback_below_tip(
+    results: &[(Endpoint, Option<u64>, u64)],
+    tip: u64,
+    chainlock_height: Option<u64>,
+    chain: Chain,
+) -> Option<u64> {
+    let mut vetoed = false;
+    let mut groups: BTreeMap<u64, (u32, BTreeSet<u64>)> = BTreeMap::new();
+    for (ep, height, _ms) in results {
+        let Some(h) = height else {
+            continue; // unannounced: serves nothing
+        };
+        if *h >= tip {
+            vetoed = true;
+            continue;
+        }
+        let g = groups.entry(*h).or_insert((0, BTreeSet::new()));
+        g.0 += 1;
+        g.1.insert(sixteen_key(&ep.host));
+    }
+    if vetoed {
+        return None;
+    }
+    let mut best: Option<u64> = None;
+    for (h, &(serving, ref subnets)) in &groups {
+        let quorum = if chain == Chain::Regtest {
+            serving >= 2
+        } else {
+            subnets.len() >= 2
+        };
+        if !quorum {
+            continue;
+        }
+        if let Some(cl) = chainlock_height
+            && *h < cl
+        {
+            continue; // the ChainLock floor (kept)
+        }
+        if best.is_none_or(|b| *h > b) {
+            best = Some(*h);
+        }
+    }
+    best
+}
+
+/// P4F-11 (decision 2): "no follow to the same height twice without new
+/// headers" — a fork at the height last followed is re-followed only
+/// when the branch's first header (at `fork + 1`) is NEW: a branch
+/// already in the store never truncates it again.
+pub(crate) fn should_follow_again(last: Option<(u64, Hash256)>, fork: u64, first: Hash256) -> bool {
+    !matches!(last, Some((lf, lh)) if lf == fork && lh == first)
+}
+
+/// P4F-11 (PLAN §5.10): "more work" for a fork follow — the branch's
+/// per-block chainwork above the fork point must STRICTLY exceed our
+/// stored chain's (equal or less work never reorgs).
+pub fn branch_work_exceeds(branch: &[BlockHeader], stored: &[BlockHeader]) -> bool {
+    let mut theirs = U256::ZERO;
+    let mut ours = U256::ZERO;
+    for h in branch {
+        theirs += block_work(h.bits);
+    }
+    for h in stored {
+        ours += block_work(h.bits);
+    }
+    theirs > ours
 }
 
 /// ChainLock-phase result (PLAN §5.2 step 6).
@@ -681,6 +783,12 @@ pub struct LiveNet {
     /// [`HEADERS_DEADLINE`] by default; tests shorten it with
     /// [`with_headers_deadline`](Self::with_headers_deadline).
     headers_deadline: Duration,
+    /// P4F-11 (decision 2): the last fork this LiveNet actually followed
+    /// — `(fork point, the branch's first header at fork+1)`. A verdict
+    /// for the same height with the same first header is a re-follow of
+    /// a branch already in the store: it never truncates the store again
+    /// ("no follow to the same height twice without new headers").
+    last_follow: Mutex<Option<(u64, Hash256)>>,
 }
 
 // P4-A6-2: the open scan session of the current thread (see
@@ -893,6 +1001,7 @@ impl LiveNet {
             handshaken: Mutex::new(Vec::new()),
             policy: Mutex::new(None),
             headers_deadline: HEADERS_DEADLINE,
+            last_follow: Mutex::new(None),
         })
     }
 
@@ -1973,25 +2082,37 @@ impl LiveNet {
     /// starts with an EMPTY `TipState`, so it cannot see that a block it
     /// stored has gone; the only witness is the network. Before syncing,
     /// ask every connected peer `getheaders` with a locator built from
-    /// the stored chain (Core `CChain::GetLocator` shape):
-    /// - a reply whose first header does NOT build on the stored tip
-    ///   names the fork block (its parent, looked up in the store);
-    /// - an EMPTY reply (Core's `FindForkInGlobalIndex` finds none of
-    ///   the locator hashes and sends an empty `headers` message,
-    ///   net_processing.cpp:3037–3042) from a peer whose probed height
-    ///   is BELOW ours puts the fork at that height — which is exactly
-    ///   what `invalidateblock` looks like.
+    /// the stored chain (Core `CChain::GetLocator` shape).
     ///
-    /// The votes fold via [`fold_fork_votes`] (Fable F18: the most-work
-    /// fork clears a 2-peer / 2-/16 quorum above the stored ChainLock —
-    /// one stale or hostile peer no longer vetoes). A
-    /// [`ForkVerdict::Follow`]
-    /// truncates the header store below the fork, drops the SML state
-    /// above it, and the sync then continues from the truncated tip;
-    /// the returned height is what `forked_at` reports. A refusal
-    /// (the most-work fork fails the 2-peer / 2-/16 quorum, or it sits
-    /// below the stored ChainLock) keeps our
-    /// chain and returns `None` with a warning on stderr.
+    /// P4F-11 (Fable F016/F021, decisions 1+3): a vote alone never moves
+    /// the store. Two shapes, two paths:
+    /// - A NON-empty reply that names a fork point (`Fork(h)`) SHOWS the
+    ///   branch's headers. When such votes clear the quorum
+    ///   ([`fold_fork_votes`]: ≥ 2 peers in ≥ 2 /16s — regtest, one /16:
+    ///   ≥ 2 peers — above the stored ChainLock), the winning branch is
+    ///   fetched from its tallest serving peer into a side buffer,
+    ///   gate-verified ([`Self::verify_fork_branch`]) and followed only
+    ///   when it carries MORE chainwork above the fork point than ours
+    ///   (PLAN §5.10's "follow most work"). An empty reply casts NO vote
+    ///   (finding 016: it was a free `Fork(peer_height)` vote — no
+    ///   header, no PoW, no work).
+    /// - No fork vote at all, yet a quorum of serving peers sits BELOW
+    ///   our stored tip and none reaches it — the headerless
+    ///   `invalidateblock` shape (the regtest reorg test): roll the store
+    ///   back to the quorum's height ([`rollback_below_tip`] — the kept
+    ///   behaviour of the old empty-reply vote, now driven by the
+    ///   handshake's announced heights instead).
+    ///
+    /// Both truncations cancel the abandoned branch's audits FIRST
+    /// ([`AuditPool::drop_range`] for the still-pending ones, then the
+    /// run's fork floor so [`PowPolicy::collect`] ignores what settles
+    /// afterwards — finding 021: an orphaned audit's failure must not
+    /// truncate the new branch).
+    ///
+    /// The followed height is what `forked_at` reports. A refusal (the
+    /// quorum unmet, the ChainLock floor, a branch that fails the gate or
+    /// carries no more work) keeps our chain and returns `None` with a
+    /// warning on stderr.
     ///
     /// With nothing stored yet (`tip_height` `None`, or a tip still
     /// below `cold_base` — a fresh cold start with only pre-headers)
@@ -2017,6 +2138,9 @@ impl LiveNet {
             );
             return Ok(None);
         }
+        // P4F-11: disarm a floor armed by an earlier pass's truncation —
+        // a pass that truncates arms it again before the driver drains.
+        self.policy()?.clear_fork_floor();
         let Some(tip) = store.dat.tip_height() else {
             return Ok(None);
         };
@@ -2042,15 +2166,30 @@ impl LiveNet {
                 None
             }
         };
+        // Probe every handshaken peer that announced a height, keeping the
+        // raw reply: a `Fork(h)` vote carries the branch's headers, which
+        // `fold_fork_votes`'s winner is then fetched, gated and
+        // work-compared before the store moves (P4F-11, decision 1).
+        #[derive(Clone)]
+        struct Probe {
+            ep: Endpoint,
+            height: u64,
+            vote: PeerForkVote,
+            reply: Vec<BlockHeader>,
+        }
+        let mut probes: Vec<Probe> = Vec::with_capacity(results.len());
         let mut votes: Vec<ForkVote> = Vec::with_capacity(results.len());
         for (ep, height, _ms) in results {
-            let vote = match height {
-                None => PeerForkVote::Unknown,
+            let (vote, reply) = match height {
+                None => (PeerForkVote::Unknown, Vec::new()),
                 Some(peer_height) => match fetcher.probe_headers(ep, &locator, tip).await {
-                    Ok(reply) => classify_peer_reply(&reply, *peer_height, tip, base, store),
+                    Ok(reply) => (
+                        classify_peer_reply(&reply, *peer_height, tip, base, store),
+                        reply,
+                    ),
                     Err(e) => {
                         eprintln!("live: fork probe {ep}: {e} — peer casts no vote");
-                        PeerForkVote::Unknown
+                        (PeerForkVote::Unknown, Vec::new())
                     }
                 },
             };
@@ -2059,28 +2198,357 @@ impl LiveNet {
                 subnet: sixteen_key(&ep.host),
                 peer_height: height.unwrap_or(0),
             });
+            if let Some(h) = height {
+                probes.push(Probe {
+                    ep: ep.clone(),
+                    height: *h,
+                    vote,
+                    reply,
+                });
+            }
         }
-        Ok(
-            match fold_fork_votes(&votes, chainlock_height, self.chain) {
-                ForkVerdict::None => None,
-                ForkVerdict::Follow(fork) => {
-                    eprintln!(
-                        "live: the most-work fork clears the quorum at height {fork} — truncating the stored chain below it (PLAN §5.10, Fable F18)"
-                    );
-                    let new_tip = store.truncate_below(fork + 1);
-                    self.drop_sml_above(store, fork)?;
-                    eprintln!(
-                        "live: header store truncated {tip} → {}",
-                        new_tip.unwrap_or(fork)
-                    );
-                    Some(fork)
+        match fold_fork_votes(&votes, chainlock_height, self.chain) {
+            ForkVerdict::None => {
+                // No fork vote: no competing branch was shown. The
+                // headerless `invalidateblock` shape (the regtest reorg
+                // test) leaves no headers to vote with — roll back to the
+                // height a serving quorum agrees on, when nobody reaches
+                // our tip (P4F-11, decision 2).
+                match rollback_below_tip(results, tip, chainlock_height, self.chain) {
+                    Some(h) => {
+                        self.truncate_follow(
+                            store,
+                            tip,
+                            h,
+                            "a quorum of peers sits below our tip and none reaches it — \
+                             the invalidateblock shape (PLAN §5.10)",
+                        )?;
+                        Ok(Some(h))
+                    }
+                    None => Ok(None),
                 }
-                ForkVerdict::Refused(msg) => {
-                    eprintln!("live: {msg}");
-                    None
+            }
+            ForkVerdict::Follow(fork) => {
+                // The most-work fork clears the quorum — but a vote alone
+                // never moves the store (P4F-11, Fable F016): fetch the
+                // winning branch from its tallest serving peer, gate it,
+                // and require strictly more chainwork above the fork
+                // point than ours (PLAN §5.10).
+                let winner = probes
+                    .iter()
+                    .filter(|p| p.vote == PeerForkVote::Fork(fork))
+                    .max_by_key(|p| p.height)
+                    .cloned();
+                let Some(winner) = winner else {
+                    // Unreachable: the verdict came from these votes.
+                    return Ok(None);
+                };
+                eprintln!(
+                    "live: fork at {fork} clears the quorum — verifying the branch served by {} (announced tip {})",
+                    winner.ep, winner.height
+                );
+                match self
+                    .verify_fork_branch(
+                        fetcher,
+                        &winner.ep,
+                        fork,
+                        winner.height,
+                        winner.reply,
+                        store,
+                        tip,
+                        remaining,
+                    )
+                    .await
+                {
+                    Ok(branch) => {
+                        let Some(first_hdr) = branch.first() else {
+                            // Unreachable: verify_fork_branch never returns
+                            // an empty branch.
+                            return Ok(None);
+                        };
+                        let first = first_hdr.hash();
+                        let last = *self
+                            .last_follow
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if !should_follow_again(last, fork, first) {
+                            eprintln!(
+                                "live: already followed the branch at {fork} (header {first}) — no new headers, keeping the store"
+                            );
+                            return Ok(None);
+                        }
+                        self.truncate_follow(
+                            store,
+                            tip,
+                            fork,
+                            "the verified branch carries more work above the fork point \
+                             (PLAN §5.10)",
+                        )?;
+                        *self
+                            .last_follow
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = Some((fork, first));
+                        Ok(Some(fork))
+                    }
+                    Err(refused) => {
+                        eprintln!("live: fork {fork} refused — {refused}");
+                        Ok(None)
+                    }
                 }
-            },
-        )
+            }
+            ForkVerdict::Refused(msg) => {
+                eprintln!("live: {msg}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// P4F-11 (Fable F021): cut the store below `fork + 1` with the
+    /// abandoned branch's audits cancelled FIRST — `drop_range` cancels
+    /// the still-pending items, and the run's fork floor (armed here)
+    /// makes [`PowPolicy::collect`] ignore whatever settles after the
+    /// truncation, so an orphaned audit's failure can never truncate the
+    /// new branch.
+    fn truncate_follow(
+        &self,
+        store: &mut Store,
+        tip: u64,
+        fork: u64,
+        reason: &str,
+    ) -> Result<(), LiveError> {
+        let policy = self.policy()?;
+        // 021: cancel the orphaned audits of the branch we are
+        // abandoning BEFORE truncating (decision 3).
+        policy.drop_range(fork + 1, u64::MAX);
+        let new_tip = store.truncate_below(fork + 1).unwrap_or(fork);
+        self.drop_sml_above(store, fork)?;
+        store
+            .dat
+            .flush()
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        policy.arm_fork_floor(fork);
+        eprintln!("live: header store truncated {tip} → {new_tip} — {reason}");
+        Ok(())
+    }
+
+    /// P4F-11 (Fable F016, decision 1): fetch the winning fork branch
+    /// from `peer` — extending `reply` (the first ≤ 2000 headers above
+    /// `fork` from the probe) up to the peer's announced tip, batch by
+    /// batch (the `fetch_headers` continuation pattern) — gate it (the
+    /// same checks the driver's batch gate runs: linkage, nBits on
+    /// every header, the tip-window GhostRider PoW), and require that it
+    /// carries MORE chainwork above `fork` than the stored chain.
+    /// Returns the verified branch, or a refusal reason — a refused fork
+    /// keeps the store untouched (never an error).
+    #[allow(clippy::too_many_arguments)] // 8 data params — the fork probe's full context
+    async fn verify_fork_branch(
+        &self,
+        fetcher: &TcpSegmentFetcher,
+        peer: &Endpoint,
+        fork: u64,
+        peer_tip: u64,
+        mut branch: Vec<BlockHeader>,
+        store: &mut Store,
+        tip: u64,
+        remaining: Duration,
+    ) -> Result<Vec<BlockHeader>, String> {
+        let t0 = Instant::now();
+        if branch.is_empty() {
+            return Err("no headers served — a vote without headers never moves the store".into());
+        }
+        // Linkage: the branch must build on the stored fork point.
+        let Some(fork_hdr) = store.read_header(fork) else {
+            return Err(format!("stored fork point {fork} is missing"));
+        };
+        if branch[0].prev_block != fork_hdr.hash() {
+            // The reply may LEAD WITH SHARED headers: the deepest locator
+            // hash the peer holds can sit below the fork point, in which
+            // case the reply runs from there (first header = the shared
+            // header at L+1). Find that height in the stored chain (bounded
+            // walk, as the probe's placement) and strip the shared prefix —
+            // the branch to verify is everything above the fork point.
+            let mut h0: Option<u64> = None;
+            let mut h = fork;
+            let mut walked = 0u64;
+            while walked <= FORK_WALK_MAX && h0.is_none() {
+                if let Some(stored) = store.read_header(h)
+                    && stored.hash() == branch[0].hash()
+                {
+                    h0 = Some(h);
+                }
+                if h == 0 {
+                    break;
+                }
+                h -= 1;
+                walked += 1;
+            }
+            let Some(h0) = h0 else {
+                return Err(format!(
+                    "the reply's first header is not in the stored chain at or below {fork}"
+                ));
+            };
+            let strip = (fork - h0 + 1) as usize;
+            if strip >= branch.len() {
+                return Err(
+                    "the reply is entirely shared headers — nothing above the fork point"
+                        .to_string(),
+                );
+            }
+            for (i, hsh) in branch[..strip].iter().enumerate() {
+                let height = h0 + i as u64;
+                let Some(stored) = store.read_header(height) else {
+                    return Err(format!(
+                        "stored header {height} is missing — cannot verify the shared prefix"
+                    ));
+                };
+                if stored.hash() != hsh.hash() {
+                    return Err(format!(
+                        "the reply's shared prefix diverges from the stored chain at {height}"
+                    ));
+                }
+            }
+            let rest = branch[strip..].to_vec();
+            branch = rest;
+            if branch[0].prev_block != fork_hdr.hash() {
+                return Err(format!(
+                    "the branch does not build on the stored fork point {fork}"
+                ));
+            }
+        }
+        // Continuation fetch to the peer's announced tip.
+        while (fork + branch.len() as u64) < peer_tip {
+            if t0.elapsed() > remaining {
+                return Err("budget exhausted while fetching the branch — not followed".into());
+            }
+            if branch.len() >= FORK_BRANCH_MAX_HEADERS {
+                return Err(format!(
+                    "the branch exceeds the probe cap ({FORK_BRANCH_MAX_HEADERS} headers) — not followed"
+                ));
+            }
+            let Some(cursor_hdr) = branch.last() else {
+                return Err("branch became empty mid-fetch — not followed".into());
+            };
+            let cursor = cursor_hdr.hash();
+            let cursor_height = fork + branch.len() as u64;
+            let batch = match fetcher
+                .probe_headers(peer, std::slice::from_ref(&cursor), cursor_height)
+                .await
+            {
+                Ok(b) => b,
+                Err(e) => return Err(format!("continuation fetch from {peer}: {e}")),
+            };
+            if batch.is_empty() {
+                return Err(format!(
+                    "{peer} announced tip {peer_tip} but serves nothing past height {cursor_height} — the branch cannot be verified to its tip"
+                ));
+            }
+            if batch[0].prev_block != cursor {
+                return Err(format!(
+                    "the continuation is not linked at height {} — the peer's chain moved",
+                    cursor_height + 1
+                ));
+            }
+            branch.extend(batch);
+        }
+        // Internal linkage (beyond the first link checked above and the
+        // per-batch cursor link).
+        for (i, w) in branch.windows(2).enumerate() {
+            if w[1].prev_block != w[0].hash() {
+                return Err(format!(
+                    "the branch is not internally linked at height {}",
+                    fork + 2 + i as u64
+                ));
+            }
+        }
+        // Gate: the driver's batch checks — nBits on every header
+        // (bad-diffbits runs on ALL headers, pre/post-checkpoint), the
+        // tip-window GhostRider PoW in parallel (tip = the branch's own
+        // announced tip, so its newest headers are verified NOW; older
+        // ones classify as Audit and are re-enqueued when the driver
+        // re-fetches the branch after the truncation — enqueuing them
+        // HERE would orphan them if the follow were refused).
+        let base_h = store.dat.base_height();
+        let lo = fork.saturating_sub(60).max(base_h);
+        let mut window: Vec<HeaderMeta> = Vec::with_capacity((fork - lo + 1) as usize);
+        for h in lo..=fork {
+            let hdr = match store.read_header(h) {
+                Some(x) => x,
+                None => {
+                    return Err(format!(
+                        "stored header {h} is missing — cannot gate the branch"
+                    ));
+                }
+            };
+            window.push(HeaderMeta {
+                height: h,
+                time: hdr.time,
+                bits: hdr.bits,
+            });
+        }
+        let mut prefix: Vec<HeaderMeta> = Vec::with_capacity(branch.len());
+        let mut priors: Vec<Vec<HeaderMeta>> = Vec::with_capacity(branch.len());
+        for hdr in &branch {
+            let mut prior: Vec<HeaderMeta> = Vec::with_capacity(window.len() + prefix.len());
+            let wstart = window.len().saturating_sub(61);
+            prior.extend_from_slice(&window[wstart..]);
+            prior.extend_from_slice(&prefix);
+            if prior.len() > 61 {
+                prior.drain(0..prior.len() - 61);
+            }
+            priors.push(prior);
+            prefix.push(HeaderMeta {
+                height: fork + 1 + (prefix.len() as u64),
+                time: hdr.time,
+                bits: hdr.bits,
+            });
+        }
+        let items: Vec<SyncBatchItem> = branch
+            .iter()
+            .enumerate()
+            .map(|(i, hdr)| SyncBatchItem {
+                header: hdr,
+                ctx: SyncContext {
+                    params: self.net,
+                    prior: &priors[i],
+                    tip_height: peer_tip,
+                },
+            })
+            .collect();
+        let classes = self
+            .policy()
+            .map_err(|e| e.to_string())?
+            .verify_batch_sync(&items)
+            .map_err(|e| format!("the branch failed the PoW gate: {e}"))?;
+        let in_window = classes
+            .iter()
+            .filter(|c| matches!(c, crate::pow::verify::HeaderClass::TipWindow))
+            .count();
+        eprintln!(
+            "live: fork branch {}..{} gated ({} headers, {} in the tip window)",
+            fork + 1,
+            fork + branch.len() as u64,
+            branch.len(),
+            in_window
+        );
+        // Work: strictly more chainwork above the fork point than ours
+        // (PLAN §5.10 — "follow most work").
+        let mut stored: Vec<BlockHeader> = Vec::with_capacity((tip - fork) as usize);
+        for h in (fork + 1)..=tip {
+            match store.read_header(h) {
+                Some(hdr) => stored.push(hdr),
+                None => {
+                    return Err(format!(
+                        "stored header {h} is missing — cannot compare work"
+                    ));
+                }
+            }
+        }
+        if !branch_work_exceeds(&branch, &stored) {
+            return Err(format!(
+                "the branch does not carry more chainwork above {fork} than the stored chain — keeping our chain"
+            ));
+        }
+        Ok(branch)
     }
 
     /// P3-B4-10: after truncating below a followed fork, the SML
@@ -2624,6 +3092,208 @@ mod tests {
         }
         store.close().unwrap();
         dir
+    }
+
+    /// A fresh chain dir holding `n` fixture headers at
+    /// `base..=base + n − 1`, with `base` the newest mainnet checkpoint.
+    fn headers_store(tag: &str, n: u64) -> PathBuf {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rl-spv-live-fork-{}-{tag}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let base = MAINNET.newest_checkpoint_height;
+        let mut store = Store::open_cold(&dir, base).unwrap();
+        let mut prev = BlockHash::ZERO;
+        for _ in 0..n {
+            let hdr = BlockHeader {
+                version: 0x04,
+                prev_block: prev,
+                merkle_root: BlockHash::ZERO,
+                time: 1_700_000_000,
+                bits: 0x2000_ffff,
+                nonce: 0,
+            };
+            prev = hdr.hash();
+            store.append(&hdr).unwrap();
+        }
+        store.close().unwrap();
+        dir
+    }
+
+    /// P4F-11 (Fable F016): an empty reply is never a vote — not for a
+    /// peer below our tip (the old code read that as `Fork(peer_height)`,
+    /// a free fork vote with no header), not at our tip (the old code
+    /// read `Extends`), and not above it.
+    #[test]
+    fn empty_reply_casts_no_vote() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = three_header_store("empty");
+        let mut store = Store::open(&dir).unwrap();
+        let tip = base + 2;
+        for peer_height in [base + 1, tip, tip + 5] {
+            assert_eq!(
+                classify_peer_reply(&[], peer_height, tip, base, &mut store),
+                PeerForkVote::Unknown,
+                "empty reply from a peer at {peer_height} (tip {tip}) must cast no vote"
+            );
+        }
+    }
+
+    /// P4F-11: a fork whose point sits BETWEEN locator hashes (the
+    /// reply's first header is still shared) names its fork point via
+    /// the upward reply walk — the old first-header-only comparison read
+    /// this as `Extends` and the branch was never followed, even with
+    /// more work. Store: S0..S6 at base..base+6 (locator from tip
+    /// base+6: base+6, base+5, base+3, base). Branch: shares S0..S4,
+    /// diverges at base+5 — the reply is [S4 (shared), B5′, B6′].
+    #[test]
+    fn reply_walk_names_a_fork_between_locator_gaps() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = headers_store("gap", 7);
+        let mut store = Store::open(&dir).unwrap();
+        let tip = base + 6;
+        let s4 = store.read_header(base + 4).unwrap();
+        let s5 = store.read_header(base + 5).unwrap(); // kept only for its parent link
+        let b5 = BlockHeader {
+            nonce: 1,
+            prev_block: s4.hash(),
+            ..s5
+        };
+        let b6 = BlockHeader {
+            nonce: 2,
+            prev_block: b5.hash(),
+            ..s5
+        };
+        assert_eq!(
+            classify_peer_reply(&[b5, b6], tip, tip, base, &mut store),
+            PeerForkVote::Fork(base + 4),
+            "a shared first header must not hide the divergence two headers later"
+        );
+    }
+
+    /// A peer merely BEHIND us on our own chain (its reply is fully
+    /// shared with the store) extends us — no fork.
+    #[test]
+    fn behind_peer_on_our_chain_is_extends() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = headers_store("behind", 7);
+        let mut store = Store::open(&dir).unwrap();
+        let tip = base + 6;
+        let s4 = store.read_header(base + 4).unwrap();
+        assert_eq!(
+            classify_peer_reply(&[s4], base + 4, tip, base, &mut store),
+            PeerForkVote::Extends
+        );
+    }
+
+    /// P4F-11 (decision 2): the headerless `invalidateblock` shape —
+    /// quorum of serving peers below our tip, none at or above it: roll
+    /// back to the HIGHEST quorum height. A peer at our tip vetoes;
+    /// one quorum short never rolls back; the ChainLock floor holds;
+    /// regtest's single /16 counts peers, not subnets.
+    #[test]
+    fn rollback_quorum_rules() {
+        let tip = 100u64;
+        let h = 95u64;
+        let ep = |s: &str| Endpoint::parse(s).unwrap();
+        let p1 = ep("1.2.3.4:8333");
+        let p2 = ep("9.8.7.6:8333");
+        let p3 = ep("1.2.9.9:8333"); // same /16 as p1
+        let res = vec![(p1.clone(), Some(h), 0u64), (p2.clone(), Some(h), 0)];
+
+        // Mainnet: two /16s below the tip, nobody at or above it.
+        assert_eq!(rollback_below_tip(&res, tip, None, Chain::Mainnet), Some(h));
+        // A peer AT our tip vetoes: the stored tip still exists.
+        let veto = vec![
+            (p1.clone(), Some(h), 0u64),
+            (p2.clone(), Some(h), 0),
+            (ep("5.6.7.8:8333"), Some(tip), 0),
+        ];
+        assert_eq!(rollback_below_tip(&veto, tip, None, Chain::Mainnet), None);
+        // Same /16 twice: no quorum on mainnet...
+        let same16 = vec![(p1.clone(), Some(h), 0u64), (p3.clone(), Some(h), 0)];
+        assert_eq!(rollback_below_tip(&same16, tip, None, Chain::Mainnet), None);
+        // ...but regtest is ONE /16: two peers suffice.
+        assert_eq!(
+            rollback_below_tip(&same16, tip, None, Chain::Regtest),
+            Some(h)
+        );
+        // The ChainLock floor: nothing strictly below it reorgs (a
+        // rollback AT the lock height keeps the locked block — the same
+        // boundary as `fold_fork_votes`).
+        assert_eq!(
+            rollback_below_tip(&res, tip, Some(96), Chain::Mainnet),
+            None
+        );
+        assert_eq!(
+            rollback_below_tip(&res, tip, Some(95), Chain::Mainnet),
+            Some(h)
+        );
+        // Two quorum heights: the highest wins.
+        let both = vec![
+            (p1.clone(), Some(90), 0u64),
+            (p2.clone(), Some(90), 0),
+            (p1.clone(), Some(95), 0),
+            (p2.clone(), Some(95), 0),
+        ];
+        assert_eq!(
+            rollback_below_tip(&both, tip, None, Chain::Mainnet),
+            Some(95)
+        );
+        // Unannounced peers serve nothing: they cast no vote either way.
+        let silent = vec![(p1.clone(), Some(h), 0u64), (p2.clone(), None, 0)];
+        assert_eq!(rollback_below_tip(&silent, tip, None, Chain::Mainnet), None);
+    }
+
+    /// P4F-11 (PLAN §5.10): "more work" is STRICT — equal or lesser
+    /// chainwork above the fork point never reorgs.
+    #[test]
+    fn branch_work_is_strictly_more() {
+        let lo = BlockHeader {
+            version: 0x04,
+            prev_block: BlockHash::ZERO,
+            merkle_root: BlockHash::ZERO,
+            time: 1_700_000_000,
+            bits: 0x2000_ffff, // easy (regtest-like)
+            nonce: 0,
+        };
+        let hi = BlockHeader {
+            bits: 0x1d00_ffff, // hard — more work per block
+            ..lo
+        };
+        let two_lo = vec![lo, lo];
+        assert!(
+            !branch_work_exceeds(&two_lo, &[hi]),
+            "two easy blocks cannot out-work one hard block"
+        );
+        assert!(
+            branch_work_exceeds(&[hi], &[lo]),
+            "one hard block out-works one easy block"
+        );
+        assert!(
+            !branch_work_exceeds(&two_lo, &two_lo),
+            "equal work never reorgs (strict comparison)"
+        );
+    }
+
+    /// P4F-11 (decision 2): a follow to the same height re-truncates
+    /// only with a NEW first header.
+    #[test]
+    fn follow_guard_requires_new_headers() {
+        let a = Hash256::ZERO;
+        let b = Hash256::from_stored([1u8; 32]);
+        assert!(should_follow_again(None, 100, a));
+        assert!(!should_follow_again(Some((100, a)), 100, a));
+        assert!(
+            should_follow_again(Some((100, a)), 100, b),
+            "a new first header at the same height re-follows"
+        );
+        assert!(
+            should_follow_again(Some((100, a)), 99, a),
+            "a different height re-follows"
+        );
     }
 
     /// P3-H3-F1 (finding 1): `tip_from` must report the driver's persisted
