@@ -139,18 +139,16 @@ pub async fn fetch_sporks(
             }
             None => deadline - elapsed,
         };
-        let raw =
-            match tokio::time::timeout(budget, t.read_frame()).await
-            {
-                Ok(Ok(raw)) => raw,
-                Ok(Err(e)) => {
-                    return Err(SporkFetchError::NoHandshake(
-                        ep.to_string(),
-                        format!("read: {e}"),
-                    ));
-                }
-                Err(_) => break,
-            };
+        let raw = match tokio::time::timeout(budget, t.read_frame()).await {
+            Ok(Ok(raw)) => raw,
+            Ok(Err(e)) => {
+                return Err(SporkFetchError::NoHandshake(
+                    ep.to_string(),
+                    format!("read: {e}"),
+                ));
+            }
+            Err(_) => break,
+        };
         let f = Frame::decode(&raw).map_err(|e| {
             SporkFetchError::NoHandshake(ep.to_string(), format!("frame decode: {e}"))
         })?;
