@@ -571,3 +571,227 @@ fn follow_regtest() {
         "follow green: {pre_mine} → confirmed, confirmed balance {CREDIT_SATS} sats, clean stop (no restart)"
     );
 }
+
+// ---------------------------------------------------------------------------
+// P4F-13 (Fable F017): the steady-state pump grows the watch set
+// ---------------------------------------------------------------------------
+
+/// Payments in the growth test: 60 fresh receive addresses — 10 more
+/// than the wallet's startup gap window (gap 50: indices 0..50 are
+/// watched at startup). Indices 50..59 are past the window and are
+/// seen only if the pump GROWS the watch set as payments mark
+/// addresses used (a used index `i` extends the window to `i + 50`),
+/// hands the grown set to the scan side (`extend_watch`) and re-scans
+/// the round's range (F017). The pre-fix pump kept the startup window
+/// forever: those payments would never be seen without a restart.
+const GROWTH_PAYMENTS: usize = 60;
+/// The follow window is generous on purpose: the fund+mine+confirm
+/// loop is the long pole and must not outlive the window; the process
+/// is killed at the end (a clean stop on window end is the base
+/// test's job, not this one's).
+const GROWTH_FOLLOW_SECS: u64 = 2400;
+
+/// The faucet's spendable balance in RTM (the controller node), or 0.0
+/// when it cannot be read (a dead node reads as "cannot afford" → the
+/// top-up loop mines; a truly dead harness was liveness-checked above).
+fn faucet_rtm(nodes: &[Node]) -> f64 {
+    let v = match rpc(&nodes[0], "getbalance", json!([])) {
+        Ok(v) => v,
+        Err(_) => return 0.0,
+    };
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+        .unwrap_or(0.0)
+}
+
+/// P4F-13 card test (Fable F017): start follow mode, then pay 60 fresh
+/// addresses past the gap one by one — each funded, mined, and waited
+/// on individually. Every payment is seen by the SAME running process:
+/// the pump marks each paid own address used, grows the wallet's gap
+/// window, hands the grown set to the scan side and re-scans the
+/// round's range until the window stops growing — so indices 50..59,
+/// outside the startup window, are covered once the window grows.
+#[test]
+fn follow_watch_growth_regtest() {
+    if !env_json_path().is_file() {
+        println!("SKIP (no harness)");
+        return;
+    }
+    let (nodes, _mocktime) = match load_env() {
+        Ok(v) => v,
+        Err(e) => {
+            println!("SKIP (no harness: {e})");
+            return;
+        }
+    };
+    // Liveness (same as the base test): a stale env json is a skip.
+    if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
+        println!("SKIP (no harness: node0 does not answer)");
+        return;
+    }
+
+    // Three smartnode P2P ports feed `--connect` (same mesh as the base
+    // test).
+    let endpoints: Vec<String> = nodes
+        .iter()
+        .filter(|n| n.role == "smartnode")
+        .take(3)
+        .map(|n| format!("127.0.0.1:{}", n.p2p_port))
+        .collect();
+    assert_eq!(endpoints.len(), 3, "the harness has five nodes: {nodes:?}");
+    let endpoints = endpoints.join(",");
+
+    // 60 payments × 10 RTM: make sure the faucet can afford them (a
+    // warm env may have handed most of its coins to earlier suites —
+    // top it up with PoW rather than failing).
+    let need = GROWTH_PAYMENTS as f64 * FUND_RTM.parse::<f64>().unwrap() + 50.0;
+    let mut chunks = 0usize;
+    while faucet_rtm(&nodes) < need && chunks < 20 {
+        xtask_ok(&["mine", "50"]);
+        chunks += 1;
+    }
+    if faucet_rtm(&nodes) < need {
+        println!("SKIP (faucet cannot afford {need} RTM after {chunks} top-up chunks)");
+        return;
+    }
+
+    // Fresh wallet data dir for this run (temp dirs are ours alone).
+    let dir_path = std::env::temp_dir().join(format!("rl-follow-grow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_path);
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let dir = dir_path.to_str().unwrap();
+
+    let out = cli(&[
+        "create",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
+
+    // Regtest/full mode (the harness default) is kept: the faucet tx is
+    // InstantSend-locked within a few seconds, so `fund` returns fast —
+    // no mainnet-mode switch (the base test's pending→confirmed concern
+    // does not apply to the growth property).
+    //
+    // 60 fresh receive addresses: indices 0..59. The startup window
+    // covers 0..50 (gap 50); 50..59 are past it and only become
+    // watched once payments mark earlier addresses used and the window
+    // grows during the pump.
+    let addrs: Vec<String> = (0..GROWTH_PAYMENTS).map(|_| receive(dir)).collect();
+    let mut distinct = std::collections::HashSet::new();
+    for a in &addrs {
+        assert!(
+            distinct.insert(a.clone()),
+            "receive must hand out fresh addresses: {a} twice"
+        );
+    }
+
+    // Start the follow process BEFORE the first payment: its startup
+    // scan runs inside it, then the 5-s pump (peer tip probe → header
+    // sync → scan from `scanned_height + 1` → mempool step).
+    let out_path = dir_path.join("grow.stdout");
+    let err_path = dir_path.join("grow.stderr");
+    let mut follow = spawn_follow(dir, &endpoints, GROWTH_FOLLOW_SECS, &out_path, &err_path);
+
+    // Pay the addresses one by one, in derivation order. Each cycle:
+    // fund (IS-locked), mine one block, and wait for the SAME running
+    // process to book the tx confirmed — no restart in between.
+    let txids: Vec<String> = (0..GROWTH_PAYMENTS)
+        .map(|i| {
+            let fund_out = xtask_ok(&["fund", &addrs[i], FUND_RTM]);
+            let (txid, locked) = parse_fund(&fund_out);
+            assert!(
+                locked,
+                "regtest/full mode must IS-lock the faucet tx: {fund_out}"
+            );
+            mine(1);
+            let st = wait_row_status(dir, &txid, &["confirmed", "final"]);
+            assert!(
+                matches!(st.as_str(), "confirmed" | "final"),
+                "payment {i} (past the startup window for i >= 50) must be seen \
+                 by the running process (got {st})"
+            );
+            println!(
+                "growth: payment {}/{} confirmed (addr idx {i})",
+                i + 1,
+                GROWTH_PAYMENTS
+            );
+            txid
+        })
+        .collect();
+
+    // Every payment is booked: 60 distinct confirmed rows.
+    let out = cli(&[
+        "history",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--limit",
+        "100",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "history failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows = json_stdout(&out)["transactions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let confirmed_txids: std::collections::HashSet<&str> = rows
+        .iter()
+        .filter(|r| matches!(r["status"].as_str(), Some("confirmed") | Some("final")))
+        .filter_map(|r| r["txid"].as_str())
+        .collect();
+    assert_eq!(
+        confirmed_txids.len(),
+        GROWTH_PAYMENTS,
+        "history must carry all {GROWTH_PAYMENTS} payments as confirmed"
+    );
+    assert!(
+        txids.iter().all(|t| confirmed_txids.contains(t.as_str())),
+        "every funded txid must be confirmed"
+    );
+
+    // The confirmed balance carries the full credit.
+    let target = GROWTH_PAYMENTS as u64 * CREDIT_SATS;
+    let deadline = Instant::now() + Duration::from_secs(DEADLINE_SECS);
+    loop {
+        let got = confirmed_sats(dir);
+        if got >= target {
+            assert_eq!(
+                got, target,
+                "confirmed balance is exactly 60 × the fund credit: got {got}"
+            );
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("confirmed balance never reached {target} sats (last: {got})");
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+
+    // The growth window (2400 s) never ends during the loop: kill the
+    // follow process now — its work is proven by the ledger above.
+    follow.kill().expect("kill the follow process");
+    let _ = follow.wait();
+
+    // Leave the harness as found: a fresh chainlocked block.
+    mocktime(60);
+    mine(1);
+    println!(
+        "follow growth green: {GROWTH_PAYMENTS} payments seen by one running process (the window grew past the gap)"
+    );
+}

@@ -2516,20 +2516,44 @@ impl SpvRuntime {
     /// phase does (P3-B4-10): the invalidated range is re-scanned on the
     /// next scan instead of staying booked above the fork.
     ///
+    /// P4F-13 (Fable F017): a delivered tx paying an own address marks
+    /// it used (`WalletWatch::mark_paid`), so the wallet's gap window
+    /// grows; the grown set is handed to the side (`extend_watch` — its
+    /// next scan session rebuilds the bloom) and the round's range is
+    /// re-scanned with it, pass by pass, until the window stops growing
+    /// (bounded by `SCAN_GROWTH_MAX_PASSES`, the startup scan's cap).
+    ///
     /// P4F-5 decision 1: the steady round re-runs the asset-metadata
     /// resolution step (throttled per asset inside).
-    pub fn pump(&mut self) -> Result<(), CoreError> {
+    pub fn pump(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
         let prev_tip = self.tip.height;
+        // P4F-13 (Fable F017): the round's scan floor, captured BEFORE
+        // the side runs — its scan step persists the resume point as it
+        // goes, so a read after the round would miss the range this very
+        // round scanned. An empty watch never pays an own address, so a
+        // wallet with none skips the db read entirely.
+        let round_start = (!self.watch().is_empty()).then(|| self.scan_start());
         let mut fork_at: Option<u64> = None;
+        let mut paid: Vec<Hash160> = Vec::new();
         for ev in self.side.pump() {
             if let SpvEvent::Reorg { fork_height } = &ev {
                 fork_at = Some(*fork_height);
             }
+            self.collect_paid(&ev, &mut paid);
             self.on_event(ev)?;
         }
         // Fable F18: the walk's detection fires inside `on_event`, after
         // this loop's explicit-`Reorg` capture — fold the two together.
         let fork_at = fork_at.or(self.reorg_fork.take());
+        // P4F-13 (Fable F017): the range a growth rescan must re-cover —
+        // the round's range, widened down to the fork point when a fork
+        // landed this round (its rescan below ran with the pre-growth
+        // window).
+        let rescan_start = match (fork_at, round_start) {
+            (Some(f), Some(r)) => Some(r.min(f.saturating_add(1))),
+            (Some(f), None) => Some(f.saturating_add(1)),
+            (None, r) => r,
+        };
         if let Some(f) = fork_at {
             self.cap_scanned_height(f);
             // P4-A4-F2: the fork landed in step 1, but the side's scan
@@ -2550,6 +2574,9 @@ impl SpvRuntime {
                             None => ph.scanned,
                         };
                         self.persist_scanned_height(resume);
+                        for ev in &ph.events {
+                            self.collect_paid(ev, &mut paid);
+                        }
                         for ev in ph.events {
                             self.on_event(ev)?;
                         }
@@ -2563,10 +2590,103 @@ impl SpvRuntime {
         } else if self.tip.height < prev_tip {
             self.cap_scanned_height(self.tip.height);
         }
+        // P4F-13 (Fable F017): the round's payments mark the paid own
+        // addresses used; while the gap window keeps growing, the grown
+        // set goes to the side and the round's range is re-scanned with
+        // it (the startup loop's pass shape, one-shot per pass).
+        if let Some(start) = rescan_start.filter(|_| !paid.is_empty()) {
+            for h in &paid {
+                wallet.mark_paid(h).map_err(Self::map_side)?;
+            }
+            let grown = wallet.watch().map_err(Self::map_side)?;
+            if grown.len() > self.watch().len() {
+                // Hand the grown set to the scan side: its next session
+                // detects the watch mismatch, tears down and rebuilds
+                // the bloom from the wallet's stable partition key —
+                // that rebuild IS the bloom reload (extend_watch).
+                self.side.extend_watch(&grown).map_err(Self::map_side)?;
+                self.watch = grown.clone();
+                // The side's step-2 batches this round ran with the
+                // narrow window: roll the resume point back to the
+                // round's floor so an interruption mid-rescan re-covers
+                // them (the startup loop's rollback).
+                self.persist_scanned_height(start.saturating_sub(1));
+                let mut grown = grown;
+                for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                    // One-shot rescan of the range with the wider window
+                    // (the side drives to its current tip).
+                    let ph = self.side.scan(&grown, start).map_err(Self::map_side)?;
+                    // The same resume persistence as the side's scan
+                    // step: below the lowest withheld height when a
+                    // payment was withheld, at the scanned tip
+                    // otherwise.
+                    let resume = match ph.withheld.iter().map(|(_, h)| *h).min() {
+                        Some(h) => ph.scanned.min(h.saturating_sub(1)),
+                        None => ph.scanned,
+                    };
+                    self.persist_scanned_height(resume);
+                    let mut more: Vec<Hash160> = Vec::new();
+                    for ev in &ph.events {
+                        self.collect_paid(ev, &mut more);
+                    }
+                    for ev in ph.events {
+                        self.on_event(ev)?;
+                    }
+                    if more.is_empty() {
+                        break; // fixed point: nothing new paid this pass
+                    }
+                    for h in &more {
+                        wallet.mark_paid(h).map_err(Self::map_side)?;
+                    }
+                    let wider = wallet.watch().map_err(Self::map_side)?;
+                    if wider.len() <= grown.len() {
+                        self.watch = wider;
+                        break; // the window stopped growing
+                    }
+                    if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                        // Still growing at the cap: leave the floor
+                        // persisted so the next round re-covers the
+                        // range with a wider window (an older resume is
+                        // the safe direction — the startup loop's
+                        // rollback).
+                        self.persist_scanned_height(start.saturating_sub(1));
+                        return Err(CoreError::Other(format!(
+                            "pump: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
+                        )));
+                    }
+                    // Still growing: hand the wider set to the side and
+                    // rescan the same range with it.
+                    self.side.extend_watch(&wider).map_err(Self::map_side)?;
+                    self.watch = wider.clone();
+                    grown = wider;
+                }
+            }
+        }
         // P4F-5 decision 1: each steady round re-runs the asset-metadata
         // resolution step (throttled per asset inside).
         self.resolve_held_assets();
         Ok(())
+    }
+
+    /// P4F-13 (Fable F017): the own addresses a delivered tx pays — its
+    /// p2pkh outputs whose hash160 is in the current watch set, deduped
+    /// within `paid`. Marking them used is what grows the gap window;
+    /// the rescan that follows covers the round's range with the wider
+    /// set.
+    fn collect_paid(&self, ev: &SpvEvent, paid: &mut Vec<Hash160>) {
+        let tx = match ev {
+            SpvEvent::ScanTx { tx, .. } | SpvEvent::Seen { tx, .. } => tx,
+            _ => return,
+        };
+        let watch = self.watch();
+        for out in &tx.outputs {
+            if let Some(h) = rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+                && watch.hash160s.contains(&h)
+                && !paid.contains(&h)
+            {
+                paid.push(h);
+            }
+        }
     }
 
     /// A new peer connected: rebroadcast every unmined own tx (PLAN §5.9)
@@ -3843,14 +3963,24 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
 
 /// One steady-state pump (phase 7).
 pub fn spv_pump() -> Result<(), CoreError> {
-    crate::core::with_runtime(|rt| {
+    // P4F-13 (Fable F017): a round can grow the wallet's gap window, so
+    // the wallet comes in like `startup` does — the spv is taken out of
+    // the slot (RuntimeWatch re-locks it per call), pumped, then put
+    // back.
+    let mut spv = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
             .spv
-            .as_mut()
+            .take()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.pump()
-    })
+        Ok(spv)
+    })?;
+    let res = spv.pump(&RuntimeWatch);
+    crate::core::with_runtime(|rt| {
+        rt.spv = Some(spv);
+        Ok(())
+    })?;
+    res
 }
 
 /// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).

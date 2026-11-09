@@ -25,6 +25,7 @@ use rl_core::api::{Event, PeerSummary, SyncPhase, SyncProgress, TxStatus, TxSumm
 use rl_core::events::EventBus;
 use rl_core::spv::{
     ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide,
+    WalletWatch,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::hash::{Hash160, Hash256};
@@ -62,6 +63,20 @@ impl ScriptedSide {
 
     fn bump(&self) {
         self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A wallet with no watched addresses (the tests book their own UTXOs):
+/// an empty watch set means the round's growth path never runs.
+#[derive(Clone)]
+struct NoWallet;
+
+impl WalletWatch for NoWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        Ok(WatchSet::default())
+    }
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
     }
 }
 
@@ -261,31 +276,31 @@ async fn events_arrive_in_order() {
         pow_verified_through: 10,
         chainlocked_height: Some(10),
     }]);
-    rt.pump().unwrap();
+    rt.pump(&NoWallet).unwrap();
     // tx1 relayed by one peer (Unverified), then a second (Pending)
     side.queue(vec![SpvEvent::Seen {
         tx: tx1.clone(),
         peers: 1,
     }]);
-    rt.pump().unwrap();
+    rt.pump(&NoWallet).unwrap();
     side.queue(vec![SpvEvent::Seen {
         tx: tx1.clone(),
         peers: 2,
     }]);
-    rt.pump().unwrap();
+    rt.pump(&NoWallet).unwrap();
     // tx2 relayed once (Unverified)
     side.queue(vec![SpvEvent::Seen {
         tx: tx2.clone(),
         peers: 1,
     }]);
-    rt.pump().unwrap();
+    rt.pump(&NoWallet).unwrap();
     // tx1 mined at the tip
     side.queue(vec![SpvEvent::ScanTx {
         tx: tx1,
         height: 10,
         block_hash: h10,
     }]);
-    rt.pump().unwrap();
+    rt.pump(&NoWallet).unwrap();
     // tip 11, live (no ChainLock)
     side.queue(vec![SpvEvent::Tip {
         height: 11,
@@ -293,7 +308,7 @@ async fn events_arrive_in_order() {
         pow_verified_through: 11,
         chainlocked_height: None,
     }]);
-    rt.pump().unwrap();
+    rt.pump(&NoWallet).unwrap();
 
     // New connection: rebroadcast (none unmined) + PeersChanged.
     assert_eq!(rt.on_new_peer().await.unwrap(), 0);
