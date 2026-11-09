@@ -19,6 +19,12 @@
 //! - `scanned_height_set_skips_the_fast_path` — a wallet with a
 //!   persisted resume point never asks Electrum; the P2P scan resumes
 //!   from `scanned_height + 1` as today.
+//! - `real_mainnet_payment_weaves_into_the_fast_path` — fixture A
+//!   (`test-vectors/electrum/mainnet_odd_block.json`, mainnet h1468756,
+//!   captured read-only from x1.raptoreum.com): the REAL payment (real
+//!   wire bytes, 510491486 sats to a real p2pkh hash160) is woven into
+//!   the scripted chain, served as real bytes with a folding merkle
+//!   branch, and the restored wallet books exactly that output.
 //!
 //! No live network: the Electrum server is a plain-TCP JSON-line fake on
 //! a loopback port, driven from a `std::thread`.
@@ -41,7 +47,7 @@ use rl_core::spv::{
 use rl_core::{Address, Chain, Params};
 use rl_electrum::scripthash_of_script;
 use rl_primitives::block::{Block, BlockHeader};
-use rl_primitives::encoding::{Encodable, Encoder};
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::merkle_root;
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
@@ -214,6 +220,72 @@ fn fold_branch(leaf: &Hash256, pos: u64, branch: &[Hash256]) -> Hash256 {
         };
     }
     cur
+}
+
+// ---------------------------------------------------------------------------
+// P4F-17: real-bytes fixture A (mainnet odd-count block, captured from
+// x1.raptoreum.com — read-only)
+
+/// The worktree root (two levels above the crate manifest dir).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("manifest dir under the repo")
+        .to_path_buf()
+}
+
+/// Hex-decode a wire-hex string (test helper).
+fn hex_decode(s: &str) -> Vec<u8> {
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// Fixture A on disk (`test-vectors/electrum/mainnet_odd_block.json`).
+fn load_fixture_a() -> Value {
+    let path = repo_root().join("test-vectors/electrum/mainnet_odd_block.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).expect("fixture A parses")
+}
+
+/// [`scenario`] with the real mainnet payment woven into block 3's pos 1
+/// (in place of the synthetic pay_a): the tx's real txid is the leaf, so
+/// the scenario's headers carry its real merkle position.
+fn scenario_with_real_payment(real: &RawTx) -> Scenario {
+    let b = addr(2);
+    let pay_b = pay_tx(&b, 2);
+    let mut blocks = Vec::with_capacity(TIP as usize + 1);
+    let mut block_txids = Vec::with_capacity(TIP as usize + 1);
+    let mut prev = Hash256::ZERO;
+    for h in 0..=TIP {
+        let txs: Vec<RawTx> = match h {
+            3 => vec![pay_tx(&addr(9), 10 + h as u8), real.clone()],
+            5 => vec![pay_tx(&addr(9), 10 + h as u8), pay_b.clone()],
+            _ => vec![
+                pay_tx(&addr(9), 10 + h as u8),
+                pay_tx(&addr(9), 100 + h as u8),
+            ],
+        };
+        let txids: Vec<Hash256> = txs.iter().map(RawTx::txid).collect();
+        let blk = BlockHeader {
+            version: 0,
+            prev_block: prev,
+            merkle_root: merkle_root(&txids),
+            time: (h * 10) as u32,
+            bits: 0x207_ffff,
+            nonce: h as u32,
+        };
+        prev = blk.hash();
+        blocks.push(blk);
+        block_txids.push(txids);
+    }
+    Scenario {
+        blocks,
+        block_txids,
+        pay_a: (real.clone(), 3),
+        pay_b: (pay_b, 5),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2062,4 +2134,94 @@ fn unreachable_second_server_keeps_restore_with_warning() {
     );
     assert_eq!(utxo_rows(&db).len(), 2);
     assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// P4F-17: the real mainnet payment through the proven fast path
+
+#[test]
+fn real_mainnet_payment_weaves_into_the_fast_path() {
+    // Fixture A: the real payment bytes captured from x1.raptoreum.com.
+    let v = load_fixture_a();
+    let pay = &v["payment"];
+    let raw = hex_decode(
+        v["raw_txs"][pay["pos"].as_u64().expect("pay pos") as usize]
+            .as_str()
+            .expect("raw tx hex"),
+    );
+    let real = RawTx::decode(&mut Decoder::new(&raw)).expect("the real payment decodes");
+    let payee = Hash160::from_display_hex(pay["p2pkh_hash160"].as_str().expect("hash160 hex"))
+        .expect("the fixture hash160 is display hex");
+    let value = pay["value_sats"].as_u64().expect("value sats");
+    // The wire bytes re-hash to the node's txid and pay exactly the
+    // recorded output.
+    assert_eq!(
+        real.txid(),
+        Hash256::from_display_hex(pay["txid"].as_str().expect("payment txid"))
+            .expect("display hex"),
+        "the real bytes re-hash to the node's txid"
+    );
+    let out = &real.outputs[pay["output_n"].as_u64().expect("pay out n") as usize];
+    assert_eq!(out.value, value, "payment value");
+    assert_eq!(
+        out.script,
+        p2pkh_script(&payee),
+        "the payment pays the recorded hash160"
+    );
+
+    // Weave it in: block 3's pos 1 becomes the REAL tx (real leaf in the
+    // scenario's merkle tree); the fake serves its real bytes with the
+    // folding branch.
+    let sc = scenario_with_real_payment(&real);
+    let mut tables = Tables::default();
+    tables_for(&sc, &real, sc.pay_a.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&payee), vec![(real.txid().to_display_hex(), 3)]);
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(real.clone(), 3);
+    let (calls, events, _dir, db) = run_runtime(
+        "a17-real",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![payee]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[payee],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "the proven fast path must not touch the P2P scan: {calls:?}"
+    );
+    let warns = disagreements(&events);
+    assert!(
+        warns.is_empty(),
+        "no disagreement on the real payment: {warns:?}"
+    );
+
+    // The restored wallet books EXACTLY the real output.
+    let rows = utxo_rows(&db);
+    assert_eq!(rows.len(), 1, "exactly one tracked output: {rows:?}");
+    let (txid, vout, sats, height, _status) = &rows[0];
+    assert_eq!(txid, &real.txid().to_display_hex());
+    assert_eq!(*vout, 0);
+    assert_eq!(*sats, value, "the booked amount is the real payment's");
+    assert_eq!(*height, Some(3));
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    let st = l.status_of(&real.txid()).unwrap().unwrap();
+    assert!(
+        matches!(st, TxStatus::Confirmed | TxStatus::Final),
+        "the real payment is mined: {st:?}"
+    );
+    assert_eq!(
+        scanned_height(&db),
+        Some("11".to_string()),
+        "the verified tip is persisted"
+    );
 }

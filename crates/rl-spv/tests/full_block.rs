@@ -24,19 +24,26 @@
 //!
 //! Bring one up with `cargo xtask regtest up`; under the gate the env
 //! json is named by `RL_REGTEST_ENV`.
+//!
+//! P4F-17 (real-bytes fixtures, finding 035) adds one OFFLINE test
+//! against `test-vectors/electrum/mainnet_odd_block.json` (mainnet
+//! h1468756, 5 txs — captured read-only from x1.raptoreum.com): the real
+//! wire bytes decode with our codec, every captured `get_merkle` reply
+//! folds to the recorded root, and the payment matches what the weave
+//! test books (`fast_restore.rs`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::address::Address;
-use rl_primitives::block::{BlockHeader, verify_full_block};
+use rl_primitives::block::{Block, BlockHeader, verify_full_block};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
-use rl_primitives::hash::Hash256;
-use rl_primitives::merkle::PartialMerkleTree;
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::merkle::{MerkleProof, PartialMerkleTree};
 use rl_primitives::network::Params;
 use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, inputs_hash};
 use rl_spv::bloom::BloomFilter;
@@ -692,4 +699,122 @@ fn full_block_proves_a_future_the_filter_hides() {
     assert_eq!(found.outputs[0].value, FUTURE_SATS, "locked amount");
     assert_eq!(found.outputs[0].script, dest_script, "locked script");
     eprintln!("live: fetch_full_block + verify_full_block prove the hidden future ✓");
+}
+
+// ---------------------------------------------------------------------------
+// P4F-17 (real-bytes fixtures, finding 035): mainnet block h1468756
+// captured read-only from x1.raptoreum.com — no network in this test.
+
+/// The worktree root (two levels above the crate manifest dir).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("manifest dir under the repo")
+        .to_path_buf()
+}
+
+/// Fixture A (test-vectors/electrum/mainnet_odd_block.json): a real
+/// mainnet block with an odd tx count (5). Its wire bytes decode with our
+/// codec, every captured ElectrumX `get_merkle` reply folds to the
+/// recorded root (Core's positional pairing rule), and the payment the
+/// fast-restore weave test books is exactly what the fixture records.
+#[test]
+fn real_mainnet_odd_block_decodes_and_proves() {
+    let path = repo_root().join("test-vectors/electrum/mainnet_odd_block.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let v: Json = serde_json::from_str(&text).expect("fixture A parses");
+
+    // Decode the x1 header and every raw tx with the wallet's codec.
+    let header = BlockHeader::decode(&mut Decoder::new(&hex_decode(
+        v["header"].as_str().expect("header hex"),
+    )))
+    .expect("the real header decodes");
+    let txs: Vec<RawTx> = v["raw_txs"]
+        .as_array()
+        .expect("raw txs array")
+        .iter()
+        .map(|r| {
+            RawTx::decode(&mut Decoder::new(&hex_decode(
+                r.as_str().expect("raw tx hex"),
+            )))
+            .expect("the real raw tx decodes")
+        })
+        .collect();
+    let block = Block {
+        header,
+        transactions: txs,
+    };
+
+    let root = Hash256::from_display_hex(v["merkle_root"].as_str().expect("root hex"))
+        .expect("the fixture root is display hex");
+    assert_eq!(
+        block.header.hash().to_display_hex(),
+        v["block_hash"].as_str().expect("block hash"),
+        "sha256d(header) must equal the node's getblockhash"
+    );
+    assert_eq!(block.header.merkle_root, root);
+    // Codec agreement: every real tx re-hashes to the node's txid.
+    for (t, id) in block
+        .transactions
+        .iter()
+        .zip(v["txids"].as_array().expect("txids array").iter())
+    {
+        assert_eq!(
+            t.txid().to_display_hex(),
+            id.as_str().expect("txid hex"),
+            "the decoded tx re-hashes to the node's txid"
+        );
+    }
+    // And the block proves against the recorded root (not mutated).
+    verify_full_block(&block, root).expect("the real block proves against the recorded root");
+
+    // Every captured get_merkle reply folds to the root: the server's
+    // branch entries are display-order hex; at level i the sibling sits
+    // RIGHT iff bit i of pos is 0 (the leaf is then the left half).
+    for p in v["proofs"].as_array().expect("proofs array").iter() {
+        let leaf = Hash256::from_display_hex(p["txid"].as_str().expect("proof txid"))
+            .expect("display hex");
+        let pos = p["pos"].as_u64().expect("proof pos");
+        let nodes: Vec<(Hash256, bool)> = p["merkle"]
+            .as_array()
+            .expect("branch array")
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let sib = Hash256::from_display_hex(h.as_str().expect("branch hex"))
+                    .expect("display hex");
+                (sib, ((pos >> i) & 1) == 0)
+            })
+            .collect();
+        let proof = MerkleProof::new(leaf, nodes);
+        assert!(
+            proof.verify(&root),
+            "get_merkle({}) must fold to the recorded root",
+            p["txid"].as_str().expect("proof txid")
+        );
+    }
+
+    // The payment the weave test books: pos 3, out 0 — value and payee
+    // exactly as the fixture records them.
+    let pay = &v["payment"];
+    let tx = &block.transactions[pay["pos"].as_u64().expect("pay pos") as usize];
+    assert_eq!(
+        tx.txid().to_display_hex(),
+        pay["txid"].as_str().expect("payment txid"),
+        "the block's pos-N tx is the recorded payment"
+    );
+    let out = &tx.outputs[pay["output_n"].as_u64().expect("pay out n") as usize];
+    assert_eq!(
+        out.value,
+        pay["value_sats"].as_u64().expect("value sats"),
+        "payment value"
+    );
+    let h160 = Hash160::from_display_hex(pay["p2pkh_hash160"].as_str().expect("hash160 hex"))
+        .expect("the fixture hash160 is display hex");
+    assert_eq!(
+        out.script,
+        p2pkh_script(h160.as_bytes()),
+        "the payment pays exactly the recorded hash160"
+    );
 }

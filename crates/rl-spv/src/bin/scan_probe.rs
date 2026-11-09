@@ -747,6 +747,13 @@ struct ProbeSink {
     /// Delivered raw txs of corpus-payment blocks, by (height, block) —
     /// the `unmatched_payments` vout-check population.
     payment_txs: BTreeMap<(u64, Hash256), Vec<RawTx>>,
+    /// Every delivered txid, delivery order (FPs included) — the report's
+    /// `details.real_txs`; the harness diffs it against the oracle's
+    /// expected set instead of comparing counts (P4F-17, finding 034).
+    real_txs: Vec<Hash256>,
+    /// Outpoints consumed by delivered non-FP txs — `details.utxos_consumed`
+    /// (the per-utxo spent-state reference for the fast-restore oracle).
+    consumed: BTreeSet<(Hash256, u32)>,
     /// (height, block) of every in-range corpus payment: the only blocks
     /// whose delivered txs are kept (a handful, not the whole chain).
     payment_blocks: BTreeSet<(u64, Hash256)>,
@@ -809,6 +816,8 @@ impl ProbeSink {
             fp_txs: Vec::new(),
             warnings: Vec::new(),
             payment_txs: BTreeMap::new(),
+            real_txs: Vec::new(),
+            consumed: BTreeSet::new(),
             payment_blocks,
             pre_range,
             watch_scripts: watched.iter().map(|w| w.script.clone()).collect(),
@@ -838,6 +847,7 @@ impl ScanSink for ProbeSink {
             } => {
                 let txid = tx.txid();
                 self.txs_found += 1;
+                self.real_txs.push(txid);
                 let items = core_item_count(&tx);
                 self.item_counts.push(items);
                 let hits = self.hits_watched(&tx);
@@ -848,6 +858,12 @@ impl ScanSink for ProbeSink {
                         "height": height,
                         "block": block_hash.to_display_hex(),
                     }));
+                } else {
+                    // The per-utxo spent-state reference: every outpoint a
+                    // real (non-FP) delivery consumes (P4F-17, finding 034).
+                    for vin in &tx.inputs {
+                        self.consumed.insert((vin.prev_out.txid, vin.prev_out.vout));
+                    }
                 }
                 let was_expected = self.pending.remove(&txid);
                 // `extra` (phantom): delivered, touches watched material,
@@ -1555,6 +1571,8 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         fp,
         fp_txs,
         warnings,
+        real_txs,
+        consumed,
         ..
     } = sink;
 
@@ -1663,6 +1681,14 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             "extra_in_scan": extra,
             "hidden_expected": hidden_expected,
             "unmatched_payments": unmatched_payments,
+            // P4F-17 (finding 034): the delivered-txid set and the per-utxo
+            // spent-state reference, so the harness compares sets (and both
+            // differences) instead of a derived count.
+            "real_txs": real_txs.iter().map(|t| t.to_display_hex()).collect::<Vec<_>>(),
+            "utxos_consumed": consumed
+                .iter()
+                .map(|(t, n)| serde_json::json!({"txid": t.to_display_hex(), "n": n}))
+                .collect::<Vec<_>>(),
             "fp_txs": fp_txs,
             "warnings": warnings,
             "blocks_per_sec": blocks_per_sec,

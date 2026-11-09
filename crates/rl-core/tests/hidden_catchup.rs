@@ -67,6 +67,12 @@
 //!   session 1's tail;
 //! - a pass killed after the freeze, with no post-pass write, is still
 //!   planned again next session.
+//!
+//! P4F-17 (real-bytes fixtures, finding 035) adds one test against
+//! `test-vectors/block/mainnet_type7_block.json`: the captured raw
+//! mainnet block (h1466251, read-only `getblock` from the local node)
+//! decodes with our codec, proves against the recorded merkle root, and
+//! holds exactly one type-7 tx at pos 1 with the node's txid.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -84,8 +90,8 @@ use rl_core::spv::{
     ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, fetch_hidden_blocks, run_hidden_catchup,
 };
 use rl_core::{Chain, Params};
-use rl_primitives::block::{Block, BlockHeader};
-use rl_primitives::encoding::{Encodable, Encoder};
+use rl_primitives::block::{Block, BlockHeader, verify_full_block};
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::merkle_root_mutated;
 use rl_primitives::script::Script;
@@ -2576,5 +2582,59 @@ fn a_pass_killed_after_the_freeze_is_planned_again_next_session() {
         (status, height, bh),
         (TxStatus::Confirmed, Some(P), Some(hashes[P as usize])),
         "booked Mined at its stored height and hash"
+    );
+}
+
+// ── P4F-17: real-bytes fixture B (mainnet type-7 block) ──────────────────
+
+/// The worktree root (two levels above the crate manifest dir).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("manifest dir under the repo")
+        .to_path_buf()
+}
+
+/// Fixture B (test-vectors/block/mainnet_type7_block.json): the captured
+/// raw mainnet block decodes with our codec, proves against the recorded
+/// merkle root, and holds exactly one type-7 future at pos 1 — the tx a
+/// merkleblock can never carry (Core `merkleblock.cpp` allowedTxTypes).
+#[test]
+fn real_mainnet_type7_block_proves_and_holds_one_future() {
+    let path = repo_root().join("test-vectors/block/mainnet_type7_block.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let v: serde_json::Value = serde_json::from_str(&text).expect("fixture B parses");
+
+    // Decode the node's raw wire bytes (getblock <hash> 0).
+    let hex = v["raw_block"].as_str().expect("raw block hex");
+    let raw: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect();
+    let block = Block::decode(&mut Decoder::new(&raw)).expect("the real block decodes");
+
+    let root = Hash256::from_display_hex(v["merkle_root"].as_str().expect("root hex"))
+        .expect("the fixture root is display hex");
+    assert_eq!(
+        block.header.hash().to_display_hex(),
+        v["block_hash"].as_str().expect("block hash"),
+        "sha256d(header) must equal the node's getblockhash"
+    );
+    assert_eq!(block.header.merkle_root, root);
+    verify_full_block(&block, root).expect("the real block proves against the recorded root");
+
+    // Exactly one hidden (type > 5) tx, at pos 1, with the node's txid.
+    let types: Vec<u16> = block.transactions.iter().map(|t| t.tx_type).collect();
+    let special: Vec<usize> = (0..types.len()).filter(|&i| types[i] > 5).collect();
+    assert_eq!(
+        special,
+        vec![1],
+        "exactly one type-7 tx at pos 1; types: {types:?}"
+    );
+    assert_eq!(
+        block.transactions[1].txid(),
+        Hash256::from_display_hex(v["txs"][1]["txid"].as_str().expect("type-7 txid"))
+            .expect("display hex"),
+        "the decoded tx re-hashes to the node's txid"
     );
 }

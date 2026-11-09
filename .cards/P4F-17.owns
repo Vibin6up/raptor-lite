@@ -1,0 +1,14 @@
+tools/suites/mainnet-ro.sh
+# The card body grants these directories; the ** forms cover the capture
+# scripts, the fixtures, and the __pycache__ bytecode the gate's own
+# py-syntax step writes next to the scripts (ignored by git, never
+# committed — declared here only so owned-check does not fail on them).
+test-vectors/electrum/**
+test-vectors/block/**
+test-vectors/LOCK.sha256
+crates/rl-core/tests/fast_restore.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-spv/tests/full_block.rs
+crates/rl-spv/src/bin/scan_probe.rs
+.cards/P4F-17.owns
+RETRY-NOTES-p4f-fixtures.md

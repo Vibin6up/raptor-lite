@@ -1084,7 +1084,12 @@ section_bloom() {
 # restore proper: a fresh-temp-dir `rl-cli restore --fast` (watch-only, the
 # verified-Electrum fast path from P4-A1-3) of the test wallet's xpub must
 # equal the section-6 P2P scan of the same xpub in the same run (the
-# birthday restore's report) — balance and history. The watch-set (corpus)
+# birthday restore's report). P4F-17 (finding 034): the oracle compares
+# (1) the balance, (2) the TXID SETS — the restore's history txids vs the
+# scan's delivered-minus-FP-plus-hidden set, both differences printed —
+# and (3) the per-utxo spent state: every utxo row the restore persisted
+# must agree with the scan's consumed-outpoint set (`utxos_consumed`).
+# The derived count comparison is gone. The watch-set (corpus)
 # addresses cannot be restored watch-only in v0 (rl-cli restore has no
 # bare-address source; dump `script=1` lines are parsed then dropped — v0
 # has no P2SH — and the corpus addresses are native P2PKH), so they are a
@@ -1163,17 +1168,18 @@ section_fast_restore() {
     fi
 
     FR_REF_BAL=$(jq -r '.balance_sats // empty' "$BIRTH_OUT")
-    # txs_found is everything the bloom filter returned, false positives
-    # included (scan_probe reports them under .bloom.fp_observed); the
-    # fast restore's history rows are the real txs only — with
-    # electrum_match true, delivered-minus-FP equals the oracle's.
-    FR_REF_FOUND=$(jq -r '.txs_found // 0' "$BIRTH_OUT")
-    FR_REF_FP=$(jq -r '.bloom.fp_observed // 0' "$BIRTH_OUT")
-    # Hidden-type txs the scan structurally cannot deliver (Core drops a
-    # v3 type>5 tx from every filtered block); the fast restore includes
-    # them, so its history rows equal real + hidden (P4-A1-F1).
-    FR_REF_HIDDEN=$(jq -r '.details.hidden_expected | length' "$BIRTH_OUT")
-    FR_REF_TXS=$(( FR_REF_FOUND - FR_REF_FP + FR_REF_HIDDEN ))
+    # P4F-17 (finding 034): the oracle compares txid SETS, not a derived
+    # count. The P2P reference's real txs = everything its bloom scan
+    # delivered (`details.real_txs`) minus the false positives, plus the
+    # hidden-type txs it structurally cannot deliver (the fast restore
+    # includes them — P4-A1-F1). Both difference sets are printed on
+    # disagreement.
+    FR_TMP="$FR_BASE/frset.$$"
+    jq -r '.details.real_txs // [] | .[]' "$BIRTH_OUT" | sort -u > "${FR_TMP}.real"
+    jq -r '.details.fp_txs[]? | .txid' "$BIRTH_OUT" | sort -u > "${FR_TMP}.fp"
+    jq -r '.details.hidden_expected[]? | .txid' "$BIRTH_OUT" | sort -u > "${FR_TMP}.hid"
+    comm -23 "${FR_TMP}.real" "${FR_TMP}.fp" > "${FR_TMP}.rm"
+    cat "${FR_TMP}.rm" "${FR_TMP}.hid" | sort -u > "${FR_TMP}.ref"
     FR_REF_FROM=$(jq -r '.details.range.from // empty' "$BIRTH_OUT")
 
     FR_DIR=$(mktemp -d "$FR_BASE/fast-restore.XXXXXX") || fail_top "mktemp for the fast-restore dir failed"
@@ -1199,6 +1205,7 @@ section_fast_restore() {
         fi
         section_summary "fast_restore" "FAIL" \
             "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"fail\":\"restore exit ${FR_ST}\"}"
+        rm -f "${FR_TMP}".*
         return 1
     fi
 
@@ -1210,6 +1217,7 @@ section_fast_restore() {
         printf '%s: fast_restore: FAIL — balance/history readback failed (no valid JSON)\n' "$SUITE" >&2
         section_summary "fast_restore" "FAIL" \
             "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"fail\":\"readback failed\"}"
+        rm -f "${FR_TMP}".*
         return 1
     fi
 
@@ -1219,41 +1227,112 @@ section_fast_restore() {
 
     FR_OK=1
     [ "$FR_BAL" = "$FR_REF_BAL" ] || FR_OK=0
-    [ "$FR_N" = "$FR_REF_TXS" ] || FR_OK=0
+
+    # The txid SET comparison (P4F-17, finding 034): the restore's history
+    # txids vs the reference set; both differences are printed below.
+    printf '%s' "$FR_HIST_JSON" | jq -r '.transactions[]?.txid' | sort -u > "${FR_TMP}.fast"
+    FR_MISSING=$(comm -23 "${FR_TMP}.ref" "${FR_TMP}.fast")
+    FR_EXTRA=$(comm -13 "${FR_TMP}.ref" "${FR_TMP}.fast")
+    FR_NREF=$(wc -l < "${FR_TMP}.ref")
+    FR_NFAST=$(wc -l < "${FR_TMP}.fast")
+    [ -z "$FR_MISSING" ] || FR_OK=0
+    [ -z "$FR_EXTRA" ] || FR_OK=0
+
+    # Per-utxo spent state (P4F-17, finding 034): every utxo row the
+    # restored wallet persisted must agree with the scan's
+    # consumed-outpoint set (`details.utxos_consumed`). Read-only sqlite
+    # via python3 (the runner hosts have no sqlite3 CLI).
+    FR_DB="$FR_DIR/mainnet/wallets/main.sqlite"
+    FR_UTXO_BAD=0
+    FR_UTXO_OUT=""
+    if [ -f "$FR_DB" ]; then
+        if ! FR_UTXO_OUT=$(python3 - "$FR_DB" "$BIRTH_OUT" <<'PYUTXO'
+import json
+import sqlite3
+import sys
+
+db, birth = sys.argv[1], sys.argv[2]
+try:
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+except sqlite3.Error as e:
+    print(f"    (wallet db unreadable: {e})")
+    sys.exit(0)
+consumed = set()
+with open(birth) as f:
+    rep = json.load(f)
+consumed = {(c["txid"], int(c["n"]))
+            for c in rep.get("details", {}).get("utxos_consumed", [])}
+bad = 0
+for txid_b, vout, spent_b in con.execute("SELECT txid, vout, spent_by_txid FROM utxos"):
+    txid = bytes(reversed(txid_b)).hex()  # stored (internal) order -> display
+    wallet_spent = spent_b is not None
+    ref_spent = (txid, vout) in consumed
+    if wallet_spent != ref_spent:
+        bad += 1
+        print(f"    utxo {txid}:{vout} wallet={'spent' if wallet_spent else 'unspent'} scan={'spent' if ref_spent else 'unspent'}")
+sys.exit(1 if bad else 0)
+PYUTXO
+        ); then
+            FR_UTXO_BAD=1
+            FR_OK=0
+        fi
+    else
+        printf '%s: fast_restore: utxo spent-state — noted: no wallet db at %s (stub run); check skipped\n' "$SUITE" "$FR_DB"
+        FR_FIELDS="${FR_FIELDS},\"utxos\":\"skipped: no wallet db (stub run)\""
+    fi
+
     case "$FR_MIN" in
         null) [ "$FR_N" = "0" ] || FR_OK=0 ;;
         *) [ "$FR_MIN" -ge "$FR_REF_FROM" ] || FR_OK=0 ;;
     esac
 
+    FR_MISS_JSON=$(printf '%s\n' "$FR_MISSING" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
+    FR_EXTRA_JSON=$(printf '%s\n' "$FR_EXTRA" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
+
     if [ "$FR_OK" != 1 ]; then
         # Disagreement is a FAIL (PLAN §5.11 oracle mode): print both views.
         printf '%s: fast_restore: FAIL — fast restore disagrees with the section-6 P2P scan:\n' "$SUITE" >&2
-        printf '  fast view: balance %s sats, %s history row(s), min height %s, restore %s ms\n' \
-            "$FR_BAL" "$FR_N" "${FR_MIN:-none}" "$FR_MS" >&2
-        printf '  p2p view : balance %s sats, %s real+hidden tx(s) (%s found, %s bloom FP, %s hidden), scanned from height %s (section-6 birthday restore)\n' \
-            "$FR_REF_BAL" "$FR_REF_TXS" "$FR_REF_FOUND" "$FR_REF_FP" "$FR_REF_HIDDEN" "$FR_REF_FROM" >&2
+        printf '  fast view: balance %s sats, %s history row(s) (%s unique txid(s)), min height %s, restore %s ms\n' \
+            "$FR_BAL" "$FR_N" "$FR_NFAST" "${FR_MIN:-none}" "$FR_MS" >&2
+        printf '  p2p view : balance %s sats, %s real+hidden txid(s) (%s delivered), scanned from height %s (section-6 birthday restore)\n' \
+            "$FR_REF_BAL" "$FR_NREF" "$(wc -l < "${FR_TMP}.real")" "$FR_REF_FROM" >&2
+        if [ -n "$FR_MISSING" ]; then
+            printf '  missing from the restore (in the P2P reference, not restored):\n' >&2
+            printf '%s\n' "$FR_MISSING" | sed 's/^/    /' >&2
+        fi
+        if [ -n "$FR_EXTRA" ]; then
+            printf '  extra in the restore (restored, not in the P2P reference):\n' >&2
+            printf '%s\n' "$FR_EXTRA" | sed 's/^/    /' >&2
+        fi
+        if [ -n "$FR_UTXO_OUT" ]; then
+            printf '  utxo spent-state disagreements (wallet vs the scan consumed set):\n' >&2
+            printf '%s\n' "$FR_UTXO_OUT" >&2
+        fi
         printf '%s' "$FR_HIST_JSON" | jq -r '.transactions[:20][] | "    height=\(.height) net_sats=\(.net_sats) txid=\(.txid)"' >&2
         section_summary "fast_restore" "FAIL" \
-            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"min_height\":${FR_MIN:-null},\"ref_balance_sats\":$FR_REF_BAL,\"ref_txs\":$FR_REF_TXS,\"ref_fp\":$FR_REF_FP,\"ref_hidden\":$FR_REF_HIDDEN,\"ref_from\":$FR_REF_FROM,\"fail\":\"disagreement\"}"
+            "${FR_FIELDS},\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"min_height\":${FR_MIN:-null},\"ref_balance_sats\":$FR_REF_BAL,\"ref_set\":$FR_NREF,\"missing\":[${FR_MISS_JSON}],\"extra\":[${FR_EXTRA_JSON}],\"utxo_bad\":$FR_UTXO_BAD,\"ref_from\":$FR_REF_FROM,\"fail\":\"disagreement\"}"
+        rm -f "${FR_TMP}".*
         return 1
     fi
 
-    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_from\":$FR_REF_FROM}"
+    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_set\":$FR_NREF,\"ref_from\":$FR_REF_FROM}"
     if [ "$NIGHTLY" = 1 ] && [ "$FR_MS" -ge "$FAST_BUDGET_MS" ]; then
         printf '%s: fast_restore: FAIL — %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
             "$SUITE" "$FR_MS" "$FAST_BUDGET_MS" >&2
         section_summary "fast_restore" "FAIL" "$FR_FIELDS,$FR_XF"
+        rm -f "${FR_TMP}".*
         return 1
     fi
 
     if [ "$NIGHTLY" = 1 ]; then
-        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s tx(s)), %s ms < %s ms budget\n' \
-            "$SUITE" "$FR_BAL" "$FR_N" "$FR_MS" "$FAST_BUDGET_MS"
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms < %s ms budget\n' \
+            "$SUITE" "$FR_BAL" "$FR_NFAST" "$FR_NREF" "$FR_MS" "$FAST_BUDGET_MS"
     else
-        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s tx(s)), %s ms (budget %s ms not enforced; --nightly)\n' \
-            "$SUITE" "$FR_BAL" "$FR_N" "$FR_MS" "$FAST_BUDGET_MS"
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (budget %s ms not enforced; --nightly)\n' \
+            "$SUITE" "$FR_BAL" "$FR_NFAST" "$FR_NREF" "$FR_MS" "$FAST_BUDGET_MS"
     fi
     section_summary "fast_restore" "PASS" "$FR_FIELDS,$FR_XF"
+    rm -f "${FR_TMP}".*
     return 0
 }
 
@@ -1325,12 +1404,14 @@ section_asset_resolve() {
     return 1
 }
 
-# --- selftest: fast_restore against a stub rl-cli (no network, no build) -----
+# --- selftest: fast_restore against a stub rl-cli (no network, no build) ----
 # Card P4-A1-4 decision 4 (the pattern from mainnet-spend's selftest): the
 # stub rl-cli (python3) answers restore/balance/history from STUB_* env
 # vars; the section's fixtures are a verified section-6 report and a
-# verified birthday P2P reference (1,000,000 sats, 5 found − 2 bloom FP =
-# 3 real txs, from 1,464,000).
+# verified birthday P2P reference (1,000,000 sats, real_txs 5 = 3 real +
+# 2 bloom FPs -> a 3-txid reference set, from 1,464,000). P4F-17: the
+# stub restore also persists a throwaway wallet db so the per-utxo
+# spent-state check runs; STUB_UTXOS_SPENT marks rows as spent.
 
 selftest_fast_restore() {
     if ! command -v python3 >/dev/null 2>&1; then
@@ -1341,24 +1422,40 @@ selftest_fast_restore() {
     ST="$WORK/selftest"
     mkdir -p "$ST"
 
+    # 64-hex display-order txids (the stub writes them to its wallet db in
+    # stored/internal byte order, which the section's checker reverses).
+    SA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    SB="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    SC="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    SD="dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    SX="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    SY="ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    SH="8d17616744fc3e1f3ac4b93693806630739c0898882345bd356da65141ca9c07"
+
     printf '{"electrum_match":true,"addresses":["Rstub"],"balance_sats":1000000,"txs_found":3,"details":{"range":{"from":1464000,"to":1465000}}}' \
         > "$ST/watch-report.json"
-    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000}}}' \
-        > "$ST/birth.out"
-    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000}]}' \
-        > "$ST/hist.json"
-    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"d","height":1464400,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
-        > "$ST/hist4.json"
-    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000},"hidden_expected":[{"txid":"8d17616744fc3e1f3ac4b93693806630739c0898882345bd356da65141ca9c07","height":1466251,"type":7}]}}' \
-        > "$ST/birth_hidden.json"
-    printf '{"ok":true,"transactions":[{"txid":"a","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"b","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"c","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"h","height":1464500,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
-        > "$ST/hist_hidden.json"
+    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000},"real_txs":["%s","%s","%s","%s","%s"],"fp_txs":[{"txid":"%s"},{"txid":"%s"}],"utxos_consumed":[]}}' \
+        "$SA" "$SB" "$SC" "$SX" "$SY" "$SX" "$SY" > "$ST/birth.out"
+    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000},"real_txs":["%s","%s","%s","%s","%s"],"fp_txs":[{"txid":"%s"},{"txid":"%s"}],"hidden_expected":[{"txid":"%s","height":1466251,"type":7}],"utxos_consumed":[]}}' \
+        "$SA" "$SB" "$SC" "$SX" "$SY" "$SX" "$SY" "$SH" > "$ST/birth_hidden.json"
+    printf '{"electrum_match":true,"balance_sats":1000000,"txs_found":5,"bloom":{"fp_observed":2},"details":{"range":{"from":1464000,"to":1465000},"real_txs":["%s","%s","%s","%s","%s"],"fp_txs":[{"txid":"%s"},{"txid":"%s"}],"utxos_consumed":[{"txid":"%s","n":0}]}}' \
+        "$SA" "$SB" "$SC" "$SX" "$SY" "$SX" "$SY" "$SA" > "$ST/birth_consumed.json"
+    printf '{"ok":true,"transactions":[{"txid":"%s","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"%s","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"%s","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000}]}' \
+        "$SA" "$SB" "$SC" > "$ST/hist.json"
+    printf '{"ok":true,"transactions":[{"txid":"%s","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"%s","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"%s","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"%s","height":1464400,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
+        "$SA" "$SB" "$SC" "$SD" > "$ST/hist4.json"
+    printf '{"ok":true,"transactions":[{"txid":"%s","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"%s","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"%s","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"%s","height":1464500,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
+        "$SA" "$SB" "$SC" "$SH" > "$ST/hist_hidden.json"
 
     cat > "$ST/rl-cli" <<'STUB'
 #!/usr/bin/env python3
-"""Selftest stub rl-cli: scripted restore/balance/history, no network."""
+"""Selftest stub rl-cli: scripted restore/balance/history, no network.
+restore also persists a throwaway wallet db (P4F-17: the section's
+per-utxo spent-state check reads it); rows come from the history file,
+and STUB_UTXOS_SPENT ("TXID:N ..." space-separated) marks rows spent."""
 import json
 import os
+import sqlite3
 import sys
 import time
 
@@ -1368,6 +1465,35 @@ if "restore" in a:
     if os.environ.get("STUB_RESTORE_EXIT", "0") != "0":
         sys.exit(int(os.environ["STUB_RESTORE_EXIT"]))
     print(json.dumps({"ok": True, "name": "main", "warnings": []}))
+    if "--data-dir" in a:
+        dd = a[a.index("--data-dir") + 1]
+        wallets = os.path.join(dd, "mainnet", "wallets")
+        os.makedirs(wallets, exist_ok=True)
+        con = sqlite3.connect(os.path.join(wallets, "main.sqlite"))
+        con.execute("CREATE TABLE IF NOT EXISTS utxos ("
+                    "txid BLOB NOT NULL, vout INTEGER NOT NULL, "
+                    "spent_by_txid BLOB, PRIMARY KEY (txid, vout))")
+        con.execute("DELETE FROM utxos")
+        spent = set()
+        for tok in os.environ.get("STUB_UTXOS_SPENT", "").split():
+            t, _, n = tok.partition(":")
+            spent.add((t, int(n or 0)))
+        hist_file = os.environ.get("STUB_HIST_FILE")
+        if hist_file and os.path.exists(hist_file):
+            with open(hist_file) as hf:
+                for row in json.load(hf)["transactions"]:
+                    txid = row["txid"]
+                    if len(txid) != 64:
+                        continue
+                    blob = bytes.fromhex(txid)[::-1]  # stored/internal order
+                    if (txid, 0) in spent:
+                        con.execute("INSERT INTO utxos VALUES (?, 0, ?)",
+                                    (blob, b"\x01" * 32))
+                    else:
+                        con.execute("INSERT INTO utxos VALUES (?, 0, NULL)",
+                                    (blob,))
+        con.commit()
+        con.close()
 elif "balance" in a:
     b = int(os.environ.get("STUB_BAL_SATS", "0"))
     print(json.dumps({"ok": True, "confirmed_sats": b, "unconfirmed_sats": 0,
@@ -1392,9 +1518,10 @@ STUB
     STUB_BAL_SATS=1000000
     STUB_RESTORE_MS=0
     STUB_RESTORE_EXIT=0
-    export STUB_HIST_FILE STUB_BAL_SATS STUB_RESTORE_MS STUB_RESTORE_EXIT
+    export STUB_HIST_FILE STUB_BAL_SATS STUB_RESTORE_MS STUB_RESTORE_EXIT STUB_UTXOS_SPENT
 
     FR_FAILS=0
+    STUB_UTXOS_SPENT=""
     st_ok() {
         # $1 = case name, $2 = actual rc, $3 = expected rc, $4 = grep
         # pattern (empty = none), $5 = output file
@@ -1480,21 +1607,22 @@ STUB
     st_ok "restore hard error -> FAIL" "$?" 1 'hard error' "$FR_WORK/out"
     STUB_RESTORE_EXIT=0
 
-    # 8. history-row count disagrees with (txs_found − fp_observed) -> FAIL
-    # (the selftest fixture: 5 found, 2 FP, 3 real — a 4-row history must
-    # fail; a regression comparing against raw txs_found would also fail
-    # case 1, so the arithmetic is pinned both ways)
+    # 8. txid-set disagreement: the reference set is real_txs minus the
+    #    FPs (3 txids); hist4 carries a 4th (SD) -> extra in the restore
+    #    -> FAIL (a regression to the old count comparison would also
+    #    fail this case, so the set semantics are pinned)
     FR_WORK="$ST/c8"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist4.json" "$FR_WORK/"
     STUB_HIST_FILE="$FR_WORK/hist4.json"
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "count disagreement (fp arithmetic) -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
+    st_ok "txid-set extra (fp arithmetic) -> FAIL" "$?" 1 'extra in the restore' "$FR_WORK/out"
     STUB_HIST_FILE="$ST/hist.json"
 
-    # 9. hidden-tx arithmetic: P2P reference has 1 hidden tx (found 5 - FP 2 +
-    #    hidden 1 = 4); a 4-row fast-restore history matches -> PASS (a
-    #    regression dropping the +hidden term would fail this case)
+    # 9. hidden tx in the reference set: the P2P reference has 1 hidden tx
+    #    (found 5 - FP 2 + hidden 1 = 4-txid set); a history carrying the
+    #    hidden txid matches -> PASS (a regression dropping the hidden set
+    #    term would fail this case)
     FR_WORK="$ST/c9"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$FR_WORK/"
@@ -1502,10 +1630,10 @@ STUB
     cp "$ST/hist_hidden.json" "$FR_WORK/hist.json"
     STUB_HIST_FILE="$FR_WORK/hist.json"
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "hidden-tx count (match) -> PASS" "$?" 0 '"status":"PASS"' "$FR_WORK/out"
+    st_ok "hidden-tx set (match) -> PASS" "$?" 0 '"status":"PASS"' "$FR_WORK/out"
 
-    # 10. hidden-tx short: same reference (4 expected) but a 3-row history ->
-    #     the missing hidden tx is a disagreement -> FAIL
+    # 10. hidden tx missing: same 4-txid reference set, but the history
+    #     lacks the hidden txid -> missing from the restore -> FAIL
     FR_WORK="$ST/c10"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$FR_WORK/"
@@ -1513,13 +1641,37 @@ STUB
     cp "$ST/hist.json" "$FR_WORK/hist.json"
     STUB_HIST_FILE="$FR_WORK/hist.json"
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "hidden-tx count (short) -> FAIL" "$?" 1 'disagrees' "$FR_WORK/out"
+    st_ok "hidden tx missing -> FAIL" "$?" 1 'missing from the restore' "$FR_WORK/out"
     STUB_HIST_FILE="$ST/hist.json"
+
+    # 11. per-utxo spent state agrees: the scan consumed utxo SA:0 (in
+    #     utxos_consumed) and the restored wallet persists SA as spent ->
+    #     PASS (a regression leaving the spent flag stale would fail this)
+    FR_WORK="$ST/c11"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth_consumed.json" "$ST/hist.json" "$FR_WORK/"
+    cp "$ST/birth_consumed.json" "$FR_WORK/birth.out"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    STUB_UTXOS_SPENT="$SA:0"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "utxo spent state (match) -> PASS" "$?" 0 '"status":"PASS"' "$FR_WORK/out"
+    STUB_UTXOS_SPENT=""
+
+    # 12. per-utxo spent state disagrees: the scan consumed utxo SA:0 but
+    #     the wallet persists SA as unspent -> FAIL naming the utxo
+    FR_WORK="$ST/c12"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth_consumed.json" "$ST/hist.json" "$FR_WORK/"
+    cp "$ST/birth_consumed.json" "$FR_WORK/birth.out"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "utxo spent state (mismatch) -> FAIL" "$?" 1 'utxo spent-state disagreements' "$FR_WORK/out"
+
     if [ "$FR_FAILS" -gt 0 ]; then
         printf '%s: selftest: FAIL — %s check(s) failed\n' "$SUITE" "$FR_FAILS" >&2
         return 1
     fi
-    printf '%s: selftest: PASS — fast_restore section (10 cases: match, balance disagreement, count disagreement (fp arithmetic), hidden-tx count (match + short), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
+    printf '%s: selftest: PASS — fast_restore section (12 cases: match, balance disagreement, txid-set extra, hidden-tx set (match + missing), utxo spent state (match + mismatch), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
     return 0
 }
 
