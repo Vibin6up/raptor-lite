@@ -1254,7 +1254,8 @@ fn fork_found_mid_round_is_rescanned_in_the_same_round() {
         assert_eq!(hs[3], n44, "the branch tip matches the precomputed hash");
         store.close().expect("the branch flushes");
     }
-    rt.pump().expect("the fork round completes");
+    rt.pump(&WatchedWallet(payee_b))
+        .expect("the fork round completes");
 
     // The scan step ran TWICE: the side's own step 2 (from the pre-cap
     // point 43 — blind to the branch range) plus the runtime's rescan
@@ -1342,7 +1343,8 @@ fn a_round_with_no_fork_scans_exactly_once() {
         assert_eq!(hs[0], h43, "the extension matches the precomputed hash");
         store.close().expect("the extension flushes");
     }
-    rt.pump().expect("the extension round completes");
+    rt.pump(&WatchedWallet(payee_a))
+        .expect("the extension round completes");
 
     assert_eq!(
         side.scan_calls.load(Ordering::SeqCst),
@@ -1361,5 +1363,327 @@ fn a_round_with_no_fork_scans_exactly_once() {
         l.status_of(&a_txid).unwrap(),
         Some(TxStatus::Confirmed),
         "the confirmed row survives the extension"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P4F-13 (Fable F017): a steady round grows the watch set and rescans the
+// round's range until the window stops growing
+// ---------------------------------------------------------------------------
+
+/// Scripted side for the growth tests: `pump` drains the queued round
+/// events; every `scan` returns the fixed scan events (the same payments
+/// on every pass — it is the wallet that decides whether they grow the
+/// window again) and records the (watch, start) per call; `extend_watch`
+/// records the grown set it was handed.
+#[derive(Clone)]
+struct GrowSide {
+    round_events: Arc<Mutex<Vec<SpvEvent>>>,
+    scan_events: Arc<Mutex<Vec<SpvEvent>>>,
+    scanned: u64,
+    scan_calls: Arc<AtomicU32>,
+    scan_starts: Arc<Mutex<Vec<u64>>>,
+    scan_watches: Arc<Mutex<Vec<WatchSet>>>,
+    extend_watches: Arc<Mutex<Vec<WatchSet>>>,
+}
+
+impl GrowSide {
+    fn new(round_events: Vec<SpvEvent>, scan_events: Vec<SpvEvent>) -> Self {
+        Self {
+            round_events: Arc::new(Mutex::new(round_events)),
+            scan_events: Arc::new(Mutex::new(scan_events)),
+            scanned: 44,
+            scan_calls: Arc::new(AtomicU32::new(0)),
+            scan_starts: Arc::new(Mutex::new(Vec::new())),
+            scan_watches: Arc::new(Mutex::new(Vec::new())),
+            extend_watches: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl SpvSide for GrowSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: 44,
+            hash: Hash256::of(&[9u8; 32]),
+            pow_verified_through: 44,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip - 8)
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: Some(40),
+            live: true,
+        })
+    }
+
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        self.scan_calls.fetch_add(1, Ordering::SeqCst);
+        self.scan_starts.lock().unwrap().push(start);
+        self.scan_watches.lock().unwrap().push(watch.clone());
+        Ok(ScanPhase {
+            scanned: self.scanned,
+            events: self.scan_events.lock().unwrap().clone(),
+            withheld: Vec::new(),
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        self.round_events.lock().unwrap().drain(..).collect()
+    }
+
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        self.extend_watches.lock().unwrap().push(watch.clone());
+        Ok(())
+    }
+}
+
+/// A gap window over a fixed address list: paying the window's LAST
+/// address extends the window by one (the real gap policy's edge
+/// behaviour); paying anything inside the window grows nothing.
+#[derive(Clone)]
+struct EdgeWallet {
+    addrs: Vec<Hash160>,
+    window: Arc<Mutex<usize>>,
+}
+
+impl WalletWatch for EdgeWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        let n = *self.window.lock().unwrap();
+        Ok(WatchSet {
+            hash160s: self.addrs[..n].to_vec(),
+            outpoints: Vec::new(),
+        })
+    }
+
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        let mut n = self.window.lock().unwrap();
+        if self.addrs.get(n.saturating_sub(1)) == Some(hash) {
+            *n = (*n + 1).min(self.addrs.len());
+        }
+        Ok(())
+    }
+}
+
+/// A window that can never reach a fixed point: every time its watched
+/// address is paid, one new address enters the window — the shape a
+/// run-away wallet would take, so the pass cap must end the round with
+/// an error.
+#[derive(Clone)]
+struct UnboundedWallet {
+    inner: Arc<Mutex<Vec<Hash160>>>,
+}
+
+impl WalletWatch for UnboundedWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        Ok(WatchSet {
+            hash160s: self.inner.lock().unwrap().clone(),
+            outpoints: Vec::new(),
+        })
+    }
+
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        let mut v = self.inner.lock().unwrap();
+        if v.contains(hash) {
+            let len = v.len();
+            v.push(Hash160::from_stored([len as u8; 20]));
+        }
+        Ok(())
+    }
+}
+
+/// Fresh wallet db with a persisted resume point (the previous process
+/// scanned to 41: this round's floor is 42) plus a real ledger.
+fn grow_fixture(tag: &str) -> (PathBuf, Ledger) {
+    let dir = std::env::temp_dir().join(format!(
+        "rl-{tag}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("wallet.sqlite");
+    let ledger_path = dir.join("ledger.sqlite");
+    let db = rl_store::WalletDb::create(&db_path).unwrap();
+    db.settings_set("scanned_height", "41").unwrap();
+    drop(db);
+    let ledger = Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+    (db_path, ledger)
+}
+
+/// P4F-13 (Fable F017): the round's payment pays the window's last
+/// address; the wallet grows, the grown set is handed to the side
+/// (`extend_watch`) and the round's range is re-scanned pass by pass
+/// with the wider set until the window stops growing — three passes
+/// here — persisting the resume point as it goes.
+#[test]
+fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
+    let (db_path, ledger) = grow_fixture("p4f13-grow");
+    let a = Hash160::from_stored([0x21; 20]);
+    let b = Hash160::from_stored([0x22; 20]);
+    let c = Hash160::from_stored([0x23; 20]);
+    let d = Hash160::from_stored([0x24; 20]);
+    let pay = |h: Hash160, height: u64| SpvEvent::ScanTx {
+        tx: pay_tx(&h, h.as_bytes()[0]),
+        height,
+        block_hash: Hash256::of(&[height as u8; 32]),
+    };
+    let wallet = EdgeWallet {
+        addrs: vec![a, b, c, d],
+        window: Arc::new(Mutex::new(1)),
+    };
+    // The round delivers the payment to `a` (the window's only
+    // address); every growth rescan re-delivers the `b`/`c` payments
+    // the side holds for the range.
+    let side = GrowSide::new(vec![pay(a, 43)], vec![pay(b, 43), pay(c, 44)]);
+    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side.clone()),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()))
+    // The watch a startup leaves behind: the window's first address
+    // only (the fixture wallet's pre-growth state).
+    .with_watch(WatchSet {
+        hash160s: vec![a],
+        ..Default::default()
+    });
+
+    rt.pump(&wallet).expect("the growth round completes");
+
+    assert_eq!(
+        side.scan_calls.load(Ordering::SeqCst),
+        3,
+        "one rescan pass per further growth, none after the fixed point"
+    );
+    assert_eq!(
+        *side.scan_starts.lock().unwrap(),
+        vec![42, 42, 42],
+        "every pass re-covers the round's range from its floor"
+    );
+    let watches: Vec<Vec<Hash160>> = side
+        .scan_watches
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|w| w.hash160s.clone())
+        .collect();
+    assert_eq!(
+        watches[0],
+        vec![a, b],
+        "pass 0 rescans with the first grown set"
+    );
+    assert_eq!(watches[1], vec![a, b, c], "pass 1 rescans with the second");
+    assert_eq!(
+        watches[2],
+        vec![a, b, c, d],
+        "pass 2 rescans with the final"
+    );
+    let ext: Vec<Vec<Hash160>> = side
+        .extend_watches
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|w| w.hash160s.clone())
+        .collect();
+    assert_eq!(
+        ext,
+        vec![vec![a, b], vec![a, b, c], vec![a, b, c, d]],
+        "each grown set is handed to the side as it appears"
+    );
+    assert_eq!(
+        wallet.watch().unwrap().hash160s,
+        vec![a, b, c, d],
+        "the window grew to the full list"
+    );
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("44"),
+        "the final pass's scanned tip is the persisted resume point"
+    );
+}
+
+/// P4F-13 (Fable F017): a wallet whose window never stops growing
+/// cannot spin the round forever — the rescan is bounded by the
+/// startup scan's pass cap, the round fails with a named error, and the
+/// resume point sits at the round's floor so the next round re-covers
+/// the range.
+#[test]
+fn pump_round_growth_is_bounded_by_the_pass_cap() {
+    let (db_path, ledger) = grow_fixture("p4f13-cap");
+    let x = Hash160::from_stored([0x31; 20]);
+    let wallet = UnboundedWallet {
+        inner: Arc::new(Mutex::new(vec![x])),
+    };
+    let pay = || SpvEvent::ScanTx {
+        tx: pay_tx(&x, 0x31),
+        height: 43,
+        block_hash: Hash256::of(&[0xBB; 32]),
+    };
+    let side = GrowSide::new(vec![pay()], vec![pay()]);
+    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side.clone()),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()))
+    // The watch a startup leaves behind: the window's first address
+    // only (the fixture wallet's pre-growth state).
+    .with_watch(WatchSet {
+        hash160s: vec![x],
+        ..Default::default()
+    });
+
+    let err = rt
+        .pump(&wallet)
+        .expect_err("a run-away window must fail the round");
+    assert!(
+        err.to_string().contains("still growing"),
+        "the error names the growth run-away: {err}"
+    );
+    assert_eq!(
+        side.scan_calls.load(Ordering::SeqCst),
+        8,
+        "the rescan spends exactly the pass cap (SCAN_GROWTH_MAX_PASSES)"
+    );
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    assert_eq!(
+        db.settings_get("scanned_height").unwrap().as_deref(),
+        Some("41"),
+        "after a failed growth round the resume point sits at the round's floor"
     );
 }

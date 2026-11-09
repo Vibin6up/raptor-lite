@@ -8,18 +8,19 @@
 //! maps scanner events onto [`SpvEvent`]s. Mempool is wired (P3-B4-8):
 //! [`LiveSide::mempool`] runs the one-shot mempool phase over the watch
 //! scan kept (PLAN §5.9). Pump is wired (P4-A4-1): while running, a peer
-//! announcing a new tip (or the 30 s fallback timer) re-syncs headers,
+//! announcing a new tip re-syncs headers — the first round always does —
 //! the scan continues from `scanned_height + 1` to the new tip (same
-//! scanner, same partition), and one mempool step runs — the runtime
-//! applies the returned [`SpvEvent`]s exactly as the startup phases do.
-//! `extend_watch` stays empty until a later live phase grows the watch
-//! while running.
+//! scanner, same partition), and one mempool step runs; the runtime
+//! applies the returned [`SpvEvent`]s exactly as the startup phases do
+//! and, since P4F-13 (Fables F017/F020), grows the watch set the round's
+//! payments opened before the next round. A quiet round — no peer
+//! announces above the stored tip — is a handshake-only tip probe: at
+//! most one connection per peer, no header pass, no fork re-probe.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::block::Block;
 use rl_primitives::hash::Hash256;
@@ -46,10 +47,11 @@ pub struct LiveSide {
     /// The last `WatchSet` handed to [`LiveSide::scan`] — the live
     /// extension side (P3-B4-8) needs to know what is already watched.
     last_watch: Mutex<WatchSet>,
-    /// Unix seconds of the last pump header sync (0 = never ran) — the
-    /// fallback timer of P4-A4-1 decision 2 (re-sync every 30 s even
-    /// without a peer announcement).
-    last_headers_at: AtomicU64,
+    /// The first steady pump round (P4F-13, Fable F020): it runs the
+    /// header pass once even without a new announced tip (a fresh mesh
+    /// verifies its tip before settling); every later round advances
+    /// only on a higher announced height.
+    first_pump: AtomicBool,
 }
 
 impl LiveSide {
@@ -58,7 +60,7 @@ impl LiveSide {
         Self {
             net,
             last_watch: Mutex::new(WatchSet::default()),
-            last_headers_at: AtomicU64::new(0),
+            first_pump: AtomicBool::new(true),
         }
     }
 
@@ -267,13 +269,14 @@ impl SpvSide for LiveSide {
         // store, the scan resumes at the persisted point).
         let mut events = Vec::new();
 
-        // Step 1: sync headers when a peer ANNOUNCED a new tip or the
-        // fallback timer (30 s) fired. The probe is handshake-only — a
-        // peer announces its tip in the version message — so an idle
-        // mesh costs one handshake round, not a header pass.
-        let now = unix_secs();
-        let last = self.last_headers_at.load(Ordering::SeqCst);
-        let due_by_time = last == 0 || now.saturating_sub(last) >= PUMP_HEADER_SECS;
+        // Step 1: sync headers when a peer ANNOUNCED a new tip — or on
+        // the very first pump round (a fresh mesh verifies its tip once
+        // before settling into probe-only quiet rounds). The probe is
+        // handshake-only — a peer announces its tip in the version
+        // message — so a quiet round costs one handshake round and
+        // nothing else, and its handshake results ride into the pass
+        // when one runs (P4F-13, Fable F020).
+        let first_round = self.first_pump.swap(false, Ordering::SeqCst);
         let best_announced = match self.net.peer_tips() {
             Ok(h) => h,
             Err(e) => {
@@ -282,11 +285,10 @@ impl SpvSide for LiveSide {
             }
         };
         let stored = self.net.tip_height();
-        let due_by_tip = best_announced.is_some_and(|h| h > stored);
-        if due_by_time || due_by_tip {
+        let advance = first_round || best_announced.is_some_and(|h| h > stored);
+        if advance {
             match self.net.headers() {
                 Ok(t) => {
-                    self.last_headers_at.store(now, Ordering::SeqCst);
                     // P3-B4-10: a fork followed while running rolls back
                     // first — the startup Headers phase order (Reorg
                     // before Tip; the runtime caps the resume point).
@@ -376,23 +378,17 @@ impl SpvSide for LiveSide {
         events
     }
 
-    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
-        // Nothing to push until the scan side exists (P3-B4-7+).
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        // P4F-13 (Fable F017): hand the grown set to the scan side. The
+        // next `scan_batch` with the wider set detects the mismatch
+        // against the running session's watch and tears the session down
+        // — fresh peers, fresh bloom from the stable partition key,
+        // resume from the caller's floor — so the bloom reload IS that
+        // rebuild; no extra push is needed.
+        *self.last_watch.lock().unwrap_or_else(|p| p.into_inner()) = watch.clone();
         Ok(())
     }
 }
-
-/// Unix seconds (the pump's fallback-timer clock).
-fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-/// The pump's header-sync fallback interval (P4-A4-1 decision 2): a new
-/// tip announced by a peer re-syncs at once; otherwise every 30 s.
-const PUMP_HEADER_SECS: u64 = 30;
 
 /// Wire the production SPV side into the running core (P3-B4-6): read the
 /// chain directory (`<data_dir>/<chain>`, exactly as `Core::start`
