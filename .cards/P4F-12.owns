@@ -1,0 +1,21 @@
+# P4F-12 — SOCKS5 for every P2P connection, failing closed
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/sml/fetch.rs
+crates/rl-spv/src/chainlock/fetch.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/full_block.rs
+crates/rl-spv/tests/filteradd_live.rs
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-spv/examples/mempool_probe.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/tests/fetch_many_endpoints.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/socks5_p2p.rs
+.cards/P4F-12.owns
+RETRY-NOTES-p4f-socks-p2p.md

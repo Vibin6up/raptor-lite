@@ -800,6 +800,13 @@ pub struct LiveNet {
     /// reuses them on pass 1 instead of dialing every peer a second
     /// time — a quiet round opens at most one connection per peer.
     last_probe: Mutex<Option<TipProbe>>,
+    /// Routing for every P2P connection this side opens (PLAN §5.3,
+    /// P4F-12): `Proxy::None` is direct; a `Proxy::Socks5` address means
+    /// every connect — handshakes, header/segment fetches, SML, sporks,
+    /// ChainLock, scan peers — goes through the proxy, and a proxy
+    /// failure is a connection error, never a silent direct fallback
+    /// (decision 2, fail closed).
+    proxy: Proxy,
 }
 
 /// A cached tip probe (P4F-13, Fable F020): unix-seconds timestamp plus
@@ -967,10 +974,18 @@ impl LiveNet {
     /// `seeds/mainnet.json`, as in `bin/scan_probe.rs`; a chain without
     /// embedded seeds (regtest) errors instead. User-supplied mainnet
     /// endpoints must be on port 10226 (network rule).
+    ///
+    /// `socks5` routes every P2P connection this side opens through the
+    /// SOCKS5 proxy at that address (PLAN §5.3, P4F-12): `None` connects
+    /// direct; a set address sends every connect — handshakes,
+    /// header/segment fetches, SML, sporks, ChainLock, scan peers —
+    /// through the proxy, and a proxy failure is a connection error,
+    /// never a silent fallback to direct (decision 2).
     pub fn new(
         chain: Chain,
         chain_dir: &Path,
         endpoints: Vec<(String, u16)>,
+        socks5: Option<std::net::SocketAddr>,
     ) -> Result<Self, LiveError> {
         let rt = OwnRt(Some(
             tokio::runtime::Builder::new_multi_thread()
@@ -1018,6 +1033,7 @@ impl LiveNet {
             headers_deadline: HEADERS_DEADLINE,
             last_follow: Mutex::new(None),
             last_probe: Mutex::new(None),
+            proxy: socks5.map(Proxy::Socks5).unwrap_or(Proxy::None),
         })
     }
 
@@ -1153,7 +1169,9 @@ impl LiveNet {
     /// tip was announced or its fallback timer fired.
     pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
         let eps = self.ordered_endpoints();
-        let results = self.rt.block_on(handshake_all(&self.params, &eps));
+        let results = self
+            .rt
+            .block_on(handshake_all(&self.params, &eps, self.proxy));
         // P4F-13 (Fable F020): keep this round's handshake results — a
         // `headers` pass that follows in the same pump round reuses them
         // on pass 1 instead of dialing every peer again.
@@ -1186,6 +1204,12 @@ impl LiveNet {
             let headers = SliceHeaders::new(&pairs);
             let fetcher =
                 TcpMnListFetcher::new(self.params.magic).with_read_timeout(SML_READ_TIMEOUT);
+            let fetcher = match self.proxy {
+                // P4F-12: the SML diff rides the same routing as every
+                // other connection; `Proxy::None` keeps the direct default.
+                Proxy::Socks5(addr) => fetcher.with_proxy(addr),
+                Proxy::None => fetcher,
+            };
             let sync = SmlSync::with_fetcher(fetcher);
             // P4-A2-1: the ordered list (handshaken first), not the raw
             // endpoint order.
@@ -1219,7 +1243,7 @@ impl LiveNet {
                 match fetch_sporks(
                     &self.params,
                     ep,
-                    Proxy::None,
+                    self.proxy,
                     CONNECT_TIMEOUT,
                     SPORK_DEADLINE,
                 )
@@ -1286,7 +1310,7 @@ impl LiveNet {
             match fetch_best_clsig(
                 &self.params,
                 std::slice::from_ref(ep),
-                Proxy::None,
+                self.proxy,
                 CONNECT_TIMEOUT,
                 budget,
             )
@@ -1367,11 +1391,20 @@ impl LiveNet {
                     .connect(hdr)
                     .map_err(|e| LiveError::ChainLock(e.to_string()))?;
             }
-            let mut guard = ChainLockGuard::<TcpMnListFetcher>::new(
+            // P4F-12: the guard's quorum-score SML fetches ride the side's
+            // routing too (the `TcpMnListFetcher` the guard opens per
+            // peer): direct default, or through the SOCKS5 proxy with a
+            // proxy failure as a fetch error — never a direct fallback.
+            let fetcher = TcpMnListFetcher::new(self.params.magic);
+            let fetcher = match self.proxy {
+                Proxy::Socks5(addr) => fetcher.with_proxy(addr),
+                Proxy::None => fetcher,
+            };
+            let mut guard = ChainLockGuard::with_sync(
                 self.net,
-                self.params.magic,
                 store,
                 guard_chain,
+                SmlSync::with_fetcher(fetcher),
             )
             .map_err(|e| LiveError::ChainLock(e.to_string()))?;
             let src = SliceHeaders::new(&pairs);
@@ -1669,7 +1702,7 @@ impl LiveNet {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
-            match TcpScanPeer::connect(magic, ep.clone(), &provider, from) {
+            match TcpScanPeer::connect_proxied(magic, ep.clone(), &provider, from, self.proxy) {
                 Ok(p) => {
                     eprintln!("live scan: peer up {ep}");
                     peers.push(Box::new(p));
@@ -1818,7 +1851,7 @@ impl LiveNet {
             // at the newest checkpoint (base far above 0), so the
             // literal 0 made every peer fail the index build
             // (`header store missing height 0`); clamp like `scan` does.
-            match TcpScanPeer::connect(magic, ep.clone(), &provider, base) {
+            match TcpScanPeer::connect_proxied(magic, ep.clone(), &provider, base, self.proxy) {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
@@ -2636,6 +2669,12 @@ impl LiveNet {
         let policy = self.policy()?;
         let fetcher =
             TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
+        // P4F-12: header segments ride the side's routing (direct default;
+        // a SOCKS5 failure is a fetch error, never a direct fallback).
+        let fetcher = match self.proxy {
+            Proxy::Socks5(addr) => fetcher.with_proxy(addr),
+            Proxy::None => fetcher,
+        };
         let mut driver = SyncDriver::new(*self.net, policy, fetcher, self.params.genesis_hash);
 
         let start = Instant::now();
@@ -2648,9 +2687,13 @@ impl LiveNet {
         let mut last_peers = 0;
         // A separate fetcher for the fork probes (the driver owns its
         // own): probes open a fresh connection per round-trip, so the
-        // two share nothing.
+        // two share nothing. Same routing as the driver's (P4F-12).
         let probe_fetcher =
             TcpSegmentFetcher::new(self.params.magic).with_read_timeout(SEGMENT_READ_TIMEOUT);
+        let probe_fetcher = match self.proxy {
+            Proxy::Socks5(addr) => probe_fetcher.with_proxy(addr),
+            Proxy::None => probe_fetcher,
+        };
 
         for pass in 1..=MAX_PASSES {
             // P4F-10 (Fable F019): the remaining budget must SHRINK — the
@@ -2692,7 +2735,7 @@ impl LiveNet {
                 }
                 None => {
                     eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
-                    handshake_all(&self.params, &eps).await
+                    handshake_all(&self.params, &eps, self.proxy).await
                 }
             };
             // P4-A2-F1: the handshaken list is cumulative across passes —
@@ -3049,9 +3092,16 @@ fn same_endpoints(eps: &[Endpoint], cached: &[(Endpoint, Option<u64>, u64)]) -> 
 /// announced height, per-peer wall ms). A failed handshake yields
 /// `height = None`.
 ///
+/// `proxy` routes every connect (P4F-12): a proxy failure is a failed
+/// handshake for that peer, never a direct fallback.
+///
 /// Completion-order grace semantics: see [`handshake_grace_pass`] (shared
 /// with sync_probe's `handshake_all` — P4-G-F3).
-async fn handshake_all(params: &Params, eps: &[Endpoint]) -> Vec<(Endpoint, Option<u64>, u64)> {
+async fn handshake_all(
+    params: &Params,
+    eps: &[Endpoint],
+    proxy: Proxy,
+) -> Vec<(Endpoint, Option<u64>, u64)> {
     let cfg = HandshakeConfig::from_params(params);
     let handles: Vec<tokio::task::JoinHandle<(Endpoint, Option<u64>, u64)>> = eps
         .iter()
@@ -3061,7 +3111,7 @@ async fn handshake_all(params: &Params, eps: &[Endpoint]) -> Vec<(Endpoint, Opti
             tokio::spawn(async move {
                 let t0 = Instant::now();
                 let result = async {
-                    let transport = connect(&ep, Proxy::None, CONNECT_TIMEOUT).await?;
+                    let transport = connect(&ep, proxy, CONNECT_TIMEOUT).await?;
                     let mut hs = Handshake::new(transport, cfg);
                     let info = hs.start(CONNECT_TIMEOUT).await?;
                     Ok::<_, HandshakeError>(info)
@@ -3370,7 +3420,8 @@ mod tests {
         let mut store = Store::open(&dir).unwrap();
         headers_dat::set_meta(store.db(), "pow_audited_through", &(base + 1).to_string()).unwrap();
         store.close().unwrap();
-        let net = LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)]).unwrap();
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
         let t = net.tip_from(tip, None, 3, true).unwrap();
         assert_eq!(t.height, tip);
         assert_eq!(
@@ -3392,7 +3443,8 @@ mod tests {
         let base = MAINNET.newest_checkpoint_height;
         let dir = three_header_store("floor");
         let tip = base + 2;
-        let net = LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)]).unwrap();
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
         let t = net.tip_from(tip, None, 3, true).unwrap();
         assert_eq!(t.height, tip);
         assert_eq!(
@@ -3659,7 +3711,13 @@ mod tests {
             1,
         )
         .unwrap();
-        let net = LiveNet::new(Chain::Regtest, &dir, vec![("127.0.0.1".to_string(), 22)]).unwrap();
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
         let mut sess = ScanSession {
             store_dir: dir.clone(),
             endpoints: Vec::new(),

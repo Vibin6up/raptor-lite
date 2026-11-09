@@ -50,17 +50,36 @@ pub struct P2pBroadcaster {
     /// Peer endpoints as `host:port` — the first two receive the tx, the
     /// third waits for the `inv` echo (regtest: any three smartnodes).
     endpoints: Vec<(String, u16)>,
+    /// SOCKS5 proxy address every open is routed through (P4F-12
+    /// decision 1; the resolved form of `CoreConfig.socks5`, parsed in the
+    /// CLI): `None` connects direct; a set address that cannot be reached
+    /// is a broadcast error — never a partially direct send.
+    socks5: Option<std::net::SocketAddr>,
 }
 
 impl P2pBroadcaster {
     /// Build for an explicit magic.
     pub fn new(magic: [u8; 4], endpoints: Vec<(String, u16)>) -> Self {
-        Self { magic, endpoints }
+        Self {
+            magic,
+            endpoints,
+            socks5: None,
+        }
     }
 
     /// Build from chain params.
     pub fn from_params(params: &Params, endpoints: Vec<(String, u16)>) -> Self {
         Self::new(params.magic, endpoints)
+    }
+
+    /// Route every broadcast open through the SOCKS5 proxy at that
+    /// address (P4F-12): fail closed — a proxy failure is a
+    /// [`CoreError::Io`], never a direct fallback that would leak the
+    /// user's IP for a send that was supposed to go through the proxy.
+    #[must_use]
+    pub fn with_socks5(mut self, socks5: Option<std::net::SocketAddr>) -> Self {
+        self.socks5 = socks5;
+        self
     }
 }
 
@@ -71,8 +90,9 @@ impl Broadcaster for P2pBroadcaster {
     ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
         let magic = self.magic;
         let endpoints = self.endpoints.clone();
+        let socks5 = self.socks5;
         Box::pin(async move {
-            rl_spv::broadcast::broadcast_tx(magic, &endpoints, tx)
+            rl_spv::broadcast::broadcast_tx(magic, &endpoints, tx, socks5)
                 .await
                 .map_err(|e| match e {
                     rl_spv::broadcast::BroadcastError::Rejected { reason, .. } => {

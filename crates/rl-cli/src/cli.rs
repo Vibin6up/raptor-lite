@@ -116,9 +116,11 @@ pub struct Cli {
     )]
     pub connect: Option<Vec<(String, u16)>>,
 
-    /// SOCKS5 proxy URL (`socks5://host:port`) — the Electrum and online
-    /// services connections (price, update check, IPFS preview) go through
-    /// it; peer connections from P4F-12.
+    /// SOCKS5 proxy URL (`socks5://host:port`) — every connection goes
+    /// through it (PLAN §5.3): Electrum, the online services (price,
+    /// update check, IPFS preview) and every P2P peer connection
+    /// (P4F-12). Fail closed: with a proxy set, no command connects
+    /// direct — a bad or unreachable proxy is a command error.
     #[arg(long, global = true, value_name = "SOCKS5_URL")]
     pub socks5: Option<String>,
 
@@ -1022,6 +1024,14 @@ fn start_core(
     electrum: Option<&[String]>,
     socks5: Option<&str>,
 ) -> Result<Core, CoreError> {
+    // P4F-12: resolve `--socks5` once, up front — fail closed. With a
+    // proxy set, every connection (Electrum, services, P2P) goes through
+    // it, so a bad URL or an unresolvable proxy host is an error here,
+    // never a silent direct connection later.
+    let proxy = match socks5 {
+        Some(url) => Some(rl_core::socks5_addr(url)?),
+        None => None,
+    };
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
         network: network.chain(),
@@ -1035,8 +1045,10 @@ fn start_core(
     };
     let core = Core::start(cfg)?;
     if !endpoints.is_empty() {
+        // P4F-12: the broadcaster dials its peers through the proxy too.
         let broadcaster =
-            P2pBroadcaster::from_params(&Params::for_chain(network.chain()), endpoints.to_vec());
+            P2pBroadcaster::from_params(&Params::for_chain(network.chain()), endpoints.to_vec())
+                .with_socks5(proxy);
         set_broadcaster(Arc::new(RecordingBroadcaster::new(Arc::new(broadcaster))))?;
     }
     if live_side {

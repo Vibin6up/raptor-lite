@@ -124,20 +124,34 @@ impl TcpScanPeer {
     /// if it advertises [`NODE_BLOOM`]. `headers` supplies the height →
     /// block-hash index for the scan range starting at `start`.
     ///
-    /// Uses the default session read timeout (`READ_TIMEOUT`): a peer
-    /// that stops sending for longer than that is dropped with a
-    /// `read timeout` error.
+    /// Direct connection with the default session read timeout
+    /// (`READ_TIMEOUT`): a peer that stops sending for longer than that
+    /// is dropped with a `read timeout` error.
     pub fn connect(
         magic: [u8; 4],
         endpoint: Endpoint,
         headers: &dyn HeaderProvider,
         start: u64,
     ) -> Result<Self, PeerError> {
-        Self::connect_with(magic, endpoint, headers, start, READ_TIMEOUT)
+        Self::connect_proxied(magic, endpoint, headers, start, Proxy::None)
     }
 
-    /// [`connect`] with an explicit session read timeout instead of the
-    /// default.
+    /// [`connect`] routed through `proxy` (PLAN §5.3, P4F-12):
+    /// `Proxy::None` connects direct; `Proxy::Socks5` routes the
+    /// connection through the proxy — a proxy failure is a `PeerError`,
+    /// never a fallback to a direct connect (decision 2, fail closed).
+    /// Default session read timeout.
+    pub fn connect_proxied(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        headers: &dyn HeaderProvider,
+        start: u64,
+        proxy: Proxy,
+    ) -> Result<Self, PeerError> {
+        Self::connect_with(magic, endpoint, headers, start, READ_TIMEOUT, proxy)
+    }
+
+    /// [`TcpScanPeer::connect_proxied`] with an explicit session read timeout.
     ///
     /// The session is live while inbound bytes keep arriving: it ends
     /// with a `read timeout` error once the gap since the last inbound
@@ -150,6 +164,7 @@ impl TcpScanPeer {
         headers: &dyn HeaderProvider,
         start: u64,
         read_timeout: Duration,
+        proxy: Proxy,
     ) -> Result<Self, PeerError> {
         let name = format!("{endpoint}");
         let mut heights = BTreeMap::new();
@@ -176,7 +191,7 @@ impl TcpScanPeer {
         let (in_tx, inbound) = std::sync::mpsc::channel::<Inbound>();
         let worker = std::thread::Builder::new()
             .name(format!("scan-peer-{name}"))
-            .spawn(move || run_worker(magic, endpoint, out_rx, in_tx, read_timeout))
+            .spawn(move || run_worker(magic, endpoint, out_rx, in_tx, read_timeout, proxy))
             .map_err(|e| PeerError::Failed(format!("{name}: spawn worker: {e}")))?;
 
         let mut peer = Self {
@@ -241,6 +256,7 @@ fn run_worker(
     mut out_rx: tokio::sync::mpsc::Receiver<OutCmd>,
     in_tx: mpsc::Sender<Inbound>,
     read_timeout: Duration,
+    proxy: Proxy,
 ) {
     let report = |in_tx: &mpsc::Sender<Inbound>, msg: Inbound| {
         let _ = in_tx.send(msg);
@@ -257,16 +273,14 @@ fn run_worker(
     };
     runtime.block_on(async move {
         let name = format!("{endpoint}");
-        let t = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            connect(&endpoint, Proxy::None, CONNECT_TIMEOUT),
-        )
-        .await
-        {
-            Ok(Ok(t)) => t,
-            Ok(Err(e)) => return report(&in_tx, Inbound::Error(format!("connect: {e}"))),
-            Err(_) => return report(&in_tx, Inbound::Error("connect timeout".to_string())),
-        };
+        let t =
+            match tokio::time::timeout(CONNECT_TIMEOUT, connect(&endpoint, proxy, CONNECT_TIMEOUT))
+                .await
+            {
+                Ok(Ok(t)) => t,
+                Ok(Err(e)) => return report(&in_tx, Inbound::Error(format!("connect: {e}"))),
+                Err(_) => return report(&in_tx, Inbound::Error("connect timeout".to_string())),
+            };
         let mut hs = Handshake::new(t, HandshakeConfig::new(magic));
         let info = match hs.start(read_timeout).await {
             Ok(info) => info,
@@ -796,29 +810,31 @@ impl TcpScanPeer {
 /// single P2P session: `getdata` the genesis block (first 80 bytes = its
 /// header), then `getheaders` in 2,000-header pages until the node goes
 /// quiet (PLAN §5.4 fetch shape; see `crate::sync::fetch`).
+///
+/// `proxy` routes the connection (`Proxy::None` direct; a SOCKS5 failure
+/// is a `PeerError`, never a direct fallback — P4F-12 decision 2).
 pub fn fetch_headers(
     magic: [u8; 4],
     endpoint: Endpoint,
     genesis: Hash256,
+    proxy: Proxy,
 ) -> Result<Vec<BlockHeader>, PeerError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| PeerError::Failed(format!("tokio runtime: {e}")))?;
-    runtime.block_on(fetch_headers_async(magic, endpoint, genesis))
+    runtime.block_on(fetch_headers_async(magic, endpoint, genesis, proxy))
 }
 
 async fn fetch_headers_async(
     magic: [u8; 4],
     endpoint: Endpoint,
     genesis: Hash256,
+    proxy: Proxy,
 ) -> Result<Vec<BlockHeader>, PeerError> {
     let name = format!("{endpoint}");
-    let t = match tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        connect(&endpoint, Proxy::None, CONNECT_TIMEOUT),
-    )
-    .await
+    let t = match tokio::time::timeout(CONNECT_TIMEOUT, connect(&endpoint, proxy, CONNECT_TIMEOUT))
+        .await
     {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => return Err(PeerError::Failed(format!("{name}: connect: {e}"))),
@@ -956,6 +972,7 @@ mod tests {
     use rl_p2p::peer::handshake::PROTOCOL_VERSION;
     use rl_primitives::network::Params;
     use std::io::{Read, Write};
+    use std::sync::Arc;
 
     fn test_peer(rx: Receiver<Inbound>) -> TcpScanPeer {
         TcpScanPeer {
@@ -1139,8 +1156,9 @@ mod tests {
             host: "127.0.0.1".into(),
             port,
         };
-        let mut peer = TcpScanPeer::connect_with(magic, ep, &headers, 0, Duration::from_secs(2))
-            .expect("handshake with the silent peer");
+        let mut peer =
+            TcpScanPeer::connect_with(magic, ep, &headers, 0, Duration::from_secs(2), Proxy::None)
+                .expect("handshake with the silent peer");
 
         let t0 = Instant::now();
         let mut last_kick = t0;
@@ -1165,5 +1183,109 @@ mod tests {
         }
         drop(peer);
         peer_thread.join().unwrap();
+    }
+
+    /// P4F-12 (decision 2) fail closed: a scan peer dialed through a
+    /// SOCKS5 proxy that REFUSES the tunnel must fail — even though the
+    /// target peer sits on a directly reachable loopback address. The
+    /// peer's accept counter proves the direct fallback never happened:
+    /// a pre-fix `connect(.., Proxy::None)`-behaviour (or a proxy-failure
+    /// fallback) would show ≥1 accepted connection.
+    #[test]
+    fn proxied_connect_refused_tunnel_never_falls_back_to_direct() {
+        use std::net::SocketAddr;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let magic = Params::REGTEST.magic;
+
+        // The target peer: a plain listener counting every accepted
+        // connection (any direct fallback would accept here).
+        let peer_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer_port = peer_listener.local_addr().unwrap().port();
+        let peer_seen = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&peer_seen);
+        let peer_thread = std::thread::spawn(move || {
+            let _ = peer_listener.set_nonblocking(true);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match peer_listener.accept() {
+                    Ok((s, _)) => {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        drop(s);
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    _ => break,
+                }
+            }
+        });
+
+        // The SOCKS5 stub: no-auth greeting, one CONNECT, refused tunnel
+        // (reply code 1 — general SOCKS server failure).
+        let proxy_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr: SocketAddr = proxy_listener.local_addr().unwrap();
+        let proxy_thread = std::thread::spawn(move || {
+            let (mut s, _) = proxy_listener.accept().unwrap();
+            let mut g = [0u8; 3];
+            s.read_exact(&mut g).unwrap();
+            assert_eq!(g, [5, 1, 0], "SOCKS5 greeting");
+            s.write_all(&[5, 0]).unwrap();
+            let mut head = [0u8; 4];
+            s.read_exact(&mut head).unwrap();
+            assert_eq!((head[0], head[1]), (5, 1), "CONNECT request");
+            match head[3] {
+                1 => {
+                    let mut rest = [0u8; 6];
+                    s.read_exact(&mut rest).unwrap();
+                }
+                3 => {
+                    let mut lb = [0u8; 1];
+                    s.read_exact(&mut lb).unwrap();
+                    let len = lb[0] as usize;
+                    let mut buf = vec![0u8; len + 2];
+                    s.read_exact(&mut buf).unwrap();
+                }
+                other => panic!("unexpected atyp {other}"),
+            }
+            s.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        });
+
+        let mut headers = crate::scan::MemoryHeaders::new();
+        headers.push(BlockHeader {
+            version: 3,
+            prev_block: Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            time: 1,
+            bits: 0x1d00_ffff,
+            nonce: 0,
+        });
+        let ep = Endpoint {
+            host: "127.0.0.1".into(),
+            port: peer_port,
+        };
+
+        // Refused tunnel: a peer error from the connect phase (the
+        // handshake was never started — no services check, no NODE_BLOOM).
+        let err = TcpScanPeer::connect_proxied(magic, ep, &headers, 0, Proxy::Socks5(proxy_addr))
+            .unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("connect"),
+            "expected a connect-phase error, got: {msg}"
+        );
+
+        // The proxy saw the CONNECT ...
+        proxy_thread.join().unwrap();
+        // ... and the directly reachable peer never did.
+        peer_thread.join().unwrap();
+        assert_eq!(
+            peer_seen.load(Ordering::SeqCst),
+            0,
+            "a direct fallback reached the peer"
+        );
     }
 }

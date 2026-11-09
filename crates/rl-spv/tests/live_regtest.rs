@@ -635,7 +635,7 @@ fn live_phases_regtest() {
         .map(|n| ("127.0.0.1".to_string(), n.p2p_port))
         .collect();
 
-    let net = LiveNet::new(Chain::Regtest, &dir, endpoints)
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints, None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
 
     // ---- 1. headers reach the node's tip --------------------------------
@@ -913,7 +913,7 @@ fn live_reorg_across_restart() {
         .unwrap_or_else(|| panic!("no wallet node (0) in env"));
 
     // ---- 1. sync to the harness tip (full mode) -------------------------
-    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone(), None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
     let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
     assert!(tip1.forked_at.is_none(), "a first sync has no fork");
@@ -993,7 +993,7 @@ fn live_reorg_across_restart() {
     // the unanimous votes (≥2) follow it: truncate the store, set
     // forked_at.
     drop(net);
-    let net2 = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+    let net2 = LiveNet::new(Chain::Regtest, &dir, endpoints.clone(), None)
         .unwrap_or_else(|e| panic!("LiveNet::new (restart): {e}"));
     let tip3 = net2
         .headers()
@@ -1030,7 +1030,7 @@ fn live_reorg_across_restart() {
         String::from_utf8_lossy(&o.stderr)
     );
     drop(net2);
-    let net3 = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+    let net3 = LiveNet::new(Chain::Regtest, &dir, endpoints.clone(), None)
         .unwrap_or_else(|e| panic!("LiveNet::new (restart 2): {e}"));
     let tip4 = net3
         .headers()
@@ -1095,7 +1095,7 @@ fn fork_follow_requires_verified_more_work() {
         .unwrap_or_else(|| panic!("no node (1) in env"));
 
     // ---- 1. sync to the harness tip (full mode) -------------------------
-    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone(), None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
     let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
     assert!(tip1.forked_at.is_none(), "a first sync has no fork");
@@ -1321,7 +1321,7 @@ fn live_mempool_full_mode() {
         "need ≥2 smartnode endpoints: {endpoints:?}"
     );
     let dir = fresh_dir();
-    let net = LiveNet::new(Chain::Regtest, &dir, endpoints)
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints, None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
 
     // Headers to the tip + the spork phase (stores spork 2's CURRENT
@@ -1436,7 +1436,7 @@ fn live_mempool_mode_mainnet() {
         "need ≥2 smartnode endpoints: {endpoints:?}"
     );
     let dir = fresh_dir();
-    let net = LiveNet::new(Chain::Regtest, &dir, endpoints)
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints, None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
     let tip = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
     // Spork phase stores spork 2's CURRENT (off) state: the watcher runs
@@ -1524,7 +1524,7 @@ fn liar_announcing_tip_plus_100_keeps_steady_state() {
         .collect();
 
     // Phase 1: the honest harness cluster — sync to the real tip.
-    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone(), None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
     let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
     assert_eq!(tip1.height, node_tip, "phase 1 syncs to the node tip");
@@ -1542,7 +1542,7 @@ fn liar_announcing_tip_plus_100_keeps_steady_state() {
     );
     let mut eps = endpoints;
     eps.push(liar.addr.clone());
-    let net2 = LiveNet::new(Chain::Regtest, &dir, eps)
+    let net2 = LiveNet::new(Chain::Regtest, &dir, eps, None)
         .unwrap_or_else(|e| panic!("LiveNet::new (liar): {e}"));
     let dat_len = || {
         std::fs::metadata(dir.join("headers.dat"))
@@ -1580,7 +1580,7 @@ fn the_pass_deadline_fires_after_one_pass() {
     let dir = fresh_dir();
     let peer = ScriptedPeer::new(500, Duration::from_millis(300));
     let addr = peer.addr.clone();
-    let net = LiveNet::new(Chain::Regtest, &dir, [addr].to_vec())
+    let net = LiveNet::new(Chain::Regtest, &dir, [addr].to_vec(), None)
         .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
         .with_headers_deadline(Duration::from_millis(100));
     let t0 = Instant::now();
@@ -1620,9 +1620,14 @@ fn a_quiet_round_opens_one_connection_per_peer() {
     // default deadline. The deadline cuts the single reused pass short
     // (the deadline test's pattern): the handshake count stays the
     // assertion, the result immaterial.
-    let net = LiveNet::new(Chain::Regtest, &dir, vec![a.addr.clone(), b.addr.clone()])
-        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
-        .with_headers_deadline(Duration::from_millis(150));
+    let net = LiveNet::new(
+        Chain::Regtest,
+        &dir,
+        vec![a.addr.clone(), b.addr.clone()],
+        None,
+    )
+    .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
+    .with_headers_deadline(Duration::from_millis(150));
 
     // Round 1: the probe (one handshake per peer), then the pass —
     // reused, not re-dialed.
@@ -1681,9 +1686,14 @@ fn a_header_pass_reuses_a_fresh_tip_probe() {
     // Same hermetic deadline as the sibling test: the peers serve no
     // base header, so each pass is cut short instead of retrying peer
     // after peer (a fresh dial per retry pass).
-    let net = LiveNet::new(Chain::Regtest, &dir, vec![a.addr.clone(), b.addr.clone()])
-        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
-        .with_headers_deadline(Duration::from_millis(150));
+    let net = LiveNet::new(
+        Chain::Regtest,
+        &dir,
+        vec![a.addr.clone(), b.addr.clone()],
+        None,
+    )
+    .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
+    .with_headers_deadline(Duration::from_millis(150));
 
     assert_eq!(net.peer_tips().unwrap(), Some(0));
     // As in the sibling test: the peers serve nothing, so each pass
