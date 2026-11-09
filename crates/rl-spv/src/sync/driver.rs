@@ -55,12 +55,17 @@
 //! run requeues the stored headers above the mark (its step 3b) and the
 //! mark advances.
 //!
-//! **Tip-height semantics** (operator note 2026-10-29): `SyncContext.tip_height`
-//! is the best-known *network* height — the consensus height once tip
-//! agreement reaches consensus, otherwise the *lowest* announced height.
-//! Erring low only costs speed; erring high would let the real last 720
-//! headers skip the synchronous check before "synced". The local store's tip
-//! is never passed to the policy.
+//! **Tip-height semantics** (operator note 2026-10-29; Michael's 11-08
+//! decision): `SyncContext.tip_height` is the best-known *network* height —
+//! the consensus height once tip agreement reaches consensus, otherwise
+//! the *lower quartile* of the per-peer announced heights (ascending, one
+//! entry per peer, index `(n − 1) / 4` — n ≤ 4 keeps the lowest) capped by
+//! the run's quorum target. A quarter of the peers may lag or announce 0
+//! without collapsing the window. Erring low only costs speed; erring high
+//! would let the real last 720 headers skip the synchronous check before
+//! "synced" — and the quartile reaches above the real tip only when more
+//! than three quarters of the connected peers announce it. The local
+//! store's tip is never passed to the policy.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -501,14 +506,33 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         })
     }
 
-    /// Best-known network height (operator note 2026-10-29): the consensus
-    /// height if tip agreement reached one, otherwise the lowest announced
-    /// height. Never the local store tip.
+    /// Best-known network height (operator note 2026-10-29; Michael's
+    /// 11-08 decision): the consensus height if tip agreement reached one,
+    /// otherwise the **lower quartile** of the per-peer announced heights —
+    /// sorted ascending, one entry per peer (not per distinct height),
+    /// index `(n − 1) / 4`; n ≤ 4 gives the lowest, as before — capped by
+    /// the run's quorum target (`decision.target`). Never the local store
+    /// tip.
+    ///
+    /// A quarter of the peers may lag (or announce 0) without collapsing
+    /// the window: with 17 peers up to four laggards keep the honest
+    /// height, five drag it to theirs. Erring low only costs speed;
+    /// erring high would let the real last 720 headers skip the
+    /// synchronous gate — and the quartile sits above the real tip only
+    /// when more than three quarters of the connected peers announce
+    /// above it.
     fn net_tip(decision: &TipDecision, tips: &[PeerTip], fallback: u64) -> u64 {
         if let Some(c) = decision.consensus {
             return c;
         }
-        tips.iter().map(|t| t.height).min().unwrap_or(fallback)
+        let mut heights: Vec<u64> = tips.iter().map(|t| t.height).collect();
+        heights.sort_unstable();
+        let quartile = if heights.is_empty() {
+            fallback // no tips: the fallback, unchanged
+        } else {
+            heights[(heights.len() - 1) / 4]
+        };
+        quartile.min(decision.target)
     }
 
     /// The display-order hash of the top stored header (the `getheaders`
@@ -1396,4 +1420,164 @@ impl<F: SegmentFetcher> SyncDriver<F> {
 /// cross-checks).
 fn cp_row_hash(cps: &[Checkpoint], height: u64) -> Option<BlockHash> {
     cps.iter().find(|c| c.height == height).map(|c| c.hash)
+}
+
+#[cfg(test)]
+mod tests {
+    //! P4F-20: `net_tip` keys the PoW window off the **lower quartile** of
+    //! the per-peer announced heights (Michael's 11-08 decision) — sorted
+    //! ascending, one entry per peer, index `(n − 1) / 4` (n ≤ 4 keeps the
+    //! lowest, as before), capped by the run's quorum target; a consensus
+    //! height, when present, still wins. These fail on the pre-fix tree
+    //! (lowest announced height) wherever the rule changes: one laggard,
+    //! four laggards, the > 3/4-ahead boundary, and consensus.
+
+    use super::*;
+
+    /// The honest tip the majority of the peers announce.
+    const T: u64 = 1_000_000;
+    /// A realistic laggard height (50 behind the honest tip).
+    const LAG: u64 = T - 50;
+    /// A peer announcing 0 (at genesis).
+    const ZERO: u64 = 0;
+    /// Catch-up local tip, far below the announced heights: no eligible
+    /// tips, so `decide` reaches no consensus (the runs this rule serves).
+    const COLD_LOCAL: u64 = T - 1000;
+
+    fn peer(host: &str, height: u64) -> PeerTip {
+        PeerTip {
+            endpoint: Endpoint {
+                host: host.to_string(),
+                port: 10226,
+            },
+            height,
+        }
+    }
+
+    /// `count` peers at `height`, each in its own /16 (`{base+i}.1.0.1`).
+    fn distinct_16s(height: u64, base: u8, count: usize) -> Vec<PeerTip> {
+        (0..count)
+            .map(|i| peer(&format!("{}.1.0.1", base + i as u8), height))
+            .collect()
+    }
+
+    /// `count` peers at `height`, all inside ONE /16 (99.0.x) — no quorum
+    /// can form at that height.
+    fn one_16(height: u64, count: usize) -> Vec<PeerTip> {
+        (1..=count)
+            .map(|i| peer(&format!("99.0.0.{i}"), height))
+            .collect()
+    }
+
+    fn decide(tips: &[PeerTip], local: u64) -> TipDecision {
+        TipAgreement::default().decide(tips, local)
+    }
+
+    fn net_tip(tips: &[PeerTip], local: u64) -> u64 {
+        let d = decide(tips, local);
+        assert!(d.consensus.is_none(), "test expects no consensus");
+        SyncDriver::<TcpSegmentFetcher>::net_tip(&d, tips, local)
+    }
+
+    #[test]
+    fn one_laggard_keeps_the_honest_tip() {
+        // 17 peers: sixteen at T, one announcing 0. Index 4 of 17 is T —
+        // the laggard no longer collapses the window (11-08 19:13 mainnet
+        // run: 67 s, every batch through the synchronous gate).
+        let mut tips = distinct_16s(T, 10, 16);
+        tips.push(peer("1.1.0.1", ZERO));
+        assert_eq!(net_tip(&tips, COLD_LOCAL), T);
+    }
+
+    #[test]
+    fn four_laggards_keep_the_honest_tip() {
+        // 17 peers: thirteen at T, four at 0. Index 4 of 17 is the first
+        // T — a quarter of the peers may lag without slowing the sync.
+        let mut tips = distinct_16s(T, 10, 13);
+        for h in ["1.1.0.1", "2.1.0.1", "3.1.0.1", "4.1.0.1"] {
+            tips.push(peer(h, ZERO));
+        }
+        assert_eq!(net_tip(&tips, COLD_LOCAL), T);
+    }
+
+    #[test]
+    fn five_laggards_drag_the_window_to_themselves() {
+        // 17 peers: twelve at T, five at LAG. Index 4 of 17 is a laggard —
+        // erring low only costs speed, so the window follows them.
+        let mut tips = distinct_16s(T, 10, 12);
+        for h in ["1.1.0.1", "2.1.0.1", "3.1.0.1", "4.1.0.1", "5.1.0.1"] {
+            tips.push(peer(h, LAG));
+        }
+        assert_eq!(net_tip(&tips, COLD_LOCAL), LAG);
+    }
+
+    #[test]
+    fn ahead_majority_below_three_quarters_does_not_inflate() {
+        // 17 peers: five at T, twelve at T + 1000. Index 4 of 17 is T —
+        // the honest tip stands while fewer than three quarters announce
+        // above it (the old lowest-tip rule already stood here).
+        let mut tips = distinct_16s(T, 10, 5);
+        tips.extend(distinct_16s(T + 1000, 20, 12));
+        assert_eq!(net_tip(&tips, COLD_LOCAL), T);
+    }
+
+    #[test]
+    fn more_than_three_quarters_ahead_keys_the_window_high() {
+        // Documented boundary (P4F-20): 17 peers, four at T and thirteen
+        // at T + 1000 — more than three quarters above the real tip, on
+        // distinct /16s so their height is also the quorum target. Index
+        // 4 of 17 is T + 1000: erring high lets the real last 720 skip the
+        // synchronous gate, but only at that level of agreement.
+        let mut tips = distinct_16s(T, 10, 4);
+        tips.extend(distinct_16s(T + 1000, 20, 13));
+        assert_eq!(net_tip(&tips, COLD_LOCAL), T + 1000);
+    }
+
+    #[test]
+    fn quartile_capped_at_the_quorum_target() {
+        // Same shape as the boundary above, but all thirteen ahead peers
+        // sit in ONE /16: their height is not quorum-backed, so the target
+        // stays at T and caps the quartile. The window never keys above
+        // the run's quorum target.
+        let mut tips = distinct_16s(T, 10, 4);
+        tips.extend(one_16(T + 1000, 13));
+        assert_eq!(net_tip(&tips, COLD_LOCAL), T);
+    }
+
+    #[test]
+    fn consensus_height_wins_over_the_quartile() {
+        // Local tip at T (caught up): sixteen eligible peers on distinct
+        // /16s within the ±2 band plus one stale peer 10 behind → synced,
+        // consensus Some(T). The quartile path is bypassed entirely.
+        let mut tips = distinct_16s(T, 10, 16);
+        tips.push(peer("1.1.0.1", T - 10));
+        let d = decide(&tips, T);
+        assert_eq!(d.consensus, Some(T), "precondition: consensus reached");
+        assert_eq!(SyncDriver::<TcpSegmentFetcher>::net_tip(&d, &tips, T), T);
+    }
+
+    #[test]
+    fn no_tips_use_the_fallback() {
+        // Nothing announced: the fallback, unchanged. (The cap cannot
+        // bind: when nothing was announced `decide` targets the caller's
+        // own tip — the same value the driver passes as the fallback.
+        // `TipDecision` is built directly because `decide` itself
+        // overflows on an empty tip list — tip_agreement.rs:142 — which
+        // this card does not touch.)
+        let tips: Vec<PeerTip> = Vec::new();
+        let d = TipDecision {
+            target: T,
+            ..Default::default()
+        };
+        assert_eq!(SyncDriver::<TcpSegmentFetcher>::net_tip(&d, &tips, T), T);
+    }
+
+    #[test]
+    fn four_or_fewer_peers_keep_the_lowest() {
+        // n ≤ 4: index `(n − 1) / 4` is 0 — the lowest announced height,
+        // exactly as before the fix.
+        let mut tips = distinct_16s(T, 10, 3);
+        tips.push(peer("1.1.0.1", ZERO));
+        assert_eq!(net_tip(&tips, COLD_LOCAL), ZERO);
+    }
 }
