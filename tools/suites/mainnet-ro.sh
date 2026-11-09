@@ -1242,7 +1242,11 @@ section_fast_restore() {
     # restored wallet persisted must agree with the scan's
     # consumed-outpoint set (`details.utxos_consumed`). Read-only sqlite
     # via python3 (the runner hosts have no sqlite3 CLI).
-    FR_DB="$FR_DIR/mainnet/wallets/main.sqlite"
+    # P4F-17-F1 (F3): the data-dir layout is <data>/main/wallets/<name>.sqlite
+    # (Chain::Mainnet.name() is "main"; the default wallet name is "main" —
+    # mainnet-spend.sh uses the same path). "mainnet" was never a real
+    # directory, so the check skipped on every live run.
+    FR_DB="$FR_DIR/main/wallets/main.sqlite"
     FR_UTXO_BAD=0
     FR_UTXO_OUT=""
     if [ -f "$FR_DB" ]; then
@@ -1262,19 +1266,40 @@ with open(birth) as f:
     rep = json.load(f)
 consumed = {(c["txid"], int(c["n"]))
             for c in rep.get("details", {}).get("utxos_consumed", [])}
+hidden = {c["txid"] for c in rep.get("details", {}).get("hidden_expected", [])}
 bad = 0
+n = 0
+n_hidden = 0
 for txid_b, vout, spent_b in con.execute("SELECT txid, vout, spent_by_txid FROM utxos"):
     txid = bytes(reversed(txid_b)).hex()  # stored (internal) order -> display
     wallet_spent = spent_b is not None
     ref_spent = (txid, vout) in consumed
+    n += 1
+    if wallet_spent and not ref_spent and spent_b is not None:
+        # Spent by a tx the P2P bloom scan structurally cannot deliver
+        # (hidden type-7, P4-A1-F1): the fast restore covers it, so the
+        # wallet's spent flag is correct and the scan's blindness is
+        # expected — not a disagreement (P4F-17-F1, live run 11-09).
+        if bytes(reversed(spent_b)).hex() in hidden:
+            n_hidden += 1
+            continue
     if wallet_spent != ref_spent:
         bad += 1
         print(f"    utxo {txid}:{vout} wallet={'spent' if wallet_spent else 'unspent'} scan={'spent' if ref_spent else 'unspent'}")
-sys.exit(1 if bad else 0)
+if bad:
+    sys.exit(1)
+if n_hidden:
+    print(f"{n_hidden} utxo row(s) spent by a hidden-type tx (structurally invisible to the P2P scan) — expected, not a disagreement")
+print(f"{n} utxo row(s) checked against the scan consumed set")
+sys.exit(0)
 PYUTXO
         ); then
             FR_UTXO_BAD=1
             FR_OK=0
+        else
+            # The check ran (db present at the real layout): one line so a
+            # live run shows the spent-state pillar was exercised.
+            printf '%s: fast_restore: utxo spent-state — %s\n' "$SUITE" "$FR_UTXO_OUT"
         fi
     else
         printf '%s: fast_restore: utxo spent-state — noted: no wallet db at %s (stub run); check skipped\n' "$SUITE" "$FR_DB"
@@ -1412,6 +1437,10 @@ section_asset_resolve() {
 # 2 bloom FPs -> a 3-txid reference set, from 1,464,000). P4F-17: the
 # stub restore also persists a throwaway wallet db so the per-utxo
 # spent-state check runs; STUB_UTXOS_SPENT marks rows as spent.
+# P4F-17-F1: the stub persists under main/wallets (the real
+# Chain::Mainnet layout the section reads), case 13 pins the
+# set-gated verdict with an equal-count substitution, and case 14
+# pins the spent-by-hidden-tx expectation the live run found.
 
 selftest_fast_restore() {
     if ! command -v python3 >/dev/null 2>&1; then
@@ -1446,6 +1475,10 @@ selftest_fast_restore() {
         "$SA" "$SB" "$SC" "$SD" > "$ST/hist4.json"
     printf '{"ok":true,"transactions":[{"txid":"%s","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"%s","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"%s","height":1464300,"timestamp":0,"status":"confirmed","net_sats":700000},{"txid":"%s","height":1464500,"timestamp":0,"status":"confirmed","net_sats":-100}]}' \
         "$SA" "$SB" "$SC" "$SH" > "$ST/hist_hidden.json"
+    # P4F-17-F1 (F1): the equal-count substitution — SA, SB kept, SC
+    # replaced by SD (same 3 rows, same net total as hist.json's 1000000).
+    printf '{"ok":true,"transactions":[{"txid":"%s","height":1464100,"timestamp":0,"status":"confirmed","net_sats":100},{"txid":"%s","height":1464200,"timestamp":0,"status":"confirmed","net_sats":200},{"txid":"%s","height":1464300,"timestamp":0,"status":"confirmed","net_sats":999700}]}' \
+        "$SA" "$SB" "$SD" > "$ST/hist_sub.json"
 
     cat > "$ST/rl-cli" <<'STUB'
 #!/usr/bin/env python3
@@ -1467,7 +1500,10 @@ if "restore" in a:
     print(json.dumps({"ok": True, "name": "main", "warnings": []}))
     if "--data-dir" in a:
         dd = a[a.index("--data-dir") + 1]
-        wallets = os.path.join(dd, "mainnet", "wallets")
+        # P4F-17-F1 (F3): the real mainnet layout is <data>/main/wallets/
+        # <name>.sqlite (Chain::Mainnet.name() == "main"); the stub mirrors
+        # the section's FR_DB, which reads the same path.
+        wallets = os.path.join(dd, "main", "wallets")
         os.makedirs(wallets, exist_ok=True)
         con = sqlite3.connect(os.path.join(wallets, "main.sqlite"))
         con.execute("CREATE TABLE IF NOT EXISTS utxos ("
@@ -1478,6 +1514,14 @@ if "restore" in a:
         for tok in os.environ.get("STUB_UTXOS_SPENT", "").split():
             t, _, n = tok.partition(":")
             spent.add((t, int(n or 0)))
+        # P4F-17-F1: "OUTTX:N:HIDDENTX" — outpoint OUTTX:N is spent by the
+        # hidden-type tx HIDDENTX (the spent_by_txid blob carries its real
+        # txid, stored/internal byte order).
+        hidden_spent = {}
+        for tok in os.environ.get("STUB_HIDDEN_SPENT", "").split():
+            o, _, rest = tok.partition(":")
+            v, _, h = rest.partition(":")
+            hidden_spent[(o, int(v or 0))] = h
         hist_file = os.environ.get("STUB_HIST_FILE")
         if hist_file and os.path.exists(hist_file):
             with open(hist_file) as hf:
@@ -1486,7 +1530,11 @@ if "restore" in a:
                     if len(txid) != 64:
                         continue
                     blob = bytes.fromhex(txid)[::-1]  # stored/internal order
-                    if (txid, 0) in spent:
+                    if (txid, 0) in hidden_spent:
+                        spender = bytes.fromhex(hidden_spent[(txid, 0)])[::-1]
+                        con.execute("INSERT INTO utxos VALUES (?, 0, ?)",
+                                    (blob, spender))
+                    elif (txid, 0) in spent:
                         con.execute("INSERT INTO utxos VALUES (?, 0, ?)",
                                     (blob, b"\x01" * 32))
                     else:
@@ -1518,10 +1566,11 @@ STUB
     STUB_BAL_SATS=1000000
     STUB_RESTORE_MS=0
     STUB_RESTORE_EXIT=0
-    export STUB_HIST_FILE STUB_BAL_SATS STUB_RESTORE_MS STUB_RESTORE_EXIT STUB_UTXOS_SPENT
+    export STUB_HIST_FILE STUB_BAL_SATS STUB_RESTORE_MS STUB_RESTORE_EXIT STUB_UTXOS_SPENT STUB_HIDDEN_SPENT
 
     FR_FAILS=0
     STUB_UTXOS_SPENT=""
+    STUB_HIDDEN_SPENT=""
     st_ok() {
         # $1 = case name, $2 = actual rc, $3 = expected rc, $4 = grep
         # pattern (empty = none), $5 = output file
@@ -1667,11 +1716,52 @@ STUB
     section_fast_restore > "$FR_WORK/out" 2>&1
     st_ok "utxo spent state (mismatch) -> FAIL" "$?" 1 'utxo spent-state disagreements' "$FR_WORK/out"
 
+    # 13. txid-set substitution at EQUAL counts (finding 034's exact case,
+    #     P4F-17-F1 F1): history {SA, SB, SD} vs reference {SA, SB, SC} —
+    #     3 history rows vs 3 ref txids, equal balance. A regression to the
+    #     old count comparison passes this; only the set diff names SD as
+    #     extra and SC as missing. Case 8 fails under both oracles; this
+    #     one fails only under the set oracle, so the set-gated verdict is
+    #     pinned.
+    FR_WORK="$ST/c13"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist_sub.json" "$FR_WORK/"
+    STUB_HIST_FILE="$FR_WORK/hist_sub.json"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "txid-set substitution (equal counts) -> FAIL" "$?" 1 'extra in the restore' "$FR_WORK/out"
+    if ! grep -A1 -- 'extra in the restore' "$FR_WORK/out" | grep -q "$SD"; then
+        printf '%s: selftest: FAIL — substitution: SD not named as extra in the restore\n' "$SUITE" >&2
+        FR_FAILS=$(( FR_FAILS + 1 ))
+    fi
+    if ! grep -A1 -- 'missing from the restore' "$FR_WORK/out" | grep -q "$SC"; then
+        printf '%s: selftest: FAIL — substitution: SC not named as missing from the restore\n' "$SUITE" >&2
+        FR_FAILS=$(( FR_FAILS + 1 ))
+    fi
+    STUB_HIST_FILE="$ST/hist.json"
+
+    # 14. per-utxo spent state via a HIDDEN-type tx (P4F-17-F1, live run
+    #     11-09 found the real case): the wallet marks SA:0 spent by SH
+    #     (the hidden txid in birth_hidden's reference set); the P2P scan
+    #     structurally cannot deliver type-7, so SA:0 is NOT in
+    #     utxos_consumed — expected divergence, PASS. A regression treating
+    #     every wallet-spent/scan-unconsumed row as a disagreement would
+    #     FAIL this case.
+    FR_WORK="$ST/c14"
+    mkdir -p "$FR_WORK"
+    cp "$ST/watch-report.json" "$FR_WORK/"
+    cp "$ST/birth_hidden.json" "$FR_WORK/birth.out"
+    cp "$ST/hist_hidden.json" "$FR_WORK/hist.json"
+    STUB_HIST_FILE="$FR_WORK/hist.json"
+    STUB_HIDDEN_SPENT="$SA:0:$SH"
+    section_fast_restore > "$FR_WORK/out" 2>&1
+    st_ok "utxo spent by hidden tx (expected) -> PASS" "$?" 0 'hidden-type tx' "$FR_WORK/out"
+    STUB_HIDDEN_SPENT=""
+
     if [ "$FR_FAILS" -gt 0 ]; then
         printf '%s: selftest: FAIL — %s check(s) failed\n' "$SUITE" "$FR_FAILS" >&2
         return 1
     fi
-    printf '%s: selftest: PASS — fast_restore section (12 cases: match, balance disagreement, txid-set extra, hidden-tx set (match + missing), utxo spent state (match + mismatch), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
+    printf '%s: selftest: PASS — fast_restore section (14 cases: match, balance disagreement, txid-set extra, txid-set substitution (equal counts), hidden-tx set (match + missing), utxo spent state (match + mismatch + spent-by-hidden), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
     return 0
 }
 
