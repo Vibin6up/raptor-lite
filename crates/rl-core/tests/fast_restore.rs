@@ -40,7 +40,7 @@ use rl_core::spv::{
 };
 use rl_core::{Address, Chain, Params};
 use rl_electrum::scripthash_of_script;
-use rl_primitives::block::BlockHeader;
+use rl_primitives::block::{Block, BlockHeader};
 use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::merkle_root;
@@ -822,8 +822,10 @@ fn scanned_height(db: &Path) -> Option<String> {
 
 /// Full startup of `side`/`wallet` (regtest) against a fresh wallet db
 /// and a chain dir holding the scenario headers; `electrum` opts into the
-/// fast path. Returns `(scan_calls, bus events, wallet dir, db path)`.
-fn run_runtime(
+/// fast path. Returns `(scan_calls, bus events, wallet dir, db path,
+/// runtime)` — the runtime stays for the lag tests' catch-up pass
+/// (P4F-6-F1).
+fn run_runtime_keep(
     tag: &str,
     sc: &Scenario,
     side: Arc<FakeSide>,
@@ -831,7 +833,7 @@ fn run_runtime(
     settings: &[(&str, &str)],
     electrum: Option<ElectrumConfig>,
     addresses: &[Hash160],
-) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf) {
+) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf, SpvRuntime) {
     let (dir, db) = make_wallet_db(tag, settings);
     let chain_dir = make_chain_dir(sc);
     let ledger = Ledger::open(dir.join("wallet.sqlite"), Params::REGTEST).unwrap();
@@ -854,7 +856,22 @@ fn run_runtime(
     }
     rt.startup(&wallet).unwrap();
     let calls = side.scan_calls();
-    (calls, drain_events(&mut rx), dir, db)
+    (calls, drain_events(&mut rx), dir, db, rt)
+}
+
+/// [`run_runtime_keep`] without the runtime (the pre-P4F-6-F1 shape).
+fn run_runtime(
+    tag: &str,
+    sc: &Scenario,
+    side: Arc<FakeSide>,
+    wallet: ScriptedWallet,
+    settings: &[(&str, &str)],
+    electrum: Option<ElectrumConfig>,
+    addresses: &[Hash160],
+) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf) {
+    let (calls, events, dir, db, _rt) =
+        run_runtime_keep(tag, sc, side, wallet, settings, electrum, addresses);
+    (calls, events, dir, db)
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,6 +1199,10 @@ fn scanned_height_set_skips_the_fast_path() {
 /// runs fully proven without a P2P fallback. Before P4F-6 such a server
 /// answered `block.header(our tip)` with a JSON-RPC error and the whole
 /// exchange aborted for no reason.
+///
+/// P4F-6-F1 (card test: lag 1, no payment above the server's tip): the
+/// RESUME POINT is the server's tip — the block above it stays for the
+/// full-block catch-up / next scan — and the restore is kept.
 #[test]
 fn lagging_server_within_two_blocks_restores() {
     let sc = scenario();
@@ -1240,6 +1261,238 @@ fn lagging_server_within_two_blocks_restores() {
     );
     assert_eq!(fe.history_requests().len(), 2);
     assert_eq!(utxo_rows(&db).len(), 2);
+    // P4F-6-F1: the resume point is the SERVER'S tip — the block above
+    // it (our tip) stays for the full-block catch-up / next scan.
+    assert_eq!(scanned_height(&db), Some("10".to_string()));
+}
+
+/// REVIEW REPRO (P4F-6-R finding 1): the decision recorded in
+/// `electrum_tip_check`'s doc comment (spv.rs) is "a tip within 2 blocks of
+/// ours is accepted" / "a server 2+ blocks behind us — a disagreement"
+/// (finding 013's proposal: accept when within 2, else TipMismatch). This
+/// test pins the REJECT side: a server 3 blocks behind (on our chain) must
+/// be a tip mismatch -> P2P fallback, not a kept partial restore. As
+/// written on 6ac2781c it FAILS: the Greater branch accepts any lag whose
+/// hash matches a stored header, so the restore is kept with no P2P pass.
+#[test]
+fn stale_server_beyond_two_blocks_is_a_tip_mismatch() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // The server is THREE blocks behind us — beyond the documented
+    // 2-block window. Its served entries all sit below its tip and prove,
+    // but per the decision this server must be a tip mismatch, and the
+    // restore must come from the P2P fallback (its history above its own
+    // tip is invisible to it).
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP - 3;
+    st.server_tip_header_hex = header_hex(&sc.blocks[(TIP - 3) as usize]);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, _db) = run_runtime(
+        "f6-stale3",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        !calls.is_empty(),
+        "a server 3+ blocks behind must be a tip mismatch (P2P fallback), \
+         not a kept partial restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events)
+            .iter()
+            .any(|w| w.contains("mismatch")),
+        "the disagreement must name the tip mismatch: {:?}",
+        disagreements(&events)
+    );
+}
+
+/// P4F-6-F1 decision 2 (card test): a server TWO blocks behind is
+/// accepted, but its history has no entries above ITS tip — a payment to
+/// a watched address in block TIP-1 is invisible to it. The resume point
+/// is the server's tip, the kept catch-up span is exactly the lag blocks,
+/// and the wallet ends with the payment: this session's full-block pass
+/// plans the lag blocks, and the next session's scan (resuming at the
+/// server's tip) books the payment.
+#[test]
+fn lagging_server_payment_above_its_tip_is_not_lost() {
+    let sc0 = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    // The lag payment: a normal payment to watched address `a` in block
+    // TIP-1 (one block above the server's tip) — block TIP-1's tx list
+    // gains it and its header's merkle root follows.
+    let lag_pay = pay_tx(&a, 77);
+    let txs_lag = vec![pay_tx(&addr(9), 10 + (TIP - 1) as u8), lag_pay.clone()];
+    let txids_lag: Vec<Hash256> = txs_lag.iter().map(RawTx::txid).collect();
+    let mut h_lag = sc0.blocks[(TIP - 1) as usize];
+    h_lag.merkle_root = merkle_root(&txids_lag);
+    // The next block links the new hash (the chain dir rejects a broken
+    // link).
+    let mut h_tip = sc0.blocks[TIP as usize];
+    h_tip.prev_block = h_lag.hash();
+    let mut sc = sc0;
+    sc.blocks[(TIP - 1) as usize] = h_lag;
+    sc.blocks[TIP as usize] = h_tip;
+    sc.block_txids[(TIP - 1) as usize] = txids_lag;
+
+    // The server's tables hold only entries at or below ITS tip (TIP-2)
+    // — the lag payment is invisible to it.
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP - 2;
+    st.server_tip_header_hex = header_hex(&sc.blocks[(TIP - 2) as usize]);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    side.queue_payment(lag_pay.clone(), TIP - 1);
+    let (calls, events, _dir, db, mut rt) = run_runtime_keep(
+        "f6f1-lag2",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    // Kept: no fallback, no disagreement, the entries at/below the
+    // server's tip landed.
+    assert!(
+        calls.is_empty(),
+        "a server two blocks behind still serves the restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "no disagreement for a 2-block-lagging server: {:?}",
+        disagreements(&events)
+    );
+    assert_eq!(
+        utxo_rows(&db).len(),
+        2,
+        "the entries at/below its tip landed (the lag payment is not yet)"
+    );
+    assert_eq!(
+        scanned_height(&db),
+        Some("9".to_string()),
+        "the resume point is the server's tip"
+    );
+
+    // The kept catch-up span is exactly the lag blocks: the plan asks for
+    // the full blocks TIP-1 and TIP — the normal tail of (9, TIP].
+    let plan = rt.plan_hidden_catchup().unwrap();
+    let mut planned: Vec<u64> = plan.heights.iter().map(|(h, _)| *h).collect();
+    planned.sort();
+    assert_eq!(
+        planned,
+        vec![TIP - 1, TIP],
+        "the lag span is the catch-up tail: {:?}",
+        plan.heights
+    );
+
+    // Drive the pass: serve both full blocks. The lag payment is a
+    // normal-type tx — the hidden-tx path skips those by design (the
+    // filtered scan covers them); it must land via the resumed scan.
+    let b_lag = Block {
+        header: sc.blocks[(TIP - 1) as usize],
+        transactions: txs_lag.clone(),
+    };
+    let b_tip = Block {
+        header: sc.blocks[TIP as usize],
+        transactions: vec![
+            pay_tx(&addr(9), 10 + TIP as u8),
+            pay_tx(&addr(9), 100 + TIP as u8),
+        ],
+    };
+    let fetched = vec![
+        (TIP - 1, sc.blocks[(TIP - 1) as usize].hash(), Some(b_lag)),
+        (TIP, sc.blocks[TIP as usize].hash(), Some(b_tip)),
+    ];
+    let booked = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        booked, 0,
+        "a normal-type tx in a lag block is the filtered scan's job, not the hidden-tx pass'"
+    );
+
+    // Session 2 reuses session 1's wallet db: the scan resumes at the
+    // server's tip and books the payment — the wallet ends with it.
+    let side2 = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side2.queue_payment(lag_pay.clone(), TIP - 1);
+    let chain_dir2 = make_chain_dir(&sc);
+    let ledger2 = Ledger::open(db.clone(), Params::REGTEST).unwrap();
+    let wallet2 = ScriptedWallet::new(vec![a, b]);
+    let (tx2, mut rx2) = broadcast::channel::<Event>(64);
+    let mut rt2 = SpvRuntime::new(
+        Chain::Regtest,
+        side2.clone(),
+        None,
+        tx2,
+        clock_fixed(0),
+        Some(ledger2),
+    )
+    .with_wallet_db(Some(db.clone()));
+    rt2 = rt2.with_chain_dir(chain_dir2);
+    rt2.startup(&wallet2).unwrap();
+    let calls2 = side2.scan_calls();
+
+    assert_eq!(
+        calls2,
+        vec![(2, 10)],
+        "the resumed scan starts at the server's tip + 1: {calls2:?}"
+    );
+    assert!(disagreements(&drain_events(&mut rx2)).is_empty());
+    let l2 = Ledger::open(&db, Params::REGTEST).unwrap();
+    let stx = l2.status_of(&lag_pay.txid()).unwrap().unwrap();
+    assert!(
+        matches!(stx, TxStatus::Confirmed | TxStatus::Final),
+        "the payment in block TIP-1 is mined after the resumed scan: {stx:?}"
+    );
+    let rows = utxo_rows(&db);
+    assert!(
+        rows.iter()
+            .any(|(t, _, _, h, _)| t == &lag_pay.txid().to_display_hex() && *h == Some(TIP - 1)),
+        "the lag payment is a ledger row at height {}: {rows:?}",
+        TIP - 1
+    );
+    assert_eq!(
+        rows.len(),
+        3,
+        "both histories' payments plus the lag one: {rows:?}"
+    );
     assert_eq!(scanned_height(&db), Some("11".to_string()));
 }
 

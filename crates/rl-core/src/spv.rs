@@ -761,7 +761,10 @@ pub struct SpvRuntime {
     /// floor `scan_start() − 1`). `None` before the Scan phase — and for
     /// standalone test runtimes, which set it directly. A successful
     /// Electrum fast restore clears it: the server proved every watched
-    /// scripthash's full history, so no full-block tail remains.
+    /// scripthash's full history, so no full-block tail remains — unless
+    /// the accepted server lagged us by 1-2 blocks (P4F-6-F1), when it
+    /// keeps the span above the server's tip: those blocks were not in
+    /// its history.
     catchup_range: Option<(u64, u64)>,
     /// P4-B1-F6 decision 1: the full-block catch-up window in blocks
     /// (CATCHUP_FULL_BLOCKS in production; unit tests shrink it to
@@ -1209,12 +1212,28 @@ impl SpvRuntime {
                         // paid addresses and grew the watch set) and
                         // resume from the verified tip.
                         self.watch = final_watch;
-                        // P4-B1-F6: the server proved every watched
-                        // scripthash's full history — the full-block
-                        // catch-up tail would only re-fetch it.
-                        self.catchup_range = None;
-                        // P4-B1-F11 decision 2: clear the tail key with
-                        // the range — nothing is left unchecked.
+                        if resume < self.tip.height {
+                            // P4F-6-F1 decision 2: the accepted server
+                            // lagged us by 1-2 blocks — its history has
+                            // no entries above ITS tip. Keep the
+                            // full-block catch-up for exactly that span
+                            // (instead of clearing the range): a hidden
+                            // payment in it is booked the moment its
+                            // block lands, and a normal one is covered
+                            // when the next session's scan resumes from
+                            // `scanned_height` = the server's tip.
+                            self.catchup_range = Some((resume, self.tip.height));
+                        } else {
+                            // P4-B1-F6: the server proved every watched
+                            // scripthash's full history up to (or beyond)
+                            // our tip — the full-block catch-up tail
+                            // would only re-fetch it.
+                            self.catchup_range = None;
+                        }
+                        // P4-B1-F11 decision 2: persist the tail key with
+                        // the range — a lag span leaves its lowest height
+                        // set; an equal-or-ahead restore clears it
+                        // (nothing is left unchecked).
                         self.persist_catchup_unchecked();
                         for ev in &events {
                             self.on_event(ev.clone())?;
@@ -1752,7 +1771,8 @@ impl SpvRuntime {
     }
 
     /// Cross-check the server's tip against ours (P4F-6, finding 013 —
-    /// decision: a tip within 2 blocks of ours is accepted):
+    /// decision: a server at most 2 blocks behind ours is accepted; 3 or
+    /// more behind is a `TipMismatch`, P4F-6-F1):
     ///
     /// 1. `blockchain.headers.subscribe` reports the server's own tip
     ///    `(height, hash)` — a server that has not yet indexed our
@@ -1764,9 +1784,11 @@ impl SpvRuntime {
     ///    would fail the burst as malformed). An unsubscribe failure is
     ///    tolerated: at worst a push lands later and fails the burst
     ///    with a typed error — the next server is tried then.
-    /// 2. A server 2+ blocks behind us cannot prove any entry at or
-    ///    above its height — a disagreement (before, the
-    ///    `block.header` JSON-RPC error was an exchange error instead).
+    /// 2. A server 3 or more blocks behind us is a disagreement
+    ///    (`TipMismatch`): it cannot prove any entry at or above its
+    ///    height, and the lag exceeds the accepted 2-block window
+    ///    (before, the `block.header` JSON-RPC error was an exchange
+    ///    error instead).
     /// 3. Otherwise its tip hash must be on our chain: at equal
     ///    heights it must equal our tip hash; if we are 1–2 ahead it
     ///    must equal the hash of the stored header at the server's
@@ -1775,11 +1797,16 @@ impl SpvRuntime {
     ///    form of `block.header(our tip)` and require the header to
     ///    hash to our tip hash, as before (we cannot confirm a tip
     ///    above ours from the store).
+    ///
+    /// The server's tip height is returned: when the server was accepted
+    /// behind us it is the restore's resume point (the blocks above it
+    /// up to ours get the full-block catch-up, P4F-6-F1); the caller
+    /// clamps it to our own tip when the server is at or ahead of us.
     async fn electrum_tip_check(
         &self,
         client: &mut ElectrumClient,
         held: &StoreHeldHeaders,
-    ) -> Result<(), FastRestoreError> {
+    ) -> Result<u64, FastRestoreError> {
         let (server_tip, server_tip_hash) = client
             .headers_subscribe()
             .await
@@ -1801,9 +1828,20 @@ impl SpvRuntime {
                         self.tip.hash.to_display_hex(),
                     )));
                 }
-                Ok(())
+                Ok(server_tip)
             }
             std::cmp::Ordering::Greater => {
+                // P4F-6-F1 decision 1: more than 2 blocks behind is a
+                // disagreement — the server cannot prove any entry above
+                // its tip, and the gap exceeds the accepted lag window.
+                if self.tip.height - server_tip > 2 {
+                    return Err(FastRestoreError::TipMismatch(format!(
+                        "electrum tip mismatch: the server is {} blocks behind us (its tip {} vs ours {}) — more than 2 blocks behind is a disagreement",
+                        self.tip.height - server_tip,
+                        server_tip,
+                        self.tip.height,
+                    )));
+                }
                 // The server is behind us (by 1 or 2): its tip must be
                 // one of our headers — checked against the store.
                 let stored =
@@ -1822,7 +1860,7 @@ impl SpvRuntime {
                         stored.hash().to_display_hex(),
                     )));
                 }
-                Ok(())
+                Ok(server_tip)
             }
             std::cmp::Ordering::Less => {
                 // The server is ahead of us: require the header it
@@ -1853,7 +1891,7 @@ impl SpvRuntime {
                         self.tip.hash.to_display_hex(),
                     )));
                 }
-                Ok(())
+                Ok(server_tip)
             }
         }
     }
@@ -1869,6 +1907,12 @@ impl SpvRuntime {
     /// proven header times for heights below the header store's base —
     /// no stored header exists there, so they feed
     /// `Ledger::note_header_times` directly.
+    ///
+    /// The first result element is the RESUME POINT (P4F-6-F1 decision
+    /// 2): the accepted server's tip when it lags us by 1-2 blocks — its
+    /// history has no entries above it, so the blocks between it and our
+    /// tip stay for the normal full-block catch-up — and our own tip
+    /// when the server is at or ahead of us.
     async fn electrum_exchange_one(
         &mut self,
         client: &mut ElectrumClient,
@@ -1894,8 +1938,10 @@ impl SpvRuntime {
         }
         // The tip cross-check reads the server's own tip via
         // headers.subscribe; a tip up to 2 blocks behind ours is
-        // confirmed against `held` (P4F-6, finding 013).
-        self.electrum_tip_check(client, &held).await?;
+        // confirmed against `held` (P4F-6, finding 013), and the height
+        // comes back as this exchange's resume point when it lags
+        // (P4F-6-F1).
+        let server_tip = self.electrum_tip_check(client, &held).await?;
         let anchor = Self::electrum_anchor(self.chain).ok_or_else(|| {
             FastRestoreError::Exchange("no checkpoint anchor below the header store base".into())
         })?;
@@ -2016,7 +2062,9 @@ impl SpvRuntime {
             events.sort_by_key(|a| key(a));
             header_times.sort();
             header_times.dedup();
-            return Ok((self.tip.height, watch, events, header_times));
+            // At or ahead of us: resume at our tip; an accepted lagging
+            // server: resume at ITS tip (P4F-6-F1 decision 2).
+            return Ok((server_tip.min(self.tip.height), watch, events, header_times));
         }
         Err(FastRestoreError::Exchange("no scan pass completed".into()))
     }
@@ -2184,6 +2232,12 @@ impl SpvRuntime {
     /// needs both servers to collude (or the attacker to sit on both
     /// paths). The proof rules and the single-server fallback order are
     /// untouched.
+    ///
+    /// A peer whose tip lags ours (an accepted 1-2 block lag) can fail
+    /// the cross-check against a fresh peer — its missing entries make
+    /// the status differ — so both restores are discarded and the P2P
+    /// fallback runs; the end state is safe and the window is narrow
+    /// (P4F-6-R finding 2: documented and accepted).
     async fn cross_check_completeness(
         &self,
         cfg: &ElectrumConfig,
