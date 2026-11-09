@@ -272,6 +272,7 @@ fn json_stdout(out: &std::process::Output) -> Value {
 /// Without a wired SPV side the runtime never converges and `sync` exits
 /// 5 on its timeout — the panic message says where we stand.
 fn sync(dir: &str, endpoints: &str) {
+    let t0 = std::time::Instant::now();
     let out = cli(&[
         "sync",
         "--data-dir",
@@ -284,11 +285,14 @@ fn sync(dir: &str, endpoints: &str) {
         SYNC_TIMEOUT,
         "--json",
     ]);
+    let took = t0.elapsed();
     // Kept for red runs: the sync JSON names the height the wallet stopped at,
     // so a mesh relay race (stale tip) is visible straight in the test output.
+    // The duration feeds the P4F-21 cost note (watch-set size vs sync time).
     eprintln!(
-        "[e2e] sync --json: {}",
-        String::from_utf8_lossy(&out.stdout)
+        "[e2e] sync --json: {} ({} ms)",
+        String::from_utf8_lossy(&out.stdout),
+        took.as_millis()
     );
     assert_eq!(
         out.status.code(),
@@ -1155,20 +1159,20 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     let xprv = hd["xprv_master"].as_str().expect("xprv_master");
     let xpub = hd["xpub_master"].as_str().expect("xpub_master");
     // The dump's chain-counter lines are metadata — how many addresses
-    // the SOURCE wallet had generated (the capture says 1005/1004). This
-    // e2e writes 1/1 on purpose: the sweep target is the first
-    // unallocated HD index (the restored counter itself, send.rs sweep
-    // step 5), and the v0 SPV watches only the gap window
-    // `0..max(50, max_used + 50)` (spec 13; rl-wallet `keys/gap.rs`) —
-    // the gap policy starts fresh every process (`wallet_runtime.rs`
-    // `GapPolicy::new()`, never seeded from the restored counter), so a
-    // counter of 1005 puts the target at index 1005, OUTSIDE the window:
-    // the wallet syncs the tip but never sees the swept coin (the row
-    // stays Pending; verified on the live harness). A restored wallet
-    // watching up to its counter is a follow-up (flagged on the card);
-    // the pinned capture's KEYS (mnemonic/seed/xprv/xpub) are used
-    // untouched — only the counter lines are small.
-    let (ext, inten): (u64, u64) = (1, 1);
+    // the SOURCE wallet had generated; the pinned capture says 1005/1004
+    // (a Core keypool is 1,000 keys, so real dumps sit near 1,000). This
+    // e2e writes the capture's REAL counters (P4F-21): the sweep target
+    // is the first unallocated HD index — the restored counter itself,
+    // send.rs sweep step 5 — so the swept coin lands at external index
+    // 1005. PLAN §3.13: the dump's chain counters give the exact scan
+    // range — the runtime seeds the gap policy from the persisted
+    // counters on open/create/restore (`wallet_runtime.rs
+    // seed_gap_from_counters`), so the window covers 0..1054 external /
+    // 0..1053 internal and the swept coin at 1005 is watched and reaches
+    // Confirmed. Pre-P4F-21 the window was 0..50 every process and this
+    // coin stayed Pending forever (the P4F-4 live finding). The pinned
+    // capture's KEYS (mnemonic/seed/xprv/xpub) are used untouched.
+    let (ext, inten): (u64, u64) = (1005, 1004);
     let dump = format!(
         "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
          # * Created on 2026-10-29T16:15:15Z\n\
@@ -1214,10 +1218,11 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
 
     // Inherited balance: repeated scenario-6 runs share the pinned
     // addresses on one harness chain, so an earlier run's swept coin may
-    // already sit confirmed on a low HD index (the sweep target chain)
-    // that this wallet watches. A fresh harness starts at 0; everything
-    // below is asserted RELATIVE to what the first sync sees, before
-    // this run funds anything.
+    // already sit confirmed on a sweep-target HD index (>= 1005 with the
+    // real counters) that this wallet watches through its seeded gap
+    // window (the persisted counters drive it, P4F-21). A fresh harness
+    // starts at 0; everything below is asserted RELATIVE to what the
+    // first sync sees, before this run funds anything.
     sync(&w6, endpoints);
     let inherited = confirmed_sats(&w6);
     eprintln!("[scenario 6] inherited confirmed balance before funding: {inherited} sats");

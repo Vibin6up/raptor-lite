@@ -1,0 +1,9 @@
+# P4F-21 — restore: the watch window covers the restored chain counters
+# Source paths (card body "Owns"):
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-wallet/src/keys/gap.rs
+crates/rl-core/src/spv.rs
+# Their tests:
+crates/rl-cli/tests/e2e_regtest.rs
+# This card's ownership file:
+.cards/P4F-21.owns
