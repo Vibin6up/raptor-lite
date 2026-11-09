@@ -704,9 +704,9 @@ async fn start_wif_wallet(tag: &str, wif: &str) -> (Core, PathBuf) {
 }
 
 /// A regtest WIF for a fixed 32-byte key (a test constant, never a real
-/// secret — rule 8) and its P2PKH address.
-fn imported_key(key_byte: u8) -> (String, Address) {
-    let wif = wif_encode(&[key_byte; 32], true, &Params::REGTEST);
+/// secret — rule 8) and its P2PKH address in the given compression form.
+fn imported_key_form(key_byte: u8, compressed: bool) -> (String, Address) {
+    let wif = wif_encode(&[key_byte; 32], compressed, &Params::REGTEST);
     let (key, compressed) =
         wif_parse(&wif, &Params::REGTEST).unwrap_or_else(|e| panic!("wif_parse: {e:?}"));
     let mut acc = ImportedAccount::new();
@@ -721,6 +721,11 @@ fn imported_key(key_byte: u8) -> (String, Address) {
     let addr =
         Address::parse(&s, &Params::REGTEST).unwrap_or_else(|e| panic!("parse address: {e:?}"));
     (wif, addr)
+}
+
+/// The compressed form of the above.
+fn imported_key(key_byte: u8) -> (String, Address) {
+    imported_key_form(key_byte, true)
 }
 
 /// The pinned P2-B2 node capture's `dumpwallet` section
@@ -1029,6 +1034,139 @@ async fn sweep_moves_all_imported_coins() {
     assert_ne!(
         d2.outputs[0].address, draft.outputs[0].address,
         "--to-internal must target the internal chain"
+    );
+    core.shutdown().await;
+}
+
+/// P4F-4 (finding 028): a coin on an UNCOMPRESSED imported key's address
+/// (the 65-byte form) is swept — the keymap covers the uncompressed hash,
+/// the input spends it, and the compressed-form coin of the sibling key
+/// (no balance) stays out.
+#[tokio::test]
+async fn sweep_sweeps_an_uncompressed_key_coin() {
+    let _lock = lock().await;
+    // One UNCOMPRESSED key (0x33) and one compressed (0x34); only the
+    // uncompressed address is funded.
+    let wifs = vec![imported_key_form(0x33, false), imported_key(0x34)];
+    let (core, dir) = start_mixed_wallet("sweepp4f4", &wifs).await;
+    let (addr_uncomp, addr_comp) = (&wifs[0].1, &wifs[1].1);
+    assert_ne!(addr_uncomp, addr_comp, "the two forms must differ");
+    let hd_addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&hd_addr, 300_000_000),
+        101,
+        Hash256::of(b"sweepp4f4-hd-block"),
+    );
+    feed_ledger(
+        &dir,
+        &synthetic_funding(addr_uncomp, 1_000_000_000),
+        102,
+        Hash256::of(b"sweepp4f4-uncomp-block"),
+    );
+    let draft = core
+        .sweep(false)
+        .await
+        .unwrap_or_else(|e| panic!("sweep: {e}"));
+    // Exactly the uncompressed coin — the HD coin and the (empty)
+    // compressed key stay out.
+    assert_eq!(
+        draft.inputs.len(),
+        1,
+        "only the uncompressed imported coin is swept: {:?}",
+        draft.inputs
+    );
+    let swept = &draft.inputs[0];
+    assert_eq!(
+        swept.address.as_ref(),
+        Some(addr_uncomp),
+        "the input is on the UNCOMPRESSED key's address: {:?}",
+        swept
+    );
+    assert_eq!(
+        swept.value_sats,
+        Some(1_000_000_000),
+        "the input carries the funded amount: {:?}",
+        swept
+    );
+    core.shutdown().await;
+}
+
+/// P4F-4 (finding 029): a sweep never takes an exclusion-flagged coin —
+/// an ASSET coin on an imported address is left in place, named in the
+/// draft's warnings, while the spendable sibling is swept.
+#[tokio::test]
+async fn sweep_skips_an_asset_coin_and_warns() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x35), imported_key(0x36)];
+    let (core, dir) = start_mixed_wallet("sweepasset", &wifs).await;
+    let addr = &wifs[0].1;
+    let h160 = match addr {
+        Address::P2pkh(h) => *h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    };
+    // Two coins on the imported address: one plain RTM (spendable) and
+    // one asset transfer (FLAG_ASSET — never swept as plain RTM).
+    feed_ledger(
+        &dir,
+        &synthetic_funding(addr, 1_000_000_000),
+        102,
+        Hash256::of(b"sweepasset-block"),
+    );
+    let transfer = rl_primitives::tx::AssetTransfer {
+        asset_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        is_unique: false,
+        unique_id: None,
+        amount: 5 * 100_000_000,
+    };
+    let script = rl_primitives::script::Script::p2pkh_asset_transfer(h160, &transfer)
+        .unwrap_or_else(|e| panic!("asset script: {e}"));
+    let asset_tx = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Hash256::ZERO,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: 0,
+            script: script.as_bytes().to_vec(),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_ledger(&dir, &asset_tx, 103, Hash256::of(b"sweepasset-asset-block"));
+
+    let draft = core
+        .sweep(false)
+        .await
+        .unwrap_or_else(|e| panic!("sweep: {e}"));
+    // Exactly ONE input — the spendable coin; the asset coin stayed.
+    assert_eq!(
+        draft.inputs.len(),
+        1,
+        "only the spendable imported coin is swept: {:?}",
+        draft.inputs
+    );
+    assert_eq!(draft.outputs.len(), 1);
+    assert_eq!(
+        draft.outputs[0].value_sats,
+        Some(1_000_000_000 - draft.miner_fee_sats),
+        "output = the single spendable coin minus the fee"
+    );
+    // The skipped asset coin is named in the draft's warnings.
+    let warn = draft
+        .warnings
+        .iter()
+        .find(|w| w.contains("asset"))
+        .unwrap_or_else(|| panic!("an asset-skip warning is missing: {:?}", draft.warnings));
+    assert!(
+        warn.contains(&addr.display(&Params::REGTEST)),
+        "the warning must name the coin's address: {warn}"
     );
     core.shutdown().await;
 }

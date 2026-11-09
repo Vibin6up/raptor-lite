@@ -355,7 +355,7 @@ fn sighash_corpus_rebuilt_is_byte_identical() {
 
         // Rebuild the signature through the builder — byte-identical to
         // raptoreumd's recorded scriptSig (RFC 6979 + low-S determinism).
-        let rebuilt = builder::sign_input(&unsigned, idx, &slices, &secret, &pubkey)
+        let rebuilt = builder::sign_input(&unsigned, idx, &slices, &secret, &pubkey.serialize())
             .unwrap_or_else(|e| panic!("{fname}: sign_input: {e}"));
         assert_eq!(
             hex_encode(&rebuilt),

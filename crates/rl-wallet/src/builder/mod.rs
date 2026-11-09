@@ -11,8 +11,9 @@
 //! - signatures are RFC 6979 deterministic, low-S, strict DER
 //!   ([`rl_primitives::ecdsa::sign`]);
 //! - each `scriptSig` is exactly `<sig‖hashtype> <pubkey>` (two data pushes,
-//!   compressed 33-byte pubkey) — the shape Core's script engine expects for
-//!   P2PKH spends.
+//!   the pubkey in its imported/derived form: 33 bytes compressed, 65 bytes
+//!   uncompressed for a WIF imported without the compression flag, P4F-4)
+//!   — the shape Core's script engine expects for P2PKH spends.
 //!
 //! `build_future` adds the type-7 future path (spec 05 §3.5): `nVersion 3`,
 //! `nType 7`, and the serialized `CFutureTx` payload (trigger pair, special
@@ -368,14 +369,18 @@ pub fn build_with(
 /// Resolve an input's spending key (P4-B5-1): derive the BIP44 leaf from
 /// the keychain, or look up an imported key by its hash160 — and require
 /// that the key actually spends the input's 20 pubkey-hash bytes
-/// (`prev_pkh`), otherwise the signed tx would be unspendable.
+/// (`prev_pkh`), otherwise the signed tx would be unspendable. Returns the
+/// secret plus the public-key serialization to push in the `scriptSig`:
+/// 33 bytes for a derived (compressed) leaf, 33 or 65 bytes for an imported
+/// key per its WIF flag (P4F-4 — an uncompressed key's prevout hash comes
+/// from its 65-byte form, so it must be pushed in that form).
 fn key_material_for(
     index: usize,
     key_source: KeySource,
     prev_pkh: &[u8],
     keychain: Option<&Keychain>,
     imported: Option<&ImportedAccount>,
-) -> Result<(SecretKey, PublicKey), BuildError> {
+) -> Result<(SecretKey, Vec<u8>), BuildError> {
     match key_source {
         KeySource::KeyPath(kp) => {
             let kc = keychain.ok_or(BuildError::KeySourceUnavailable(index))?;
@@ -391,7 +396,7 @@ fn key_material_for(
                     leaf: kp.index,
                 });
             }
-            Ok((leaf.private_key, pubkey))
+            Ok((leaf.private_key, pubkey.serialize().to_vec()))
         }
         KeySource::Imported(pkh) => {
             let acc = imported.ok_or(BuildError::KeySourceUnavailable(index))?;
@@ -400,14 +405,16 @@ fn key_material_for(
             }
             // The stored scalar is validated at ingest (decode_wif), so
             // `from_slice` cannot fail here; keep the typed error anyway.
+            // The lookup hashes the key in its IMPORTED form (P4F-4): the
+            // compressed form of an uncompressed key is a different hash160.
             let key = acc
                 .keys()
-                .find(|k| Hash160::of(&k.public_key().serialize()) == pkh)
+                .find(|k| Hash160::of(&k.public_key_bytes()) == pkh)
                 .ok_or(BuildError::KeySourceUnavailable(index))?;
             let secret = SecretKey::from_slice(key.bytes().as_slice()).map_err(|_| {
                 BuildError::Key(KeyError::PrivateKey("stored imported key is malformed"))
             })?;
-            Ok((secret, key.public_key()))
+            Ok((secret, key.public_key_bytes()))
         }
     }
 }
@@ -845,19 +852,23 @@ pub fn sign_input(
     input_index: usize,
     prev_scripts: &[&[u8]],
     secret: &SecretKey,
-    pubkey: &PublicKey,
+    pubkey: &[u8],
 ) -> Result<Vec<u8>, BuildError> {
     // A mismatched pair would sign with one key and advertise another —
-    // the tx would never verify. Fail at build time instead.
+    // the tx would never verify. Fail at build time instead. `pubkey` is
+    // the key's serialization in the form its prevout hash comes from:
+    // 33-byte compressed or 65-byte uncompressed (P4F-4); either must
+    // decode to the point the secret actually is.
     let secp = secp256k1::Secp256k1::signing_only();
-    if secret.public_key(&secp) != *pubkey {
+    let pk = PublicKey::from_slice(pubkey).map_err(|_| BuildError::KeyPairMismatch)?;
+    if secret.public_key(&secp) != pk {
         return Err(BuildError::KeyPairMismatch);
     }
     let digest = legacy_sighash(tx, input_index, prev_scripts, SighashFlags::ALL);
     let der = ecdsa_sign(digest.as_bytes(), secret)?;
     let mut sig = der;
     sig.push(SIGHASH_ALL_WIRE);
-    Ok(script_sig(&sig, &pubkey.serialize()))
+    Ok(script_sig(&sig, pubkey))
 }
 
 fn ecdsa_sign(digest: &[u8; 32], secret: &SecretKey) -> Result<Vec<u8>, BuildError> {
@@ -866,7 +877,8 @@ fn ecdsa_sign(digest: &[u8; 32], secret: &SecretKey) -> Result<Vec<u8>, BuildErr
 
 /// `<push(sig ‖ hashtype)> <push(pubkey)>` — a P2PKH `scriptSig`. Pushes use
 /// a single-byte length (the max here is 73 = 72-byte DER + hashtype, under
-/// OP_PUSHDATA1's 75) and the pubkey is the 33-byte compressed form.
+/// OP_PUSHDATA1's 75) and the pubkey is the key's own serialization — 33
+/// bytes compressed or 65 bytes uncompressed (P4F-4).
 fn script_sig(sig_with_hashtype: &[u8], compressed_pubkey: &[u8]) -> Vec<u8> {
     debug_assert!(sig_with_hashtype.len() <= 75);
     debug_assert!(compressed_pubkey.len() <= 75);
@@ -1212,7 +1224,7 @@ mod tests {
         let scripts: Vec<Vec<u8>> = vec![vec![0x76, 0xA9, 0x14]];
         let slices: Vec<&[u8]> = scripts.iter().map(Vec::as_slice).collect();
         assert_eq!(
-            sign_input(&tx, 0, &slices, &leaf.private_key, &other_pk),
+            sign_input(&tx, 0, &slices, &leaf.private_key, &other_pk.serialize()),
             Err(BuildError::KeyPairMismatch)
         );
     }
@@ -1310,6 +1322,63 @@ mod tests {
             script: in_script,
         }];
         verify_signed(&signed.tx, &prevouts).expect("verify");
+    }
+
+    /// P4F-4: an imported UNCOMPRESSED key spends its own coin — the prevout
+    /// hash comes from the 65-byte serialization, the scriptSig pushes that
+    /// 65-byte form (0x41), and the signature verifies against the
+    /// uncompressed prevout. The same key must NOT spend the COMPRESSED
+    /// form's coin: the two hashes differ, so the account holds no key for
+    /// the compressed hash and the build refuses it (a signed spend would
+    /// fail `OP_EQUALVERIFY` on chain).
+    #[test]
+    fn build_with_uncompressed_imported_key_spend_uncompressed_coin() {
+        use crate::keys::imported::ImportedAccount;
+
+        const C_KEY: [u8; 32] = [0x43; 32];
+        let mut imported = ImportedAccount::new();
+        imported.ingest(&C_KEY, false).expect("ingest uncompressed");
+        let key = imported.keys().next().expect("key");
+        let ser = key.public_key_bytes();
+        assert_eq!(ser.len(), 65);
+        let pkh = Hash160::of(&ser);
+        let in_script = p2pkh(pkh.as_bytes());
+        let input = SpendInput {
+            outpoint: outpoint(11),
+            value: 100_0000,
+            prev_script: in_script.clone(),
+            key_source: KeySource::Imported(pkh),
+        };
+        let outputs = vec![TxOut {
+            value: 99_0000,
+            script: in_script.clone(),
+        }];
+        let signed = build_with(&[input], &outputs, None, Some(&imported)).expect("build");
+        // scriptSig = <len> <sig‖hashtype> 0x41 <65-byte key>: the pubkey
+        // push length byte is 65 (0x41) — the uncompressed form.
+        let ss = &signed.tx.inputs[0].script_sig;
+        let sig_len = ss[0] as usize;
+        assert_eq!(ss[sig_len + 1], 0x41, "pubkey push length must be 65");
+        assert_eq!(ss.len(), sig_len + 1 + 1 + 65);
+        let prevouts = vec![PrevOut {
+            value: 100_0000,
+            script: in_script,
+        }];
+        verify_signed(&signed.tx, &prevouts).expect("verify");
+
+        // The compressed form's prevout: the stored key's (uncompressed)
+        // hash does not cover it — no key available for that script.
+        let comp_pkh = Hash160::of(&key.public_key().serialize());
+        let comp_input = SpendInput {
+            outpoint: outpoint(12),
+            value: 100_0000,
+            prev_script: p2pkh(comp_pkh.as_bytes()),
+            key_source: KeySource::Imported(comp_pkh),
+        };
+        assert_eq!(
+            build_with(&[comp_input], &outputs, None, Some(&imported)),
+            Err(BuildError::KeySourceUnavailable(0))
+        );
     }
 
     #[test]
