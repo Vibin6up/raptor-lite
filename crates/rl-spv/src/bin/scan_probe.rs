@@ -1266,6 +1266,11 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         base: args.from,
         headers,
     };
+    // P4F-15 (finding 030): ONE shared height index for the whole run —
+    // before, each peer decoded the entire range into its own
+    // `BTreeMap` (four copies for a full-history restore).
+    let index = rl_spv::scan::tcp::HeightIndex::build(&store, args.from)
+        .map_err(|e| format!("height index: {e}"))?;
     let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
     let mut peer_stats: Vec<Arc<PeerStats>> = Vec::new();
     let t0 = Instant::now();
@@ -1276,7 +1281,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if peers.len() >= args.peers {
             break;
         }
-        match TcpScanPeer::connect(params.magic, s.ep.clone(), &store, args.from) {
+        match TcpScanPeer::connect(params.magic, s.ep.clone(), index.clone()) {
             Ok(p) => {
                 eprintln!(
                     "[probe] scan peer up: {} (handshake probe {})",

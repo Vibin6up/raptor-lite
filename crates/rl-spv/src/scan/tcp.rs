@@ -19,8 +19,8 @@
 //! it (re-partitioning its unfinished range across the live peers)
 //! instead of stalling on it.
 
-use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::{Command, names};
@@ -81,6 +81,118 @@ enum OutCmd {
     Close,
 }
 
+/// P4F-15 (finding 030): the height → block-hash index shared by every
+/// scan peer of one session. Before, each [`TcpScanPeer`] built its own
+/// `BTreeMap<u64, Hash256>` over the WHOLE scan range at connect — four
+/// decodes of every header and four copies of ~1.47 M entries for a
+/// full-history restore. Now one pass builds one `Vec<Hash256>` indexed
+/// by `height − base` (32 B/entry) behind an `Arc`; every peer holds a
+/// clone of the same allocation, and the mempool phase keeps ONE index
+/// per `LiveNet`, extended on new tips instead of rebuilt per round.
+#[derive(Debug)]
+pub struct HeightIndex {
+    inner: Arc<RwLock<HeightIndexInner>>,
+}
+
+#[derive(Debug)]
+struct HeightIndexInner {
+    /// Height of entry 0.
+    base: u64,
+    /// Entry `i` = the stored hash at `base + i`.
+    hashes: Vec<Hash256>,
+}
+
+impl Clone for HeightIndex {
+    /// Shares the same allocation (that is the point of the `Arc`).
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl HeightIndex {
+    /// An empty index (base 0, no entries) — test helper.
+    pub fn empty() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(HeightIndexInner {
+                base: 0,
+                hashes: Vec::new(),
+            })),
+        }
+    }
+
+    /// Build the index over `[start ..= headers.tip()]` — ONE decode
+    /// pass over the range (the per-peer connects used to do this once
+    /// per peer). `start` above the stored tip is an error, as is a
+    /// store with no headers or a gap inside the range.
+    pub fn build(headers: &dyn HeaderProvider, start: u64) -> Result<Self, PeerError> {
+        let Some(tip) = headers.tip() else {
+            return Err(PeerError::Failed("no stored headers to index".into()));
+        };
+        if start > tip {
+            return Err(PeerError::Failed(format!(
+                "start {start} above stored tip {tip}"
+            )));
+        }
+        let mut hashes = Vec::with_capacity((tip - start + 1) as usize);
+        for h in start..=tip {
+            let Some(hdr) = headers.header_at(h) else {
+                return Err(PeerError::Failed(format!(
+                    "header store missing height {h}"
+                )));
+            };
+            hashes.push(hdr.hash());
+        }
+        Ok(Self {
+            inner: Arc::new(RwLock::new(HeightIndexInner {
+                base: start,
+                hashes,
+            })),
+        })
+    }
+
+    /// The height of entry 0 (the index's start).
+    #[must_use]
+    pub fn base(&self) -> u64 {
+        let guard = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        guard.base
+    }
+
+    /// The stored hash at `height` (`None` outside the built range).
+    #[must_use]
+    pub fn hash_at(&self, height: u64) -> Option<Hash256> {
+        let guard = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        height
+            .checked_sub(guard.base)
+            .and_then(|i| guard.hashes.get(i as usize).copied())
+    }
+
+    /// The highest indexed height (`None` when empty).
+    #[must_use]
+    pub fn tip(&self) -> Option<u64> {
+        let guard = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        (!guard.hashes.is_empty()).then(|| guard.base + (guard.hashes.len() - 1) as u64)
+    }
+
+    /// Grow the index to `new_tip`, decoding the new headers (a no-op
+    /// when the index already reaches it). Idempotent: several peers
+    /// extending the same shared index race to the same tip.
+    pub fn extend_to(&self, headers: &dyn HeaderProvider, new_tip: u64) -> Result<(), PeerError> {
+        let mut guard = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        let current_len = guard.hashes.len();
+        for h in (guard.base + current_len as u64)..=new_tip {
+            let Some(hdr) = headers.header_at(h) else {
+                return Err(PeerError::Failed(format!(
+                    "header store missing height {h}"
+                )));
+            };
+            guard.hashes.push(hdr.hash());
+        }
+        Ok(())
+    }
+}
+
 /// A live BIP37 scan peer: an rl-p2p TCP session running on its own OS
 /// thread, driven through the synchronous [`ScanPeer`] trait.
 #[derive(Debug)]
@@ -89,10 +201,11 @@ pub struct TcpScanPeer {
     name: String,
     /// The network message magic (outbound frames).
     magic: [u8; 4],
-    /// Height → stored block hash, for turning `getdata` height batches
-    /// into wire invs (the scanner passes heights; the wire carries
-    /// hashes).
-    heights: BTreeMap<u64, Hash256>,
+    /// The session's shared height → block-hash index (finding 030):
+    /// one copy per session, cloned across the peers, extended in
+    /// place when the tip grows — turned `getdata` height batches into
+    /// wire invs (`request_filtered_blocks`) without a per-peer map.
+    index: HeightIndex,
     /// Commands for the worker thread.
     out: Option<tokio::sync::mpsc::Sender<OutCmd>>,
     /// Messages from the worker thread.
@@ -121,8 +234,10 @@ impl Drop for TcpScanPeer {
 
 impl TcpScanPeer {
     /// Connect to `endpoint`, run the handshake, and accept the peer only
-    /// if it advertises [`NODE_BLOOM`]. `headers` supplies the height →
-    /// block-hash index for the scan range starting at `start`.
+    /// if it advertises [`NODE_BLOOM`]. `index` is the session's shared
+    /// height → block-hash index (finding 030), built once over the scan
+    /// range starting at its base — the peer holds a clone of it, not a
+    /// copy of it.
     ///
     /// Direct connection with the default session read timeout
     /// (`READ_TIMEOUT`): a peer that stops sending for longer than that
@@ -130,10 +245,9 @@ impl TcpScanPeer {
     pub fn connect(
         magic: [u8; 4],
         endpoint: Endpoint,
-        headers: &dyn HeaderProvider,
-        start: u64,
+        index: HeightIndex,
     ) -> Result<Self, PeerError> {
-        Self::connect_proxied(magic, endpoint, headers, start, Proxy::None)
+        Self::connect_proxied(magic, endpoint, index, Proxy::None)
     }
 
     /// [`connect`] routed through `proxy` (PLAN §5.3, P4F-12):
@@ -144,11 +258,10 @@ impl TcpScanPeer {
     pub fn connect_proxied(
         magic: [u8; 4],
         endpoint: Endpoint,
-        headers: &dyn HeaderProvider,
-        start: u64,
+        index: HeightIndex,
         proxy: Proxy,
     ) -> Result<Self, PeerError> {
-        Self::connect_with(magic, endpoint, headers, start, READ_TIMEOUT, proxy)
+        Self::connect_with(magic, endpoint, index, READ_TIMEOUT, proxy)
     }
 
     /// [`TcpScanPeer::connect_proxied`] with an explicit session read timeout.
@@ -161,30 +274,21 @@ impl TcpScanPeer {
     pub fn connect_with(
         magic: [u8; 4],
         endpoint: Endpoint,
-        headers: &dyn HeaderProvider,
-        start: u64,
+        index: HeightIndex,
         read_timeout: Duration,
         proxy: Proxy,
     ) -> Result<Self, PeerError> {
         let name = format!("{endpoint}");
-        let mut heights = BTreeMap::new();
-        let Some(tip) = headers.tip() else {
+        let Some(tip) = index.tip() else {
             return Err(PeerError::Failed(format!(
                 "{name}: no stored headers to index"
             )));
         };
-        if start > tip {
+        if index.base() > tip {
             return Err(PeerError::Failed(format!(
-                "{name}: start {start} above stored tip {tip}"
+                "{name}: start {} above stored tip {tip}",
+                index.base()
             )));
-        }
-        for h in start..=tip {
-            let Some(hdr) = headers.header_at(h) else {
-                return Err(PeerError::Failed(format!(
-                    "{name}: header store missing height {h}"
-                )));
-            };
-            heights.insert(h, hdr.hash());
         }
 
         let (out, out_rx) = tokio::sync::mpsc::channel::<OutCmd>(64);
@@ -197,7 +301,7 @@ impl TcpScanPeer {
         let mut peer = Self {
             name,
             magic,
-            heights,
+            index,
             out: Some(out),
             inbound,
             worker: Some(worker),
@@ -562,7 +666,9 @@ impl ScanPeer for TcpScanPeer {
         }
         let mut invs = Vec::with_capacity(heights.len());
         for &h in heights {
-            let Some(hash) = self.heights.get(&h) else {
+            // The shared session index (finding 030): one copy for every
+            // peer of the session, built once over the range.
+            let Some(hash) = self.index.hash_at(h) else {
                 return Err(PeerError::Failed(format!(
                     "{}: no block hash for requested height {h}",
                     self.name
@@ -570,7 +676,7 @@ impl ScanPeer for TcpScanPeer {
             };
             invs.push(Inv {
                 inv_type: InvType::FilteredBlock,
-                hash: *hash,
+                hash,
             });
         }
         self.send_getdata(&invs)
@@ -707,17 +813,12 @@ impl MempoolPeer for TcpScanPeer {
         let Some(new_tip) = headers.tip() else {
             return Ok(());
         };
-        let old_tip = *self.heights.keys().max().unwrap_or(&0);
-        for h in (old_tip + 1)..=new_tip {
-            let Some(hdr) = headers.header_at(h) else {
-                return Err(PeerError::Failed(format!(
-                    "{}: header store missing height {h}",
-                    self.name
-                )));
-            };
-            self.heights.insert(h, hdr.hash());
-        }
-        Ok(())
+        // Grow the SHARED index in place (finding 030): idempotent when
+        // several peers of the session extend it to the same new tip —
+        // the range walks only what is not indexed yet.
+        self.index
+            .extend_to(headers, new_tip)
+            .map_err(|e| PeerError::Failed(format!("{}: {e}", self.name)))
     }
 }
 
@@ -978,7 +1079,7 @@ mod tests {
         TcpScanPeer {
             name: "127.0.0.1:1".to_string(),
             magic: [0u8; 4],
-            heights: BTreeMap::new(),
+            index: HeightIndex::empty(),
             out: None,
             inbound: rx,
             worker: None,
@@ -1156,8 +1257,9 @@ mod tests {
             host: "127.0.0.1".into(),
             port,
         };
+        let index = HeightIndex::build(&headers, 0).expect("index from the one stored header");
         let mut peer =
-            TcpScanPeer::connect_with(magic, ep, &headers, 0, Duration::from_secs(2), Proxy::None)
+            TcpScanPeer::connect_with(magic, ep, index, Duration::from_secs(2), Proxy::None)
                 .expect("handshake with the silent peer");
 
         let t0 = Instant::now();
@@ -1183,6 +1285,72 @@ mod tests {
         }
         drop(peer);
         peer_thread.join().unwrap();
+    }
+
+    /// Finding 030: every peer of a session holds a CLONE of one index
+    /// allocation — build once over the range, clone per peer, one copy
+    /// of the hashes. Extending through any clone grows the shared data
+    /// (idempotent when several peers race to the same tip), a height
+    /// outside the built range misses, and `build` keeps the old
+    /// connect-time validations (no headers / start above tip).
+    #[test]
+    fn height_index_is_one_shared_allocation() {
+        let mut headers = crate::scan::MemoryHeaders::new();
+        for _ in 0..3 {
+            headers.push(BlockHeader {
+                version: 3,
+                prev_block: Hash256::ZERO,
+                merkle_root: Hash256::ZERO,
+                time: 1,
+                bits: 0x1d00_ffff,
+                nonce: 0,
+            });
+        }
+        let index = HeightIndex::build(&headers, 0).expect("builds over the stored range");
+        assert_eq!(index.base(), 0);
+        assert_eq!(index.tip(), Some(2));
+        assert_eq!(index.hash_at(1), Some(headers.header_at(1).unwrap().hash()));
+        assert_eq!(index.hash_at(3), None); // outside the built range
+
+        // Four peers of one session: four clones, ONE allocation.
+        let peers: Vec<HeightIndex> = (0..4).map(|_| index.clone()).collect();
+        for p in &peers {
+            assert!(Arc::ptr_eq(&p.inner, &index.inner));
+        }
+
+        // Extending through one clone is visible through all of them,
+        // and a second extension to the same tip is a no-op.
+        headers.push(BlockHeader {
+            version: 3,
+            prev_block: Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            time: 2,
+            bits: 0x1d00_ffff,
+            nonce: 0,
+        });
+        peers[0]
+            .extend_to(&headers, 3)
+            .expect("extends to the new tip");
+        assert_eq!(peers[3].tip(), Some(3));
+        assert_eq!(
+            peers[3].hash_at(3),
+            Some(headers.header_at(3).unwrap().hash())
+        );
+        peers[1]
+            .extend_to(&headers, 3)
+            .expect("extending to an already-reached tip is a no-op");
+        assert_eq!(peers[2].tip(), Some(3));
+
+        // The connect-time validations moved to the build.
+        assert!(matches!(
+            HeightIndex::build(&headers, 4),
+            Err(PeerError::Failed(_))
+        ));
+        let empty = crate::scan::MemoryHeaders::new();
+        assert!(matches!(
+            HeightIndex::build(&empty, 0),
+            Err(PeerError::Failed(_))
+        ));
     }
 
     /// P4F-12 (decision 2) fail closed: a scan peer dialed through a
@@ -1263,6 +1431,7 @@ mod tests {
             bits: 0x1d00_ffff,
             nonce: 0,
         });
+        let index = HeightIndex::build(&headers, 0).expect("index from the one stored header");
         let ep = Endpoint {
             host: "127.0.0.1".into(),
             port: peer_port,
@@ -1270,8 +1439,8 @@ mod tests {
 
         // Refused tunnel: a peer error from the connect phase (the
         // handshake was never started — no services check, no NODE_BLOOM).
-        let err = TcpScanPeer::connect_proxied(magic, ep, &headers, 0, Proxy::Socks5(proxy_addr))
-            .unwrap_err();
+        let err =
+            TcpScanPeer::connect_proxied(magic, ep, index, Proxy::Socks5(proxy_addr)).unwrap_err();
         let msg = format!("{err:?}");
         assert!(
             msg.contains("connect"),

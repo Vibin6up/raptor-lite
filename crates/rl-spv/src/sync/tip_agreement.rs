@@ -143,7 +143,11 @@ impl TipAgreement {
         // (panic in debug/test builds, a wrapped index in release) — the
         // median of no heights is none, so the target stays the
         // caller's own tip.
-        let median = heights.len().checked_sub(1).and_then(|i| heights.get(i / 2)).copied();
+        let median = heights
+            .len()
+            .checked_sub(1)
+            .and_then(|i| heights.get(i / 2))
+            .copied();
         let target = quorum_target.or(median).unwrap_or(local_tip);
 
         // P4F-10 (Fable F018): unanimity over the eligible (±2 band) tips

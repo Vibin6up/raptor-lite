@@ -26,7 +26,7 @@ use rl_primitives::network::Params;
 use rl_spv::bloom::BloomFilter;
 use rl_spv::scan::headers::MemoryHeaders;
 use rl_spv::scan::peer::{ScanMessage, ScanPeer};
-use rl_spv::scan::tcp::TcpScanPeer;
+use rl_spv::scan::tcp::{HeightIndex, TcpScanPeer};
 use serde_json::Value as Json;
 
 /// The chain's magic + genesis for regtest (frozen spec 10 values).
@@ -281,7 +281,9 @@ fn filteradd_live_effect() {
     for h in &headers_vec {
         store.push(*h);
     }
-    let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep, &store, 0) {
+    // P4F-15 (finding 030): the session's shared height index.
+    let index = HeightIndex::build(&store, 0).expect("height index over the stored headers");
+    let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep, index) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("SKIP filteradd_live_effect: connect: {e}");

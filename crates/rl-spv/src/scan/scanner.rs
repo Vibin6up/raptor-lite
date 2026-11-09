@@ -311,7 +311,7 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// Per peer: `Some((unix expiry, reason))` while banned.
     banned: Vec<Option<(u32, BadData)>>,
     /// Per peer: in-flight batches (front == oldest).
-    inflight: Vec<VecDeque<Batch>>,
+    inflight: Vec<VecDeque<std::sync::Arc<Batch>>>,
     /// Per peer: next batch index to request (one past the highest
     /// already requested for that peer).
     next_batch: Vec<usize>,
@@ -328,6 +328,23 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     mask: HashMap<u64, u8>,
     /// Per height: peers that confirmed it (bit per peer index).
     confirmed: HashMap<u64, u8>,
+    /// Per peer: heights whose mask bit is set but its confirmation bit
+    /// is not yet — the counter mirror of [`Self::owes_confirmation`]
+    /// (P4F-15, finding 032): makes the per-step debt check O(1)
+    /// instead of a walk over every `mask` entry. Debug builds
+    /// re-derive it from the maps each call and assert agreement.
+    owed: Vec<u64>,
+    /// Per batch index: how many of its heights are fully confirmed
+    /// under the current mask — the counter that makes
+    /// [`Self::batch_complete`] O(1) (P4F-15, finding 032). Rebuilt
+    /// from the maps whenever a peer death rewrites the mask bits.
+    batch_done: Vec<u64>,
+    /// Built batches shared across peers (P4F-15, finding 032): each
+    /// batch is read and hashed ONCE, then `Arc`-shared — before, every
+    /// peer's request rebuilt it (four times per batch on a 4-peer
+    /// session). Entries are evicted at the lowest batch no peer will
+    /// request again (the audit pass keeps its whole selection).
+    batch_cache: HashMap<usize, std::sync::Arc<Batch>>,
     /// Matched txids we are owed: txid → expectation.
     expected: HashMap<Hash256, Expectation>,
     /// Per peer: txids it still owes delivery of.
@@ -553,6 +570,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             last_advance: vec![t0; n],
             mask: HashMap::new(),
             confirmed: HashMap::new(),
+            owed: vec![0; n],
+            batch_done: vec![0; nbatches],
+            batch_cache: HashMap::new(),
             expected: HashMap::new(),
             pending_from: HashMap::new(),
             delivered: HashSet::new(),
@@ -1102,8 +1122,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.audit_cursor = vec![0; self.peers.len()];
         self.pass_done.clear();
         self.blocks_since_load = 0;
-        // Fresh re-salted partition across every live peer — recovery
-        // comes from every peer re-requesting (defence-style, P3-A4-12).
+        // P4F-15 (finding 032): the new pass's window is fresh — its
+        // batches are unbuilt and its counters zero.
+        self.batch_cache.clear();
+        self.rebuild_counters();
         let audit_peers = self.audit_peers.clone();
         let key = self.audit_key; // Copy — bind before the mutable call
         self.reload_with_key(&audit_peers, &key)?;
@@ -1258,10 +1280,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.next_batch = vec![0; self.peers.len()];
         self.pass_done.clear();
         self.blocks_since_load = 0;
-        // Fresh disjoint partition across every reloading peer + new
-        // `nTweak` — the defence reloads every live peer the same way
-        // (P3-A4-12: recovery comes from every peer re-requesting,
-        // never from a full-set load).
+        // P4F-15 (finding 032): the new pass's window is fresh — its
+        // batches are unbuilt and its counters zero.
+        self.batch_cache.clear();
+        self.rebuild_counters();
         self.reload(reloads)?;
         // First batches to every requesting peer.
         let first = MAX_INFLIGHT_BATCHES.min(self.nbatches);
@@ -1447,7 +1469,25 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Request batch `b` from peer `p`, registering it as in flight and
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
-        let batch = self.build_batch(b)?;
+        // P4F-15 (finding 032): build each batch ONCE — a cache hit
+        // shares the `Arc` across peers instead of re-reading and
+        // re-hashing its 500 headers per peer.
+        let batch = match self.batch_cache.get(&b) {
+            Some(c) => std::sync::Arc::clone(c),
+            None => {
+                let arc = std::sync::Arc::new(self.build_batch(b)?);
+                self.batch_cache.insert(b, std::sync::Arc::clone(&arc));
+                // Evict batches no peer will request again: everything
+                // below the lowest `next_batch`. The audit pass keeps
+                // its whole selection (its cursor walks the selection,
+                // not the sequential window).
+                if self.phase != 3 && self.phase != 4 {
+                    let floor = self.next_batch.iter().copied().min().unwrap_or(0);
+                    self.batch_cache.retain(|&bb, _| bb >= floor);
+                }
+                arc
+            }
+        };
         tlog!(
             "TRACE batch peer={p} phase={} b={b} n={} lo={} hi={}",
             self.phase,
@@ -1459,7 +1499,28 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // everything else against the live set.
         let mask = self.defence_mask();
         for h in &batch.heights {
-            self.mask.entry(*h).or_insert(mask);
+            // P4F-15 (finding 032): count the NEWLY owed bits into the
+            // per-peer debt counters (a height the pass already finished
+            // is owed nothing). `or_insert` would hand back the value it
+            // just inserted on the first request — `old` must be the
+            // PRE-insert value or the first request's debt is lost.
+            let old = match self.mask.entry(*h) {
+                std::collections::hash_map::Entry::Occupied(o) => *o.get(),
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(mask);
+                    0
+                }
+            };
+            let add = mask & !old;
+            if add == 0 || self.pass_done.contains(h) {
+                continue;
+            }
+            let conf = self.confirmed.get(h).copied().unwrap_or(0);
+            for i in 0..self.peers.len() {
+                if add & (1 << i) != 0 && conf & (1 << i) == 0 {
+                    self.owed[i] += 1;
+                }
+            }
         }
         match self.peers[p].request_filtered_blocks(&batch.heights) {
             Ok(()) => {}
@@ -1626,6 +1687,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             self.confirmed.insert(*h, conf);
             self.mask.insert(*h, survivor_mask);
         }
+        // P4F-15 (finding 032): the rewrite changed who owes what —
+        // rebuild the debt/completion counters from the maps.
+        self.rebuild_counters();
 
         // The dead peers' in-flight work and owed txids are void.
         for &p in deads {
@@ -1688,6 +1752,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                         }
                     }
                 }
+            }
+            // P4F-15 (finding 032): the survivors just took on new
+            // debt bits — rebuild the counters from the maps (same as
+            // the `reassign` case). Guarded: `retire_dead` runs every
+            // step, and the O(heights) walk must stay off the hot path
+            // when nobody died.
+            if !deads.is_empty() {
+                self.rebuild_counters();
             }
             if self.phase == 3 {
                 self.defence_peers
@@ -1819,6 +1891,10 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     }
                 }
             }
+            // P4F-15 (finding 032): the survivors just took on new
+            // debt bits — rebuild the counters from the maps (same as
+            // the `reassign` case).
+            self.rebuild_counters();
             if self.phase == 3 {
                 self.defence_peers
                     .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
@@ -1860,13 +1936,22 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
 
     /// Whether peer `i` still owes a confirmation: some not-yet-scanned
     /// height carries its mask bit without its confirmation bit.
+    /// P4F-15 (finding 032): the per-peer `owed` counter answers in
+    /// O(1); debug builds re-derive the answer from the maps and assert
+    /// the counters agree (the transition safety net).
     fn owes_confirmation(&self, i: usize) -> bool {
-        let bit = 1u8 << i;
-        self.mask.iter().any(|(h, mask)| {
-            !self.pass_done.contains(h)
-                && (mask & bit) != 0
-                && self.confirmed.get(h).is_none_or(|c| (c & bit) == 0)
-        })
+        let owed = self.owed.get(i).is_some_and(|&c| c > 0);
+        #[cfg(debug_assertions)]
+        {
+            let bit = 1u8 << i;
+            let map = self.mask.iter().any(|(h, mask)| {
+                !self.pass_done.contains(h)
+                    && (mask & bit) != 0
+                    && self.confirmed.get(h).is_none_or(|c| (c & bit) == 0)
+            });
+            debug_assert_eq!(owed, map, "owed counter diverged for peer {i}");
+        }
+        owed
     }
 
     /// Process one `merkleblock` from peer `p`: verify header + PMT,
@@ -1909,6 +1994,20 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         //    the advance (PLAN §5.3): this peer just confirmed a height
         //    it owes, so its stall clock resets.
         let bit = 1u8 << p;
+        let old_conf = *self.confirmed.entry(height).or_insert(0);
+        if old_conf & bit == 0 {
+            // P4F-15 (finding 032): the counters move with the bit.
+            let m = self.mask.get(&height).copied().unwrap_or(0);
+            if m & bit != 0 && !self.pass_done.contains(&height) {
+                self.owed[p] = self.owed[p].saturating_sub(1);
+                if let Some(b) = self.batch_index(height)
+                    && (old_conf & m) != m
+                    && ((old_conf | bit) & m) == m
+                {
+                    self.batch_done[b] += 1;
+                }
+            }
+        }
         *self.confirmed.entry(height).or_insert(0) |= bit;
         self.note_advance(p);
 
@@ -2390,14 +2489,56 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         Ok(())
     }
 
+    /// The batch index a height belongs to within the current pass
+    /// (`None` outside the pass range).
+    fn batch_index(&self, height: u64) -> Option<usize> {
+        let d = height.checked_sub(self.start)?;
+        let b = (d / BATCH_SIZE) as usize;
+        (b < self.nbatches && height <= self.pass_end).then_some(b)
+    }
+
+    /// Rebuild the finding-032 counters from the maps (P4F-15). Called
+    /// at pass boundaries and after a peer death rewrites the mask bits
+    /// — rare events, so the O(heights) walk there is cheap.
+    fn rebuild_counters(&mut self) {
+        self.owed = vec![0; self.peers.len()];
+        self.batch_done = vec![0; self.nbatches];
+        for (h, m) in &self.mask {
+            // `pass_done` heights are fully confirmed by definition
+            // (entry requires every mask bit confirmed), so they add no
+            // debt but DO count as complete for their batch — do not
+            // skip them for the batch counter.
+            let c = self.confirmed.get(h).copied().unwrap_or(0);
+            for i in 0..self.peers.len() {
+                if *m & (1 << i) != 0 && c & (1 << i) == 0 {
+                    self.owed[i] += 1;
+                }
+            }
+            if (c & m) == *m
+                && let Some(b) = self.batch_index(*h)
+            {
+                self.batch_done[b] += 1;
+            }
+        }
+    }
+
     /// Whether every height of batch `b` is confirmed by all peers that
     /// must confirm it under the current load.
+    /// P4F-15 (finding 032): the per-batch counter answers in O(1);
+    /// debug builds re-walk the batch's heights and assert agreement.
     fn batch_complete(&self, b: usize) -> bool {
-        (self.batch_range(b)).all(|h| {
-            let mask = self.mask.get(&h).copied().unwrap_or(0);
-            let conf = self.confirmed.get(&h).copied().unwrap_or(0);
-            (conf & mask) == mask
-        })
+        let n = self.batch_range(b).end - self.batch_range(b).start;
+        let done = *self.batch_done.get(b).unwrap_or(&0);
+        #[cfg(debug_assertions)]
+        {
+            let map = (self.batch_range(b)).all(|h| {
+                let mask = self.mask.get(&h).copied().unwrap_or(0);
+                let conf = self.confirmed.get(&h).copied().unwrap_or(0);
+                (conf & mask) == mask
+            });
+            debug_assert_eq!(done >= n, map, "batch_done diverged for batch {b}");
+        }
+        done >= n
     }
 }
 
