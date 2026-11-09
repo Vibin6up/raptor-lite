@@ -1,0 +1,27 @@
+# P4F-17-F1 — mainnet-ro oracle: a txid-set selftest case, the real wallet
+# path; no pyc in test-vectors.
+# F1: selftest case 13 (equal-count substitution pins the set-gated verdict)
+#     + the hist_sub.json fixture.
+# F3: FR_DB -> main/wallets/main.sqlite (Chain::Mainnet.name() == "main"),
+#     the stub mirrors the same real path, success line when the check runs.
+# F2: xtask gate.rs py-syntax compiles in memory (no __pycache__),
+#     checks.rs vectors_files skips __pycache__ dirs (+ unit test).
+tools/suites/mainnet-ro.sh
+xtask/src/gate.rs
+xtask/src/checks.rs
+.cards/P4F-17-F1.owns
+# Shared-branch group gate: this branch also carries P4F-17 (commit
+# 7ad8099e, same tree, merged together via P4F-17-R2). The card gate
+# diffs the WHOLE branch vs the merge-base with main, so P4F-17's own
+# files must be declared here too (later card's owns is the group gate —
+# the shared-branch-group precedent). P4F-17-F1 edits none of these.
+.cards/P4F-17.owns
+crates/rl-core/tests/fast_restore.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-spv/src/bin/scan_probe.rs
+crates/rl-spv/tests/full_block.rs
+test-vectors/LOCK.sha256
+test-vectors/block/capture_mainnet_type7_block.py
+test-vectors/block/mainnet_type7_block.json
+test-vectors/electrum/capture_mainnet_odd_block.py
+test-vectors/electrum/mainnet_odd_block.json

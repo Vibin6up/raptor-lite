@@ -189,15 +189,43 @@ fn py_syntax_owned(root: &Path, card: &str) -> Result<(), String> {
         println!("no owned *.py — skipped");
         return Ok(());
     }
-    for f in &files {
-        let st = Command::new("python3")
-            .args(["-m", "py_compile"])
-            .arg(root.join(f))
-            .status()
-            .map_err(|e| format!("python3 not found: {e}"))?;
-        if !st.success() {
-            return Err(format!("python syntax error in {f}"));
-        }
+    // P4F-17-F1 (F2): compile each file IN MEMORY in one interpreter.
+    // `python3 -m py_compile` writes __pycache__/*.pyc next to every file
+    // on purpose, and the crate gate's vectors LOCK step walks the raw
+    // disk — a stray cache poisons every later crate gate in the tree.
+    // compile() writes nothing; -I keeps site/user paths out of the
+    // syntax check. PYTHONDONTWRITEBYTECODE would not help here:
+    // py_compile's whole job is writing the .pyc.
+    let payload = "\
+import sys
+bad = 0
+for p in sys.argv[1:]:
+    with open(p, encoding='utf-8') as f:
+        src = f.read()
+    try:
+        compile(src, p, 'exec')
+    except SyntaxError as e:
+        print(f'python syntax error in {p}: {e.msg} (line {e.lineno})', file=sys.stderr)
+        bad = 1
+sys.exit(bad)
+";
+    let paths: Vec<std::path::PathBuf> = files.iter().map(|f| root.join(f)).collect();
+    let mut cmd = Command::new("python3");
+    cmd.arg("-I").arg("-c").arg(payload);
+    for p in &paths {
+        cmd.arg(p);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("python3 not found: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let msg = err.trim();
+        return Err(if msg.is_empty() {
+            "python syntax error in an owned *.py".to_string()
+        } else {
+            msg.to_string()
+        });
     }
     Ok(())
 }

@@ -1,0 +1,66 @@
+{
+  "card": "P4F-17",
+  "name": "mainnet block holding a real type-7 (future) tx \u2014 full raw block from read-only getblock",
+  "height": 1466251,
+  "block_hash": "410ba76a7566d6268f6eff7c1a1cb72ea85621562123bb4eea64bfacb96d2832",
+  "header": "000000209715b1a68da754b622250abfb0360a1979e656407378d12710348f653339ca4e0e987fc1655295c92c5ea36900a87cfcfbc45170a575383d452970bc241507e09473ec6ae387071d07000400",
+  "merkle_root": "e0071524bc7029453d3875a57051c4fbfc7ca80069a35e2cc9955265c17f980e",
+  "raw_block": "000000209715b1a68da754b622250abfb0360a1979e656407378d12710348f653339ca4e0e987fc1655295c92c5ea36900a87cfcfbc45170a575383d452970bc241507e09473ec6ae387071d070004000203000500010000000000000000000000000000000000000000000000000000000000000000ffffffff29038b5f16049473ec6a11000025f3a30dc002cccccccccccccccccc0d2f6e6f64655374726174756d2f00000000037ca2b324170000001976a9140e277aabb99d86c0300e90ec6dfc5860c0e1dc8f88ac9f54f751050000001976a914cc36a8de36f6ff61dbfb798982e8b47354ad4e0e88ac5389b344500000001976a91485f9ded837a51990547e12a26a2e007265ad04e488ac000000004602008b5f16009c1fe297c9bfba5566f124fb6157eced0d687281a06d6f7c7b1f889872af4775c6f0dea7b1209096e0958bc324f7f21ded775357853361d6be8b9ab0ca7ac9e90300070001ecb9dd8d0cd6424ddaa9a2adffec49b7fc70644a2fdf228ad77c9a955b39ae6c000000006a47304402204d584389d9609040e26ab1b6174adb6e365afdf8efd38ef91df2696684addb05022041fa62a946a6406edee1c0673652335d406b6fc3d434626ccf213f7a0ad2c8220121021bb0c873d54cb01fc804137cfd8acb8e860639b3f88ac90acb999e22afd36ef8ffffffff0200e1f505000000001976a914207ed7031a361cea4f72401f4c3f5e0196864da488ac92def505000000001976a9142c63f74651a7b43fd2cb5fe32e1b3d951d55b1e588ac0000000054010002000000ffffffff000064000000000000000000000000000000000000000000000000000000000000000000000000000000261bc19e1665e44cddbcacc0e4ba43e2c78253e46dfea2c57bd457599a00854a",
+  "txs": [
+    {
+      "txid": "86cbb74d0a25f75331631533242f3e88f0a94dae77afa4cd603470d5918cabf8",
+      "pos": 0,
+      "version": 3,
+      "type": 5,
+      "hidden": false,
+      "outputs": [
+        {
+          "n": 0,
+          "value_sats": 99400000124,
+          "script": "76a9140e277aabb99d86c0300e90ec6dfc5860c0e1dc8f88ac",
+          "p2pkh_hash160": "8fdce1c06058fc6dec900e30c0869db9ab7a270e"
+        },
+        {
+          "n": 1,
+          "value_sats": 22850000031,
+          "script": "76a914cc36a8de36f6ff61dbfb798982e8b47354ad4e0e88ac",
+          "p2pkh_hash160": "0e4ead5473b4e8828979fbdb61fff636dea836cc"
+        },
+        {
+          "n": 2,
+          "value_sats": 344750000467,
+          "script": "76a91485f9ded837a51990547e12a26a2e007265ad04e488ac",
+          "p2pkh_hash160": "e404ad6572002e6aa2127e549019a537d8def985"
+        }
+      ]
+    },
+    {
+      "txid": "8d17616744fc3e1f3ac4b93693806630739c0898882345bd356da65141ca9c07",
+      "pos": 1,
+      "version": 3,
+      "type": 7,
+      "hidden": true,
+      "outputs": [
+        {
+          "n": 0,
+          "value_sats": 100000000,
+          "script": "76a914207ed7031a361cea4f72401f4c3f5e0196864da488ac",
+          "p2pkh_hash160": "a44d8696015e3f4c1f40724fea1c361a03d77e20"
+        },
+        {
+          "n": 1,
+          "value_sats": 99999378,
+          "script": "76a9142c63f74651a7b43fd2cb5fe32e1b3d951d55b1e588ac",
+          "p2pkh_hash160": "e5b1551d953d1b2ee35fcbd23fb4a75146f7632c"
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "local_node": "127.0.0.1:18776 (p0-04)",
+    "node_banner": "/Raptoreum Core:2.0.4.1/",
+    "node_tip_at_capture": 1468814,
+    "recorded_at_utc": "2026-11-09T03:37:59Z"
+  },
+  "note": "64-hex values are display order (AGENTS rule 7); tests use Hash256::from_display_hex / to_display_hex. 'header' and 'raw_block' are raw wire bytes (what Block::decode eats). p2pkh_hash160 is display order (wire bytes reversed). A tx's hidden flag: version field (u32) >> 16 > 5."
+}

@@ -786,6 +786,12 @@ fn vectors_files(root: &Path) -> Result<BTreeSet<String>, String> {
                 let p = e.path();
                 let ft = e.file_type().map_err(|e| e.to_string())?;
                 if ft.is_dir() {
+                    // P4F-17-F1 (F2): the tools gate's Python syntax step
+                    // used to write gitignored __pycache__ bytecode here
+                    // (py_compile). A stray cache must never fail the LOCK.
+                    if e.file_name() == "__pycache__" {
+                        continue;
+                    }
                     stack.push(p);
                 } else {
                     let rel = p
@@ -898,7 +904,7 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_pattern, declared_target_paths};
+    use super::{count_pattern, declared_target_paths, vectors_files};
     use crate::toml;
 
     /// Marker tokens are assembled at runtime from fragments so this file
@@ -1001,5 +1007,37 @@ build = { path = "a.rs" }
             declared_target_paths(&doc).is_err(),
             "a [package] build inline table must fail closed"
         );
+    }
+
+    /// P4F-17-F1 (F2): a stray __pycache__ directory under test-vectors/
+    /// (the tools gate's old py_compile step wrote them next to the
+    /// capture scripts) must not reach the vectors LOCK walk — only real
+    /// vector files do.
+    #[test]
+    fn vectors_walk_skips_pycache_dirs() {
+        let root = std::env::temp_dir().join(format!("xtask_vectors_files_{}", std::process::id()));
+        let tv = root.join("test-vectors");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(tv.join("electrum/__pycache__")).unwrap();
+        std::fs::create_dir_all(tv.join("block")).unwrap();
+        std::fs::write(tv.join("block/real.json"), b"{}").unwrap();
+        std::fs::write(tv.join("electrum/capture.py"), b"x = 1\n").unwrap();
+        std::fs::write(
+            tv.join("electrum/__pycache__/capture.cpython-314.pyc"),
+            b"\x00\x01\x02",
+        )
+        .unwrap();
+
+        let files = vectors_files(&root).unwrap();
+        assert_eq!(
+            files,
+            [
+                "test-vectors/block/real.json".to_string(),
+                "test-vectors/electrum/capture.py".to_string(),
+            ]
+            .into()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
