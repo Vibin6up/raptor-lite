@@ -93,7 +93,9 @@ impl Drop for OwnRt {
     }
 }
 
-use crate::bloom::policy::{MIN_SCAN_PEERS, RandomSource, WatchSet, mempool_load};
+use crate::bloom::policy::{
+    self as policy, MIN_SCAN_PEERS, RandomSource, WatchSet, canonical_order, mempool_load,
+};
 use crate::chain::{HeaderChain, block_work};
 use crate::chainlock::{ChainLockGuard, ClsigFetchError, fetch_best_clsig};
 use crate::gen_checkpoints::{self, MainnetTable};
@@ -706,6 +708,24 @@ struct ScanSession {
     /// The streaming scanner (it also owns the header store and the
     /// peer worker threads — dropping the session tears the scan down).
     scanner: Scanner<StoreHeaders, StdRng>,
+    /// Endpoints whose bans this session already persisted (P4F-14,
+    /// finding 024): the batch-boundary drains dedupe against it so a
+    /// ban lands in the address book exactly once per session.
+    bans_persisted: std::collections::BTreeSet<String>,
+}
+
+/// P4F-14 (finding 024): the last line of defence for ban persistence —
+/// every exit path that drops the session (a slot rebuild on a watch
+/// change or new resume point, a process exit, a panic) persists its
+/// not-yet-persisted bans here, so a session error keeps its bans.
+impl Drop for ScanSession {
+    fn drop(&mut self) {
+        drain_session_bans(
+            &self.store_dir,
+            banned_endpoints(self.scanner.bans(), &self.peer_eps),
+            &mut self.bans_persisted,
+        );
+    }
 }
 
 /// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
@@ -734,6 +754,56 @@ fn banned_endpoints(
     bans.into_iter()
         .filter_map(|(i, r)| endpoints.get(i).map(|e| (e.clone(), r)))
         .collect()
+}
+
+/// P4F-14 (finding 022): reorder endpoints by their canonical rank under
+/// `key` (the HMAC of each endpoint's address string, spec 06's identity
+/// ordering) so a peer's partition share is a function of its IDENTITY,
+/// not its connection/slot position — the same peers in a different
+/// connect order get the same shares.
+fn canonical_peers(key: &policy::PartitionKey, eps: &[Endpoint]) -> Vec<Endpoint> {
+    if eps.len() < 2 {
+        return eps.to_vec();
+    }
+    let names: Vec<String> = eps.iter().map(ToString::to_string).collect();
+    let order = canonical_order(key, &names);
+    order.iter().map(|&i| eps[i].clone()).collect()
+}
+
+/// P4F-14 (finding 024): persist a session's not-yet-persisted scan bans
+/// to the address book. Called at every batch boundary and on every
+/// session exit path (`ScanSession::drop` covers the rest, including a
+/// process exit or panic) — a session error must not lose its bans.
+/// `already` dedupes across calls within one session's life; an open
+/// failure loses the ban, not the scan (best-effort, as before).
+fn drain_session_bans(
+    store_dir: &Path,
+    banned: Vec<(Endpoint, BadData)>,
+    already: &mut std::collections::BTreeSet<String>,
+) {
+    let fresh: Vec<(Endpoint, BadData)> = banned
+        .into_iter()
+        .filter(|(ep, _)| already.insert(ep.to_string()))
+        .collect();
+    if fresh.is_empty() {
+        return;
+    }
+    let now = now_unix();
+    match SqliteAddressStore::open(&store_dir.join("chain.sqlite")) {
+        Ok(addr) => {
+            let mut mgr = PeerManager::new(addr);
+            for (ep, reason) in &fresh {
+                if let Err(e) = mgr.ban(ep, *reason, now) {
+                    eprintln!("live scan: persisting ban for {ep} failed: {e}");
+                }
+            }
+            eprintln!(
+                "live scan: persisted {} ban(s) to the address book",
+                fresh.len()
+            );
+        }
+        Err(e) => eprintln!("live scan: opening the address book failed: {e}"),
+    }
 }
 
 /// A [`ScanSink`] that appends the open batch's events (P4-A6-2) — the
@@ -1514,6 +1584,15 @@ impl LiveNet {
                     // this batch ends the scan (or fails — its peers
                     // are dead, banned or stalled either way).
                     let outcome = self.drive_batch(&mut sess);
+                    // P4F-14 (finding 024): every batch boundary persists
+                    // the session's bans — a batch that errors (and
+                    // tears the session down) keeps them in the address
+                    // book.
+                    drain_session_bans(
+                        &sess.store_dir,
+                        banned_endpoints(sess.scanner.bans(), &sess.peer_eps),
+                        &mut sess.bans_persisted,
+                    );
                     if matches!(&outcome, Ok(b) if !b.done) {
                         slot.set(Some(sess));
                     }
@@ -1579,10 +1658,18 @@ impl LiveNet {
             sess.handed.insert(*w);
         }
         let events = std::mem::take(&mut sess.events);
+        // P4F-14 (finding 024): bans persist at EVERY batch boundary,
+        // not just the final one — a session that errors mid-scan keeps
+        // them in the address book (`ScanSession::drop` is the last line
+        // of defence). Deduped by `bans_persisted`. The reported `banned`
+        // list stays final-batch-only, as before (rl-core's contract).
+        drain_session_bans(
+            &sess.store_dir,
+            banned_endpoints(sess.scanner.bans(), &sess.peer_eps),
+            &mut sess.bans_persisted,
+        );
         let banned = if done {
-            let banned = banned_endpoints(sess.scanner.bans(), &sess.peer_eps);
-            self.persist_bans(&banned);
-            banned
+            banned_endpoints(sess.scanner.bans(), &sess.peer_eps)
         } else {
             Vec::new()
         };
@@ -1601,31 +1688,6 @@ impl LiveNet {
             withheld,
             banned,
             done,
-        }
-    }
-
-    /// Persist scan bans to the address book (P3-H7, F22) so the same
-    /// peer does not serve the next run. Best-effort: an open failure
-    /// loses the ban, not the scan.
-    fn persist_bans(&self, banned: &[(Endpoint, BadData)]) {
-        if banned.is_empty() {
-            return;
-        }
-        let now = now_unix();
-        match SqliteAddressStore::open(&self.store_dir.join("chain.sqlite")) {
-            Ok(addr) => {
-                let mut mgr = PeerManager::new(addr);
-                for (ep, reason) in banned {
-                    if let Err(e) = mgr.ban(ep, *reason, now) {
-                        eprintln!("live scan: persisting ban for {ep} failed: {e}");
-                    }
-                }
-                eprintln!(
-                    "live scan: persisted {} ban(s) to the address book",
-                    banned.len()
-                );
-            }
-            Err(e) => eprintln!("live scan: address book open failed, bans not persisted: {e}"),
         }
     }
 
@@ -1692,11 +1754,23 @@ impl LiveNet {
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
         let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+        // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
+        // `StdRng` from the OS (infallible for practical purposes).
+        let mut rng: StdRng = rand::make_rng();
+        // P4-A2-3 (Fable F24): the wallet's partition key — read from the
+        // wallet DB settings (`bloom_partition_key`), generated + persisted
+        // on first use; a fresh run-local key when no wallet DB exists in
+        // this directory (probe/regtest dirs).
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
         // The connected endpoints in peer-slot order — the scanner sees
         // its peers positionally, so slot i's ban belongs to endpoint i
         // (P3-H7, F22). P4-A2-1: the ordered list (handshaken first, §5.3
-        // caps), not the raw endpoint order.
-        let eps = self.ordered_endpoints();
+        // caps), not the raw endpoint order. P4F-14 (finding 022): before
+        // connecting, reorder by each endpoint's canonical rank under the
+        // partition key (HMAC of its address string) — a peer's share
+        // becomes a function of its identity, so the same peers in a
+        // different connect order get the same shares.
+        let eps = canonical_peers(&partition_key, &self.ordered_endpoints());
         let mut peer_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
@@ -1717,14 +1791,6 @@ impl LiveNet {
                 "need at least {MIN_SCAN_PEERS} scan peers (NODE_BLOOM), connected {n}",
             )));
         }
-        // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
-        // `StdRng` from the OS (infallible for practical purposes).
-        let mut rng: StdRng = rand::make_rng();
-        // P4-A2-3 (Fable F24): the wallet's partition key — read from the
-        // wallet DB settings (`bloom_partition_key`), generated + persisted
-        // on first use; a fresh run-local key when no wallet DB exists in
-        // this directory (probe/regtest dirs).
-        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
         let clock: Box<dyn Fn() -> u32> = Box::new(now_unix);
         let scanner = Scanner::new(
             provider,
@@ -1750,11 +1816,26 @@ impl LiveNet {
             handed: HashSet::new(),
             peer_eps,
             scanner,
+            bans_persisted: std::collections::BTreeSet::new(),
         };
         // Drive the first batch before handing the session back: a
         // finished (or failed, `?` above) first batch leaves none
         // behind.
-        let batch = self.drive_batch(&mut sess)?;
+        let batch = match self.drive_batch(&mut sess) {
+            Ok(b) => b,
+            Err(e) => {
+                // P4F-14 (finding 024): a first-batch failure kills the
+                // session — persist its bans before dying (the Drop
+                // would too, but drain here so the error path never
+                // relies on it).
+                drain_session_bans(
+                    &sess.store_dir,
+                    banned_endpoints(sess.scanner.bans(), &sess.peer_eps),
+                    &mut sess.bans_persisted,
+                );
+                return Err(e);
+            }
+        };
         let done = batch.done;
         Ok((batch, (!done).then_some(sess)))
     }
@@ -1825,6 +1906,12 @@ impl LiveNet {
 
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
+        // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
+        // `StdRng` from the OS (infallible for practical purposes).
+        let mut rng: StdRng = rand::make_rng();
+        // P4-A2-3 (Fable F24): the same per-wallet key as the scan phase
+        // — the split stays stable across phases, loads and runs.
+        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
         // P4-A2-1: the ordered list (handshaken first, §5.3 caps), not the
         // raw endpoint order.
         // P4-A2-F3: on regtest the local harness is ONE /16, so §5.3's
@@ -1839,6 +1926,11 @@ impl LiveNet {
         } else {
             self.ordered_endpoints()
         };
+        // P4F-14 (finding 022): reorder by each endpoint's canonical rank
+        // under the partition key, as the scan phase does — a peer's
+        // relay pair becomes a function of its identity, so the same
+        // peers in a different connect order get the same shares.
+        let eps = canonical_peers(&partition_key, &eps);
         let mut peers: Vec<TcpScanPeer> = Vec::new();
         let mut connected_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
@@ -1867,15 +1959,14 @@ impl LiveNet {
             )));
         }
         // PLAN §5.9's second-relay rule needs every element on TWO peers,
-        // not the §5.8 scan split's one: element `i` goes to peers `i`
-        // and `i + 1` (mod n) — EXCEPT with exactly two peers, where the
-        // pair would be both peers (each filter the full set), so each
-        // element lands on its single stable share instead (P4-A2-3,
-        // Fable F26). Decoys/sizing follow the scan load.
-        let mut rng: StdRng = rand::make_rng();
-        // P4-A2-3 (Fable F24): the same per-wallet key as the scan phase
-        // — the split stays stable across phases, loads and runs.
-        let partition_key = Self::partition_key(&self.store_dir, &mut rng);
+        // not the §5.8 scan split's one: each element goes to its
+        // `share_of` peer AND that peer's successor mod n — both positions
+        // derived from the element's HMAC (P4F-14, finding 022), so the
+        // relay pair is a function of the element and the peers'
+        // identities, not the element's index — EXCEPT with exactly two
+        // peers, where the pair would be both peers (each filter the full
+        // set), so each element lands on its single stable share instead
+        // (P4-A2-3, Fable F26). Decoys/sizing follow the scan load.
         let load = mempool_load(watch, n, &partition_key, &mut rng);
         let filters = load.filters();
         for (i, p) in peers.iter_mut().enumerate() {
@@ -3729,6 +3820,7 @@ mod tests {
             handed: std::collections::HashSet::new(),
             peer_eps: Vec::new(),
             scanner,
+            bans_persisted: std::collections::BTreeSet::new(),
         };
 
         let mut batches = Vec::new();
@@ -3857,5 +3949,57 @@ mod tests {
             "the dead peer must not be in the result: {out:?}"
         );
         assert_eq!(elapsed.as_millis(), 2_000, "grace timing off: {elapsed:?}");
+    }
+
+    /// P4F-14 (finding 024): a session error must not lose its bans.
+    /// `drain_session_bans` is the single persistence point every exit
+    /// path funnels through — each batch boundary AND `ScanSession::drop`
+    /// for the rest (slot rebuild, process exit, panic). This test drives
+    /// exactly that contract: the first drain (a batch boundary) persists
+    /// the ban to the address book; the second drain (the session-error
+    /// / drop path) re-runs against the session's dedupe set and must not
+    /// double-ban, while the ban stays readable from a fresh handle.
+    #[test]
+    fn session_error_keeps_its_bans() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4f14-ban-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ep = Endpoint::new("203.0.113.66", 10226);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Batch-boundary drain (the first exit-path caller).
+        let mut already: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        drain_session_bans(&dir, vec![(ep.clone(), BadData::InvalidPmt)], &mut already);
+
+        // The ban is visible from a FRESH address-book handle — it survives
+        // this session (and any future session that reads the book).
+        {
+            let addr = SqliteAddressStore::open(&dir.join("chain.sqlite")).unwrap();
+            let mgr = PeerManager::new(addr);
+            assert!(
+                mgr.is_banned(&ep, now_unix()),
+                "the batch-boundary drain persisted the ban to the address book"
+            );
+        }
+
+        // The session error: the drop path re-drains with the same `already`
+        // set — idempotent persistence, no double-ban, ban still present.
+        drain_session_bans(&dir, vec![(ep.clone(), BadData::InvalidPmt)], &mut already);
+        assert_eq!(already.len(), 1, "the dedupe set blocks the second write");
+        {
+            let addr = SqliteAddressStore::open(&dir.join("chain.sqlite")).unwrap();
+            let mgr = PeerManager::new(addr);
+            assert!(
+                mgr.is_banned(&ep, now_unix()),
+                "the ban survives the session error"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

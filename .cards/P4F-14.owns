@@ -1,0 +1,9 @@
+# P4F-14 — scan privacy: per-peer stable split, persisted bans, random re-check batches
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/scan_core.rs
+crates/rl-spv/tests/scan_hardening.rs
+crates/rl-spv/tests/bloom_policy.rs
+crates/rl-spv/tests/live_regtest.rs
+.cards/P4F-14.owns
