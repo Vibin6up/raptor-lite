@@ -52,7 +52,7 @@ mod error;
 
 pub use error::LedgerError;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::Address;
@@ -125,7 +125,11 @@ impl TxStatus {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    /// Parse a stored status string (`transactions.status` /
+    /// `utxos.status`). [`Ledger::status_of`] uses it too; the query paths
+    /// that fetch a row's status in the same statement as the row (Fable
+    /// 033) parse it in place instead of re-querying per row.
+    pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "Unverified" => TxStatus::Unverified,
             "Pending" => TxStatus::Pending,
@@ -370,22 +374,14 @@ fn decode_tx(raw: &[u8]) -> Result<RawTx, LedgerError> {
     RawTx::decode(&mut Decoder::new(raw)).map_err(|e| LedgerError::Decode(e.to_string()))
 }
 
-/// The type-7 payload of the tx behind `row`, if any: a non-future tx (or
-/// one without stored raw bytes) is `None`; a type-7 tx whose payload fails
-/// to decode is an error (the row keeps whatever flags it was stored with,
-/// but its state must not be guessed).
-fn future_payload(conn: &Connection, txid: &Txid) -> Result<Option<FutureTx>, LedgerError> {
-    let raw: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT raw FROM transactions WHERE txid = ?1",
-            params![txid.as_bytes().to_vec()],
-            |r| r.get(0),
-        )
-        .optional()?;
+/// The decode half of [`Self::future_spendable_raw`] with the raw bytes
+/// (the batched [`Ledger::balances`] path passes its loaded map straight
+/// through, no query).
+fn future_payload_raw(raw: Option<&[u8]>) -> Result<Option<FutureTx>, LedgerError> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let tx = decode_tx(&raw)?;
+    let tx = decode_tx(raw)?;
     (tx.tx_type == TX_TYPE_FUTURE)
         .then(|| FutureTx::decode(&mut Decoder::new(&tx.extra_payload)))
         .transpose()
@@ -400,8 +396,19 @@ fn encode_tx(tx: &RawTx) -> Result<Vec<u8>, LedgerError> {
 }
 
 /// Raw `utxos` columns as read by [`Ledger::balances`] (before the
-/// `UtxoView` decode).
-type BalanceRow = (Vec<u8>, i64, String, i64, String, Option<i64>, i64, u32);
+/// `UtxoView` decode). Every row is fetched (Fable 033): the spent ones
+/// feed the own-change "held" set and are filtered in memory.
+type BalanceRow = (
+    Vec<u8>,
+    i64,
+    String,
+    i64,
+    String,
+    Option<i64>,
+    i64,
+    u32,
+    Option<Vec<u8>>,
+);
 /// Raw `utxos` columns as read by [`Ledger::utxos`] (before the `UtxoView`
 /// decode).
 type UtxoListRow = (
@@ -549,7 +556,170 @@ impl Ledger {
     /// incoming — an `Unverified` coin counts nowhere, Fable F17), Locked
     /// (Immature coinbase + still-locked FutureLocked).
     /// Assets are 0 RTM by consensus — they never contribute here.
+    ///
+    /// Fixed read plan (Fable 033): four SQL statements no matter how many
+    /// coins the wallet tracks — every `utxos` row (the balance rows plus
+    /// all coins for the own-change input check), the internal-chain
+    /// addresses, the recorded header times, and the `transactions` rows
+    /// (stored time + raw bytes for the decodes below). The old per-row
+    /// lookups survive as a test-only oracle for cross-validation.
     pub fn balances(&self) -> Result<Balances, LedgerError> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare(
+            "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, flags, spent_by_txid
+             FROM utxos",
+        )?;
+        let raw: Vec<BalanceRow> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Own-change inputs: every tracked coin (including spent ones) is a
+        // possible "held" prevout of an own-change output.
+        let held: HashSet<(Vec<u8>, i64)> = raw
+            .iter()
+            .map(|(txid, vout, ..)| (txid.clone(), *vout))
+            .collect();
+        // Internal-chain (change) addresses (PLAN §6.5: chain 1 = internal).
+        let mut change_addrs: HashSet<String> = HashSet::new();
+        {
+            let mut chg = conn.prepare("SELECT address FROM addresses WHERE chain = 1")?;
+            let addrs: Vec<String> = chg
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            change_addrs.extend(addrs);
+        }
+        // Header times loaded ONCE per call (the old code reloaded and
+        // re-parsed the whole settings string per locked coin);
+        // `effective_now` caps the wall clock at the newest entry.
+        let headers = load_header_times(conn)?;
+        let now = effective_now(&headers);
+        // Stored time + raw bytes per tx: an own-change output decodes its
+        // tx's inputs, and a future coin's type-7 payload lives in raw.
+        let mut tx_meta: HashMap<Vec<u8>, (i64, Option<Vec<u8>>)> = HashMap::new();
+        {
+            let mut txs = conn.prepare("SELECT txid, time, raw FROM transactions")?;
+            let rows: Vec<(Vec<u8>, i64, Option<Vec<u8>>)> = txs
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            tx_meta.extend(rows.into_iter().map(|(t, tm, r)| (t, (tm, r))));
+        }
+
+        let mut available = 0u64;
+        let mut pending = 0u64;
+        let mut instant = 0u64;
+        let mut locked = 0u64;
+        for (txid_bytes, vout, address, amount, status, height, coinbase, flags, spent_by) in raw {
+            if spent_by.is_some() {
+                // Consumed coin — out of every balance (the old query's
+                // `WHERE spent_by_txid IS NULL`, applied in memory).
+                continue;
+            }
+            let row = UtxoView {
+                txid: hash_from_bytes(txid_bytes, "utxos.txid")?,
+                vout: vout as u32,
+                address,
+                amount_sat: amount as u64,
+                status: TxStatus::parse(&status)
+                    .ok_or_else(|| LedgerError::Corrupt(format!("utxos.status {status:?}")))?,
+                height: height.map(|h| h as u64),
+                is_coinbase: coinbase == 1,
+                spent_by: None,
+                flags,
+                asset_id: None,
+                asset_amount: None,
+                asset_unique_id: None,
+            };
+            let tip = self.chain.tip_height;
+            // Unmined coins settle by tx state; mined coins first check the
+            // two Locked conditions (maturity, future lock).
+            if row.height.is_none() {
+                match row.status {
+                    // InstantSend-locked: usable now (§6.4). Incoming counts
+                    // in Available plus its own `instant` subtotal; own
+                    // change is just available (the subtotal tracks incoming
+                    // only).
+                    TxStatus::Instant => {
+                        available = available.saturating_add(row.amount_sat);
+                        if !self.is_own_change_inmem(&row, &change_addrs, &tx_meta, &held)? {
+                            instant = instant.saturating_add(row.amount_sat);
+                        }
+                    }
+                    TxStatus::Pending => {
+                        if self.is_own_change_inmem(&row, &change_addrs, &tx_meta, &held)? {
+                            available = available.saturating_add(row.amount_sat);
+                        } else {
+                            pending = pending.saturating_add(row.amount_sat);
+                        }
+                    }
+                    // Unverified is one peer's word (Fable F17): it counts
+                    // nowhere — not even in `pending` — so a forged spend
+                    // cannot inflate any balance. Conflicted/Dropped (and a
+                    // stray mined-state row with no height) count nowhere.
+                    _ => {}
+                }
+                continue;
+            }
+            if !is_mature(&row, tip) {
+                // Immature coinbase/smartnode reward (PLAN §5.13).
+                locked = locked.saturating_add(row.amount_sat);
+                continue;
+            }
+            if row.is_future_locked()
+                && !self.future_unlocked_inmem(&row, &headers, &tx_meta, now)?
+            {
+                // A type-7 lock output whose triggers have not fired (§3.5).
+                locked = locked.saturating_add(row.amount_sat);
+                continue;
+            }
+            match row.status {
+                TxStatus::Confirmed | TxStatus::Final => {
+                    available = available.saturating_add(row.amount_sat);
+                }
+                TxStatus::Instant => {
+                    // InstantSend is live and the lock is verified: count it
+                    // in Available now (§6.4), tracked as its own subtotal.
+                    available = available.saturating_add(row.amount_sat);
+                    instant = instant.saturating_add(row.amount_sat);
+                }
+                TxStatus::Pending => {
+                    if self.is_own_change_inmem(&row, &change_addrs, &tx_meta, &held)? {
+                        available = available.saturating_add(row.amount_sat);
+                    } else {
+                        pending = pending.saturating_add(row.amount_sat);
+                    }
+                }
+                // Unverified: one peer's word — counts nowhere (Fable F17).
+                // Conflicted/Dropped: not counted.
+                _ => {}
+            }
+        }
+        Ok(Balances {
+            available,
+            pending,
+            instant,
+            locked,
+        })
+    }
+
+    /// The pre-Fable-033 `balances`: one query per own-change row
+    /// ([`Self::is_own_change`]) and a full header-times reload + raw fetch
+    /// per locked coin (via [`Self::future_unlocked`]). Test-only oracle —
+    /// the generated-ledger test asserts [`Self::balances`] matches this
+    /// byte for byte.
+    #[cfg(test)]
+    fn balances_oracle(&self) -> Result<Balances, LedgerError> {
         let conn = self.db.conn();
         let mut available = 0u64;
         let mut pending = 0u64;
@@ -559,7 +729,8 @@ impl Ledger {
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, flags
              FROM utxos WHERE spent_by_txid IS NULL",
         )?;
-        let raw: Vec<BalanceRow> = stmt
+        type OracleRow = (Vec<u8>, i64, String, i64, String, Option<i64>, i64, u32);
+        let raw: Vec<OracleRow> = stmt
             .query_map([], |r| {
                 Ok((
                     r.get(0)?,
@@ -590,14 +761,8 @@ impl Ledger {
                 asset_unique_id: None,
             };
             let tip = self.chain.tip_height;
-            // Unmined coins settle by tx state; mined coins first check the
-            // two Locked conditions (maturity, future lock).
             if row.height.is_none() {
                 match row.status {
-                    // InstantSend-locked: usable now (§6.4). Incoming counts
-                    // in Available plus its own `instant` subtotal; own
-                    // change is just available (the subtotal tracks incoming
-                    // only).
                     TxStatus::Instant => {
                         available = available.saturating_add(row.amount_sat);
                         if !self.is_own_change(&row, conn)? {
@@ -611,21 +776,15 @@ impl Ledger {
                             pending = pending.saturating_add(row.amount_sat);
                         }
                     }
-                    // Unverified is one peer's word (Fable F17): it counts
-                    // nowhere — not even in `pending` — so a forged spend
-                    // cannot inflate any balance. Conflicted/Dropped (and a
-                    // stray mined-state row with no height) count nowhere.
                     _ => {}
                 }
                 continue;
             }
             if !is_mature(&row, tip) {
-                // Immature coinbase/smartnode reward (PLAN §5.13).
                 locked = locked.saturating_add(row.amount_sat);
                 continue;
             }
             if row.is_future_locked() && !self.future_unlocked(&row)? {
-                // A type-7 lock output whose triggers have not fired (§3.5).
                 locked = locked.saturating_add(row.amount_sat);
                 continue;
             }
@@ -634,8 +793,6 @@ impl Ledger {
                     available = available.saturating_add(row.amount_sat);
                 }
                 TxStatus::Instant => {
-                    // InstantSend is live and the lock is verified: count it
-                    // in Available now (§6.4), tracked as its own subtotal.
                     available = available.saturating_add(row.amount_sat);
                     instant = instant.saturating_add(row.amount_sat);
                 }
@@ -646,8 +803,6 @@ impl Ledger {
                         pending = pending.saturating_add(row.amount_sat);
                     }
                 }
-                // Unverified: one peer's word — counts nowhere (Fable F17).
-                // Conflicted/Dropped: not counted.
                 _ => {}
             }
         }
@@ -680,17 +835,77 @@ impl Ledger {
             .optional()?;
         let confirmed_time = row.height.and_then(|h| headers.get(&h).copied()).or(stored);
         let now = effective_now(&headers);
-        let spendable = match row.height {
-            Some(height) => future_payload(conn, &row.txid)?.is_some_and(|payload| {
-                future_mature(&payload, height, self.chain.tip_height, confirmed_time, now)
-            }),
-            None => false,
-        };
+        let spendable = self.future_spendable_conn(row, confirmed_time, now)?;
         Ok(FutureLockState {
             spendable,
             confirmed_time,
             now,
         })
+    }
+
+    /// The spendable check over a fresh connection (one query for the coin's
+    /// raw body) — the [`Self::future_lock`] path: `future list` runs it per
+    /// listed coin, a low-frequency CLI command.
+    fn future_spendable_conn(
+        &self,
+        row: &UtxoView,
+        confirmed_time: Option<i64>,
+        now: i64,
+    ) -> Result<bool, LedgerError> {
+        match row.height {
+            Some(_) => {
+                let raw: Option<Vec<u8>> = self
+                    .db
+                    .conn()
+                    .query_row(
+                        "SELECT raw FROM transactions WHERE txid = ?1",
+                        params![row.txid.as_bytes().to_vec()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                self.future_spendable_raw(row, raw.as_deref(), confirmed_time, now)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// The one rule (Core `validateFutureCoin`, spec 05 §3.5) run against an
+    /// already-fetched raw body — no query: a type-7 lock output is spendable
+    /// once either trigger has fired ([`future_mature`]); an unconfirmed row
+    /// is never spendable, and a missing/undecodable payload stays locked
+    /// (conservative).
+    fn future_spendable_raw(
+        &self,
+        row: &UtxoView,
+        raw: Option<&[u8]>,
+        confirmed_time: Option<i64>,
+        now: i64,
+    ) -> Result<bool, LedgerError> {
+        match row.height {
+            Some(height) => Ok(future_payload_raw(raw)?.is_some_and(|payload| {
+                future_mature(&payload, height, self.chain.tip_height, confirmed_time, now)
+            })),
+            None => Ok(false),
+        }
+    }
+
+    /// The batched twin of [`Self::future_unlocked`] for
+    /// [`Self::balances`]: the same rule with the header times, stored time
+    /// and raw body already loaded (Fable 033) — no per-coin query.
+    fn future_unlocked_inmem(
+        &self,
+        row: &UtxoView,
+        headers: &BTreeMap<u64, i64>,
+        tx_meta: &HashMap<Vec<u8>, (i64, Option<Vec<u8>>)>,
+        now: i64,
+    ) -> Result<bool, LedgerError> {
+        let meta = tx_meta.get(&row.txid.as_bytes().to_vec());
+        let confirmed_time = row
+            .height
+            .and_then(|h| headers.get(&h).copied())
+            .or_else(|| meta.map(|(t, _)| *t));
+        let raw = meta.and_then(|(_, r)| r.as_deref());
+        self.future_spendable_raw(row, raw, confirmed_time, now)
     }
 
     /// Has a type-7 lock output (`row`) become spendable yet? Delegates to
@@ -1454,6 +1669,37 @@ impl Ledger {
         }
         Ok(false)
     }
+
+    /// [`Self::is_own_change`] with the per-row SQL replaced by the sets
+    /// [`Self::balances`] loads once per call (Fable 033): `change_addrs`
+    /// the internal-chain addresses, `held` every tracked coin's outpoint,
+    /// `tx_meta` each tx's stored time + raw body. Same rule — the coin is
+    /// ours when its tx consumes a tracked coin and lands on chain 1; a
+    /// missing/undecodable raw body is a corrupt error either way.
+    fn is_own_change_inmem(
+        &self,
+        row: &UtxoView,
+        change_addrs: &HashSet<String>,
+        tx_meta: &HashMap<Vec<u8>, (i64, Option<Vec<u8>>)>,
+        held: &HashSet<(Vec<u8>, i64)>,
+    ) -> Result<bool, LedgerError> {
+        if !change_addrs.contains(&row.address) {
+            return Ok(false);
+        }
+        let Some(raw) = tx_meta
+            .get(&row.txid.as_bytes().to_vec())
+            .and_then(|(_, r)| r.as_ref())
+        else {
+            return Err(LedgerError::Corrupt("own-change tx row missing raw".into()));
+        };
+        let tx = decode_tx(raw)?;
+        Ok(tx.inputs.iter().any(|input| {
+            held.contains(&(
+                input.prev_out.txid.as_bytes().to_vec(),
+                input.prev_out.vout as i64,
+            ))
+        }))
+    }
 }
 
 /// May this coin count toward Available? Non-coinbase coins always can;
@@ -1967,4 +2213,455 @@ fn load_chain(db: &WalletDb) -> Result<ChainContext, LedgerError> {
     c.pow_verified_through = parse(get("ledger.pow_verified_through")?)?.unwrap_or(0);
     c.chainlocked_height = parse(get("ledger.chainlocked_height")?)?;
     Ok(c)
+}
+
+// ---------------------------------------------------------------------------
+// P4F-16 — generated-ledger oracle test (Fable 033)
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_primitives::tx::{OutPoint, TxIn};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    const ASSET: &str = "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff0011";
+    /// Header-time bands (Unix seconds): receives 100-199, spends/assets
+    /// 200-299, futures 300-399 — every height in a band shares one time,
+    /// so rows tie on `time` (the `txid DESC` tiebreak gets exercised).
+    const T0: i64 = 1_500_000;
+    const T1: i64 = 1_550_000;
+    const T2: i64 = 1_600_000;
+
+    /// Deterministic xorshift — the generated ledger is reproducible.
+    struct Lcg(u64);
+    impl Lcg {
+        fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn hash(&mut self) -> [u8; 20] {
+            let mut h = [0u8; 20];
+            for b in h.iter_mut() {
+                *b = self.below(256) as u8;
+            }
+            if h == [0u8; 20] {
+                h[0] = 0xAB;
+            }
+            h
+        }
+    }
+
+    fn p2pkh_script(h: [u8; 20]) -> Vec<u8> {
+        let mut s = vec![0x76u8, 0xa9, 0x14];
+        s.extend_from_slice(&h);
+        s.push(0x88);
+        s.push(0xac);
+        s
+    }
+
+    fn addr_string(h: [u8; 20], params: &Params) -> String {
+        output_address(&p2pkh_script(h), params).expect("P2PKH decodes")
+    }
+
+    fn asset_out(to: [u8; 20], amount: i64) -> Vec<u8> {
+        let transfer = AssetTransfer {
+            asset_id: ASSET.into(),
+            is_unique: false,
+            unique_id: None,
+            amount,
+        };
+        Script::p2pkh_asset_transfer(Hash160::from_stored(to), &transfer)
+            .expect("asset script builds")
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn plain_tx(inputs: Vec<TxIn>, outputs: Vec<TxOut>) -> RawTx {
+        RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs,
+            outputs,
+            nlocktime: 0,
+            extra_payload: vec![],
+        }
+    }
+
+    fn zero_input(vout: u32) -> TxIn {
+        TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }
+    }
+
+    /// A type-7 future tx paying `outputs`; `maturity`/`lock_time` of `-1`
+    /// disable that trigger (spec 05 §3.5).
+    fn future_tx(outputs: Vec<TxOut>, maturity: i32, lock_time: i32) -> RawTx {
+        let payload = FutureTx {
+            version: 1,
+            maturity,
+            lock_time,
+            lock_output_index: 0,
+            fee: 0,
+            updatable_by_destination: false,
+            ex_chain_type: 0,
+            external_payout_script: vec![],
+            external_txid: Txid::ZERO,
+            external_confirmations: 0,
+            inputs_hash: Hash256::ZERO,
+        };
+        let mut enc = Encoder::new();
+        payload.encode(&mut enc).expect("encode FutureTx");
+        RawTx {
+            version: 3,
+            tx_type: 7,
+            inputs: vec![zero_input(0)],
+            outputs,
+            nlocktime: 0,
+            extra_payload: enc.finish(),
+        }
+    }
+
+    /// A fresh ledger in a temp dir.
+    fn temp_ledger(tag: &str) -> (PathBuf, Ledger) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("rl-ledger-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.sqlite");
+        let ledger = Ledger::create(&path, Params::REGTEST).expect("create ledger");
+        (path, ledger)
+    }
+
+    /// Build a deterministic ledger of `n` transactions mixing every
+    /// category the card names — receives, spends (multi-input, own change
+    /// to a chain-1 address, some with an asset leg), futures (all four
+    /// trigger combinations), pure asset receipts, asset sends, and
+    /// unconfirmed receives (Pending + Unverified) — plus `address_book`
+    /// labels and equal header times per height band.
+    fn generate(ledger: &mut Ledger, n: usize) {
+        let params = ledger.params();
+        let mut rng = Lcg::new(0x5EED_C0DE);
+        let addrs: Vec<[u8; 20]> = (0..40).map(|_| rng.hash()).collect();
+        let chg = rng.hash();
+        {
+            let conn = ledger.db().conn();
+            // All receive addresses are ours (chain 0), else receives
+            // would not be relevant; the change address is chain 1
+            // (PLAN §6.5).
+            for (i, h) in addrs.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO addresses (account, chain, derivation_index, address) \
+                     VALUES (0, 0, ?1, ?2)",
+                    params![i as i64, addr_string(*h, &params)],
+                )
+                .expect("address row");
+            }
+            conn.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 1, 0, ?1)",
+                params![addr_string(chg, &params)],
+            )
+            .expect("change address row");
+            // Labels for a third of the receive addresses (history label filter).
+            for (i, h) in addrs.iter().take(13).enumerate() {
+                conn.execute(
+                    "INSERT OR REPLACE INTO address_book (address, label) VALUES (?1, ?2)",
+                    params![addr_string(*h, &params), format!("L{i}")],
+                )
+                .expect("label row");
+            }
+        }
+        // Equal header times across each band, recorded before any tx lands
+        // there (this save's `keep` set holds them).
+        let mut rows: Vec<(u64, i64)> = Vec::new();
+        for h in 100u64..200 {
+            rows.push((h, T0));
+        }
+        for h in 200u64..300 {
+            rows.push((h, T1));
+        }
+        for h in 300u64..400 {
+            rows.push((h, T2));
+        }
+        ledger.note_header_times(&rows).expect("note header times");
+
+        let stranger = |i: u64| {
+            let mut s = [0u8; 20];
+            s[0] = 0xF0;
+            s[1] = (i >> 24) as u8;
+            s[2] = (i >> 16) as u8;
+            s[3] = (i >> 8) as u8;
+            s[4] = i as u8;
+            s
+        };
+        let mine = |ledger: &mut Ledger, tx: &RawTx, height: u64| {
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: tx.clone(),
+                    height,
+                    block_hash: Hash256::of(b"band"),
+                })
+                .expect("apply Mined");
+        };
+        let mut pool: Vec<(Txid, u32)> = Vec::new();
+        for i in 0..n {
+            let i64 = i as u64;
+            match i % 20 {
+                // Mined receive to a (mostly) labelled address, band 100-199.
+                0 | 1 | 2 | 3 | 18 | 19 => {
+                    let amount = 10_000 + (i64 % 1_000_000) * 7;
+                    let tx = plain_tx(
+                        vec![zero_input(0)],
+                        vec![TxOut {
+                            value: amount,
+                            script: p2pkh_script(addrs[i % 40]),
+                        }],
+                    );
+                    mine(ledger, &tx, 100 + (i64 % 100));
+                    pool.push((tx.txid(), 0));
+                }
+                // Spend: 1-3 pool coins → half to a stranger, RTM change to
+                // the chain-1 address; every 5th also pays ASSET. Statuses
+                // mix unverified / pending / own-broadcast / mined.
+                4..=8 => {
+                    if pool.is_empty() {
+                        let tx = plain_tx(
+                            vec![zero_input(0)],
+                            vec![TxOut {
+                                value: 10_000,
+                                script: p2pkh_script(addrs[i % 40]),
+                            }],
+                        );
+                        mine(ledger, &tx, 100 + (i64 % 100));
+                        pool.push((tx.txid(), 0));
+                    } else {
+                        let k = (1 + rng.below(3) as usize).min(pool.len());
+                        let consumed: Vec<(Txid, u32)> = pool.drain(pool.len() - k..).collect();
+                        let total: u64 = consumed
+                            .iter()
+                            .map(|(t, v)| {
+                                ledger
+                                    .db()
+                                    .conn()
+                                    .query_row(
+                                        "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
+                                        params![t.as_bytes().to_vec(), *v as i64],
+                                        |r| r.get::<_, i64>(0),
+                                    )
+                                    .expect("consumed coin tracked") as u64
+                            })
+                            .sum();
+                        let pay = total / 2;
+                        let change = total - pay - 1_000;
+                        let mut outputs = vec![TxOut {
+                            value: pay,
+                            script: p2pkh_script(stranger(i64)),
+                        }];
+                        if i % 5 == 0 {
+                            outputs.push(TxOut {
+                                value: 0,
+                                script: asset_out(stranger(i64), 3),
+                            });
+                        }
+                        outputs.push(TxOut {
+                            value: change,
+                            script: p2pkh_script(chg),
+                        });
+                        let tx = plain_tx(
+                            consumed
+                                .into_iter()
+                                .map(|(t, v)| TxIn {
+                                    prev_out: OutPoint { txid: t, vout: v },
+                                    script_sig: vec![],
+                                    sequence: 0xFFFFFFFF,
+                                })
+                                .collect(),
+                            outputs,
+                        );
+                        match i % 7 {
+                            3 => ledger
+                                .apply(&LedgerEvent::SeenUnconfirmed {
+                                    tx: tx.clone(),
+                                    peers: 1,
+                                })
+                                .expect("unverified spend"),
+                            5 => ledger
+                                .apply(&LedgerEvent::SeenUnconfirmed {
+                                    tx: tx.clone(),
+                                    peers: 2,
+                                })
+                                .expect("pending foreign spend"),
+                            _ => {
+                                if i % 5 == 2 {
+                                    ledger
+                                        .apply(&LedgerEvent::OwnBroadcast { tx })
+                                        .expect("own broadcast");
+                                } else {
+                                    mine(ledger, &tx, 200 + (i64 % 100));
+                                }
+                            }
+                        }
+                    }
+                }
+                // Futures, all four trigger combinations (tip ends at 1000):
+                // block-matured, block-locked, time-matured, never.
+                9..=12 => {
+                    let (maturity, lock_time, h) = match i % 8 {
+                        0 | 1 => (1, -1, 300 + i64 % 100),
+                        2 | 3 => (10_000, -1, 300 + i64 % 100),
+                        4 | 5 => (-1, 40_000, 200 + i64 % 100),
+                        _ => (-1, -1, 300 + i64 % 100),
+                    };
+                    let tx = future_tx(
+                        vec![TxOut {
+                            value: 5_000 + (i64 % 1_000_000) * 7,
+                            script: p2pkh_script(addrs[i % 40]),
+                        }],
+                        maturity,
+                        lock_time,
+                    );
+                    mine(ledger, &tx, h);
+                }
+                // Pure asset receipt (0 RTM, no RTM legs).
+                13 => {
+                    let tx = plain_tx(
+                        vec![zero_input(1)],
+                        vec![TxOut {
+                            value: 0,
+                            script: asset_out(addrs[i % 40], 5 + (i64 % 97) as i64),
+                        }],
+                    );
+                    mine(ledger, &tx, 200 + (i64 % 100));
+                }
+                // Unconfirmed receive: Pending (2 peers) / Unverified (1).
+                14..=16 => {
+                    let peers = if i % 3 == 0 { 2 } else { 1 };
+                    let tx = plain_tx(
+                        vec![zero_input(2)],
+                        vec![TxOut {
+                            value: 4_000 + (i64 % 1_000_000) * 3,
+                            script: p2pkh_script(addrs[i % 40]),
+                        }],
+                    );
+                    ledger
+                        .apply(&LedgerEvent::SeenUnconfirmed { tx, peers })
+                        .expect("unconfirmed receive");
+                }
+                // Asset send: consumes a pool coin, pays ASSET + RTM change
+                // (its base-RTM row is the fee).
+                17 => {
+                    if let Some((t, v)) = pool.pop() {
+                        let amt: i64 = ledger
+                            .db()
+                            .conn()
+                            .query_row(
+                                "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
+                                params![t.as_bytes().to_vec(), v as i64],
+                                |r| r.get(0),
+                            )
+                            .expect("asset-send coin tracked");
+                        let tx = plain_tx(
+                            vec![TxIn {
+                                prev_out: OutPoint { txid: t, vout: v },
+                                script_sig: vec![],
+                                sequence: 0xFFFFFFFF,
+                            }],
+                            vec![
+                                TxOut {
+                                    value: 0,
+                                    script: asset_out(stranger(i64), 3),
+                                },
+                                TxOut {
+                                    value: amt as u64 - 1_000,
+                                    script: p2pkh_script(chg),
+                                },
+                            ],
+                        );
+                        mine(ledger, &tx, 200 + (i64 % 100));
+                    } else {
+                        // Pool exhausted (tiny ledgers): a plain receive.
+                        let tx = plain_tx(
+                            vec![zero_input(0)],
+                            vec![TxOut {
+                                value: 10_000,
+                                script: p2pkh_script(addrs[i % 40]),
+                            }],
+                        );
+                        mine(ledger, &tx, 100 + (i64 % 100));
+                        pool.push((tx.txid(), 0));
+                    }
+                }
+                _ => unreachable!("i % 20 covers 0..20"),
+            }
+        }
+        // Tip far past everything: the PoW-final rule re-runs and the
+        // block trigger matures the maturity-1 futures.
+        ledger
+            .apply(&LedgerEvent::Tip {
+                height: 1000,
+                pow_verified_through: 1000,
+                chainlocked_height: None,
+            })
+            .expect("advance tip");
+    }
+
+    /// [`Ledger::balances`] (batched, Fable 033) must match the per-row
+    /// [`Ledger::balances_oracle`] byte for byte on a 2,000-row generated
+    /// ledger — receives, spends, futures, assets, labels and equal
+    /// timestamps all in play.
+    #[test]
+    fn balances_matches_oracle_on_2000_row_ledger() {
+        let (dir, mut ledger) = temp_ledger("oracle");
+        generate(&mut ledger, 2000);
+        let fast = ledger.balances().expect("balances");
+        let old = ledger.balances_oracle().expect("balances oracle");
+        assert_eq!(fast, old, "fast balances diverged from the per-row oracle");
+        // Every bucket is non-empty — the generator exercises each path.
+        assert!(fast.available > 0, "available: {fast:?}");
+        assert!(fast.pending > 0, "pending: {fast:?}");
+        assert!(fast.locked > 0, "locked: {fast:?}");
+        drop(ledger);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Timing evidence for the P4F-16 commit body (run release, ignored):
+    /// `cargo test -p rl-wallet --release balances_timing_5000 -- --ignored`.
+    #[test]
+    #[ignore = "manual timing evidence for the P4F-16 commit body"]
+    fn balances_timing_5000() {
+        let (dir, mut ledger) = temp_ledger("timing");
+        generate(&mut ledger, 5000);
+        let best = |f: &dyn Fn() -> Result<Balances, LedgerError>| {
+            let mut t = Duration::MAX;
+            for _ in 0..3 {
+                let s = Instant::now();
+                f().unwrap();
+                t = t.min(s.elapsed());
+            }
+            t
+        };
+        let fast = best(&|| ledger.balances());
+        let old = best(&|| ledger.balances_oracle());
+        eprintln!(
+            "balances on a 5,000-row ledger (release): fast {fast:?} vs per-row oracle {old:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

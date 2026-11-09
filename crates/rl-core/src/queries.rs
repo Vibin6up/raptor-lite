@@ -223,6 +223,9 @@ fn first_labeled_output(
 
 /// Asset ids involved in a tx: the coins it paid (their `utxos.asset_id`)
 /// plus the transfer data of its own asset outputs. Lowercased, deduped.
+/// Test-only: the batched [`history`] folds this into [`UtxoMaps`]; the
+/// oracle still calls it per row (Fable 033, card P4F-16).
+#[cfg(test)]
 fn asset_ids(
     conn: &Connection,
     txid_bytes: &[u8],
@@ -268,6 +271,13 @@ type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64);
 
 /// Transaction history rows matching `q` (api.rs row 526), newest first.
 ///
+/// Fable 033 — one SQL query per call: three fixed reads regardless of
+/// row count (the labels, the transactions listing, and one `utxos` scan
+/// into [`UtxoMaps`]). The per-row lookups the oracle ran — one `status`
+/// SELECT, one `SUM`, one per-input SELECT, one `DISTINCT asset_id` —
+/// become in-memory joins; the status comes straight off the row the
+/// listing already returned.
+///
 /// Filters per [`HistoryQuery`]: inclusive timestamp window (`from`/`to`
 /// against the stored `time`), exact label (the first output address found
 /// in the wallet's `address_book`), one asset — `asset_id: None` is the
@@ -275,6 +285,128 @@ type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64);
 /// fee and change (`Some(hex)` matches entries involving that asset,
 /// case-insensitive hex) — and the row cap.
 pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummary>, CoreError> {
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    let conn = db.conn();
+    let labels = load_labels(conn)?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT txid, raw, status, height, time FROM transactions \
+             ORDER BY time DESC, txid DESC",
+        )
+        .map_err(db_err)?;
+    let rows: Vec<RawTxRow> = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+
+    // The per-coin facts the oracle fetched row by row, in one scan.
+    let utxo_maps = load_utxo_maps(conn)?;
+
+    let limit = q.limit.map(|l| l as usize).unwrap_or(usize::MAX);
+    let mut out: Vec<TxSummary> = Vec::with_capacity(rows.len().min(limit));
+    for (txid_bytes, raw, status_text, height, time) in &rows {
+        let txid = txid_from_bytes(txid_bytes)?;
+        // Status straight off the row; a corrupt value fails exactly the
+        // way the oracle's per-row lookup did.
+        let status = match LedgerStatus::parse(status_text) {
+            Some(s) => s,
+            None => {
+                return Err(map_ledger(LedgerError::Corrupt(format!(
+                    "transactions.status {status_text:?}"
+                ))));
+            }
+        };
+        let raw_tx = decode_raw(raw, &txid)?;
+        let received = utxo_maps.received.get(txid_bytes).copied().unwrap_or(0);
+        let spent = raw_tx
+            .as_ref()
+            .map(|tx| {
+                tx.inputs.iter().fold(0u64, |sum, inp| {
+                    sum.saturating_add(
+                        utxo_maps
+                            .coins
+                            .get(&(inp.prev_out.txid.as_bytes().to_vec(), inp.prev_out.vout))
+                            .copied()
+                            .map(|a| a as u64)
+                            .unwrap_or(0),
+                    )
+                })
+            })
+            .unwrap_or(0);
+        let label = raw_tx
+            .as_ref()
+            .and_then(|t| first_labeled_output(t, &rt.params, &labels));
+        let mut assets: Vec<String> = utxo_maps
+            .paid_assets
+            .get(txid_bytes)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(tx) = &raw_tx {
+            for out in &tx.outputs {
+                let s = Script::new(out.script.clone());
+                if s.is_asset_script()
+                    && let Ok(t) = s.asset_transfer()
+                {
+                    let l = t.asset_id.to_ascii_lowercase();
+                    if !assets.contains(&l) {
+                        assets.push(l);
+                    }
+                }
+            }
+        }
+
+        if let Some(from) = q.from
+            && *time < from
+        {
+            continue;
+        }
+        if let Some(to) = q.to
+            && *time > to
+        {
+            continue;
+        }
+        if let Some(want) = &q.label
+            && label.as_deref() != Some(want.as_str())
+        {
+            continue;
+        }
+        let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
+        match &q.asset_id {
+            Some(want) if involves(want) => {}
+            // Base RTM view: every tx that moves RTM — entries without an
+            // asset id, plus asset txs whose RTM legs move value (the RTM
+            // fee an asset send pays and the RTM change it returns).
+            None if assets.is_empty() || received != spent => {}
+            _ => continue,
+        }
+
+        out.push(TxSummary {
+            txid,
+            height: height.map(|h| h as u32),
+            timestamp: *time,
+            status: map_status(status),
+            net_sats: received as i64 - spent as i64,
+            label,
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// The pre-Fable-033 [`history`] — one round trip per row per look-up —
+/// kept test-only so the batched rewrite stays comparable on a generated
+/// ledger (card P4F-16). Never called from production paths.
+#[cfg(test)]
+pub(crate) fn history_oracle(
+    rt: &CoreRuntime,
+    q: &HistoryQuery,
+) -> Result<Vec<TxSummary>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
     let conn = db.conn();
@@ -347,6 +479,55 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
         }
     }
     Ok(out)
+}
+
+/// The per-coin facts [`history`] joins in memory — one scan of `utxos`
+/// instead of the oracle's per-row queries: the received value per
+/// producing tx (the `COALESCE(SUM(amount_sat), 0)`), the amount of every
+/// coin (what a spend pays back), and the paid asset ids per producing tx
+/// (lowercased, deduped — the base-RTM/asset view only ever tests
+/// membership, and the order never escapes the function).
+struct UtxoMaps {
+    /// Sum of `amount_sat` per producing txid bytes.
+    received: HashMap<Vec<u8>, u64>,
+    /// Amount of every tracked coin, keyed (txid bytes, vout).
+    coins: HashMap<(Vec<u8>, u32), i64>,
+    /// Lowercased distinct asset ids a producing tx's coins carry.
+    paid_assets: HashMap<Vec<u8>, Vec<String>>,
+}
+
+fn load_utxo_maps(conn: &Connection) -> Result<UtxoMaps, CoreError> {
+    let mut maps = UtxoMaps {
+        received: HashMap::new(),
+        coins: HashMap::new(),
+        paid_assets: HashMap::new(),
+    };
+    let mut stmt = conn
+        .prepare("SELECT txid, vout, amount_sat, asset_id FROM utxos")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(db_err)?;
+    for row in rows {
+        let (txid, vout, amt, asset) = row.map_err(db_err)?;
+        *maps.received.entry(txid.clone()).or_insert(0) += amt as u64;
+        maps.coins.insert((txid.clone(), vout), amt);
+        if let Some(a) = asset {
+            let lower = a.to_ascii_lowercase();
+            let vec = maps.paid_assets.entry(txid).or_default();
+            if !vec.contains(&lower) {
+                vec.push(lower);
+            }
+        }
+    }
+    Ok(maps)
 }
 
 // ---------------------------------------------------------------------------
@@ -900,5 +1081,502 @@ mod tests {
         let back = txid_from_bytes(t.as_bytes()).expect("32-byte blob parses");
         assert_eq!(back, t);
         assert!(txid_from_bytes(&[0u8; 31]).is_err());
+    }
+
+    // -----------------------------------------------------------------
+    // P4F-16 — Fable 033: the batched `history` vs the per-row oracle
+
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::api::CoreConfig;
+    use crate::events::EventBus;
+    use crate::wallet_runtime::CoreRuntime;
+    use crate::{Chain, Params};
+    use rl_primitives::hash::{Hash160, Hash256};
+    use rl_primitives::script::Script;
+    use rl_primitives::tx::{AssetTransfer, OutPoint, TxIn, TxOut};
+    use rl_store::WalletDb;
+    use rl_wallet::ledger::{Ledger, LedgerEvent};
+    use std::path::PathBuf;
+
+    const ASSET: &str = "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff0011";
+    /// Header-time bands (Unix seconds): receives 100-199, spends/assets
+    /// 200-299 — every height in a band shares one time, so rows tie on
+    /// `time` (the `txid DESC` tiebreak gets exercised).
+    const T0: i64 = 1_500_000;
+    const T1: i64 = 1_550_000;
+
+    /// Deterministic xorshift — the generated ledger is reproducible.
+    struct Lcg(u64);
+    impl Lcg {
+        fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn hash(&mut self) -> [u8; 20] {
+            let mut h = [0u8; 20];
+            for b in h.iter_mut() {
+                *b = self.below(256) as u8;
+            }
+            if h == [0u8; 20] {
+                h[0] = 0xAB;
+            }
+            h
+        }
+    }
+
+    fn p2pkh(h: [u8; 20]) -> Vec<u8> {
+        let mut s = vec![0x76u8, 0xa9, 0x14];
+        s.extend_from_slice(&h);
+        s.push(0x88);
+        s.push(0xac);
+        s
+    }
+
+    fn addr_str(h: [u8; 20], params: &Params) -> String {
+        crate::Address::p2pkh(Hash160::from_stored(h)).display(params)
+    }
+
+    fn asset_out(to: [u8; 20], amount: i64) -> Vec<u8> {
+        let transfer = AssetTransfer {
+            asset_id: ASSET.into(),
+            is_unique: false,
+            unique_id: None,
+            amount,
+        };
+        Script::p2pkh_asset_transfer(Hash160::from_stored(to), &transfer)
+            .expect("asset script builds")
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn plain_tx(inputs: Vec<TxIn>, outputs: Vec<TxOut>) -> RawTx {
+        RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs,
+            outputs,
+            nlocktime: 0,
+            extra_payload: vec![],
+        }
+    }
+
+    fn zero_input(vout: u32) -> TxIn {
+        TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }
+    }
+
+    fn fresh_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d = std::env::temp_dir().join(format!("rl-hist-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Build a deterministic ledger of `n` transactions mixing what the
+    /// history view touches — labelled/mined receives with equal header
+    /// times, multi-input spends (mined, pending, unverified, own
+    /// broadcast — some with an asset leg), pure asset receipts, asset
+    /// sends (RTM fee + change) and unconfirmed receives.
+    fn generate(ledger: &mut Ledger, n: usize) {
+        let params = ledger.params();
+        let mut rng = Lcg::new(0x5EED_C0DE);
+        let addrs: Vec<[u8; 20]> = (0..40).map(|_| rng.hash()).collect();
+        let chg = rng.hash();
+        {
+            let conn = ledger.db().conn();
+            // All receive addresses are ours (chain 0), else receives
+            // would not be relevant; the change address is chain 1.
+            for (i, h) in addrs.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO addresses (account, chain, derivation_index, address) \
+                     VALUES (0, 0, ?1, ?2)",
+                    rusqlite::params![i as i64, addr_str(*h, &params)],
+                )
+                .expect("address row");
+            }
+            conn.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 1, 0, ?1)",
+                rusqlite::params![addr_str(chg, &params)],
+            )
+            .expect("change address row");
+            for (i, h) in addrs.iter().take(5).enumerate() {
+                conn.execute(
+                    "INSERT OR REPLACE INTO address_book (address, label) VALUES (?1, ?2)",
+                    rusqlite::params![addr_str(*h, &params), format!("L{i}")],
+                )
+                .expect("label row");
+            }
+        }
+        // Equal header times across each band, recorded before any tx
+        // lands there (this save's `keep` set holds them).
+        let mut rows: Vec<(u64, i64)> = Vec::new();
+        for h in 100u64..200 {
+            rows.push((h, T0));
+        }
+        for h in 200u64..300 {
+            rows.push((h, T1));
+        }
+        ledger.note_header_times(&rows).expect("note header times");
+
+        let stranger = |i: u64| {
+            let mut s = [0u8; 20];
+            s[0] = 0xF0;
+            s[1] = (i >> 24) as u8;
+            s[2] = (i >> 16) as u8;
+            s[3] = (i >> 8) as u8;
+            s[4] = i as u8;
+            s
+        };
+        let mine = |ledger: &mut Ledger, tx: &RawTx, height: u64| {
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: tx.clone(),
+                    height,
+                    block_hash: Hash256::of(b"band"),
+                })
+                .expect("apply Mined");
+        };
+        let fallback_receive = |ledger: &mut Ledger, i: usize| -> RawTx {
+            let tx = plain_tx(
+                vec![zero_input(0)],
+                vec![TxOut {
+                    value: 10_000,
+                    script: p2pkh(addrs[i % 40]),
+                }],
+            );
+            mine(ledger, &tx, 100 + (i % 100) as u64);
+            tx
+        };
+        let mut pool: Vec<(Txid, u32)> = Vec::new();
+        for i in 0..n {
+            let i64 = i as u64;
+            match i % 10 {
+                // Mined receive to a (mostly) labelled address, band 100-199.
+                0..=3 => {
+                    let tx = plain_tx(
+                        vec![zero_input(0)],
+                        vec![TxOut {
+                            value: 10_000 + (i64 % 1_000_000) * 7,
+                            script: p2pkh(addrs[i % 40]),
+                        }],
+                    );
+                    mine(ledger, &tx, 100 + (i64 % 100));
+                    pool.push((tx.txid(), 0));
+                }
+                // Spent coin(s) → half to a stranger (+ an ASSET leg on
+                // the even category), RTM change to the chain-1 address.
+                4 | 5 => {
+                    if pool.is_empty() {
+                        let tx = fallback_receive(ledger, i);
+                        pool.push((tx.txid(), 0));
+                    } else {
+                        let k = (1 + rng.below(3) as usize).min(pool.len());
+                        let consumed: Vec<(Txid, u32)> = pool.drain(pool.len() - k..).collect();
+                        let total: u64 = consumed
+                            .iter()
+                            .map(|(t, v)| {
+                                ledger
+                                    .db()
+                                    .conn()
+                                    .query_row(
+                                        "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
+                                        rusqlite::params![t.as_bytes().to_vec(), *v as i64],
+                                        |r| r.get::<_, i64>(0),
+                                    )
+                                    .expect("consumed coin tracked") as u64
+                            })
+                            .sum();
+                        let pay = total / 2;
+                        let change = total - pay - 1_000;
+                        let mut outputs = vec![TxOut {
+                            value: pay,
+                            script: p2pkh(stranger(i64)),
+                        }];
+                        if i % 2 == 0 {
+                            outputs.push(TxOut {
+                                value: 0,
+                                script: asset_out(stranger(i64), 3),
+                            });
+                        }
+                        outputs.push(TxOut {
+                            value: change,
+                            script: p2pkh(chg),
+                        });
+                        let tx = plain_tx(
+                            consumed
+                                .into_iter()
+                                .map(|(t, v)| TxIn {
+                                    prev_out: OutPoint { txid: t, vout: v },
+                                    script_sig: vec![],
+                                    sequence: 0xFFFFFFFF,
+                                })
+                                .collect(),
+                            outputs,
+                        );
+                        if i % 7 == 3 {
+                            ledger
+                                .apply(&LedgerEvent::SeenUnconfirmed {
+                                    tx: tx.clone(),
+                                    peers: 1,
+                                })
+                                .expect("unverified spend");
+                        } else if i % 7 == 5 {
+                            ledger
+                                .apply(&LedgerEvent::SeenUnconfirmed {
+                                    tx: tx.clone(),
+                                    peers: 2,
+                                })
+                                .expect("pending foreign spend");
+                        } else if i % 5 == 2 {
+                            ledger
+                                .apply(&LedgerEvent::OwnBroadcast { tx })
+                                .expect("own broadcast");
+                        } else {
+                            mine(ledger, &tx, 200 + (i64 % 100));
+                        }
+                    }
+                }
+                // Pure asset receipt (0 RTM, no RTM legs).
+                6 => {
+                    let tx = plain_tx(
+                        vec![zero_input(1)],
+                        vec![TxOut {
+                            value: 0,
+                            script: asset_out(addrs[i % 40], 5 + (i64 % 97) as i64),
+                        }],
+                    );
+                    mine(ledger, &tx, 200 + (i64 % 100));
+                }
+                // Unconfirmed receive: Pending (2 peers) / Unverified (1).
+                7 => {
+                    let peers = if i % 3 == 0 { 2 } else { 1 };
+                    let tx = plain_tx(
+                        vec![zero_input(2)],
+                        vec![TxOut {
+                            value: 4_000 + (i64 % 1_000_000) * 3,
+                            script: p2pkh(addrs[i % 40]),
+                        }],
+                    );
+                    ledger
+                        .apply(&LedgerEvent::SeenUnconfirmed { tx, peers })
+                        .expect("unconfirmed receive");
+                }
+                // Asset send: consumes a pool coin, pays ASSET + RTM
+                // change (its base-RTM row is the fee).
+                8 => {
+                    if let Some((t, v)) = pool.pop() {
+                        let amt: i64 = ledger
+                            .db()
+                            .conn()
+                            .query_row(
+                                "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
+                                rusqlite::params![t.as_bytes().to_vec(), v as i64],
+                                |r| r.get(0),
+                            )
+                            .expect("asset-send coin tracked");
+                        let tx = plain_tx(
+                            vec![TxIn {
+                                prev_out: OutPoint { txid: t, vout: v },
+                                script_sig: vec![],
+                                sequence: 0xFFFFFFFF,
+                            }],
+                            vec![
+                                TxOut {
+                                    value: 0,
+                                    script: asset_out(stranger(i64), 3),
+                                },
+                                TxOut {
+                                    value: amt as u64 - 1_000,
+                                    script: p2pkh(chg),
+                                },
+                            ],
+                        );
+                        mine(ledger, &tx, 200 + (i64 % 100));
+                    } else {
+                        let tx = fallback_receive(ledger, i);
+                        pool.push((tx.txid(), 0));
+                    }
+                }
+                // Unconfirmed spend mix (see category 4/5 for mined).
+                9 => {
+                    if pool.is_empty() {
+                        let tx = fallback_receive(ledger, i);
+                        pool.push((tx.txid(), 0));
+                    } else {
+                        let (t, v) = pool.pop().unwrap();
+                        let amt: i64 = ledger
+                            .db()
+                            .conn()
+                            .query_row(
+                                "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
+                                rusqlite::params![t.as_bytes().to_vec(), v as i64],
+                                |r| r.get(0),
+                            )
+                            .expect("spend coin tracked");
+                        let tx = plain_tx(
+                            vec![TxIn {
+                                prev_out: OutPoint { txid: t, vout: v },
+                                script_sig: vec![],
+                                sequence: 0xFFFFFFFF,
+                            }],
+                            vec![
+                                TxOut {
+                                    value: amt as u64 / 2,
+                                    script: p2pkh(stranger(i64)),
+                                },
+                                TxOut {
+                                    value: amt as u64 - amt as u64 / 2 - 1_000,
+                                    script: p2pkh(chg),
+                                },
+                            ],
+                        );
+                        match i % 3 {
+                            0 => ledger
+                                .apply(&LedgerEvent::OwnBroadcast { tx })
+                                .expect("own broadcast"),
+                            _ => {
+                                let peers = if i % 3 == 2 { 2 } else { 1 };
+                                ledger
+                                    .apply(&LedgerEvent::SeenUnconfirmed { tx, peers })
+                                    .expect("unconfirmed spend");
+                            }
+                        }
+                    }
+                }
+                _ => unreachable!("i % 10 covers 0..10"),
+            }
+        }
+        // Tip far past everything so mined rows re-run the final rule.
+        ledger
+            .apply(&LedgerEvent::Tip {
+                height: 1000,
+                pow_verified_through: 1000,
+                chainlocked_height: None,
+            })
+            .expect("advance tip");
+    }
+
+    /// A started runtime on a fresh wallet whose ledger already carries
+    /// the generated `n` transactions (fed through a second [`Ledger`]
+    /// handle on the same WAL file, closed before the runtime opens).
+    fn rt_with_ledger(n: usize, tag: &str) -> (PathBuf, CoreRuntime) {
+        let dir = fresh_dir(tag);
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db_path = dir.join("wallets").join("w.sqlite");
+        let mut ledger = Ledger::create(&db_path, Params::REGTEST).expect("ledger");
+        generate(&mut ledger, n);
+        drop(ledger);
+        let db = WalletDb::create(&db_path).expect("wallet db");
+        let cfg = CoreConfig {
+            data_dir: dir.join("data"),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        let rt = CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.join("chain"),
+            dir.join("wallets"),
+            Some(db),
+            Some("w".into()),
+            Arc::new(EventBus::new(16)),
+        )
+        .expect("runtime");
+        (dir, rt)
+    }
+
+    /// The batched [`history`] must match the per-row [`history_oracle`]
+    /// byte for byte on a 5,000-row generated ledger — labels, assets,
+    /// mixed statuses and equal timestamps all in play (Fable 033).
+    #[test]
+    fn history_matches_oracle_on_5000_row_ledger() {
+        let (dir, rt) = rt_with_ledger(5000, "hist");
+        let queries = [
+            HistoryQuery::default(),
+            HistoryQuery {
+                label: Some("L0".into()),
+                ..Default::default()
+            },
+            HistoryQuery {
+                asset_id: Some(ASSET.to_ascii_lowercase()),
+                ..Default::default()
+            },
+            HistoryQuery {
+                asset_id: Some("aa".into()),
+                ..Default::default()
+            },
+            HistoryQuery {
+                from: Some(T1),
+                to: Some(T1),
+                ..Default::default()
+            },
+            HistoryQuery {
+                limit: Some(7),
+                ..Default::default()
+            },
+            HistoryQuery {
+                from: Some(T0),
+                label: Some("L1".into()),
+                limit: Some(100),
+                ..Default::default()
+            },
+        ];
+        for q in &queries {
+            let fast = history(&rt, q).expect("history");
+            let old = history_oracle(&rt, q).expect("history oracle");
+            assert_eq!(
+                fast, old,
+                "history diverged from the per-row oracle for {q:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Timing evidence for the P4F-16 commit body (run release, ignored):
+    /// `cargo test -p rl-core --release history_timing_5000 -- --ignored`.
+    #[test]
+    #[ignore = "manual timing evidence for the P4F-16 commit body"]
+    fn history_timing_5000() {
+        let (dir, rt) = rt_with_ledger(5000, "timing");
+        let q = HistoryQuery::default();
+        let best = |f: &dyn Fn() -> Vec<TxSummary>| {
+            let mut t = Duration::MAX;
+            for _ in 0..3 {
+                let s = Instant::now();
+                f();
+                t = t.min(s.elapsed());
+            }
+            t
+        };
+        let fast = best(&|| history(&rt, &q).expect("history"));
+        let old = best(&|| history_oracle(&rt, &q).expect("history oracle"));
+        eprintln!(
+            "history on a 5,000-row ledger (release): batched {fast:?} vs per-row oracle {old:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
