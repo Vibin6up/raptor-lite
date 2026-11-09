@@ -1017,6 +1017,203 @@ fn live_reorg_across_restart() {
     );
 }
 
+/// P4F-11 (PLAN §5.10; findings 016 + 021): a fork is followed only
+/// after its headers are SHOWN by the voting peers, pass `validate_batch`,
+/// and carry MORE work above the fork point than ours — a vote without
+/// headers never moves the store, and a less-work branch doesn't either.
+///
+/// The fork point is the harness's ChainLock height `t` (the env's tip at
+/// bring-up): a competing branch BELOW a ChainLock-locked height is
+/// unreachable — the honest nodes permanently mark conflicting headers
+/// there (`AcceptBlockHeader: … marked conflicting`), even with spork 19
+/// off — so the branch must run THROUGH the locked block. Sync in full
+/// mode, then mainnet mode (spork 19 off → the pre-mined blocks and the
+/// branch carry no new locks), pre-mine two blocks (mesh tip `t+2`),
+/// then invalidate block `t+1` on TWO of the five nodes and mine one
+/// branch block on one of them. The branch shows its headers (two `Fork`
+/// votes clear the quorum) but is strictly less work above the fork
+/// point (1 new block vs the 2 stored) → NO follow: the store keeps its
+/// tip `t+2`, `forked_at` stays `None`, the old `t+1` header remains.
+/// Extend the branch to 4 blocks above the fork point: the honest three
+/// reorg behind it (more work wins for everyone), and the verified branch
+/// now carries more work → FOLLOW: the store truncates at `t`,
+/// `forked_at` = `Some(t)`, and the sync extends onto the branch (`t+4`).
+#[test]
+fn fork_follow_requires_verified_more_work() {
+    let _lock = lock_live();
+    let Some((nodes, mock_time)) = skip_if_no_env() else {
+        return;
+    };
+    let _restore = RestoreFullMode(mock_time);
+    let dir = fresh_dir();
+    let endpoints: Vec<(String, u16)> = nodes
+        .iter()
+        .map(|n| ("127.0.0.1".to_string(), n.p2p_port))
+        .collect();
+    let wallet = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .unwrap_or_else(|| panic!("no node (0) in env"));
+    let n1 = nodes
+        .iter()
+        .find(|n| n.idx == 1)
+        .cloned()
+        .unwrap_or_else(|| panic!("no node (1) in env"));
+
+    // ---- 1. sync to the harness tip (full mode) -------------------------
+    let net = LiveNet::new(Chain::Regtest, &dir, endpoints.clone())
+        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+    let tip1 = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
+    assert!(tip1.forked_at.is_none(), "a first sync has no fork");
+    let t = tip1.height;
+    assert!(t >= 10, "the harness chain must be long enough (t={t})");
+
+    // ---- 2. mainnet mode, pre-mine two blocks (no new locks) ------------
+    let o = xtask_regtest("mode", &["mainnet"]);
+    assert!(
+        o.status.success(),
+        "mode mainnet failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let o = xtask_regtest("mine", &["2"]);
+    assert!(
+        o.status.success(),
+        "mine 2 failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    settle_tip(&nodes, t + 2);
+    // Extend the store to the new tip first (a plain extension — all
+    // peers agree): the work comparison below measures against what is
+    // STORED above the fork point, which must include both pre-mined
+    // blocks.
+    let tip1b = net
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (pre-mine extension): {e}"));
+    assert_eq!(tip1b.height, t + 2, "the pre-mine extension reaches t+2");
+    assert!(tip1b.forked_at.is_none(), "an extension is not a fork");
+    let orig_t1p = str_of(
+        &wallet
+            .rpc("getblockhash", &[json!(t + 1)])
+            .unwrap_or_else(|e| panic!("getblockhash: {e}")),
+    );
+
+    // ---- 3. a 1-block branch on two of the five nodes -------------------
+    // (invalidating the block ABOVE the ChainLock height: below it the
+    // honest mesh would reject the branch as conflicting — Core pins the
+    // locked prefix even with spork 19 off.)
+    for node in [&n1, &wallet] {
+        let hash = str_of(
+            &node
+                .rpc("getblockhash", &[json!(t + 1)])
+                .unwrap_or_else(|e| panic!("getblockhash: {e}")),
+        );
+        node.rpc("invalidateblock", &[json!(&hash)])
+            .unwrap_or_else(|e| panic!("invalidateblock {hash} on node {}: {e}", node.idx));
+    }
+    assert_eq!(
+        height_of(&wallet),
+        Ok(t),
+        "the branch node must roll back to the fork point t"
+    );
+    let mine_addr = str_of(
+        &wallet
+            .rpc("getnewaddress", &[])
+            .unwrap_or_else(|e| panic!("getnewaddress: {e}")),
+    );
+    wallet
+        .rpc("generatetoaddress", &[json!(1), json!(&mine_addr)])
+        .unwrap_or_else(|e| panic!("generatetoaddress: {e}"));
+    assert_eq!(height_of(&wallet), Ok(t + 1), "the branch tip is t+1");
+    let branch_t1p = str_of(
+        &wallet
+            .rpc("getblockhash", &[json!(t + 1)])
+            .unwrap_or_else(|e| panic!("getblockhash: {e}")),
+    );
+    assert_ne!(branch_t1p, orig_t1p, "the branch's t+1 differs from ours");
+    // Node 1 picks the branch up over p2p.
+    let waited = Instant::now();
+    while height_of(&n1).unwrap_or(t) != t + 1 {
+        assert!(
+            waited.elapsed() < Duration::from_secs(30),
+            "node 1 did not pick up the branch within 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Less work above the fork point (1 branch block vs the 2 stored) →
+    // no follow, even though two peers show the branch's headers.
+    let tip2 = net
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (less-work branch): {e}"));
+    assert_eq!(
+        tip2.height,
+        t + 2,
+        "a less-work branch must not move the store"
+    );
+    assert!(
+        tip2.forked_at.is_none(),
+        "a less-work branch sets no forked_at"
+    );
+    {
+        let mut store = Store::open(&dir).unwrap_or_else(|e| panic!("store: {e}"));
+        let stored_t1p = store
+            .read_header(t + 1)
+            .unwrap_or_else(|| panic!("stored t+1 header missing"));
+        assert_eq!(
+            stored_t1p.hash().to_display_hex(),
+            orig_t1p,
+            "the less-work branch must not replace the stored t+1"
+        );
+        store.close().unwrap();
+    }
+
+    // ---- 4. extend the branch: more work wins ---------------------------
+    wallet
+        .rpc("generatetoaddress", &[json!(3), json!(&mine_addr)])
+        .unwrap_or_else(|e| panic!("generatetoaddress: {e}"));
+    assert_eq!(height_of(&wallet), Ok(t + 4), "the branch tip is now t+4");
+    // The honest three reorg behind the branch (4 blocks vs 2 above the
+    // fork point); wait for the whole mesh to agree.
+    settle_tip(&nodes, t + 4);
+
+    let tip3 = net
+        .headers()
+        .unwrap_or_else(|e| panic!("headers (more-work branch): {e}"));
+    assert_eq!(
+        tip3.height,
+        t + 4,
+        "the verified more-work branch must be followed"
+    );
+    assert_eq!(
+        tip3.forked_at,
+        Some(t),
+        "the fork point is t (the ChainLock height)"
+    );
+    {
+        let mut store = Store::open(&dir).unwrap_or_else(|e| panic!("store: {e}"));
+        let stored_t1p = store
+            .read_header(t + 1)
+            .unwrap_or_else(|| panic!("the branch's t+1 header must be stored"));
+        assert_eq!(
+            stored_t1p.hash().to_display_hex(),
+            branch_t1p,
+            "the store must sit on the branch"
+        );
+        assert!(
+            store.read_header(t).is_some(),
+            "the shared fork point (the ChainLock block) remains in the store"
+        );
+        store.close().unwrap();
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "fork follow ok: less-work branch refused at t+2, more-work branch followed to {t_plus4} (forked_at {t})",
+        t_plus4 = t + 4
+    );
+}
+
 #[test]
 fn live_mempool_full_mode() {
     let _lock = lock_live();

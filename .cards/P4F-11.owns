@@ -1,0 +1,6 @@
+# P4F-11 — forks: follow only verified headers with more work; cancel orphaned audits
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/pow/verify.rs
+crates/rl-spv/tests/live_regtest.rs
+.cards/P4F-11.owns
+RETRY-NOTES-p4f-fork-follow.md

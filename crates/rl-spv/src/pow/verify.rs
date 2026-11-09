@@ -26,7 +26,7 @@
 //! so this crate does not depend on it), the branch is dropped, and the
 //! sync driver (P2-A5) resyncs from another peer.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -341,6 +341,19 @@ pub struct PowPolicy {
     ban: Arc<dyn PeerBanHook>,
     /// Dedicated tip-window gate pool (see the type docs).
     tip: Arc<rayon::ThreadPool>,
+    /// P4F-11 (Fable F021): the fork point of the truncation performed
+    /// this run (`LiveNet::resolve_fork` — a verified more-work fork
+    /// follow, or the quorum rollback of the `invalidateblock` shape).
+    /// While set, [`Self::collect`] ignores settled items strictly above
+    /// it: they are orphaned audits of the abandoned branch — neither
+    /// their pass nor their failure moves the store, and the ban hook
+    /// does not fire (its serving peer is not at fault; its branch was
+    /// abandoned, not dishonest). The pool's own [`AuditPool::drop_range`]
+    /// cancels items still pending at truncation; this floor covers the
+    /// items that settle between the truncation and the drain.
+    /// `None` outside a truncation run, so bulk-sync audit accounting is
+    /// untouched.
+    fork_floor: Arc<Mutex<Option<u64>>>,
 }
 
 impl PowPolicy {
@@ -371,7 +384,30 @@ impl PowPolicy {
             pool: Arc::new(pool),
             ban,
             tip: Arc::new(tip),
+            fork_floor: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// P4F-11 (Fable F021): arm the orphan filter before truncating the
+    /// header store at `fork`. Settled audit items strictly above the
+    /// fork belong to the abandoned branch; [`Self::collect`] discards
+    /// them — no ban, no failure (a failure among them must not roll the
+    /// store back into the new branch). Call on every truncation path;
+    /// [`Self::clear_fork_floor`] disarms it once the run's drain is done.
+    pub fn arm_fork_floor(&self, fork: u64) {
+        *self
+            .fork_floor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(fork);
+    }
+
+    /// Disarm [`Self::arm_fork_floor`] (the truncation run is over; bulk
+    /// sync resumes normal audit accounting).
+    pub fn clear_fork_floor(&self) {
+        *self
+            .fork_floor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Synchronous gate for an arriving header (rows 1–2). An error means
@@ -536,12 +572,26 @@ impl PowPolicy {
     /// are drained, not polled). Non-empty `failures` means: drop the
     /// branch, resync from another peer (P2-A5).
     pub fn collect(&self) -> Vec<AuditOutcome> {
+        // P4F-11 (Fable F021): read the run's fork floor once. Items
+        // strictly above it settled while their branch was already
+        // abandoned — orphaned audits (see the field docs).
+        let floor = *self
+            .fork_floor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut outcomes = Vec::new();
         for batch in self.pool.drain_completed() {
             let mut passed = 0usize;
             let mut failures: Vec<AuditFailure> = Vec::new();
             let mut passed_heights: Vec<u64> = Vec::new();
             for it in batch.items {
+                if matches!(floor, Some(fork) if it.item.height > fork) {
+                    // Orphaned: above the truncation point. No ban, no
+                    // failure, no count — the store already sits on
+                    // the new branch and this audit's verdict (either
+                    // way) must not move it.
+                    continue;
+                }
                 if it.result == ItemResult::BadPoW {
                     self.ban.ban(&it.item.peer, it.item.height);
                     failures.push(AuditFailure {
@@ -738,6 +788,73 @@ mod tests {
         assert_eq!(
             engine.classify(&ctx_for(&params, &out_w, tip)),
             HeaderClass::Audit
+        );
+    }
+
+    /// P4F-11 (Fable F021): an audit that settles above the run's fork
+    /// floor is orphaned (its branch was abandoned by the truncation) —
+    /// `collect` discards it: no ban, no failure (a failure among them
+    /// would roll the store back into the new branch), no pass count.
+    /// Items at or below the floor still report normally; without a floor
+    /// (bulk sync) the same items are reported.
+    #[test]
+    fn collect_ignores_orphaned_audits_above_the_fork_floor() {
+        struct Recorder(Mutex<Vec<(String, u64)>>);
+        impl PeerBanHook for Recorder {
+            fn ban(&self, peer: &str, height: u64) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((peer.to_string(), height));
+            }
+        }
+
+        let build =
+            |peer: &'static str, heights: std::ops::Range<u64>| -> (PowPolicy, Arc<Recorder>) {
+                let pool = AuditPool::with_threads(2, Arc::new(max_hasher())).unwrap();
+                let ban = Arc::new(Recorder(Mutex::new(Vec::new())));
+                let policy = PowPolicy::new(PolicyEngine::new(false), pool, ban.clone()).unwrap();
+                let items = heights
+                    .map(|h| AuditItem {
+                        height: h,
+                        header: [0u8; 80],
+                        bits: 0x2000_ffff,
+                        peer: peer.to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                assert!(policy.audit(1, items));
+                (policy, ban)
+            };
+
+        // The orphaned batch: heights above the fork point the store was
+        // truncated to. max_hasher fails every item — with a floor armed,
+        // none of those failures may surface.
+        let (policy, ban) = build("orphan-branch", 5_001..5_008);
+        assert!(policy.wait_idle(Some(Duration::from_secs(10))));
+        policy.arm_fork_floor(4_500);
+        let outcomes = policy.collect();
+        assert!(
+            outcomes
+                .iter()
+                .all(|o| o.failures.is_empty() && o.passed == 0),
+            "orphaned audits above the fork floor surface nothing"
+        );
+        assert!(
+            ban.0.lock().unwrap().is_empty(),
+            "no ban for the abandoned branch"
+        );
+
+        // Control: the identical items with no floor armed (bulk sync)
+        // report their failures in full — the floor is the only change.
+        let (policy, ban) = build("live-branch", 4_001..4_004);
+        assert!(policy.wait_idle(Some(Duration::from_secs(10))));
+        let outcomes = policy.collect();
+        let failures: u64 = outcomes.iter().map(|o| o.failures.len() as u64).sum();
+        assert_eq!(failures, 3, "unguarded drain reports every failure");
+        assert_eq!(
+            ban.0.lock().unwrap().len(),
+            3,
+            "unguarded drain bans every failure"
         );
     }
 }
