@@ -38,21 +38,35 @@ impl ImportedKey {
         self.compressed
     }
 
-    /// The compressed public key corresponding to this secret (WIF-imported
-    /// keys are spent from their compressed form; the uncompressed address is
-    /// not used by Core for HD-era wallets).
+    /// The public key point corresponding to this secret.
     #[inline]
     pub fn public_key(&self) -> secp256k1::PublicKey {
         secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &self.secret)
     }
 
-    /// The P2PKH address this key receives on (per network params).
+    /// The public key serialization this key is registered and spent under:
+    /// 33 bytes (compressed) or 65 bytes (uncompressed) per the WIF's own
+    /// flag (Core keeps pre-HD keys in exactly the form they were imported
+    /// in — an uncompressed `5…`-style WIF lives on its uncompressed
+    /// address). Callers hashing this must use the result as-is: the
+    /// compressed form of an uncompressed key is a *different* hash160, and
+    /// a coin on the uncompressed address would be invisible under it.
+    #[inline]
+    pub fn public_key_bytes(&self) -> Vec<u8> {
+        let pk = self.public_key();
+        if self.compressed {
+            pk.serialize().to_vec()
+        } else {
+            pk.serialize_uncompressed().to_vec()
+        }
+    }
+
+    /// The P2PKH address this key receives on (per network params): the
+    /// hash160 of [`Self::public_key_bytes`], i.e. of the key in its
+    /// imported compression form.
     #[inline]
     pub fn address(&self, params: &Params) -> Result<String, KeyError> {
-        Ok(Address::p2pkh(Hash160::from_stored(hash160(
-            &self.public_key().serialize(),
-        )))
-        .display(params))
+        Ok(Address::p2pkh(Hash160::from_stored(hash160(&self.public_key_bytes()))).display(params))
     }
 }
 
@@ -219,6 +233,49 @@ mod tests {
         let k = acc.ingest(&KEY_BYTES, true).expect("upsert");
         assert!(k.is_compressed());
         assert_eq!(acc.len(), 1);
+    }
+
+    /// P4F-4: an uncompressed WIF registers under its OWN (uncompressed)
+    /// address, not the compressed form's. Vector: the deterministic
+    /// `'C'×32` key from `test-vectors/dumpwallet/legacy_wif.txt`, whose
+    /// Core-generated dump line (`# addr=`) verifies the COMPRESSED address;
+    /// the uncompressed one is the same key serialized 65-byte (0x04-prefixed)
+    /// and hashed — what Core's pre-HD wallets pay.
+    #[test]
+    fn uncompressed_wif_gets_its_own_address() {
+        const C_KEY: [u8; 32] = [0x43; 32];
+        let params = rl_primitives::network::Params::MAINNET;
+        let mut acc = ImportedAccount::new();
+
+        acc.ingest(&C_KEY, true).expect("ingest compressed");
+        // Dump-verified (Core, 458a069): the `# addr=` of the 0x43×32 WIF.
+        let compressed = acc.keys().next().expect("key");
+        assert_eq!(compressed.public_key_bytes().len(), 33);
+        let compressed_addr = compressed.address(&params).expect("addr");
+        assert_eq!(compressed_addr, "RDwVL9GMJBKofJM4sA7T8aMwRnd3seDzBC");
+
+        // Re-ingest with the flag cleared (the upsert Core mirrors): the
+        // same scalar now lives under its OWN uncompressed form.
+        acc.ingest(&C_KEY, false).expect("ingest uncompressed");
+        let uncompressed = acc.keys().next().expect("key");
+        assert!(!uncompressed.is_compressed());
+        let ser = uncompressed.public_key_bytes();
+        assert_eq!(ser.len(), 65);
+        assert_eq!(ser[0], 0x04, "uncompressed serialization is 0x04-prefixed");
+        let addr = uncompressed.address(&params).expect("addr");
+        assert_eq!(addr, "RKohaYZmAXaK3ofq4v4j7d3dnAhv1z2RSC");
+        // The two forms live on different addresses — the bug this card
+        // fixes is a coin on `addr` being invisible under the other.
+        assert_ne!(addr, compressed_addr);
+
+        // Regtest forms of the same key — pinned here so the e2e's
+        // hardcoded funding vector (e2e_regtest scenario 6) stays locked to
+        // the repo's prefixes (P2PKH 0x8C, WIF 0xEF — network.rs).
+        let rt = rl_primitives::network::Params::REGTEST;
+        let rt_addr = uncompressed.address(&rt).expect("regtest addr");
+        assert_eq!(rt_addr, "yWqxMEQoxxeQUUpm2UiDuepa8XKNskzutx");
+        let wif = rl_primitives::address::wif_encode(&C_KEY, false, &rt);
+        assert_eq!(wif, "926YJLcfX4bErvTz4TJSZspq4G6umdKc6WnV2W8866KsQGgTj8n");
     }
 
     #[test]

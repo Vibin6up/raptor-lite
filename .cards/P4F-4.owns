@@ -1,0 +1,15 @@
+# P4F-4 — imported keys: uncompressed WIFs get their own address; sweep skips special coins
+# Source paths (card body "Owns"):
+crates/rl-wallet/src/keys/imported.rs
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-core/src/wallet_runtime.rs
+# Their tests:
+crates/rl-wallet/tests/builder.rs
+crates/rl-wallet/tests/verify_strict.rs
+crates/rl-core/tests/send.rs
+crates/rl-cli/tests/**
+# This card's ownership file:
+.cards/P4F-4.owns
+# One reviewed line in the secret-scan allowlist (the public test-key WIF):
+crates/rl-wallet/tests/secret_scan_allow.txt

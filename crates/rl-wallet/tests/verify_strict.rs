@@ -59,7 +59,7 @@ fn sign_skeleton(tx: &RawTx, prev_script: &[u8], kc: &Keychain, index: u32) -> V
     let leaf = kc.derive_key(0, false, index).expect("leaf");
     let pk = kc.pubkey_at(0, false, index).expect("pubkey");
     let slices: Vec<&[u8]> = vec![prev_script];
-    builder::sign_input(tx, 0, &slices, &leaf.private_key, &pk).expect("sign")
+    builder::sign_input(tx, 0, &slices, &leaf.private_key, &pk.serialize()).expect("sign")
 }
 
 /// A one-input/one-output skeleton tx with an empty scriptSig.

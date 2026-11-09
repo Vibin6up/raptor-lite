@@ -57,6 +57,9 @@ use crate::wallet_runtime::CoreRuntime;
 const ACCOUNT: u32 = 0;
 /// Scan window beyond the highest stored address index (spec 13 gap).
 const SCAN_GAP: u32 = 20;
+/// A P2PKH input spent by an UNCOMPRESSED imported key (P4F-4): the
+/// compressed 148 B estimate plus the 32 extra pubkey bytes (65 vs 33).
+const UNCOMPRESSED_INPUT_SIZE_P2PKH: usize = coinselect::INPUT_SIZE_P2PKH + 32;
 /// One RTM in satoshi (spec 01: 100,000,000 sat).
 pub(crate) const COIN: u64 = 100_000_000;
 /// The serialized size of the STANDARD type-7 `CFutureTx` payload
@@ -463,7 +466,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
                 let first = acc.keys().next().ok_or_else(|| {
                     CoreError::Other("wallet holds no key for the change output".into())
                 })?;
-                Address::p2pkh(Hash160::of(&first.public_key().serialize()))
+                // The key's address in ITS imported form (P4F-4): an
+                // uncompressed key's coins live on its uncompressed address
+                // (the 65-byte key's hash, not the compressed form's).
+                Address::p2pkh(Hash160::of(&first.public_key_bytes()))
             }
         };
         let change_display = change_addr.display(&rt.params);
@@ -1278,7 +1284,9 @@ fn keymap(
             let addr = key
                 .address(&rt.params)
                 .map_err(|e| CoreError::Other(e.to_string()))?;
-            let pkh = Hash160::of(&key.public_key().serialize());
+            // P4F-4: the hash of the key in its IMPORTED form (33/65 bytes)
+            // — an uncompressed key's coins live on that form's address.
+            let pkh = Hash160::of(&key.public_key_bytes());
             map.entry(addr).or_insert(KeySource::Imported(pkh));
         }
     }
@@ -1440,10 +1448,19 @@ fn persist_derived_target(
 /// - no imported keys / no imported coins in the ledger → nothing to do;
 /// - the miner fee would leave a sub-dust output → refused.
 ///
-/// The draft spends ALL selectable coins whose address is an imported
+/// The draft spends every SPENDABLE coin whose address is an imported
 /// key's address (one payment output, no change), reserves its target
 /// index per draft in memory (as change does — Fable F13), and persists
 /// it at confirm (P3-B4-11 item 3).
+///
+/// P4F-4: (a) an imported key is addressed in its IMPORTED form — an
+/// uncompressed WIF's coins live on its uncompressed (65-byte-key) address;
+/// (b) exclusion flags are enforced here, not left to the node (finding
+/// 029): `selectable_utxos` enforces only the tx-state and future-lock
+/// rules, so an asset / immature / frozen coin on an imported address
+/// would otherwise be built as a plain P2PKH input and the whole sweep
+/// rejected AFTER `prepare_confirm` persisted the target index. Such coins
+/// are left in place and named in the draft's warnings.
 pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<Draft, CoreError> {
     // Fable F13: release the target indexes held by expired drafts
     // before reserving a fresh one (an expired draft never signs, so its
@@ -1482,26 +1499,45 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
     drop(ledger);
 
-    // 2. Which coins are imported: address → the key's hash160.
-    let mut imported_pkh: HashMap<String, Hash160> = HashMap::new();
+    // 2. Which coins are imported: address → (the key's hash160, its
+    //    compression form). P4F-4: the hash is over the key's IMPORTED
+    //    serialization (33 or 65 bytes) — an uncompressed key's coins
+    //    live on that form's address; the form also sizes the input in
+    //    step 4 (a 65-byte key push is 180 B, not 148).
+    let mut imported_pkh: HashMap<String, (Hash160, bool)> = HashMap::new();
     for k in acc.keys() {
         let addr = k
             .address(&rt.params)
             .map_err(|e| CoreError::Other(e.to_string()))?;
-        imported_pkh.insert(addr, Hash160::of(&k.public_key().serialize()));
+        imported_pkh.insert(
+            addr,
+            (Hash160::of(&k.public_key_bytes()), k.is_compressed()),
+        );
     }
-    let mut coins: Vec<(rl_wallet::ledger::UtxoView, u64, Hash160)> = Vec::new();
+    let mut coins: Vec<(rl_wallet::ledger::UtxoView, u64, Hash160, bool)> = Vec::new();
+    // Skipped (unspendable) imported coins, named for the draft's warnings
+    // (finding 029).
+    let mut skipped: Vec<String> = Vec::new();
     for v in &views {
-        let Some(pkh) = imported_pkh.get(&v.address).copied() else {
+        let Some(&(pkh, compressed)) = imported_pkh.get(&v.address) else {
             continue;
         };
-        coins.push((v.clone(), v.amount_sat, pkh));
+        let coin = Coin::from(v);
+        if !coin.is_spendable() {
+            skipped.push(sweep_skip_note(coin.flags, &v.address));
+            continue;
+        }
+        coins.push((v.clone(), v.amount_sat, pkh, compressed));
     }
     if coins.is_empty() {
-        return Err(CoreError::Other(
-            "no imported coins to sweep (the ledger holds no spendable utxo on an imported address)"
-                .into(),
-        ));
+        let detail = if skipped.is_empty() {
+            "the ledger holds no spendable utxo on an imported address".to_string()
+        } else {
+            format!("no spendable imported utxo — {}", skipped.join("; "))
+        };
+        return Err(CoreError::Other(format!(
+            "no imported coins to sweep ({detail})"
+        )));
     }
 
     // 3. Fee rate (sat/vB): settings > NORMAL preset (no request here).
@@ -1516,9 +1552,22 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         None => FeeRate::NORMAL,
     };
 
-    // 4. Size/fee/target: one payment output, no change.
-    let total: u64 = coins.iter().map(|(_, amount, _)| amount).sum();
-    let size = coinselect::p2pkh_tx_size(coins.len(), 1);
+    // 4. Size/fee/target: one payment output, no change. Inputs are sized
+    //    per key form (P4F-4): a compressed key pushes a 33-byte pubkey
+    //    (the 148 B estimate); an uncompressed one pushes 65 (+32 B → 180).
+    let total: u64 = coins.iter().map(|(_, amount, _, _)| amount).sum();
+    let size: usize = coins
+        .iter()
+        .map(|(_, _, _, compressed)| {
+            if *compressed {
+                coinselect::INPUT_SIZE_P2PKH
+            } else {
+                UNCOMPRESSED_INPUT_SIZE_P2PKH
+            }
+        })
+        .sum::<usize>()
+        + coinselect::OUTPUT_SIZE_P2PKH
+        + coinselect::TX_OVERHEAD;
     let fee = coinselect::fee_for_size(rate, size);
     if total < fee {
         return Err(CoreError::InsufficientFunds {
@@ -1564,7 +1613,7 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
     // 6. Inputs: every imported coin, in ledger order.
     let mut inputs: Vec<SpendInput> = Vec::with_capacity(coins.len());
     let mut input_views: Vec<crate::api::ScriptView> = Vec::with_capacity(coins.len());
-    for (view, amount, pkh) in &coins {
+    for (view, amount, pkh, _compressed) in &coins {
         let addr = Address::parse(&view.address, &rt.params)
             .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
         let script = p2pkh_script(&addr)?;
@@ -1627,12 +1676,63 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        warnings: vec![format!(
-            "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
-            coins.len(),
-            if to_internal { "internal" } else { "receive" }
-        )],
+        warnings: {
+            // Finding 029: name the imported coins the sweep deliberately
+            // left in place (exclusion flags), alongside the move note.
+            let mut warnings = skipped;
+            warnings.push(format!(
+                "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
+                coins.len(),
+                if to_internal { "internal" } else { "receive" }
+            ));
+            warnings
+        },
     })
+}
+
+/// P4F-4 (finding 029): a sweep-skipped imported coin, named for the
+/// draft's warnings — which exclusion flag(s) it carries and the user's
+/// way out. `selectable_utxos` already cleared matured future locks and
+/// dropped unconfirmed ones, so `FLAG_FUTURE_LOCKED` here is defensive.
+fn sweep_skip_note(flags: u32, addr: &str) -> String {
+    let notes: Vec<(&str, &str)> = [
+        (
+            rl_wallet::ledger::FLAG_ASSET,
+            "asset",
+            "spend it with `asset send`",
+        ),
+        (
+            rl_wallet::ledger::FLAG_IMMATURE,
+            "immature",
+            "it must mature before a sweep can take it",
+        ),
+        (
+            rl_wallet::ledger::FLAG_FROZEN,
+            "frozen",
+            "unfreeze it to include it",
+        ),
+        (
+            rl_wallet::ledger::FLAG_FUTURE_LOCKED,
+            "future-locked",
+            "its lock is still live",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(flag, name, hint)| (flags & flag != 0).then_some((name, hint)))
+    .collect();
+    let notes = if notes.is_empty() {
+        vec![("unspendable", "it cannot be swept yet")]
+    } else {
+        notes
+    };
+    let names: Vec<&str> = notes.iter().map(|(n, _)| *n).collect();
+    let hints: Vec<&str> = notes.iter().map(|(_, h)| *h).collect();
+    format!(
+        "sweep left one {} coin in place on {} — {}",
+        names.join("+"),
+        addr,
+        hints.join("; ")
+    )
 }
 
 /// The broadcaster `Core::confirm` hands the signed tx to (`None` when
