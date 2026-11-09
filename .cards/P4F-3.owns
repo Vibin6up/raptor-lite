@@ -1,0 +1,6 @@
+crates/rl-primitives/src/script.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-core/src/send.rs
+crates/rl-wallet/tests/asset_build.rs
+crates/rl-cli/tests/e2e_assets.rs
+.cards/P4F-3.*

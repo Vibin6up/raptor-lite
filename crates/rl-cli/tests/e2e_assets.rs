@@ -812,6 +812,28 @@ fn e2e_assets_flow() {
         raw["vout"][0]["value"].as_f64() == Some(0.0),
         "the asset payment output carries 0 RTM: {raw}"
     );
+    // P4F-3 (007): the draft sized the asset change output from its REAL
+    // 106-byte script, so the node-reported size is within the signature
+    // variance of the reported one — `asset_tx_size` prices 73-byte sigs
+    // (148 B/input), real DER sigs run ±1–2, so the estimate bounds the
+    // real size from above (that is what keeps the fee ≥ min relay).
+    // Core's verbose `getrawtransaction` reports `size` — Raptoreum is
+    // non-segwit, so size == vsize. The old 72-byte guess was 34 short.
+    let draft_size = json_stdout(&out)["draft"]["size_bytes"]
+        .as_u64()
+        .unwrap_or_else(|| {
+            panic!(
+                "draft size_bytes in send json: {}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        });
+    let node_size = raw["size"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("node size in getrawtransaction: {raw}"));
+    assert!(
+        (draft_size as i64 - node_size as i64).abs() <= 4,
+        "draft size_bytes {draft_size} and the node-reported size {node_size} differ by more than the signature variance (the old 72-B asset-change guess was 34 short): {raw}"
+    );
 
     // 8c. One unique id (99 — the wallet's whole [99,100) coin).
     let out = asset_send(

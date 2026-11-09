@@ -1003,6 +1003,96 @@ fn unique_range_must_reappear_in_outputs() {
 }
 
 #[test]
+fn adjacent_input_coins_combine_into_one_output() {
+    // P4F-3 (Fable 005): the inputs hold TWO adjacent unique coins, [42,43)
+    // and [43,44). Core combines both sides before comparing
+    // (checkAssetsOutputs), so the single combined output [42,44) is legal —
+    // and draft_asset_send emits exactly that shape (one output per
+    // combined run). The old rule 3 compared the RAW input ranges against
+    // the combined output and refused [42,43) here.
+    let kc = regtest();
+    let a = AssetTransfer {
+        asset_id: UNIQ_ID.into(),
+        is_unique: true,
+        unique_id: Some(42),
+        amount: COIN,
+    };
+    let b = AssetTransfer {
+        asset_id: UNIQ_ID.into(),
+        is_unique: true,
+        unique_id: Some(43),
+        amount: COIN,
+    };
+    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(3, 2));
+    let inputs = vec![
+        SpendInput {
+            outpoint: OutPoint {
+                txid: Txid::from_stored([4; 32]),
+                vout: 0,
+            },
+            value: 0,
+            prev_script: asset_script(&kc.pubkey_at(0, false, 0).expect("k0"), &a),
+            key_source: KeySource::KeyPath(KeyPath {
+                account: 0,
+                internal: false,
+                index: 0,
+            }),
+        },
+        SpendInput {
+            outpoint: OutPoint {
+                txid: Txid::from_stored([5; 32]),
+                vout: 0,
+            },
+            value: 0,
+            prev_script: asset_script(&kc.pubkey_at(0, false, 1).expect("k1"), &b),
+            key_source: KeySource::KeyPath(KeyPath {
+                account: 0,
+                internal: false,
+                index: 1,
+            }),
+        },
+        SpendInput {
+            outpoint: OutPoint {
+                txid: Txid::from_stored([9; 32]),
+                vout: 0,
+            },
+            value: COIN as u64,
+            prev_script: p2pkh(&hash160(
+                &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
+            )),
+            key_source: KeySource::KeyPath(KeyPath {
+                account: 0,
+                internal: false,
+                index: 2,
+            }),
+        },
+    ];
+    let dst = kc.pubkey_at(0, false, 5).expect("dst");
+    // ONE output carrying the combined range [42,44) (2 ids): the exact
+    // shape draft_asset_send builds for these two selected coins.
+    let combined = vec![
+        TxOut {
+            value: 0,
+            script: asset_script(
+                &dst,
+                &AssetTransfer {
+                    asset_id: UNIQ_ID.into(),
+                    is_unique: true,
+                    unique_id: Some(42),
+                    amount: 2 * COIN,
+                },
+            ),
+        },
+        TxOut {
+            value: COIN as u64 - fee,
+            script: p2pkh(&hash160(&kc.pubkey_at(0, true, 1).expect("c").serialize())),
+        },
+    ];
+    builder::build_asset(&inputs, &combined, &meta(0), &kc)
+        .expect("combined input ranges match the combined output range");
+}
+
+#[test]
 fn key_must_spend_the_asset_prefix() {
     let kc = regtest();
     // A key that does NOT hash to the prefix is refused.
