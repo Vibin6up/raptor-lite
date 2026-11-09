@@ -129,16 +129,16 @@ smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH r
 
 | Metric | Budget | Measured how |
 |---|---|---|
-| Cold start → UI interactive (warm DB) | < 1.0 s | GUI startup trace |
+| Cold start → UI interactive (warm DB) | < 1.0 s | `gui_bench`: process start → first Home frame, warm wallet with 5,000 rows (P5-T3) |
 | New wallet → first receive address | < 2 s | CLI timing |
 | New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite (recorded, not enforced; see note) |
 | Restore, birthday < 1 year | < 60 s | mainnet-ro suite (watch set, §9.4) |
 | Restore, full history, P2P only | < 10 min | mainnet-ro (nightly profile) |
 | Restore, full history, Electrum on | < 30 s | mainnet-ro suite (recorded; enforced under --nightly; see note) |
-| RAM steady state | < 150 MB RSS | bench harness |
+| RAM steady state | < 150 MB RSS | bench harness; the GUI: `gui_bench` RSS after 10 s idle (a restore's peak is reported, not budgeted) |
 | Disk steady state | < 60 MB (≈ 120 MB transient during full-history restore) | bench harness |
 | GUI binary (stripped) | < 25 MB | `xtask dist` |
-| UI thread stalls | none > 16 ms | Slint frame timing in UI tests |
+| UI thread stalls | none > 16 ms | `gui_bench`: longest frame while scrolling 5,000 Activity rows |
 | Idle CPU when synced | < 1 % | bench harness |
 
 **Sync budget, 11-07 (Michael):** the mainnet-ro suite records new-wallet sync
@@ -457,18 +457,24 @@ Versions verified on crates.io 2026-10-25: `tokio 1.54`, `tokio-socks 0.5.3`, `b
 network types), `bip39 3.0`, `dash-pkc =0.2.0-beta` (feature `bls`, `portable`; pinned exactly, vendored
 copy if it disappears), `rusqlite 0.41` (`bundled`), `argon2 0.6`, `chacha20poly1305 0.11`, `zeroize 1.9`,
 `thiserror 2`, `tracing 0.1`, `serde 1`, `reqwest 0.13` (rustls + socks), `slint =1.18.1`, `slint-build`,
-`i-slint-backend-testing =1.18.1` (dev), `qrcode 0.14`, `directories 6`, `cc 1.10`, `proptest 1.12`,
+`i-slint-backend-testing =1.18.1` (dev), `qrcode 0.14`, `png 0.18` (ui-shots), `image 0.25` (no default features; png, jpeg, webp, gif;
+IPFS previews), `arboard 3.7` (no default features; Receive's Copy), `toml 1.1` (`gui.toml`) — these four
+already come in through Slint, as does its `renderer-software` feature (P5 S0) —, `directories 6`, `cc 1.10`, `proptest 1.12`,
 `insta 1.49`, `cargo-fuzz 0.13` (tool). To be pinned in P0 at the then-current release: `rayon`, `ruint`
 (U256 for targets/chainwork), `rand`, `clap`, `assert_cmd`, `tokio-rustls`, `serde_json`, `tracing-subscriber`.
 
 ### 4.5 Threads and runtime
 
-- `rl-core` owns one multi-threaded tokio runtime (network, timers, DB writes through a single writer task).
+- `rl-core` runs the live side through `LiveDriver` (P5-A0) on plain threads it owns: the startup sequence
+  (§5.2) and the 5 s pump. `rl-spv`'s `LiveNet` blocks a private tokio runtime of its own, so `spv_*` never
+  runs inside tokio. A separate small tokio runtime drives `Core`'s `async` methods.
 - GhostRider verification runs on a dedicated `rayon` pool sized `max(1, cores − 2)`, low priority,
   cancellable; it never blocks networking.
 - The Slint event loop owns the main thread. View-models receive events via
   `slint::invoke_from_event_loop`, throttled to ≤ 10 updates/s per stream. Commands go
-  UI → `rl-core` via `tokio::spawn` handles; nothing heavy runs on the UI thread.
+  UI → `rl-core` through `CoreHandle`, which runs each call on that runtime, catches a panic as an error,
+  and posts the result back with `invoke_from_event_loop`. Nothing heavy runs on the UI thread. Closing the
+  window stops the driver (joins its threads) and shuts Core down within 5 s; a restore can be cancelled.
 
 ### 4.6 Storage layout
 
@@ -476,8 +482,8 @@ Data dir from `directories` (`RaptorLite`): Linux `~/.local/share/raptorlite/`, 
 `%APPDATA%\RaptorLite\`, macOS `~/Library/Application Support/RaptorLite/`.
 
 ```
+<data>/gui.toml            GUI settings: network, peers, SOCKS5, Electrum, theme, auto-lock, explorer links
 <data>/<network>/
-  config.toml
   chain/headers.dat        80-byte records, index = height − store_base_height (mmap'd)
   chain/chain.sqlite       meta, checkpoints, chainlocks, SML snapshots, quorums, sporks, peers
   wallets/<name>.sqlite    accounts, addresses, txs, coins, labels, asset_meta, futures, settings, vault
@@ -518,6 +524,23 @@ impl Core {
 
     // settings
     pub async fn set_settings(&self, s: Settings) -> Result<(), CoreError>;
+
+    // phase 5 (P5-C1): what the GUI needs
+    pub async fn set_label(&self, address: Address, label: Option<String>) -> Result<(), CoreError>;
+    pub async fn address_book(&self) -> Vec<(Address, String)>;
+    pub async fn check_words(&self, words: &str) -> Result<(), WordError>;          // position / count / checksum
+    pub async fn export_words(&self, password: SecretString) -> Result<Zeroizing<Vec<String>>, CoreError>;
+    pub async fn change_password(&self, old: SecretString, new: SecretString) -> Result<(), CoreError>;
+}
+
+// phase 5 (P5-A0): the live side, shared by rl-cli and rl-gui
+pub struct LiveDriver { /* startup + pump threads, stop flag */ }
+impl LiveDriver {
+    pub fn start(cfg: CoreConfig, connect: Option<Vec<(String, u16)>>) -> Result<(Core, LiveDriver), CoreError>;
+    pub fn spawn_startup(&self);                  // plain thread: §5.2 sequence, 5 s retry, stop flag
+    pub fn spawn_pump(&self, every: Duration);    // plain thread: steady rounds
+    pub fn restart(self, core: Core, cfg: CoreConfig) -> Result<(Core, LiveDriver), CoreError>;
+    pub fn stop(self, core: Core);                // joins (5 s bound), then shutdown
 }
 
 pub enum Event {
@@ -532,6 +555,9 @@ pub enum Event {
 
 `Draft` carries inputs, outputs, `miner_fee`, `special_fee` (futures), size, and warnings; nothing is
 broadcast without `confirm`. The same API is what a future `uniffi` mobile binding wraps.
+`RestoreWallet` carries `birthday: Option<i64>` (Unix seconds; `None` = full history). `SendRequest.amount` is
+`SendAmount::{Sats(u64), Max}`; Core sizes Max. The constants `FINALITY_DEPTH` (6) and `FEE_PRESETS_SAT_PER_VB`
+([1, 2, 5]) are exported so the GUI copies no wallet numbers (P5-C1).
 
 ---
 
@@ -736,7 +762,8 @@ Residual leaks the observer model accepts (documented, not mitigated):
   locked (Settings → "Require password to open" encrypts the whole metadata set too; post-v1 if SQLCipher
   is needed).
 - Secrets in memory: `Zeroizing<…>`/`SecretString`; no `Debug`/`Display` on secret types; auto-lock after
-  10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF.
+  10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
+  Receive's Copy (addresses only) goes through `arboard`.
 
 ### 6.3 Transaction and coin states
 
@@ -781,8 +808,10 @@ it can be confirmed.
   from spork 22** (100 RTM today, when the spork is active) above the miner fee with a warning.
 - Build: `nVersion 3, nType 7`, payload per §3.5 with `lockOutputIndex` = recipient output index,
   `fee` = spork 22 value, `inputsHash` over the final input set.
-- Receive: a type-7 tx paying us at `lockOutputIndex` creates a `FutureLocked` coin. Countdown =
-  `min(time_trigger, height_trigger)` estimated with 120 s blocks; switches to spendable at the first trigger.
+- Receive: a type-7 tx paying us at `lockOutputIndex` creates a `FutureLocked` coin. Countdown from
+  the confirming block: unlock height = confirmed height + N, unlock time = confirmed time + T, whichever
+  comes first, estimated with 120 s blocks. Before confirmation it shows "waiting for confirmation". "Spendable"
+  is Core's flag, never recomputed.
 
 ### 6.8 Assets: hold and send
 
@@ -828,22 +857,25 @@ desktop; dark and light themes; animations 150–200 ms, never blocking input.
 
 | Screen | Contents |
 |---|---|
-| Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday, Private vs Fast, path preset) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
+| Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
 | Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
 | Activity | Filterable list; status badges Unverified/Pending/Instant/Confirmed n/Final; futures countdowns; asset rows |
-| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), IS/CL proof when one exists, inputs/outputs, label, explorer link (opt-in) |
-| Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander, review sheet with full fee breakdown, password confirm |
+| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs, label, explorer link (opt-in) |
+| Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown, password confirm |
 | Receive | QR, address, copy, new address, label, amount request → URI |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
-| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words), backup/export, About (includes `AboutSlint`) |
+| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words = the backup), About (includes `AboutSlint`) |
 
 ### 7.3 Design system
 
-`ui/theme.slint` holds tokens: colors (semantic: `bg`, `surface`, `text`, `muted`, `accent`,
+`ui/theme.slint` holds tokens: colors (semantic: `bg`, `surface`, `border`, `text`, `muted`, `accent`, `accent-text`, `on-accent`,
 `success`, `warning`, `danger`, `final`, `instant`), spacing on a 4 px grid, radii, typography scale, motion
-durations. Accent colour taken from Raptoreum brand assets (confirm usage rights; fall back to a neutral
-accent). Embedded fonts must be OFL/Apache-licensed.
+durations. Colours from the Raptoreum palette (Michael 11-07: we have the rights; 11-09: the values
+raptoreum.com uses until an official palette arrives): accent `#B64225`, darks `#000000`/`#242424`, light
+`#E9E8E6`, border `#353534`, blue `#1275B1` (Instant). Dark mode lightens the accent for text (`#E2734F`).
+Every text token is ≥ 4.5:1 on its background (a unit test checks). Embedded fonts must be OFL/Apache-licensed:
+Inter 4.1 (OFL), static Regular/Medium/SemiBold/Bold TTFs in `crates/rl-gui/ui/fonts/`.
 
 Component kit (`ui/components/`): `Button`, `IconButton`, `Card`, `AmountText`, `AmountInput`,
 `AddressInput`, `Badge`, `SyncPill`, `ListRow`, `Sheet`, `Toast`, `QrView`, `Skeleton`, `Countdown`, `Toggle`,
@@ -858,7 +890,10 @@ crates/rl-gui/
   ui/theme.slint
   ui/components/*.slint
   ui/screens/*.slint       thin: layout + bindings only
-  src/main.rs              starts Core on its runtime, Slint on main thread
+  src/main.rs              loads gui.toml, starts LiveDriver (rl-core), Slint on the main thread
+  src/core_handle.rs       every Core call on the runtime, panics caught, results via invoke_from_event_loop
+  src/events.rs            event coalescing (≤ 10 flushes/s; Warning and TxChanged never collapsed)
+  src/config.rs            gui.toml
   src/vm/*.rs              one view-model per screen: owns Slint globals/models, calls Core, formats data
   tests/ui_*.rs            headless UI tests (i-slint-backend-testing)
 ```

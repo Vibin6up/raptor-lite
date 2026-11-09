@@ -63,6 +63,11 @@ slint = "=1.18.1"
 slint-build = "=1.18.1"
 i-slint-backend-testing = "=1.18.1"
 qrcode = "0.14"
+# P5 S0 (Michael's sign-off 14): ui-shots PNGs, IPFS preview decoding, Receive's Copy, gui.toml.
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+arboard = { version = "3.7", default-features = false }
+toml = "1.1"
 directories = "6"
 cc = "1.10"
 proptest = "1.12"

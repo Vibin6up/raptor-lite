@@ -45,6 +45,12 @@ slint = { version = "=1.18.1" }
 slint-build = { version = "=1.18.1" }
 i-slint-backend-testing = { version = "=1.18.1" }
 qrcode = { version = "0.14" }
+# P5 S0 (Michael's sign-off 14, 11-07): ui-shots PNGs, IPFS preview decoding, Receive's Copy,
+# gui.toml. All four were already in Cargo.lock through Slint.
+png = { version = "0.18" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+arboard = { version = "3.7", default-features = false }
+toml = { version = "1.1" }
 directories = { version = "6" }
 cc = { version = "1.10" }
 proptest = { version = "1.12" }
