@@ -1,0 +1,4 @@
+# P4F-20 — header sync: the PoW window keys off the lower quartile of peer tips
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/sync_classification.rs
+.cards/P4F-20.owns
