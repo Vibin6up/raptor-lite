@@ -98,6 +98,17 @@ pub struct VerifiedEntry {
     pub block_hash: Hash256,
     /// The raw transaction bytes, re-hashed to `txid` before use.
     pub raw_tx: Vec<u8>,
+    /// The tx's position inside the block's Merkle tree: the `pos`
+    /// reported by `get_merkle`, proven by the branch fold — a lying
+    /// server cannot reorder its own histories, so the fast restore
+    /// sorts same-block events by it (P4F-7, finding 009; Core orders
+    /// a block's transactions by exactly this position, parents
+    /// before their spends).
+    pub pos: u64,
+    /// The containing header's `time` (the held or checkpoint-proven
+    /// header). Heights below the header store's base feed
+    /// `Ledger::note_header_times` from it (P4F-7, finding 009).
+    pub header_time: u32,
 }
 
 /// Every mined entry of one `scripthash.get_history` reply, each
@@ -123,92 +134,136 @@ impl VerifiedHistory {
     /// same server as the sequential path; the entries are then
     /// verified in history order with the very same checks as
     /// [`VerifiedEntry::prove`].
+    ///
+    /// P4F-7 (finding 014): a thin wrapper over [`Self::prove_many`] —
+    /// one history is one burst, exactly as before.
     pub async fn prove_all(
         client: &mut ElectrumClient,
         headers: &dyn HeldHeaders,
         anchor: &CheckpointAnchor,
         history: &[HistoryEntry],
     ) -> Result<Self, ElectrumError> {
-        let mined: Vec<&HistoryEntry> = history.iter().filter(|e| e.height >= 0).collect();
-        if mined.is_empty() {
-            return Ok(Self {
-                entries: Vec::new(),
-            });
+        let mut vhs = Self::prove_many(client, headers, anchor, &[history]).await?;
+        // One input history yields exactly one proven history.
+        vhs.pop().ok_or_else(|| {
+            ElectrumError::Malformed("internal: prove_many returned no history".into())
+        })
+    }
+
+    /// Prove every mined entry of SEVERAL `get_history` replies with ONE
+    /// pipelined burst (P4F-7, finding 014): the request list is built
+    /// over all histories' mined entries in order — each entry's
+    /// `get_merkle`, its below-base `block.header` proof, and its raw
+    /// `transaction.get` (same three requests per entry, same
+    /// `PIPELINE_WINDOW` as [`Self::prove_all`]) — and the verification
+    /// phase runs the very same checks, history by history, entry by
+    /// entry. Any failure fails the whole call; nothing partial is
+    /// ever returned as proven (decision 3).
+    ///
+    /// Position `i` of the result is `histories[i]`'s proven entries.
+    pub async fn prove_many(
+        client: &mut ElectrumClient,
+        headers: &dyn HeldHeaders,
+        anchor: &CheckpointAnchor,
+        histories: &[&[HistoryEntry]],
+    ) -> Result<Vec<Self>, ElectrumError> {
+        // The mined entries of each history, in order.
+        let mined: Vec<Vec<&HistoryEntry>> = histories
+            .iter()
+            .map(|h| h.iter().filter(|e| e.height >= 0).collect())
+            .collect();
+        if mined.iter().all(Vec::is_empty) {
+            return Ok(vec![
+                Self {
+                    entries: Vec::new()
+                };
+                histories.len()
+            ]);
         }
 
-        // Fire phase: every network check of every mined entry.
-        let mut reqs: Vec<(&str, Value)> = Vec::with_capacity(mined.len() * 3);
-        for e in &mined {
-            let h = e.height as u64;
-            let txid_hex = e.tx_hash.to_display_hex();
-            reqs.push(("blockchain.transaction.get_merkle", json!([txid_hex, h])));
-            if h < headers.base() {
-                reqs.push(("blockchain.block.header", json!([h, anchor.height])));
+        // Fire phase: one burst over every mined entry of every history
+        // (P4F-7, finding 014 — previously one burst per scripthash).
+        let total: usize = mined.iter().map(Vec::len).sum();
+        let mut reqs: Vec<(&str, Value)> = Vec::with_capacity(total * 3);
+        for m in &mined {
+            for e in m {
+                let h = e.height as u64;
+                let txid_hex = e.tx_hash.to_display_hex();
+                reqs.push(("blockchain.transaction.get_merkle", json!([txid_hex, h])));
+                if h < headers.base() {
+                    reqs.push(("blockchain.block.header", json!([h, anchor.height])));
+                }
+                reqs.push(("blockchain.transaction.get", json!([txid_hex])));
             }
-            reqs.push(("blockchain.transaction.get", json!([txid_hex])));
         }
         let results = client.request_many(&reqs).await?;
 
-        // Verify phase: history order, the very same checks
-        // [`VerifiedEntry::prove`] runs per entry (P4-G-F11 keeps both
-        // in lockstep); any unproven entry fails the whole history
-        // (decision 3).
-        let mut entries = Vec::with_capacity(mined.len());
+        // Verify phase: history order, entry order — the very same
+        // checks [`VerifiedEntry::prove`] runs per entry (P4-G-F11
+        // keeps both in lockstep); any unproven entry fails the whole
+        // call (decision 3).
+        let mut out = Vec::with_capacity(histories.len());
         let mut r = 0usize;
-        for e in &mined {
-            let h = e.height as u64;
-            let txid_hex = e.tx_hash.to_display_hex();
+        for m in &mined {
+            let mut entries = Vec::with_capacity(m.len());
+            for e in m {
+                let h = e.height as u64;
+                let txid_hex = e.tx_hash.to_display_hex();
 
-            // The claimed branch — and the block it claims to sit in.
-            let merkle = decode_merkle_result(&results[r])
-                .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
-            r += 1;
-            if merkle.block_height != h {
-                return Err(Unproven {
-                    kind: UnprovenKind::TxBranchMismatch,
-                    detail: format!(
-                        "get_merkle reported block_height {} for requested height {h}",
-                        merkle.block_height
-                    ),
-                }
-                .into());
-            }
-
-            // The header at `h`: held (decision 1) or checkpoint-proven
-            // (decision 2, heights below the store's base).
-            let header = if h >= headers.base() {
-                headers.header_at(h).ok_or_else(|| Unproven {
-                    kind: UnprovenKind::HeaderNotHeld,
-                    detail: format!(
-                        "no held header at height {h} (store base {}, tip {})",
-                        headers.base(),
-                        headers.tip()
-                    ),
-                })?
-            } else {
-                let proof = decode_header_proof(&results[r], h)
+                // The claimed branch — and the block it claims to sit in.
+                let merkle = decode_merkle_result(&results[r])
                     .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
                 r += 1;
-                checkpoint_proven_header(&proof, h, anchor)?
-            };
+                if merkle.block_height != h {
+                    return Err(Unproven {
+                        kind: UnprovenKind::TxBranchMismatch,
+                        detail: format!(
+                            "get_merkle reported block_height {} for requested height {h}",
+                            merkle.block_height
+                        ),
+                    }
+                    .into());
+                }
 
-            // The branch must fold to the header's merkle root.
-            verify_tx_merkle(&e.tx_hash, merkle.pos, &merkle.merkle, &header.merkle_root)?;
+                // The header at `h`: held (decision 1) or checkpoint-proven
+                // (decision 2, heights below the store's base).
+                let header = if h >= headers.base() {
+                    headers.header_at(h).ok_or_else(|| Unproven {
+                        kind: UnprovenKind::HeaderNotHeld,
+                        detail: format!(
+                            "no held header at height {h} (store base {}, tip {})",
+                            headers.base(),
+                            headers.tip()
+                        ),
+                    })?
+                } else {
+                    let proof = decode_header_proof(&results[r], h)
+                        .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
+                    r += 1;
+                    checkpoint_proven_header(&proof, h, anchor)?
+                };
 
-            // The raw tx must actually be the claimed tx.
-            let raw_tx = decode_hex_string(&results[r])
-                .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
-            r += 1;
-            verify_raw_tx_id(&raw_tx, &e.tx_hash)?;
+                // The branch must fold to the header's merkle root.
+                verify_tx_merkle(&e.tx_hash, merkle.pos, &merkle.merkle, &header.merkle_root)?;
 
-            entries.push(VerifiedEntry {
-                txid: e.tx_hash,
-                height: h,
-                block_hash: header.hash(),
-                raw_tx,
-            });
+                // The raw tx must actually be the claimed tx.
+                let raw_tx = decode_hex_string(&results[r])
+                    .map_err(|m| ElectrumError::Malformed(format!("{txid_hex}: {m}")))?;
+                r += 1;
+                verify_raw_tx_id(&raw_tx, &e.tx_hash)?;
+
+                entries.push(VerifiedEntry {
+                    txid: e.tx_hash,
+                    height: h,
+                    block_hash: header.hash(),
+                    raw_tx,
+                    pos: merkle.pos,
+                    header_time: header.time,
+                });
+            }
+            out.push(Self { entries });
         }
-        Ok(Self { entries })
+        Ok(out)
     }
 
     /// The proven entries, in reply order.
@@ -308,6 +363,8 @@ impl VerifiedEntry {
             height: h,
             block_hash: header.hash(),
             raw_tx,
+            pos: merkle.pos,
+            header_time: header.time,
         })
     }
 }

@@ -31,7 +31,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreWarning, Event};
 use rl_core::spv::{
@@ -40,7 +40,7 @@ use rl_core::spv::{
 };
 use rl_core::{Address, Chain, Params};
 use rl_electrum::scripthash_of_script;
-use rl_primitives::block::BlockHeader;
+use rl_primitives::block::{Block, BlockHeader};
 use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::merkle_root;
@@ -220,7 +220,7 @@ fn fold_branch(leaf: &Hash256, pos: u64, branch: &[Hash256]) -> Hash256 {
 // the fake ElectrumX 1.4 server (plain TCP, JSON line per call)
 
 /// The rows one fake server serves. Keys are display-hex ids.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Tables {
     /// `scripthash → [(txid, height)]`.
     histories: BTreeMap<String, Vec<(String, i64)>>,
@@ -254,18 +254,52 @@ fn tables_for(sc: &Scenario, tx: &RawTx, h: u64, tables: &mut Tables) {
 }
 
 struct FakeState {
-    /// The 160-hex header served for `block.header(TIP, 0)` — the tip
-    /// check. The disagreement test swaps this for a tampered header.
-    tip_header_hex: String,
+    /// The tip `blockchain.headers.subscribe` reports: the height of
+    /// the header the server claims there (the header itself rides in
+    /// `server_tip_header_hex`).
+    server_tip: u64,
+    /// A JSON-RPC error the server returns for `headers.subscribe`
+    /// (finding 013's "height out of range" failure); honest servers
+    /// leave it `None`.
+    subscribe_error: Option<(i64, String)>,
+    /// How long the server sleeps before every reply (the stall test —
+    /// finding 012: each reply beats the 20 s fast-path read timeout,
+    /// only the 60 s exchange deadline can stop the restore).
+    reply_delay: Duration,
+    /// The 160-hex encoding of the header the server claims to hold at
+    /// `server_tip`: served both as the `block.header(server_tip, 0)`
+    /// reply (server-ahead tip check) and inside the subscribe status
+    /// `{"height", "hex"}` (the live Raptoreum ElectrumX wire form — the
+    /// client hashes it; the disagreement test swaps it for a tampered
+    /// header, the lagging test for our block TIP-1).
+    server_tip_header_hex: String,
     tables: Tables,
+}
+
+/// The honest fake: tip at `TIP`, header = the scenario's tip block
+/// header (its hash is what the client derives), no subscribe error, no
+/// reply delay.
+fn honest_state(sc: &Scenario, tables: Tables) -> FakeState {
+    FakeState {
+        server_tip: TIP,
+        subscribe_error: None,
+        reply_delay: Duration::ZERO,
+        server_tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
+        tables,
+    }
 }
 
 /// A single-connection fake ElectrumX over loopback TCP (no tokio needed
 /// server-side): one JSON line request in, one JSON line response out.
-/// `calls` records every `method first-param` the client made.
+/// `calls` records every `method first-param` the client made; `bursts`
+/// records the same with the client's pipelined-window epoch — the
+/// fake bumps the epoch when a request arrives while zero replies are
+/// still outstanding, i.e. when the client starts a new
+/// `request_many` burst (finding 014's round-trip counter).
 struct FakeElectrum {
     server: String,
     calls: Arc<Mutex<Vec<String>>>,
+    bursts: Arc<Mutex<Vec<(u64, String)>>>,
     _thread: JoinHandle<()>,
 }
 
@@ -274,7 +308,9 @@ impl FakeElectrum {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let bursts = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
+        let bursts_thread = bursts.clone();
         let thread = thread::Builder::new()
             .name("fake-electrum".into())
             .spawn(move || {
@@ -282,13 +318,14 @@ impl FakeElectrum {
                     let Ok(stream) = stream else {
                         break;
                     };
-                    serve_conn(stream, &state, &log);
+                    serve_conn(stream, &state, &log, &bursts_thread);
                 }
             })
             .unwrap();
         Self {
             server: format!("127.0.0.1:{port}"),
             calls,
+            bursts,
             _thread: thread,
         }
     }
@@ -305,13 +342,73 @@ impl FakeElectrum {
             .filter(|c| c.starts_with("blockchain.scripthash.get_history"))
             .collect()
     }
+
+    /// The largest single arrival group of PROOF requests
+    /// (`transaction.get_merkle` / `transaction.get`). The fake's
+    /// scripted reply delay makes Nagle hold a burst's lines until the
+    /// first one is ACKed by that first reply — so one `request_many`
+    /// burst of N proof requests arrives as 1 line, then N-1; a burst
+    /// of 2 or fewer never yields a group bigger than 2. One burst
+    /// over BOTH histories (finding 014) yields a group of >= 3; the
+    /// old per-scripthash bursts (2 requests each) cannot.
+    fn max_proof_group(&self) -> usize {
+        let bursts = self.bursts.lock().unwrap();
+        let mut epoch: Option<u64> = None;
+        let mut count = 0;
+        let mut max = 0;
+        for (e, c) in bursts.iter() {
+            let is_proof = c.starts_with("blockchain.transaction.get_merkle")
+                || c.starts_with("blockchain.transaction.get ");
+            count = if Some(*e) == epoch {
+                count + usize::from(is_proof)
+            } else {
+                epoch = Some(*e);
+                usize::from(is_proof)
+            };
+            max = max.max(count);
+        }
+        max
+    }
 }
 
-fn serve_conn(stream: TcpStream, state: &FakeState, log: &Mutex<Vec<String>>) {
+fn serve_conn(
+    stream: TcpStream,
+    state: &FakeState,
+    log: &Mutex<Vec<String>>,
+    bursts: &Mutex<Vec<(u64, String)>>,
+) {
     let reader = stream.try_clone().unwrap();
     let mut writer = stream;
-    let mut lines = std::io::BufReader::new(reader).lines();
-    while let Some(Ok(line)) = lines.next() {
+    // Burst bookkeeping (finding 014) needs the client's WRITE times,
+    // which a sequential read-then-sleep loop would distort (the fake
+    // answers each request after `reply_delay`, so it only "sees" the
+    // next pipelined line long after it arrived). A dedicated reader
+    // records each line's true arrival instant; a new burst starts
+    // when a line arrives >= half the scripted reply delay after the
+    // previous one — within one burst the client writes every request
+    // back-to-back, between bursts it blocks on a reply (>= the
+    // delay). The processing below keeps the old sleep-then-answer
+    // shape (the stall tests depend on it).
+    let (tx, rx) = std::sync::mpsc::channel::<(Instant, String)>();
+    let reader_thread = thread::Builder::new()
+        .name("fake-electrum-reader".into())
+        .spawn(move || {
+            let mut lines = std::io::BufReader::new(reader).lines();
+            while let Some(Ok(line)) = lines.next() {
+                if tx.send((Instant::now(), line)).is_err() {
+                    break;
+                }
+            }
+        })
+        .unwrap();
+    let threshold = if state.reply_delay > Duration::ZERO {
+        state.reply_delay / 2
+    } else {
+        Duration::from_millis(5)
+    };
+    let mut epoch: u64 = 0;
+    let mut last_arrival: Option<Instant> = None;
+    while let Ok((arrival, line)) = rx.recv() {
         let Ok(req) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -327,54 +424,119 @@ fn serve_conn(stream: TcpStream, state: &FakeState, log: &Mutex<Vec<String>>) {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        log.lock().unwrap().push(format!("{method} {first}"));
-        let result = match method.as_str() {
-            "server.version" => Value::String("rl-fake-electrum 1.0".to_string()),
-            "blockchain.block.header" => {
-                let h = req
-                    .get("params")
-                    .and_then(|p| p.get(0))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(u64::MAX);
-                if h == TIP {
-                    Value::String(state.tip_header_hex.clone())
-                } else {
-                    Value::Null
-                }
-            }
-            "blockchain.scripthash.get_history" => {
-                let els = state
-                    .tables
-                    .histories
-                    .get(&first)
-                    .cloned()
-                    .unwrap_or_default();
-                Value::Array(
-                    els.iter()
-                        .map(|(t, h)| json!({ "tx_hash": t, "height": h }))
-                        .collect(),
-                )
-            }
-            "blockchain.transaction.get_merkle" => match state.tables.merkle.get(&first) {
-                Some((bh, pos, br)) => json!({ "block_height": bh, "pos": pos, "merkle": br }),
-                None => Value::Null,
-            },
-            "blockchain.transaction.get" => state
-                .tables
-                .raw
-                .get(&first)
-                .cloned()
-                .map(Value::String)
-                .unwrap_or(Value::Null),
-            _ => Value::Null,
+        let what = format!("{method} {first}");
+        let new_burst = match last_arrival {
+            Some(prev) => arrival.duration_since(prev) > threshold,
+            None => true,
         };
-        let mut out = serde_json::to_string(&json!({ "id": id, "result": result })).unwrap();
+        if new_burst {
+            epoch += 1;
+        }
+        last_arrival = Some(arrival);
+        log.lock().unwrap().push(what.clone());
+        bursts.lock().unwrap().push((epoch, what));
+        if state.reply_delay > Duration::ZERO {
+            thread::sleep(state.reply_delay);
+        }
+        let mut obj = json!({ "id": id });
+        match respond(&method, &req, state) {
+            Ok(result) => obj["result"] = result,
+            Err((code, msg)) => obj["error"] = json!({ "code": code, "message": msg }),
+        }
+        let mut out = serde_json::to_string(&obj).unwrap();
         out.push('\n');
         if writer.write_all(out.as_bytes()).is_err() {
             break;
         }
         let _ = writer.flush();
     }
+    let _ = reader_thread.join();
+}
+
+/// The fake's answer to one method — `Ok(result)`, or the JSON-RPC
+/// error object (finding 013: a server that errors on
+/// `headers.subscribe` makes the exchange try the next server).
+fn respond(method: &str, req: &Value, state: &FakeState) -> Result<Value, (i64, String)> {
+    let first = req
+        .get("params")
+        .and_then(|p| p.get(0))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(match method {
+        "server.version" => Value::String("rl-fake-electrum 1.0".to_string()),
+        "blockchain.headers.subscribe" => {
+            if let Some((code, msg)) = &state.subscribe_error {
+                return Err((*code, msg.clone()));
+            }
+            // The live Raptoreum ElectrumX wire form (verified 11-08
+            // against x1.raptoreum.com:50001): an object
+            // {"height", "hex"} carrying the tip header itself — no
+            // hash field; the client hashes the header.
+            json!({ "height": state.server_tip, "hex": state.server_tip_header_hex })
+        }
+        "blockchain.headers.unsubscribe" => Value::Bool(true),
+        "blockchain.block.header" => {
+            let h = req
+                .get("params")
+                .and_then(|p| p.get(0))
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX);
+            if h == state.server_tip {
+                Value::String(state.server_tip_header_hex.clone())
+            } else {
+                Value::Null
+            }
+        }
+        "blockchain.scripthash.get_history" => {
+            let els = state
+                .tables
+                .histories
+                .get(&first)
+                .cloned()
+                .unwrap_or_default();
+            Value::Array(
+                els.iter()
+                    .map(|(t, h)| json!({ "tx_hash": t, "height": h }))
+                    .collect(),
+            )
+        }
+        // The P4F-7 completeness cross-check asks this: the status is
+        // the `tx_hash#height` entries of the history, or null for an
+        // empty one (the live ElectrumX shape). Both scripted servers
+        // derive it from their tables, so honest ones agree and a
+        // divergent table disagrees.
+        "blockchain.scripthash.subscribe" => {
+            let els = state
+                .tables
+                .histories
+                .get(&first)
+                .cloned()
+                .unwrap_or_default();
+            if els.is_empty() {
+                Value::Null
+            } else {
+                let status = els
+                    .iter()
+                    .map(|(t, h)| format!("{t}#{h}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Value::String(status)
+            }
+        }
+        "blockchain.transaction.get_merkle" => match state.tables.merkle.get(&first) {
+            Some((bh, pos, br)) => json!({ "block_height": bh, "pos": pos, "merkle": br }),
+            None => Value::Null,
+        },
+        "blockchain.transaction.get" => state
+            .tables
+            .raw
+            .get(&first)
+            .cloned()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +608,12 @@ impl SpvSide for FakeSide {
         s.scan_calls.push((watch.hash160s.len(), start));
         let mut events = Vec::new();
         let mut i = 0;
+        // BIP37-style delivery: a queued tx is delivered when it pays
+        // the watch set, OR when it spends the output of a queued tx
+        // (the outpoint filter — a spend of a coin we track, P4F-7
+        // finding 009's spend S pays a foreign address).
+        let queued_txids: std::collections::HashSet<Txid> =
+            s.queued.iter().map(|(t, _)| t.txid()).collect();
         while i < s.queued.len() {
             let payees = s.queued[i]
                 .0
@@ -453,7 +621,12 @@ impl SpvSide for FakeSide {
                 .iter()
                 .filter_map(|o| p2pkh_hash160(&o.script))
                 .collect::<Vec<_>>();
-            if payees.iter().any(|p| watch.hash160s.contains(p)) {
+            let spends_tracked = s.queued[i]
+                .0
+                .inputs
+                .iter()
+                .any(|in_| queued_txids.contains(&in_.prev_out.txid));
+            if payees.iter().any(|p| watch.hash160s.contains(p)) || spends_tracked {
                 let (tx, height) = s.queued.remove(i);
                 events.push(SpvEvent::ScanTx {
                     tx,
@@ -649,8 +822,10 @@ fn scanned_height(db: &Path) -> Option<String> {
 
 /// Full startup of `side`/`wallet` (regtest) against a fresh wallet db
 /// and a chain dir holding the scenario headers; `electrum` opts into the
-/// fast path. Returns `(scan_calls, bus events, wallet dir, db path)`.
-fn run_runtime(
+/// fast path. Returns `(scan_calls, bus events, wallet dir, db path,
+/// runtime)` — the runtime stays for the lag tests' catch-up pass
+/// (P4F-6-F1).
+fn run_runtime_keep(
     tag: &str,
     sc: &Scenario,
     side: Arc<FakeSide>,
@@ -658,7 +833,7 @@ fn run_runtime(
     settings: &[(&str, &str)],
     electrum: Option<ElectrumConfig>,
     addresses: &[Hash160],
-) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf) {
+) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf, SpvRuntime) {
     let (dir, db) = make_wallet_db(tag, settings);
     let chain_dir = make_chain_dir(sc);
     let ledger = Ledger::open(dir.join("wallet.sqlite"), Params::REGTEST).unwrap();
@@ -681,7 +856,22 @@ fn run_runtime(
     }
     rt.startup(&wallet).unwrap();
     let calls = side.scan_calls();
-    (calls, drain_events(&mut rx), dir, db)
+    (calls, drain_events(&mut rx), dir, db, rt)
+}
+
+/// [`run_runtime_keep`] without the runtime (the pre-P4F-6-F1 shape).
+fn run_runtime(
+    tag: &str,
+    sc: &Scenario,
+    side: Arc<FakeSide>,
+    wallet: ScriptedWallet,
+    settings: &[(&str, &str)],
+    electrum: Option<ElectrumConfig>,
+    addresses: &[Hash160],
+) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf) {
+    let (calls, events, dir, db, _rt) =
+        run_runtime_keep(tag, sc, side, wallet, settings, electrum, addresses);
+    (calls, events, dir, db)
 }
 
 // ---------------------------------------------------------------------------
@@ -702,10 +892,7 @@ fn proven_history_restores_same_ledger_rows_as_p2p_scan() {
     tables
         .histories
         .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables,
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -807,10 +994,7 @@ fn one_unproven_item_falls_back_with_warning_and_keeps_nothing() {
             (forged.to_display_hex(), 7),
         ],
     );
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables,
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -853,14 +1037,15 @@ fn one_unproven_item_falls_back_with_warning_and_keeps_nothing() {
 fn tip_disagreement_falls_back_with_warning() {
     let sc = scenario();
     let a = addr(1);
-    // The server's tip header: our block 11 with a different nonce → a
-    // different hash.
+    // The server's tip: our block 11 with a different nonce → a
+    // different hash at the same height — a tip disagreement.
     let mut bad = sc.blocks[TIP as usize];
     bad.nonce += 1;
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&bad),
-        tables: Tables::default(),
-    });
+    let mut st = honest_state(&sc, Tables::default());
+    // The claimed tip header is the tampered one: the hash the client
+    // derives from it differs at the same height → a tip disagreement.
+    st.server_tip_header_hex = header_hex(&bad);
+    let fe = FakeElectrum::start(st);
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -916,10 +1101,7 @@ fn gap_growth_reasks_the_newly_marked_window() {
     tables
         .histories
         .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables,
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
@@ -975,10 +1157,7 @@ fn gap_growth_reasks_the_newly_marked_window() {
 fn scanned_height_set_skips_the_fast_path() {
     let sc = scenario();
     let a = addr(1);
-    let fe = FakeElectrum::start(FakeState {
-        tip_header_hex: header_hex(&sc.blocks[TIP as usize]),
-        tables: Tables::default(),
-    });
+    let fe = FakeElectrum::start(honest_state(&sc, Tables::default()));
 
     let side = Arc::new(FakeSide::new(sc.blocks.clone()));
     let (calls, events, _dir, db) = run_runtime(
@@ -1005,5 +1184,882 @@ fn scanned_height_set_skips_the_fast_path() {
         vec![(1, 11)],
         "the P2P scan resumes from scanned_height + 1"
     );
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// P4F-6: the reply cap is unit-tested in rl-electrum; here the deadline
+// (finding 012), the next-server try (finding 013) and the "tip within
+// 2 blocks is accepted" decision.
+// ---------------------------------------------------------------------------
+
+/// Finding 013 / decision: a server whose tip lags ours by a block or
+/// two (its index has not caught our newest block yet) is still
+/// accepted — its tip hash is one of our stored headers, and the restore
+/// runs fully proven without a P2P fallback. Before P4F-6 such a server
+/// answered `block.header(our tip)` with a JSON-RPC error and the whole
+/// exchange aborted for no reason.
+///
+/// P4F-6-F1 (card test: lag 1, no payment above the server's tip): the
+/// RESUME POINT is the server's tip — the block above it stays for the
+/// full-block catch-up / next scan — and the restore is kept.
+#[test]
+fn lagging_server_within_two_blocks_restores() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // The server is one block behind us: its tip is our block TIP-1 —
+    // it serves that header in the subscribe status.
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP - 1;
+    st.server_tip_header_hex = header_hex(&sc.blocks[(TIP - 1) as usize]);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f6-lag",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "a server one block behind must still serve the restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "no disagreement for a 1-block-lagging server: {:?}",
+        disagreements(&events)
+    );
+    let got = fe.calls();
+    assert!(
+        got.iter()
+            .any(|c| c.starts_with("blockchain.headers.subscribe")),
+        "the tip is read via headers.subscribe: {got:?}"
+    );
+    assert!(
+        !got.iter().any(|c| c.starts_with("blockchain.block.header")),
+        "a lagging tip settles from the subscribe hash — no block.header round trip: {got:?}"
+    );
+    assert_eq!(fe.history_requests().len(), 2);
+    assert_eq!(utxo_rows(&db).len(), 2);
+    // P4F-6-F1: the resume point is the SERVER'S tip — the block above
+    // it (our tip) stays for the full-block catch-up / next scan.
+    assert_eq!(scanned_height(&db), Some("10".to_string()));
+}
+
+/// REVIEW REPRO (P4F-6-R finding 1): the decision recorded in
+/// `electrum_tip_check`'s doc comment (spv.rs) is "a tip within 2 blocks of
+/// ours is accepted" / "a server 2+ blocks behind us — a disagreement"
+/// (finding 013's proposal: accept when within 2, else TipMismatch). This
+/// test pins the REJECT side: a server 3 blocks behind (on our chain) must
+/// be a tip mismatch -> P2P fallback, not a kept partial restore. As
+/// written on 6ac2781c it FAILS: the Greater branch accepts any lag whose
+/// hash matches a stored header, so the restore is kept with no P2P pass.
+#[test]
+fn stale_server_beyond_two_blocks_is_a_tip_mismatch() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // The server is THREE blocks behind us — beyond the documented
+    // 2-block window. Its served entries all sit below its tip and prove,
+    // but per the decision this server must be a tip mismatch, and the
+    // restore must come from the P2P fallback (its history above its own
+    // tip is invisible to it).
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP - 3;
+    st.server_tip_header_hex = header_hex(&sc.blocks[(TIP - 3) as usize]);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, _db) = run_runtime(
+        "f6-stale3",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        !calls.is_empty(),
+        "a server 3+ blocks behind must be a tip mismatch (P2P fallback), \
+         not a kept partial restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events)
+            .iter()
+            .any(|w| w.contains("mismatch")),
+        "the disagreement must name the tip mismatch: {:?}",
+        disagreements(&events)
+    );
+}
+
+/// P4F-6-F1 decision 2 (card test): a server TWO blocks behind is
+/// accepted, but its history has no entries above ITS tip — a payment to
+/// a watched address in block TIP-1 is invisible to it. The resume point
+/// is the server's tip, the kept catch-up span is exactly the lag blocks,
+/// and the wallet ends with the payment: this session's full-block pass
+/// plans the lag blocks, and the next session's scan (resuming at the
+/// server's tip) books the payment.
+#[test]
+fn lagging_server_payment_above_its_tip_is_not_lost() {
+    let sc0 = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    // The lag payment: a normal payment to watched address `a` in block
+    // TIP-1 (one block above the server's tip) — block TIP-1's tx list
+    // gains it and its header's merkle root follows.
+    let lag_pay = pay_tx(&a, 77);
+    let txs_lag = vec![pay_tx(&addr(9), 10 + (TIP - 1) as u8), lag_pay.clone()];
+    let txids_lag: Vec<Hash256> = txs_lag.iter().map(RawTx::txid).collect();
+    let mut h_lag = sc0.blocks[(TIP - 1) as usize];
+    h_lag.merkle_root = merkle_root(&txids_lag);
+    // The next block links the new hash (the chain dir rejects a broken
+    // link).
+    let mut h_tip = sc0.blocks[TIP as usize];
+    h_tip.prev_block = h_lag.hash();
+    let mut sc = sc0;
+    sc.blocks[(TIP - 1) as usize] = h_lag;
+    sc.blocks[TIP as usize] = h_tip;
+    sc.block_txids[(TIP - 1) as usize] = txids_lag;
+
+    // The server's tables hold only entries at or below ITS tip (TIP-2)
+    // — the lag payment is invisible to it.
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let mut st = honest_state(&sc, tables);
+    st.server_tip = TIP - 2;
+    st.server_tip_header_hex = header_hex(&sc.blocks[(TIP - 2) as usize]);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    side.queue_payment(lag_pay.clone(), TIP - 1);
+    let (calls, events, _dir, db, mut rt) = run_runtime_keep(
+        "f6f1-lag2",
+        &sc,
+        side,
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    // Kept: no fallback, no disagreement, the entries at/below the
+    // server's tip landed.
+    assert!(
+        calls.is_empty(),
+        "a server two blocks behind still serves the restore: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "no disagreement for a 2-block-lagging server: {:?}",
+        disagreements(&events)
+    );
+    assert_eq!(
+        utxo_rows(&db).len(),
+        2,
+        "the entries at/below its tip landed (the lag payment is not yet)"
+    );
+    assert_eq!(
+        scanned_height(&db),
+        Some("9".to_string()),
+        "the resume point is the server's tip"
+    );
+
+    // The kept catch-up span is exactly the lag blocks: the plan asks for
+    // the full blocks TIP-1 and TIP — the normal tail of (9, TIP].
+    let plan = rt.plan_hidden_catchup().unwrap();
+    let mut planned: Vec<u64> = plan.heights.iter().map(|(h, _)| *h).collect();
+    planned.sort();
+    assert_eq!(
+        planned,
+        vec![TIP - 1, TIP],
+        "the lag span is the catch-up tail: {:?}",
+        plan.heights
+    );
+
+    // Drive the pass: serve both full blocks. The lag payment is a
+    // normal-type tx — the hidden-tx path skips those by design (the
+    // filtered scan covers them); it must land via the resumed scan.
+    let b_lag = Block {
+        header: sc.blocks[(TIP - 1) as usize],
+        transactions: txs_lag.clone(),
+    };
+    let b_tip = Block {
+        header: sc.blocks[TIP as usize],
+        transactions: vec![
+            pay_tx(&addr(9), 10 + TIP as u8),
+            pay_tx(&addr(9), 100 + TIP as u8),
+        ],
+    };
+    let fetched = vec![
+        (TIP - 1, sc.blocks[(TIP - 1) as usize].hash(), Some(b_lag)),
+        (TIP, sc.blocks[TIP as usize].hash(), Some(b_tip)),
+    ];
+    let booked = rt.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(
+        booked, 0,
+        "a normal-type tx in a lag block is the filtered scan's job, not the hidden-tx pass'"
+    );
+
+    // Session 2 reuses session 1's wallet db: the scan resumes at the
+    // server's tip and books the payment — the wallet ends with it.
+    let side2 = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side2.queue_payment(lag_pay.clone(), TIP - 1);
+    let chain_dir2 = make_chain_dir(&sc);
+    let ledger2 = Ledger::open(db.clone(), Params::REGTEST).unwrap();
+    let wallet2 = ScriptedWallet::new(vec![a, b]);
+    let (tx2, mut rx2) = broadcast::channel::<Event>(64);
+    let mut rt2 = SpvRuntime::new(
+        Chain::Regtest,
+        side2.clone(),
+        None,
+        tx2,
+        clock_fixed(0),
+        Some(ledger2),
+    )
+    .with_wallet_db(Some(db.clone()));
+    rt2 = rt2.with_chain_dir(chain_dir2);
+    rt2.startup(&wallet2).unwrap();
+    let calls2 = side2.scan_calls();
+
+    assert_eq!(
+        calls2,
+        vec![(2, 10)],
+        "the resumed scan starts at the server's tip + 1: {calls2:?}"
+    );
+    assert!(disagreements(&drain_events(&mut rx2)).is_empty());
+    let l2 = Ledger::open(&db, Params::REGTEST).unwrap();
+    let stx = l2.status_of(&lag_pay.txid()).unwrap().unwrap();
+    assert!(
+        matches!(stx, TxStatus::Confirmed | TxStatus::Final),
+        "the payment in block TIP-1 is mined after the resumed scan: {stx:?}"
+    );
+    let rows = utxo_rows(&db);
+    assert!(
+        rows.iter()
+            .any(|(t, _, _, h, _)| t == &lag_pay.txid().to_display_hex() && *h == Some(TIP - 1)),
+        "the lag payment is a ledger row at height {}: {rows:?}",
+        TIP - 1
+    );
+    assert_eq!(
+        rows.len(),
+        3,
+        "both histories' payments plus the lag one: {rows:?}"
+    );
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 013 / card test: server 1 answers `headers.subscribe` with a
+/// JSON-RPC error (the "height out of range" of the finding) — before
+/// P4F-6 that `Exchange` error abandoned the whole fast restore. Now
+/// the exchange moves on, and the honest server 2 restores.
+#[test]
+fn first_server_error_restores_from_the_second() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // Server 1: subscribe errors (the finding's failure mode); it is
+    // otherwise honest — it holds the same tables, so when the restore
+    // comes from server 2 the P4F-7 completeness cross-check can ask
+    // it for the statuses and they agree. It must be skipped by the
+    // tip check, not fatal.
+    let mut bad = honest_state(&sc, tables.clone());
+    bad.subscribe_error = Some((-8, "height out of range".to_string()));
+    let fe1 = FakeElectrum::start(bad);
+    let fe2 = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f6-two",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe1.server.clone(), fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "the restore must come from server 2, not the P2P scan: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "a recovered fast restore warns nothing: {:?}",
+        disagreements(&events)
+    );
+    assert!(
+        fe1.history_requests().is_empty(),
+        "server 1 served no history: {:?}",
+        fe1.calls()
+    );
+    assert_eq!(fe2.history_requests().len(), 2);
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 012 / card test: a server that answers every reply after 15 s
+/// beats the 20 s fast-path read timeout on every single reply — only
+/// the one 60 s exchange deadline can stop the restore. The scan phase
+/// then falls back to the P2P scan with a warning naming the cause, and
+/// the exchange ends in ~60 s, not per-reply-timeout-per-request.
+#[test]
+fn stalled_server_hits_the_exchange_deadline() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // Every reply comes 15 s late: each one individually beats the 20 s
+    // read timeout, so the cumulative 60 s deadline is the only bound.
+    let mut st = honest_state(&sc, tables);
+    st.reply_delay = Duration::from_secs(15);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let started = Instant::now();
+    let (calls, events, _dir, db) = run_runtime(
+        "f6-stall",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+    let elapsed = started.elapsed();
+
+    let warns = disagreements(&events);
+    assert_eq!(
+        warns.len(),
+        1,
+        "one ElectrumDisagreement (the deadline), not a per-request storm: {warns:?}"
+    );
+    assert!(
+        warns[0].contains("deadline"),
+        "the warning names the cause: {}",
+        warns[0]
+    );
+    assert_eq!(calls.len(), 1, "the P2P fallback scan ran once: {calls:?}");
+    assert!(
+        elapsed < Duration::from_secs(90),
+        "the 60 s deadline must end the exchange (elapsed {elapsed:?})"
+    );
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    for &(ref tx, _h) in [&sc.pay_a, &sc.pay_b] {
+        let st = l.status_of(&tx.txid()).unwrap().unwrap();
+        assert!(
+            matches!(st, TxStatus::Confirmed | TxStatus::Final),
+            "the fallback landed both payments: {tx:?} {st:?}"
+        );
+    }
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// P4F-7: block order (009), one proof burst (014), completeness
+// cross-check (010, layer 1).
+// ---------------------------------------------------------------------------
+
+/// The free-text warnings the bus carried — the "completeness not
+/// cross-checked" notice is one of these, NOT an
+/// `ElectrumDisagreement`.
+fn message_warnings(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Warning(CoreWarning::Message(m)) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Finding 009's repro chain: like `scenario`, but block 4 holds a
+/// filler (pos 0), the funding tx F (pos 1, pays our address) and the
+/// spend S (pos 2, spends F's output, pays a foreign address) — with
+/// S's display txid chosen to sort BEFORE F's, so the old
+/// `(height, txid)` key applied the spend before its parent.
+fn spend_scenario() -> (Scenario, RawTx, RawTx) {
+    let a = addr(1);
+    let foreign = addr(9);
+    let f_tx = pay_tx(&a, 1);
+    let f_txid = f_tx.txid();
+    let f_disp = f_txid.to_display_hex();
+    // S spends F's output and pays a foreign address; vary nlocktime
+    // until S's display txid sorts before F's (≈ 50 % per try).
+    let mut s_tx = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: f_txid,
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 90_000_000,
+            script: p2pkh_script(&foreign),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+    loop {
+        if s_tx.txid().to_display_hex() < f_disp {
+            break;
+        }
+        s_tx.nlocktime += 1;
+        assert!(s_tx.nlocktime < 10_000, "no nlocktime sorts S before F");
+    }
+    let s_tx = s_tx;
+
+    let mut blocks = Vec::with_capacity(TIP as usize + 1);
+    let mut block_txids = Vec::with_capacity(TIP as usize + 1);
+    let mut prev = Hash256::ZERO;
+    for h in 0..=TIP {
+        let txs: Vec<RawTx> = if h == 4 {
+            vec![pay_tx(&foreign, 44), f_tx.clone(), s_tx.clone()]
+        } else {
+            vec![
+                pay_tx(&foreign, 10 + h as u8),
+                pay_tx(&foreign, 100 + h as u8),
+            ]
+        };
+        let txids: Vec<Hash256> = txs.iter().map(RawTx::txid).collect();
+        let blk = BlockHeader {
+            version: 0,
+            prev_block: prev,
+            merkle_root: merkle_root(&txids),
+            time: (h * 10) as u32,
+            bits: 0x207_ffff,
+            nonce: h as u32,
+        };
+        prev = blk.hash();
+        blocks.push(blk);
+        block_txids.push(txids);
+    }
+    (
+        Scenario {
+            blocks,
+            block_txids,
+            pay_a: (pay_tx(&a, 1), 3),
+            pay_b: (pay_tx(&addr(2), 2), 5),
+        },
+        f_tx,
+        s_tx,
+    )
+}
+
+/// Finding 009 / card test: block 4 holds F (pays our address, pos 1)
+/// and S (spends F's output, pays a foreign address, pos 2), and S's
+/// display txid sorts BEFORE F's. The old `(height, txid)` key applied
+/// S first — with no funding row yet, `relevant_on` dropped it, and F's
+/// coin stayed wrongly spendable (and `scanned_height` pinned at the
+/// tip means no P2P pass ever repairs it). Ordering by the PROVEN
+/// position — Core's within-block order, parents before spends —
+/// records the spend: F's coin ends spent in the fast restore AND in
+/// its P2P twin.
+#[test]
+fn same_block_spend_applied_after_its_funding_tx() {
+    let (sc, f_tx, s_tx) = spend_scenario();
+    let a = addr(1);
+    let s_txid = s_tx.txid();
+    assert!(
+        s_txid.to_display_hex() < f_tx.txid().to_display_hex(),
+        "the repro needs the spend sorting before its funding tx"
+    );
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &f_tx, 4, &mut tables);
+    tables_for(&sc, &s_tx, 4, &mut tables);
+    // Electrum's history of a scripthash includes the spends of its
+    // outputs: F pays A, so S (spending F) sits in A's history too.
+    tables.histories.insert(
+        sh_of(&a),
+        vec![
+            (f_tx.txid().to_display_hex(), 4),
+            (s_txid.to_display_hex(), 4),
+        ],
+    );
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(f_tx.clone(), 4);
+    side.queue_payment(s_tx.clone(), 4);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-order",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "no P2P scan on a proven restore: {calls:?}"
+    );
+    assert!(disagreements(&events).is_empty());
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    // The spend was APPLIED: F's coin carries the spend mark…
+    let f_row = l
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.txid == f_tx.txid())
+        .expect("F's coin row");
+    assert_eq!(
+        f_row.spent_by,
+        Some((s_txid, 0)),
+        "the spend must mark F's coin spent"
+    );
+    // …and the balance does not over-report it.
+    assert_eq!(
+        l.balances().unwrap().available,
+        0,
+        "the spent coin is not available"
+    );
+    // The spend itself is recorded (relevant through its input).
+    assert!(l.status_of(&s_txid).unwrap().is_some(), "S is recorded");
+
+    // -- the P2P twin (same block, block order) --------------------------
+    let side2 = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side2.queue_payment(f_tx.clone(), 4);
+    side2.queue_payment(s_tx.clone(), 4);
+    let (calls2, _events2, _dir2, db2) = run_runtime(
+        "f7-order-p2p",
+        &sc,
+        side2,
+        ScriptedWallet::new(vec![a]),
+        &[],
+        None,
+        &[a],
+    );
+    assert_eq!(calls2.len(), 1, "one P2P pass: {calls2:?}");
+    assert_eq!(
+        utxo_rows(&db),
+        utxo_rows(&db2),
+        "the fast path and the P2P scan must agree on the ledger rows"
+    );
+    let l2 = Ledger::open(&db2, Params::REGTEST).unwrap();
+    let f2 = l2
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.txid == f_tx.txid())
+        .expect("F's coin row");
+    assert_eq!(f2.spent_by, Some((s_txid, 0)));
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 014 / card test: two paid scripthashes, ONE proof burst.
+/// Before P4F-7 the fire phase ran one `request_many` window per
+/// scripthash — at least one round trip per paid address. Now all
+/// histories' mined entries go out as one burst: the scripted server
+/// counts exactly ONE pipelined window carrying `get_merkle` requests,
+/// and the request multiset is unchanged from the per-history path.
+#[test]
+fn one_proof_burst_over_all_histories() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    // A little reply latency makes the client's pipelined windows
+    // observable as distinct bursts on the fake.
+    let mut st = honest_state(&sc, tables);
+    st.reply_delay = Duration::from_millis(25);
+    let fe = FakeElectrum::start(st);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-burst",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(calls.is_empty(), "no P2P scan: {calls:?}");
+    assert!(disagreements(&events).is_empty());
+    // ONE burst over both histories — not one per scripthash. Both
+    // histories' proof requests must ride together in a single
+    // `request_many` window: their arrival group holds >= 3 requests,
+    // which the old per-scripthash bursts (2 each) can never do.
+    assert!(
+        fe.max_proof_group() >= 3,
+        "both histories' proofs must share one pipelined burst: bursts={:?} calls={:?}",
+        fe.bursts.lock().unwrap().clone(),
+        fe.calls()
+    );
+    // The request multiset is the per-entry set — nothing more.
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for c in fe.calls() {
+        let m = c.split(' ').next().unwrap().to_string();
+        *counts.entry(m).or_insert(0) += 1;
+    }
+    assert_eq!(counts.get("blockchain.headers.subscribe"), Some(&1));
+    assert_eq!(counts.get("blockchain.scripthash.get_history"), Some(&2));
+    assert_eq!(counts.get("blockchain.transaction.get_merkle"), Some(&2));
+    assert_eq!(counts.get("blockchain.transaction.get"), Some(&2));
+    assert_eq!(counts.len(), 5, "no other requests: {counts:?}");
+    // Single server: the completeness cross-check cannot run — the
+    // restore is kept with the warning (decision 3).
+    let mw = message_warnings(&events);
+    assert_eq!(mw.len(), 1, "{mw:?}");
+    assert!(
+        mw[0].contains("completeness not cross-checked"),
+        "{}",
+        mw[0]
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 010 (layer 1) / card test: the primary server omits the
+/// spend S from A's history (the finding's "withhold the spend").
+/// Every served entry proves, so the exchange succeeds — but the
+/// completeness cross-check asks the second server for the statuses
+/// and they disagree: the restore is discarded, the
+/// `ElectrumDisagreement` warning names the difference, and the P2P
+/// fallback re-finds BOTH F and S from the chain.
+#[test]
+fn second_server_status_disagreement_falls_back() {
+    let (sc, f_tx, s_tx) = spend_scenario();
+    let a = addr(1);
+
+    // Primary (served first): the OMISSION — F's row only.
+    let mut omitted = Tables::default();
+    tables_for(&sc, &f_tx, 4, &mut omitted);
+    omitted
+        .histories
+        .insert(sh_of(&a), vec![(f_tx.txid().to_display_hex(), 4)]);
+    let fe1 = FakeElectrum::start(honest_state(&sc, omitted));
+    // The honest second server: the full history (F and its spend S).
+    let mut full = Tables::default();
+    tables_for(&sc, &f_tx, 4, &mut full);
+    tables_for(&sc, &s_tx, 4, &mut full);
+    full.histories.insert(
+        sh_of(&a),
+        vec![
+            (f_tx.txid().to_display_hex(), 4),
+            (s_tx.txid().to_display_hex(), 4),
+        ],
+    );
+    let fe2 = FakeElectrum::start(honest_state(&sc, full));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(f_tx.clone(), 4);
+    side.queue_payment(s_tx.clone(), 4);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-xcheck",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe1.server.clone(), fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a],
+    );
+
+    let warns = disagreements(&events);
+    assert_eq!(
+        warns.len(),
+        1,
+        "one ElectrumDisagreement for the omitted spend: {warns:?}"
+    );
+    assert!(
+        warns[0].contains("status differs"),
+        "the warning names the disagreement: {}",
+        warns[0]
+    );
+    assert_eq!(calls.len(), 1, "the P2P fallback scan ran: {calls:?}");
+    // The cross-check asked the second server for STATUSES only. Its
+    // lone `get_history` is the round-1 exchange (fe2 is primary after
+    // fe1's cross-check fails) — the cross-check itself never fetches
+    // histories.
+    assert_eq!(fe2.history_requests().len(), 1, "{:?}", fe2.calls());
+    assert!(
+        fe2.calls()
+            .iter()
+            .filter(|c| c.starts_with("blockchain.scripthash.subscribe"))
+            .count()
+            >= 1,
+        "{:?}",
+        fe2.calls()
+    );
+    // Nothing Electrum said was kept… the fallback books the truth:
+    // F spent by S.
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    let s_txid = s_tx.txid();
+    let f_row = l
+        .utxos()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.txid == f_tx.txid())
+        .expect("F's coin row");
+    assert_eq!(
+        f_row.spent_by,
+        Some((s_txid, 0)),
+        "the fallback applied the spend"
+    );
+    assert!(
+        l.status_of(&s_txid).unwrap().is_some(),
+        "S is recorded via the fallback"
+    );
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// Finding 010 (layer 1): the second server is unreachable — the
+/// restore is KEPT (the proofs stand), with the "completeness not
+/// cross-checked" warning instead of a fallback.
+#[test]
+fn unreachable_second_server_keeps_restore_with_warning() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(&sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(&a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(&b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    let fe1 = FakeElectrum::start(honest_state(&sc, tables));
+    // A dead port: bind, read, drop — nothing listens there.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    let dead_server = format!("127.0.0.1:{dead}");
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "f7-xcheck-dead",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe1.server.clone(), dead_server],
+            socks5: None,
+        }),
+        &[a, b],
+    );
+
+    assert!(
+        calls.is_empty(),
+        "the restore stands — no P2P fallback: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "an unreachable checker is not a disagreement: {:?}",
+        disagreements(&events)
+    );
+    let mw = message_warnings(&events);
+    assert_eq!(mw.len(), 1, "{mw:?}");
+    assert!(
+        mw[0].contains("completeness not cross-checked"),
+        "{}",
+        mw[0]
+    );
+    assert_eq!(utxo_rows(&db).len(), 2);
     assert_eq!(scanned_height(&db), Some("11".to_string()));
 }
