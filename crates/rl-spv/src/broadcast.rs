@@ -93,8 +93,17 @@ pub enum BroadcastError {
 /// (`net_processing.cpp:4540`: `if (!pto->fRelayTxes)
 /// pto->setInventoryTxToSend.clear();`), so a non-relaying listener never
 /// receives the `inv` echo.
-async fn open(magic: [u8; 4], ep: &Endpoint, relay: bool) -> Result<Transport, BroadcastError> {
-    let t = connect(ep, Proxy::None, CONNECT_TIMEOUT)
+///
+/// `proxy` routes the connect (`Proxy::None` direct; a SOCKS5 failure is
+/// a `BroadcastError::Connect`, never a direct fallback — P4F-12
+/// decision 2).
+async fn open(
+    magic: [u8; 4],
+    ep: &Endpoint,
+    relay: bool,
+    proxy: Proxy,
+) -> Result<Transport, BroadcastError> {
+    let t = connect(ep, proxy, CONNECT_TIMEOUT)
         .await
         .map_err(|e| BroadcastError::Connect {
             endpoint: ep.to_string(),
@@ -125,14 +134,24 @@ async fn open(magic: [u8; 4], ep: &Endpoint, relay: bool) -> Result<Transport, B
 /// `read_frame` (it is not cancel-safe): both sends go out first, then the
 /// listener is read sequentially until the deadline; `reject` is a typed
 /// error, any other frame (ping, addr, …) is skipped.
+///
+/// `socks5` routes every open through the SOCKS5 proxy (PLAN §5.3 /
+/// P4F-12): `None` connects direct; with a proxy set a refused tunnel is
+/// a per-peer connect error, never a direct fallback — a send that
+/// cannot use the proxy fails instead of leaking the user's IP.
 pub async fn broadcast_tx(
     magic: [u8; 4],
     endpoints: &[(String, u16)],
     tx: &RawTx,
+    socks5: Option<std::net::SocketAddr>,
 ) -> Result<Hash256, BroadcastError> {
     if endpoints.len() < 3 {
         return Err(BroadcastError::TooFewEndpoints { n: endpoints.len() });
     }
+    // P4F-12 (decision 2): with a proxy set, every open below goes
+    // through it — a proxy failure is a connect error, never a direct
+    // fallback (the send must not leak the user's IP "partially").
+    let proxy = socks5.map(Proxy::Socks5).unwrap_or(Proxy::None);
 
     // The `tx` command payload: the raw tx's wire bytes (spec 10).
     let mut enc = Encoder::new();
@@ -158,7 +177,7 @@ pub async fn broadcast_tx(
         }
         let ep = Endpoint::new(host.clone(), *port);
         let is_listener = peers.len() == 2;
-        match open(magic, &ep, is_listener).await {
+        match open(magic, &ep, is_listener, proxy).await {
             Ok(t) => peers.push((ep, t)),
             Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
         }
@@ -251,6 +270,8 @@ pub async fn broadcast_tx(
 mod tests {
     use super::*;
     use rl_primitives::network::Params;
+    use std::io::{Read, Write};
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn too_few_endpoints_fails_closed() {
@@ -262,10 +283,110 @@ mod tests {
             nlocktime: 0,
             extra_payload: vec![],
         };
-        let e = broadcast_tx(Params::REGTEST.magic, &[], &tx)
+        let e = broadcast_tx(Params::REGTEST.magic, &[], &tx, None)
             .await
             .unwrap_err();
         assert_eq!(e, BroadcastError::TooFewEndpoints { n: 0 });
+    }
+
+    /// P4F-12 (decision 2) fail closed: with a SOCKS5 proxy set, every
+    /// open goes through it. A proxy that REFUSES the tunnel yields
+    /// [`BroadcastError::NotEnoughOpen`] even though the three target
+    /// peers sit on directly reachable loopback addresses — their accept
+    /// counters prove no direct fallback leaked the send, and the stub
+    /// proves all three CONNECTs went through the proxy.
+    #[tokio::test]
+    async fn proxied_broadcast_never_falls_back_to_direct() {
+        use std::net::SocketAddr;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        // Three directly reachable targets; any fallback accept is counted.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(AtomicU32::new(0));
+        let seen_rx = Arc::clone(&seen);
+        let target_thread = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                match listener.accept() {
+                    Ok((s, _)) => {
+                        seen_rx.fetch_add(1, Ordering::SeqCst);
+                        drop(s);
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    _ => break,
+                }
+            }
+        });
+
+        // SOCKS5 stub: refuses every CONNECT (reply code 1).
+        let proxy_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr: SocketAddr = proxy_listener.local_addr().unwrap();
+        let connects = Arc::new(AtomicU32::new(0));
+        let connects_stub = Arc::clone(&connects);
+        let proxy_thread = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut s, _) = proxy_listener.accept().unwrap();
+                let mut g = [0u8; 3];
+                s.read_exact(&mut g).unwrap();
+                assert_eq!(g, [5, 1, 0], "SOCKS5 greeting");
+                s.write_all(&[5, 0]).unwrap();
+                let mut head = [0u8; 4];
+                s.read_exact(&mut head).unwrap();
+                assert_eq!((head[0], head[1]), (5, 1), "CONNECT request");
+                connects_stub.fetch_add(1, Ordering::SeqCst);
+                match head[3] {
+                    1 => {
+                        let mut rest = [0u8; 6];
+                        s.read_exact(&mut rest).unwrap();
+                    }
+                    3 => {
+                        let mut lb = [0u8; 1];
+                        s.read_exact(&mut lb).unwrap();
+                        let len = lb[0] as usize;
+                        let mut buf = vec![0u8; len + 2];
+                        s.read_exact(&mut buf).unwrap();
+                    }
+                    other => panic!("unexpected atyp {other}"),
+                }
+                s.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            }
+        });
+
+        let tx = RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs: vec![],
+            outputs: vec![],
+            nlocktime: 0,
+            extra_payload: vec![],
+        };
+        let endpoints = vec![
+            ("127.0.0.1".into(), port),
+            ("127.0.0.1".into(), port),
+            ("127.0.0.1".into(), port),
+        ];
+        let e = broadcast_tx(Params::REGTEST.magic, &endpoints, &tx, Some(proxy_addr))
+            .await
+            .unwrap_err();
+        assert_eq!(e, BroadcastError::NotEnoughOpen { n: 0 });
+
+        // Every open went through the proxy ...
+        proxy_thread.join().unwrap();
+        assert_eq!(connects.load(Ordering::SeqCst), 3);
+        // ... and the direct targets never saw the send.
+        target_thread.join().unwrap();
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            0,
+            "direct fallback in broadcast"
+        );
     }
 
     #[test]
@@ -504,7 +625,7 @@ mod tests {
             // it and still opens the three smartnodes.
             let mut endpoints: Vec<(String, u16)> = vec![("127.0.0.1".into(), 1)];
             endpoints.extend_from_slice(&smart);
-            let txid = broadcast_tx(Params::REGTEST.magic, &endpoints, &spend)
+            let txid = broadcast_tx(Params::REGTEST.magic, &endpoints, &spend, None)
                 .await
                 .unwrap_or_else(|e| panic!("broadcast with dead peer ahead: {e}"));
             assert_eq!(txid, spend.txid());

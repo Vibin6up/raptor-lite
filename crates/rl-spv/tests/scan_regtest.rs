@@ -550,9 +550,13 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
 
     // Headers: fetch the full chain over P2P from node 0.
     let ep0 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n0.p2p_port);
-    let headers_vec =
-        rl_spv::scan::tcp::fetch_headers(PARAMS.magic, ep0.clone(), PARAMS.genesis_hash)
-            .map_err(|e| format!("fetch_headers: {e}"))?;
+    let headers_vec = rl_spv::scan::tcp::fetch_headers(
+        PARAMS.magic,
+        ep0.clone(),
+        PARAMS.genesis_hash,
+        rl_p2p::peer::transport::Proxy::None,
+    )
+    .map_err(|e| format!("fetch_headers: {e}"))?;
     eprintln!("fetched {} headers", headers_vec.len());
     if (headers_vec.len() as u64) < scenario.end_height + 1 {
         return Err(format!(

@@ -557,7 +557,7 @@ fn headers_to_tip(nodes: &[Node], min_height: u64) -> Result<HeaderChain, String
         .cloned()
         .ok_or("no node 0")?;
     let ep0 = Endpoint::new("127.0.0.1", n0.p2p_port);
-    let headers_vec = fetch_headers(PARAMS.magic, ep0, PARAMS.genesis_hash)
+    let headers_vec = fetch_headers(PARAMS.magic, ep0, PARAMS.genesis_hash, Proxy::None)
         .map_err(|e| format!("fetch_headers: {e}"))?;
     eprintln!("fetched {} headers", headers_vec.len());
     if (headers_vec.len() as u64) < min_height + 1 {
@@ -597,7 +597,7 @@ fn extend_headers(
         .cloned()
         .ok_or("no node 0")?;
     let ep0 = Endpoint::new("127.0.0.1", n0.p2p_port);
-    let headers_vec = fetch_headers(PARAMS.magic, ep0, PARAMS.genesis_hash)
+    let headers_vec = fetch_headers(PARAMS.magic, ep0, PARAMS.genesis_hash, Proxy::None)
         .map_err(|e| format!("fetch_headers: {e}"))?;
     let have = store.len() as u64; // heights 0..have stored; `have` is the next free
     if ((headers_vec.len() - 1) as u64) < until_tip {

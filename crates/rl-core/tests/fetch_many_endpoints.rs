@@ -239,6 +239,7 @@ async fn a_dead_first_endpoint_does_not_poison_the_batch() {
             Endpoint::new("127.0.0.1", dead_port),
             Endpoint::new("127.0.0.1", addr.port()),
         ],
+        None,
     );
     let res = fetcher.fetch_many(&hashes_of(&pairs)).await;
     assert_eq!(res.len(), 16, "one result per requested hash");
@@ -288,6 +289,7 @@ async fn every_dead_endpoint_reports_the_last_endpoint_error_per_hash() {
             Endpoint::new("127.0.0.1", dead1.port()),
             Endpoint::new("127.0.0.1", dead2.port()),
         ],
+        None,
     );
     let res = fetcher.fetch_many(&hashes_of(&pairs)).await;
     assert_eq!(res.len(), 16, "one result per requested hash");

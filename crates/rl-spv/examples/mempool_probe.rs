@@ -638,8 +638,8 @@ fn main() -> std::process::ExitCode {
     let store_dir = std::env::temp_dir().join(format!("mempool-probe-{}", std::process::id()));
     std::fs::create_dir_all(&store_dir).unwrap();
     {
-        let net0 =
-            LiveNet::new(Chain::Mainnet, &store_dir, eps.clone()).expect("LiveNet (header phase)");
+        let net0 = LiveNet::new(Chain::Mainnet, &store_dir, eps.clone(), None)
+            .expect("LiveNet (header phase)");
         let tip = net0.headers().expect("header phase");
         eprintln!(
             "[probe] headers to {} ({})",
@@ -683,7 +683,8 @@ fn main() -> std::process::ExitCode {
         let wt = watch.clone();
         let _worker = thread::spawn(move || {
             let res = (|| -> Result<Vec<MempoolEvent>, String> {
-                let net = LiveNet::new(Chain::Mainnet, &sd, eps_c).map_err(|e| e.to_string())?;
+                let net =
+                    LiveNet::new(Chain::Mainnet, &sd, eps_c, None).map_err(|e| e.to_string())?;
                 net.mempool(&wt).map_err(|e| e.to_string())
             })();
             let _ = tx.send(res);
