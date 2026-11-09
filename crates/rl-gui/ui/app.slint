@@ -1,2 +1,24 @@
-// Raptor Lite GUI stub — real views land in Phase 5 (PLAN §7).
-export component App {}
+// Raptor Lite app shell (P5-B0-1, PLAN §7.4): the window only. Title, minimum size from the
+// theme, the embedded Inter weights, and an empty content area that P5-A1-2's router fills.
+// Screens land in ui/screens/ later; this file stays free of business logic (PLAN §7 rule).
+import "fonts/Inter-Regular.ttf";  // weight 400 (caption)
+import "fonts/Inter-Medium.ttf";   // weight 500 (body)
+import "fonts/Inter-SemiBold.ttf"; // weight 600 (title)
+import "fonts/Inter-Bold.ttf";     // weight 700 (amount)
+import { Theme } from "theme.slint"; // bindings reach the tokens by name…
+export { Theme } from "theme.slint"; // …and business logic gets it: app.global::<Theme>()
+
+export component App inherits Window {
+    title: "Raptor Lite";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+    default-font-family: "Inter";
+
+    // Content area: a plain Rectangle child covers the whole window by default (geometry
+    // defaults). Transparent, so the window's Theme.bg shows until P5-A1-2 fills it with the
+    // router's screens; keep it empty here.
+    Rectangle {
+        background: transparent;
+    }
+}
