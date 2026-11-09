@@ -1,0 +1,19 @@
+// P5-B0-2: the crate's single Slint entry point.
+//
+// build.rs compiles ui/app.slint and then this file; `slint::include_modules!()` pulls in
+// the LAST compiled module, so everything below — the app shell, the Theme global and the
+// twelve cookbook patterns — lands in one generated module re-exported by lib.rs.
+export { App } from "../app.slint";
+export { Theme } from "../theme.slint";
+export { PropsExample } from "01-component-props.slint";
+export { TwoWayExample } from "02-two-way-binding.slint";
+export { CallbackExample } from "03-callback-to-rust.slint";
+export { GlobalExample, Status } from "04-global-from-rust.slint";
+export { StructEnumExample, Player, Direction } from "05-struct-enum.slint";
+export { ConditionalExample } from "06-conditional-element.slint";
+export { ForModelExample } from "07-for-vectormodel.slint";
+export { ListViewExample } from "08-listview-row-updates.slint";
+export { StatesExample } from "09-states-transitions.slint";
+export { LayoutExample } from "10-layout-min-size.slint";
+export { ThemeSwitchExample } from "11-theme-dark-light.slint";
+export { AccessibleExample } from "12-accessible-testing.slint";

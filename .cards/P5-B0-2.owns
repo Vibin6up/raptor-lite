@@ -1,0 +1,20 @@
+# P5-B0-2 — Slint cookbook, part 1: twelve verified patterns
+Cargo.lock
+docs/slint-cookbook.md
+crates/rl-gui/Cargo.toml
+crates/rl-gui/build.rs
+crates/rl-gui/ui/cookbook/all.slint
+crates/rl-gui/ui/cookbook/01-component-props.slint
+crates/rl-gui/ui/cookbook/02-two-way-binding.slint
+crates/rl-gui/ui/cookbook/03-callback-to-rust.slint
+crates/rl-gui/ui/cookbook/04-global-from-rust.slint
+crates/rl-gui/ui/cookbook/05-struct-enum.slint
+crates/rl-gui/ui/cookbook/06-conditional-element.slint
+crates/rl-gui/ui/cookbook/07-for-vectormodel.slint
+crates/rl-gui/ui/cookbook/08-listview-row-updates.slint
+crates/rl-gui/ui/cookbook/09-states-transitions.slint
+crates/rl-gui/ui/cookbook/10-layout-min-size.slint
+crates/rl-gui/ui/cookbook/11-theme-dark-light.slint
+crates/rl-gui/ui/cookbook/12-accessible-testing.slint
+crates/rl-gui/tests/ui_cookbook.rs
+.cards/P5-B0-2.owns

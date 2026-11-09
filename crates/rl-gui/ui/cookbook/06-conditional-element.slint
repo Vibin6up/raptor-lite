@@ -1,0 +1,32 @@
+// Cookbook pattern 6 — `if` conditional element (P5-B0-2).
+//
+// `if condition : id := Element { }` instantiates the element only while the condition
+// holds; when it turns false the element is removed, not hidden. Tests find it by
+// element id — a removed element fails `is_valid()`.
+
+import { Theme } from "../theme.slint";
+
+export component ConditionalExample inherits Window {
+    title: "06 — conditional element";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> show-badge: false;
+    in-out property<bool> urgent: false;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        Text {
+            text: show-badge ? "badge visible" : "badge hidden";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+        if root.show-badge : badge := Rectangle {
+            height: Theme.s5;
+            min-width: Theme.s5;
+            border-radius: Theme.r-sm;
+            background: root.urgent ? Theme.danger : Theme.success;
+        }
+    }
+}

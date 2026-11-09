@@ -1,0 +1,46 @@
+// Cookbook pattern 9 — states and transitions (P5-B0-2).
+//
+// A `states` block on the root picks the first whose `when` holds; the state body's
+// property changes override the element's own bindings while active. `in { animate ... }`
+// transitions animate the listed properties over `Theme.m-*` durations on entry. Tests
+// advance mocked time with `mock_elapsed_time(..)` to run the animation.
+
+import { Theme } from "../theme.slint";
+
+export component StatesExample inherits Window {
+    title: "09 — states and transitions";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> hot: false;
+    in-out property<bool> alarm: false;
+    out property<color> tint: indicator.background;
+    out property<length> bar-width: indicator.width;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        indicator := Rectangle {
+            width: Theme.s5;
+            height: Theme.s5;
+            border-radius: Theme.r-md;
+            background: Theme.muted;
+        }
+    }
+
+    states [
+        warning when root.hot: {
+            indicator.background: Theme.warning;
+            in {
+                animate indicator.background { duration: Theme.m-normal; }
+            }
+        }
+        danger when root.alarm: {
+            indicator.background: Theme.danger;
+            indicator.width: Theme.s7;
+            in {
+                animate indicator.background { duration: Theme.m-fast; }
+            }
+        }
+    ]
+}

@@ -11,6 +11,10 @@ slint = { workspace = true }
 [build-dependencies]
 slint-build = { workspace = true }
 
+[dev-dependencies]
+# P5-B0-2: pattern 12's UI test drives the Slint testing backend (find, click, type,
+# assert). Version is pinned workspace-wide (=1.18.1) and the crate is in deps-allowlist.toml.
+i-slint-backend-testing = { workspace = true }
 
 [lints]
 workspace = true
