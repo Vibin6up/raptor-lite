@@ -1,0 +1,7 @@
+# P5-B0-1 — theme tokens, app shell window, embedded font
+crates/rl-gui/build.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/src/lib.rs
+crates/rl-gui/tests/ui_theme.rs
+.cards/P5-B0-1.owns

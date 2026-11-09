@@ -1,0 +1,64 @@
+// Raptor Lite theme tokens (P5-B0-1, PLAN §7.3).
+//
+// Single source of truth for colours, spacing, radii, type sizes and motion. Screens bind to
+// these tokens — never use literal colours, sizes or durations in .slint (PLAN §7 rule).
+//
+// Every text token is ≥ 4.5:1 (WCAG AA) against `bg` and against `surface` in both themes, and
+// `on-accent` is ≥ 4.5:1 against `accent`; tests/ui_theme.rs recomputes the contrast for every
+// pair on each run.
+
+export global Theme {
+    // Switches every colour below between its light and dark value.
+    in-out property<bool> dark: false;
+
+    // ── Semantic colours (raptoreum.com palette, Michael 11-07) ──────────────────────────────
+    in property<color> bg: dark ? #0F0F0F : #F7F6F4;
+    in property<color> surface: dark ? #1C1C1C : #FFFFFF;
+    in property<color> border: dark ? #353534 : #E9E8E6;
+    in property<color> text: dark ? #F2F1EF : #1A1A1A;
+    in property<color> muted: dark ? #9AA1AA : #69727D;
+    // Fills (buttons, chips); text/icons on it use `on-accent`.
+    in property<color> accent: #B64225;
+    // Accent as text (links, emphasis); lightened in dark mode so it reads on dark surfaces.
+    in property<color> accent-text: dark ? #E2734F : #B64225;
+    // Text/icons drawn on top of `accent`.
+    in property<color> on-accent: #FFFFFF;
+    // TX confirmed.
+    in property<color> success: dark ? #66BB6A : #2E7D32;
+    // TX final.
+    in property<color> final: dark ? #81C784 : #1B5E20;
+    // InstantSend.
+    in property<color> instant: dark ? #4FA3D9 : #1275B1;
+    in property<color> warning: dark ? #FFB74D : #9A5B00;
+    // Errors and destructive actions — raspberry, so it never reads as the rust accent.
+    in property<color> danger: dark ? #F06292 : #C2185B;
+
+    // ── Spacing (4 px grid) ───────────────────────────────────────────────────────────────────
+    in property<length> s1: 4px;
+    in property<length> s2: 8px;
+    in property<length> s3: 12px;
+    in property<length> s4: 16px;
+    in property<length> s5: 24px;
+    in property<length> s6: 32px;
+    in property<length> s7: 40px;
+    in property<length> s8: 48px;
+
+    // ── Radii ─────────────────────────────────────────────────────────────────────────────────
+    in property<length> r-sm: 4px;
+    in property<length> r-md: 8px;
+    in property<length> r-lg: 12px;
+
+    // ── Type scale (font sizes). Weight pairing: caption 400, body 500, title 600, amount 700 ─
+    in property<length> t-caption: 12px;
+    in property<length> t-body: 14px;
+    in property<length> t-title: 18px;
+    in property<length> t-amount: 24px;
+
+    // ── Motion ────────────────────────────────────────────────────────────────────────────────
+    in property<duration> m-fast: 150ms;
+    in property<duration> m-normal: 200ms;
+
+    // ── Window minimum size (app.slint binds Window.min-width/-height to these) ──────────────
+    in property<length> min-width: 480px;
+    in property<length> min-height: 360px;
+}
