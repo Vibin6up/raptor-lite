@@ -712,11 +712,16 @@ pub fn build_asset_with(
     let vin_ranges = unique_ranges(&vin);
     let vout_ranges = unique_ranges(&vout);
     for (asset_id, pairs) in &vin_ranges {
-        let combined = vout_ranges
+        // BOTH sides combined (Core's checkAssetsOutputs combines nVinIds
+        // and nVoutIds before comparing, tx_verify.cpp:312-331): two input
+        // coins [42,43) + [43,44) combine to [42,44), which one output
+        // [42,44) satisfies (P4F-3 — the input side used to stay raw).
+        let combined_vin = crate::coinselect::combine_unique_ranges(pairs.clone());
+        let combined_vout = vout_ranges
             .get(asset_id)
             .map(|p| crate::coinselect::combine_unique_ranges(p.clone()));
-        for &(start, end) in pairs {
-            let hit = combined
+        for &(start, end) in &combined_vin {
+            let hit = combined_vout
                 .as_deref()
                 .is_some_and(|c| c.iter().any(|(s, e)| *s == start && *e == end));
             if !hit {

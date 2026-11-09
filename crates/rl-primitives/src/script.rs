@@ -198,6 +198,26 @@ impl Script {
         b.push(0x75); // OP_DROP
         Ok(Self(b))
     }
+
+    /// The serialized length (bytes) of the script
+    /// [`Self::p2pkh_asset_transfer`] produces for `t` — the 25-byte P2PKH
+    /// frame, OP_ASSET_ID, the `rtm` ‖ CAssetTransfer push (short push
+    /// below 76 bytes, PUSHDATA1 above), and OP_DROP. Fee sizing must use
+    /// this, not a constant: a 64-hex fungible id serializes to 106 bytes
+    /// (P4F-3 — the old 72-byte guess was 34 short).
+    pub fn asset_transfer_script_len(t: &AssetTransfer) -> Result<usize, DecodeError> {
+        let mut e = Encoder::new();
+        t.encode(&mut e)
+            .map_err(|e| DecodeError::Invalid(e.to_string()))?;
+        let transfer = e.finish();
+        let payload = 3 + transfer.len(); // "rtm" ‖ CAssetTransfer
+        if payload > 0xFF {
+            return Err(DecodeError::Invalid(format!(
+                "asset transfer payload is {payload} bytes; a PUSHDATA2 push is not detected by IsAssetScript"
+            )));
+        }
+        Ok(25 + 1 + if payload < 76 { 1 } else { 2 } + payload + 1)
+    }
 }
 
 impl From<Vec<u8>> for Script {
@@ -572,6 +592,52 @@ mod tests {
         );
         assert!(s.is_asset_script());
         assert_eq!(s.asset_transfer().expect("round-trips"), t);
+    }
+
+    #[test]
+    fn asset_transfer_script_len_matches_the_build() {
+        // The fee sizer's length must equal what the builder actually emits
+        // (P4F-3 — a wrong constant prices the miner fee): check both push
+        // forms against the real script, not an assumed byte count.
+        let h = Hash160::from_stored([0x33; 20]);
+        // 64-hex fungible id: payload 77 ≥ 76 → PUSHDATA1 → 106 bytes.
+        let fungible = AssetTransfer {
+            asset_id: "019e0856aa0f114b9962b9e68a45724a7d90ab6635cf25c744db6ac593982314".into(),
+            is_unique: false,
+            unique_id: None,
+            amount: 150_000_000,
+        };
+        let s = Script::p2pkh_asset_transfer(h, &fungible).expect("builds");
+        assert_eq!(
+            Script::asset_transfer_script_len(&fungible).expect("len"),
+            s.len(),
+        );
+        assert_eq!(s.len(), 106, "the vector's script is 106 bytes");
+        // 64-hex unique id: +8 uniqueId → payload 85 → 114 bytes.
+        let unique = AssetTransfer {
+            asset_id: "019e0856aa0f114b9962b9e68a45724a7d90ab6635cf25c744db6ac593982314".into(),
+            is_unique: true,
+            unique_id: Some(42),
+            amount: 100_000_000,
+        };
+        let s = Script::p2pkh_asset_transfer(h, &unique).expect("builds");
+        assert_eq!(
+            Script::asset_transfer_script_len(&unique).expect("len"),
+            s.len(),
+        );
+        assert_eq!(s.len(), 114);
+        // Short id (payload < 76 → short push): 25 + 1 + 1 + 15 + 1 = 43.
+        let short = AssetTransfer {
+            asset_id: "AB".into(),
+            is_unique: false,
+            unique_id: None,
+            amount: 123_456,
+        };
+        let s = Script::p2pkh_asset_transfer(h, &short).expect("builds");
+        assert_eq!(
+            Script::asset_transfer_script_len(&short).expect("len"),
+            s.len(),
+        );
     }
 
     #[test]
