@@ -1,0 +1,13 @@
+# P4F-15 — efficiency: shared height index, fewer reopens, scanner bookkeeping
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/scan_probe.rs
+crates/rl-spv/tests/full_block.rs
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-spv/tests/filteradd_live.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-core/src/spv.rs
+crates/rl-spv/src/sync/tip_agreement.rs
+.cards/P4F-15.owns
+RETRY-NOTES-p4f-efficiency.md

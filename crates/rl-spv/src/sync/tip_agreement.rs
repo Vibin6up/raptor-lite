@@ -139,7 +139,15 @@ impl TipAgreement {
             .rfind(|(_, g)| g.len() >= 2)
             .map(|(h, _)| *h);
         let heights: Vec<u64> = by_height.keys().copied().collect(); // sorted asc
-        let median = heights.get((heights.len() - 1) / 2).copied();
+        // P4F-I (P4F-20): `(len - 1)` underflows on an empty tip list
+        // (panic in debug/test builds, a wrapped index in release) — the
+        // median of no heights is none, so the target stays the
+        // caller's own tip.
+        let median = heights
+            .len()
+            .checked_sub(1)
+            .and_then(|i| heights.get(i / 2))
+            .copied();
         let target = quorum_target.or(median).unwrap_or(local_tip);
 
         // P4F-10 (Fable F018): unanimity over the eligible (±2 band) tips
@@ -207,5 +215,21 @@ impl TipAgreement {
             sixteen_groups: groups.len() as u64,
             demoted,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TipAgreement;
+
+    #[test]
+    fn empty_tip_list_keeps_the_local_tip() {
+        // P4F-I (P4F-20): with no tips announced the old `(len - 1) / 2`
+        // underflowed here; the median of zero heights is none — the
+        // target stays the caller's own tip and no consensus forms.
+        let d = TipAgreement::default().decide(&[], 100);
+        assert_eq!(d.target, 100, "no tips: target stays the local tip");
+        assert_eq!(d.consensus, None, "no tips: no consensus");
+        assert!(!d.synced, "no tips: nothing is synced");
     }
 }

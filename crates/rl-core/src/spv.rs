@@ -1437,48 +1437,55 @@ impl SpvRuntime {
     /// rolls back above the base (over-rollback, never under).
     fn ancestry_fork(&self, height: u64, hash: Hash256) -> Option<u64> {
         let dir = self.chain_dir.as_deref()?;
-        let mut store = Store::open(dir).ok()?;
-        if store.dat.tip_height() != Some(height) {
-            return None;
-        }
-        let mut hdr = store.read_header(height)?;
-        if hdr.hash() != hash {
-            return None;
-        }
-        let base = store.dat.base_height();
-        // The window is contiguous and ascending: index a visited height
-        // directly.
-        let (window_floor, window_top) = match (self.tip_window.first(), self.tip_window.last()) {
-            (Some(&(f, _)), Some(&(t, _))) => (f, t),
-            // P4-A4-F1: an empty window means the walk could not run —
-            // the snapshot was never built (startup applies its tip
-            // through `apply_ledger`, not the `Tip` arm). Return `None`
-            // so the caller falls back to the height/hash heuristic;
-            // reporting `Some(base)` here would cap the ledger at the
-            // store's base on the first tip after a restart — a false
-            // reorg of the whole ledger.
-            _ => return None,
-        };
-        for h in (base..=height).rev() {
-            if window_floor <= h
-                && h <= window_top
-                && self.tip_window[(h - window_floor) as usize].1 == hdr.hash()
-            {
-                return Some(h);
-            }
-            if h == base {
-                // The base record is the shared checkpoint anchor — the
-                // walk meets the stored chain's ancestry here at the
-                // latest.
-                return Some(base);
-            }
-            let prev = store.read_header(h - 1)?;
-            if prev.hash() != hdr.prev_block {
-                return None; // broken link in the store — heuristic fallback
-            }
-            hdr = prev;
-        }
-        Some(base) // unreachable: the loop returns at h == base
+        // P4F-15 (finding 031): the round's shared store — the walk
+        // reads it read-only, and it stays warm for the next reader.
+        rl_spv::live::shared_store::SharedStore::for_dir(dir)
+            .with_store(|store| {
+                if store.dat.tip_height() != Some(height) {
+                    return None;
+                }
+                let mut hdr = store.read_header(height)?;
+                if hdr.hash() != hash {
+                    return None;
+                }
+                let base = store.dat.base_height();
+                // The window is contiguous and ascending: index a visited height
+                // directly.
+                let (window_floor, window_top) =
+                    match (self.tip_window.first(), self.tip_window.last()) {
+                        (Some(&(f, _)), Some(&(t, _))) => (f, t),
+                        // P4-A4-F1: an empty window means the walk could not run —
+                        // the snapshot was never built (startup applies its tip
+                        // through `apply_ledger`, not the `Tip` arm). Return `None`
+                        // so the caller falls back to the height/hash heuristic;
+                        // reporting `Some(base)` here would cap the ledger at the
+                        // store's base on the first tip after a restart — a false
+                        // reorg of the whole ledger.
+                        _ => return None,
+                    };
+                for h in (base..=height).rev() {
+                    if window_floor <= h
+                        && h <= window_top
+                        && self.tip_window[(h - window_floor) as usize].1 == hdr.hash()
+                    {
+                        return Some(h);
+                    }
+                    if h == base {
+                        // The base record is the shared checkpoint anchor — the
+                        // walk meets the stored chain's ancestry here at the
+                        // latest.
+                        return Some(base);
+                    }
+                    let prev = store.read_header(h - 1)?;
+                    if prev.hash() != hdr.prev_block {
+                        return None; // broken link in the store — heuristic fallback
+                    }
+                    hdr = prev;
+                }
+                Some(base) // unreachable: the loop returns at h == base
+            })
+            .ok()
+            .flatten()
     }
 
     /// Fable F18 (P4-A4-2): refresh `tip_window` — the last
@@ -1493,27 +1500,28 @@ impl SpvRuntime {
         let Some(dir) = self.chain_dir.as_deref() else {
             return;
         };
-        let Ok(mut store) = Store::open(dir) else {
-            return;
-        };
-        let Some(tip) = store.dat.tip_height() else {
-            return;
-        };
-        if tip != self.tip.height {
-            return;
-        }
-        let base = store.dat.base_height();
-        let from = tip
-            .saturating_sub(TIP_ANCESTRY_WINDOW.saturating_sub(1))
-            .max(base);
-        let mut window = Vec::with_capacity((tip - from + 1) as usize);
-        for h in from..=tip {
-            match store.read_header(h) {
-                Some(hdr) => window.push((h, hdr.hash())),
-                None => return, // sparse store: keep the previous snapshot
+        // P4F-15 (finding 031): the round's shared store — read-only
+        // here, stays warm for the next reader.
+        let _ = rl_spv::live::shared_store::SharedStore::for_dir(dir).with_store(|store| {
+            let Some(tip) = store.dat.tip_height() else {
+                return;
+            };
+            if tip != self.tip.height {
+                return;
             }
-        }
-        self.tip_window = window;
+            let base = store.dat.base_height();
+            let from = tip
+                .saturating_sub(TIP_ANCESTRY_WINDOW.saturating_sub(1))
+                .max(base);
+            let mut window = Vec::with_capacity((tip - from + 1) as usize);
+            for h in from..=tip {
+                match store.read_header(h) {
+                    Some(hdr) => window.push((h, hdr.hash())),
+                    None => return, // sparse store: keep the previous snapshot
+                }
+            }
+            self.tip_window = window;
+        });
     }
 
     /// P3-B4-10 (PLAN §5.10): after a restart-reorg, cap the persisted
@@ -1628,38 +1636,45 @@ impl SpvRuntime {
     /// birthday (the caller falls through the priority chain).
     fn birthday_height(&self, birthday: u64) -> Option<u64> {
         let dir = self.chain_dir.as_deref()?;
-        let store = Store::open(dir).ok()?;
-        let base = store.dat.base_height();
-        let tip = store.dat.tip_height()?;
-        if tip < base {
-            return None;
-        }
-        let time_at = |h: u64| -> Option<u32> {
-            let raw = store.dat.raw_at(h)?;
-            BlockHeader::decode(&mut Decoder::new(&raw))
-                .ok()
-                .map(|bh| bh.time)
-        };
-        let mut lo = base;
-        let mut hi = tip;
-        let mut best = None;
-        while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
-            match time_at(mid) {
-                Some(t) if (t as u64) <= birthday => {
-                    best = Some(mid);
-                    lo = mid + 1;
+        // P4F-15 (finding 031): the round's shared store — the binary
+        // search reads it read-only, and it stays warm for the next
+        // reader.
+        rl_spv::live::shared_store::SharedStore::for_dir(dir)
+            .with_store(|store| {
+                let base = store.dat.base_height();
+                let tip = store.dat.tip_height()?;
+                if tip < base {
+                    return None;
                 }
-                // Too new, or (shouldn't happen) missing header: go left.
-                Some(_) | None => {
-                    if mid == 0 {
-                        break;
+                let time_at = |h: u64| -> Option<u32> {
+                    let raw = store.dat.raw_at(h)?;
+                    BlockHeader::decode(&mut Decoder::new(&raw))
+                        .ok()
+                        .map(|bh| bh.time)
+                };
+                let mut lo = base;
+                let mut hi = tip;
+                let mut best = None;
+                while lo <= hi {
+                    let mid = lo + (hi - lo) / 2;
+                    match time_at(mid) {
+                        Some(t) if (t as u64) <= birthday => {
+                            best = Some(mid);
+                            lo = mid + 1;
+                        }
+                        // Too new, or (shouldn't happen) missing header: go left.
+                        Some(_) | None => {
+                            if mid == 0 {
+                                break;
+                            }
+                            hi = mid - 1;
+                        }
                     }
-                    hi = mid - 1;
                 }
-            }
-        }
-        best
+                best
+            })
+            .ok()
+            .flatten()
     }
 
     // -- electrum fast restore (P4-A1-3) ------------------------------------
@@ -1924,7 +1939,11 @@ impl SpvRuntime {
             .chain_dir
             .as_deref()
             .ok_or_else(|| FastRestoreError::Exchange("no chain dir to hold headers".into()))?;
-        let store = Store::open(dir)
+        // P4F-15 (finding 031): the exchange owns its store across the
+        // await — a taken handle from the round's shared pool (one
+        // fresh open instead of a per-exchange open + full re-read).
+        let store = rl_spv::live::shared_store::SharedStore::for_dir(dir)
+            .take_store()
             .map_err(|e| FastRestoreError::Exchange(format!("header store open: {e}")))?;
         let held = StoreHeldHeaders {
             store: std::sync::Mutex::new(store),
@@ -2434,7 +2453,11 @@ impl SpvRuntime {
         let Some(chain_dir) = self.chain_dir.clone() else {
             return 0;
         };
-        let store = match Store::open(&chain_dir) {
+        // P4F-15 (finding 031): the resolve exchange owns its store
+        // across the runtime's block_on — a taken handle from the
+        // round's shared pool.
+        let store = match rl_spv::live::shared_store::SharedStore::for_dir(&chain_dir).take_store()
+        {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("spv: asset resolve: header store open failed ({e})");
@@ -2990,25 +3013,33 @@ impl SpvRuntime {
                 }
             }
         }
-        let store = self
-            .chain_dir
-            .as_ref()
-            .and_then(|dir| Store::open(dir).ok());
-        let mut out = Vec::with_capacity(heights.len());
-        for h in heights {
-            if self.hidden_fetched.contains(&h) {
-                continue;
-            }
-            let Some(raw) = store.as_ref().and_then(|st| st.dat.raw_at(h)) else {
-                eprintln!("hidden-catchup: height {h}: no stored header; skipping (will retry)");
-                continue;
-            };
-            let Ok(hdr) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
-                eprintln!("hidden-catchup: height {h}: undecodable stored header; skipping");
-                continue;
-            };
-            out.push((h, hdr.hash()));
-        }
+        // P4F-15 (finding 031): the round's shared store — read-only
+        // here; the pool keeps it warm for the next pass instead of
+        // re-opening (and re-reading the dat) per pass.
+        let out = match self.chain_dir.as_ref() {
+            Some(dir) => rl_spv::live::shared_store::SharedStore::for_dir(dir)
+                .with_store(|store| {
+                    let mut out = Vec::with_capacity(heights.len());
+                    for h in heights {
+                        if self.hidden_fetched.contains(&h) {
+                            continue;
+                        }
+                        let Some(raw) = store.dat.raw_at(h) else {
+                            eprintln!("hidden-catchup: height {h}: no stored header; skipping (will retry)");
+                            continue;
+                        };
+                        let Ok(hdr) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
+                            eprintln!("hidden-catchup: height {h}: undecodable stored header; skipping");
+                            continue;
+                        };
+                        out.push((h, hdr.hash()));
+                    }
+                    out
+                })
+                .ok(),
+            None => None,
+        };
+        let out = out.unwrap_or_default();
         Ok(HiddenCatchupPlan { heights: out })
     }
 
@@ -3038,22 +3069,37 @@ impl SpvRuntime {
         fetched: &[(u64, Hash256, Option<Block>)],
     ) -> Result<usize, CoreError> {
         let waiting = self.waiting_hidden()?;
-        let store = self
+        // P4F-15 (finding 031): the round's shared store — read-only
+        // per height (the pass mutates `self`, so no long borrow): the
+        // warm pool makes each lookup a buffer read, not an open.
+        let pool = self
             .chain_dir
             .as_ref()
-            .and_then(|dir| Store::open(dir).ok());
+            .map(|dir| rl_spv::live::shared_store::SharedStore::for_dir(std::path::Path::new(dir)));
         let mut confirmed = 0usize;
         for (height, block_hash, block) in fetched {
-            let stored = match store.as_ref().and_then(|st| st.dat.raw_at(*height)) {
-                Some(raw) => match BlockHeader::decode(&mut Decoder::new(&raw)) {
-                    Ok(hdr) => hdr,
-                    Err(e) => {
-                        eprintln!(
-                            "hidden-catchup: height {height}: undecodable stored header ({e}); will retry"
-                        );
-                        continue;
-                    }
-                },
+            // Decoded INSIDE the pool's handle (a `raw_at` byte slice
+            // cannot outlive the call).
+            let decoded: Option<Result<BlockHeader, String>> = pool
+                .as_ref()
+                .and_then(|p| {
+                    p.with_store(|st| {
+                        let raw = st.dat.raw_at(*height)?;
+                        Some(
+                            BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|e| e.to_string()),
+                        )
+                    })
+                    .ok()
+                })
+                .flatten();
+            let stored = match decoded {
+                Some(Ok(hdr)) => hdr,
+                Some(Err(e)) => {
+                    eprintln!(
+                        "hidden-catchup: height {height}: undecodable stored header ({e}); will retry"
+                    );
+                    continue;
+                }
                 None => {
                     eprintln!("hidden-catchup: height {height}: no stored header; will retry");
                     continue;
@@ -3429,13 +3475,18 @@ impl SpvRuntime {
         let Some(dir) = self.chain_dir.clone() else {
             return Ok(());
         };
-        let Ok(store) = Store::open(&dir) else {
-            return Ok(());
-        };
-        let Some(raw) = store.dat.raw_at(height) else {
-            return Ok(());
-        };
-        let Ok(header) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
+        // P4F-15 (finding 031): the round's shared store — one read
+        // against the warm handle (no open per verified header); the
+        // decode happens inside the handle (a `raw_at` slice cannot
+        // outlive the call).
+        let Some(header) = rl_spv::live::shared_store::SharedStore::for_dir(&dir)
+            .with_store(|store| {
+                let raw = store.dat.raw_at(height)?;
+                BlockHeader::decode(&mut Decoder::new(&raw)).ok()
+            })
+            .ok()
+            .flatten()
+        else {
             return Ok(());
         };
         if header.hash() != expected {
@@ -3908,7 +3959,7 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
             "no checkpoint anchor for this chain".to_string(),
         ));
     };
-    let held = match Store::open(&chain_dir) {
+    let held = match rl_spv::live::shared_store::SharedStore::for_dir(&chain_dir).take_store() {
         Ok(store) => Some(StoreHeldHeaders {
             store: std::sync::Mutex::new(store),
         }),

@@ -49,7 +49,7 @@ use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, inputs_hash};
 use rl_spv::bloom::BloomFilter;
 use rl_spv::scan::headers::MemoryHeaders;
 use rl_spv::scan::peer::{ScanMessage, ScanPeer};
-use rl_spv::scan::tcp::{TcpScanPeer, fetch_headers};
+use rl_spv::scan::tcp::{HeightIndex, TcpScanPeer, fetch_headers};
 use rl_spv::sync::TcpSegmentFetcher;
 use serde_json::{Value as Json, json};
 
@@ -560,7 +560,9 @@ fn full_block_proves_a_future_the_filter_hides() {
     for h in &headers_vec {
         store.push(*h);
     }
-    let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep.clone(), &store, 0) {
+    // P4F-15 (finding 030): the session's shared height index.
+    let index = HeightIndex::build(&store, 0).expect("height index over the stored headers");
+    let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep.clone(), index) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("SKIP full_block_proves_a_future_the_filter_hides: connect: {e}");

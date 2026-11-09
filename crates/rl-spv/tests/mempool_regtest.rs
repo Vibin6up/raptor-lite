@@ -63,7 +63,7 @@ use rl_spv::live::verifier::IsdLockVerifier;
 use rl_spv::mempool::watch::{MempoolEvent, MempoolWatcher, TxConfirmState};
 use rl_spv::params::REGTEST_INSTANTSEND_LLMQ;
 use rl_spv::scan::headers::MemoryHeaders;
-use rl_spv::scan::tcp::{TcpScanPeer, fetch_headers};
+use rl_spv::scan::tcp::{HeightIndex, TcpScanPeer, fetch_headers};
 use rl_spv::scan::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 use rl_spv::sporks::fetch::fetch_sporks;
 use rl_spv::store::Store;
@@ -286,12 +286,14 @@ fn connect_scan_peers(
 ) -> Result<(Vec<TcpScanPeer>, Vec<Endpoint>), String> {
     let smart: Vec<&Node> = nodes.iter().filter(|n| n.role == "smartnode").collect();
     assert!(!smart.is_empty(), "no smartnode in the env json");
+    // P4F-15 (finding 030): one shared index for the round's peers.
+    let index = HeightIndex::build(store, 0).expect("height index over the stored headers");
     let mut peers: Vec<TcpScanPeer> = Vec::new();
     let mut eps: Vec<Endpoint> = Vec::new();
     for i in 0..count {
         let pick = i.min(smart.len() - 1); // distinct smartnodes, then reuse the last
         let ep = Endpoint::new("127.0.0.1", smart[pick].p2p_port);
-        let peer = TcpScanPeer::connect(PARAMS.magic, ep.clone(), store, 0)
+        let peer = TcpScanPeer::connect(PARAMS.magic, ep.clone(), index.clone())
             .map_err(|e| format!("scan peer {i} (node {}) connect: {e}", smart[pick].idx))?;
         peers.push(peer);
         eps.push(ep);

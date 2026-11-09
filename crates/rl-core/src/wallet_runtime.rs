@@ -1575,6 +1575,87 @@ mod tests {
     }
 
     #[test]
+    fn create_wallet_keeps_default_window() {
+        // P4F-I guard (P4F-21-R F1): a freshly created wallet carries no
+        // counters and no address rows — reopened in a fresh runtime it
+        // must keep the default 0..50 window on both chains, not
+        // over-seed.
+        let _g = guard();
+        let dir = new_dir("z9k2-dwcreate");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("dw"))).expect("create");
+        shutdown();
+        start(cfg(dir.clone(), Chain::Regtest)).expect("reopen");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.gap.window(false),
+                0..50,
+                "external: no counters → default window"
+            );
+            assert_eq!(
+                rt.gap.window(true),
+                0..50,
+                "internal: no counters → default window"
+            );
+            Ok(())
+        })
+        .expect("windows");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn xpub_restore_keeps_default_window() {
+        // P4F-I guard (P4F-21-R F1): an xpub restore carries no counters
+        // either — both chains keep the default 0..50 window in the
+        // restore process, and again after a reopen.
+        let _g = guard();
+        let dir = new_dir("z9k2-dwxpub");
+        let m = Mnemonic::from_words(M12).expect("vector");
+        let kc = Keychain::from_mnemonic(&m, "", &Params::MAINNET).expect("derive");
+        let xpub = kc.xpub_for_account(0).expect("xpub").to_string();
+        start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
+        let req = RestoreWallet {
+            name: "dw".to_string(),
+            password: pw("pw"),
+            source: RestoreSource::Xpub(xpub),
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.gap.window(false),
+                0..50,
+                "external: no counters → default window"
+            );
+            assert_eq!(
+                rt.gap.window(true),
+                0..50,
+                "internal: no counters → default window"
+            );
+            Ok(())
+        })
+        .expect("windows");
+        shutdown();
+        start(cfg(dir.clone(), Chain::Mainnet)).expect("reopen");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.gap.window(false),
+                0..50,
+                "external: default window survives the reopen"
+            );
+            assert_eq!(
+                rt.gap.window(true),
+                0..50,
+                "internal: default window survives the reopen"
+            );
+            Ok(())
+        })
+        .expect("windows after reopen");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
     fn reopened_wallet_watches_allocated_receives_gap() {
         // The same seed rule covers a plain wallet across restarts:
         // `receive` marks its index used in memory only, so after a

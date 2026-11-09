@@ -64,7 +64,7 @@ use rl_primitives::network::Params;
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::scan::headers::MemoryHeaders;
 use rl_spv::scan::scanner::p2pkh_hash160;
-use rl_spv::scan::tcp::TcpScanPeer;
+use rl_spv::scan::tcp::{HeightIndex, TcpScanPeer};
 use rl_spv::scan::{ScanEvent, Scanner, VecSink};
 // P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
 // work; the tests exercise stability of the split, not secrecy of the key.
@@ -577,17 +577,19 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
     // handshake does not advertise NODE_BLOOM, in which case the
     // scanner correctly refuses it and we dial another connection to
     // node 0 instead (the scan just runs on fewer bloom-capable peers).
-    let p0 = TcpScanPeer::connect(PARAMS.magic, ep0.clone(), &store, 0)
+    // P4F-15 (finding 030): one shared index for the session's peers.
+    let index = HeightIndex::build(&store, 0).expect("height index over the stored headers");
+    let p0 = TcpScanPeer::connect(PARAMS.magic, ep0.clone(), index.clone())
         .map_err(|e| format!("peer 0 connect: {e}"))?;
     let ep1 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n1.p2p_port);
-    let (p1, peer1_note) = match TcpScanPeer::connect(PARAMS.magic, ep1, &store, 0) {
+    let (p1, peer1_note) = match TcpScanPeer::connect(PARAMS.magic, ep1, index.clone()) {
         Ok(p1) => (p1, "node 1"),
         Err(e) => {
             eprintln!(
                 "node 1 refused the scan connection ({e}); using a second connection to node 0"
             );
             (
-                TcpScanPeer::connect(PARAMS.magic, ep0.clone(), &store, 0)
+                TcpScanPeer::connect(PARAMS.magic, ep0.clone(), index.clone())
                     .map_err(|e| format!("peer 1 (node 0) connect: {e}"))?,
                 "node 0 (second connection)",
             )
@@ -599,14 +601,14 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
         .cloned()
         .ok_or("no node 2")?;
     let ep2 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n2.p2p_port);
-    let (p2, peer2_note) = match TcpScanPeer::connect(PARAMS.magic, ep2, &store, 0) {
+    let (p2, peer2_note) = match TcpScanPeer::connect(PARAMS.magic, ep2, index.clone()) {
         Ok(p2) => (p2, "node 2"),
         Err(e) => {
             eprintln!(
                 "node 2 refused the scan connection ({e}); using a third connection to node 0"
             );
             (
-                TcpScanPeer::connect(PARAMS.magic, ep0.clone(), &store, 0)
+                TcpScanPeer::connect(PARAMS.magic, ep0.clone(), index.clone())
                     .map_err(|e| format!("peer 2 (node 0) connect: {e}"))?,
                 "node 0 (third connection)",
             )

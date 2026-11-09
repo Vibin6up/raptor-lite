@@ -43,7 +43,7 @@
 
 pub mod verifier;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -873,15 +873,47 @@ pub struct LiveNet {
     /// Routing for every P2P connection this side opens (PLAN §5.3,
     /// P4F-12): `Proxy::None` is direct; a `Proxy::Socks5` address means
     /// every connect — handshakes, header/segment fetches, SML, sporks,
-    /// ChainLock, scan peers — goes through the proxy, and a proxy
-    /// failure is a connection error, never a silent direct fallback
+    /// ChainLock, scan peers — goes through the proxy, and a proxy failure
+    /// is a connection error, never a silent direct fallback
     /// (decision 2, fail closed).
     proxy: Proxy,
+    /// P4F-15 (finding 031): the cached smartnode endpoints —
+    /// `(SML snapshot height, row merkle root, list)`. The list is
+    /// rebuilt only when the stored SML snapshot changes (a cheap row
+    /// read, not the whole-snapshot deserialisation, decides that),
+    /// not on every `ordered_endpoints` call (once per phase, per round).
+    smartnodes: Mutex<Option<SmartnodeCache>>,
+    /// P4F-15 (finding 031): the mempool phase's stored-header index —
+    /// built once per tip, extended (new headers only) when the tip
+    /// grows, rebuilt when the base or tip hash moves (a fork follow).
+    /// Quiet rounds reuse it without decoding a single header.
+    mempool_index: Mutex<Option<Arc<MempoolCache>>>,
 }
 
 /// A cached tip probe (P4F-13, Fable F020): unix-seconds timestamp plus
 /// the per-peer handshake results of one [`LiveNet::peer_tips`] call.
 type TipProbe = (u32, Vec<(Endpoint, Option<u64>, u64)>);
+
+/// P4F-15 (finding 031): the cached smartnode endpoints —
+/// `(SML snapshot height, row merkle root, list)`.
+type SmartnodeCache = (i64, [u8; 32], Vec<Endpoint>);
+
+/// P4F-15 (finding 031): the mempool phase's shared header index. The
+/// `pairs` vec covers `base..=tip` (the verifier's SML header source);
+/// `by_hash` answers the cycle-hash and merkleblock lookups in O(1)
+/// instead of a linear `find` over the vecs (one build per tip change,
+/// never per round). Both sit behind `Arc`s: the lookup closures and
+/// the round's verifier clone the refs, the next round re-keying only
+/// when the tip (height AND hash — a fork follow at equal height must
+/// invalidate) or the base moved.
+struct MempoolCache {
+    tip: u64,
+    base: u64,
+    /// The stored tip's hash (the fork-follow guard for the key).
+    tip_hash: Hash256,
+    pairs: Arc<RwLock<Vec<(u64, BlockHeader)>>>,
+    by_hash: Arc<HashMap<Hash256, (u64, Hash256)>>,
+}
 
 // P4-A6-2: the open scan session of the current thread (see
 // [`ScanSession`]). `Cell` because the session is not `Send`; the
@@ -988,6 +1020,202 @@ fn guard_chain_stored(h: u64, offset: u64, base: u64, tip: u64) -> bool {
 /// never carry a height. Pure: no I/O, no network, no store.
 fn pinned_height(height: u64, live: bool) -> Option<u64> {
     live.then_some(height)
+}
+
+/// P4F-15 (finding 031): ONE open chain store per chain directory per
+/// process, shared by every `LiveNet` phase AND the rl-core
+/// `SpvRuntime` (both run in the same process over the same directory).
+///
+/// Before, each steady-state call (`tip_height`, `ordered_endpoints`'s
+/// SML read, `mempool`, the runtime's `rebuild_tip_window` and
+/// `note_verified_header_time`, …) opened a fresh `Store` — a SQLite
+/// connection plus the WHOLE `headers.dat` re-read into a buffer on
+/// every round (≥ 8 opens per 5 s pump round, ~118 MB re-reads each on
+/// a full-history mainnet store). Now the directory resolves to one
+/// pool entry; a still-current slot is reused as-is.
+///
+/// Freshness: a slot remembers the on-disk `headers.dat` length it was
+/// opened at. Any append/truncate by ANOTHER handle (the header-run
+/// driver owns its own store so it can `open_cold` and append) changes
+/// the length and forces one reopen — exactly what today's per-call
+/// opens did, minus the re-reads on the unchanged-tip rounds.
+pub mod shared_store {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+
+    use crate::store::{Store, StoreError};
+
+    /// Why a shared store could not be produced for a directory.
+    #[derive(Debug)]
+    pub enum ShareError {
+        /// The directory has no initialised store yet (`chain.sqlite`
+        /// missing) — the cold-open path belongs to the header run.
+        MissingStore(PathBuf),
+        /// Anything else the open failed with (io, sqlite, corruption).
+        Other(String),
+    }
+
+    impl std::fmt::Display for ShareError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::MissingStore(dir) => write!(f, "no chain store in {}", dir.display()),
+                Self::Other(msg) => write!(f, "{msg}"),
+            }
+        }
+    }
+
+    struct Entry {
+        dir: PathBuf,
+        slot: Mutex<Option<Slot>>,
+        /// Cumulative fresh `Store::open`s for this directory (tests /
+        /// the card's open-count evidence).
+        opens: AtomicU64,
+    }
+
+    struct Slot {
+        /// On-disk `headers.dat` length at the open (see the module docs).
+        file_len: u64,
+        store: Store,
+    }
+
+    static POOL: LazyLock<Mutex<HashMap<PathBuf, Arc<Entry>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// A handle to one directory's pool entry (cheap: an `Arc` lookup).
+    pub struct SharedStore(Arc<Entry>);
+
+    /// A lease of the pool's open store: the same allocation the pool
+    /// holds, returned automatically on every exit path (its `Drop`) so
+    /// the next caller reuses it instead of re-reading the dat.
+    #[must_use]
+    pub struct StoreLease {
+        entry: Arc<Entry>,
+        /// `None` once consumed via `into_inner` (so `Drop` does not
+        /// also return it to the pool).
+        store: Option<Store>,
+    }
+
+    impl std::fmt::Debug for SharedStore {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_tuple("SharedStore").field(&self.0.dir).finish()
+        }
+    }
+
+    impl Drop for StoreLease {
+        /// Return the store to the pool: the next steady-state call
+        /// reuses this buffer (one open per directory, not per round).
+        fn drop(&mut self) {
+            let Some(store) = self.store.take() else {
+                return;
+            };
+            let mut slot = self.entry.slot.lock().unwrap_or_else(|p| p.into_inner());
+            *slot = Some(Slot {
+                file_len: SharedStore::dat_len(&self.entry),
+                store,
+            });
+        }
+    }
+
+    impl StoreLease {
+        /// The leased store (a mutable view, valid while the lease
+        /// lives; `None` only if the pool produced none, which
+        /// [`SharedStore::lease`] already reports as an error).
+        pub fn store_mut(&mut self) -> Option<&mut Store> {
+            self.store.as_mut()
+        }
+    }
+
+    impl SharedStore {
+        /// The pool entry for `dir` (created on first use).
+        pub fn for_dir(dir: &Path) -> Arc<Self> {
+            let mut pool = POOL.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = pool.entry(dir.to_path_buf()).or_insert_with(|| {
+                Arc::new(Entry {
+                    dir: dir.to_path_buf(),
+                    slot: Mutex::new(None),
+                    opens: AtomicU64::new(0),
+                })
+            });
+            Arc::new(SharedStore(Arc::clone(entry)))
+        }
+
+        fn dat_len(entry: &Entry) -> u64 {
+            std::fs::metadata(entry.dir.join("headers.dat"))
+                .map(|m| m.len())
+                .unwrap_or(0)
+        }
+
+        /// A current slot: the warm one when the dat is unchanged on
+        /// disk, otherwise a fresh open (slot replaced in place).
+        fn ensure(entry: &Entry) -> Result<MutexGuard<'_, Option<Slot>>, ShareError> {
+            let mut slot = entry.slot.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(s) = slot.as_ref() {
+                if Self::dat_len(entry) == s.file_len {
+                    return Ok(slot);
+                }
+                // Another handle grew or truncated the dat since we
+                // opened: reopen once (today's per-call behaviour), the
+                // unchanged rounds stay re-read-free.
+                *slot = None;
+            }
+            let store = match Store::open(&entry.dir) {
+                Ok(s) => s,
+                Err(StoreError::MissingStore { .. }) => {
+                    return Err(ShareError::MissingStore(entry.dir.clone()));
+                }
+                Err(e) => return Err(ShareError::Other(e.to_string())),
+            };
+            entry.opens.fetch_add(1, Ordering::SeqCst);
+            *slot = Some(Slot {
+                file_len: Self::dat_len(entry),
+                store,
+            });
+            Ok(slot)
+        }
+
+        /// Run `f` with the directory's open store (opened fresh when no
+        /// current one exists). The slot stays warm for the next caller.
+        pub fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> R) -> Result<R, ShareError> {
+            let mut slot = Self::ensure(&self.0)?;
+            let Some(s) = slot.as_mut() else {
+                unreachable!("ensure left a slot");
+            };
+            Ok(f(&mut s.store))
+        }
+
+        /// Take the open store out for a LONG-LIVED owner (a scan
+        /// session, a mempool round, an Electrum exchange): zero
+        /// re-reads when the pool is warm; one fresh open when not.
+        /// The owner's store dies with the owner — the next caller
+        /// reopens (rare, bounded by session/round ends).
+        pub fn take_store(&self) -> Result<Store, ShareError> {
+            let mut slot = Self::ensure(&self.0)?;
+            let Some(s) = slot.take() else {
+                unreachable!("ensure left a slot");
+            };
+            Ok(s.store)
+        }
+
+        /// Lease the open store: same as [`Self::take_store`], but the
+        /// store goes back to the pool on drop, so back-to-back calls
+        /// (the runtime's per-Tip bookkeeping) share one buffer.
+        pub fn lease(&self) -> Result<StoreLease, ShareError> {
+            let store = self.take_store()?;
+            Ok(StoreLease {
+                entry: Arc::clone(&self.0),
+                store: Some(store),
+            })
+        }
+
+        /// Cumulative fresh opens for this directory (test hook + the
+        /// card's per-round open-count evidence).
+        #[must_use]
+        pub fn opens(&self) -> u64 {
+            self.0.opens.load(Ordering::SeqCst)
+        }
+    }
 }
 
 /// The embedded seeds for `chain` (mainnet: the committed
@@ -1104,6 +1332,8 @@ impl LiveNet {
             last_follow: Mutex::new(None),
             last_probe: Mutex::new(None),
             proxy: socks5.map(Proxy::Socks5).unwrap_or(Proxy::None),
+            smartnodes: Mutex::new(None),
+            mempool_index: Mutex::new(None),
         })
     }
 
@@ -1187,25 +1417,79 @@ impl LiveNet {
     /// Smartnode endpoints from the stored SML (P4-A2-1 decision 2): valid
     /// entries only, and on mainnet 10226-only (network rule). Empty until
     /// the SML phase has stored a snapshot.
+    ///
+    /// P4F-15 (finding 031): the list is CACHED against the stored SML
+    /// snapshot's identity (`sml_snapshots` row height + merkle root —
+    /// a one-row read, never the whole-snapshot deserialisation). The
+    /// list is rebuilt only when that identity changes (an SML save),
+    /// not on every call — `ordered_endpoints` calls this once per
+    /// phase, per round.
     fn smartnode_endpoints(&self) -> Vec<Endpoint> {
-        let Ok(mut store) = Store::open(&self.store_dir) else {
-            return Vec::new();
-        };
-        let state = match crate::sml::SmlStore::load_latest(store.db()) {
-            Ok(Some(state)) => state,
-            _ => {
-                store.close().ok();
+        let pool = crate::live::shared_store::SharedStore::for_dir(&self.store_dir);
+        // The snapshot identity: one row, no blob deserialisation.
+        let identity: Option<(i64, [u8; 32])> =
+            match pool.with_store(|s| -> Result<Option<(i64, [u8; 32])>, String> {
+                use rusqlite::Error as SqlError;
+                let res = s.db().query_row(
+                    "SELECT height, merkle_root FROM sml_snapshots WHERE height = -1",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                );
+                match res {
+                    Ok((h, mr)) if mr.len() == 32 => {
+                        let mut b = [0u8; 32];
+                        b.copy_from_slice(&mr);
+                        Ok(Some((h, b)))
+                    }
+                    Ok(_) => Ok(None), // a malformed row: rebuild (it will be empty)
+                    Err(SqlError::QueryReturnedNoRows) => Ok(None),
+                    Err(e) => Err(e.to_string()),
+                }
+            }) {
+                Err(e) => {
+                    eprintln!("live: smartnode snapshot read failed: {e}");
+                    return Vec::new();
+                }
+                Ok(inner) => match inner {
+                    Ok(id) => id,
+                    Err(e) => {
+                        eprintln!("live: smartnode snapshot read failed: {e}");
+                        return Vec::new();
+                    }
+                },
+            };
+        if let Some((h, root, eps)) = self
+            .smartnodes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            && Some((h, root)) == identity
+        {
+            return eps;
+        }
+        let eps: Vec<Endpoint> = match pool.with_store(|s| {
+            let Ok(Some(state)) = crate::sml::SmlStore::load_latest(s.db()) else {
+                return Vec::new();
+            };
+            state
+                .entries()
+                .values()
+                .filter(|e| e.is_valid)
+                .filter_map(smartnode_endpoint)
+                .filter(|ep| self.chain != Chain::Mainnet || ep.port == MAINNET_P2P_PORT)
+                .collect()
+        }) {
+            Ok(eps) => eps,
+            Err(e) => {
+                eprintln!("live: smartnode snapshot load failed: {e}");
                 return Vec::new();
             }
         };
-        store.close().ok();
-        state
-            .entries()
-            .values()
-            .filter(|e| e.is_valid)
-            .filter_map(smartnode_endpoint)
-            .filter(|ep| self.chain != Chain::Mainnet || ep.port == MAINNET_P2P_PORT)
-            .collect()
+        if let Some(id) = identity {
+            *self.smartnodes.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some((id.0, id.1, eps.clone()));
+        }
+        eps
     }
 
     /// The chain directory (`<data_dir>/<chain>`): `chain.sqlite`,
@@ -1226,8 +1510,8 @@ impl LiveNet {
     /// stored yet (P4-A4-1: the pump's scan range top and the "a peer
     /// announced a new tip" comparison baseline).
     pub fn tip_height(&self) -> u64 {
-        Store::open(&self.store_dir)
-            .map(|s| s.dat.tip_height().unwrap_or(0))
+        crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .with_store(|s| s.dat.tip_height().unwrap_or(0))
             .unwrap_or(0)
     }
 
@@ -1262,8 +1546,16 @@ impl LiveNet {
     /// state covers.
     pub fn sml(&self, tip: u64) -> Result<u64, LiveError> {
         self.rt.block_on(async {
-            let mut store =
-                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            // P4F-15 (finding 031): the round's shared store (a lease —
+            // it goes back to the pool on every exit path, so the next
+            // phase's open reuses this buffer instead of re-reading the
+            // dat).
+            let mut lease = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                .lease()
+                .map_err(|e| LiveError::Store(e.to_string()))?;
+            let store = lease
+                .store_mut()
+                .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
             let target = tip.saturating_sub(FINALITY_DELAY);
             // sml_probe's pattern: cross-check the diff against the one
             // stored header it lands on (a single-pair SliceHeaders).
@@ -1289,7 +1581,6 @@ impl LiveNet {
                 .await
                 .map_err(|e| LiveError::Sml(e.to_string()))?;
             let height = state.height() as u64;
-            store.close().map_err(|e| LiveError::Store(e.to_string()))?;
             eprintln!("live: sml at {height} (target {target}, freshly fetched: {fresh})");
             Ok(height)
         })
@@ -1302,8 +1593,15 @@ impl LiveNet {
     /// verifies.
     pub fn sporks(&self) -> Result<(), LiveError> {
         self.rt.block_on(async {
-            let mut store =
-                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            // P4F-15 (finding 031): lease — the round's shared store
+            // (returned to the pool on every exit path, closed-and-
+            // flushed by the header run's own handle when needed).
+            let mut lease = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                .lease()
+                .map_err(|e| LiveError::Store(e.to_string()))?;
+            let store = lease
+                .store_mut()
+                .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
             let mut last_err = String::new();
             // P4-A2-1 decision 3: the handshaken list first, not the raw
             // endpoint order (dead seeds used to burn the connect budget
@@ -1338,7 +1636,6 @@ impl LiveNet {
                                 }
                             }
                         }
-                        store.close().map_err(|e| LiveError::Store(e.to_string()))?;
                         if inserted > 0 {
                             eprintln!("live: sporks: inserted {inserted} from {ep}");
                             return Ok(());
@@ -1350,7 +1647,6 @@ impl LiveNet {
                     }
                 }
             }
-            store.close().map_err(|e| LiveError::Store(e.to_string()))?;
             Err(LiveError::Sporks(last_err))
         })
     }
@@ -1429,15 +1725,21 @@ impl LiveNet {
             // P4-A2-1: ordered list (handshaken first) for the guard's
             // quorum-score fetches too.
             let eps = self.ordered_endpoints();
-            let mut store =
-                Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+            // P4F-15 (finding 031): the guard owns its store across the
+            // await — take it out of the round's shared pool (a taken
+            // handle; the pool reopens after the lock check, when the
+            // dat usually has grown anyway).
+            let mut store = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                .take_store()
+                .map_err(|e| LiveError::Store(e.to_string()))?;
             let offset = rl_bls::SIGN_HEIGHT_OFFSET as u64;
             let store_base = store.dat.base_height();
             let store_tip = store.dat.tip_height().unwrap_or(0);
             if !guard_chain_stored(h, offset, store_base, store_tip) {
                 // Not storable: no-ChainLock mode, not an error (PLAN
-                // §5.2 step 6). Close the store like `sml` does.
-                store.close().map_err(|e| LiveError::Store(e.to_string()))?;
+                // §5.2 step 6). The taken store is read-only here — a
+                // plain drop releases it (no flush owed).
+                drop(store);
                 eprintln!(
                     "live: clsig height {h} cannot be pinned (base {store_base}, tip {store_tip}); no-ChainLock mode"
                 );
@@ -1700,7 +2002,13 @@ impl LiveNet {
         watch: &WatchSet,
         start: u64,
     ) -> Result<(LiveScanBatch, Option<ScanSession>), LiveError> {
-        let store = Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        // P4F-15 (finding 031): the session's store comes from the
+        // round's shared pool — a long-lived owner (the session lives
+        // across batches), so a taken handle: zero re-reads when the
+        // pool is warm, one fresh open otherwise.
+        let store = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .take_store()
+            .map_err(|e| LiveError::Store(e.to_string()))?;
         let tip = match store.dat.tip_height() {
             Some(t) => t,
             None => {
@@ -1753,6 +2061,19 @@ impl LiveNet {
         }
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
+        // P4F-15 (finding 030): ONE height index for the whole session —
+        // built once over `from..=tip` (one decode pass), cloned by
+        // every peer (before, each peer decoded the entire range into
+        // its own BTreeMap). A build failure is reported per peer, as
+        // the per-peer connects used to be: no peers connect, and the
+        // `MIN_SCAN_PEERS` check below produces the usual error.
+        let index = match crate::scan::tcp::HeightIndex::build(&provider, from) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                eprintln!("live scan: height index: {e}");
+                None
+            }
+        };
         let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
@@ -1776,7 +2097,11 @@ impl LiveNet {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
-            match TcpScanPeer::connect_proxied(magic, ep.clone(), &provider, from, self.proxy) {
+            let Some(index) = index.as_ref() else {
+                eprintln!("live scan: peer {ep}: no height index (see above)");
+                continue;
+            };
+            match TcpScanPeer::connect_proxied(magic, ep.clone(), index.clone(), self.proxy) {
                 Ok(p) => {
                     eprintln!("live scan: peer up {ep}");
                     peers.push(Box::new(p));
@@ -1840,6 +2165,77 @@ impl LiveNet {
         Ok((batch, (!done).then_some(sess)))
     }
 
+    /// P4F-15 (finding 031): the mempool phase's shared header index
+    /// (built once per tip change, extended when the tip grows, rebuilt
+    /// when the base or the stored tip's hash moves — a fork follow).
+    /// Errors like the per-round read used to: a store without headers
+    /// is the "run the header phase first" error, a gap inside
+    /// `base..=tip` a missing-header error.
+    fn mempool_index(&self, store: &mut Store) -> Result<Arc<MempoolCache>, LiveError> {
+        let tip = match store.dat.tip_height() {
+            Some(t) => t,
+            None => {
+                return Err(LiveError::Mempool(
+                    "store has no headers (run the header phase first)".into(),
+                ));
+            }
+        };
+        let base = store.dat.base_height();
+        let tip_hash = store
+            .read_header(tip)
+            .ok_or_else(|| LiveError::Mempool(format!("header at {tip} missing from the store")))?
+            .hash();
+        let mut guard = self.mempool_index.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(c) = guard.as_ref()
+            && c.tip == tip
+            && c.base == base
+            && c.tip_hash == tip_hash
+        {
+            // A quiet round: the index still covers the stored chain.
+            return Ok(Arc::clone(c));
+        }
+        // Extend from the previous tip only when its stored header is
+        // unchanged below (a fork follow that re-grew to the old height
+        // changes it → full rebuild).
+        let (pairs, start) = if let Some(c) = guard.as_ref()
+            && c.base == base
+            && c.tip >= base
+            && c.tip < tip
+            && store
+                .read_header(c.tip)
+                .is_some_and(|h| h.hash() == c.tip_hash)
+        {
+            (
+                c.pairs.read().unwrap_or_else(|p| p.into_inner()).clone(),
+                c.tip + 1,
+            )
+        } else {
+            (Vec::with_capacity((tip - base + 1) as usize), base)
+        };
+        let mut pairs = pairs;
+        for h in start..=tip {
+            let bh = store.read_header(h).ok_or_else(|| {
+                LiveError::Mempool(format!("header at {h} missing from the store"))
+            })?;
+            pairs.push((h, bh));
+        }
+        let mut by_hash: HashMap<Hash256, (u64, Hash256)> = HashMap::with_capacity(pairs.len());
+        for (h, bh) in &pairs {
+            // The first (lowest) height wins on a hash collision, as the
+            // old linear finds did.
+            by_hash.entry(bh.hash()).or_insert((*h, bh.merkle_root));
+        }
+        let cache = Arc::new(MempoolCache {
+            tip,
+            base,
+            tip_hash,
+            pairs: Arc::new(RwLock::new(pairs)),
+            by_hash: Arc::new(by_hash),
+        });
+        *guard = Some(Arc::clone(&cache));
+        Ok(cache)
+    }
+
     /// Phase 6 (step 8, P3-B4-8): the one-shot mempool view — what the
     /// peers hold NOW for `watch`, plus its InstantSend locks (PLAN
     /// §5.9). Up to [`MAX_SCAN_PEERS`] [`TcpScanPeer`]s (NODE_BLOOM only,
@@ -1862,36 +2258,22 @@ impl LiveNet {
         if watch.is_empty() {
             return Ok(Vec::new());
         }
-        let mut store =
-            Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
-        let tip = match store.dat.tip_height() {
-            Some(t) => t,
-            None => {
-                return Err(LiveError::Mempool(
-                    "store has no headers (run the header phase first)".into(),
-                ));
-            }
-        };
-        let base = store.dat.base_height();
-        // The (height, header) pairs: the verifier's SML header source
-        // reads them, and the cycle-hash → height map resolves an
-        // isdlock's `cycleHash`. Read before the store moves into the
-        // peers' height provider.
-        let mut pairs: Vec<(u64, BlockHeader)> = Vec::with_capacity((tip - base + 1) as usize);
-        for h in base..=tip {
-            let bh = store.read_header(h).ok_or_else(|| {
-                LiveError::Mempool(format!("header at {h} missing from the store"))
-            })?;
-            pairs.push((h, bh));
-        }
-        let cycle_map: Vec<(Hash256, u64)> = pairs.iter().map(|(h, bh)| (bh.hash(), *h)).collect();
-        // The merkleblock proof (P3-H1, Fable F14): block hash →
-        // (height, stored merkle root), from the same stored headers a
-        // merkleblock must match before it may mark anything mined.
-        let header_map: Vec<(Hash256, u64, Hash256)> = pairs
-            .iter()
-            .map(|(h, bh)| (bh.hash(), *h, bh.merkle_root))
-            .collect();
+        // P4F-15 (finding 031): the round's shared store — a long-lived
+        // owner (the peers' height provider + the verifier's handle),
+        // so a taken handle: zero re-reads when the pool is warm.
+        let mut store = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .take_store()
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        // P4F-15 (finding 031): the (height, header) pairs and the
+        // hash → (height, root) maps — built ONCE per tip change and
+        // extended (new headers only) when the tip grows; a quiet round
+        // decodes nothing. The verifier's SML header source reads the
+        // pairs, the cycle-hash map resolves an isdlock's `cycleHash`,
+        // and the merkleblock proof (P3-H1, Fable F14) proves a PMT's
+        // root against the stored header's merkle root.
+        let cache = self.mempool_index(&mut store)?;
+        let tip = cache.tip;
+        let base = cache.base;
         // Spork 2's stored state — the InstantSend gate (the wallet ran
         // the spork phase before this one; an id with no stored value is
         // inactive, agreeing with Core's compile-time defaults).
@@ -1906,6 +2288,19 @@ impl LiveNet {
 
         let magic = self.params.magic;
         let provider = StoreHeaders { store };
+        // P4F-15 (finding 030): ONE height index for the round — built
+        // once over `base..=tip` (the only range the store holds; the
+        // mempool view conceptually starts at genesis, but a fresh
+        // mainnet wallet cold-opens at the newest checkpoint, base far
+        // above 0, so the literal 0 used to fail every peer's index
+        // build — clamp like `scan` does), cloned by every peer.
+        let index = match crate::scan::tcp::HeightIndex::build(&provider, base) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                eprintln!("live mempool: height index: {e}");
+                None
+            }
+        };
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
         let mut rng: StdRng = rand::make_rng();
@@ -1937,13 +2332,11 @@ impl LiveNet {
             if peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
-            // Index the height → hash map over `base..=tip` — the only
-            // range the store holds. The mempool view conceptually
-            // starts at genesis, but a fresh mainnet wallet cold-opens
-            // at the newest checkpoint (base far above 0), so the
-            // literal 0 made every peer fail the index build
-            // (`header store missing height 0`); clamp like `scan` does.
-            match TcpScanPeer::connect_proxied(magic, ep.clone(), &provider, base, self.proxy) {
+            let Some(index) = index.as_ref() else {
+                eprintln!("live mempool: peer {ep}: no height index (see above)");
+                continue;
+            };
+            match TcpScanPeer::connect_proxied(magic, ep.clone(), index.clone(), self.proxy) {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     peers.push(p);
@@ -1985,29 +2378,32 @@ impl LiveNet {
             watcher.with_peer_networks(keys);
         }
         watcher.set_tip(tip);
-        watcher.with_cycle_lookup(move |hash| {
-            cycle_map.iter().find(|(bh, _)| bh == hash).map(|(_, h)| *h)
+        // P4F-15 (finding 031): O(1) lookups in the shared hash map
+        // (before: a linear `find` over the full pair vecs per isdlock
+        // and merkleblock).
+        watcher.with_cycle_lookup({
+            let by_hash = Arc::clone(&cache.by_hash);
+            move |hash: &Hash256| by_hash.get(hash).map(|(h, _)| *h)
         });
         // Prove merkleblocks against the stored headers (P3-H1): only a
         // PMT whose root equals the stored header's merkle root may mark
         // its txids mined.
-        watcher.with_header_lookup(move |hash| {
-            header_map
-                .iter()
-                .find(|(bh, _, _)| bh == hash)
-                .map(|(_, h, root)| (*h, *root))
+        watcher.with_header_lookup({
+            let by_hash = Arc::clone(&cache.by_hash);
+            move |hash: &Hash256| by_hash.get(hash).map(|(h, root)| (*h, *root))
         });
         if instant_send {
             // A second store handle: the verifier keeps its own open
             // connection for the SML quorum-history reads (the first is
-            // the peers' height provider).
+            // the peers' height provider). The header source is the
+            // round's shared pairs (the cache's arc — no re-copy).
             let vstore =
                 Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
             let verifier = verifier::IsdLockVerifier::new(
                 magic,
                 vstore,
                 self.net.instant_send_llmq(),
-                Arc::new(RwLock::new(pairs)),
+                Arc::clone(&cache.pairs),
                 eps.clone(),
             )
             .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
@@ -2852,7 +3248,15 @@ impl LiveNet {
             }
             last_peers = tips.len();
 
-            let mut store = match Store::open(&self.store_dir) {
+            // P4F-15 (finding 031): the run's own handle — taken from
+            // the round's shared pool when one is warm (the dat is
+            // unchanged on disk at the run's start: the run itself is
+            // what grows it), so a quiet-tip run pays no re-read. The
+            // run closes its handle (flush + checkpoint) at the end;
+            // the pool reopens after, when the dat has grown anyway.
+            let mut store = match crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                .take_store()
+            {
                 Ok(s) => s,
                 // First pass: SqliteAddressStore already created
                 // chain.sqlite with no checkpoint rows — open_cold seeds
@@ -2952,8 +3356,8 @@ impl LiveNet {
             }
 
             // The run closed the store; the tip is read back fresh.
-            let cur_tip = Store::open(&self.store_dir)
-                .map(|s| s.dat.tip_height().unwrap_or(0))
+            let cur_tip = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                .with_store(|s| s.dat.tip_height().unwrap_or(0))
                 .unwrap_or(0);
             match &result {
                 Ok(report) => {
@@ -3010,8 +3414,8 @@ impl LiveNet {
             }
         }
 
-        let tip = Store::open(&self.store_dir)
-            .map(|s| s.dat.tip_height().unwrap_or(0))
+        let tip = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .with_store(|s| s.dat.tip_height().unwrap_or(0))
             .unwrap_or(0);
         if tip == 0 {
             return Err(LiveError::Sync(
@@ -3039,8 +3443,14 @@ impl LiveNet {
         peers: usize,
         agreed: bool,
     ) -> Result<LiveTip, LiveError> {
-        let mut store =
-            Store::open(&self.store_dir).map_err(|e| LiveError::Store(e.to_string()))?;
+        // P4F-15 (finding 031): read-only — the round's shared store
+        // (stays warm in the pool for the next round).
+        let mut lease = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .lease()
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        let store = lease
+            .store_mut()
+            .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
         let hash = store
             .read_header(height)
             .ok_or_else(|| LiveError::Store(format!("no stored header at tip {height}")))?
