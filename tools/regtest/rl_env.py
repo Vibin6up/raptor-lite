@@ -70,6 +70,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from typing import NoReturn
 
@@ -226,8 +227,22 @@ def rpc(port, user, pw, method, *params, timeout=60):
         data=body,
         headers={"Content-Type": "application/json", "Authorization": "Basic " + auth},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = json.loads(r.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        # Core answers some failures (e.g. an HTTP 500 from sendasset)
+        # with a JSON error body — read it before surfacing, or the
+        # reason is lost (P4F-I: on those the out.get("error") branch
+        # below never ran, so e2e_assets_flow reds came unexplained).
+        body = e.read().decode("utf-8", "replace")
+        try:
+            error = json.loads(body).get("error")
+        except ValueError:
+            error = None
+        raise RuntimeError(
+            "RPC %s failed: %s" % (method, error if error is not None else body)
+        )
     if out.get("error"):
         raise RuntimeError("RPC %s failed: %s" % (method, out["error"]))
     return out.get("result")
