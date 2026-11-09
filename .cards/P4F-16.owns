@@ -1,0 +1,4 @@
+# P4F-16 — ledger queries: one SQL query per call (Fable 033)
+crates/rl-core/src/queries.rs
+crates/rl-wallet/src/ledger/mod.rs
+.cards/P4F-16.*
