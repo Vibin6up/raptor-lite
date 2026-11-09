@@ -425,6 +425,37 @@ fn wait_tip_chainlocked(dir: &str, endpoints: &str) {
     panic!("tip not chainlocked after 30 syncs");
 }
 
+/// Poll `sync` until the row reads "final" (bounded like
+/// [`wait_tip_chainlocked`]: up to 20 syncs or 120 s).
+///
+/// Mainnet-mode finality (§5.13) needs 6 confs AND the PoW-audited
+/// frontier to cover the 6th confirmation (h+5). Since P4-G-F2 the audit
+/// runs in a background pool `synced` does not wait for, so one sync
+/// straight after mining can return before the headers are audited (the
+/// mark ratchets per run: each sync re-audits the gap and re-applies the
+/// tip with the higher frontier, re-evaluating the final rule). Poll
+/// until the ledger promotes the row (P4F-T1).
+fn wait_final(dir: &str, txid: &str, endpoints: &str) {
+    let t0 = std::time::Instant::now();
+    let mut last = String::new();
+    for it in 0..20 {
+        sync(dir, endpoints);
+        last = row_status(dir, txid);
+        eprintln!(
+            "[e2e][final-wait] iter {it}: status={last} elapsed={:?}",
+            t0.elapsed()
+        );
+        if last == "final" {
+            return;
+        }
+        if t0.elapsed() >= Duration::from_secs(120) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    panic!("row {txid} not final after 20 syncs / 120 s; last status: {last}");
+}
+
 /// P4-T5 diagnostics, run only when [`wait_tip_chainlocked`] gives up.
 /// Captures (best-effort — a failing probe is reported, never panics):
 /// the wallet's `peers` table (banned_until/reason), node0's tip vs
@@ -686,6 +717,9 @@ fn scenario_2_mainnet(dir: &str, endpoints: &str) {
     mocktime(700);
     mine_tx(&[&txid]);
     sync(dir, endpoints);
+    // The 6-confirmation rule stays tested: at one confirmation the row
+    // is confirmed but NOT final, so the wait below must earn the
+    // promotion (P4F-T1).
     assert_eq!(row_status(dir, &txid), "confirmed");
 
     // PoW-final at 6 confirmations (§5.13): five more blocks.
@@ -693,7 +727,9 @@ fn scenario_2_mainnet(dir: &str, endpoints: &str) {
         mocktime(60);
         mine(1);
     }
-    sync(dir, endpoints);
+    // One sync right after mining can return before the audit pool has
+    // verified headers through h+5 (P4-G-F2): poll until final (P4F-T1).
+    wait_final(dir, &txid, endpoints);
     assert_eq!(
         row_status(dir, &txid),
         "final",
