@@ -1434,17 +1434,17 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
     );
     // Fresh filter on the live peers in pass 2; the missing-tx defence
     // then re-requests the window from EVERY live peer under a fresh
-    // disjoint partition (P3-A4-12) — three loads each (pass 1 + pass 2
-    // + defence), each with a new nTweak; only the defence re-requests
-    // batches beyond the pass-1/pass-2 ranges, and its range is the last
-    // 2000 blocks (the whole chain here), while pass 2 starts at the
-    // mint height (3).
+    // disjoint partition (P3-A4-12) — four loads each (pass 1 + pass 2
+    // + defence + the audit re-check, P4F-14), each with a new nTweak;
+    // only the defence re-requests batches beyond the pass-1/pass-2
+    // ranges, and its range is the last 2000 blocks (the whole chain
+    // here), while pass 2 starts at the mint height (3).
     {
         // One guard per block: two `log.lock()`s in a single expression
         // would self-deadlock (temporaries live to end of statement;
         // std::sync::Mutex is not reentrant).
         let g = alog.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "a: pass 1 + pass 2 + defence");
+        assert_eq!(g.filters.len(), 4, "a: pass 1 + pass 2 + defence + audit");
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "a: every load uses a fresh tweak");
         }
@@ -1458,16 +1458,25 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
             (3..8).collect::<Vec<_>>(),
             "a: pass 2 rescans from the mint height"
         );
-        assert_eq!(g.requested.len(), 3, "a: pass 1 + pass 2 + defence batches");
+        assert_eq!(
+            g.requested.len(),
+            4,
+            "a: pass 1 + pass 2 + defence + audit batches"
+        );
         assert_eq!(
             g.requested[2],
             (0..8).collect::<Vec<_>>(),
             "a: the defence re-scans the last 2000 blocks (whole chain)"
         );
+        assert_eq!(
+            g.requested[3],
+            (0..8).collect::<Vec<_>>(),
+            "a: the audit re-checks the main pass's one batch"
+        );
     }
     {
         let g = blog.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "b: pass 1 + pass 2 + defence");
+        assert_eq!(g.filters.len(), 4, "b: pass 1 + pass 2 + defence + audit");
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "b: every load uses a fresh tweak");
         }
@@ -1481,11 +1490,20 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
             (3..8).collect::<Vec<_>>(),
             "b: pass 2 rescans from the mint height"
         );
-        assert_eq!(g.requested.len(), 3, "b: pass 1 + pass 2 + defence batches");
+        assert_eq!(
+            g.requested.len(),
+            4,
+            "b: pass 1 + pass 2 + defence + audit batches"
+        );
         assert_eq!(
             g.requested[2],
             (0..8).collect::<Vec<_>>(),
             "b: the defence re-scans the last 2000 blocks (whole chain)"
+        );
+        assert_eq!(
+            g.requested[3],
+            (0..8).collect::<Vec<_>>(),
+            "b: the audit re-checks the main pass's one batch"
         );
     }
     // Pass 1's filteradd stays: the minted outpoint (36-byte wire form)
@@ -1546,21 +1564,36 @@ fn no_minted_outpoints_no_second_pass() {
 
     // Pass 1 ends with one load per peer; the missing-tx defence then
     // re-requests the last 2000 blocks (the whole chain here) from
-    // EVERY live peer under a fresh partition (P3-A4-12) — two loads
-    // and two batch requests each.
+    // EVERY live peer under a fresh partition (P3-A4-12), and the audit
+    // re-check re-requests a random 10 % of the main pass's batches
+    // (the single batch here, P4F-14) — three loads and three batch
+    // requests each.
     for (name, log) in [("a", &alog), ("b", &blog)] {
         let g = log.lock().unwrap();
-        assert_eq!(g.filters.len(), 2, "{name}: pass 1 + defence");
+        assert_eq!(g.filters.len(), 3, "{name}: pass 1 + defence + audit");
         assert_ne!(
             g.filters[0], g.filters[1],
             "{name}: the defence uses a fresh tweak"
         );
-        assert_eq!(g.requested.len(), 2, "{name}: pass 1 batch + defence batch");
+        assert_ne!(
+            g.filters[1], g.filters[2],
+            "{name}: the audit uses a fresh salt"
+        );
+        assert_eq!(
+            g.requested.len(),
+            3,
+            "{name}: pass 1 batch + defence batch + audit batch"
+        );
         assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
         assert_eq!(
             g.requested[1],
             (0..8).collect::<Vec<_>>(),
             "{name}: the defence re-scans the last 2000 blocks (whole chain)"
+        );
+        assert_eq!(
+            g.requested[2],
+            (0..8).collect::<Vec<_>>(),
+            "{name}: the audit re-checks the main pass's one batch"
         );
     }
     assert!(
@@ -1668,8 +1701,8 @@ fn stalled_peer_loses_range_after_ten_seconds() {
     let finished_at =
         drive_until_done(&mut scanner, &time, &mut sink, 50).expect("the retirement ends the scan");
     assert!(
-        finished_at <= 20,
-        "A lost its range at the 10 s mark; the survivors then drained the missing-tx defence in ~7 more steps, got {finished_at}"
+        finished_at <= 24,
+        "A lost its range at the 10 s mark; the survivors then drained the missing-tx defence and the audit re-check in ~14 more steps, got {finished_at}"
     );
 
     // The full range was covered, Done last.
@@ -1694,11 +1727,12 @@ fn stalled_peer_loses_range_after_ten_seconds() {
 
     // The retire re-partitions A's share across the survivors: no fresh
     // load for A, one for each survivor (one reload event); the
-    // missing-tx defence then loads both survivors a third time.
+    // missing-tx defence then loads both survivors a third time; the
+    // audit re-check a fourth.
     assert_eq!(alog.lock().unwrap().filters.len(), 1);
-    assert_eq!(blog.lock().unwrap().filters.len(), 3);
-    assert_eq!(clog.lock().unwrap().filters.len(), 3);
-    assert_eq!(scanner.filter_loads(), 3);
+    assert_eq!(blog.lock().unwrap().filters.len(), 4);
+    assert_eq!(clog.lock().unwrap().filters.len(), 4);
+    assert_eq!(scanner.filter_loads(), 4);
 
     // Same events as a scan the two survivors would have run alone
     // (compared as multisets: the retirement completes several heights
@@ -1869,7 +1903,10 @@ fn peer_advancing_every_nine_seconds_keeps_its_range() {
     let mut sink = VecSink::default();
     let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 2500)
         .expect("a peer advancing every 9 s never stalls");
-    assert!(finished_at <= 1900, "got {finished_at}");
+    assert!(
+        finished_at <= 2307,
+        "the main pass plus defence and audit re-check must drain inside the budget, got {finished_at}"
+    );
 
     // The full range was covered, Done last.
     let progress: BTreeSet<u64> = sink
@@ -1885,23 +1922,24 @@ fn peer_advancing_every_nine_seconds_keeps_its_range() {
 
     // A kept its range: never disconnected, no ban, and no retirement
     // reload — A sees exactly the initial load plus the 500-block
-    // cadence (the defence loads reached only B and C, which were the
-    // live peers when pass 0 ended; the defence's own 900 scanned
-    // heights trip the 500-block cadence a second time).
+    // cadence. Its queue drains in the main pass, so by the time the
+    // later passes start it is no longer a live peer: the defence loads
+    // (and its own cadence, and the audit re-check's, which re-requests
+    // a 500-tall batch under the re-salt) reached only B and C.
     let af = alog.lock().unwrap().filters.len();
     let bf = blog.lock().unwrap().filters.len();
     let cf = clog.lock().unwrap().filters.len();
     assert!(!alog.lock().unwrap().disconnected);
     assert_eq!(af, 2, "A: initial load + the 500-block cadence");
     assert_eq!(
-        bf, 4,
-        "B: those two + the defence load + the defence's own cadence"
+        bf, 6,
+        "B: those two + the defence load + the defence's own cadence + the audit load + the audit's own cadence"
     );
     assert_eq!(
-        cf, 4,
-        "C: those two + the defence load + the defence's own cadence"
+        cf, 6,
+        "C: those two + the defence load + the defence's own cadence + the audit load + the audit's own cadence"
     );
-    assert_eq!(scanner.filter_loads(), 4);
+    assert_eq!(scanner.filter_loads(), 6);
     assert!(scanner.banned_until(0).is_none());
     assert!(scanner.banned_until(1).is_none());
     assert!(scanner.banned_until(2).is_none());

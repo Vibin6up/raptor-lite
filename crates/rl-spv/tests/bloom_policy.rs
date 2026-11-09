@@ -19,7 +19,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use proptest::prelude::*;
 use rand::SeedableRng;
@@ -30,8 +30,8 @@ use rl_spv::bloom::BLOOM_UPDATE_NONE;
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{
     DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, PolicyError, RELOAD_EVERY_BLOCKS,
-    ScanLoad, TYPICAL_ITEMS_PER_TX, WatchSet, load, mempool_load, partition, per_element_fp_rate,
-    reload_due, share_of,
+    ScanLoad, TYPICAL_ITEMS_PER_TX, WatchSet, canonical_order, endpoint_rank, load, mempool_load,
+    partition, per_element_fp_rate, reload_due, share_of,
 };
 
 // P4-A2-3 (Fable F24): fixed partition key for these tests — any 32 bytes
@@ -730,4 +730,77 @@ fn filterload_wire_size_counts_every_sent_byte() {
         dl + 3 + 4 + 4 + 1,
         "wide filter: cs(0xFD, 2 bytes) + data + nHashFuncs + nTweak + nFlags"
     );
+}
+
+/// P4F-14 (finding 022): a peer's share depends on its IDENTITY, not on
+/// the order its connection was established. Peers are ordered by
+/// `HMAC(key, "host:port")` before partitioning (`canonical_order`), so
+/// the same peer set yields the same per-endpoint split no matter which
+/// connect order the session observed — and swapping one endpoint for a
+/// different one changes the split (shares follow identity, not slots).
+#[test]
+fn shares_follow_endpoint_identity_not_connect_order() {
+    let a = "192.0.2.10:10226".to_string();
+    let b = "198.51.100.4:10226".to_string();
+    let c = "203.0.113.7:10226".to_string();
+    let d = "192.0.2.99:10226".to_string();
+
+    // Two observations of the same peer set, in different connect
+    // orders (a non-reversal permutation, so no order-based scheme
+    // coincidentally agrees).
+    let connect_1 = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+    let connect_2 = vec![c.clone(), a.clone(), d.clone(), b.clone()];
+    assert_ne!(connect_1, connect_2);
+
+    // Per-endpoint real elements for one connect order: peers sorted by
+    // `canonical_order`, then the usual position-based split.
+    let shares_for = |connect: &Vec<String>| -> BTreeMap<String, Vec<[u8; 20]>> {
+        let ord = canonical_order(&KEY, connect);
+        let canonical: Vec<&String> = ord.iter().map(|&i| &connect[i]).collect();
+        let set = fixed_set();
+        let load = load(&set, &canonical, &KEY, &mut seeded(11)).unwrap();
+        let mut m = BTreeMap::new();
+        for (i, share) in load.shares.iter().enumerate() {
+            let mut hs: Vec<[u8; 20]> = share.hash160s.iter().map(|h| *h.as_bytes()).collect();
+            hs.sort();
+            m.insert(canonical[i].clone(), hs);
+        }
+        m
+    };
+
+    let s1 = shares_for(&connect_1);
+    let s2 = shares_for(&connect_2);
+    assert_eq!(
+        s1, s2,
+        "same peer set, different connect order → same shares"
+    );
+
+    // The canonical position of every endpoint agrees between the two
+    // observations (the rank within `ord`, not the connect slot).
+    let pos1: BTreeMap<&str, usize> = canonical_order(&KEY, &connect_1)
+        .iter()
+        .enumerate()
+        .map(|(rank, &i)| (connect_1[i].as_str(), rank))
+        .collect();
+    let pos2: BTreeMap<&str, usize> = canonical_order(&KEY, &connect_2)
+        .iter()
+        .enumerate()
+        .map(|(rank, &i)| (connect_2[i].as_str(), rank))
+        .collect();
+    assert_eq!(pos1, pos2, "canonical positions are per-endpoint");
+
+    // Sanity: the four endpoints rank distinctly (a rank collision would
+    // make two peers indistinguishable to the ordering).
+    let ranks = [a.as_str(), b.as_str(), c.as_str(), d.as_str()]
+        .iter()
+        .map(|e| endpoint_rank(&KEY, e))
+        .collect::<HashSet<_>>();
+    assert_eq!(ranks.len(), 4, "distinct endpoints rank distinctly");
+
+    // Identity matters: replacing one endpoint changes the split — the
+    // shares are pinned to the endpoint set, not to connect slots.
+    let e = "192.0.2.10:20000".to_string(); // same host, different port
+    let connect_3 = vec![a.clone(), b.clone(), c.clone(), e];
+    let s3 = shares_for(&connect_3);
+    assert_ne!(s1, s3, "one changed endpoint changes the split");
 }

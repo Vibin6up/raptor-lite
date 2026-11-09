@@ -44,8 +44,15 @@
 //!   (2,000) blocks under a fresh filter partition; a txid the main
 //!   scan never delivered that touches watched material emits
 //!   [`ScanEvent::Warning`] once and runs one more pass of the same
-//!   kind (at most once per scan). The passes chain — pass 1, pass 2,
-//!   the growth rescans, then the defence — no [`ScanEvent::Progress`]
+//!   kind (at most once per scan); then the audit re-check (P4F-14,
+//!   finding 023): a random 10% of the main pass's batches is
+//!   re-requested by every live peer under a re-salted split — a match
+//!   the first answer's PMTs never listed (a stripped proof) that
+//!   touches watched material warns, bans its holder (quorum-guarded)
+//!   and gets its batch rescanned under the post-ban load. The passes
+//!   chain — pass 1,
+//!   pass 2, the growth rescans, the defence, the audit, the audit
+//!   rescan — no [`ScanEvent::Progress`]
 //!   height ever repeats or goes backwards, each tx is delivered once
 //!   across all passes, and [`ScanEvent::Done`] fires once, after the
 //!   last pass.
@@ -66,7 +73,7 @@ use rl_primitives::merkle::PartialMerkleTree as PrimPmt;
 use rl_primitives::tx::{OutPoint, RawTx};
 use rl_primitives::{Decodable, Encodable};
 
-use crate::bloom::policy::{self, RandomSource, WatchSet};
+use crate::bloom::policy::{self, RandomSource, WatchSet, outpoint_bytes};
 
 use super::headers::HeaderProvider;
 use super::peer::{PeerError, ScanMessage, ScanPeer};
@@ -428,6 +435,58 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// Defence matches that turned out to be bloom false positives
     /// (touch no watched material): counted, never warned (P3-A4-10).
     defence_fp: u64,
+    // ── The audit re-check (P4F-14, finding 023, option 2) ──
+    /// The audit pass started (at most once per scan — it runs after
+    /// the whole pass chain above is done: main, second, growth,
+    /// defence, third).
+    audit_started: bool,
+    /// The audit pass drained (it reached `done`) — its verdicts are
+    /// applied once, on the next `maybe_begin_next_pass` round, whatever
+    /// pass the loop takes after that (a growth rescan queued during the
+    /// audit would otherwise change `phase` first and strand them).
+    audit_drained: bool,
+    /// The audit pass's re-salt: derived from the session partition key
+    /// (`policy::audit_key`), so each element's holder peer DIFFERS from
+    /// the main pass's last load (independent HMAC draws — the same
+    /// peer wins only by collision, ≈ 1 in n): a match the first answer
+    /// withheld surfaces in this pass. Stable across sessions of the
+    /// same wallet (the key is wallet-stored).
+    audit_key: policy::PartitionKey,
+    /// The peers holding the audit load: every live peer when the pass
+    /// began (defence-style — recovery comes from every peer
+    /// re-requesting).
+    audit_peers: Vec<usize>,
+    /// Total heights of the selected audit batches: the pass's
+    /// completion target (only those batches are requested).
+    audit_total_heights: usize,
+    /// The selected batch indices, sorted ascending: the random 10% of
+    /// the MAIN pass's batches (`begin_audit` draws them).
+    audit_selected: Vec<usize>,
+    /// Per peer: how many of `audit_selected` it already requested
+    /// (the audit window walk in `maybe_release`).
+    audit_cursor: Vec<usize>,
+    /// The peers the MAIN pass's last load partitioned across, snapshotted
+    /// at `begin_audit` (before the audit reload replaces it): a catch's
+    /// first-answer holder resolves against THIS list via
+    /// `policy::share_of` under the main key.
+    audit_main_load_peers: Vec<usize>,
+    /// Txids first listed DURING the audit pass (the first answer's PMTs
+    /// never listed them — stripped-proof candidates). Adjudicated when
+    /// the full tx arrives (P3-A4-10 shape): a real withhold only if it
+    /// touches watched material.
+    audit_new: HashSet<Hash256>,
+    /// Audit catches, `(first-answer holder peer, withheld txid)` —
+    /// banned (quorum-guarded) when the audit drains; their batches go
+    /// to `rescan_batches`.
+    audit_catches: BTreeSet<(usize, Hash256)>,
+    /// Audit matches that turned out to be bloom false positives
+    /// (touch no watched material): counted, never warned.
+    audit_fp: u64,
+    /// The batches whose first answer missed a match — rescanned after
+    /// the audit's verdicts (phase 5) under the post-ban load.
+    rescan_batches: BTreeSet<usize>,
+    /// The rescan pass was scheduled (at most once per scan).
+    rescan_scheduled: bool,
 }
 
 impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
@@ -523,6 +582,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             warned: HashSet::new(),
             defence_owed: HashSet::new(),
             defence_fp: 0,
+            audit_started: false,
+            audit_drained: false,
+            audit_key: [0u8; 32],
+            audit_peers: Vec::new(),
+            audit_total_heights: 0,
+            audit_selected: Vec::new(),
+            audit_cursor: Vec::new(),
+            audit_main_load_peers: Vec::new(),
+            audit_new: HashSet::new(),
+            audit_catches: BTreeSet::new(),
+            audit_fp: 0,
+            rescan_batches: BTreeSet::new(),
+            rescan_scheduled: false,
         };
 
         // Initial load: partition across all peers + fresh nTweak.
@@ -676,7 +748,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // outpoints), a growth rescan (if the watch set grew), the
             // missing-tx defence — which drops `done` back to false, so
             // `run` keeps polling.
-            self.maybe_begin_next_pass()?;
+            self.maybe_begin_next_pass(sink)?;
             return Ok(self.done);
         }
         if !acted {
@@ -687,7 +759,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 .count() as u64;
             if unconfirmed == 0 {
                 self.done = true;
-                self.maybe_begin_next_pass()?;
+                self.maybe_begin_next_pass(sink)?;
                 return Ok(self.done);
             }
             // A quiet round is not a stall while any non-banned peer can
@@ -698,11 +770,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             // STALL_SECS seconds (moving its range to the survivors),
             // and the peer's own read timeout bounds how long "live but
             // silent" can last before it reports dead and the check
-            // below fires. In the defence phase only the defence peers
-            // confirm the remaining heights, so "any peer" narrows to
-            // them.
-            let waiting = if self.phase == 3 {
-                self.defence_peers
+            // below fires. In the defence and audit phases only the
+            // pass's peers confirm the remaining heights, so "any peer"
+            // narrows to them.
+            let waiting = if self.phase == 3 || self.phase == 4 {
+                let pass_peers = if self.phase == 3 {
+                    &self.defence_peers
+                } else {
+                    &self.audit_peers
+                };
+                pass_peers
                     .iter()
                     .any(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
             } else {
@@ -715,12 +792,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 std::thread::sleep(Duration::from_millis(10));
                 return Ok(false);
             }
-            if self.phase == 3 {
-                // No defence peer can confirm any further: abandon the
-                // best-effort defence and finish the scan — it must not
-                // stall a scan the main pass already completed.
+            if self.phase == 3 || self.phase == 4 {
+                // No defence/audit peer can confirm any further:
+                // abandon the best-effort hardening pass and finish the
+                // scan — it must not stall a scan the main pass already
+                // completed. (In the audit that applies its verdicts
+                // anyway on the next `maybe_begin_next_pass` round.)
                 self.done = true;
-                self.maybe_begin_next_pass()?;
+                self.maybe_begin_next_pass(sink)?;
                 return Ok(self.done);
             }
             // Surface each peer's last session error so the real reason
@@ -774,12 +853,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// [`Self::extend_watch`] grew the watch set mid-scan) → the
     /// missing-tx defence (at most once per scan) →, if a defence
     /// disagreement was recorded, ONE extra pass of the same kind
-    /// (fresh partition, all live peers) → done. Returns with `done`
-    /// false while a later pass is still draining.
-    fn maybe_begin_next_pass(&mut self) -> Result<(), ScanError> {
+    /// (fresh partition, all live peers) → the audit re-check (P4F-14,
+    /// finding 023: a random 10% of the main pass's batches, re-salted,
+    /// all live peers) →, if the audit caught withholdings, one rescan
+    /// of those batches under the post-ban load → done. Returns with
+    /// `done` false while a later pass is still draining.
+    fn maybe_begin_next_pass(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         loop {
             if !self.done {
                 break; // a later pass is draining
+            }
+            // The audit pass finished: mark it so its verdicts survive
+            // whatever pass the loop takes next (a growth rescan queued
+            // during the audit changes `phase` first).
+            if self.phase == 4 {
+                self.audit_drained = true;
             }
             if self.phase == 0 && self.mint_height.is_some() {
                 self.begin_second_pass()?;
@@ -804,6 +892,34 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 tlog!("TRACE defence-third starting");
                 self.begin_defence()?;
                 continue;
+            }
+            // P4F-14 (finding 023, option 2): the audit re-check pass —
+            // once every pass above is done, re-request a random 10% of
+            // the MAIN pass's batches under a re-salted split.
+            if !self.audit_started {
+                self.begin_audit()?;
+                continue;
+            }
+            // The audit drained: apply its verdicts (quorum-guarded
+            // bans of the withholding peers) and rescan the caught
+            // batches under the post-ban load if there are any.
+            if self.audit_drained && !self.rescan_scheduled {
+                self.apply_audit_verdicts(sink)?;
+                self.rescan_scheduled = true;
+                let live = self.live_peers();
+                if live.len() < policy::MIN_SCAN_PEERS {
+                    // Not enough survivors to rescan soundly — the
+                    // caught batches stay covered by the main pass.
+                } else if let (Some(&first), Some(&last)) = (
+                    self.rescan_batches.iter().next(),
+                    self.rescan_batches.iter().next_back(),
+                ) {
+                    let lo = self.batch_range(first).start;
+                    let hi = self.batch_range(last).end - 1;
+                    tlog!("TRACE audit-rescan lo={lo} hi={hi} peers={live:?}");
+                    self.begin_rescan(lo, hi, 5, &live, &live)?;
+                    continue;
+                }
             }
             break;
         }
@@ -915,6 +1031,194 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.defence_peers = live.clone();
         tlog!("TRACE defence lo={lo} hi={} peers={live:?}", self.tip);
         self.begin_rescan(lo, self.tip, 3, &live, &live)
+    }
+
+    /// The audit re-check pass (P4F-14, finding 023, option 2): a random
+    /// 10% of the MAIN pass's batches is re-requested by every live peer
+    /// under a re-salted split (`audit_key` — derived from the session
+    /// key, so it is stable across sessions and disjoint from the main
+    /// pass's last load). Each element's holder peer differs from the
+    /// first answer's, so a match the first answer's PMTs never listed
+    /// (a stripped PMT) shows up here and is caught by `handle_tx`.
+    /// Runs once per scan, after
+    /// the whole pass chain (main, second, growth, defence, third), so
+    /// the re-requests target a finished scan. Best-effort like the
+    /// defence: with fewer than [`policy::MIN_SCAN_PEERS`] live peers it
+    /// is skipped, and its verdicts (quorum-guarded bans + a rescan of
+    /// the caught batches) can never fail or stall the completed scan.
+    fn begin_audit(&mut self) -> Result<(), ScanError> {
+        self.audit_started = true;
+        let live = self.live_peers();
+        if live.len() < policy::MIN_SCAN_PEERS {
+            // Best-effort hardening cannot run: mark it drained so its
+            // (verdict-less) exit still flows through `maybe_begin_next_pass`.
+            self.audit_drained = true;
+            return Ok(());
+        }
+        // Snapshot the main pass's holder mapping BEFORE the audit's
+        // reload replaces it (a catch's first-answer holder resolves
+        // against this list under the MAIN key).
+        self.audit_main_load_peers = self.last_load_peers.clone();
+        self.audit_peers = live.clone();
+        self.audit_key = policy::audit_key(&self.partition_key);
+        // The selection: a random 10% of the main pass's batches (floor
+        // of one — a short scan still gets re-checked). Partial
+        // Fisher-Yates over the batch indices under the scan RNG.
+        let nb = (self.tip - self.base_start + 1).div_ceil(BATCH_SIZE) as usize;
+        let n_audit = (nb / 10).max(1);
+        let mut idx: Vec<usize> = (0..nb).collect();
+        for i in 0..n_audit {
+            let j = i + (self.rng.next_u32() % (idx.len() - i) as u32) as usize;
+            idx.swap(i, j);
+        }
+        let mut selected: Vec<usize> = idx[..n_audit].to_vec();
+        selected.sort_unstable();
+        // Pass state: point at the FULL main range so `batch_range` maps
+        // the selected indices as it did in the main pass, but only the
+        // selected heights count toward completion (`complete_if_done`).
+        // Set BEFORE `total_heights` — `batch_range` reads
+        // `start`/`pass_end`, which still hold the DEFENCE pass's window
+        // here (a short chain's last batch would otherwise measure zero
+        // heights and the audit would complete before it drains).
+        self.phase = 4;
+        self.done = false;
+        self.start = self.base_start;
+        self.pass_end = self.tip;
+        self.nbatches = nb;
+        let total_heights = selected
+            .iter()
+            .map(|&b| (self.batch_range(b).end - self.batch_range(b).start) as usize)
+            .sum();
+        self.audit_selected = selected;
+        self.audit_total_heights = total_heights;
+        self.mask.clear();
+        self.confirmed.clear();
+        self.remaining.clear();
+        self.pending_from.clear();
+        for q in self.inflight.iter_mut() {
+            q.clear();
+        }
+        self.next_batch = vec![0; self.peers.len()];
+        self.audit_cursor = vec![0; self.peers.len()];
+        self.pass_done.clear();
+        self.blocks_since_load = 0;
+        // Fresh re-salted partition across every live peer — recovery
+        // comes from every peer re-requesting (defence-style, P3-A4-12).
+        let audit_peers = self.audit_peers.clone();
+        let key = self.audit_key; // Copy — bind before the mutable call
+        self.reload_with_key(&audit_peers, &key)?;
+        // First window of the selection: up to MAX_INFLIGHT_BATCHES
+        // batches now; `maybe_release`'s audit walk tops the window up
+        // from `audit_cursor` (which MUST count these — otherwise the
+        // walk re-requests the same batches and their duplicate PMTs
+        // arrive after the pass is done and ban the peer on an inflight
+        // miss). Mirrors `begin_rescan`'s `next_batch` handoff.
+        let selected = self.audit_selected.clone();
+        let first = MAX_INFLIGHT_BATCHES.min(selected.len());
+        for &b in &selected[..first] {
+            for &i in &audit_peers {
+                self.request_batch(i, b)?;
+            }
+        }
+        for &i in &audit_peers {
+            self.audit_cursor[i] = first;
+        }
+        tlog!(
+            "TRACE audit batches={:?} total_heights={} peers={:?}",
+            self.audit_selected,
+            self.audit_total_heights,
+            self.audit_peers
+        );
+        Ok(())
+    }
+
+    /// The audit pass's verdicts (P4F-14, finding 023): every
+    /// stripped-proof holder is banned (24 h) — but only while the ban
+    /// keeps at least [`policy::MIN_SCAN_PEERS`] live peers: the scan
+    /// already completed, so a quorum-breaking catch warns instead of
+    /// banning (the ban is lost with the process either way; the
+    /// address book is the durable record, and 024 persists what we hold
+    /// here). Each catch's batch joins `rescan_batches` for the
+    /// post-ban rescan.
+    ///
+    /// Only STRIPPED proofs are caught: a txid the first answer's PMTs
+    /// never listed, delivered in the audit pass, and touching watched
+    /// material (recorded into `audit_catches` by `handle_tx`'s
+    /// adjudication). A txid the first answer LISTED but never delivered
+    /// is deliberately NOT a catch: a PMT lists everything the (bloom)
+    /// filter matches, including false positives that touch no watched
+    /// material, and a peer may honestly list a tx it cannot serve —
+    /// judging those would ban innocent peers on ordinary scans. The
+    /// legacy end-of-scan `withheld` record (the first answers'
+    /// listed-but-undelivered txids) stays untouched by the audit.
+    fn apply_audit_verdicts(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        let live = self.live_peers();
+        let mut holders: BTreeSet<usize> = self.audit_catches.iter().map(|&(h, _)| h).collect();
+        holders.retain(|h| live.contains(h));
+        // Quorum guard: ban only while every ban keeps the live set at
+        // or above MIN_SCAN_PEERS (bans are applied in order, so the
+        // final survivor count is the binding one).
+        let ban_ok = live.len().saturating_sub(holders.len()) >= policy::MIN_SCAN_PEERS;
+        for &h in &holders {
+            if ban_ok {
+                // Bad-data ban: the audit proved this peer's first answer
+                // stripped a match out of its PMT. `MalformedMessage` is
+                // the closest reason rl-p2p's enum offers — the PMT lied
+                // by omission (its four reasons predate the audit).
+                self.ban(h, BadData::MalformedMessage, sink)?;
+            } else {
+                sink.event(ScanEvent::Warning {
+                    message: format!(
+                        "audit: peer {h} withheld matches, but banning it would drop the scan below {} live peers — not banned",
+                        policy::MIN_SCAN_PEERS
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Record one audit catch: holder `h` withheld `txid` (batch `b`).
+    /// Warns once per txid; the holder joins the verdicts' ban set and
+    /// the batch the post-ban rescan.
+    fn note_audit_catch(
+        &mut self,
+        h: usize,
+        txid: Hash256,
+        batch: usize,
+        sink: &mut impl ScanSink,
+    ) {
+        if self.audit_catches.insert((h, txid)) {
+            self.rescan_batches.insert(batch);
+        }
+        if self.warned.insert(txid) {
+            sink.event(ScanEvent::Warning {
+                message: format!(
+                    "audit: peer {h} stripped a match out of its PMT (txid {txid}, batch {batch}) — the re-check under a re-salted split found it; the batch will be rescanned"
+                ),
+            });
+        }
+    }
+
+    /// The main pass's batch index of a height (batches are
+    /// `BATCH_SIZE` tall from `base_start`).
+    #[must_use]
+    fn main_batch_of(&self, height: u64) -> usize {
+        ((height - self.base_start) / BATCH_SIZE) as usize
+    }
+
+    /// The peer whose main-pass load held element `elem` (20-byte
+    /// hash160 or 36-byte outpoint wire bytes): its share position under
+    /// the main key, resolved against the snapshot of the main pass's
+    /// last load. Approximation: an element `filteradd`ed mid-scan
+    /// (P4-A2-3) may have been handed to a peer outside its share.
+    #[must_use]
+    fn main_holder(&self, elem: &[u8]) -> Option<usize> {
+        let n = self.audit_main_load_peers.len();
+        if n == 0 {
+            return None;
+        }
+        Some(self.audit_main_load_peers[policy::share_of(&self.partition_key, elem, n)])
     }
 
     /// Shared pass setup: point the scanner at `[lo ..= hi]`, reset the
@@ -1102,10 +1406,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// (phase 3) only the peers holding the defence load
     /// (`defence_peers` — every live peer at the pass's start); a peer
     /// that connected later holds no defence filter and confirms
-    /// nothing. In every other phase the live set.
+    /// nothing. In the audit (phase 4) the audit-load peers
+    /// (`audit_peers`, same shape). In every other phase the live set.
     fn defence_mask(&self) -> u8 {
         if self.phase == 3 {
             self.defence_peers.iter().fold(0u8, |m, &i| m | (1 << i))
+        } else if self.phase == 4 {
+            self.audit_peers.iter().fold(0u8, |m, &i| m | (1 << i))
         } else {
             self.live_mask()
         }
@@ -1177,16 +1484,33 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// random `nTweak`, P4-A2-3) and send each share's filter to `ids`.
     /// Resets the reload counter.
     fn reload(&mut self, ids: &[usize]) -> Result<(), ScanError> {
+        let key = self.partition_key; // Copy — bind before the mutable call
+        self.reload_with_key(ids, &key)
+    }
+
+    /// The key the CURRENT pass's loads use: the audit pass runs under
+    /// its re-salt (P4F-14, finding 023); every other pass under the
+    /// session's partition key.
+    fn pass_key(&self) -> &policy::PartitionKey {
+        if self.phase == 4 {
+            &self.audit_key
+        } else {
+            &self.partition_key
+        }
+    }
+
+    /// [`Self::reload`] under an explicit partition key.
+    fn reload_with_key(
+        &mut self,
+        ids: &[usize],
+        key: &policy::PartitionKey,
+    ) -> Result<(), ScanError> {
         // One reload *event* regardless of how many peers receive it
         // (the spec's cadence is global per scanned block).
         self.filter_loads += 1;
-        let load = policy::load(&self.watch, ids, &self.partition_key, &mut self.rng).map_err(
-            |e| match e {
-                policy::PolicyError::TooFewPeers { have, min } => {
-                    ScanError::TooFewPeers { have, min }
-                }
-            },
-        )?;
+        let load = policy::load(&self.watch, ids, key, &mut self.rng).map_err(|e| match e {
+            policy::PolicyError::TooFewPeers { have, min } => ScanError::TooFewPeers { have, min },
+        })?;
         self.last_load_peers = ids.to_vec();
         let filters = load.filters();
         for (k, &i) in ids.iter().enumerate() {
@@ -1274,8 +1598,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         survivors: &[usize],
         sink: &mut impl ScanSink,
     ) -> Result<(), ScanError> {
-        // Fresh partition across the survivors only.
-        self.reload(survivors)?;
+        // Fresh partition across the survivors only, under the CURRENT
+        // pass's key (the audit pass re-partitions its re-salt, not the
+        // session key).
+        let key = *self.pass_key(); // Copy — bind before the mutable call
+        self.reload_with_key(survivors, &key)?;
+        // The audit pass's holder set loses its dead peers.
+        if self.phase == 4 {
+            self.audit_peers.retain(|&i| survivors.contains(&i));
+        }
 
         // The dead peers' confirmation bits are void for every
         // unfinished height: their shares were re-partitioned into the
@@ -1323,22 +1654,25 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// it was asked for and only owes tx deliveries is not retired: the
     /// tx re-request path handles it.
     fn retire_dead(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
-        if self.phase == 3 {
-            // The defence is best-effort: a dead defence peer simply
+        if self.phase == 3 || self.phase == 4 {
+            // The defence/audit is best-effort: a dead pass peer simply
             // stops confirming. Its mask bits move to the surviving
-            // defence peers (a PMT from another partition still
+            // pass peers (a PMT from another partition still
             // verifies the same heights); when none survive, `step`'s
-            // quiet round abandons the defence — the main scan already
+            // quiet round abandons the pass — the main scan already
             // finished, and hardening must not stall it.
-            let deads: Vec<usize> = self
-                .defence_peers
+            let pass_peers = if self.phase == 3 {
+                &self.defence_peers
+            } else {
+                &self.audit_peers
+            };
+            let deads: Vec<usize> = pass_peers
                 .iter()
                 .copied()
                 .filter(|&i| self.banned[i].is_none() && self.peers[i].exhausted())
                 .collect();
             for &d in &deads {
-                let survivors: Vec<usize> = self
-                    .defence_peers
+                let survivors: Vec<usize> = pass_peers
                     .iter()
                     .copied()
                     .filter(|&i| i != d && self.banned[i].is_none() && !self.peers[i].exhausted())
@@ -1355,8 +1689,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     }
                 }
             }
-            self.defence_peers
-                .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            if self.phase == 3 {
+                self.defence_peers
+                    .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            } else {
+                self.audit_peers
+                    .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            }
             return Ok(());
         }
         let deads: Vec<usize> = (0..self.peers.len())
@@ -1416,8 +1755,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// defence peers as in the dead case.
     fn retire_stalled(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         let now = (self.clock)();
-        let stalled: Vec<usize> = if self.phase == 3 {
-            self.defence_peers
+        let stalled: Vec<usize> = if self.phase == 3 || self.phase == 4 {
+            let pass_peers = if self.phase == 3 {
+                &self.defence_peers
+            } else {
+                &self.audit_peers
+            };
+            pass_peers
                 .iter()
                 .copied()
                 .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
@@ -1434,17 +1778,21 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if stalled.is_empty() {
             return Ok(());
         }
-        if self.phase == 3 {
-            // The defence is best-effort: mirror the dead case — move
-            // each staller's mask bits to the surviving defence peers
+        if self.phase == 3 || self.phase == 4 {
+            // The defence/audit is best-effort: mirror the dead case —
+            // move each staller's mask bits to the surviving pass peers
             // (a PMT from another partition still verifies the same
-            // heights), drop it from the defence, and disconnect. When
-            // none survive, `step`'s quiet round abandons the defence —
+            // heights), drop it from the pass, and disconnect. When
+            // none survive, `step`'s quiet round abandons the pass —
             // the main scan already finished, and hardening must not
             // stall it.
+            let pass_peers = if self.phase == 3 {
+                &self.defence_peers
+            } else {
+                &self.audit_peers
+            };
             for &d in &stalled {
-                let survivors: Vec<usize> = self
-                    .defence_peers
+                let survivors: Vec<usize> = pass_peers
                     .iter()
                     .copied()
                     .filter(|&i| {
@@ -1458,7 +1806,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     break; // no one left to confirm: `step` abandons
                 }
                 tlog!(
-                    "TRACE stall-retire peer={d} stalled_s={} (defence)",
+                    "TRACE stall-retire peer={d} stalled_s={} (hardening pass)",
                     now.saturating_sub(self.last_advance[d])
                 );
                 self.peers[d].disconnect();
@@ -1471,8 +1819,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     }
                 }
             }
-            self.defence_peers
-                .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            if self.phase == 3 {
+                self.defence_peers
+                    .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            } else {
+                self.audit_peers
+                    .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            }
             return Ok(());
         }
         let survivors = self.live_peers();
@@ -1586,6 +1939,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
                 None => {
                     tlog!("TRACE pmt-new peer={p} height={height} txid={txid}");
+                    // New to THIS pass: in the audit pass the first
+                    // answer's PMTs never listed it — a stripped-proof
+                    // candidate, adjudicated when the full tx arrives.
+                    if self.phase == 4 {
+                        self.audit_new.insert(*txid);
+                    }
                     self.expected.insert(
                         *txid,
                         Expectation {
@@ -1701,6 +2060,28 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             || tx.inputs.iter().any(|i| {
                 self.watch.outpoints.contains(&i.prev_out) || self.minted.contains(&i.prev_out)
             });
+        // The watch elements this tx touches (wire bytes), computed
+        // before `tx` moves: the audit adjudication below attributes a
+        // withheld match to the MAIN pass's holder of each element
+        // (P4F-14, finding 023).
+        let audit_elems: Vec<Vec<u8>> = if touches_watch {
+            let mut elems = Vec::new();
+            for o in &tx.outputs {
+                if let Some(h) = p2pkh_hash160(&o.script)
+                    && self.watch.hash160s.contains(&h)
+                {
+                    elems.push(h.as_bytes().to_vec());
+                }
+            }
+            for i in &tx.inputs {
+                if self.watch.outpoints.contains(&i.prev_out) || self.minted.contains(&i.prev_out) {
+                    elems.push(outpoint_bytes(&i.prev_out).to_vec());
+                }
+            }
+            elems
+        } else {
+            Vec::new()
+        };
         sink.event(ScanEvent::Tx {
             tx,
             height,
@@ -1732,6 +2113,41 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             } else {
                 self.defence_fp += 1;
+            }
+        }
+        // Audit adjudication (P4F-14, finding 023, option 2): a tx
+        // delivered in the audit pass that the first answer's PMTs never
+        // listed is a stripped proof (`audit_new`) — judged by the full
+        // tx exactly as the defence judges its disagreements: a real
+        // catch only if it touches watched material (otherwise a bloom
+        // false positive, counted). The catch is attributed to the MAIN
+        // pass's holder of each touched element (the first answer's
+        // load), and its batch joins `rescan_batches` for the post-ban
+        // rescan. A txid the first answer LISTED but never delivered is
+        // deliberately NOT judged here: a PMT lists every filter match,
+        // including false positives the peer may honestly not serve (see
+        // `apply_audit_verdicts`).
+        if self.phase == 4 {
+            let mut listed_later = false;
+            self.audit_new.retain(|t| {
+                if *t == txid {
+                    listed_later = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if listed_later {
+                if touches_watch {
+                    let batch = self.main_batch_of(height);
+                    for elem in &audit_elems {
+                        if let Some(h) = self.main_holder(elem) {
+                            self.note_audit_catch(h, txid, batch, sink);
+                        }
+                    }
+                } else {
+                    self.audit_fp += 1;
+                }
             }
         }
         self.complete_if_done(height, sink);
@@ -1881,8 +2297,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             sink.event(ScanEvent::Progress { height });
         }
         self.blocks_since_load += 1;
-        // All heights of the CURRENT pass's range are scanned.
-        if self.pass_done.len() == (self.pass_end - self.start + 1) as usize {
+        // All heights of the CURRENT pass's range are scanned. The audit
+        // pass requests only its selected batches, so its target is their
+        // total height count, not the full range.
+        let target = if self.phase == 4 {
+            self.audit_total_heights
+        } else {
+            (self.pass_end - self.start + 1) as usize
+        };
+        if self.pass_done.len() == target {
             self.done = true;
         }
     }
@@ -1896,9 +2319,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     fn maybe_release(&mut self) -> Result<(), ScanError> {
         // In the defence phase the peers holding the defence load
         // receive further requests — a peer that connected mid-pass
-        // holds no defence filter and has no batches.
-        let active = if self.phase == 3 {
-            self.defence_peers
+        // holds no defence filter and has no batches. The audit phase
+        // does the same with its re-salted load.
+        let active = if self.phase == 3 || self.phase == 4 {
+            let pass_peers = if self.phase == 3 {
+                &self.defence_peers
+            } else {
+                &self.audit_peers
+            };
+            pass_peers
                 .iter()
                 .copied()
                 .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
@@ -1913,12 +2342,26 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
                 self.inflight[p].pop_front();
             }
-            while self.inflight[p].len() < MAX_INFLIGHT_BATCHES
-                && self.next_batch[p] < self.nbatches
-            {
-                let b = self.next_batch[p];
-                self.request_batch(p, b)?;
-                self.next_batch[p] = b + 1;
+            if self.phase == 4 {
+                // The audit requests ONLY its selected batches: walk the
+                // selection per peer instead of the sequential window
+                // (a sequential walk would re-request the 90% the audit
+                // deliberately skips).
+                while self.inflight[p].len() < MAX_INFLIGHT_BATCHES
+                    && self.audit_cursor[p] < self.audit_selected.len()
+                {
+                    let b = self.audit_selected[self.audit_cursor[p]];
+                    self.request_batch(p, b)?;
+                    self.audit_cursor[p] += 1;
+                }
+            } else {
+                while self.inflight[p].len() < MAX_INFLIGHT_BATCHES
+                    && self.next_batch[p] < self.nbatches
+                {
+                    let b = self.next_batch[p];
+                    self.request_batch(p, b)?;
+                    self.next_batch[p] = b + 1;
+                }
             }
         }
         if policy::reload_due(self.blocks_since_load, false) {
@@ -1933,6 +2376,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 let all = self.live_peers();
                 if all.len() >= policy::MIN_SCAN_PEERS {
                     self.reload(&all)?;
+                }
+            } else if self.phase == 4 {
+                // The audit re-loads under its re-salt.
+                if active.len() >= policy::MIN_SCAN_PEERS {
+                    let key = self.audit_key; // Copy — bind before the call
+                    self.reload_with_key(&active, &key)?;
                 }
             } else {
                 self.reload(&active)?;

@@ -245,7 +245,7 @@ impl<I> Share<I> {
 
 /// Wire bytes of an outpoint: 32-byte txid (stored order) + 4-byte LE vout —
 /// the exact layout `rl_primitives::tx::OutPoint::encode` writes (spec 04).
-fn outpoint_bytes(o: &OutPoint) -> [u8; 36] {
+pub(crate) fn outpoint_bytes(o: &OutPoint) -> [u8; 36] {
     let mut b = [0u8; 36];
     b[..32].copy_from_slice(o.txid.as_bytes());
     b[32..].copy_from_slice(&o.vout.to_le_bytes());
@@ -325,6 +325,54 @@ pub fn share_of(key: &PartitionKey, element: &[u8], n: usize) -> usize {
         digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
     ]);
     (v % n as u64) as usize
+}
+
+/// The audit pass's re-salt (P4F-14, finding 023, option 2):
+/// HMAC-SHA256(`key`, `"rl-spv-audit-v1"`) — derived from the session
+/// partition key, so the audit pass's split differs from the main
+/// pass's for the same elements (a match the first answer withheld
+/// surfaces in the re-check) while staying stable across sessions of
+/// the same wallet.
+#[must_use]
+pub fn audit_key(key: &PartitionKey) -> PartitionKey {
+    let mut engine = HmacEngine::<Sha256>::new(key);
+    HashEngine::input(&mut engine, b"rl-spv-audit-v1");
+    <Hmac<Sha256> as Hash>::from_engine(engine).to_byte_array()
+}
+
+/// The canonical rank of an endpoint under `key` (P4F-14, finding 022):
+/// HMAC-SHA256(`key`, `"rl-spv-ep-v1" ‖ endpoint`). The connected
+/// scan/mempool peers are ordered by this BEFORE partitioning, so a peer's
+/// share becomes a function of its **identity** (its endpoint), not of its
+/// slot position in a per-run randomly ordered connect list (F24 half-fixed:
+/// the split is keyed per element, but the element→position→peer mapping
+/// rotated on every connect, so a persistent peer collected every share
+/// across runs — coupon-collector, ≈ n·H(n) sessions for n peers).
+#[must_use]
+pub fn endpoint_rank(key: &PartitionKey, endpoint: &str) -> [u8; 32] {
+    let mut engine = HmacEngine::<Sha256>::new(key);
+    HashEngine::input(&mut engine, b"rl-spv-ep-v1");
+    HashEngine::input(&mut engine, endpoint.as_bytes());
+    <Hmac<Sha256> as Hash>::from_engine(engine).to_byte_array()
+}
+
+/// Sort `endpoints` into canonical order under `key` (P4F-14, finding
+/// 022): return the original indices sorted by [`endpoint_rank`]. The same
+/// SET of endpoints always maps to the same positions — a peer's share
+/// changes only when the peer set changes (a death re-partition, which
+/// PLAN §5.8 already accepts). The per-run shuffle that decides WHICH
+/// peers connect stays upstream of this; only the position mapping is
+/// canonicalised.
+#[must_use]
+pub fn canonical_order(key: &PartitionKey, endpoints: &[String]) -> Vec<usize> {
+    let ranks: Vec<([u8; 32], usize)> = endpoints
+        .iter()
+        .enumerate()
+        .map(|(i, ep)| (endpoint_rank(key, ep), i))
+        .collect();
+    let mut ranked = ranks;
+    ranked.sort();
+    ranked.into_iter().map(|(_, i)| i).collect()
 }
 
 /// Split `set`'s elements across the given scan peers (PLAN §5.8).
@@ -423,13 +471,18 @@ pub fn load<I: Clone, R: RandomSource>(
 
 /// The mempool filter split (PLAN §5.9, P3-B4-8): the shape of
 /// [`partition`] EXCEPT that with more than two peers every element lands
-/// on exactly TWO peers — element `i` on peers `i` and `i + 1`, mod the
-/// peer count — because a tx only counts as `Pending` once TWO independent
-/// relays have been seen (a §5.8 one-peer split can never satisfy that).
-/// With EXACTLY two peers the pair would be both peers — each filter
-/// holding the whole set — so each element instead lands on its single
-/// stable share (the same HMAC split as the scan load, P4-A2-3, Fable F26).
-/// Decoy padding and the fresh `nTweak` follow the scan load.
+/// on exactly TWO peers — the peer whose index is [`share_of`] of the
+/// element and its successor mod the peer count (P4F-14, finding 022: both
+/// positions derive from the element's HMAC, not from the element's index
+/// in the watch vector, so under the callers' canonical peer ordering a
+/// peer's relay pair is a function of its identity, stable across
+/// reconnects) — because a tx only counts as `Pending` once TWO
+/// independent relays have been seen (a §5.8 one-peer split can never
+/// satisfy that). With EXACTLY two peers the pair would be both peers —
+/// each filter holding the whole set — so each element instead lands on
+/// its single stable share (the same HMAC split as the scan load,
+/// P4-A2-3, Fable F26). Decoy padding and the fresh `nTweak` follow the
+/// scan load.
 pub fn mempool_load<R: RandomSource>(
     watch: &WatchSet,
     n: usize,
@@ -445,21 +498,24 @@ pub fn mempool_load<R: RandomSource>(
             decoys: Vec::new(),
         })
         .collect();
-    for (idx, h) in watch.hash160s.iter().enumerate() {
+    for h in &watch.hash160s {
         if n == 2 {
             shares[share_of(key, h.as_bytes(), n)].hash160s.push(*h);
         } else {
-            shares[idx % n].hash160s.push(*h);
-            shares[(idx + 1) % n].hash160s.push(*h);
+            let p = share_of(key, h.as_bytes(), n);
+            shares[p].hash160s.push(*h);
+            shares[(p + 1) % n].hash160s.push(*h);
         }
     }
-    for (idx, o) in watch.outpoints.iter().enumerate() {
+    for o in &watch.outpoints {
         if n == 2 {
             let bytes = outpoint_bytes(o);
             shares[share_of(key, &bytes, n)].outpoints.push(*o);
         } else {
-            shares[idx % n].outpoints.push(*o);
-            shares[(idx + 1) % n].outpoints.push(*o);
+            let bytes = outpoint_bytes(o);
+            let p = share_of(key, &bytes, n);
+            shares[p].outpoints.push(*o);
+            shares[(p + 1) % n].outpoints.push(*o);
         }
     }
     // Common element count = the fullest share's real elements, raised to

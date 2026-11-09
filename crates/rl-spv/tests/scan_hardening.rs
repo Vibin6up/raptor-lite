@@ -67,6 +67,7 @@ fn make_tx(seed: u32) -> RawTx {
     }
 }
 
+#[derive(Clone)]
 struct Block {
     header: BlockHeader,
     txs: Vec<RawTx>,
@@ -280,7 +281,9 @@ impl ScanPeer for FilterPeer {
 /// scan's partition) it lists `withheld` in its PMTs but never delivers
 /// the tx — its node answered the `getdata` with a stale filter view.
 /// From the second load onward (defence and later) it delivers
-/// normally, so the defence's fresh partition surfaces the tx.
+/// normally, so the defence's fresh partition surfaces the tx. (The
+/// finding-023 attacker is different: it strips the match out of the
+/// PMT itself — see [`StripPeer`].)
 struct WithholdPeer {
     inner: FilterPeer,
     gen_count: u8,
@@ -351,6 +354,93 @@ impl ScanPeer for WithholdPeer {
     }
 }
 
+/// A [`FilterPeer`] that models the finding-023 stripper: whenever its
+/// held filter matches `stripped`, its PMT **omits** the txid entirely —
+/// the match is stripped out of the proof, so the scanner never learns
+/// the peer saw it, and the tx is never delivered by this peer in any
+/// generation (main, defence, audit or rescan). A partial merkle proof
+/// with the match bit off is still a *valid* proof for the same stored
+/// root, so the scanner cannot reject the PMT on shape grounds — only
+/// the re-salted re-check can surface the match (on a peer whose share
+/// now holds the element).
+struct StripPeer {
+    log: Arc<Mutex<PeerLog>>,
+    chain: Vec<Block>,
+    filter: Option<BloomFilter>,
+    queue: VecDeque<ScanMessage>,
+    stripped: Hash256,
+}
+
+impl StripPeer {
+    fn new(chain: Vec<Block>, stripped: Hash256) -> (Self, Arc<Mutex<PeerLog>>) {
+        let log = Arc::new(Mutex::new(PeerLog::default()));
+        (
+            Self {
+                log: log.clone(),
+                chain,
+                filter: None,
+                queue: VecDeque::new(),
+                stripped,
+            },
+            log,
+        )
+    }
+}
+
+impl ScanPeer for StripPeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().filters.push(filter.to_bytes());
+        self.filter = Some(filter.clone());
+        Ok(())
+    }
+
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested.push(heights.to_vec());
+        let stripped = self.stripped;
+        for &h in heights {
+            let block = &self.chain[h as usize];
+            // Match against the held filter, then strip the attacker's
+            // target out of the matched set: the PMT's mask bit stays
+            // 0, so the proof is valid but silent about the match.
+            let matched: Vec<usize> = match &self.filter {
+                Some(f) => block
+                    .txs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tx)| filter_matches(f, tx))
+                    .filter(|(i, _)| block.txs[*i].txid() != stripped)
+                    .map(|(i, _)| i)
+                    .collect(),
+                None => Vec::new(),
+            };
+            self.queue
+                .push_back(ScanMessage::MerkleBlock(merkleblock(block, &matched)));
+            for i in &matched {
+                self.queue.push_back(ScanMessage::Tx(block.txs[*i].clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested_txs.push(txids.to_vec());
+        Ok(())
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().added.extend_from_slice(items);
+        Ok(())
+    }
+
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.queue.pop_front()
+    }
+
+    fn exhausted(&self) -> bool {
+        false
+    }
+}
+
 // --------------------------------------------------------------------
 // Tests
 // --------------------------------------------------------------------
@@ -365,6 +455,21 @@ fn special_tx() -> RawTx {
         outputs: vec![TxOut {
             value: 1_000_000_000,
             script: p2pkh_script(&[9u8; 20]),
+        }],
+        nlocktime: 555,
+        extra_payload: Vec::new(),
+    }
+}
+
+/// A special tx paying `h160` (distinct nlocktime ⇒ distinct txid).
+fn special_tx_for(h160: &[u8; 20]) -> RawTx {
+    RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: vec![TxOut {
+            value: 1_000_000_000,
+            script: p2pkh_script(h160),
         }],
         nlocktime: 555,
         extra_payload: Vec::new(),
@@ -558,19 +663,25 @@ fn disagreement_warns_and_triggers_extra_pass() {
 
     // Load/request accounting (P3-A4-12 topology): every live peer
     // re-requests the window — the whole chain here — in the defence,
-    // and the disagreement queues ONE more pass of the same kind.
-    // Three loads and three batch requests per peer: pass 1, the
-    // defence, the extra pass; every load a fresh partition + tweak.
+    // the disagreement queues ONE more pass of the same kind, and the
+    // audit re-check re-requests a random 10 % of the main pass's
+    // batches (the single batch here, P4F-14) — four loads and four
+    // batch requests per peer: pass 1, the defence, the extra pass,
+    // the audit; every load a fresh partition + tweak.
     for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
         let g = log.lock().unwrap();
-        assert_eq!(g.filters.len(), 3, "{name}: pass 1 + defence + extra pass");
+        assert_eq!(
+            g.filters.len(),
+            4,
+            "{name}: pass 1 + defence + extra pass + audit"
+        );
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "{name}: every load a fresh tweak");
         }
         assert_eq!(
             g.requested.len(),
-            3,
-            "{name}: pass 1 + defence window + extra pass window"
+            4,
+            "{name}: pass 1 + defence window + extra pass window + audit batch"
         );
         assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
         assert_eq!(
@@ -579,6 +690,11 @@ fn disagreement_warns_and_triggers_extra_pass() {
             "{name}: the whole chain is inside the 2000-block window"
         );
         assert_eq!(g.requested[2], (0..8).collect::<Vec<_>>());
+        assert_eq!(
+            g.requested[3],
+            (0..8).collect::<Vec<_>>(),
+            "{name}: the audit re-checks the main pass's one batch"
+        );
     }
 
     // Delivering the special tx minted its outpoint (it pays a watched
@@ -606,6 +722,219 @@ fn disagreement_warns_and_triggers_extra_pass() {
         1,
         "the minted outpoint must reach exactly one peer, got {got:?}"
     );
+}
+
+/// P4F-14 (finding 023, option 2): a peer that withholds a match
+/// OUTSIDE the defence window is caught by the random audit re-check.
+/// Here the withhold is a STRIPPED PMT: a valid proof that simply
+/// never lists the match, so the scanner cannot tell from the main
+/// pass — and the defence re-requests only the last 2,000 blocks, so
+/// on a 2,100-block chain a match at height 0 is never re-requested at
+/// all. Only the audit's 10 % batch re-check (floor one) can surface
+/// it.
+///
+/// The special tx at height 0 pays the watched element `[8u8; 20]`,
+/// whose share under the MAIN key sits on peer 0 (probe-verified in
+/// `audit_catch_seed_probe`); peer 0 is a [`StripPeer`] — its PMT
+/// omits the txid in every generation, and it never delivers it. The
+/// audit's re-salt moves the element's share to an honest peer, whose
+/// PMT lists and delivers the tx: a txid the first answer's PMTs never
+/// listed is a stripped proof, which is a catch. The verdict bans the
+/// main-pass holder (quorum-guarded: 3 live − 1 ban keeps 2 ≥
+/// MIN_SCAN_PEERS) and rescans the caught batch under the post-ban
+/// load.
+#[test]
+fn audit_catches_a_withhold_outside_the_defence_window() {
+    // Pinned by `audit_catch_seed_probe` (the audit's 10 % draw must
+    // pick batch 0 for the catch to be observable).
+    // Pinned by `audit_catch_seed_probe` (the audit's 10 % draw must
+    // pick batch 0 for the catch to be observable; 21 of the first 61
+    // seeds do — seed 2 is the first).
+    const SEED: u64 = 2;
+    // Main-key holder of the element: peer 0. Audit-key holder: peer 1.
+    const ELEM: [u8; 20] = [8u8; 20];
+    let n: u64 = 2100;
+    let special = special_tx_for(&ELEM);
+    let special_id = special.txid();
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); n as usize];
+    extras[0].push(special.clone());
+    let watch = WatchSet {
+        hash160s: vec![Hash160::from_stored(ELEM)],
+        outpoints: Vec::new(),
+    };
+
+    // Peer 0 (the main-pass holder of `ELEM`) strips the match out of
+    // its PMTs; the other two peers are honest.
+    let chain = chain_with_extras(n, &extras);
+    let (a, alog) = StripPeer::new(chain.clone(), special_id);
+    let (b, blog) = FilterPeer::new(chain.clone());
+    let (c, clog) = FilterPeer::new(chain.clone());
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&chain),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(SEED),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    let events = &sink.0;
+
+    // The re-check caught exactly one strip: one "stripped a match"
+    // warning — and the scan delivered the tx exactly once, at its own
+    // height, by the honest peer whose audit split holds the element
+    // (no other tx of the chain matches the filters).
+    let catches = events
+        .iter()
+        .filter(|ev| {
+            matches!(ev, ScanEvent::Warning { message }
+                if message.contains("stripped a match"))
+        })
+        .count();
+    assert_eq!(catches, 1, "exactly one audit catch");
+    let delivered: Vec<(Hash256, u64)> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Tx { tx, height, .. } => Some((tx.txid(), *height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        delivered,
+        vec![(special_id, 0)],
+        "the stripped tx is delivered exactly once, at its height"
+    );
+
+    // One banned peer — the stripper, i.e. the element's main-pass
+    // holder — and the ban survives the quorum guard (3 live − 1 ban
+    // ≥ MIN_SCAN_PEERS).
+    let bans: Vec<_> = scanner.bans().collect();
+    assert_eq!(bans.len(), 1, "one banned peer: {bans:?}");
+    let pos = bans[0].0;
+    let holder = rl_spv::bloom::policy::share_of(&PART_KEY, &ELEM, 3);
+    assert_eq!(
+        pos, holder,
+        "the banned peer is the element's main-pass holder"
+    );
+
+    // The caught batch (the first 500 heights) was requested twice by
+    // the banned peer (main pass + audit) and a third time by the two
+    // survivors (the post-ban rescan re-scans it under the main key).
+    let b0: Vec<u64> = (0..500).collect();
+    for (i, (name, log)) in [("a", &alog), ("b", &blog), ("c", &clog)]
+        .into_iter()
+        .enumerate()
+    {
+        let g = log.lock().unwrap();
+        let n0 = g.requested.iter().filter(|r| **r == b0).count();
+        if i == pos {
+            assert_eq!(
+                n0, 2,
+                "{name}: the banned peer served the batch in the main pass and the audit, then dropped"
+            );
+        } else {
+            assert_eq!(n0, 3, "{name}: main + audit + the post-ban rescan");
+        }
+    }
+
+    // The scan itself is clean: every height reported once, Done once.
+    let progressed: BTreeSet<u64> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progressed.len(), n as usize, "every height reported once");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, ScanEvent::Done))
+            .count(),
+        1,
+        "Done fires exactly once"
+    );
+}
+
+/// Pins the seed for `audit_catches_a_withhold_outside_the_defence_window`:
+/// with a 2,100-block chain the audit draws ONE of the five main-pass
+/// batches (10 %, floor one), so the catch is observable only when the
+/// draw picks batch 0 — the stripped match's batch. It also pins the
+/// split: the element's main-key holder must sit on the stripper while
+/// the audit's re-salt moves it to an honest peer, so the catch is
+/// deliverable.
+#[test]
+fn audit_catch_seed_probe() {
+    let elem = [8u8; 20];
+    let ak = rl_spv::bloom::policy::audit_key(&PART_KEY);
+    let main_h = rl_spv::bloom::policy::share_of(&PART_KEY, &elem, 3);
+    let audit_h = rl_spv::bloom::policy::share_of(&ak, &elem, 3);
+    assert_eq!(main_h, 0, "the stripper must be the main-key holder");
+    assert_ne!(
+        main_h, audit_h,
+        "the audit re-salt must move the element off the stripper"
+    );
+    // The pinned seed must fire.
+    // The pinned seed must fire: it lands the audit's 10 % draw on
+    // batch 0, without which the catch in the test above could not fire.
+    assert!(
+        audit_catch_fires(2),
+        "seed 2 no longer lands the audit's 10 % draw on batch 0"
+    );
+    // Survey the first 61 seeds for the report (and as a guard that the
+    // draw keeps moving: 21 of them pick batch 0).
+    let mut hits = Vec::new();
+    for seed in 0..=60u64 {
+        if audit_catch_fires(seed) {
+            hits.push(seed);
+        }
+    }
+    println!("seeds whose audit draw picks batch 0: {hits:?}");
+}
+
+/// The `audit_catches_a_withhold_outside_the_defence_window` scenario
+/// for one seed: true iff the re-check fires its catch warning.
+fn audit_catch_fires(seed: u64) -> bool {
+    let n: u64 = 2100;
+    let elem = [8u8; 20];
+    let special = special_tx_for(&elem);
+    let special_id = special.txid();
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); n as usize];
+    extras[0].push(special);
+    let watch = WatchSet {
+        hash160s: vec![Hash160::from_stored(elem)],
+        outpoints: Vec::new(),
+    };
+    let holder = rl_spv::bloom::policy::share_of(&PART_KEY, &elem, 3);
+    let chain = chain_with_extras(n, &extras);
+    let peers: Vec<Box<dyn rl_spv::scan::ScanPeer>> = (0..3)
+        .map(|i| -> Box<dyn rl_spv::scan::ScanPeer> {
+            if i == holder {
+                Box::new(StripPeer::new(chain.clone(), special_id).0)
+            } else {
+                Box::new(FilterPeer::new(chain.clone()).0)
+            }
+        })
+        .collect();
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&chain),
+        peers,
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(seed),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    sink.0.iter().any(|ev| {
+        matches!(ev, ScanEvent::Warning { message }
+            if message.contains("stripped a match"))
+    })
 }
 
 /// §5.8 partition invariant (P3-A4-12): partitioning exists so that no
@@ -671,8 +1000,9 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
     let mut sink = VecSink::default();
     scanner.run(&mut sink).unwrap();
 
-    // The withheld special tx drove the defence and its one extra pass:
-    // one warning, one delivery, three loads per peer.
+    // The withheld special tx drove the defence and its one extra pass,
+    // and the audit re-checked a random 10 % of the main pass's batches
+    // (P4F-14): one warning, one delivery, four loads per peer.
     let events = &sink.0;
     assert_eq!(
         events
@@ -684,7 +1014,7 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
     );
     let logs = [("a", &alog), ("b", &blog), ("c", &clog)];
     for (name, log) in &logs {
-        assert_eq!(log.lock().unwrap().filters.len(), 3, "{name}: 3 loads");
+        assert_eq!(log.lock().unwrap().filters.len(), 4, "{name}: 4 loads");
     }
 
     // Every real element: the eight hash160s plus every filteradd item the
@@ -853,11 +1183,17 @@ fn defence_false_positive_is_counted_not_warned() {
     // watched material — nothing is queued. Every peer: initial load +
     // one defence load (P3-A4-12 — the whole live set reloads), one
     // pass-1 batch + one defence batch (the whole chain is inside the
-    // 2000-block window).
+    // 2000-block window), plus the audit re-check's re-request of a
+    // random 10 % of the main pass's batches (the single batch here,
+    // P4F-14).
     for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
         let g = log.lock().unwrap();
-        assert_eq!(g.requested.len(), 2, "{name}: pass 1 + defence window");
-        assert_eq!(g.filters.len(), 2, "{name}: initial + defence");
+        assert_eq!(
+            g.requested.len(),
+            3,
+            "{name}: pass 1 + defence window + audit batch"
+        );
+        assert_eq!(g.filters.len(), 3, "{name}: initial + defence + audit");
     }
 
     // The scan still covers every height exactly once and finishes.
@@ -937,11 +1273,11 @@ fn growth_filteradd_and_rescan() {
 
     // The growth element went by filteradd to the ONE peer whose share
     // holds it (P4-A2-3, Fable F25), and every peer reloaded after the
-    // initial load: once more for the growth rescan and once more for
-    // the defence (P3-A4-12 — every live peer reloads) → three loads
-    // apiece.
+    // initial load: once more for the growth rescan, once more for the
+    // defence (P3-A4-12 — every live peer reloads), and once more for
+    // the audit re-check (P4F-14) → four loads apiece.
     let mut got: Vec<&str> = Vec::new();
-    for (name, log, loads) in [("a", &alog, 3usize), ("b", &blog, 3), ("c", &clog, 3)] {
+    for (name, log, loads) in [("a", &alog, 4usize), ("b", &blog, 4), ("c", &clog, 4)] {
         let g = log.lock().unwrap();
         if let [elem] = g.added.as_slice() {
             assert_eq!(elem, &[4u8; 20], "{name}: the new element");
@@ -958,10 +1294,14 @@ fn growth_filteradd_and_rescan() {
         "the growth element must reach exactly one peer, got {got:?}"
     );
     // Requested: pass 1 (all) → growth rescan 0..7 (all) → defence
-    // (all, P3-A4-12).
+    // (all, P3-A4-12) → audit re-check (the single batch here, P4F-14).
     for (name, log) in [("a", &alog), ("b", &blog), ("c", &clog)] {
         let g = log.lock().unwrap();
-        assert_eq!(g.requested.len(), 3, "{name}: pass 1 + growth + defence");
+        assert_eq!(
+            g.requested.len(),
+            4,
+            "{name}: pass 1 + growth + defence + audit"
+        );
         assert_eq!(g.requested[0], (0..8).collect::<Vec<_>>());
         assert_eq!(
             g.requested[1],
@@ -969,13 +1309,19 @@ fn growth_filteradd_and_rescan() {
             "{name}: the growth re-scans everything requested so far"
         );
         assert_eq!(g.requested[2], (0..8).collect::<Vec<_>>());
+        assert_eq!(
+            g.requested[3],
+            (0..8).collect::<Vec<_>>(),
+            "{name}: the audit re-checks the main pass's one batch"
+        );
     }
 }
 
 /// §5.8 reload cadence: on a long scan the filters reload with a fresh
 /// `nTweak` every 500 scanned blocks; the defence re-requests the
-/// trailing window from **every** live peer (P3-A4-12) — six loads each
-/// and six batch requests each (3 pass 1 + 3 defence) on a 1,100-block
+/// trailing window from **every** live peer (P3-A4-12) — seven loads
+/// each (3 pass 1 + 3 defence + 1 audit) and seven batch requests each
+/// (3 pass 1 + 3 defence + 1 audit re-check batch) on a 1,100-block
 /// chain, where the window covers the whole chain.
 #[test]
 fn reload_cadence_every_500_blocks() {
@@ -1030,13 +1376,14 @@ fn reload_cadence_every_500_blocks() {
     // Loads (P3-A4-12): pass 1 gives each peer initial + two periodic
     // 500-block reloads; the defence re-requests the window from every
     // live peer, so its initial load also lands on both peers, plus two
-    // more periodic reloads across its 1,100-block scan → six each.
+    // more periodic reloads across its 1,100-block scan → six each —
+    // and the audit re-check's load makes seven (P4F-14).
     for (name, log) in [("a", &alog), ("b", &blog)] {
         let g = log.lock().unwrap();
         assert_eq!(
             g.filters.len(),
-            6,
-            "{name}: 3 pass-1 loads + 3 defence loads"
+            7,
+            "{name}: 3 pass-1 loads + 3 defence loads + 1 audit load"
         );
         for w in g.filters.windows(2) {
             assert_ne!(w[0], w[1], "{name}: every load a fresh tweak");
@@ -1044,13 +1391,20 @@ fn reload_cadence_every_500_blocks() {
     }
     // Pass 1 requests three batches per peer (500/500/100); the defence
     // re-requests the same three from every peer (the window is 2,000
-    // blocks, wider than the chain).
+    // blocks, wider than the chain); the audit re-check re-requests ONE
+    // random main-pass batch (10 % floor one) from every peer
+    // (P4F-14) — which one the seeded RNG draws is part of the audit's
+    // privacy property, so assert membership, not identity.
     let b500: Vec<u64> = (0..500).collect();
     let b500b: Vec<u64> = (500..1000).collect();
     let btail: Vec<u64> = (1000..1100).collect();
     for (name, log) in [("a", &alog), ("b", &blog)] {
         let g = log.lock().unwrap();
-        assert_eq!(g.requested.len(), 6, "{name}: pass 1 + defence batches");
+        assert_eq!(
+            g.requested.len(),
+            7,
+            "{name}: pass 1 + defence batches + audit batch"
+        );
         assert_eq!(g.requested[0], b500);
         assert_eq!(g.requested[1], b500b);
         assert_eq!(g.requested[2], btail);
@@ -1060,5 +1414,10 @@ fn reload_cadence_every_500_blocks() {
         );
         assert_eq!(g.requested[4], b500b);
         assert_eq!(g.requested[5], btail);
+        assert!(
+            [b500.clone(), b500b.clone(), btail.clone()].contains(&g.requested[6]),
+            "{name}: the audit re-checks one of the main pass's batches: {:?}",
+            g.requested[6]
+        );
     }
 }
