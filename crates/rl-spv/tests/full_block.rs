@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use rl_p2p::peer::transport::Endpoint;
+use rl_p2p::peer::transport::{Endpoint, Proxy};
 use rl_primitives::address::Address;
 use rl_primitives::block::{Block, BlockHeader, verify_full_block};
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
@@ -548,13 +548,14 @@ fn full_block_proves_a_future_the_filter_hides() {
 
     // --- Phase A: the filtered block the wallet actually receives -------
     let ep = Endpoint::new("127.0.0.1", node.p2p_port);
-    let headers_vec = match fetch_headers(PARAMS.magic, ep.clone(), PARAMS.genesis_hash) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("SKIP full_block_proves_a_future_the_filter_hides: fetch_headers: {e}");
-            return;
-        }
-    };
+    let headers_vec =
+        match fetch_headers(PARAMS.magic, ep.clone(), PARAMS.genesis_hash, Proxy::None) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("SKIP full_block_proves_a_future_the_filter_hides: fetch_headers: {e}");
+                return;
+            }
+        };
     let mut store = MemoryHeaders::new();
     for h in &headers_vec {
         store.push(*h);

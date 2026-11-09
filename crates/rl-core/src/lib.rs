@@ -38,6 +38,13 @@ pub use crate::spv::set_spv_side;
 /// endpoint list means the embedded mainnet seeds.
 pub use crate::live::wire_live_side;
 
+/// A `socks5://host:port` URL (`CoreConfig.socks5`, P4F-8 CLI shape) as a
+/// resolved proxy address for the P2P side (P4F-12). The CLI resolves
+/// `--socks5` once at start and hands the address to the broadcaster
+/// (`P2pBroadcaster::with_socks5`); `wire_live_side` re-reads it from the
+/// runtime for the live side.
+pub use crate::live::socks5_addr;
+
 /// Built-in seed endpoints for `chain` (mainnet: the committed
 /// `seeds/mainnet.json`, 10226 entries only; other chains: none) — the
 /// same list [`wire_live_side`] dials when given an empty list. The CLI

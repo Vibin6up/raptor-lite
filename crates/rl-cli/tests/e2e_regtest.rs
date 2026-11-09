@@ -619,7 +619,7 @@ fn collect_chain_sqlite(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>
 }
 
 // ---------------------------------------------------------------------------
-// the four scenarios
+// the six scenarios
 
 fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
     println!("[scenario 1] full mode: receive → instant → confirmed → final (chainlock)");
@@ -1106,10 +1106,262 @@ fn parse_fund(out: &str) -> (String, bool) {
     (txid, locked)
 }
 
+/// The uncompressed WIF and its P2PKH address for the deterministic
+/// 0x43×32 key (test-vectors/dumpwallet/legacy_wif.txt carries the same
+/// key's MAINNET forms: WIF `KyUT…pkW`, addr
+/// `RDwVL9GMJBKofJM4sA7T8aMwRnd3seDzBC`). The regtest constants are
+/// pinned against rl-primitives' own prefixes in
+/// `imported::tests::uncompressed_wif_gets_its_own_address`.
+const UNCOMPRESSED_WIF: &str = "926YJLcfX4bErvTz4TJSZspq4G6umdKc6WnV2W8866KsQGgTj8n";
+const UNCOMPRESSED_ADDR: &str = "yWqxMEQoxxeQUUpm2UiDuepa8XKNskzutx";
+
+/// The pinned P2-B2 node capture's `dumpwallet` section
+/// (`test-vectors/keys/regtest_derivation.json`): its master keys are
+/// regtest-tagged (`tprv…`/`tpub…`) and carry the full HD block
+/// (mnemonic → seed → xprv → xpub → counters) that a mixed-wallet
+/// restore needs. Read at runtime so no key material appears in this
+/// source (secret_scan), mirroring `rl-core/tests/send.rs`.
+fn regtest_hd_section() -> Value {
+    let v: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("test-vectors/keys/regtest_derivation.json"))
+            .unwrap_or_else(|e| panic!("read regtest_derivation.json: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("parse regtest_derivation.json: {e}"));
+    v.get("dumpwallet")
+        .cloned()
+        .unwrap_or_else(|| panic!("regtest_derivation.json has no dumpwallet section"))
+}
+
+/// P4F-4: a WIF imported WITHOUT the compression flag (33-byte payload)
+/// must live on its UNCOMPRESSED (65-byte 0x04) P2PKH address — Core's
+/// pre-HD wallets pay there — and `sweep` must spend that coin with the
+/// uncompressed form (a 65-byte key push, 180 B input) into a fresh HD
+/// address. Regression shape of finding 028: if the wallet computed the
+/// compressed address for the imported key, the funded coin on
+/// `UNCOMPRESSED_ADDR` is invisible — no balance, no sweep coin.
+fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &str) {
+    println!("[scenario 6] uncompressed WIF → own address → sync sees the coin → sweep");
+    // A MIXED wallet in its own data dir: the HD account (the sweep
+    // target) from the pinned regtest capture's full HD block, the
+    // imported uncompressed key from the WIF line — `restore --file` is
+    // the only path that builds one (v0: one wallet per data dir, so it
+    // cannot be layered onto this run's `create` wallet).
+    let w6 = format!("{dir}/w6");
+    std::fs::create_dir_all(&w6).expect("w6 data dir");
+    let hd = regtest_hd_section();
+    let mnemonic = hd["mnemonic_line"].as_str().expect("mnemonic_line");
+    let passphrase = hd["mnemonic_passphrase_line"].as_str().unwrap_or("");
+    let seed = hd["hd_seed_line"].as_str().expect("hd_seed_line");
+    let xprv = hd["xprv_master"].as_str().expect("xprv_master");
+    let xpub = hd["xpub_master"].as_str().expect("xpub_master");
+    // The dump's chain-counter lines are metadata — how many addresses
+    // the SOURCE wallet had generated (the capture says 1005/1004). This
+    // e2e writes 1/1 on purpose: the sweep target is the first
+    // unallocated HD index (the restored counter itself, send.rs sweep
+    // step 5), and the v0 SPV watches only the gap window
+    // `0..max(50, max_used + 50)` (spec 13; rl-wallet `keys/gap.rs`) —
+    // the gap policy starts fresh every process (`wallet_runtime.rs`
+    // `GapPolicy::new()`, never seeded from the restored counter), so a
+    // counter of 1005 puts the target at index 1005, OUTSIDE the window:
+    // the wallet syncs the tip but never sees the swept coin (the row
+    // stays Pending; verified on the live harness). A restored wallet
+    // watching up to its counter is a follow-up (flagged on the card);
+    // the pinned capture's KEYS (mnemonic/seed/xprv/xpub) are used
+    // untouched — only the counter lines are small.
+    let (ext, inten): (u64, u64) = (1, 1);
+    let dump = format!(
+        "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
+         # * Created on 2026-10-29T16:15:15Z\n\
+         # * Best block at time of backup was 0 (b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0),\n\
+         #   mined on 2021-02-26T20:00:00Z\n\
+         \n\
+         # mnemonic: {mnemonic}\n\
+         # mnemonic passphrase: {passphrase}\n\
+         \n\
+         # HD seed: {seed}\n\
+         \n\
+         # extended private masterkey: {xprv}\n\
+         # extended public masterkey: {xpub}\n\
+         \n\
+         # external chain counter: {ext}\n\
+         # internal chain counter: {inten}\n\
+         \n\
+         {UNCOMPRESSED_WIF} 2026-10-29T16:15:15Z reserve=1 # addr={UNCOMPRESSED_ADDR}\n\
+         \n\
+         # End of dump\n"
+    );
+    std::fs::write(format!("{w6}/dump.txt"), dump).expect("dump file");
+    let out = cli(&[
+        "restore",
+        "--data-dir",
+        &w6,
+        "--network",
+        "regtest",
+        "--password",
+        PASSWORD,
+        "--file",
+        &format!("{w6}/dump.txt"),
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "restore (mnemonic + uncompressed WIF) failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
+
+    // Inherited balance: repeated scenario-6 runs share the pinned
+    // addresses on one harness chain, so an earlier run's swept coin may
+    // already sit confirmed on a low HD index (the sweep target chain)
+    // that this wallet watches. A fresh harness starts at 0; everything
+    // below is asserted RELATIVE to what the first sync sees, before
+    // this run funds anything.
+    sync(&w6, endpoints);
+    let inherited = confirmed_sats(&w6);
+    eprintln!("[scenario 6] inherited confirmed balance before funding: {inherited} sats");
+
+    // Fund the UNCOMPRESSED form's address. If the wallet still mapped
+    // the key to its compressed form, the coin lands on an address the
+    // wallet does not know and every balance below reads 0.
+    settle();
+    let out = xtask_ok(&["fund", UNCOMPRESSED_ADDR, FUND_RTM]);
+    let (txid, locked) = parse_fund(&out);
+    let locked = if locked {
+        true
+    } else {
+        // Full mode: give the lock the scenario 1 bounded fallback (the
+        // pending DKG may complete only now). A mainnet-mode run never
+        // locks — the fund tx then rides the 600 s age path, like
+        // scenario 2.
+        eprintln!(
+            "[scenario 6] fund reported instantlock=false (txid={txid}); \
+            settling and waiting up to 120 s for the lock"
+        );
+        settle();
+        wait_fund_lock(nodes, &txid, 120)
+    };
+
+    // Sync sees the coin: the wallet owns UNCOMPRESSED_ADDR. In full
+    // mode the IS-locked fund tx reads "instant" before its mine
+    // (scenario 1's shape); a mainnet-mode run reads "pending".
+    sync(&w6, endpoints);
+    let fund_state = row_status(&w6, &txid);
+    assert!(
+        matches!(fund_state.as_str(), "instant" | "pending"),
+        "the fund tx must be in history as instant/pending after the first sync (finding 028 regression: a compressed-form address would not own the coin): got '{fund_state}'"
+    );
+    assert_eq!(
+        row_for(&w6, &txid)["net_sats"].as_i64().unwrap_or(0),
+        1_000_000_000,
+        "10 RTM credit on the uncompressed form's address"
+    );
+    if locked {
+        // Instant finality: an IS-locked fund tx reads confirmed before
+        // its mine (scenario 1's shape) — instant lock is the guarantee.
+        assert_eq!(
+            confirmed_sats(&w6),
+            inherited + 1_000_000_000,
+            "IS-locked ⇒ the 10 RTM already reads confirmed before the mine (plus the inherited balance)"
+        );
+    } else {
+        assert_eq!(
+            confirmed_sats(&w6),
+            inherited,
+            "pending ⇒ only the inherited balance is confirmed"
+        );
+    }
+    if !locked {
+        // No IS lock (mainnet mode): age past the 600 s rule so the
+        // mine-tx verb's age path carries the fund tx (scenario 2).
+        mocktime(700);
+    }
+    mine_tx(&[&txid]);
+    sync(&w6, endpoints);
+    assert_eq!(row_status(&w6, &txid), "confirmed");
+    wait_tip_chainlocked(&w6, endpoints);
+    sync(&w6, endpoints);
+    assert_eq!(row_status(&w6, &txid), "final", "chainlocked tip ⇒ final");
+
+    // Sweep it: draft → confirm → broadcast, into a fresh HD address.
+    let out = cli(&[
+        "sweep",
+        "--yes",
+        "--password",
+        PASSWORD,
+        "--data-dir",
+        &w6,
+        "--network",
+        "regtest",
+        "--connect",
+        endpoints,
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "sweep failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_stdout(&out);
+    assert_eq!(v.get("confirmed"), Some(&Value::Bool(true)), "{v}");
+    let stx = v["txid"]
+        .as_str()
+        .expect("sweep json carries the txid: {v}")
+        .to_string();
+    let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
+    // The draft spends exactly the coin on the uncompressed form: the
+    // input is a P2PKH over the 65-byte form's hash160, and the output
+    // goes to the HD account — NOT the imported key's own address.
+    let in_script = v["draft"]["inputs"][0]["script_hex"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        in_script.starts_with("76a914"),
+        "sweep input must be the P2PKH on UNCOMPRESSED_ADDR: {in_script}"
+    );
+    let to_addr = v["draft"]["outputs"][0]["address"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_ne!(
+        to_addr, UNCOMPRESSED_ADDR,
+        "the sweep output must go to the HD account, not back to the imported key"
+    );
+
+    // Mine the sweep and check the MINED shape. The P2PKH scriptSig is
+    // `<sig> <pubkey>`: a DER sig push FIRST, then the key push. For the
+    // uncompressed form the key push is `41 04 …` (65 bytes, 0x04
+    // prefix) — the direct proof the uncompressed form was spent, not
+    // the compressed twin (`21 02/03 …`, 33 bytes).
+    mine_tx(&[&stx]);
+    sync(&w6, endpoints);
+    assert_eq!(row_status(&w6, &stx), "confirmed");
+    let raw =
+        rpc(&nodes[0], "getrawtransaction", json!([stx, true])).expect("getrawtransaction answers");
+    let ssig = raw["vin"][0]["scriptSig"]["hex"]
+        .as_str()
+        .unwrap_or_default();
+    let sig_push = usize::from_str_radix(&ssig[..2], 16)
+        .unwrap_or_else(|e| panic!("scriptSig must start with a push length: {ssig}: {e}"));
+    let key_push = ssig.get(2 + sig_push * 2..).unwrap_or("");
+    assert!(
+        key_push.starts_with("4104"),
+        "the swept coin's scriptSig must push a 65-byte uncompressed key (0x41 0x04 …): {ssig}"
+    );
+    assert_eq!(
+        confirmed_sats(&w6),
+        inherited + 1_000_000_000 - fee,
+        "after the sweep: the inherited balance plus the 10 RTM minus the miner fee"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // entry
 
-/// All four scenarios against one live harness (or the `$E2E_ONLY`
+/// All six scenarios against one live harness (or the `$E2E_ONLY`
 /// subset). Without a live env json the test prints `SKIP (no harness)`
 /// and passes.
 #[test]
@@ -1167,7 +1419,7 @@ fn e2e_regtest_scenarios() {
     );
     assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
 
-    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5]));
+    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5, 6]));
     let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
     if want(1) {
         scenario_1_full_mode(dir, &nodes, &endpoints);
@@ -1184,6 +1436,9 @@ fn e2e_regtest_scenarios() {
     if want(5) {
         scenario_5_send_without_connect(dir, &nodes, &endpoints);
     }
+    if want(6) {
+        scenario_6_uncompressed_import_sweep(dir, &nodes, &endpoints);
+    }
 
     // Leave the harness as found: full mode, a fresh chainlocked block.
     xtask_ok(&["mode", "full"]);
@@ -1193,8 +1448,8 @@ fn e2e_regtest_scenarios() {
     println!("scenarios {only:?} green; harness restored to full mode");
 }
 
-/// `$E2E_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset. Unset
-/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5}.
+/// `$E2E_ONLY` ("1,2,3,4,5,6") narrows the run to a scenario subset. Unset
+/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5, 6}.
 /// Scenario 4 (reorg across restarts) needs a FRESH harness per full run:
 /// its mainnet round-trip leaves InstantSend unrecoverable on the same
 /// mesh, so run `regtest down && up` between full runs.

@@ -57,6 +57,9 @@ use crate::wallet_runtime::CoreRuntime;
 const ACCOUNT: u32 = 0;
 /// Scan window beyond the highest stored address index (spec 13 gap).
 const SCAN_GAP: u32 = 20;
+/// A P2PKH input spent by an UNCOMPRESSED imported key (P4F-4): the
+/// compressed 148 B estimate plus the 32 extra pubkey bytes (65 vs 33).
+const UNCOMPRESSED_INPUT_SIZE_P2PKH: usize = coinselect::INPUT_SIZE_P2PKH + 32;
 /// One RTM in satoshi (spec 01: 100,000,000 sat).
 pub(crate) const COIN: u64 = 100_000_000;
 /// The serialized size of the STANDARD type-7 `CFutureTx` payload
@@ -463,7 +466,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
                 let first = acc.keys().next().ok_or_else(|| {
                     CoreError::Other("wallet holds no key for the change output".into())
                 })?;
-                Address::p2pkh(Hash160::of(&first.public_key().serialize()))
+                // The key's address in ITS imported form (P4F-4): an
+                // uncompressed key's coins live on its uncompressed address
+                // (the 65-byte key's hash, not the compressed form's).
+                Address::p2pkh(Hash160::of(&first.public_key_bytes()))
             }
         };
         let change_display = change_addr.display(&rt.params);
@@ -789,16 +795,32 @@ pub(crate) fn draft_asset_send(
     //    comes from RTM coins alone (no RTM payment). The fee is sized on
     //    the tx's EXACT size — asset scripts are longer than P2PKH, so
     //    `p2pkh_tx_size` would underprice it. The asset change output
-    //    (step 9) is already accounted for here: when built it is exactly
-    //    9 + 72 bytes (a fungible asset-transfer script is 72 bytes —
-    //    25 P2PKH + OP_PUSHDATA1(45) + OP_DROP, spec 06 §3.6); an RTM
-    //    change adds 9 + 25.
+    //    (step 9) is already accounted for here at its REAL script length
+    //    — a 64-hex fungible id serializes to 106 bytes (P2PKH frame ‖
+    //    OP_ASSET_ID ‖ PUSHDATA1("rtm" ‖ CAssetTransfer) ‖ OP_DROP); the
+    //    old flat 72-byte guess was 34 short (P4F-3). An RTM change adds
+    //    9 + 25.
     let payment_out_bytes: usize = outputs.iter().map(|o| 9 + o.script.len()).sum();
+    // Sized from the script step 9 will actually build (same id, same
+    // `is_unique: false` shape), not a constant.
+    let asset_change_bytes: usize = if sel.change_amount > 0 {
+        let t = AssetTransfer {
+            asset_id: req.asset_id.clone(),
+            is_unique: false,
+            unique_id: None,
+            amount: sel.change_amount,
+        };
+        let len = Script::asset_transfer_script_len(&t)
+            .map_err(|e| CoreError::Other(format!("asset script: {e}")))?;
+        9 + len
+    } else {
+        0
+    };
     let fee_size = |n_rtm: usize, rtm_change: bool| {
         asset_tx_size(
             sel.coins.len(),
             n_rtm,
-            payment_out_bytes + if sel.change_amount > 0 { 9 + 72 } else { 0 },
+            payment_out_bytes + asset_change_bytes,
             rtm_change,
         )
     };
@@ -812,9 +834,14 @@ pub(crate) fn draft_asset_send(
         });
     }
     // Pass A: the smallest RTM coin that covers the fee (no
-    // fragmentation when one coin suffices); a sub-dust surplus is
-    // absorbed into the fee (a sub-dust change output would itself be a
-    // node rejection — the same drop rule as `draft_send`). Pass B: a
+    // fragmentation when one coin suffices). The coin's value picks the
+    // SHAPE, judged against that shape's OWN fee: ≥ the with-change fee +
+    // dust → an RTM change output; between the two fees (or above the
+    // no-change fee only) → the no-change shape, with the surplus over the
+    // no-change fee absorbed into the fee (the with-change fee is 34 B —
+    // the change output — MORE, so subtracting it of a smaller coin
+    // underflows; P4F-3). A sub-dust change output would itself be a node
+    // rejection — the same drop rule as `draft_send`. Pass B: a
     // largest-first prefix until the fee is covered (`largest_first`'s
     // shape).
     let mut rtm_inputs: Vec<Coin> = Vec::new();
@@ -828,13 +855,14 @@ pub(crate) fn draft_asset_send(
     });
     if let Some(c) = asc.iter().find(|c| c.amount_sat >= fee_of(1, false)) {
         let c = c.clone();
-        let surplus = c.amount_sat - fee_of(1, true);
-        if surplus >= coinselect::DUST_P2PKH {
-            rtm_change = surplus;
-        } else if surplus > 0 {
+        let f_no = fee_of(1, false);
+        let f_chg = fee_of(1, true);
+        if c.amount_sat >= f_chg.saturating_add(coinselect::DUST_P2PKH) {
+            rtm_change = c.amount_sat.saturating_sub(f_chg);
+        } else if c.amount_sat > f_no {
             warnings.push(format!(
-                "sub-dust RTM change {} sats absorbed into the fee",
-                surplus
+                "RTM surplus {} sats absorbed into the fee (no-change shape)",
+                c.amount_sat.saturating_sub(f_no)
             ));
         }
         rtm_inputs.push(c);
@@ -1278,7 +1306,9 @@ fn keymap(
             let addr = key
                 .address(&rt.params)
                 .map_err(|e| CoreError::Other(e.to_string()))?;
-            let pkh = Hash160::of(&key.public_key().serialize());
+            // P4F-4: the hash of the key in its IMPORTED form (33/65 bytes)
+            // — an uncompressed key's coins live on that form's address.
+            let pkh = Hash160::of(&key.public_key_bytes());
             map.entry(addr).or_insert(KeySource::Imported(pkh));
         }
     }
@@ -1440,10 +1470,19 @@ fn persist_derived_target(
 /// - no imported keys / no imported coins in the ledger → nothing to do;
 /// - the miner fee would leave a sub-dust output → refused.
 ///
-/// The draft spends ALL selectable coins whose address is an imported
+/// The draft spends every SPENDABLE coin whose address is an imported
 /// key's address (one payment output, no change), reserves its target
 /// index per draft in memory (as change does — Fable F13), and persists
 /// it at confirm (P3-B4-11 item 3).
+///
+/// P4F-4: (a) an imported key is addressed in its IMPORTED form — an
+/// uncompressed WIF's coins live on its uncompressed (65-byte-key) address;
+/// (b) exclusion flags are enforced here, not left to the node (finding
+/// 029): `selectable_utxos` enforces only the tx-state and future-lock
+/// rules, so an asset / immature / frozen coin on an imported address
+/// would otherwise be built as a plain P2PKH input and the whole sweep
+/// rejected AFTER `prepare_confirm` persisted the target index. Such coins
+/// are left in place and named in the draft's warnings.
 pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<Draft, CoreError> {
     // Fable F13: release the target indexes held by expired drafts
     // before reserving a fresh one (an expired draft never signs, so its
@@ -1482,26 +1521,45 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
     drop(ledger);
 
-    // 2. Which coins are imported: address → the key's hash160.
-    let mut imported_pkh: HashMap<String, Hash160> = HashMap::new();
+    // 2. Which coins are imported: address → (the key's hash160, its
+    //    compression form). P4F-4: the hash is over the key's IMPORTED
+    //    serialization (33 or 65 bytes) — an uncompressed key's coins
+    //    live on that form's address; the form also sizes the input in
+    //    step 4 (a 65-byte key push is 180 B, not 148).
+    let mut imported_pkh: HashMap<String, (Hash160, bool)> = HashMap::new();
     for k in acc.keys() {
         let addr = k
             .address(&rt.params)
             .map_err(|e| CoreError::Other(e.to_string()))?;
-        imported_pkh.insert(addr, Hash160::of(&k.public_key().serialize()));
+        imported_pkh.insert(
+            addr,
+            (Hash160::of(&k.public_key_bytes()), k.is_compressed()),
+        );
     }
-    let mut coins: Vec<(rl_wallet::ledger::UtxoView, u64, Hash160)> = Vec::new();
+    let mut coins: Vec<(rl_wallet::ledger::UtxoView, u64, Hash160, bool)> = Vec::new();
+    // Skipped (unspendable) imported coins, named for the draft's warnings
+    // (finding 029).
+    let mut skipped: Vec<String> = Vec::new();
     for v in &views {
-        let Some(pkh) = imported_pkh.get(&v.address).copied() else {
+        let Some(&(pkh, compressed)) = imported_pkh.get(&v.address) else {
             continue;
         };
-        coins.push((v.clone(), v.amount_sat, pkh));
+        let coin = Coin::from(v);
+        if !coin.is_spendable() {
+            skipped.push(sweep_skip_note(coin.flags, &v.address));
+            continue;
+        }
+        coins.push((v.clone(), v.amount_sat, pkh, compressed));
     }
     if coins.is_empty() {
-        return Err(CoreError::Other(
-            "no imported coins to sweep (the ledger holds no spendable utxo on an imported address)"
-                .into(),
-        ));
+        let detail = if skipped.is_empty() {
+            "the ledger holds no spendable utxo on an imported address".to_string()
+        } else {
+            format!("no spendable imported utxo — {}", skipped.join("; "))
+        };
+        return Err(CoreError::Other(format!(
+            "no imported coins to sweep ({detail})"
+        )));
     }
 
     // 3. Fee rate (sat/vB): settings > NORMAL preset (no request here).
@@ -1516,9 +1574,22 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         None => FeeRate::NORMAL,
     };
 
-    // 4. Size/fee/target: one payment output, no change.
-    let total: u64 = coins.iter().map(|(_, amount, _)| amount).sum();
-    let size = coinselect::p2pkh_tx_size(coins.len(), 1);
+    // 4. Size/fee/target: one payment output, no change. Inputs are sized
+    //    per key form (P4F-4): a compressed key pushes a 33-byte pubkey
+    //    (the 148 B estimate); an uncompressed one pushes 65 (+32 B → 180).
+    let total: u64 = coins.iter().map(|(_, amount, _, _)| amount).sum();
+    let size: usize = coins
+        .iter()
+        .map(|(_, _, _, compressed)| {
+            if *compressed {
+                coinselect::INPUT_SIZE_P2PKH
+            } else {
+                UNCOMPRESSED_INPUT_SIZE_P2PKH
+            }
+        })
+        .sum::<usize>()
+        + coinselect::OUTPUT_SIZE_P2PKH
+        + coinselect::TX_OVERHEAD;
     let fee = coinselect::fee_for_size(rate, size);
     if total < fee {
         return Err(CoreError::InsufficientFunds {
@@ -1564,7 +1635,7 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
     // 6. Inputs: every imported coin, in ledger order.
     let mut inputs: Vec<SpendInput> = Vec::with_capacity(coins.len());
     let mut input_views: Vec<crate::api::ScriptView> = Vec::with_capacity(coins.len());
-    for (view, amount, pkh) in &coins {
+    for (view, amount, pkh, _compressed) in &coins {
         let addr = Address::parse(&view.address, &rt.params)
             .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
         let script = p2pkh_script(&addr)?;
@@ -1627,12 +1698,63 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        warnings: vec![format!(
-            "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
-            coins.len(),
-            if to_internal { "internal" } else { "receive" }
-        )],
+        warnings: {
+            // Finding 029: name the imported coins the sweep deliberately
+            // left in place (exclusion flags), alongside the move note.
+            let mut warnings = skipped;
+            warnings.push(format!(
+                "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
+                coins.len(),
+                if to_internal { "internal" } else { "receive" }
+            ));
+            warnings
+        },
     })
+}
+
+/// P4F-4 (finding 029): a sweep-skipped imported coin, named for the
+/// draft's warnings — which exclusion flag(s) it carries and the user's
+/// way out. `selectable_utxos` already cleared matured future locks and
+/// dropped unconfirmed ones, so `FLAG_FUTURE_LOCKED` here is defensive.
+fn sweep_skip_note(flags: u32, addr: &str) -> String {
+    let notes: Vec<(&str, &str)> = [
+        (
+            rl_wallet::ledger::FLAG_ASSET,
+            "asset",
+            "spend it with `asset send`",
+        ),
+        (
+            rl_wallet::ledger::FLAG_IMMATURE,
+            "immature",
+            "it must mature before a sweep can take it",
+        ),
+        (
+            rl_wallet::ledger::FLAG_FROZEN,
+            "frozen",
+            "unfreeze it to include it",
+        ),
+        (
+            rl_wallet::ledger::FLAG_FUTURE_LOCKED,
+            "future-locked",
+            "its lock is still live",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(flag, name, hint)| (flags & flag != 0).then_some((name, hint)))
+    .collect();
+    let notes = if notes.is_empty() {
+        vec![("unspendable", "it cannot be swept yet")]
+    } else {
+        notes
+    };
+    let names: Vec<&str> = notes.iter().map(|(n, _)| *n).collect();
+    let hints: Vec<&str> = notes.iter().map(|(_, h)| *h).collect();
+    format!(
+        "sweep left one {} coin in place on {} — {}",
+        names.join("+"),
+        addr,
+        hints.join("; ")
+    )
 }
 
 /// The broadcaster `Core::confirm` hands the signed tx to (`None` when
@@ -1644,7 +1766,7 @@ pub(crate) fn broadcaster_of(rt: &CoreRuntime) -> Option<Arc<dyn Broadcaster>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Core, CoreConfig, CreateWallet, SecretString};
+    use crate::api::{Core, CoreConfig, CreateWallet, Draft, SecretString};
     use crate::{Chain, Params};
     use rl_primitives::hash::Hash256;
     use rl_primitives::tx::{OutPoint, RawTx, TxIn};
@@ -2306,6 +2428,191 @@ mod tests {
                 d.size_bytes
             );
             assert!(fee < 10 * RTM / 2, "the fee ate half the RTM coin: {fee}");
+            core.shutdown().await;
+        }
+
+        /// P4F-3 (006) fixtures: a mined tx with the asset transfer plus
+        /// TWO RTM outputs — the underflow repro needs the smallest
+        /// covering coin to sit BETWEEN the two shape fees while a larger
+        /// coin also exists (so pass A's `find` prefers the small one).
+        fn feed_mined_tx_two_rtm(
+            data_dir: &Path,
+            addr: &Address,
+            t: &AssetTransfer,
+            rtm_a: u64,
+            rtm_b: u64,
+        ) {
+            let h160 = match addr {
+                Address::P2pkh(h) => *h,
+                other => panic!("P2PKH-only test: {other:?}"),
+            };
+            let asset_script = Script::p2pkh_asset_transfer(h160, t)
+                .unwrap_or_else(|e| panic!("asset script: {e}"))
+                .as_bytes()
+                .to_vec();
+            let mut rtm_script = vec![0x76u8, 0xa9, 0x14];
+            rtm_script.extend_from_slice(h160.as_bytes());
+            rtm_script.push(0x88);
+            rtm_script.push(0xac);
+            let tx = RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![
+                    TxOut {
+                        value: 0,
+                        script: asset_script,
+                    },
+                    TxOut {
+                        value: rtm_a,
+                        script: rtm_script.clone(),
+                    },
+                    TxOut {
+                        value: rtm_b,
+                        script: rtm_script,
+                    },
+                ],
+                nlocktime: 0,
+                extra_payload: vec![],
+            };
+            let path = ledger_path(data_dir);
+            let mut ledger = Ledger::open(&path, Params::REGTEST)
+                .unwrap_or_else(|e| panic!("ledger open {}: {e}", path.display()));
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx,
+                    height: 100,
+                    block_hash: Hash256::of(b"b32-block"),
+                })
+                .unwrap_or_else(|e| panic!("apply Mined: {e}"));
+            ledger
+                .apply(&LedgerEvent::Tip {
+                    height: 100,
+                    pow_verified_through: 100,
+                    chainlocked_height: None,
+                })
+                .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+        }
+
+        /// P4F-3 (006) invariants over any `draft_asset_send` result: RTM
+        /// conservation (Σ inputs = Σ outputs + miner fee) and no output
+        /// beyond MAX_MONEY — the underflow that once leaked an ≈1.8e19-sat
+        /// RTM change fails both.
+        fn rtm_invariants_hold(d: &Draft) {
+            let rtm_in: u64 = d
+                .inputs
+                .iter()
+                .filter(|i| i.asset.is_none())
+                .map(|i| i.value_sats.unwrap_or(0))
+                .sum();
+            let rtm_out: u64 = d
+                .outputs
+                .iter()
+                .filter(|o| o.asset.is_none())
+                .map(|o| o.value_sats.unwrap_or(0))
+                .sum();
+            assert_eq!(
+                rtm_in,
+                rtm_out.saturating_add(d.miner_fee_sats),
+                "RTM inputs {rtm_in} != outputs {rtm_out} + miner fee {}",
+                d.miner_fee_sats
+            );
+            for o in &d.outputs {
+                assert!(
+                    o.value_sats.unwrap_or(0) < 21_000_000 * 100_000_000,
+                    "output beyond MAX_MONEY: {o:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn fee_coin_between_the_shape_fees_pays_the_no_change_shape() {
+            // P4F-3 (006): pass A's smallest covering coin (550 sat) sits
+            // BETWEEN the no-change fee (536 at 1 sat/vB) and the
+            // with-change fee (570) — the old code subtracted the
+            // with-change fee: a debug panic (subtraction overflow) and a
+            // ≈1.8e19-sat phantom RTM change in release. The coin pays the
+            // no-change shape; the 14-sat surplus is absorbed (warned).
+            let (core, dir) = start_unlocked("underflow").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: FUNGIBLE_ID.into(),
+                is_unique: false,
+                unique_id: None,
+                amount: 2_550_000_000,
+            };
+            feed_mined_tx_two_rtm(&dir, &addr, &t, 550, 50_000);
+            cache_row(&dir, FUNGIBLE_ID, MetaSource::Verified);
+            let mut req = req(foreign_addr(), FUNGIBLE_ID, 550_000_000, vec![]);
+            req.fee_rate_sats_per_vb = Some(1); // min relay: 1,000 sat/kB
+            let d = core
+                .draft_asset_send(req)
+                .await
+                .unwrap_or_else(|e| panic!("draft_asset_send: {e}"));
+            // Pass A takes the 550 coin (smallest ≥ 536), not the 50_000
+            // one: two inputs, and NO RTM change output (550 < 570 + dust).
+            assert_eq!(d.inputs.len(), 2, "{d:?}");
+            assert_eq!(d.outputs.len(), 2, "{d:?}");
+            assert!(
+                !d.outputs.iter().any(|o| o.asset.is_none()),
+                "no RTM change output between the shape fees: {d:?}"
+            );
+            assert_eq!(d.miner_fee_sats, 550, "{d:?}");
+            assert_eq!(
+                d.size_bytes, 536,
+                "the no-change shape's fee size (not the with-change 570)"
+            );
+            assert!(
+                d.warnings.iter().any(|w| w.contains("absorbed")),
+                "the 14-sat surplus warns: {d:?}"
+            );
+            rtm_invariants_hold(&d);
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn asset_change_output_is_sized_from_its_real_script() {
+            // P4F-3 (007): the asset change output's script is 106 bytes
+            // for the 64-hex fungible id, not the old 72-byte guess — at 1
+            // sat/vB the 34-byte shortfall priced the fee below min relay
+            // (the node would reject it after the change index persisted).
+            // Size and fee now reflect the REAL script length.
+            let (core, dir) = start_unlocked("chgsize").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: FUNGIBLE_ID.into(),
+                is_unique: false,
+                unique_id: None,
+                amount: 2_550_000_000,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 50_000);
+            cache_row(&dir, FUNGIBLE_ID, MetaSource::Verified);
+            let mut req = req(foreign_addr(), FUNGIBLE_ID, 550_000_000, vec![]);
+            req.fee_rate_sats_per_vb = Some(1);
+            let d = core
+                .draft_asset_send(req)
+                .await
+                .unwrap_or_else(|e| panic!("draft_asset_send: {e}"));
+            // 4 + 1 + 2·148 + 1 + (9+106) + (9+106) + (9+25) + 4 = 570 —
+            // the old constant sized it 536.
+            assert_eq!(
+                d.size_bytes, 570,
+                "two 106-B asset scripts + the 25-B RTM change: {d:?}"
+            );
+            // The 50_000 coin covers with-change fee + dust: RTM change
+            // 49_430, miner fee exactly the sized fee — clears min relay
+            // at 1 sat/vB.
+            assert_eq!(d.outputs.len(), 3, "{d:?}");
+            assert_eq!(d.miner_fee_sats, 570, "{d:?}");
+            assert!(d.miner_fee_sats >= d.size_bytes as u64, "{d:?}");
+            rtm_invariants_hold(&d);
             core.shutdown().await;
         }
 

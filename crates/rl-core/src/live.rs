@@ -405,12 +405,18 @@ impl SpvSide for LiveSide {
 /// confirmation pass — the full-block fetcher is wired next to the side
 /// ([`crate::spv::set_hidden_fetcher`]), so `ensure_spv` attaches it to
 /// every runtime.
+///
+/// P4F-12: the side's P2P connections honour `CoreConfig.socks5`
+/// (PLAN §5.3): with a proxy set, every connect goes through it and a
+/// bad/unreachable proxy is an error — never a silent direct fallback.
+/// The hidden-tx fetcher rides the same routing.
 pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
-    let (chain, chain_dir) = crate::core::with_runtime(|rt| {
+    let (chain, chain_dir, socks5) = crate::core::with_runtime(|rt| {
         let chain_dir = rt.cfg.data_dir.join(rt.cfg.network.name());
-        Ok((rt.cfg.network, chain_dir))
+        Ok((rt.cfg.network, chain_dir, rt.cfg.socks5.clone()))
     })?;
-    let net = LiveNet::new(chain, &chain_dir, endpoints.clone())
+    let proxy = socks5_proxy(socks5.as_deref())?;
+    let net = LiveNet::new(chain, &chain_dir, endpoints.clone(), proxy)
         .map_err(|e| CoreError::Other(format!("live side: {e}")))?;
     crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))?;
     let eps: Vec<Endpoint> = endpoints
@@ -418,14 +424,43 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
         .map(|(host, port)| Endpoint { host, port })
         .collect();
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
-    crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps)));
+    crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())
+}
+
+/// `CoreConfig.socks5` (`socks5://host:port`, the P4F-8 CLI shape) as a
+/// resolved proxy address for the P2P side (P4F-12): parse the URL and
+/// resolve the *proxy's own* host (the targets are always handed to the
+/// proxy as names, so their DNS never touches the client). A malformed
+/// URL or an unresolvable proxy host is an error (fail closed — the side
+/// must not silently connect direct when a proxy was configured).
+pub fn socks5_addr(url: &str) -> Result<std::net::SocketAddr, CoreError> {
+    let addr = rl_electrum::Endpoint::parse_socks5_url(url)
+        .map_err(|e| CoreError::Other(format!("socks5 proxy: {e}")))?;
+    let mut addrs = std::net::ToSocketAddrs::to_socket_addrs(&(addr.host, addr.port))
+        .map_err(|e| CoreError::Other(format!("socks5 proxy {}: {e}", url)))?;
+    addrs
+        .next()
+        .ok_or_else(|| CoreError::Other(format!("socks5 proxy {url}: host does not resolve")))
+}
+
+/// Optional form of [`socks5_addr`] for the wiring seams: `None` means
+/// direct connections.
+fn socks5_proxy(socks5: Option<&str>) -> Result<Option<std::net::SocketAddr>, CoreError> {
+    let Some(url) = socks5 else {
+        return Ok(None);
+    };
+    Ok(Some(socks5_addr(url)?))
 }
 
 /// P4-B1-F5 decision 3: the production [`HiddenBlockFetcher`]: one fresh
 /// connection + handshake per height (F4's [`TcpSegmentFetcher`], which
 /// costs one reconnect when a peer dies mid-block instead of wedging a
 /// session), trying the wired endpoints in order.
+///
+/// P4F-12: with a proxy address wired (from `CoreConfig.socks5`), every
+/// full-block fetch goes through it; a proxy failure is a fetch error for
+/// that endpoint, never a direct fallback.
 ///
 /// A height no endpoint can serve fails with the last endpoint's error —
 /// the catch-up pass leaves that height unfetched and retries it on the
@@ -436,13 +471,20 @@ pub struct TcpHiddenFetcher {
 }
 
 impl TcpHiddenFetcher {
-    /// Build the fetcher for the chain's message magic over `endpoints`.
+    /// Build the fetcher for the chain's message magic over `endpoints`,
+    /// routed through `socks5` (`None` connects direct — P4F-12).
     #[must_use]
-    pub fn new(magic: [u8; 4], endpoints: Vec<Endpoint>) -> Self {
-        Self {
-            inner: TcpSegmentFetcher::new(magic),
-            endpoints,
-        }
+    pub fn new(
+        magic: [u8; 4],
+        endpoints: Vec<Endpoint>,
+        socks5: Option<std::net::SocketAddr>,
+    ) -> Self {
+        let inner = TcpSegmentFetcher::new(magic);
+        let inner = match socks5 {
+            Some(addr) => inner.with_proxy(addr),
+            None => inner,
+        };
+        Self { inner, endpoints }
     }
 }
 

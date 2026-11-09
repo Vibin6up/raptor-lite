@@ -20,7 +20,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use rl_p2p::peer::transport::Endpoint;
+use rl_p2p::peer::transport::{Endpoint, Proxy};
 use rl_primitives::hash::Hash256;
 use rl_primitives::network::Params;
 use rl_spv::bloom::BloomFilter;
@@ -258,14 +258,18 @@ fn filteradd_live_effect() {
     // Headers over P2P (the established pattern), then connect to the
     // smartnode.
     let ep = Endpoint::new("127.0.0.1", node.p2p_port);
-    let headers_vec =
-        match rl_spv::scan::tcp::fetch_headers(PARAMS.magic, ep.clone(), PARAMS.genesis_hash) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("SKIP filteradd_live_effect: fetch_headers: {e}");
-                return;
-            }
-        };
+    let headers_vec = match rl_spv::scan::tcp::fetch_headers(
+        PARAMS.magic,
+        ep.clone(),
+        PARAMS.genesis_hash,
+        Proxy::None,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("SKIP filteradd_live_effect: fetch_headers: {e}");
+            return;
+        }
+    };
     if (headers_vec.len() as u64) < height + 1 {
         eprintln!(
             "SKIP filteradd_live_effect: only {} headers, tip {height}",
