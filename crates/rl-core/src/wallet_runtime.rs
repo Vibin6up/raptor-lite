@@ -144,7 +144,7 @@ impl CoreRuntime {
             watch_only =
                 Some(WatchOnly::from_xpub(&xpub, DEFAULT_ACCOUNT, &params).map_err(map_key)?);
         }
-        Ok(Self {
+        let mut rt = Self {
             cfg,
             params,
             chain_dir,
@@ -162,7 +162,13 @@ impl CoreRuntime {
             events,
             spv_side: None,
             spv: None,
-        })
+        };
+        // PLAN §3.13: the persisted counters give the exact scan range —
+        // seed the gap window so a reopened wallet watches its allocated
+        // addresses, not only 0..50 (P4F-21). No counter/rows → stays at
+        // 0..50.
+        rt.seed_gap_from_counters()?;
+        Ok(rt)
     }
 
     /// True while the vault is loaded (key material held in memory).
@@ -594,6 +600,36 @@ impl CoreRuntime {
         self.imported = imported;
         self.db = Some(db);
         self.wallet_name = Some(name.to_string());
+        // PLAN §3.13: a restore persists the dump's chain counters just
+        // before this call — seed the gap window from them so the restored
+        // wallet watches its counter range immediately, not only 0..50
+        // (P4F-21; a create/xpub/WIF restore carries no counters and stays
+        // at 0..50).
+        self.seed_gap_from_counters()?;
+        Ok(())
+    }
+
+    /// Seed the gap policy from the persisted allocation counters
+    /// (PLAN §3.13: the dump's chain counters give the exact scan range).
+    /// An allocated address is a known address — the same rule
+    /// [`Self::receive_address`] applies in memory — so a wallet whose
+    /// counters sit past the default window (a Core keypool is 1,000 keys;
+    /// most dumps carry counters near 1,000) keeps watching
+    /// `next − 1 + 50` per chain instead of only `0..50`. A wallet with no
+    /// counter and no address rows still watches `0..50`. No schema change:
+    /// nothing new is persisted.
+    fn seed_gap_from_counters(&mut self) -> Result<(), CoreError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(());
+        };
+        let external = next_external_index(db)?;
+        if external > 0 {
+            self.gap.mark_used(false, external - 1);
+        }
+        let internal = next_internal_index(db)?;
+        if internal > 0 {
+            self.gap.mark_used(true, internal - 1);
+        }
         Ok(())
     }
 
@@ -1478,6 +1514,142 @@ mod tests {
         })
         .expect("check");
 
+        shutdown();
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // gap-window seeding from the persisted counters (P4F-21)
+
+    /// Write the persisted allocation counters for account 0.
+    fn set_counters(rt: &mut CoreRuntime, external: u32, internal: u32) {
+        let db = rt.db.as_ref().expect("db");
+        db.settings_set(
+            &format!("counter/{DEFAULT_ACCOUNT}/external"),
+            &external.to_string(),
+        )
+        .expect("set external counter");
+        db.settings_set(
+            &format!("counter/{DEFAULT_ACCOUNT}/internal"),
+            &internal.to_string(),
+        )
+        .expect("set internal counter");
+    }
+
+    #[test]
+    fn reopened_wallet_watches_restored_counter_gap() {
+        // PLAN §3.13: a Core dump carries the exact chain counters (a Core
+        // keypool is 1,000 keys, so most dumps sit near 1,000); a wallet
+        // reopened in a fresh runtime must watch `next - 1 + 50`, not only
+        // 0..50 (P4F-4 scenario 6 live-found the 1005 counter case).
+        let _g = guard();
+        let dir = new_dir("z9k2-gapcounters");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("gc"))).expect("create");
+        with_runtime(|rt| {
+            set_counters(rt, 1005, 1004);
+            Ok(())
+        })
+        .expect("counters");
+        shutdown();
+        // Reopened in a fresh runtime — the gap policy starts fresh every
+        // process, so the window must be seeded from the persisted
+        // counters here.
+        start(cfg(dir.clone(), Chain::Regtest)).expect("reopen");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.gap.window(false),
+                0..1054,
+                "external: counter 1005 → used 1004 → window to 1054"
+            );
+            assert_eq!(
+                rt.gap.window(true),
+                0..1053,
+                "internal: counter 1004 → used 1003 → window to 1053"
+            );
+            Ok(())
+        })
+        .expect("windows");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn reopened_wallet_watches_allocated_receives_gap() {
+        // The same seed rule covers a plain wallet across restarts:
+        // `receive` marks its index used in memory only, so after a
+        // restart the window was back to 0..50 and every address handed
+        // out past 49 was invisible until a payment below it arrived.
+        let _g = guard();
+        let dir = new_dir("z9k2-gaprecv");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("gr"))).expect("create");
+        // Allocate 60 receive addresses: the counter reaches 60, the last
+        // allocated index is 59.
+        for _ in 0..60 {
+            with_runtime(|rt| rt.receive_address(None)).expect("receive");
+        }
+        shutdown();
+        start(cfg(dir.clone(), Chain::Regtest)).expect("reopen");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.gap.window(false),
+                0..109,
+                "external: last allocation 59 + gap 50"
+            );
+            assert_eq!(rt.gap.window(true), 0..50, "internal untouched");
+            Ok(())
+        })
+        .expect("windows");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn mark_paid_records_payment_at_restored_gap() {
+        use crate::spv::{RuntimeWatch, WalletWatch};
+        use rl_primitives::address::Address;
+
+        // A restored wallet (counters 1005/1004) that receives at index
+        // 1004: `mark_paid` must resolve the hash inside the seeded
+        // window, mark it used, and persist its row so the scan keeps
+        // the coin (P3-B4-11 item 4).
+        let _g = guard();
+        let dir = new_dir("z9k2-gapmark");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("gm"))).expect("create");
+        with_runtime(|rt| {
+            set_counters(rt, 1005, 1004);
+            Ok(())
+        })
+        .expect("counters");
+        shutdown();
+        start(cfg(dir.clone(), Chain::Regtest)).expect("reopen");
+        let h = with_runtime(|rt| {
+            let wo = rt.watch_only.as_ref().expect("watch-only cache");
+            let addr = wo.address(false, 1004, &rt.params).expect("derive 1004");
+            match Address::parse(&addr, &rt.params) {
+                Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => Ok(Some(h)),
+                _ => Ok(None),
+            }
+        })
+        .expect("resolve hash")
+        .expect("p2pkh hash160");
+        let watch = RuntimeWatch;
+        WalletWatch::mark_paid(&watch, &h).expect("mark_paid");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.gap.max_used(false),
+                Some(1004),
+                "the paid index is marked used (window now 0..1054)"
+            );
+            assert!(
+                stored_indices(rt).contains(&1004),
+                "mark_paid persisted the addresses row"
+            );
+            Ok(())
+        })
+        .expect("check");
         shutdown();
         test_reset();
     }
