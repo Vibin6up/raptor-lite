@@ -663,6 +663,74 @@ fn declared_target_paths(doc: &toml::Doc) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// rl-gui's lib.rs and the one attribute line it may carry instead of
+/// `forbid` (PLAN §9.6; Michael 11-09, S0b): Slint's generated code opts out
+/// for its own glue, which `forbid` refuses (E0453).
+const RL_GUI_LIB: &str = "crates/rl-gui/src/lib.rs";
+const RL_GUI_DENY: &str = "#![deny(unsafe_code)]";
+/// What rl-gui's build.rs may not do (comments stripped, spaces removed):
+/// touch files, run programs, read the environment, or splice code. It may
+/// only call `slint_build`.
+const RL_GUI_BUILD_BANNED: &[&str] = &[
+    "std::fs",
+    "fs::",
+    "File::",
+    "OpenOptions",
+    "write!",
+    "writeln!",
+    ".write",
+    "Command",
+    "std::process",
+    "include!",
+    "include_str!",
+    "include_bytes!",
+    "env!",
+    "env::",
+    "OUT_DIR",
+    "concat!",
+];
+
+/// The rules that come with rl-gui's `deny` attribute (S0b): its build.rs
+/// calls `slint_build::compile` and does nothing else on the side, and no
+/// hand-written rl-gui file pulls code in with `include!()` (Slint's own
+/// `include_modules!()` is the one way generated code enters the crate).
+/// Returns one message per violation.
+pub(crate) fn rl_gui_violations(build_rs: Option<&str>, files: &[(String, String)]) -> Vec<String> {
+    let code = |l: &str| -> String { l.split("//").next().unwrap_or("").replace(' ', "") };
+    let mut out = Vec::new();
+    if let Some(b) = build_rs {
+        let body: Vec<String> = b.lines().map(code).collect();
+        if !body.iter().any(|l| l.contains("slint_build::compile")) {
+            out.push(
+                "crates/rl-gui/build.rs: must call slint_build::compile (PLAN §9.6, S0b)"
+                    .to_string(),
+            );
+        }
+        for (i, l) in body.iter().enumerate() {
+            for t in RL_GUI_BUILD_BANNED {
+                if l.contains(t) {
+                    out.push(format!(
+                        "crates/rl-gui/build.rs:{}: `{t}` is not allowed: build.rs may only call slint_build \
+                         (PLAN §9.6, S0b)",
+                        i + 1
+                    ));
+                }
+            }
+        }
+    }
+    for (rel, text) in files {
+        for (i, l) in text.lines().enumerate() {
+            if code(l).contains("include!(") {
+                out.push(format!(
+                    "{rel}:{}: include!() is not allowed in rl-gui (PLAN §9.6, S0b)",
+                    i + 1
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// FFI lives only in `crates/rl-ghostrider/src/ffi.rs`: no `unsafe` token may
 /// appear anywhere else in a crate's compiled code — `src/`, `examples/`,
 /// `benches/`, `tests/` and `build.rs` (comments included — just don't write
@@ -733,7 +801,12 @@ pub fn unsafe_check() -> Result<(), String> {
             }
             let text = std::fs::read_to_string(f).map_err(|e| format!("{rel}: {e}"))?;
             for (i, line) in text.lines().enumerate() {
-                let cleaned = line.replace("forbid(unsafe_code)", "");
+                let mut cleaned = line.replace("forbid(unsafe_code)", "");
+                // rl-gui's lib.rs carries the `deny` attribute instead (PLAN §9.6,
+                // S0b): only that exact line is exempt from the token scan.
+                if rel == RL_GUI_LIB && line.trim() == RL_GUI_DENY {
+                    cleaned.clear();
+                }
                 if cleaned.contains("unsafe") {
                     return Err(format!(
                         "{rel}:{}: `unsafe` token outside crates/rl-ghostrider/src/ffi.rs (PLAN §9.6): {}",
@@ -741,6 +814,23 @@ pub fn unsafe_check() -> Result<(), String> {
                         line.trim()
                     ));
                 }
+            }
+        }
+        if d == "rl-gui" {
+            let mut files = Vec::new();
+            for f in &rs {
+                let rel = f
+                    .strip_prefix(&root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                files.push((rel, std::fs::read_to_string(f).map_err(|e| e.to_string())?));
+            }
+            let build = std::fs::read_to_string(crate_dir.join("build.rs")).ok();
+            if let Some(v) = rl_gui_violations(build.as_deref(), &files)
+                .into_iter()
+                .next()
+            {
+                return Err(v);
             }
         }
         let lib = src.join("lib.rs");
@@ -753,7 +843,13 @@ pub fn unsafe_check() -> Result<(), String> {
                     continue;
                 }
                 let text = std::fs::read_to_string(&bin).map_err(|e| e.to_string())?;
-                if !text.contains("forbid(unsafe_code)") {
+                let has = if d == "rl-gui" && bin.ends_with("lib.rs") {
+                    text.lines()
+                        .any(|l| l.trim() == RL_GUI_DENY || l.trim() == "#![forbid(unsafe_code)]")
+                } else {
+                    text.contains("forbid(unsafe_code)")
+                };
+                if !has {
                     return Err(format!(
                         "crates/{d}/src/{}: missing #![forbid(unsafe_code)]",
                         bin.file_name()
@@ -904,7 +1000,7 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_pattern, declared_target_paths, vectors_files};
+    use super::{count_pattern, declared_target_paths, rl_gui_violations, vectors_files};
     use crate::toml;
 
     /// Marker tokens are assembled at runtime from fragments so this file
@@ -1039,5 +1135,38 @@ build = { path = "a.rs" }
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rl_gui_build_rs_may_only_call_slint_build() {
+        let fine = "//! a comment may mention std::fs\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    \
+                    slint_build::compile(\"ui/app.slint\")?;\n    Ok(())\n}\n";
+        assert!(rl_gui_violations(Some(fine), &[]).is_empty());
+        let writes = "fn main() {\n    slint_build::compile(\"ui/app.slint\").ok();\n    \
+                      std::fs::write(\"x.rs\", \"\").ok();\n}\n";
+        let v = rl_gui_violations(Some(writes), &[]);
+        assert!(v.iter().any(|m| m.contains("build.rs:3")), "{v:?}");
+        let env = "fn main() {\n    slint_build::compile(\"ui/app.slint\").ok();\n    \
+                   let _o = std::env::var(\"OUT_DIR\");\n}\n";
+        assert!(!rl_gui_violations(Some(env), &[]).is_empty());
+        let nothing = "fn main() {}\n";
+        let v = rl_gui_violations(Some(nothing), &[]);
+        assert!(
+            v.iter().any(|m| m.contains("must call slint_build")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn rl_gui_include_is_refused_but_slint_include_modules_is_fine() {
+        let files = |t: &str| vec![("crates/rl-gui/src/lib.rs".to_string(), t.to_string())];
+        assert!(rl_gui_violations(None, &files("slint::include_modules!();\n")).is_empty());
+        assert!(rl_gui_violations(None, &files("// include!(\"x.rs\") in a comment\n")).is_empty());
+        let spliced = "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n";
+        assert_eq!(rl_gui_violations(None, &files(spliced)).len(), 1);
+        assert_eq!(
+            rl_gui_violations(None, &files("std::include! (\"x.rs\");\n")).len(),
+            1
+        );
     }
 }

@@ -1035,7 +1035,10 @@ phase profile explicitly excludes it.
 
 ### 9.6 Machine-enforced rules (so the model can't "pass" by cheating)
 
-`#![forbid(unsafe_code)]` in every crate but `rl-ghostrider`; clippy `disallowed-types`/`disallowed-methods`
+`#![forbid(unsafe_code)]` in every crate but `rl-ghostrider` (FFI) and `rl-gui`, whose lib.rs carries
+`#![deny(unsafe_code)]` because Slint's generated code opts out for its own glue (Michael 11-09; the token scan
+still bans the word in every hand-written rl-gui file, its build.rs may only call `slint_build`, and no rl-gui
+file may `include!()` code); clippy `disallowed-types`/`disallowed-methods`
 (bitcoin tx/block/address types, `std::process::exit` in libs, `unwrap`/`expect` in lib code via
 `clippy::unwrap_used = deny`); `deps-allowlist.toml`; owned-files check; vectors LOCK; ignore/todo diff
 check; `cargo deny`; secret scan.

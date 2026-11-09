@@ -413,3 +413,89 @@ fn f6_owned_check_ignores_main_advance() {
          docs/PROGRESS.md in the real repo) get flagged outside the card's owns"
     );
 }
+
+// ---------------------------------------------------------------------------
+// S0b (Michael 11-09): rl-gui alone may carry the `deny` attribute instead of
+// `forbid`, because Slint's generated code opts out for its own glue. The token
+// scan, the build.rs rule and the include!() rule still hold.
+// ---------------------------------------------------------------------------
+const S0B_BUILD: &str = "fn main() -> Result<(), Box<dyn std::error::Error>> {\n    \
+                         slint_build::compile(\"ui/app.slint\")?;\n    Ok(())\n}\n";
+
+fn s0b_lib() -> String {
+    format!(
+        "#![deny({}_code)]\n//! gui\nslint::include_modules!();\n",
+        "unsafe"
+    )
+}
+
+fn s0b_fixture(tag: &str, krate: &str, lib: &str, build: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    write(
+        &dir.join("Cargo.toml"),
+        &format!("[workspace]\nmembers = [\"crates/{krate}\"]\n"),
+    );
+    write(
+        &dir.join(format!("crates/{krate}/Cargo.toml")),
+        &format!("[package]\nname = \"{krate}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+    );
+    write(&dir.join(format!("crates/{krate}/src/lib.rs")), lib);
+    write(&dir.join(format!("crates/{krate}/build.rs")), build);
+    dir
+}
+
+#[test]
+fn s0b_rl_gui_deny_attribute_passes() {
+    let dir = s0b_fixture("s0b-ok", "rl-gui", &s0b_lib(), S0B_BUILD);
+    assert!(
+        xtask(&["unsafe-check"], &dir).success(),
+        "S0b: rl-gui with the deny attribute and a slint_build-only build.rs must pass"
+    );
+}
+
+#[test]
+fn s0b_deny_outside_rl_gui_fails() {
+    let dir = s0b_fixture("s0b-probe", "probe", &s0b_lib(), S0B_BUILD);
+    assert!(
+        !xtask(&["unsafe-check"], &dir).success(),
+        "S0b: only rl-gui may carry the deny attribute; any other crate keeps forbid"
+    );
+}
+
+#[test]
+fn s0b_rl_gui_hand_written_allow_fails() {
+    let lib = format!(
+        "{}#[allow({}_code)]\npub fn f() {{}}\n",
+        s0b_lib(),
+        "unsafe"
+    );
+    let dir = s0b_fixture("s0b-allow", "rl-gui", &lib, S0B_BUILD);
+    assert!(
+        !xtask(&["unsafe-check"], &dir).success(),
+        "S0b: a hand-written allow attribute in rl-gui must still fail the token scan"
+    );
+}
+
+#[test]
+fn s0b_rl_gui_build_rs_file_write_fails() {
+    let build = "fn main() {\n    slint_build::compile(\"ui/app.slint\").ok();\n    \
+                 std::fs::write(\"gen.rs\", \"\").ok();\n}\n";
+    let dir = s0b_fixture("s0b-build", "rl-gui", &s0b_lib(), build);
+    assert!(
+        !xtask(&["unsafe-check"], &dir).success(),
+        "S0b: rl-gui's build.rs may only call slint_build (no file writes)"
+    );
+}
+
+#[test]
+fn s0b_rl_gui_include_fails() {
+    let lib = format!(
+        "{}include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n",
+        s0b_lib()
+    );
+    let dir = s0b_fixture("s0b-include", "rl-gui", &lib, S0B_BUILD);
+    assert!(
+        !xtask(&["unsafe-check"], &dir).success(),
+        "S0b: include!() of generated code is not allowed in rl-gui"
+    );
+}
