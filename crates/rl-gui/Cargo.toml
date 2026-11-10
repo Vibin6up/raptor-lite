@@ -7,6 +7,9 @@ description = "raptor-lite GUI: Slint views + Rust view-models (PLAN §4.2, §7)
 
 [dependencies]
 slint = { workspace = true }
+# P5 S0 (Michael's sign-off 14, 11-07): ui-shots PNG encoding. `png` is already in
+# Cargo.lock through Slint, so adding it to rl-gui adds no new lock entry (P5-T2).
+png = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

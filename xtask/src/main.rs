@@ -22,6 +22,7 @@
 //!   dist                                packaging (P6-B1)
 //!   upstream-watch                      Appendix D watchlist (develop vs pinned 458a069)
 //!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
+//!   ui-shots [--screen `<name>`]           P5-T2: headless PNGs of every screen → target/ui-shots/
 
 mod bench;
 mod checks;
@@ -113,6 +114,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "suite" => dispatch::suite(rest),
+        "ui-shots" => dispatch::ui_shots(rest),
         other => Err(format!(
             "unknown subcommand `{other}` — run `cargo xtask help`"
         )),

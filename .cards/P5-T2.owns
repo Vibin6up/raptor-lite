@@ -1,0 +1,10 @@
+# P5-T2 — cargo xtask ui-shots: every screen rendered headless to PNG
+crates/rl-gui/src/shots/**
+crates/rl-gui/src/bin/ui_shots.rs
+crates/rl-gui/Cargo.toml
+# png (0.18) was added to rl-gui's direct deps from the S0 sign-off; recording it
+# under rl-gui in the lock is the one-line Cargo.lock change this card makes.
+Cargo.lock
+xtask/src/main.rs
+xtask/src/dispatch.rs
+.cards/P5-T2.owns

@@ -23,6 +23,10 @@ pub fn run_bin(crate_name: &str, bin: &str, rest: &[String]) -> Result<(), Strin
         .arg(crate_name)
         .arg("--bin")
         .arg(bin);
+    // `--` separates cargo's own flags from the binary's arguments (P5-T2): without it a
+    // forwarded flag like `ui_shots --screen` is parsed as a cargo option and rejected.
+    // A trailing `--` with no following args is a valid no-op for the existing callers.
+    cmd.arg("--");
     for a in rest {
         cmd.arg(a);
     }
@@ -90,6 +94,13 @@ pub fn suite_env(rest: &[String], env: &[(String, String)]) -> Result<(), String
 /// Run a phase-gate suite script with no extra environment.
 pub fn suite(rest: &[String]) -> Result<(), String> {
     suite_env(rest, &[])
+}
+
+/// Headless GUI screenshots — P5-T2: dispatches to the rl-gui `ui_shots` bin
+/// (`cargo run -p rl-gui --bin ui_shots [args]`). `--screen <name>` renders one
+/// screen; no flag renders all. PNGs land in `target/ui-shots/`.
+pub fn ui_shots(rest: &[String]) -> Result<(), String> {
+    run_bin("rl-gui", "ui_shots", rest)
 }
 
 fn is_safe_name(s: &str) -> bool {

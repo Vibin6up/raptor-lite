@@ -5621,6 +5621,7 @@ dependencies = [
 name = "rl-gui"
 version = "0.0.0"
 dependencies = [
+ "png",
  "slint",
  "slint-build",
 ]
