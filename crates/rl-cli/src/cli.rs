@@ -661,6 +661,7 @@ impl Network {
 /// Parse, dispatch and exit. Clap argument errors exit 1 (not clap's
 /// default 2 — the card's exit-code contract); `--help`/`--version` exit 0.
 pub fn run() -> ExitCode {
+    install_stderr_tracing();
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
@@ -672,6 +673,23 @@ pub fn run() -> ExitCode {
         }
     };
     ExitCode::from(dispatch(&cli) as u8)
+}
+
+/// P5-A0-F1: the one tracing subscriber the CLI installs. The live driver
+/// logs a failed startup phase (`LiveDriver::spawn_startup`) and its
+/// per-round pump failures through `tracing`; before P5-A0-2 those were
+/// `eprintln!` lines, and with no subscriber they go nowhere — a failed
+/// startup phase printed nothing on stderr. A minimal fmt layer at warn
+/// level on stderr restores the line: stdout (including strict `--json`)
+/// stays byte-identical, and stderr carries a line only when the driver
+/// actually fails something. `try_init`, never a panic: an already-set
+/// subscriber (embedding or test contexts) wins.
+fn install_stderr_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 fn dispatch(cli: &Cli) -> i32 {
