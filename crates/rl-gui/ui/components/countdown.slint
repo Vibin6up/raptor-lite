@@ -1,0 +1,70 @@
+// Kit Countdown (P5-B0-5, PLAN §7.3 component kit 2, decision 3): displays VM-provided
+// text and ticks with a `Timer` (cookbook pattern 17); the VM computes the remaining
+// time. Every tick fires `ticked` — the VM decrements its remaining counter and updates
+// `label` and `progress`; the component does no arithmetic on time.
+//
+// Base elements only (Claude 11-09), Theme tokens only; explicit preferred size
+// (s1..s8) — Theme.s8 * 3 by Theme.s6 — so it never stretches unless its parent asks.
+// The tick path is covered in tests/ui_components.rs with `mock_elapsed_time` (the testing
+// backend's synchronous time step fires Timers; the first call after starting the timer
+// only arms it, each following call lands one tick).
+
+import { Theme } from "../theme.slint";
+
+export component KitCountdown inherits Rectangle {
+    // The VM-provided text, e.g. "0:30".
+    in property<string> label: "";
+    // While true the Timer ticks (fires `ticked` every Theme.m-normal).
+    in-out property<bool> running: false;
+    // VM-provided bar progress (0 .. Theme.s8).
+    in property<length> progress: Theme.s1 * 0;
+
+    // Test mirrors (PLAN §7: headless tests assert presentation through these).
+    out property<int> ticks-fired: 0;
+    out property<string> shown-text: label-t.text;
+    out property<bool> running-mirror: timer.running;
+    out property<color> label-color: label-t.color;
+
+    // One per Timer trigger — the VM's hook to decrement and refresh `label`/`progress`.
+    callback ticked;
+
+    width: Theme.s8 * 3;
+    height: Theme.s6;
+    border-radius: Theme.r-md;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: Theme.s1 / 2;
+
+    label-t := Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: "countdown";
+        x: Theme.s3;
+        // Centered in the space ABOVE the bar's reserved bottom band (Theme.s2), so the
+        // digits never touch the progress line at any font size.
+        y: (root.height - Theme.s2 - self.height) / 2;
+        text: root.label;
+        color: root.running ? Theme.text : Theme.muted;
+        font-size: Theme.t-body;
+        font-weight: 600;
+    }
+
+    bar := Rectangle {
+        accessible-role: AccessibleRole.image;
+        accessible-label: "countdown progress";
+        x: Theme.s3;
+        y: root.height - Theme.s2;
+        width: root.progress;
+        height: Theme.s1 / 2;
+        border-radius: Theme.r-sm;
+        background: Theme.accent;
+    }
+
+    timer := Timer {
+        interval: Theme.m-normal;
+        running: root.running;
+        triggered => {
+            root.ticks-fired += 1;
+            root.ticked();
+        }
+    }
+}

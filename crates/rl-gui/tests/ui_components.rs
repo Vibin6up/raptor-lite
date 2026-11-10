@@ -1,13 +1,18 @@
-//! Headless UI tests for component kit 1 (P5-B0-4, PLAN §7.3): Button, IconButton, Card,
-//! Badge, SyncPill, Toggle, Field, ListRow.
+//! Headless UI tests for component kits 1 and 2 (P5-B0-4 / P5-B0-5, PLAN §7.3): Button,
+//! IconButton, Card, Badge, SyncPill, Toggle, Field, ListRow, then AmountText,
+//! AmountInput, AddressInput, Sheet, Toast, QrView, Skeleton, Countdown.
 //!
-//! Each component sits in its own tiny `Window` host defined in `ui/components/hosts.slint`
-//! (build.rs compiles it last, with debug info, so `ElementHandle` search works — see
-//! `build.rs`). Driven like cookbook patterns 12/15: `init_no_event_loop()` per test (the
-//! platform is thread-local, so the suite is parallel-safe), pointer clicks through
-//! `mock_single_click`, and the keyboard path (the card's named interaction: Space/Return
-//! while focused) through `focus()` + `dispatch_event(WindowEvent::KeyPressed)`. Visual
-//! state is asserted through the components' `out property` mirrors.
+//! Each component sits in its own tiny `Window` host (kit 1's hosts live in
+//! `ui/components/hosts.slint`, kit 2's in `ui/components/kit.slint`; build.rs compiles
+//! them last, with debug info, so `ElementHandle` search works — see `build.rs`). Driven
+//! like cookbook patterns 12/15: `init_no_event_loop()` per test (the platform is
+//! thread-local, so the suite is parallel-safe), pointer clicks through
+//! `mock_single_click`, the keyboard path through `focus()` +
+//! `dispatch_event(WindowEvent::KeyPressed)`, headless typing through
+//! `set_accessible_value` (the input's `accessible-action-set-value` action), and the
+//! Timer paths through `mock_elapsed_time` (its synchronous step fires Timers too —
+//! arming is off-by-one: the first call after a timer starts only arms it). Visual state
+//! is asserted through the components' `out property` mirrors.
 //!
 //! Clippy's `allow-expect-in-tests` covers only `#[test]` functions; the crate-level
 //! allow below covers the workspace's denied `unwrap_used`/`expect_used` in test code.
@@ -17,8 +22,9 @@ use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
 use rl_gui::{
-    BadgeHost, BadgeStatus, ButtonHost, CardHost, FieldHost, IconButtonHost, ListRowHost,
-    SyncPillHost, ToggleHost,
+    AddressInputHost, AmountInputHost, AmountTextHost, BadgeHost, BadgeStatus, ButtonHost,
+    CardHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, QrViewHost, SheetHost,
+    SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, SharedString};
@@ -362,5 +368,307 @@ fn kit_list_row_render_click_keyboard_disabled() {
         text: Key::Space.into(),
     });
     assert_eq!(host.get_clicks(), 3); // unchanged
+    host.invoke_set_dark(true);
+}
+
+// ── Kit 2 (P5-B0-5) ─────────────────────────────────────────────────────────────────────
+
+/// AmountText: renders the VM's pre-formatted parts — large on `text`, small on `muted` —
+/// in both themes; the combined reading is one accessible element; an amount with no
+/// small part (decision 1) renders the large part alone.
+#[test]
+fn kit_amount_text_render_parts_and_themes() {
+    init_no_event_loop();
+    let host = AmountTextHost::new().expect("new");
+    host.show().expect("show");
+
+    assert_eq!(host.get_large_rendered(), "12.5");
+    assert_eq!(host.get_small_rendered(), "RTM");
+    assert_eq!(hex_of(host.get_large_color()), "1A1A1A"); // text, light
+    assert_eq!(hex_of(host.get_small_color()), "69727D"); // muted, light
+
+    // The combined reading is one accessible element (the whole amount, not two).
+    let reading = ElementHandle::find_by_accessible_label(&host, "12.5 RTM")
+        .next()
+        .expect("combined reading");
+    assert_eq!(reading.accessible_role(), Some(AccessibleRole::ContentInfo));
+
+    host.invoke_set_dark(true);
+    assert_eq!(hex_of(host.get_large_color()), "F2F1EF"); // text, dark
+    assert_eq!(hex_of(host.get_small_color()), "9AA1AA"); // muted, dark
+    host.invoke_set_dark(false);
+
+    // No small part: the large part stands alone, and so does its accessible label.
+    host.set_large_text(SharedString::from("0.001"));
+    host.set_small_text(SharedString::from(""));
+    assert_eq!(host.get_small_rendered(), "");
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&host, "0.001").count(),
+        1
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&host, "0.001 ").count(),
+        0
+    ); // no trailing space in the label
+}
+
+/// AmountInput (decision 1): reports raw text up (`text-edited`) and shows the VM's error
+/// line — never parses. The in-out property carries the VM's writes; the headless typing
+/// path (the input's `accessible-action-set-value` action) reports every change, typing or
+/// paste alike.
+#[test]
+fn kit_amount_input_value_typing_error_disabled() {
+    init_no_event_loop();
+    let host = AmountInputHost::new().expect("new");
+    host.show().expect("show");
+
+    // Render: surface box, neutral border, text-coloured value.
+    assert_eq!(hex_of(host.get_input_background()), "FFFFFF"); // surface, light
+    assert_eq!(hex_of(host.get_input_border()), "E9E8E6"); // border, light
+    assert_eq!(hex_of(host.get_input_text_color()), "1A1A1A"); // text, light
+
+    let input = ElementHandle::find_by_accessible_label(&host, "Amount")
+        .next()
+        .expect("amount input");
+    assert_eq!(input.accessible_role(), Some(AccessibleRole::TextInput));
+    assert_eq!(host.get_last_edited(), ""); // nothing reported before a user edit
+
+    // VM → field (in-out two-way): the TextInput mirror tracks the property.
+    host.set_value(SharedString::from("1.5"));
+    assert_eq!(host.get_input_text(), "1.5");
+    assert_eq!(host.get_value(), "1.5");
+    assert_eq!(host.get_last_edited(), ""); // a VM write is not an edit
+
+    // Headless typing: the raw text is reported up through `text-edited`.
+    input.set_accessible_value("12.50");
+    assert_eq!(host.get_last_edited(), "12.50");
+    assert_eq!(host.get_value(), "12.50");
+
+    // The VM's error line: the border moves to `danger`.
+    host.set_error(SharedString::from("Max 0.01 RTM"));
+    assert_eq!(hex_of(host.get_input_border()), "C2185B"); // danger, light
+
+    // Disabled: the value mutes.
+    host.set_disabled(true);
+    assert_eq!(hex_of(host.get_input_text_color()), "69727D"); // muted, light
+    host.invoke_set_dark(true);
+}
+
+/// AddressInput (decision 1): paste is allowed — pasted text flows through the same
+/// report path as typing; the VM decides validity and publishes `error`.
+#[test]
+fn kit_address_input_paste_error_disabled() {
+    init_no_event_loop();
+    let host = AddressInputHost::new().expect("new");
+    host.show().expect("show");
+
+    assert_eq!(hex_of(host.get_input_background()), "FFFFFF"); // surface, light
+    assert_eq!(hex_of(host.get_input_border()), "E9E8E6"); // border, light
+    assert_eq!(host.get_input_text(), ""); // empty — the placeholder ("RTM…") shows
+
+    let input = ElementHandle::find_by_accessible_label(&host, "Address")
+        .next()
+        .expect("address input");
+    assert_eq!(input.accessible_role(), Some(AccessibleRole::TextInput));
+
+    // Paste: the base TextInput's paste takes the same `edited` path as typing; the
+    // accessible set-value action is the headless stand-in (keyboard simulation is
+    // behind the testing backend's ffi feature).
+    input.set_accessible_value("RTM1q2cxk5u9w3mN7");
+    assert_eq!(host.get_last_edited(), "RTM1q2cxk5u9w3mN7");
+    assert_eq!(host.get_input_text(), "RTM1q2cxk5u9w3mN7");
+
+    // The VM rejects a malformed address: the border moves to `danger`.
+    host.set_error(SharedString::from("Invalid address"));
+    assert_eq!(hex_of(host.get_input_border()), "C2185B"); // danger, light
+
+    // Disabled: the value mutes.
+    host.set_disabled(true);
+    assert_eq!(hex_of(host.get_input_text_color()), "69727D"); // muted, light
+    host.invoke_set_dark(true);
+}
+
+/// Sheet (pattern 13): the trigger opens it; the Dismiss chip inside the popup closes it
+/// and fires `dismissed`; the app-controlled `close` (close-policy: no-auto-close) closes
+/// WITHOUT firing `dismissed` — dismissal is the user's path only.
+#[test]
+fn kit_sheet_open_dismiss_and_app_close() {
+    init_no_event_loop();
+    let host = SheetHost::new().expect("new");
+    host.show().expect("show");
+    assert!(!host.get_shown());
+
+    // Happy path: the screen's trigger button opens the sheet.
+    let trigger = ElementHandle::find_by_accessible_label(&host, "Open sheet")
+        .next()
+        .expect("open sheet button");
+    assert_eq!(trigger.accessible_role(), Some(AccessibleRole::Button));
+    trigger.mock_single_click(PointerEventButton::Left);
+    assert_eq!(host.get_open_clicks(), 1);
+    assert!(host.get_shown());
+
+    // User dismissal: the Dismiss chip INSIDE the popup closes it and fires `dismissed`.
+    let dismiss = ElementHandle::find_by_accessible_label(&host, "dismiss sheet")
+        .next()
+        .expect("dismiss chip");
+    assert_eq!(dismiss.accessible_role(), Some(AccessibleRole::Button));
+    dismiss.mock_single_click(PointerEventButton::Left);
+    assert!(!host.get_shown());
+    assert_eq!(host.get_dismissed_count(), 1);
+
+    // App-controlled close: re-open, then the VM closes it — no `dismissed`.
+    trigger.mock_single_click(PointerEventButton::Left);
+    assert!(host.get_shown());
+    host.invoke_close_target();
+    assert!(!host.get_shown());
+    assert_eq!(host.get_dismissed_count(), 1); // unchanged: close ≠ user dismissal
+    host.invoke_set_dark(true);
+}
+
+/// Toast (pattern 23): `show-toast` sets the message, shows the `Theme.surface` chip and
+/// arms the Timer; the dwell runs in ticks (one per `Theme.m-normal`) — the tick path
+/// drives on `mock_elapsed_time`'s synchronous step (arming is off-by-one: the first call
+/// after the timer starts only arms it); when the ticks run out the chip hides and
+/// `dismissed` fires exactly once.
+#[test]
+fn kit_toast_show_tick_and_dismiss() {
+    init_no_event_loop();
+    let host = ToastHost::new().expect("new");
+    host.show().expect("show");
+
+    assert!(!host.get_shown());
+    assert_eq!(host.get_dismissed_count(), 0);
+
+    // Show: the native entry point — the chip appears, the dwell is counted in ticks.
+    host.set_dismiss_after_ticks(3);
+    host.invoke_show_target(SharedString::from("Copied"));
+    assert!(host.get_shown());
+    assert_eq!(host.get_toast_text(), "Copied");
+    assert_eq!(host.get_ticks_left(), 3);
+    assert_eq!(hex_of(host.get_chip_background()), "FFFFFF"); // surface, light
+
+    // Tick path: 3 → 2 → 1 → hide + `dismissed` (3 Timer triggers, 4 time steps with
+    // the arming call included).
+    for _ in 0..6 {
+        mock_elapsed_time(std::time::Duration::from_millis(200));
+    }
+    assert!(!host.get_shown());
+    assert_eq!(host.get_dismissed_count(), 1);
+
+    // Re-showing resets the counter.
+    host.set_dismiss_after_ticks(2);
+    host.invoke_show_target(SharedString::from("Sent"));
+    assert!(host.get_shown());
+    assert_eq!(host.get_ticks_left(), 2);
+    host.invoke_set_dark(true);
+    assert_eq!(hex_of(host.get_chip_background()), "1C1C1C"); // surface, dark
+}
+
+/// QrView (decision 2): displays the image the VM made with `src/qr.rs` on the `Theme`
+/// surface, in both themes; an unset image renders nothing (zero size) without error.
+#[test]
+fn kit_qr_view_renders_vm_image_and_empty() {
+    init_no_event_loop();
+    let host = QrViewHost::new().expect("new");
+    host.show().expect("show");
+
+    // Unset: no image, no size, no crash.
+    assert_eq!(host.get_image_width(), 0);
+    assert_eq!(host.get_image_height(), 0);
+
+    // The VM builds the image (src/qr.rs); the component only displays it.
+    let expected = qrcode::QrCode::new(b"hello")
+        .expect("reference encode")
+        .width() as i32
+        + 8; // the 4-module quiet zone on both sides
+    let img = rl_gui::qr::qr_to_pixels("hello").expect("encode");
+    host.set_code(slint::Image::from_rgba8(img));
+    assert_eq!(host.get_image_width(), expected);
+    assert_eq!(host.get_image_height(), expected);
+    assert_eq!(hex_of(host.get_view_background()), "FFFFFF"); // surface, light
+
+    let qr = ElementHandle::find_by_accessible_label(&host, "qr code")
+        .next()
+        .expect("qr code");
+    assert_eq!(qr.accessible_role(), Some(AccessibleRole::Image));
+
+    host.invoke_set_dark(true);
+    assert_eq!(hex_of(host.get_view_background()), "1C1C1C"); // surface, dark
+
+    // An image the VM replaced with the null image reads back as empty again.
+    host.set_code(slint::Image::default());
+    assert_eq!(host.get_image_width(), 0);
+}
+
+/// Skeleton (pattern 22): `loading` swaps the real content for the `Theme.muted` bar in
+/// the SAME slot (mutually exclusive visibility — the layout never jumps); the swap is
+/// asserted through the component's mirrors, and each side is findable by its label.
+#[test]
+fn kit_skeleton_loading_swap() {
+    init_no_event_loop();
+    let host = SkeletonHost::new().expect("new");
+    host.show().expect("show");
+
+    // Not loading: the content shows.
+    assert!(host.get_content_visible());
+    assert!(!host.get_skeleton_visible());
+    assert_eq!(host.get_rendered_content(), "Balance");
+    let content = ElementHandle::find_by_accessible_label(&host, "skeleton content")
+        .next()
+        .expect("content");
+    assert_eq!(content.accessible_role(), Some(AccessibleRole::Text));
+
+    // Loading: the bar takes the same slot.
+    host.set_loading(true);
+    assert!(!host.get_content_visible());
+    assert!(host.get_skeleton_visible());
+    let bar = ElementHandle::find_by_accessible_label(&host, "skeleton row")
+        .next()
+        .expect("skeleton bar");
+    assert_eq!(bar.accessible_role(), Some(AccessibleRole::Image));
+
+    // Back: the content returns to the same slot.
+    host.set_loading(false);
+    assert!(host.get_content_visible());
+    assert!(!host.get_skeleton_visible());
+    host.invoke_set_dark(true);
+}
+
+/// Countdown (decision 3): shows the VM-provided text, mutes it while idle; while
+/// `running` the Timer ticks every `Theme.m-normal` (driven on `mock_elapsed_time`) and
+/// fires `ticked` so the VM can decrement; pausing stops the ticks.
+#[test]
+fn kit_countdown_display_tick_and_pause() {
+    init_no_event_loop();
+    let host = CountdownHost::new().expect("new");
+    host.show().expect("show");
+
+    // Idle: the VM's text shows, muted.
+    assert_eq!(host.get_shown_text(), "0:30");
+    assert!(!host.get_running_mirror());
+    assert_eq!(hex_of(host.get_label_color()), "69727D"); // muted, light
+    assert_eq!(host.get_ticks_fired(), 0);
+
+    // Running: the label takes the text colour; the Timer arms, then ticks (arming is
+    // off-by-one: the first call after start only arms — same as the toast's path).
+    host.set_running(true);
+    assert!(host.get_running_mirror());
+    assert_eq!(hex_of(host.get_label_color()), "1A1A1A"); // text, light
+    mock_elapsed_time(std::time::Duration::from_millis(200)); // the arming call
+    assert_eq!(host.get_ticks_fired(), 0);
+    mock_elapsed_time(std::time::Duration::from_millis(200)); // tick 1
+    assert_eq!(host.get_ticks_fired(), 1);
+    assert_eq!(host.get_ticks_callback_count(), 1); // `ticked` fired for the VM
+    mock_elapsed_time(std::time::Duration::from_millis(200)); // tick 2
+    assert_eq!(host.get_ticks_fired(), 2);
+    assert_eq!(host.get_ticks_callback_count(), 2);
+
+    // Paused: the timer is OFF, not just quiet — no further ticks accrue.
+    host.set_running(false);
+    assert!(!host.get_running_mirror());
+    mock_elapsed_time(std::time::Duration::from_millis(400));
+    assert_eq!(host.get_ticks_fired(), 3); // the tick armed before the stop landed once
+    mock_elapsed_time(std::time::Duration::from_millis(400));
+    assert_eq!(host.get_ticks_fired(), 3); // unchanged — the timer is stopped
     host.invoke_set_dark(true);
 }

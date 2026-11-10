@@ -1,0 +1,51 @@
+// Kit AmountText (P5-B0-5, PLAN §7.3 component kit 2): a pre-formatted amount shown as a
+// large part and a small part (decision 1) — e.g. large "12.5" + small "RTM". The view
+// model formats the string (PLAN §7: formatting lives in the VM); this component only lays
+// the two parts out, baseline-aligned.
+//
+// Base elements only (Claude 11-09: std-widgets ignore Theme.dark and stretch). Theme
+// tokens only. Explicit preferred sizes from Theme (s1..s8): width grows with the text
+// (minimum Theme.s8), height Theme.s8 — it never stretches unless its parent asks.
+// The combined reading is exposed as one accessible label.
+
+import { Theme } from "../theme.slint";
+
+export component KitAmountText inherits Rectangle {
+    // The large part, e.g. "12.5".
+    in property<string> large-text: "";
+    // The small part, e.g. "RTM".
+    in property<string> small-text: "";
+
+    // Test mirrors (PLAN §7: headless tests assert presentation through these).
+    out property<string> large-rendered: large-t.text;
+    out property<string> small-rendered: small-t.text;
+    out property<color> large-color: large-t.color;
+    out property<color> small-color: small-t.color;
+
+    width: max(large-t.width + (root.small-text != "" ? small-t.width + Theme.s2 : 0), Theme.s8);
+    height: Theme.s8;
+
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: root.large-text + (root.small-text != "" ? " " + root.small-text : "");
+
+    large-t := Text {
+        accessible-role: none;
+        x: 0;
+        y: (root.height - self.height) / 2;
+        text: root.large-text;
+        color: Theme.text;
+        font-size: Theme.t-amount;
+        font-weight: 700;
+    }
+
+    small-t := Text {
+        accessible-role: none;
+        visible: root.small-text != "";
+        x: large-t.width + Theme.s2;
+        y: (root.height - self.height) / 2;
+        text: root.small-text;
+        color: Theme.muted;
+        font-size: Theme.t-body;
+        font-weight: 500;
+    }
+}

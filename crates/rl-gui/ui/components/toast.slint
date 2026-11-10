@@ -1,0 +1,75 @@
+// Kit Toast (P5-B0-5, PLAN §7.3 component kit 2): a transient confirmation chip that
+// auto-dismisses (cookbook pattern 23). The toast is a `Theme.surface` chip pinned to the
+// top edge of the area it occupies; `show-toast(message)` (the native entry point) starts
+// a `Timer` at one tick per `Theme.m-normal`, `ticks-left` counts down, and `shown` flips
+// off when it runs out — the dismissal is purely declarative. Re-showing while visible
+// resets the counter.
+//
+// Literal durations are banned in .slint, so the dwell is expressed in TICKS
+// (`dismiss-after-ticks`). The root is an invisible Rectangle (only TouchAreas take
+// pointer events); a screen sizes it to the area the toast should cover, so the chip sits
+// at that area's top edge. Base elements only (Claude 11-09), Theme tokens only.
+//
+// `dismissed` fires when the toast auto-dismisses, so the VM can clean up. The tick path is
+// covered in tests/ui_components.rs with `mock_elapsed_time` (the testing backend's
+// synchronous time step fires Timers under `init_no_event_loop` too — arming is off-by-one:
+// the first call after the timer starts only arms it).
+
+import { Theme } from "../theme.slint";
+
+export component KitToast inherits Rectangle {
+    in-out property<bool> shown: false;
+    // Dwell in ticks (one tick = Theme.m-normal); 5 ≈ 1 s.
+    in property<int> dismiss-after-ticks: 5;
+    in-out property<int> ticks-left: 0;
+    // The confirmation message last passed to show-toast (e.g. "Copied").
+    in-out property<string> current-message: "";
+
+    out property<color> chip-background: chip.background;
+    out property<string> toast-text: root.current-message;
+    out property<bool> shown-mirror: root.shown;
+
+    // Fired when the toast dismisses itself (ticks run out).
+    callback dismissed;
+
+    public function show-toast(message: string) {
+        root.current-message = message;
+        root.shown = true;
+        root.ticks-left = root.dismiss-after-ticks;
+    }
+
+    chip := Rectangle {
+        visible: root.shown;
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: Theme.s5;
+        background: Theme.surface;
+        border-color: Theme.border;
+        border-width: Theme.s1 / 2;
+        accessible-role: AccessibleRole.content-info;
+        accessible-label: "toast";
+
+        text-t := Text {
+            accessible-role: none;
+            x: Theme.s3;
+            y: (chip.height - self.height) / 2;
+            text: root.current-message;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.shown;
+        triggered => {
+            if root.ticks-left > 1 {
+                root.ticks-left -= 1;
+            } else {
+                root.shown = false;
+                root.dismissed();
+            }
+        }
+    }
+}

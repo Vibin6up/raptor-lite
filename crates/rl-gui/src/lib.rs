@@ -30,3 +30,5 @@ pub use generated::*;
 pub mod clipboard;
 /// PNG decoding into Slint pixel buffers (pattern 18), run off the UI thread.
 pub mod pixels;
+/// QR encoding into Slint pixel buffers (P5-B0-5, decision 2), run off the UI thread.
+pub mod qr;
