@@ -1,0 +1,96 @@
+// Component kit 1 — re-exports + gallery (P5-B0-4, PLAN §7.3).
+//
+// One import point for screens, the kit-1 gallery render (src/shots/kit_1.rs) and the
+// headless tests (tests/ui_components.rs): `import { KitButton, ... } from "components/kit.slint";`
+import { Theme } from "../theme.slint";
+import { KitButton } from "button.slint";
+import { KitIconButton } from "icon-button.slint";
+import { KitCard } from "card.slint";
+import { KitBadge } from "badge.slint";
+import { KitSyncPill } from "sync-pill.slint";
+import { KitToggle } from "toggle.slint";
+import { KitField } from "field.slint";
+import { KitListRow } from "list-row.slint";
+
+export { KitButton } from "button.slint";
+export { KitIconButton } from "icon-button.slint";
+export { KitCard } from "card.slint";
+export { KitBadge, BadgeStatus } from "badge.slint";
+export { KitSyncPill } from "sync-pill.slint";
+export { KitToggle } from "toggle.slint";
+export { KitField } from "field.slint";
+export { KitListRow } from "list-row.slint";
+
+// Kit 1 gallery: one instance of every component, for `cargo xtask ui-shots --screen
+// kit-1` (light and dark, large and minimum window). Pure presentation — no data flows
+// in, so this is a layout over the components, not a screen.
+export component KitGallery inherits Window {
+    title: "Raptor Lite — component kit 1";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+    default-font-family: "Inter";
+
+    public function set-dark(d: bool) { Theme.dark = d; }
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding: Theme.s4;
+        spacing: Theme.s2;
+
+        // Buttons + the sync status pill.
+        HorizontalLayout {
+            spacing: Theme.s3;
+            KitButton {
+                text: "Confirm";
+            }
+            KitIconButton {
+                icon: "+";
+                accessible-text: "add item";
+            }
+            KitSyncPill {
+                text: "Synced · #1,458,817";
+            }
+        }
+
+        // Badge: one variant per tx status (decision 1); the confirmed one carries a count.
+        HorizontalLayout {
+            spacing: Theme.s2;
+            KitBadge { badge-status: unverified; }
+            KitBadge { badge-status: pending; }
+            KitBadge { badge-status: instant; }
+            KitBadge { badge-status: confirmed; label: "3"; }
+            KitBadge { badge-status: final; }
+            KitBadge { badge-status: conflicted; }
+            KitBadge { badge-status: dropped; }
+        }
+
+        // Toggle + field: the two stateful inputs.
+        KitToggle {
+            label: "Instant Send";
+            checked: true;
+        }
+        KitField {
+            label: "Address";
+            placeholder: "RTM…";
+        }
+
+        // Card + list row: the framed content patterns.
+        KitCard {
+            title: "Raptoreum";
+            subtitle: "Asset · confirmed";
+            value: "12.5 RTM";
+            // An unsized card stretches to fill the gallery's remaining height;
+            // pin the demo size to its content.
+            height: Theme.s4 * 3 + Theme.t-title + Theme.t-caption + Theme.s1;
+        }
+        KitListRow {
+            icon: "R";
+            title: "Raptoreum";
+            subtitle: "Asset · confirmed";
+            trailing: "12.5 RTM";
+            selected: true;
+        }
+    }
+}

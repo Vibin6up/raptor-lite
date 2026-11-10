@@ -1,0 +1,65 @@
+// Kit IconButton (P5-B0-4, PLAN §7.3 component kit 1): a fixed-size square button whose
+// content is a glyph. Real icon images land with the asset cards; until then a text
+// glyph stands in. FocusScope root so the button is directly focusable (button.slint).
+// Base elements and theme tokens only (Claude 11-09). Keyboard: Space/Return while
+// focused (material StateLayer pattern).
+
+import { Theme } from "../theme.slint";
+
+export component KitIconButton inherits FocusScope {
+    in property<string> icon: "+";
+    in property<string> accessible-text: "action";
+    in property<bool> disabled: false;
+    callback clicked;
+
+    // Test mirrors.
+    out property<color> fill: background.background;
+    out property<color> icon-color: icon-t.color;
+    out property<bool> pressed-state: touch.pressed;
+
+    width: Theme.s6;
+    height: Theme.s6;
+    enabled: !root.disabled;
+
+    key-pressed(event) => {
+        if (root.disabled) {
+            return reject;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        background: touch.pressed ? Theme.accent : Theme.surface;
+        border-color: root.disabled ? Theme.border : transparent;
+        border-width: Theme.s1 / 2;
+    }
+
+    icon-t := Text {
+        accessible-role: none;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        text: root.icon;
+        color: root.disabled ? Theme.muted : (touch.pressed ? Theme.on-accent : Theme.text);
+        font-size: Theme.t-title;
+        font-weight: 600;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: button;
+        accessible-label: root.accessible-text;
+        accessible-enabled: !root.disabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

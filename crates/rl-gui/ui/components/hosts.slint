@@ -1,0 +1,245 @@
+// Kit 1 test hosts + module aggregator (P5-B0-4; build.rs change per Claude's 11-09 note).
+//
+// build.rs compiles this file LAST (after ui/cookbook/all.slint), so slint::include_modules!()
+// picks up THIS module: the app shell, the Theme global, all twenty-five cookbook patterns
+// (re-exported from the cookbook barrel), the eight kit 1 components plus the kit-1 gallery
+// (re-exported from kit.slint), and the per-component test host windows defined below — one
+// generated module carrying everything, compiled with debug info (build.rs's config) so
+// tests/ui_components.rs can drive the components with ElementHandle find/click.
+import { Theme } from "../theme.slint";
+import { KitButton } from "kit.slint";
+import { KitIconButton } from "kit.slint";
+import { KitCard } from "kit.slint";
+import { KitBadge, BadgeStatus } from "kit.slint";
+import { KitSyncPill } from "kit.slint";
+import { KitToggle } from "kit.slint";
+import { KitField } from "kit.slint";
+import { KitListRow } from "kit.slint";
+
+export { App } from "../app.slint";
+export { Theme } from "../theme.slint";
+export { PropsExample } from "../cookbook/01-component-props.slint";
+export { TwoWayExample } from "../cookbook/02-two-way-binding.slint";
+export { CallbackExample } from "../cookbook/03-callback-to-rust.slint";
+export { GlobalExample, Status } from "../cookbook/04-global-from-rust.slint";
+export { StructEnumExample, Player, Direction } from "../cookbook/05-struct-enum.slint";
+export { ConditionalExample } from "../cookbook/06-conditional-element.slint";
+export { ForModelExample } from "../cookbook/07-for-vectormodel.slint";
+export { ListViewExample } from "../cookbook/08-listview-row-updates.slint";
+export { StatesExample } from "../cookbook/09-states-transitions.slint";
+export { LayoutExample } from "../cookbook/10-layout-min-size.slint";
+export { ThemeSwitchExample } from "../cookbook/11-theme-dark-light.slint";
+export { AccessibleExample } from "../cookbook/12-accessible-testing.slint";
+export { SheetExample } from "../cookbook/13-popup-bottom-sheet.slint";
+export { ValidationExample } from "../cookbook/14-textinput-validation.slint";
+export { KeyNavExample } from "../cookbook/15-keyboard-navigation.slint";
+export { AnimationExample } from "../cookbook/16-nonblocking-animation.slint";
+export { CountdownExample } from "../cookbook/17-timer-countdown.slint";
+export { PixelBufferExample } from "../cookbook/18-shared-pixel-buffer.slint";
+export { InvokeExample } from "../cookbook/19-invoke-from-event-loop.slint";
+export { WeakExample } from "../cookbook/20-weak-handle.slint";
+export { ModelFilterSortExample } from "../cookbook/21-filter-sort-model.slint";
+export { SkeletonExample } from "../cookbook/22-skeleton-loading.slint";
+export { ToastExample } from "../cookbook/23-toast-auto-dismiss.slint";
+export { BusyButtonExample } from "../cookbook/24-busy-button.slint";
+export { CopyClipboardExample } from "../cookbook/25-clipboard-copy.slint";
+export { KitButton, KitIconButton, KitCard, KitBadge, BadgeStatus, KitSyncPill,
+        KitToggle, KitField, KitListRow } from "kit.slint";
+export { KitGallery } from "kit.slint";
+
+// ── Button ────────────────────────────────────────────────────────────────────────
+export component ButtonHost inherits Window {
+    title: "kit — button";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> text: "OK";
+    in property<bool> disabled: false;
+    in-out property<int> clicks: 0;
+    out property<color> fill: button.fill;
+    out property<color> label-color: button.label-color;
+    public function focus-target() { button.focus(); }
+    button := KitButton {
+        x: Theme.s4;
+        y: Theme.s4;
+        text: root.text;
+        disabled: root.disabled;
+        clicked => {
+            root.clicks += 1;
+        }
+    }
+}
+
+// ── IconButton ────────────────────────────────────────────────────────────────────
+export component IconButtonHost inherits Window {
+    title: "kit — icon button";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> icon-glyph: "+";
+    in property<bool> disabled: false;
+    in-out property<int> clicks: 0;
+    out property<color> fill: icon-button.fill;
+    out property<color> icon-color: icon-button.icon-color;
+    public function focus-target() { icon-button.focus(); }
+    icon-button := KitIconButton {
+        x: Theme.s4;
+        y: Theme.s4;
+        icon: root.icon-glyph;
+        accessible-text: "add item";
+        disabled: root.disabled;
+        clicked => {
+            root.clicks += 1;
+        }
+    }
+}
+
+// ── Card ──────────────────────────────────────────────────────────────────────────
+export component CardHost inherits Window {
+    title: "kit — card";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> card-title: "Raptoreum";
+    in property<string> subtitle: "Asset · confirmed";
+    in property<string> value: "12.5 RTM";
+    in-out property<color> value-color: Theme.text;
+    out property<color> card-background: card.card-background;
+    out property<color> card-title-color: card.title-color;
+    out property<color> card-value-color: card.value-color-resolved;
+    out property<length> card-height: card.card-height;
+    out property<color> theme-final: Theme.final;
+    card := KitCard {
+        x: Theme.s4;
+        y: Theme.s4;
+        width: Theme.s8 * 4;
+        // A fixed, roomy height: the subtitle row's presence/absence is asserted
+        // structurally (the if element is in the tree while subtitle != ""), not by
+        // auto-sizing (a `height: self.preferred-height` binding does not re-solve
+        // when the content changes — 1.18.1).
+        height: Theme.s8 * 2;
+        title: root.card-title;
+        subtitle: root.subtitle;
+        value: root.value;
+        value-color: root.value-color;
+    }
+}
+
+// ── Badge ─────────────────────────────────────────────────────────────────────────
+export component BadgeHost inherits Window {
+    title: "kit — badge";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in-out property<BadgeStatus> status: unverified;
+    in property<string> label: "";
+    out property<color> status-color: badge.status-color;
+    out property<string> badge-text: badge.badge-text;
+    out property<color> theme-muted: Theme.muted;
+    out property<color> theme-warning: Theme.warning;
+    out property<color> theme-instant: Theme.instant;
+    out property<color> theme-success: Theme.success;
+    out property<color> theme-final: Theme.final;
+    out property<color> theme-danger: Theme.danger;
+    badge := KitBadge {
+        x: Theme.s4;
+        y: Theme.s4;
+        badge-status: root.status;
+        label: root.label;
+    }
+}
+
+// ── SyncPill ──────────────────────────────────────────────────────────────────────
+export component SyncPillHost inherits Window {
+    title: "kit — sync pill";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> text: "Synced · #1,458,817";
+    in property<bool> syncing: false;
+    out property<color> dot-color: pill.dot-color;
+    out property<string> pill-text: pill.pill-text;
+    out property<color> pill-background: pill.pill-background;
+    pill := KitSyncPill {
+        x: Theme.s4;
+        y: Theme.s4;
+        text: root.text;
+        syncing: root.syncing;
+    }
+}
+
+// ── Toggle ────────────────────────────────────────────────────────────────────────
+export component ToggleHost inherits Window {
+    title: "kit — toggle";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> label: "Sound";
+    in property<bool> disabled: false;
+    in-out property<bool> checked: false;
+    in-out property<int> last-changed: -1;
+    out property<color> track-color: toggle.track-color;
+    out property<length> knob-x: toggle.knob-x;
+    public function focus-target() { toggle.focus(); }
+    toggle := KitToggle {
+        x: Theme.s4;
+        y: Theme.s4;
+        label: root.label;
+        disabled: root.disabled;
+        checked <=> root.checked;
+        changed => {
+            root.last-changed = root.checked ? 1 : -1;
+        }
+    }
+}
+
+// ── Field ─────────────────────────────────────────────────────────────────────────
+export component FieldHost inherits Window {
+    title: "kit — field";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> label: "Address";
+    in-out property<string> value: "";
+    in property<string> error: "";
+    in property<bool> disabled: false;
+    in property<bool> password: false;
+    out property<color> input-border: field.input-border;
+    out property<color> input-background: field.input-background;
+    out property<color> input-text-color: field.input-text-color;
+    out property<string> input-text: field.input-text;
+    field := KitField {
+        x: Theme.s4;
+        y: Theme.s4;
+        width: Theme.s8 * 4;
+        label: root.label;
+        value <=> root.value;
+        placeholder: "RTM…";
+        error: root.error;
+        disabled: root.disabled;
+        password: root.password;
+    }
+}
+
+// ── ListRow ───────────────────────────────────────────────────────────────────────
+export component ListRowHost inherits Window {
+    title: "kit — list row";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> row-title: "Raptoreum";
+    in property<string> subtitle: "Asset · confirmed";
+    in property<string> trailing: "12.5 RTM";
+    in property<bool> selected: false;
+    in property<bool> disabled: false;
+    in-out property<int> clicks: 0;
+    out property<color> row-background: row.row-background;
+    out property<color> row-title-color: row.title-color;
+    public function focus-target() { row.focus(); }
+    row := KitListRow {
+        x: Theme.s4;
+        y: Theme.s4;
+        width: Theme.s8 * 5;
+        icon: "R";
+        title: root.row-title;
+        subtitle: root.subtitle;
+        trailing: root.trailing;
+        selected: root.selected;
+        disabled: root.disabled;
+        clicked => {
+            root.clicks += 1;
+        }
+    }
+}

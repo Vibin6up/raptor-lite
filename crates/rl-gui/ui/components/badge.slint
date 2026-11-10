@@ -1,0 +1,60 @@
+// Kit Badge (P5-B0-4, PLAN §7.3 component kit 1, decision 1): one variant per tx status —
+// Unverified, Pending, Instant, Confirmed (with n), Final, Conflicted, Dropped — coloured
+// by the semantic tokens (Theme.instant/final/warning/danger/success/muted). Outline
+// style: the status colour is drawn as border + text on Theme.surface, which stays
+// WCAG-AA in both themes by the theme's token contrast guarantee (docs/spec, P5-B0-1).
+
+import { Theme } from "../theme.slint";
+
+export enum BadgeStatus {
+    unverified,
+    pending,
+    instant,
+    confirmed,
+    final,
+    conflicted,
+    dropped
+}
+
+export component KitBadge inherits Rectangle {
+    in property<BadgeStatus> badge-status: unverified;
+    // Extra text, e.g. "3" for a tx with 3 confirmations; empty → the status word.
+    in property<string> label: "";
+
+    // Test mirrors.
+    out property<color> status-color: status-color-of(root.badge-status);
+    out property<string> badge-text: badge-text-of(root.badge-status);
+
+    width: label-t.width + Theme.s4;
+    height: Theme.s5;
+    border-radius: self.height / 2;
+    background: Theme.surface;
+    border-color: status-color-of(root.badge-status);
+    border-width: Theme.s1 / 2;
+
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: badge-text-of(root.badge-status);
+
+    label-t := Text {
+        accessible-role: none;
+        x: Theme.s2;
+        y: (root.height - self.height) / 2;
+        text: badge-text-of(root.badge-status);
+        color: status-color-of(root.badge-status);
+        font-size: Theme.t-caption;
+        font-weight: 600;
+    }
+
+    pure function status-color-of(s: BadgeStatus) -> color {
+        return s == instant ? Theme.instant : s == final ? Theme.final :
+            s == conflicted ? Theme.danger : s == pending ? Theme.warning :
+            s == confirmed ? Theme.success : Theme.muted;
+    }
+
+    pure function badge-text-of(s: BadgeStatus) -> string {
+        return root.label != "" ? root.label :
+            s == instant ? "Instant" : s == final ? "Final" :
+            s == conflicted ? "Conflicted" : s == pending ? "Pending" :
+            s == confirmed ? "Confirmed" : s == dropped ? "Dropped" : "Unverified";
+    }
+}
