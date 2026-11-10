@@ -5639,8 +5639,12 @@ dependencies = [
  "image",
  "png",
  "qrcode",
+ "rl-core",
  "slint",
  "slint-build",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

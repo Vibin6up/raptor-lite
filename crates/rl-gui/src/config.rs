@@ -1,0 +1,247 @@
+//! `gui.toml` (PLAN §4.6 `<data>/gui.toml`, P5-A1-1): the GUI-side settings —
+//! `network`, `peer_limit`, `socks5`, `electrum { enabled, servers }`,
+//! `theme`, `auto_lock_minutes` (default 10, PLAN §6.2) and
+//! `explorer_links` (default off).
+//!
+//! A missing file or a missing key means the default. A file that exists but
+//! is not valid TOML, or a value that is not one of the accepted ones, is a
+//! `ConfigError`: the user wrote that file, so failing loudly beats
+//! silently running on the wrong network.
+//!
+//! The data dir itself is resolved like the CLI's (PLAN §4.6): `$RL_DATA_DIR`,
+//! else `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`.
+
+use std::path::{Path, PathBuf};
+
+use rl_core::Chain;
+use rl_core::api::CoreConfig;
+
+/// The window theme (`gui.toml` `theme`; the `Theme` global's `dark` flag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    /// Light (the `Theme` global default).
+    Light,
+    /// Dark.
+    Dark,
+}
+
+/// Everything `gui.toml` carries, with every key already defaulted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuiConfig {
+    /// The data dir the file was loaded from (PLAN §4.6).
+    pub data_dir: PathBuf,
+    /// Which network to run on (default: mainnet, the CLI's default).
+    pub network: Chain,
+    /// Outbound peer slots (PLAN §5.3; default 8).
+    pub peer_limit: u32,
+    /// Optional SOCKS5 proxy URL (`socks5://host:port`, PLAN §5.3).
+    pub socks5: Option<String>,
+    /// Whether the Electrum fast path is enabled (PLAN §5.11; default off).
+    pub electrum_enabled: bool,
+    /// Curated Electrum server addresses.
+    pub electrum_servers: Vec<String>,
+    /// Window theme (default: light).
+    pub theme: Theme,
+    /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
+    /// default 10).
+    pub auto_lock_minutes: u32,
+    /// Whether the history rows open explorer links (default off).
+    pub explorer_links: bool,
+}
+
+/// Loading `gui.toml` failed (a missing file or key is NOT an error).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// The default data dir cannot be resolved (no `$HOME`).
+    NoHome,
+    /// The file exists but is not valid TOML.
+    Parse(String),
+    /// `network` is not `mainnet`/`main`/`regtest`.
+    UnknownNetwork(String),
+    /// A present value is not of its accepted kind/range.
+    InvalidValue(String),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::NoHome => {
+                write!(
+                    f,
+                    "cannot resolve the data dir: set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
+                )
+            }
+            ConfigError::Parse(m) => write!(f, "gui.toml is not valid TOML: {m}"),
+            ConfigError::UnknownNetwork(n) => {
+                write!(
+                    f,
+                    "gui.toml: unknown network {n:?} (want \"mainnet\", \"main\" or \"regtest\")"
+                )
+            }
+            ConfigError::InvalidValue(m) => write!(f, "gui.toml: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl GuiConfig {
+    /// Every key at its default, for `data_dir` (PLAN §5.3 peer slots 8;
+    /// §5.11 Electrum off; §6.2 auto-lock 10 min; explorer links off).
+    pub fn defaults(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            network: Chain::Mainnet,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: Vec::new(),
+            theme: Theme::Light,
+            auto_lock_minutes: 10,
+            explorer_links: false,
+        }
+    }
+
+    /// Load `<data_dir>/gui.toml`: a missing file yields [`Self::defaults`];
+    /// each missing key falls back to its default.
+    pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
+        let path = data_dir.join("gui.toml");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::defaults(data_dir.to_path_buf()));
+            }
+            Err(e) => return Err(ConfigError::Parse(e.to_string())),
+        };
+        let mut cfg = Self::defaults(data_dir.to_path_buf());
+        if raw.trim().is_empty() {
+            return Ok(cfg);
+        }
+        let value: toml::Value =
+            toml::from_str(&raw).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        cfg.network = parse_network(&value)?;
+        cfg.peer_limit = parse_peer_limit(&value)?;
+        cfg.socks5 = value
+            .get("socks5")
+            .and_then(toml::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(electrum) = value.get("electrum") {
+            cfg.electrum_enabled = electrum
+                .get("enabled")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
+            if let Some(servers) = electrum.get("servers").and_then(toml::Value::as_array) {
+                for s in servers {
+                    match s.as_str() {
+                        Some(s) => cfg.electrum_servers.push(s.to_string()),
+                        None => {
+                            return Err(ConfigError::InvalidValue(
+                                "electrum.servers entries must be strings".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(theme) = value.get("theme").and_then(toml::Value::as_str) {
+            cfg.theme = match theme {
+                "light" => Theme::Light,
+                "dark" => Theme::Dark,
+                other => {
+                    return Err(ConfigError::InvalidValue(format!(
+                        "theme must be \"light\" or \"dark\" (got {other:?})"
+                    )));
+                }
+            };
+        }
+        cfg.auto_lock_minutes = parse_auto_lock(&value)?;
+        cfg.explorer_links = value
+            .get("explorer_links")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        Ok(cfg)
+    }
+
+    /// Resolve the default data dir (PLAN §4.6, the CLI's order) and load
+    /// its `gui.toml`.
+    pub fn load_default() -> Result<Self, ConfigError> {
+        let dir = resolve_data_dir()?;
+        Self::load(&dir)
+    }
+
+    /// The [`CoreConfig`] this file describes (`paranoid` stays off —
+    /// PLAN §5.5, not a GUI setting).
+    pub fn to_core_config(&self) -> CoreConfig {
+        CoreConfig {
+            data_dir: self.data_dir.clone(),
+            network: self.network,
+            peer_limit: self.peer_limit,
+            socks5: self.socks5.clone(),
+            electrum_enabled: self.electrum_enabled,
+            electrum_servers: self.electrum_servers.clone(),
+            paranoid: false,
+        }
+    }
+}
+
+/// The default data dir (PLAN §4.6, mirroring `rl-cli`'s `resolve_data_dir`):
+/// `$RL_DATA_DIR`, else `$XDG_DATA_HOME/raptorlite`, else
+/// `~/.local/share/raptorlite`.
+pub fn resolve_data_dir() -> Result<PathBuf, ConfigError> {
+    if let Some(p) = nonempty_env("RL_DATA_DIR") {
+        return Ok(PathBuf::from(p));
+    }
+    if let Some(p) = nonempty_env("XDG_DATA_HOME") {
+        return Ok(PathBuf::from(p).join("raptorlite"));
+    }
+    std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share/raptorlite"))
+        .map_err(|_| ConfigError::NoHome)
+}
+
+fn nonempty_env(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|s| !s.is_empty())
+}
+
+/// `network`: `mainnet`/`main` → mainnet, `regtest` → regtest; absent → the
+/// default (mainnet); anything else → [`ConfigError::UnknownNetwork`].
+fn parse_network(value: &toml::Value) -> Result<Chain, ConfigError> {
+    let Some(s) = value.get("network").and_then(toml::Value::as_str) else {
+        return Ok(Chain::Mainnet);
+    };
+    match s {
+        "mainnet" | "main" => Ok(Chain::Mainnet),
+        "regtest" => Ok(Chain::Regtest),
+        other => Err(ConfigError::UnknownNetwork(other.to_string())),
+    }
+}
+
+/// `peer_limit`: a positive integer (default 8 when absent).
+fn parse_peer_limit(value: &toml::Value) -> Result<u32, ConfigError> {
+    let Some(n) = value.get("peer_limit").and_then(toml::Value::as_integer) else {
+        return Ok(8);
+    };
+    positive_u32(n, "peer_limit")
+}
+
+/// `auto_lock_minutes`: a positive integer (default 10 when absent).
+fn parse_auto_lock(value: &toml::Value) -> Result<u32, ConfigError> {
+    let Some(n) = value
+        .get("auto_lock_minutes")
+        .and_then(toml::Value::as_integer)
+    else {
+        return Ok(10);
+    };
+    positive_u32(n, "auto_lock_minutes")
+}
+
+/// A positive `u32` out of a TOML integer (rejects 0, negatives and overflow).
+fn positive_u32(n: i64, what: &str) -> Result<u32, ConfigError> {
+    match u32::try_from(n) {
+        Ok(v) if v > 0 => Ok(v),
+        _ => Err(ConfigError::InvalidValue(format!(
+            "{what} must be a positive integer"
+        ))),
+    }
+}

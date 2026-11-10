@@ -1,0 +1,34 @@
+// Asset detail screen (P5-A1-2 router stub; the assets card fills this in).
+//
+// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
+// Layout + bindings stay here (PLAN §7); data and formatting live in
+// src/vm/asset_detail.rs.
+
+import { Theme } from "../theme.slint";
+
+export component AssetDetailScreen inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        padding: Theme.s4;
+        spacing: Theme.s2;
+
+        title-t := Text {
+            text: "Asset detail";
+            color: Theme.text;
+            font-size: Theme.t-title;
+            font-weight: 600;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Asset detail";
+        }
+
+        hint-t := Text {
+            text: "Asset details · IPFS preview";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+}

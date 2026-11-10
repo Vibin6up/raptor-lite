@@ -1,0 +1,34 @@
+// Onboarding — Create a wallet (P5-A1-2 router stub; the onboarding card fills this in).
+//
+// Thin placeholder: the themed title and the flow's content line (PLAN §7.2),
+// so the router and this screen's shot exist from day one. Layout + bindings
+// stay here (PLAN §7); data and formatting live in src/vm/onboarding_create.rs.
+
+import { Theme } from "../theme.slint";
+
+export component OnboardingCreateScreen inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        padding: Theme.s4;
+        spacing: Theme.s2;
+
+        title-t := Text {
+            text: "Create a wallet";
+            color: Theme.text;
+            font-size: Theme.t-title;
+            font-weight: 600;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Create a wallet";
+        }
+
+        hint-t := Text {
+            text: "Create — words shown once, verify 3 words, password";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+}
