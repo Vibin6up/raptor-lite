@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, SendRequest, ServicesSettings,
-    Settings, TxStatus,
+    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, SendAmount, SendRequest,
+    ServicesSettings, Settings, TxStatus,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::encoding::{Encodable, Encoder};
@@ -628,7 +628,7 @@ async fn futures_list_countdown_and_maturity_trigger() {
     assert!(
         core.draft_send(SendRequest {
             to: b.clone(),
-            amount_sats: 10_000,
+            amount: SendAmount::Sats(10_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -651,7 +651,7 @@ async fn futures_list_countdown_and_maturity_trigger() {
     let d = core
         .draft_send(SendRequest {
             to: b,
-            amount_sats: 10_000,
+            amount: SendAmount::Sats(10_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,

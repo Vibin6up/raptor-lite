@@ -27,6 +27,10 @@ rusqlite = { workspace = true }
 # P4-B4-1 contract change: Settings carries ServicesSettings (§6.10); the
 # layering edge rl-core → rl-services is §4.3.
 rl-services = { path = "../rl-services", version = "0.0.0" }
+# P5-C1-1: `check_words` maps rl-wallet's KeyError::Mnemonic(bip39::Error)
+# onto the api's WordError — names the error type directly. Already in the
+# tree (rl-wallet) and allowlisted since P0-01: no lock churn.
+bip39 = { workspace = true }
 # P3-B3-2: the broadcast network side (PLAN §5.9). rl-core wraps it behind
 # its Broadcaster trait; layering allows rl-core → rl-spv (xtask deps-check).
 rl-spv = { path = "../rl-spv", version = "0.0.0" }

@@ -40,8 +40,8 @@ use rl_core::{
     api::{
         AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
         FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride, RestoreSource,
-        RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot,
-        SyncPhase, TxStatus, TxSummary, WalletInfo,
+        RestoreWallet, ScriptView, SecretString, SendAmount, SendRequest, ServicesSettings,
+        Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     // P5-A0-2: the live side (broadcaster + SPV side + the sync/follow
     // threads) runs beside `Core` in rl-core, shared with the GUI.
@@ -1188,6 +1188,9 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         name: a.name.clone(),
         password: SecretString::new(password),
         source: RestoreSource::Wif(wif),
+        // P5-C1-1 decision 4: v0's CLI restore carries no user date
+        // (full-history birthday, as before).
+        birthday: None,
     };
     match guard
         .run(|c, rt| rt.block_on(c.restore_wallet(req)))
@@ -1332,6 +1335,9 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         name: a.name.clone(),
         password: SecretString::new(password),
         source,
+        // P5-C1-1 decision 4: v0's CLI restore carries no user date
+        // (full-history birthday, as before).
+        birthday: None,
     };
     match guard
         .run(|c, rt| rt.block_on(c.restore_wallet(req)))
@@ -2560,7 +2566,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     }
     let req = SendRequest {
         to,
-        amount_sats: a.amount_sats,
+        amount: SendAmount::Sats(a.amount_sats),
         label: a.label.clone(),
         fee_rate_sats_per_vb: a.fee_rate,
         // Futures are a P4 surface (the API refuses them); no flag here.
@@ -3003,7 +3009,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
     }
     let req = SendRequest {
         to,
-        amount_sats: a.amount,
+        amount: SendAmount::Sats(a.amount),
         label: a.label.clone(),
         fee_rate_sats_per_vb: a.fee_rate,
         future: Some(FutureParams {
