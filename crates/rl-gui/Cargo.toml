@@ -7,6 +7,9 @@ description = "raptor-lite GUI: Slint views + Rust view-models (PLAN §4.2, §7)
 
 [dependencies]
 slint = { workspace = true }
+# P5 S0 (Michael's sign-off 14, 11-07): ui-shots PNG encoding. `png` is already in
+# Cargo.lock through Slint, so adding it to rl-gui adds no new lock entry (P5-T2).
+png = { workspace = true }
 # P5-B0-3 pattern 18: PNG bytes → SharedPixelBuffer, off the UI thread (S0, Michael 11-07).
 image = { workspace = true }
 # P5-B0-3 pattern 25: system clipboard behind src/clipboard.rs's Clipboard trait (S0, Michael 11-07).

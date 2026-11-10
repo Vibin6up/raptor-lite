@@ -5627,6 +5627,7 @@ dependencies = [
  "arboard",
  "i-slint-backend-testing",
  "image",
+ "png",
  "slint",
  "slint-build",
 ]
