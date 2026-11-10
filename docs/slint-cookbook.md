@@ -30,6 +30,8 @@ with `ui/components/kit.slint` (`KitButton`, `KitField`, `KitListRow`, `KitSheet
 …), base elements and `Theme` tokens: std-widgets don't follow `Theme.dark` and stretch to fill
 their layout. Use `VerticalLayout`/`HorizontalLayout` with `Theme` spacing in place of
 `VerticalBox`/`HorizontalBox`, and `Flickable` + `for` over `KitListRow` for scrolling lists.
+**One exception (P5-B1-F2):** Activity's history list stays the std-widget `ListView` — a
+smartnode operator's wallet can hold tens of thousands of rows, which a `for` loop would instantiate eagerly — and its scrollbar is made to follow dark mode by assigning `Palette.color-scheme` from `Theme.dark` in `ui/app.slint` (1.18.1 has no binding-to-global syntax, so a mirrored `in` property plus a `changed` callback does the assignment); every other screen stays kit-only.
 Look at both the light and the dark shot of every screen.
 
 ---

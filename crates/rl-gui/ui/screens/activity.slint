@@ -1,34 +1,292 @@
-// Activity screen (P5-A1-2 router stub; the activity card fills this in).
+// Activity screen (P5-B1-2, PLAN §7.2): the filterable history list — status
+// badges (the Confirmed badge carries its count: "Confirmed 3"), a countdown on
+// every future row, one row per held asset in the assets view, label search,
+// and 200-row paging that loads more as the user scrolls to the end.
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/activity.rs. Lists use a Flickable over KitListRow rows (kit note).
+// Layout + bindings only (PLAN §7 rule 1): every string is pre-formatted by
+// src/vm/activity.rs (`visible()`/`sync_to_global`), the filter/paging logic
+// lives in the VM (decision 1–3), and this file binds the `Activity` global.
+// The list is a `ListView` over the VM-owned model (cookbook pattern 8): rows
+// are instantiated lazily, so large histories stay smooth (the card's 5,000-row
+// check). Chips are Rectangle + TouchArea (the 1.18.1 kit pattern — sheet.slint's
+// dismiss chip). Kit components + Theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { KitBadge, KitField, BadgeStatus } from "../components/kit.slint";
+import { ListView } from "std-widgets.slint";
+
+/// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
+/// the badge (TxStatus → BadgeStatus; for `confirmed` the label IS the count,
+/// so the badge reads "Confirmed 3" — Claude 11-10), the title (label / asset
+/// name / "Raptoreum"), the relative-time subtitle, the countdown ("" for
+/// non-future rows) and the signed net amount.
+export struct ActivityItem {
+    badge-status: BadgeStatus,
+    badge-label: string,
+    title: string,
+    subtitle: string,
+    countdown: string,
+    trailing: string,
+    txid: string,
+}
+
+/// The activity screen's view state (the VM writes; chips/search/scroll fire
+/// the callbacks the app wires to VM + Core calls in src/vm/mod.rs).
+export global Activity {
+    // The current view's rows, (timestamp desc, txid) — the VM owns the list.
+    in property<[ActivityItem]> rows;
+    // The selected chip (0 All, 1 Received, 2 Sent, 3 Futures, 4 Assets).
+    in property<int> selected-filter: 0;
+    // The label search text ("" = none; overrides the chips while non-empty).
+    in property<string> label-query: "";
+    // Whether the label search is active (non-empty).
+    in property<bool> label-active: false;
+    // A page of history in flight (the screen's load-more guard).
+    in property<bool> loading-more: false;
+    // The first-sight explanation line (PLAN §7.1); "" when nothing new.
+    in property<string> note: "";
+    // The visible row count (test mirror of the model length).
+    out property<int> row-count: rows.length;
+    // A chip was pressed (argument = the chip index 0–4).
+    callback filter-selected(int);
+    // The search text changed (argument = the new text, "" clears).
+    callback label-changed(string);
+    // The user scrolled to the end: load the next 200 rows.
+    callback load-more-requested;
+    // A row was tapped: its txid (the VM opens the tx detail, P5-B1-3).
+    callback row-clicked(string);
+}
 
 export component ActivityScreen inherits Rectangle {
     background: Theme.bg;
 
+    pure function chip-text-of(i: int) -> string {
+        return i == 0 ? "All" : i == 1 ? "Received" :
+            i == 2 ? "Sent" : i == 3 ? "Futures" : "Assets";
+    }
+
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
-        title-t := Text {
-            text: "Activity";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Activity";
+        // Header: the screen title and the label search (HistoryQuery.label —
+        // exact match in Core queries::history).
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: center;
+
+            title-t := Text {
+                text: "Activity";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Activity";
+            }
+
+            spacer := Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.s1;
+            }
+
+            search := KitField {
+                placeholder: "Search label…";
+                value <=> Activity.label-query;
+                horizontal-stretch: 1;
+                // The search text changed (1.18.1 grammar: `changed <prop> =>`
+                // — parser_test PropertyChangedCallback; there is no
+                // `on <prop>-changed`): the VM re-plans from here.
+                changed value => {
+                    Activity.label-changed(self.value);
+                }
+            }
         }
 
-        hint-t := Text {
-            text: "Filterable list · status badges · futures countdowns";
+        // The filter chips (decision 1): received/sent by net_sats sign,
+        // futures by Core::futures txids, assets per held asset.
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+
+            for i in [0, 1, 2, 3, 4] : chip := Rectangle {
+                width: chip-label-t.width + Theme.s4;
+                height: Theme.s5;
+                border-radius: self.height / 2;
+                background: Activity.selected-filter == i ? Theme.accent : Theme.surface;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+
+                chip-label-t := Text {
+                    accessible-role: none;
+                    x: Theme.s2;
+                    y: (parent.height - self.height) / 2;
+                    text: chip-text-of(i);
+                    color: Activity.selected-filter == i ? Theme.on-accent : Theme.text;
+                    font-size: Theme.t-caption;
+                    font-weight: 600;
+                }
+
+                chip-touch := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-role: button;
+                    accessible-label: chip-text-of(i) + " filter";
+                    clicked => {
+                        Activity.filter-selected(i);
+                    }
+                }
+            }
+        }
+
+        // The first-sight explanation (PLAN §7.1): one line, exactly once per
+        // Instant / Final the user has not been explained yet. It wraps at the
+        // content width (P5-B1-F2 finding 2): unwrapped, the ~590 px line
+        // clips at the 480x360 minimum window. No explicit width — the
+        // layout's default cross-axis stretch sizes it to the content box
+        // (an explicit `width: root.width - …` is a binding loop in 1.18.1).
+        if Activity.note != "": note-t := Text {
+            text: Activity.note;
+            wrap: word-wrap;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            font-weight: 400;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "status explanation";
+        }
+
+        // Paging indicator (a page in flight — decision 3).
+        if Activity.loading-more: loading-t := Text {
+            text: "Loading older activity…";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            font-weight: 400;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "loading older activity";
+        }
+
+        // Empty state: no wallet or no rows → this line, never an error.
+        if Activity.rows.length == 0 && !Activity.loading-more: empty-t := Text {
+            text: "No activity yet";
             color: Theme.muted;
             font-size: Theme.t-body;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "No activity yet";
+        }
+
+        // The history list: a ListView over the VM-owned model (pattern 8) —
+        // rows instantiate lazily, so 5,000+ rows stay smooth. Scrolling to
+        // within half a viewport of the end asks for the next page (decision
+        // 3: 200 rows, then more on scroll). Sizing: the std-widget ListView
+        // does not take the layout's remaining height by stretch in 1.18.1
+        // (its root's own `preferred-height: 100%`/`vertical-stretch` win),
+        // so a plain Rectangle takes the vertical stretch and the list fills
+        // it explicitly. Note: the outer VerticalLayout must NOT set
+        // `alignment: start` — in 1.18.1 that suppresses stretch distribution
+        // entirely (the list then gets only its 50px min-height).
+        list-wrap := Rectangle {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+
+            list := ListView {
+                width: parent.width;
+                height: parent.height;
+
+            for item in Activity.rows : cell := Rectangle {
+                height: Theme.s8;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: item.title + " " + item.subtitle + " " +
+                    item.trailing + (item.countdown != "" ? ", " + item.countdown : "");
+
+                // The row tap opens the tx detail (P5-B1-3): a full-cell touch
+                // area (1.18.1: TouchArea is a pure gesture item — no styling,
+                // sized to the cell).
+                cell-touch := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: "Open transaction details";
+                    clicked => {
+                        Activity.row-clicked(item.txid);
+                    }
+                }
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s3;
+
+                    // P5-B1-F2 finding 1: a fixed-width badge column (96 px — the
+                    // widest badge text, "Confirmed 18", measures 77 px at Inter
+                    // 12px SemiBold + the pill's 16 px padding), so every row's
+                    // titles start at the same x.
+                    badge-col := HorizontalLayout {
+                        width: 96px;
+                        cross-axis-alignment: center;
+
+                        badge := KitBadge {
+                            badge-status: item.badge-status;
+                            // For `confirmed` the badge appends the label ("Confirmed 3");
+                            // the VM only fills it for confirmed rows (Claude 11-10).
+                            label: item.badge-label;
+                        }
+                    }
+
+                    titles := VerticalLayout {
+                        spacing: Theme.s1;
+                        alignment: center;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: item.title;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+
+                        Text {
+                            text: item.subtitle;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            font-weight: 400;
+                        }
+                    }
+
+                    // The unlock countdown, future rows only (decision 2).
+                    if item.countdown != "": countdown-t := Text {
+                        text: item.countdown;
+                        color: Theme.accent-text;
+                        font-size: Theme.t-caption;
+                        font-weight: 500;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "unlock countdown";
+                    }
+
+                    Text {
+                        text: item.trailing;
+                        color: Theme.accent-text;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                    }
+                }
+            }
+
+            // Within half a viewport of the content's end (the scrolled()
+            // handler below reads this).
+            out property<bool> near-end: self.content-height > self.visible-height &&
+                (-self.content-y + self.visible-height) >= self.content-height - self.visible-height / 2;
+
+            scrolled() => {
+                if self.near-end && !Activity.loading-more {
+                    Activity.load-more-requested();
+                }
+            }
+        }
         }
     }
 }
