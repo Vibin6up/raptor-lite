@@ -35,7 +35,7 @@
 //! harness's own `mine_until_confirmed` pattern
 //! (`tools/regtest/rl_env.py`).
 //!
-//! The test SKIPS (passes with a note) unless a live regtest environment
+//! The test prints an `E2E-SKIP:` marker and passes unless a live regtest environment
 //! is present — `tools/regtest/regtest-env.json` (or `RAPTOR_LITE_ENV_JSON`).
 //! Bring the environment up first: `cargo xtask regtest up`.
 //!
@@ -689,7 +689,7 @@ fn scan_regtest_acceptance() {
     let (nodes, mock_start) = match load_env() {
         Ok(x) => x,
         Err(e) => {
-            eprintln!("SKIPPED: {e}");
+            eprintln!("E2E-SKIP: scan_regtest_acceptance: {e}");
             return;
         }
     };

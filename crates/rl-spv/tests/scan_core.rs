@@ -5,7 +5,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rand::SeedableRng;
@@ -1943,4 +1943,188 @@ fn peer_advancing_every_nine_seconds_keeps_its_range() {
     assert!(scanner.banned_until(0).is_none());
     assert!(scanner.banned_until(1).is_none());
     assert!(scanner.banned_until(2).is_none());
+}
+
+// --------------------------------------------------------------------
+// P5-A0-3: the stop flag cancels a scan at its batch boundaries
+// --------------------------------------------------------------------
+
+/// Publish `stop` on this thread for the duration of the test (the
+/// scanner reads the thread-local on every batch boundary).
+struct StopGuard;
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        rl_spv::scan::scanner::set_stop_flag(None);
+    }
+}
+fn publish_stop(stop: Arc<AtomicBool>) -> StopGuard {
+    rl_spv::scan::scanner::set_stop_flag(Some(stop));
+    StopGuard
+}
+
+/// One `step`, advancing the test clock 1 s (a peer advancing every
+/// step never trips the 10 s stall retirement).
+fn tick(
+    scanner: &mut TestScanner,
+    time: &AtomicU32,
+    sink: &mut VecSink,
+) -> Result<bool, rl_spv::scan::ScanError> {
+    time.store(time.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    scanner.step(sink)
+}
+
+/// The stop flag (P5-A0-3) cancelled mid-pass stops the scan WITHIN ONE
+/// BATCH of the request: batch 0 completes and is popped before the
+/// flag trips; the in-flight batch 1 is the last one to finish, and its
+/// completion boundary is where the scanner returns the typed
+/// `ScanError::Cancelled`. Nothing is half-written — the mark holds
+/// exactly the finished batches (0..1000, a batch boundary) — and the
+/// cancelled scanner RESUMES: cleared flag, batch 2 completes, no
+/// duplicate `Progress` events for the kept heights.
+#[test]
+fn stop_flag_cancels_at_the_next_batch_boundary() {
+    // 3500 blocks = 7 batches; only 4 fit in flight per peer, so the
+    // scan must be cancelled long before it finishes.
+    let blocks = build_chain(3500);
+    let (a, _alog) = FilterPeer::new(blocks.clone());
+    let (mut b, _blog) = MemPeer::new();
+    // B confirms by hand: heights 0..1500 (batches 0..2), one block per
+    // step. A answers every request dynamically. The trailing inv is a
+    // spacer: it keeps B's scripted queue non-empty past the last block,
+    // so B is not retired (drained) in the very step the mark reaches
+    // 1500 — the scanner ignores invs (the mempool watcher's surface).
+    for h in 0..1500u64 {
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    for m in spam(1) {
+        b.enqueue(m);
+    }
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let _guard = publish_stop(Arc::clone(&stop));
+
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(11),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+
+    // Batch 0 completes (~500 steps: both peers deliver one block each
+    // per step). The flag is still clear — the scan proceeds.
+    for step in 0..1200 {
+        tick(&mut scanner, &time, &mut sink).unwrap_or_else(|e| panic!("step {step}: {e:?}"));
+        if scanner.progress().len() >= 500 {
+            break;
+        }
+    }
+    assert_eq!(scanner.progress().len(), 500, "batch 0 is finished");
+    let mark_at_stop = 500u64;
+
+    // The user cancels now. The next COMPLETED batch (1) is the last
+    // work done — at most one in-flight batch finishes after the
+    // request — and the boundary returns the typed cancel.
+    stop.store(true, Ordering::SeqCst);
+    let mut cancelled = None;
+    for _ in 0..1200 {
+        match tick(&mut scanner, &time, &mut sink) {
+            Ok(_) => {}
+            Err(e) => {
+                cancelled = Some(e);
+                break;
+            }
+        }
+    }
+    let err = cancelled.expect("the cancelled scan ends, it does not finish");
+    assert!(
+        matches!(err, rl_spv::scan::ScanError::Cancelled),
+        "the cancel is typed Cancelled (a resume point), not Stalled — the caller would retry: {err:?}"
+    );
+    assert!(!scanner.is_done(), "a cancelled scan is not done");
+    assert_eq!(
+        scanner.progress().len(),
+        (mark_at_stop + BATCH_SIZE) as usize,
+        "stopped within one batch: the mark advanced by exactly the one in-flight batch"
+    );
+    assert_eq!(
+        *scanner.progress().iter().max().unwrap(),
+        mark_at_stop + BATCH_SIZE - 1,
+        "the mark sits on a finished-batch boundary"
+    );
+
+    // Resume: the flag clears, and the scanner continues from its mark
+    // — batch 2 completes, and the kept heights are NOT re-reported.
+    stop.store(false, Ordering::SeqCst);
+    for step in 0..1200 {
+        tick(&mut scanner, &time, &mut sink)
+            .unwrap_or_else(|e| panic!("resume step {step}: {e:?}"));
+        if scanner.progress().len() >= 1500 {
+            break;
+        }
+    }
+    assert_eq!(
+        scanner.progress().len(),
+        1500,
+        "the resume continues from the mark"
+    );
+    let reported: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        scanner.progress().clone(),
+        "no duplicate Progress events: the kept batches are not re-reported on resume"
+    );
+}
+
+/// A stop requested BEFORE the scan starts is honoured at the first
+/// batch boundary — the initial `filterload` batch request — with the
+/// typed cancel and no work done: the mark is empty, and construction
+/// never touches a peer's range.
+#[test]
+fn stop_flag_set_before_construction_cancels_the_initial_load() {
+    let blocks = build_chain(1000);
+    let (a, alog) = FilterPeer::new(blocks.clone());
+    let (b, _) = FilterPeer::new(blocks.clone());
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let stop = Arc::new(AtomicBool::new(true)); // already set
+    let _guard = publish_stop(Arc::clone(&stop));
+
+    let res = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(12),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    );
+    let err = match res {
+        Err(e) => e,
+        Ok(_) => panic!("a pre-set flag must cancel the initial load"),
+    };
+    assert!(
+        matches!(err, rl_spv::scan::ScanError::Cancelled),
+        "the cancel is typed Cancelled, not a construction failure: {err:?}"
+    );
+    // No batch reached any peer: the requested log is empty.
+    assert!(
+        alog.lock().unwrap().requested.is_empty(),
+        "no batch was requested before the cancel"
+    );
 }

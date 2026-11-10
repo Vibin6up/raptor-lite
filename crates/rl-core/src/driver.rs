@@ -34,8 +34,8 @@ use crate::api::{Core, CoreConfig, CoreError, SyncPhase};
 use crate::broadcast::P2pBroadcaster;
 use crate::live::wire_live_side;
 use crate::spv::{
-    RecordingBroadcaster, WatchElement, spv_catch_up_hidden, spv_mark_address_used,
-    spv_note_tip_time, spv_pump, spv_startup, spv_tick,
+    RecordingBroadcaster, SpvStartupResult, WatchElement, spv_catch_up_hidden,
+    spv_mark_address_used, spv_note_tip_time, spv_pump, spv_startup_with_stop, spv_tick,
 };
 use crate::{AddressStore, SqliteAddressStore, embedded_seeds, set_broadcaster, socks5_addr};
 
@@ -43,9 +43,10 @@ use crate::{AddressStore, SqliteAddressStore, embedded_seeds, set_broadcaster, s
 /// (PLAN §5.3 `peer_limit` 8; P4-T2 decision 2).
 pub const PEER_LIMIT: usize = 8;
 
-/// The join bound [`LiveDriver::stop`] gives each thread before it warns
-/// and detaches (PLAN §4.5: the closing window stops the driver and shuts
-/// `Core` down within 5 s).
+/// The join bound [`LiveDriver::stop`] gives the TWO thread joins as a
+/// ONE total deadline (PLAN §4.5: the closing window stops the driver
+/// and shuts `Core` down within 5 s — per-thread bounds could let a
+/// hung pair pass 5 s in sum, P5-A0-R1 note b).
 const JOIN_BOUND: Duration = Duration::from_secs(5);
 
 /// A failed startup phase retries after this long (the CLI's 5 s; the
@@ -264,11 +265,15 @@ impl LiveDriver {
     }
 
     /// Spawn the startup thread (PLAN §5.2): a plain named
-    /// `std::thread` ("spv-startup") runs [`spv_startup`]; a failed
-    /// phase retries after 5 s (in 250 ms slices so a stop request is
-    /// honoured between attempts without a blocking join); a success
-    /// ends the thread (steady state — the event stream decides the
-    /// rest).
+    /// `std::thread` ("spv-startup") runs [`spv_startup_with_stop`]
+    /// with the driver's stop flag, so header sync (between rounds)
+    /// and the scan (at each batch boundary) see a stop request inside
+    /// the sequence, not only between retries (P5-A0-3): a cancelled
+    /// restore exits the thread cleanly — it is a cancel, NOT a retry;
+    /// a failed phase without a stop request retries after 5 s (in
+    /// 250 ms slices so a stop request is honoured between attempts);
+    /// a success ends the thread (steady state — the event stream
+    /// decides the rest).
     ///
     /// A spawn failure is a `tracing::error!` and a dead startup
     /// (the frozen contract has no error return); calling twice
@@ -282,9 +287,14 @@ impl LiveDriver {
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
-                    match spv_startup() {
-                        Ok(()) => return, // steady state; the events decide exit
-                        Err(e) => {
+                    match spv_startup_with_stop(&stop) {
+                        SpvStartupResult::Steady => return, // steady state; the events decide exit
+                        // P5-A0-3: a stop request landed mid-sequence
+                        // (header sync between rounds, or the scan at a
+                        // batch boundary) — a clean exit, never a
+                        // retry.
+                        SpvStartupResult::Cancelled => return,
+                        SpvStartupResult::Failed(e) => {
                             tracing::warn!("live driver: startup: {e} (retrying in 5 s)")
                         }
                     }
@@ -364,7 +374,7 @@ impl LiveDriver {
     ///
     /// Run from a plain thread, never inside a tokio runtime: the
     /// catch-up `block_on`s on a runtime of its own (the same reason as
-    /// [`spv_startup`]), and the production side blocks `LiveNet`'s
+    /// [`spv_startup_with_stop`]), and the production side blocks `LiveNet`'s
     /// private runtime inside `spv_pump` — both panic from within a
     /// runtime context.
     pub fn steady_round(&self, deadline: Option<Instant>) {
@@ -398,9 +408,10 @@ impl LiveDriver {
 
     /// Stop the driver (PLAN §4.5: the closing window stops the driver
     /// and shuts `Core` down within 5 s): set both threads' stop flag,
-    /// join each (5 s bound; a thread still running past the bound is a
-    /// `tracing::warn!` and detached), then [`Core::shutdown`] on a
-    /// small runtime of the driver's own (flushes the DB WAL).
+    /// join both against ONE 5 s total deadline (a thread still running
+    /// past it is a `tracing::warn!` and detached — per-thread bounds
+    /// could let a hung pair pass 5 s in sum), then [`Core::shutdown`]
+    /// on a small runtime of the driver's own (flushes the DB WAL).
     ///
     /// Consumes the `Core` (its `shutdown` is consuming). Call from
     /// outside any tokio runtime.
@@ -408,11 +419,25 @@ impl LiveDriver {
         self.teardown(core);
     }
 
-    /// The `stop` body: flags → bounded joins → `Core::shutdown`.
+    /// The stop flag both threads read between attempts/rounds — and
+    /// that [`Self::spawn_startup`] hands to [`spv_startup_with_stop`],
+    /// so header sync and the scan see a stop request inside the
+    /// sequence (P5-A0-3). Exposed as a test seam: a scripted side can
+    /// honour a stop the way the production scanner does (check per
+    /// batch, cancel cleanly).
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    /// The `stop` body: flags → bounded joins (one total deadline) →
+    /// `Core::shutdown`.
     fn teardown(self, core: Core) {
         self.stop.store(true, Ordering::SeqCst);
-        join_bounded(&self.startup, "spv-startup");
-        join_bounded(&self.pump, "spv-pump");
+        // One deadline across BOTH joins (P5-A0-R1 note b): the closing
+        // window is 5 s total, not 5 s per thread.
+        let deadline = Instant::now() + JOIN_BOUND;
+        join_bounded(&self.startup, "spv-startup", deadline);
+        join_bounded(&self.pump, "spv-pump", deadline);
         match small_runtime() {
             Ok(rt) => rt.block_on(core.shutdown()),
             Err(e) => {
@@ -467,22 +492,21 @@ fn steady_state_reached() -> bool {
         .unwrap_or(false)
 }
 
-/// Join one driver thread with the 5 s bound (PLAN §4.5): poll
+/// Join one driver thread within the shared deadline (PLAN §4.5): poll
 /// `is_finished` (the threads exit within a 250 ms flag slice, so the
 /// bound is headroom, not the expected path); past it, warn and detach.
 /// A detached thread sees the stop flag on its next slice and exits on
 /// its own; the slot is cleared meanwhile, so a stray `spv_*` call of
 /// its own degrades to a typed `NotStarted`, never a panic.
-fn join_bounded(slot: &Mutex<Option<JoinHandle<()>>>, name: &str) {
+fn join_bounded(slot: &Mutex<Option<JoinHandle<()>>>, name: &str, deadline: Instant) {
     let handle = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
     let Some(handle) = handle else {
         return;
     };
-    let started = Instant::now();
     while !handle.is_finished() {
-        if started.elapsed() >= JOIN_BOUND {
+        if Instant::now() >= deadline {
             tracing::warn!(
-                "live driver: {name} thread did not join within {JOIN_BOUND:?}; detaching"
+                "live driver: {name} thread did not join before the {JOIN_BOUND:?} total deadline; detaching"
             );
             return;
         }

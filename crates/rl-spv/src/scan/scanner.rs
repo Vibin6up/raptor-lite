@@ -61,6 +61,8 @@
 //! scanned blocks (PLAN §5.8, via [`super::super::bloom::policy::reload_due`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -91,6 +93,41 @@ pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
 /// scan, every live peer re-scans this many trailing blocks under a
 /// fresh filter partition.
 pub const DEFENSE_WINDOW: u64 = 2000;
+
+// --------------------------------------------------------------------
+// Stop flag (P5-A0-3): cancel a restore in flight
+// --------------------------------------------------------------------
+
+// The stop flag of the startup sequence running on THIS thread
+// (P5-A0-3): rl-core's `spv_startup_with_stop` publishes the driver's
+// flag on the startup thread before the sequence runs and clears it on
+// every exit path; header sync (rl-spv's live side) reads it between
+// rounds and the scanner at each batch boundary.
+//
+// Thread-local, not process-wide: the production `spv_*` calls run on
+// the one plain startup thread (one driver per process), so the flag
+// lands on exactly the thread that scans — and no other thread (a
+// concurrent test, the pump) ever sees a stale flag.
+thread_local! {
+    static STOP_FLAG: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
+}
+
+/// Publish (or clear, with `None`) the stop flag for the startup
+/// sequence in flight on this thread — see the `STOP_FLAG` note above.
+pub fn set_stop_flag(flag: Option<Arc<AtomicBool>>) {
+    STOP_FLAG.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = flag);
+}
+
+/// Whether the in-flight startup's stop flag is set (a stop was
+/// requested mid-sequence). `false` when no flag is published.
+pub fn stop_requested() -> bool {
+    STOP_FLAG.with(|slot| {
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::SeqCst))
+    })
+}
 
 /// P3-A4-11 repro trace: `eprintln!` gated on the `RL_SCAN_TRACE` env var.
 macro_rules! tlog {
@@ -225,6 +262,13 @@ pub enum ScanError {
         /// timeout)`. Keeps the real failure visible.
         reasons: String,
     },
+    /// The stop flag was set at a batch boundary (P5-A0-3): a cancel,
+    /// not a failure. Finished batches keep their confirmations — the
+    /// scan mark advances only on finished batches — so the caller
+    /// resumes from its last persisted boundary without losing
+    /// progress.
+    #[error("scan cancelled by the stop flag")]
+    Cancelled,
 }
 
 /// One requested batch: a contiguous height chunk plus its stored-header
@@ -1469,6 +1513,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Request batch `b` from peer `p`, registering it as in flight and
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
+        // P5-A0-3: batch boundary — a new batch is about to be
+        // requested (the initial load, a top-up after a finished batch,
+        // or a new pass). A stop request ends the scan here: finished
+        // batches keep their confirmations, so nothing is half-written.
+        if stop_requested() {
+            return Err(ScanError::Cancelled);
+        }
         // P4F-15 (finding 032): build each batch ONCE — a cache hit
         // shares the `Arc` across peers instead of re-reading and
         // re-hashing its 500 headers per peer.
@@ -2438,6 +2489,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             while let Some(front) = self.inflight[p].front() {
                 if !self.batch_complete(front.idx) {
                     break;
+                }
+                // P5-A0-3: batch boundary — batch `front.idx` just
+                // became globally complete. A stop request ends the scan
+                // here (within one batch of the request): finished
+                // batches keep their confirmations, so the mark stays at
+                // a boundary and the caller resumes from there.
+                if stop_requested() {
+                    return Err(ScanError::Cancelled);
                 }
                 self.inflight[p].pop_front();
             }

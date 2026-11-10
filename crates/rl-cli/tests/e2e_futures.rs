@@ -76,7 +76,7 @@
 //!
 //! `$FUTURES_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset;
 //! unset defaults to all five. No env json (or a dead node) prints
-//! `SKIP (no harness)` and passes — bring one up with
+//! an `E2E-SKIP:` marker and passes — bring one up with
 //! `cargo xtask regtest up` (or run under the rl-cli gate).
 //!
 //! PLAN §4.3 keeps this test crate on `rl-cli`'s own deps only:
@@ -1652,24 +1652,24 @@ fn scenario_6_offline_receive(nodes: &[Node], dir_a: &str, addr_a: &str, endpoin
 // entry
 
 /// All six scenarios against one live harness (or the `$FUTURES_ONLY`
-/// subset). Without a live env json the test prints `SKIP (no harness)`
+/// subset). Without a live env json the test prints an `E2E-SKIP:` marker
 /// and passes — bring one up with `cargo xtask regtest up`.
 #[test]
 fn e2e_futures_scenarios() {
     if !env_json_path().is_file() {
-        println!("SKIP (no harness)");
+        println!("E2E-SKIP: e2e_futures_scenarios: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("SKIP (no harness: {e})");
+            println!("E2E-SKIP: e2e_futures_scenarios: no harness ({e})");
             return;
         }
     };
     // Liveness: node0 must answer (a stale env json is a skip, not a fail).
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("SKIP (no harness: node0 does not answer)");
+        println!("E2E-SKIP: e2e_futures_scenarios: node0 does not answer");
         return;
     }
     // Three smartnode P2P ports feed `--connect`.
