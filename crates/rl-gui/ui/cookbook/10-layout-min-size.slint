@@ -1,0 +1,56 @@
+// Cookbook pattern 10 — layouts with min sizes (P5-B0-2).
+//
+// `VerticalBox` (std-widgets) inherits `VerticalLayout` with theme-appropriate spacing and
+// padding defaults — override them per instance. `GridLayout` flows children into rows;
+// each cell's `min-width`/`min-height` hold at any window size, and `row`/`col` pin a
+// cell to an exact position.
+
+import { VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component LayoutExample inherits Window {
+    title: "10 — layouts with min sizes";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    vbox := VerticalBox {
+        spacing: Theme.s3;
+        padding: Theme.s4;
+        min-width: Theme.min-width;
+        min-height: Theme.min-height;
+        chip := Rectangle {
+            border-radius: Theme.r-sm;
+            background: Theme.accent;
+            min-width: Theme.s6;
+            min-height: Theme.s4;
+        }
+        grid := GridLayout {
+            spacing: Theme.s2;
+            min-width: Theme.s8;
+            min-height: Theme.s5;
+            Rectangle {
+                background: Theme.success;
+                min-width: Theme.s4;
+                min-height: Theme.s4;
+            }
+            Rectangle {
+                background: Theme.instant;
+                min-width: Theme.s4;
+                min-height: Theme.s4;
+            }
+            Rectangle {
+                background: Theme.warning;
+                min-width: Theme.s4;
+                min-height: Theme.s4;
+            }
+            Rectangle {
+                background: Theme.final;
+                min-width: Theme.s4;
+                min-height: Theme.s4;
+                row: 1;
+                col: 1;
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+// Cookbook pattern 12 — accessible-label + the testing backend (P5-B0-2).
+//
+// Every interactive or asserted element carries an `accessible-label`; tests find it with
+// `ElementHandle::find_by_accessible_label`, click it with `mock_single_click`, and
+// "type" into the LineEdit through the `accessible-action-set-value` callback declared
+// right here — the 1.18.1 testing backend's keyboard simulation
+// (`send_keyboard_string_sequence`) is behind its `ffi` feature, so this is the
+// default-features way to drive text input headless.
+
+import { Button, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component AccessibleExample inherits Window {
+    title: "12 — accessible-label and testing";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<string> name: "";
+    out property<int> launches: 0;
+
+    VerticalLayout {
+        spacing: Theme.s3;
+        padding: Theme.s4;
+        name-input := LineEdit {
+            text <=> root.name;
+            placeholder-text: "Name";
+            accessible-label: "name input";
+            accessible-role: text-input;
+            accessible-action-set-value(value) => { root.name = value; }
+        }
+        launch := Button {
+            text: "Launch";
+            accessible-label: "launch button";
+            clicked => { root.launches += 1; }
+        }
+    }
+}

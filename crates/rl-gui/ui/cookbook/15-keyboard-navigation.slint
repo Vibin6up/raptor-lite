@@ -1,0 +1,66 @@
+// Cookbook pattern 15 — focus order and keyboard navigation: Tab, Enter, Escape (P5-B0-3).
+//
+// `forward-focus: scope` hands the FocusScope the initial focus when the window
+// shows; `Tab` then walks the focusable children in declaration order (Button,
+// LineEdit, Button) and wraps at the end. `KeyBinding` children of the scope fire
+// their `activated` callback when the scope receives a matching key; the `keys`
+// value is built with the `@keys(..)` macro (LOGICAL keys — `Return`, `Escape` —
+// not physical positions, so layouts don't matter). Each step exposes a
+// `has-focus` mirror so tests can observe the traversal. Rust injects real key
+// events through the PUBLIC platform API — `window.dispatch_event(
+// WindowEvent::KeyPressed { text: Key::Tab.into() })` — no testing-backend
+// `internal`/`ffi` feature needed (pattern 12's keyboard limitation is about
+// typing characters; whole-key events are first-class).
+
+import { Button, LineEdit, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component KeyNavExample inherits Window {
+    title: "15 — keyboard navigation";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+    forward-focus: scope;
+
+    out property<string> status: "";
+    out property<bool> scope-focused: scope.has-focus;
+    out property<bool> first-focused: first.has-focus;
+    out property<bool> second-focused: second.has-focus;
+    out property<bool> third-focused: third.has-focus;
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        // The scope keeps the INITIAL focus (via `forward-focus`) but is not a
+        // TAB stop: with this off, Tab wraps third → first directly instead of
+        // landing back on the scope.
+        focus-on-tab-navigation: false;
+
+        KeyBinding {
+            keys: @keys(Escape);
+            activated => { root.status = "escape"; }
+        }
+        KeyBinding {
+            keys: @keys(Return);
+            activated => { root.status = "return"; }
+        }
+
+        VerticalBox {
+            padding: Theme.s4;
+            first := Button {
+                text: "First";
+                accessible-label: "first step";
+                clicked => { root.status = "first-click"; }
+            }
+            second := LineEdit {
+                placeholder-text: "type here";
+                accessible-label: "second step";
+            }
+            third := Button {
+                text: "Done";
+                accessible-label: "third step";
+                clicked => { root.status = "third-click"; }
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+// Cookbook pattern 11 — dark/light switching through Theme (P5-B0-2).
+//
+// Screens bind to `Theme` tokens, never literal colours (PLAN §7). Rust flips the switch
+// with `app.global::<Theme>().set_dark(true)`; every token — and every binding built from
+// one — re-resolves. `bg`/`surface-color` mirror the resolved tokens so tests can assert
+// the switch end to end.
+
+import { Theme } from "../theme.slint";
+
+export component ThemeSwitchExample inherits Window {
+    title: "11 — dark/light through Theme";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    out property<color> bg: Theme.bg;
+    out property<color> surface-color: panel.background;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        Text {
+            text: "Raptor Lite";
+            color: Theme.text;
+            font-size: Theme.t-title;
+        }
+        Text {
+            text: Theme.dark ? "dark mode" : "light mode";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+        panel := Rectangle {
+            height: Theme.s6;
+            min-width: Theme.s6;
+            border-radius: Theme.r-lg;
+            background: Theme.surface;
+        }
+    }
+}

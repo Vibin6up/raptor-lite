@@ -1,0 +1,42 @@
+// Cookbook pattern 3 — callback handled in Rust (P5-B0-2).
+//
+// `callback pressed <=> touch.clicked` aliases the TouchArea's `clicked` onto a root
+// callback, which native code implements: `app.on_pressed(...)` with an `as_weak()`
+// handle (a strong handle in the closure would form a reference cycle).
+
+import { Theme } from "../theme.slint";
+
+export component CallbackExample inherits Window {
+    title: "03 — callback to Rust";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> presses: 0;
+    callback pressed <=> touch.clicked;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        Text {
+            text: "tap the area";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+        touch-wrap := Rectangle {
+            height: Theme.s6;
+            border-radius: Theme.r-md;
+            background: touch.pressed ? Theme.accent : Theme.surface;
+            touch := TouchArea {
+                accessible-label: "tap area";
+                accessible-role: button;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+        Text {
+            text: "presses: " + root.presses;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+}

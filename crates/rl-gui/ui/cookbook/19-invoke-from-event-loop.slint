@@ -1,0 +1,37 @@
+// Cookbook pattern 19 — invoke_from_event_loop from a worker thread (P5-B0-3).
+//
+// The UI thread owns every component; a worker (a tokio task in the app — a
+// std::thread in the test, same mechanics) never touches one directly. It posts
+// a closure with `slint::invoke_from_event_loop`, which the event loop executes
+// ON the UI thread; `slint::quit_event_loop` inside it ends the test's loop.
+// The closure captures the component only through a `slint::Weak` handle
+// (pattern 20) so a slow worker can never resurrect a dropped screen.
+// `increment-requested` is how a screen triggers such work.
+
+import { Button, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component InvokeExample inherits Window {
+    title: "19 — invoke from event loop";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> applied: 0;
+
+    callback increment-requested();
+
+    VerticalBox {
+        padding: Theme.s4;
+        Button {
+            text: "Request increment";
+            accessible-label: "request increment";
+            clicked => { root.increment-requested(); }
+        }
+        Text {
+            text: "applied: " + root.applied;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+}

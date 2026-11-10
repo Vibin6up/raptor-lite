@@ -1,0 +1,48 @@
+// Cookbook pattern 5 — struct and enum shared with Rust (P5-B0-2).
+//
+// A top-level `export struct` / `export enum` declares named types both sides use: Rust
+// builds them (`Player { name, score }`, `Direction::Left`) and sets them on properties;
+// Slint reads fields and compares values. Field defaults (`= "unknown"`, `= 100`) apply
+// on the Rust side too: `Player::default()`.
+
+import { Theme } from "../theme.slint";
+
+export struct Player {
+    name: string = "unknown",
+    score: int = 100,
+}
+
+export enum Direction { up, down, left, right }
+
+export component StructEnumExample inherits Window {
+    title: "05 — struct and enum";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<Player> player: { name: "Ada", score: 0 };
+    in-out property<Direction> heading: Direction.up;
+    out property<bool> heading-up: heading == up;
+    out property<int> score: player.score;
+    // Property and function must not share a name (1.18.1 silently drops the property's
+    // generated getter on a collision): the function keeps `heading-name`, the
+    // property becomes `heading-text`.
+    out property<string> heading-text: heading-name(heading);
+    pure function heading-name(d: Direction) -> string {
+        return d == up ? "up" : d == down ? "down" : d == left ? "left" : "right";
+    }
+
+    VerticalLayout {
+        padding: Theme.s4;
+        Text {
+            text: player.name + " · " + player.score;
+            color: Theme.text;
+            font-size: Theme.t-title;
+        }
+        Text {
+            text: "heading: " + heading-name(heading);
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+}

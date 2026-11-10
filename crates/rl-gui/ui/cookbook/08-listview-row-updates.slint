@@ -1,0 +1,32 @@
+// Cookbook pattern 8 — ListView with row updates from Rust (P5-B0-2).
+//
+// A `ListView` instantiates rows lazily for however many entries its single `for` child
+// has. Rust keeps a handle to the model — `let rows = app.get_rows();` — and mutates it
+// in place: `rows.push_row(..)`, `rows.remove_row(i)`, `rows.set_row_data(i, ..)`.
+// `row-count` mirrors `rows.length` so tests can observe every mutation.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component ListViewExample inherits Window {
+    title: "08 — ListView row updates";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<[string]> rows: [];
+    out property<int> row-count: rows.length;
+
+    ListView {
+        for row in rows : cell := Rectangle {
+            height: Theme.s5;
+            background: Theme.surface;
+            Text {
+                x: Theme.s3;
+                text: row;
+                color: Theme.text;
+                font-size: Theme.t-body;
+            }
+        }
+    }
+}

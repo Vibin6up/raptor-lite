@@ -1,0 +1,43 @@
+// Cookbook pattern 1 — component with in/out properties (P5-B0-2).
+//
+// A child component (`Counter`) takes an `in` property and reports through an `out`
+// property; the Window root forwards both to native code. Set `start` from Rust, read
+// `doubled` back: `app.set_start(21); app.get_doubled() == 42`.
+
+import { Theme } from "../theme.slint";
+
+component Counter inherits Rectangle {
+    in property<int> start: 0;
+    out property<int> doubled: start * 2;
+    height: Theme.s5;
+    min-width: Theme.s5;
+    background: Theme.surface;
+    border-radius: Theme.r-md;
+    Text {
+        x: Theme.s3;
+        y: Theme.s1;
+        text: "start = " + root.start + "   doubled = " + root.doubled;
+        color: Theme.text;
+        font-size: Theme.t-body;
+    }
+}
+
+export component PropsExample inherits Window {
+    title: "01 — component properties";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in property<int> start: 0;
+    out property<int> doubled: counter.doubled;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        Text {
+            text: "Counter";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+        }
+        counter := Counter { start: root.start; }
+    }
+}

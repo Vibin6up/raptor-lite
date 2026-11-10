@@ -1,0 +1,72 @@
+// Cookbook pattern 13 — PopupWindow as a bottom sheet (P5-B0-3).
+//
+// `PopupWindow` is a real top-level window anchored to the parent window: bind its
+// `width` to the root width and its `y` to the bottom edge and it reads as a sheet.
+// `close-policy: no-auto-close` makes closing app-controlled — the sheet's own
+// "Dismiss" button calls `root.close-sheet()`; `open-sheet()`/`close-sheet()` are
+// the native entry points (functions are PRIVATE by default in 1.18.1, so both
+// carry `public` to be callable from Rust). `sheet-shown` mirrors `sheet.is-open` —
+// properties of elements INSIDE the popup cannot be read from outside (#4438), so
+// `is-open` is the only observation surface.
+
+import { Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component SheetExample inherits Window {
+    title: "13 — popup bottom sheet";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in property<length> sheet-height: Theme.s7;
+    out property<bool> sheet-shown: sheet.is-open;
+
+    public function open-sheet() { sheet.show(); }
+    public function close-sheet() { sheet.close(); }
+
+    VerticalBox {
+        padding: Theme.s4;
+        Button {
+            text: "Open sheet";
+            accessible-label: "open sheet";
+            clicked => { root.open-sheet(); }
+        }
+        Text {
+            text: root.sheet-shown ? "sheet is open" : "sheet is closed";
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+
+    sheet := PopupWindow {
+        close-policy: no-auto-close;
+        width: root.width;
+        height: root.sheet-height;
+        x: 0;
+        y: root.height - root.sheet-height;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.surface;
+            accessible-role: image;
+            accessible-label: "bottom sheet";
+
+            HorizontalBox {
+                padding: Theme.s4;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Sheet content";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Dismiss";
+                    accessible-label: "dismiss sheet";
+                    clicked => { root.close-sheet(); }
+                }
+            }
+        }
+    }
+}

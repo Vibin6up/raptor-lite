@@ -1,0 +1,33 @@
+// Cookbook pattern 7 — `for` over a VecModel (P5-B0-2).
+//
+// `for item[index] in items` repeats one element per model entry; `items` is an array
+// property whose model Rust replaces with `app.set_items(ModelRc::new(VecModel::from(..)))`.
+// `index` is the zero-based position (type int) and `item` the entry (type string).
+
+import { Theme } from "../theme.slint";
+
+export component ForModelExample inherits Window {
+    title: "07 — for over VecModel";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<[string]> items: [];
+    out property<int> item-count: items.length;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        for item[index] in items : row := Rectangle {
+            height: Theme.s4;
+            min-width: Theme.s4;
+            border-radius: Theme.r-sm;
+            background: Math.mod(index, 2) == 0 ? Theme.surface : Theme.border;
+            Text {
+                x: Theme.s2;
+                text: "[" + index + "] " + item;
+                color: Theme.text;
+                font-size: Theme.t-body;
+            }
+        }
+    }
+}
