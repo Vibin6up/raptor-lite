@@ -1,0 +1,36 @@
+// Cookbook pattern 4 — a global set from Rust (P5-B0-2).
+//
+// `export global Status` is a singleton per component tree; native code reaches it
+// through the component: `app.global::<Status>().set_state("syncing")`. Every binding
+// reading `Status.*` re-evaluates on change.
+
+import { Theme } from "../theme.slint";
+
+export global Status {
+    in-out property<string> state: "idle";
+    in-out property<int> count: 0;
+}
+
+export component GlobalExample inherits Window {
+    title: "04 — global from Rust";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    out property<string> shown-state: Status.state;
+    out property<int> shown-count: Status.count;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        Text {
+            text: Status.state;
+            color: Theme.text;
+            font-size: Theme.t-title;
+        }
+        Text {
+            text: "count: " + Status.count;
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+}

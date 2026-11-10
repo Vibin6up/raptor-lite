@@ -1,0 +1,47 @@
+// Cookbook pattern 16 — a 150-200 ms animation that never blocks input (P5-B0-3).
+//
+// The state transition tweens `tile.background` over `Theme.m-normal`; the tween
+// runs in the render pass and never sits on the event path, so clicks pressed
+// MID-TWEEN are dispatched normally — `clicks` proves every press lands. `tile-color`
+// mirrors the animated brush so a test can sample start / mid / end values while
+// advancing mocked time (pattern 9's technique).
+
+import { Button } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component AnimationExample inherits Window {
+    title: "16 — non-blocking animation";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> lit: false;
+    out property<int> clicks: 0;
+    out property<color> tile-color: tile.background;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        tile := Rectangle {
+            horizontal-stretch: 1;
+            height: Theme.s8;
+            border-radius: Theme.r-md;
+            background: Theme.surface;
+            accessible-role: image;
+            accessible-label: "animated tile";
+        }
+        Button {
+            text: "Toggle tile";
+            accessible-label: "toggle tile";
+            clicked => { root.lit = !root.lit; root.clicks += 1; }
+        }
+    }
+
+    states [
+        lit-state when root.lit: {
+            tile.background: Theme.accent;
+            in {
+                animate tile.background { duration: Theme.m-normal; }
+            }
+        }
+    ]
+}

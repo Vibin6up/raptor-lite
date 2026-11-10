@@ -1,0 +1,35 @@
+// Cookbook pattern 21 — filtered and sorted models (P5-B0-3).
+//
+// The model is assembled on the RUST side (the VM-side equivalent the card
+// allows): a base `VecModel` wrapped in a `FilterModel` (keeps rows the closure
+// accepts) and a `SortModel` (live re-sort — BOTH wrappers attach to the source
+// model's tracker, so `push_row` on the base re-filters and re-sorts by itself).
+// The component just binds a `ListView` to the `[string]` property; the test
+// pushes the wrapped model in with `app.set_rows(ModelRc::new(sorted))`.
+// `visible-count` mirrors `rows.length` so tests observe the outcome.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component ModelFilterSortExample inherits Window {
+    title: "21 — filter and sort models";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<[string]> rows: [];
+    out property<int> visible-count: rows.length;
+
+    ListView {
+        for row in rows : cell := Rectangle {
+            height: Theme.s5;
+            background: Theme.surface;
+            Text {
+                x: Theme.s3;
+                text: row;
+                color: Theme.text;
+                font-size: Theme.t-body;
+            }
+        }
+    }
+}

@@ -1,0 +1,54 @@
+// Cookbook pattern 24 — a disabled/busy button during async work (P5-B0-3).
+//
+// The click flips `busy`: the material `Button` takes an `enabled` property (there
+// is NO `disabled` property), so the button is greyed and its clicks SWALLOWED —
+// `processed` only advances on live clicks, which is exactly the double-send
+// guard. A `Spinner` appears while busy, and a `Timer` (one tick per
+// `Theme.m-normal`) stands in for the async work: when it fires, `busy` clears
+// and `finished` records the result. `accessible-enabled` follows `enabled`, so
+// tests assert the a11y state too.
+
+import { Button, HorizontalBox, Spinner } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component BusyButtonExample inherits Window {
+    title: "24 — busy button";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> busy: false;
+    out property<bool> finished: false;
+    out property<int> processed: 0;
+
+    HorizontalBox {
+        padding: Theme.s4;
+        Button {
+            text: "Send";
+            enabled: !root.busy;
+            accessible-label: "send";
+            clicked => {
+                root.processed += 1;
+                root.busy = true;
+                root.finished = false;
+            }
+        }
+        Spinner {
+            visible: root.busy;
+        }
+        Text {
+            text: root.finished ? "done" : (root.busy ? "working" : "idle");
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.busy;
+        triggered => {
+            root.busy = false;
+            root.finished = true;
+        }
+    }
+}

@@ -1,0 +1,45 @@
+# P5-B0-3 — Slint cookbook, part 2: thirteen more patterns (13-25)
+Cargo.lock
+docs/slint-cookbook.md
+crates/rl-gui/Cargo.toml
+# image (S0) + arboard (S0, Michael 11-07) are named by the card body (patterns 18, 25);
+# the trait/decode logic they back lives in these two new modules (PLAN §7: Rust side).
+crates/rl-gui/src/lib.rs
+crates/rl-gui/src/clipboard.rs
+crates/rl-gui/src/pixels.rs
+crates/rl-gui/ui/cookbook/all.slint
+crates/rl-gui/ui/cookbook/13-popup-bottom-sheet.slint
+crates/rl-gui/ui/cookbook/14-textinput-validation.slint
+crates/rl-gui/ui/cookbook/15-keyboard-navigation.slint
+crates/rl-gui/ui/cookbook/16-nonblocking-animation.slint
+crates/rl-gui/ui/cookbook/17-timer-countdown.slint
+crates/rl-gui/ui/cookbook/18-shared-pixel-buffer.slint
+crates/rl-gui/ui/cookbook/19-invoke-from-event-loop.slint
+crates/rl-gui/ui/cookbook/20-weak-handle.slint
+crates/rl-gui/ui/cookbook/21-filter-sort-model.slint
+crates/rl-gui/ui/cookbook/22-skeleton-loading.slint
+crates/rl-gui/ui/cookbook/23-toast-auto-dismiss.slint
+crates/rl-gui/ui/cookbook/24-busy-button.slint
+crates/rl-gui/ui/cookbook/25-clipboard-copy.slint
+crates/rl-gui/tests/ui_cookbook.rs
+# Pattern 19's invoke_from_event_loop needs the threading testing mode
+# (init_integration_test_with_mock_time), which may run once per process —
+# so it gets its own test binary.
+crates/rl-gui/tests/ui_cookbook_event_loop.rs
+.cards/P5-B0-3.owns
+# Predecessor P5-B0-2 (same branch, unmerged into main): owned-check diffs
+# against origin/main, so its files count on this follow-up card.
+.cards/P5-B0-2.owns
+crates/rl-gui/build.rs
+crates/rl-gui/ui/cookbook/01-component-props.slint
+crates/rl-gui/ui/cookbook/02-two-way-binding.slint
+crates/rl-gui/ui/cookbook/03-callback-to-rust.slint
+crates/rl-gui/ui/cookbook/04-global-from-rust.slint
+crates/rl-gui/ui/cookbook/05-struct-enum.slint
+crates/rl-gui/ui/cookbook/06-conditional-element.slint
+crates/rl-gui/ui/cookbook/07-for-vectormodel.slint
+crates/rl-gui/ui/cookbook/08-listview-row-updates.slint
+crates/rl-gui/ui/cookbook/09-states-transitions.slint
+crates/rl-gui/ui/cookbook/10-layout-min-size.slint
+crates/rl-gui/ui/cookbook/11-theme-dark-light.slint
+crates/rl-gui/ui/cookbook/12-accessible-testing.slint

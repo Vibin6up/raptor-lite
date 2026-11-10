@@ -1,0 +1,55 @@
+// Cookbook pattern 14 — LineEdit with validation and an error line (P5-B0-3).
+//
+// The `edited(text)` callback (from the LineEdit interface) fires on every change and
+// forwards the new text to the root's `text-edited` callback; headless tests drive it
+// with `set_accessible_value(..)` through the `accessible-action-set-value` hook below
+// (pattern 12 — the material LineEdit declares no set-value handler of its own). The
+// Rust side validates and publishes
+// `error-text` (empty = valid). The error line is a `Text` whose `visible` binds
+// to `root.error-text != ""`, coloured `Theme.danger`. Validation logic lives in
+// the view model (PLAN §7 — no business logic in .slint); this file only wires
+// input to error line.
+
+import { LineEdit, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component ValidationExample inherits Window {
+    title: "14 — input validation";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<string> input-text: "";
+    in-out property<string> error-text: "";
+    out property<bool> error-visible: root.error-text != "";
+
+    callback text-edited(new-text: string);
+
+    VerticalBox {
+        padding: Theme.s4;
+        Text {
+            text: "Label";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+        }
+        LineEdit {
+            text <=> root.input-text;
+            placeholder-text: "e.g. a valid entry";
+            accessible-label: "label input";
+            edited(new-text) => { root.text-edited(new-text); }
+            // Headless input hook (pattern 12): `set_accessible_value` dispatches the
+            // set-value accessible action; set the text and fire the same callback a
+            // real edit would.
+            accessible-action-set-value(value) => {
+                root.input-text = value;
+                root.text-edited(value);
+            }
+        }
+        Text {
+            visible: root.error-visible;
+            text: root.error-text;
+            color: Theme.danger;
+            font-size: Theme.t-caption;
+        }
+    }
+}

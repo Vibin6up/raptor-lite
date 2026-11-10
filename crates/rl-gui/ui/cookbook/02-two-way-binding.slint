@@ -1,0 +1,25 @@
+// Cookbook pattern 2 — two-way binding `<=>` (P5-B0-2).
+//
+// `in-out property<string> greeting <=> hello.text` links the root property to the
+// Text's `text` so both always hold the same value. The linked pair starts from the
+// right-hand side ("hello"); writing either side from Rust or Slint updates the other.
+
+import { Theme } from "../theme.slint";
+
+export component TwoWayExample inherits Window {
+    title: "02 — two-way binding";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<string> greeting <=> hello.text;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        hello := Text {
+            text: "hello";
+            color: Theme.text;
+            font-size: Theme.t-title;
+        }
+    }
+}

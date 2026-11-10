@@ -1,0 +1,52 @@
+// Cookbook pattern 17 — a Timer countdown (P5-B0-3).
+//
+// `Timer` is the declarative clock: `interval: Theme.m-normal` (only theme tokens
+// are legal durations in .slint), `running` gates it. Each `triggered` fires one
+// tick; the countdown is integral TICKS (one per motion token), so `ticks-left`
+// is the source of truth and `expired` flips when it reaches zero. `running` is
+// bound to `root.started && !root.expired` — an idle or finished timer is OFF,
+// because a running Timer burns CPU even between ticks (documented in Slint).
+// A real screen renders seconds from ticks (`ticks * interval`); the integral
+// form keeps this file free of duration arithmetic.
+
+import { VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component CountdownExample inherits Window {
+    title: "17 — timer countdown";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> ticks-total: 5;
+    in-out property<bool> started: false;
+    in-out property<int> ticks-left: root.ticks-total;
+    out property<bool> expired: false;
+    out property<length> progress: Theme.s6 * root.ticks-left / root.ticks-total;
+
+    VerticalBox {
+        padding: Theme.s4;
+        Text {
+            text: "ticks left: " + root.ticks-left + (root.expired ? "  — expired" : "");
+            color: root.expired ? Theme.warning : Theme.text;
+            font-size: Theme.t-body;
+        }
+        bar := Rectangle {
+            width: root.progress;
+            height: Theme.s2;
+            border-radius: Theme.r-sm;
+            background: Theme.accent;
+            accessible-role: image;
+            accessible-label: "countdown progress";
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.started && !root.expired;
+        triggered => {
+            if root.ticks-left > 0 { root.ticks-left -= 1; }
+            if root.ticks-left == 0 { root.expired = true; }
+        }
+    }
+}
