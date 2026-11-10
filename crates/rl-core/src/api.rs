@@ -90,6 +90,9 @@ pub enum CoreError {
     WalletLocked,
     /// The supplied password was rejected by the vault.
     WrongPassword,
+    /// The wallet holds no BIP39 mnemonic (an xpub or WIF restore), so
+    /// there are no words to export (P5-C1-2 decision 1).
+    NoWords,
     /// The wallet's coins cannot cover the request.
     InsufficientFunds {
         /// Amount the spend needs, in satoshi.
@@ -126,6 +129,10 @@ impl std::fmt::Display for CoreError {
             CoreError::WalletNotFound(name) => write!(f, "wallet {name:?} not found"),
             CoreError::WalletLocked => write!(f, "wallet is locked"),
             CoreError::WrongPassword => write!(f, "wrong password"),
+            CoreError::NoWords => write!(
+                f,
+                "this wallet has no BIP39 words to export (it was restored from an xpub or a WIF key)"
+            ),
             CoreError::InsufficientFunds {
                 required_sats,
                 available_sats,
@@ -512,13 +519,24 @@ pub struct FutureParams {
     pub updatable_by_destination: bool,
 }
 
+/// The amount of a [`Core::draft_send`] request (P5-C1-2 decision 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendAmount {
+    /// A fixed amount in satoshi.
+    Sats(u64),
+    /// Spend every spendable RTM coin into one output, no change: the
+    /// miner fee is sized like `sweep`'s one-output path and the
+    /// [`Draft`] shows the resulting amount (Fable 048 — Core sizes Max).
+    Max,
+}
+
 /// Request for [`Core::draft_send`] (RTM, optional future wrapper).
 #[derive(Clone, Debug)]
 pub struct SendRequest {
     /// Destination address.
     pub to: Address,
-    /// Amount in satoshi.
-    pub amount_sats: u64,
+    /// The amount: a fixed `Sats` value, or `Max` (spend everything).
+    pub amount: SendAmount,
     /// Label to attach to the destination.
     pub label: Option<String>,
     /// Custom fee rate (satoshi/vB); `None` = wallet default.
@@ -750,6 +768,41 @@ impl Core {
         });
     }
 
+    /// Export the wallet's BIP39 words (P5-C1-2 decision 1, closed lane).
+    ///
+    /// Re-runs the KDF like [`Self::unlock`] to authenticate `password`:
+    /// a wrong password is the typed `WrongPassword`, before any word is
+    /// read. A wallet restored from an xpub or a WIF key holds no words —
+    /// the typed `NoWords`. The words come back as a `Zeroizing` vec
+    /// (no `Debug` of the material; the buffer wipes when the value
+    /// drops), so a backup print or log can never carry them twice.
+    /// The runtime's unlocked state is untouched (no keychain is
+    /// (re-)materialized by this call).
+    pub async fn export_words(
+        &self,
+        password: SecretString,
+    ) -> Result<Zeroizing<Vec<String>>, CoreError> {
+        // Zeroized from the first copy (decision 4 discipline).
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.export_words(&pw))
+    }
+
+    /// Change the wallet password (P5-C1-2 decision 2, closed lane):
+    /// verify `old`, then re-encrypt the vault blob under `new` with a
+    /// fresh nonce in ONE database transaction (PLAN §6.2) — a wrong old
+    /// password rolls the transaction back and the row stays put. The
+    /// in-memory key material is unaffected (the same secrets are
+    /// re-encrypted, not replaced); the next `unlock` needs `new`.
+    pub async fn change_password(
+        &self,
+        old: SecretString,
+        new: SecretString,
+    ) -> Result<(), CoreError> {
+        let o = Zeroizing::new(old.as_bytes().to_vec());
+        let n = Zeroizing::new(new.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.change_password(&o, &n))
+    }
+
     // queries
 
     /// Transaction history rows matching the filter.
@@ -916,7 +969,12 @@ impl Core {
     /// lock is untouched (nothing persists the key); the runtime is left
     /// unlocked, as before.
     pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
-        let pw = password.to_string().into_bytes();
+        // P5-C1-2 decision 4: the password bytes are held in `Zeroizing`
+        // from the first copy — the old `to_string().into_bytes()` left a
+        // plain `Vec<u8>` alive until the send finished without wiping it.
+        // The buffer is zeroed when `pw` drops (end of this call), even
+        // after a broadcast failure.
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
         let (tx, b) = crate::core::with_runtime(|rt| {
             // Unlock first: a wrong password fails with the frozen
             // `WrongPassword` before any other check.
@@ -1302,7 +1360,7 @@ mod tests {
             let draft = core
                 .draft_send(SendRequest {
                     to: dest,
-                    amount_sats: 1_000_000,
+                    amount: SendAmount::Sats(1_000_000),
                     label: None,
                     fee_rate_sats_per_vb: None,
                     future: None,

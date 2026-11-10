@@ -40,8 +40,8 @@ use rl_core::{
     api::{
         AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
         FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride, RestoreSource,
-        RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot,
-        SyncPhase, TxStatus, TxSummary, WalletInfo,
+        RestoreWallet, ScriptView, SecretString, SendAmount, SendRequest, ServicesSettings,
+        Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     // P5-A0-2: the live side (broadcaster + SPV side + the sync/follow
     // threads) runs beside `Core` in rl-core, shared with the GUI.
@@ -2566,7 +2566,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     }
     let req = SendRequest {
         to,
-        amount_sats: a.amount_sats,
+        amount: SendAmount::Sats(a.amount_sats),
         label: a.label.clone(),
         fee_rate_sats_per_vb: a.fee_rate,
         // Futures are a P4 surface (the API refuses them); no flag here.
@@ -3009,7 +3009,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
     }
     let req = SendRequest {
         to,
-        amount_sats: a.amount,
+        amount: SendAmount::Sats(a.amount),
         label: a.label.clone(),
         fee_rate_sats_per_vb: a.fee_rate,
         future: Some(FutureParams {

@@ -9,6 +9,13 @@
 //! count and a bad checksum say so; a restore with a birthday writes the
 //! setting before the first scan (and `None` leaves full history).
 //!
+//! P5-C1-2 acceptance (closed lane): `export_words` gives `WrongPassword`
+//! on a wrong password and the BIP39 vector words on the right one (an
+//! xpub wallet has no words — `NoWords`); after `change_password`,
+//! `unlock(old)` fails and `unlock(new)` works; a `SendAmount::Max` draft
+//! spends every spendable RTM coin into one output (amount + fee = total,
+//! no change), refusing sub-dust and insufficient results.
+//!
 //! `Core` keeps one process-wide runtime slot, so every test takes the
 //! live lock (chainlock_live pattern) and starts its own core.
 
@@ -17,14 +24,15 @@
 use std::path::{Path, PathBuf};
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, FEE_PRESETS_SAT_PER_VB, FINALITY_DEPTH, HistoryQuery,
-    RestoreSource, RestoreWallet,
+    Core, CoreConfig, CoreError, CreateWallet, FEE_PRESETS_SAT_PER_VB, FINALITY_DEPTH,
+    HistoryQuery, RestoreSource, RestoreWallet, SecretString, SendAmount, SendRequest,
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_store::WalletDb;
 use rl_wallet::coinselect::FeeRate;
+use rl_wallet::keys::{Keychain, Mnemonic};
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 
 /// The canonical BIP39 test vector (all-zero entropy): valid words, valid
@@ -404,4 +412,260 @@ async fn gui_constants_track_rl_wallet() {
         .map(|v| v as u32)
     );
     assert_eq!(FEE_PRESETS_SAT_PER_VB, [1, 2, 5]);
+}
+
+// ---------------------------------------------------------------------------
+// P5-C1-2 — closed lane: export words, change password, send Max,
+// zeroized confirm
+
+/// Start a Core on a given data dir (no wallet).
+fn start_core_in(dir: &Path) -> Core {
+    let cfg = CoreConfig {
+        data_dir: dir.to_path_buf(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"))
+}
+
+/// Restore a wallet from the BIP39 vector under the password "pw".
+async fn restore_vector_wallet(core: &Core) {
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: VECTOR_12.to_string(),
+            passphrase: None,
+        },
+        birthday: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+}
+
+#[tokio::test]
+async fn export_words_wrong_password_typed_right_password_vector() {
+    let _lock = lock().await;
+    let dir = fresh_dir("exportw");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // Wrong password: the typed error, before any word is read.
+    match core
+        .export_words(SecretString::new("nope".to_string()))
+        .await
+    {
+        Err(CoreError::WrongPassword) => {}
+        other => panic!("expected WrongPassword, got {other:?}"),
+    }
+
+    // Right password: exactly the BIP39 vector words, in order.
+    let words = core
+        .export_words(SecretString::new("pw".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("export_words: {e}"));
+    let expected: Vec<&str> = VECTOR_12.split_whitespace().collect();
+    assert_eq!(words.as_slice(), &expected);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn export_words_xpub_wallet_has_no_words() {
+    let _lock = lock().await;
+    let dir = fresh_dir("exportxpub");
+    let core = start_core_in(&dir);
+
+    // The xpub of the vector's wallet (same mnemonic, public form):
+    // restoring it stores a vault WITHOUT words.
+    let m = Mnemonic::from_words(VECTOR_12).unwrap_or_else(|e| panic!("mnemonic: {e}"));
+    let kc = Keychain::from_mnemonic(&m, "", &Params::REGTEST)
+        .unwrap_or_else(|e| panic!("keychain: {e}"));
+    let xpub = kc
+        .xpub_for_account(0)
+        .unwrap_or_else(|e| panic!("xpub: {e}"))
+        .to_string();
+
+    core.restore_wallet(RestoreWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        source: RestoreSource::Xpub(xpub),
+        birthday: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+
+    // A WIF/xpub wallet has no BIP39 words to export.
+    match core.export_words(SecretString::new("pw".to_string())).await {
+        Err(CoreError::NoWords) => {}
+        other => panic!("expected NoWords, got {other:?}"),
+    }
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn change_password_old_unlock_fails_new_works() {
+    let _lock = lock().await;
+    let dir = fresh_dir("chpw");
+    let core = start_core_in(&dir);
+    core.create_wallet(CreateWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        passphrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+
+    // A wrong OLD password is typed and leaves the row untouched.
+    match core
+        .change_password(
+            SecretString::new("bad".to_string()),
+            SecretString::new("new".to_string()),
+        )
+        .await
+    {
+        Err(CoreError::WrongPassword) => {}
+        other => panic!("expected WrongPassword, got {other:?}"),
+    }
+    // (The old password still works after the refused change.)
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("unlock(pw) after refused change: {e}"));
+
+    // The real change: one DB transaction re-encrypts the vault blob
+    // under the new password (fresh nonce, PLAN §6.2).
+    core.change_password(
+        SecretString::new("pw".to_string()),
+        SecretString::new("new".to_string()),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("change_password: {e}"));
+
+    // unlock(old) now fails…
+    match core.unlock(SecretString::new("pw".to_string())).await {
+        Err(CoreError::WrongPassword) => {}
+        other => panic!("old password must no longer unlock, got {other:?}"),
+    }
+    // …and unlock(new) works.
+    core.unlock(SecretString::new("new".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("unlock(new): {e}"));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn max_send_spendable_total_single_output() {
+    let _lock = lock().await;
+    let dir = fresh_dir("maxsend");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // Two spendable coins on fresh receive addresses.
+    let a1 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a1, 100_000),
+        10,
+        Hash256::of(b"block-10"),
+    );
+    let a2 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a2, 50_000),
+        11,
+        Hash256::of(b"block-11"),
+    );
+
+    let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    let draft = core
+        .draft_send(SendRequest {
+            to: to.clone(),
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
+
+    // ONE output (no change), at the destination…
+    assert_eq!(draft.outputs.len(), 1, "one output: {draft:?}");
+    assert_eq!(draft.outputs[0].address, Some(to));
+    // …and amount + miner fee = the spendable total.
+    let amount = draft.outputs[0]
+        .value_sats
+        .expect("the draft shows the Max amount");
+    assert_eq!(amount + draft.miner_fee_sats, 150_000);
+    assert!(draft.miner_fee_sats > 0);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn max_send_refuses_insufficient_funds() {
+    let _lock = lock().await;
+    let dir = fresh_dir("maxinsuf");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // One 100-sat coin: the one-output miner fee (192 B × 2 sat/vB = 384)
+    // outstrips it.
+    let a1 = core.receive_address(None).await;
+    feed_ledger(&dir, &synthetic_funding(&a1, 100), 10, Hash256::of(b"b10"));
+
+    let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    match core
+        .draft_send(SendRequest {
+            to,
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+    {
+        Err(CoreError::InsufficientFunds {
+            required_sats,
+            available_sats,
+        }) => {
+            assert_eq!(available_sats, 100);
+            assert!(required_sats > 100);
+        }
+        other => panic!("expected InsufficientFunds, got {other:?}"),
+    }
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn max_send_refuses_sub_dust_result() {
+    let _lock = lock().await;
+    let dir = fresh_dir("maxdust");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // One 800-sat coin: the 384-sat fee leaves 416 sats — below the 546
+    // sat dust threshold, so Max refuses instead of drafting a rejected
+    // tx.
+    let a1 = core.receive_address(None).await;
+    feed_ledger(&dir, &synthetic_funding(&a1, 800), 10, Hash256::of(b"b10"));
+
+    let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    match core
+        .draft_send(SendRequest {
+            to,
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+    {
+        Err(CoreError::Other(m)) => {
+            assert!(m.contains("sub-dust"), "names the sub-dust refusal: {m}")
+        }
+        other => panic!("expected the sub-dust refusal, got {other:?}"),
+    }
+    core.shutdown().await;
 }

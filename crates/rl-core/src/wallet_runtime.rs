@@ -28,6 +28,7 @@ use rl_primitives::network::{Chain, Params};
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, WatchOnly};
+use zeroize::Zeroizing;
 
 use crate::api::{
     CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, WalletInfo,
@@ -416,6 +417,51 @@ impl CoreRuntime {
         self.secrets = None;
         self.keychain = None;
         self.imported = None;
+    }
+
+    /// Export the BIP39 mnemonic words of the active wallet (P5-C1-2,
+    /// closed lane).
+    ///
+    /// The KDF re-runs exactly like [`Self::unlock`] (one derivation per
+    /// operation — Fable F13): a wrong password fails with the typed
+    /// `WrongPassword` at the AEAD tag check, before any word is read.
+    /// An xpub or WIF restore stores a vault WITHOUT words, so those
+    /// wallets answer the typed `NoWords`. Unlike `unlock` this does NOT
+    /// materialize the keychain — the runtime's unlocked state is
+    /// untouched. The returned vec is `Zeroizing` (wiped on drop; no
+    /// `Debug` of the material — AGENTS rule 8).
+    pub(crate) fn export_words(
+        &self,
+        password: &[u8],
+    ) -> Result<Zeroizing<Vec<String>>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let secrets = db.load_vault(password).map_err(map_store)?;
+        if secrets.mnemonic().is_empty() {
+            return Err(CoreError::NoWords);
+        }
+        let words = std::str::from_utf8(secrets.mnemonic())
+            .map_err(|_| CoreError::Other("stored mnemonic is not valid UTF-8".into()))?;
+        Ok(Zeroizing::new(
+            words.split_whitespace().map(str::to_owned).collect(),
+        ))
+    }
+
+    /// Change the wallet password (P5-C1-2 decision 2, closed lane):
+    /// B1 re-encrypts the stored vault blob under `new_password` with a
+    /// fresh nonce in ONE database transaction (PLAN §6.2). Verifying the
+    /// old password first means a wrong old password is the typed
+    /// `WrongPassword` and the row is untouched (rollback on error). The
+    /// in-memory material is unaffected — the same secrets were
+    /// re-encrypted, so an unlocked runtime keeps working; the next
+    /// `unlock` needs the new password.
+    pub(crate) fn change_password(
+        &self,
+        old_password: &[u8],
+        new_password: &[u8],
+    ) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        db.change_password(old_password, new_password)
+            .map_err(map_store)
     }
 
     /// Rebuild the in-memory material from freshly loaded vault secrets.
