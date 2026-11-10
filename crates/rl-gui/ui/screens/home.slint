@@ -219,10 +219,12 @@ export component HomeScreen inherits Rectangle {
                             padding-right: Theme.s3;
                             spacing: Theme.s3;
 
-                            // P5-B1-F2 finding 1: the same fixed-width badge
-                            // column as Activity (104 px — "Confirmed 18" is the
-                            // widest badge text), so every title starts at the
-                            // same x.
+                            // P5-B1-F2 finding 1: a fixed-width badge column
+                            // (104 px — "Confirmed 18" is the widest badge
+                            // text; Activity's equivalent column is 96 px —
+                            // P5-B1-F3: the comment previously claimed the
+                            // two were the same), so every title starts at
+                            // the same x.
                             badge-col := HorizontalLayout {
                                 width: 104px;
                                 cross-axis-alignment: center;

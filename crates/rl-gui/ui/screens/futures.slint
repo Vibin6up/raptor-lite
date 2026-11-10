@@ -34,11 +34,13 @@ export global Futures {
     callback ticked;
 }
 
-// One lock row, sized to the viewport (P5-B1-F1 blocker 1):
+// One lock row, sized to the viewport (P5-B1-F1 blocker 1, P5-B1-F3):
 //  - the rule WRAPS, so it never widens the column past the window;
-//  - wide rows: the countdown sits on the amount's line (the previous
-//    KitListRow look); narrow rows (below Theme.s8 * 15): the countdown moves
-//    UNDER the rule, so nothing overlaps or clips at 480×360.
+//  - wide rows: the amount sits left and the countdown is pushed to the row's
+//    RIGHT edge (the previous KitListRow look — P5-B1-F3 removed head's
+//    `alignment: center`, which floated the pair mid-row);
+//  - narrow rows (below Theme.s8 * 15): the countdown moves UNDER the rule,
+//    so nothing overlaps or clips at 480×360.
 component LockRow inherits Rectangle {
     in property<string> amount;
     in property<string> rule;
@@ -67,10 +69,14 @@ component LockRow inherits Rectangle {
         if !root.narrow:
         // No `width: parent.width` here: an explicit width on a nested layout
         // feeds back into the column's cross-axis cache (binding loop); the
-        // stretch below gives it the full width instead.
+        // stretch below gives it the full width instead. P5-B1-F3: alignment
+        // is `start` (the default) — with `center` the amount/countdown pair
+        // floats mid-row at wide sizes (the 1024×700 shot showed the
+        // countdowns at x≈470–630 and the right ~40% empty); `start` plus
+        // the amount's horizontal-stretch pushes the countdown to the row's
+        // right edge, the pre-F1 KitListRow look.
         head := HorizontalLayout {
             spacing: Theme.s3;
-            alignment: center;
 
             amount-t := Text {
                 text: root.amount;
