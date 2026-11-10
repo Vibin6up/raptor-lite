@@ -6,7 +6,7 @@
 //! state, no I/O — the view-models (src/vm/home.rs) call them and write the
 //! strings to the `Home` global (ui/screens/home.slint).
 
-use rl_core::api::{FiatPrice, SyncPhase};
+use rl_core::api::{FiatPrice, FutureLock, SyncPhase};
 
 /// Satoshis per whole RTM (8 decimals, PLAN §6.1).
 pub const SATS_PER_RTM: u64 = 100_000_000;
@@ -166,6 +166,99 @@ pub fn relative_time(timestamp: i64, now: i64) -> String {
         format!("{mon} {d}")
     } else {
         format!("{mon} {d}, {y}")
+    }
+}
+
+/// The one-line first-sight explanation for an Instant-locked row (PLAN §7.1:
+/// every RTM-specific concept gets a one-line explanation on first sight).
+pub const INSTANT_NOTE: &str = "Instant — locked by InstantSend: nearly immediate; only a large-scale attack could reverse it.";
+
+/// The one-line first-sight explanation for a Final (ChainLocked) row.
+pub const FINAL_NOTE: &str = "Final — ChainLocked: fully irreversible.";
+
+/// One trigger's remaining seconds clamped at zero (`0` = already elapsed but
+/// not flagged spendable yet — a tip lag, not a negative countdown).
+fn clamp_zero(n: i64) -> i64 {
+    if n < 0 { 0 } else { n }
+}
+
+/// Humanise a non-negative second count for a countdown: `in 45 s`, `in 12 min`,
+/// `in 3 h 20 min`, `in 2 d 4 h` (empty sub-units are dropped).
+#[must_use]
+pub fn humanize_secs(secs: i64) -> String {
+    let secs = clamp_zero(secs);
+    if secs < 60 {
+        return format!("in {secs} s");
+    }
+    if secs < 3600 {
+        return format!("in {} min", secs / 60);
+    }
+    if secs < 86_400 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        return if m == 0 {
+            format!("in {h} h")
+        } else {
+            format!("in {h} h {m} min")
+        };
+    }
+    let d = secs / 86_400;
+    let h = (secs % 86_400) / 3600;
+    if h == 0 {
+        format!("in {d} d")
+    } else {
+        format!("in {d} d {h} h")
+    }
+}
+
+/// The futures-row countdown text (PLAN §6.7, P5-B1-2 decision 2): from the
+/// confirming block, unlock height = confirmed + maturity, unlock time =
+/// confirmed + lockTime, **whichever comes first**, blocks estimated at 120 s.
+/// `"Spendable"` is Core's flag, never recomputed; before confirmation the row
+/// shows `"waiting for confirmation"`; both triggers disabled shows `"Locked"`.
+#[must_use]
+pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String {
+    if lock.spendable {
+        return "Spendable".to_owned();
+    }
+    let Some(confirmed_height) = lock.confirmed_height else {
+        return "waiting for confirmation".to_owned();
+    };
+    // The maturity trigger counts blocks from the confirming block.
+    let mut best_blocks: Option<i64> = None;
+    if let Some(maturity) = lock.maturity.filter(|m| *m >= 0)
+        && let Some(tip) = tip_height
+    {
+        best_blocks = Some(clamp_zero(
+            i64::from(maturity) - (i64::from(tip) - i64::from(confirmed_height)),
+        ));
+    }
+    // The lock-time trigger counts seconds from the confirming block's time.
+    let mut best_secs: Option<i64> = None;
+    if let Some(lock_time) = lock.lock_time.filter(|l| *l >= 0) {
+        let since = now.saturating_sub(lock.confirmed_time.map(|t| t.max(0)).unwrap_or(0));
+        best_secs = Some(clamp_zero(i64::from(lock_time) - since));
+    }
+    // Whichever comes first: the time trigger converted at 120 s per block.
+    match (best_blocks, best_secs) {
+        (Some(b), Some(s)) => {
+            if s.div_euclid(120) < b {
+                humanize_secs(s)
+            } else if b == 0 {
+                "in 0 blocks".to_owned()
+            } else {
+                format!("in {b} blocks")
+            }
+        }
+        (Some(b), None) => {
+            if b == 0 {
+                "in 0 blocks".to_owned()
+            } else {
+                format!("in {b} blocks")
+            }
+        }
+        (None, Some(s)) => humanize_secs(s),
+        (None, None) => "Locked".to_owned(),
     }
 }
 

@@ -36,7 +36,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use rl_core::api::{CoreError, CoreWarning, SecretString};
+use rl_core::api::{AssetBalance, CoreError, CoreWarning, FutureLock, SecretString, TxSummary};
 use slint::ComponentHandle;
 use slint::SharedString;
 
@@ -44,7 +44,8 @@ use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
-    App, AutoLock, Home as HomeGlobal, Lock as LockGlobal, Router as RouterGlobal, Toasts,
+    Activity as ActivityGlobal, App, AutoLock, Home as HomeGlobal, Lock as LockGlobal,
+    Router as RouterGlobal, Toasts,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -181,6 +182,24 @@ pub enum VmResult {
     Unlock(Result<(), CoreError>),
     /// `Core::lock` finished (auto-lock or a manual lock).
     Lock,
+    /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
+    /// base/label views, `Some` for one held asset's history page.
+    ActivityPage {
+        /// The asset context the page was loaded under (`None` = base view).
+        asset_id: Option<String>,
+        /// The page's rows (Core orders them; the VM sorts + dedupes).
+        rows: Vec<TxSummary>,
+    },
+    /// The activity aux fetch landed (P5-B1-2 decision 1): the futures locks
+    /// (Futures filter + countdowns) and the held assets (Assets filter).
+    ActivityAux {
+        /// The futures locks (`Core::futures`).
+        futures: Vec<FutureLock>,
+        /// The held assets (`Core::assets`).
+        assets: Vec<AssetBalance>,
+    },
+    /// An activity `Core` call failed on the command thread (one toast).
+    ActivityError,
 }
 
 /// The app view model (P5-A1-2 decisions 1–3): the router stack, the toast
@@ -194,6 +213,9 @@ pub struct AppVm {
     lock: lock::LockVm,
     /// The home screen state (P5-B1-1): balances, sync pill, recent rows.
     home: home::HomeVm,
+    /// The activity screen state (P5-B1-2): the paged history list, filters,
+    /// futures countdowns and asset rows.
+    activity: activity::ActivityVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -233,6 +255,7 @@ impl AppVm {
             toasts: ToastQueue::new(),
             lock: lock::LockVm::new(),
             home: home::HomeVm::new(),
+            activity: activity::ActivityVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -250,6 +273,11 @@ impl AppVm {
     pub fn navigate(&mut self, s: Screen) {
         self.router.navigate(s);
         self.note_activity();
+        if s == Screen::Activity {
+            // Entering the activity screen: plan its first page(s) and the
+            // futures/assets aux fetch (P5-B1-2 decisions 1–3).
+            self.enter_activity();
+        }
         self.sync_all();
     }
 
@@ -300,7 +328,9 @@ impl AppVm {
     /// Feed one pump flush: every `Warning` becomes a toast (in order), and
     /// the coalesced values feed the home screen (P5-B1-1 decision 3: the
     /// recent rows refresh on every `TxChanged`; the pill and balances on the
-    /// latest `Sync` / `BalanceChanged`).
+    /// latest `Sync` / `BalanceChanged`) AND the activity screen (P5-B1-2
+    /// decision 3: one row upsert per `TxChanged`, never a whole-model
+    /// rebuild; the global is written only while the screen is shown).
     pub fn handle_flush(&mut self, flush: &UiFlush) {
         for w in &flush.warnings {
             self.push_toast(warning_toast(w));
@@ -308,6 +338,10 @@ impl AppVm {
         if !flush.is_empty() {
             self.home.apply_flush(flush);
             self.sync_home();
+            self.activity.apply_flush(flush);
+            if self.route() == Screen::Activity {
+                self.sync_activity();
+            }
         }
     }
 
@@ -395,6 +429,22 @@ impl AppVm {
                     self.lock.apply_lock();
                     self.show_lock();
                 }
+                VmResult::ActivityPage { asset_id, rows } => {
+                    self.apply_activity_page(asset_id, &rows);
+                }
+                VmResult::ActivityAux { futures, assets } => {
+                    self.apply_aux(futures, assets);
+                }
+                VmResult::ActivityError => {
+                    // A history/aux call died on the command thread: the page
+                    // simply never lands (no progress → no more paging); the
+                    // user sees one toast, not a crash and not a secret.
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to load activity history".into(),
+                        sticky: false,
+                    });
+                }
             }
         }
         if any {
@@ -456,9 +506,157 @@ impl AppVm {
         self.lock.unlock_in_flight()
     }
 
+    // ── Activity screen (P5-B1-2, PLAN §7.2) ──────────────────────────────────
+
+    /// The screen was entered: make sure its current view gets its first
+    /// page(s), fetch the futures/assets aux (the countdowns + the Assets
+    /// filter) and sync. Idempotent — a re-entry with a loaded view only
+    /// refreshes the aux (local wallet queries, never network).
+    pub fn enter_activity(&mut self) {
+        self.activity.enter();
+        self.issue_aux();
+        let plan = self.activity.first_page_plan();
+        for ctx in plan {
+            self.issue_history(ctx, None);
+        }
+        self.sync_activity();
+    }
+
+    /// The screen's `filter-selected` callback (chip index 0–4): switch the
+    /// view, re-plan its first page and sync.
+    pub fn on_activity_filter(&mut self, d: i32) {
+        self.note_activity();
+        self.activity.set_filter(activity::Filter::from_ui(d));
+        let plan = self.activity.first_page_plan();
+        for ctx in plan {
+            self.issue_history(ctx, None);
+        }
+        self.sync_activity();
+    }
+
+    /// The screen's `label-changed` callback (the search text; "" clears back
+    /// to the chip filter): switch to the label view, re-plan and sync.
+    pub fn on_activity_label(&mut self, q: String) {
+        self.note_activity();
+        self.activity.set_label(q);
+        let plan = self.activity.first_page_plan();
+        for ctx in plan {
+            self.issue_history(ctx, None);
+        }
+        self.sync_activity();
+    }
+
+    /// The screen's `load-more-requested` callback (scrolled to the end):
+    /// issue the next page for every view whose last page was full
+    /// (decision 3: `to` = the oldest loaded timestamp, duplicates dropped in
+    /// [`activity::ActivityVm::apply_page`]).
+    pub fn on_activity_load_more(&mut self) {
+        self.note_activity();
+        let plan = self.activity.next_page_plan();
+        for (ctx, to) in plan {
+            self.issue_history(ctx, to);
+        }
+        self.sync_activity();
+    }
+
+    /// Apply one history page (the `VmResult::ActivityPage` path; the
+    /// node-less UI tests call this directly as their page feed): the asset
+    /// context by id (the VM keeps the display names; a short id covers an
+    /// asset that left the held list mid-flight), dedupe against the loaded
+    /// rows and sync while the screen is shown.
+    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+        let ctx = match asset_id {
+            Some(id) => Some(
+                self.activity
+                    .assets()
+                    .iter()
+                    .find(|a| a.asset_id == id)
+                    .cloned()
+                    .unwrap_or_else(|| activity::AssetRef::of_id(&id)),
+            ),
+            None => None,
+        };
+        self.activity.apply_page(ctx, rows);
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
+    /// Apply the activity aux result (`VmResult::ActivityAux`; the node-less
+    /// tests call this directly as their seed): the futures locks + held
+    /// assets, and — if the Assets view is waiting for its list — plan the
+    /// per-asset pages now.
+    pub fn apply_aux(&mut self, futures: Vec<FutureLock>, assets: Vec<AssetBalance>) {
+        self.activity.set_futures(futures);
+        self.activity.set_assets(assets);
+        let plan = self.activity.first_page_plan();
+        for ctx in plan {
+            self.issue_history(ctx, None);
+        }
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
+    /// Issue one `Core::history` query on the command thread; the page lands
+    /// through [`VmResult::ActivityPage`]. A `None` handle (node-less UI
+    /// tests) issues nothing — those tests seed rows through
+    /// [`Self::handle_flush`] / [`Self::apply_aux`].
+    fn issue_history(&mut self, ctx: Option<activity::AssetRef>, to: Option<i64>) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let label = if self.activity.label().is_empty() {
+            None
+        } else {
+            Some(self.activity.label().to_owned())
+        };
+        let query = activity::query_for(&ctx, label.as_deref(), to);
+        let asset_id = ctx.map(|a| a.asset_id);
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.history(query)),
+            move |res| match res {
+                Ok(rows) => {
+                    let _ = tx.send(VmResult::ActivityPage { asset_id, rows });
+                }
+                Err(_) => {
+                    let _ = tx.send(VmResult::ActivityError);
+                }
+            },
+        );
+        self.activity.note_outgoing();
+    }
+
+    /// Fetch the activity aux (futures locks + held assets) on the command
+    /// thread; the result lands through [`VmResult::ActivityAux`].
+    fn issue_aux(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                let futures = rt.block_on(core.futures());
+                let assets = rt.block_on(core.assets());
+                (futures, assets)
+            },
+            move |res| match res {
+                Ok((futures, assets)) => {
+                    let _ = tx.send(VmResult::ActivityAux { futures, assets });
+                }
+                Err(_) => {
+                    let _ = tx.send(VmResult::ActivityError);
+                }
+            },
+        );
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
-    /// home).
-    fn sync_all(&self) {
+    /// home — and activity, but only while its screen is shown: formatting
+    /// every visible row on an unrelated navigation would stall large
+    /// histories).
+    fn sync_all(&mut self) {
         self.app
             .global::<RouterGlobal>()
             .set_route(self.router.current() as i32);
@@ -470,12 +668,24 @@ impl AppVm {
         g.set_unlock_in_flight(self.lock.unlock_in_flight());
         self.sync_toast();
         self.sync_home();
+        if self.router.current() == Screen::Activity {
+            self.sync_activity();
+        }
     }
 
     /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
     /// the fiat line, the sync pill and the recent-activity model.
     fn sync_home(&self) {
         home::sync_to_global(&self.app, &self.home, home::unix_now());
+    }
+
+    /// Write the `Activity` global from the activity VM (P5-B1-2): the rows
+    /// model, the filter/search mirrors, the load-more guard and the
+    /// first-sight note (PLAN §7.1).
+    fn sync_activity(&mut self) {
+        let now = home::unix_now();
+        let note = self.activity.take_note(now);
+        activity::sync_to_global(&self.app, &self.activity, now, note);
     }
 
     /// Write the toast global: the message, and the dwell (sticky = never).
@@ -528,6 +738,21 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>().on_receive_requested(move || {
         with_vm(&v, |vm| vm.navigate(Screen::Receive));
     });
+    // Activity (P5-B1-2): the chips, the label search and the scroll-to-end
+    // load-more all land here — every one re-plans paging in the VM.
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_filter_selected(move |d| {
+        with_vm(&v, |vm| vm.on_activity_filter(d));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_label_changed(move |q| {
+        with_vm(&v, |vm| vm.on_activity_label(q.to_string()));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_load_more_requested(move || {
+            with_vm(&v, |vm| vm.on_activity_load_more());
+        });
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state
