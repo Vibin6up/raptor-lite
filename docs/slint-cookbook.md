@@ -23,6 +23,15 @@ it here (example + test, same card).
 Every pattern's window binds `Theme.min-width/-height`, `Theme.bg` and theme tokens only —
 never literal colours, sizes or durations (PLAN §7).
 
+**Screens build from the component kit, not std-widgets.** The patterns below use std-widgets
+(`Button`, `LineEdit`, `ListView`, `VerticalBox`, …) to keep each example short. Screen cards
+copy a pattern's wiring (properties, callbacks, models, timers, accessible labels) but render
+with `ui/components/kit.slint` (`KitButton`, `KitField`, `KitListRow`, `KitSheet`, `KitToast`,
+…), base elements and `Theme` tokens: std-widgets don't follow `Theme.dark` and stretch to fill
+their layout. Use `VerticalLayout`/`HorizontalLayout` with `Theme` spacing in place of
+`VerticalBox`/`HorizontalBox`, and `Flickable` + `for` over `KitListRow` for scrolling lists.
+Look at both the light and the dark shot of every screen.
+
 ---
 ## Pattern 1 — component with `in`/`out` properties
 
