@@ -455,7 +455,7 @@ fn full_block_proves_a_future_the_filter_hides() {
         Some(n) => n,
         None => {
             eprintln!(
-                "SKIP full_block_proves_a_future_the_filter_hides: no regtest env (run `cargo xtask regtest up`)"
+                "E2E-SKIP: full_block_proves_a_future_the_filter_hides: no regtest env (run `cargo xtask regtest up`)"
             );
             return;
         }
@@ -463,7 +463,7 @@ fn full_block_proves_a_future_the_filter_hides() {
     let controller = &nodes[0];
     let Some(node) = nodes.iter().find(|n| n.role == "smartnode") else {
         eprintln!(
-            "SKIP full_block_proves_a_future_the_filter_hides: env has no role:smartnode node"
+            "E2E-SKIP: full_block_proves_a_future_the_filter_hides: env has no role:smartnode node"
         );
         return;
     };
@@ -473,7 +473,7 @@ fn full_block_proves_a_future_the_filter_hides() {
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     if height == 0 {
-        eprintln!("SKIP full_block_proves_a_future_the_filter_hides: node unreachable");
+        eprintln!("E2E-SKIP: full_block_proves_a_future_the_filter_hides: node unreachable");
         return;
     }
     eprintln!(
@@ -552,7 +552,9 @@ fn full_block_proves_a_future_the_filter_hides() {
         match fetch_headers(PARAMS.magic, ep.clone(), PARAMS.genesis_hash, Proxy::None) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!("SKIP full_block_proves_a_future_the_filter_hides: fetch_headers: {e}");
+                eprintln!(
+                    "E2E-SKIP: full_block_proves_a_future_the_filter_hides: fetch_headers: {e}"
+                );
                 return;
             }
         };
@@ -565,7 +567,7 @@ fn full_block_proves_a_future_the_filter_hides() {
     let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep.clone(), index) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("SKIP full_block_proves_a_future_the_filter_hides: connect: {e}");
+            eprintln!("E2E-SKIP: full_block_proves_a_future_the_filter_hides: connect: {e}");
             return;
         }
     };

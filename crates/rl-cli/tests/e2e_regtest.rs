@@ -28,7 +28,7 @@
 //! Harness resolution: `$RL_REGTEST_ENV` if set (G1's workspace gate sets
 //! it to `tools/regtest/regtest-env.json` after the harness smoke step),
 //! else the harness default path. No env json (or a dead node) prints
-//! `SKIP (no harness)` and passes — bring one up with
+//! an `E2E-SKIP:` marker and passes — bring one up with
 //! `cargo xtask regtest up`, or run under G1.
 //!
 //! PLAN §4.3 keeps this test crate on `rl-cli`'s own deps only (no
@@ -1367,25 +1367,25 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
 // entry
 
 /// All six scenarios against one live harness (or the `$E2E_ONLY`
-/// subset). Without a live env json the test prints `SKIP (no harness)`
+/// subset). Without a live env json the test prints an `E2E-SKIP:` marker
 /// and passes.
 #[test]
 fn e2e_regtest_scenarios() {
     if !env_json_path().is_file() {
-        println!("SKIP (no harness)");
+        println!("E2E-SKIP: e2e_regtest_scenarios: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("SKIP (no harness: {e})");
+            println!("E2E-SKIP: e2e_regtest_scenarios: no harness ({e})");
             return;
         }
     };
     // Liveness: node0 must answer. A stale env json is a skip, not a fail
     // (the G1 gate's harness smoke fails closed first anyway).
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("SKIP (no harness: node0 does not answer)");
+        println!("E2E-SKIP: e2e_regtest_scenarios: node0 does not answer");
         return;
     }
 

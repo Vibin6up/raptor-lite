@@ -15,7 +15,7 @@
 //!
 //! Harness resolution: `$RL_REGTEST_ENV` if set (the G0 workspace gate
 //! sets it after the harness smoke step), else the harness default
-//! path. No env json (or a dead node) prints `SKIP (no harness)` and
+//! path. No env json (or a dead node) prints an `E2E-SKIP:` marker and
 //! passes — bring one up with `cargo xtask regtest up`, or run under
 //! G0.
 //!
@@ -434,20 +434,20 @@ fn wait_confirmed_credit(dir: &str) {
 #[test]
 fn follow_regtest() {
     if !env_json_path().is_file() {
-        println!("SKIP (no harness)");
+        println!("E2E-SKIP: follow_regtest: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("SKIP (no harness: {e})");
+            println!("E2E-SKIP: follow_regtest: no harness ({e})");
             return;
         }
     };
     // Liveness: node0 must answer. A stale env json is a skip, not a fail
     // (the G0 gate's harness smoke fails closed first anyway).
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("SKIP (no harness: node0 does not answer)");
+        println!("E2E-SKIP: follow_regtest: node0 does not answer");
         return;
     }
 
@@ -614,19 +614,19 @@ fn faucet_rtm(nodes: &[Node]) -> f64 {
 #[test]
 fn follow_watch_growth_regtest() {
     if !env_json_path().is_file() {
-        println!("SKIP (no harness)");
+        println!("E2E-SKIP: follow_watch_growth_regtest: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("SKIP (no harness: {e})");
+            println!("E2E-SKIP: follow_watch_growth_regtest: no harness ({e})");
             return;
         }
     };
     // Liveness (same as the base test): a stale env json is a skip.
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("SKIP (no harness: node0 does not answer)");
+        println!("E2E-SKIP: follow_watch_growth_regtest: node0 does not answer");
         return;
     }
 
@@ -651,7 +651,9 @@ fn follow_watch_growth_regtest() {
         chunks += 1;
     }
     if faucet_rtm(&nodes) < need {
-        println!("SKIP (faucet cannot afford {need} RTM after {chunks} top-up chunks)");
+        println!(
+            "E2E-SKIP: follow_watch_growth_regtest: faucet cannot afford {need} RTM after {chunks} top-up chunks"
+        );
         return;
     }
 

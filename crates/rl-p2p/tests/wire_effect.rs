@@ -672,7 +672,7 @@ fn regtest_wire_effect() {
     );
     let (nodes, env) = load_env().expect("load regtest env");
     let Some(smart) = nodes.iter().find(|n| n.role == "smartnode").cloned() else {
-        eprintln!("SKIP regtest_wire_effect: env has no role:smartnode node");
+        eprintln!("E2E-SKIP: regtest_wire_effect: env has no role:smartnode node");
         return;
     };
     let tip_h: u64 = match node_rpc(&smart, "getblockcount", &[])
@@ -681,7 +681,7 @@ fn regtest_wire_effect() {
     {
         Some(h) if h > 0 => h,
         _ => {
-            eprintln!("SKIP regtest_wire_effect: smartnode unreachable");
+            eprintln!("E2E-SKIP: regtest_wire_effect: smartnode unreachable");
             return;
         }
     };

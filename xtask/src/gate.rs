@@ -2,7 +2,9 @@
 //! cannot run is an error, never a skip.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use crate::checks;
 use crate::dispatch;
@@ -21,8 +23,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let tag = crate::opt_flag(args, "--tag").map(String::from);
             phase_gate(phase, tag)
         }
+        // P5-T1-F1: G1's final step on its own (the gate_enforcement fixture
+        // exercises its E2E-SKIP scan + down-in-every-outcome without the
+        // whole workspace gate; an operator can re-run it too).
+        Some("cli-e2e") => cli_e2e_step(),
         other => Err(format!(
-            "gate: unknown target `{other:?}` (card | workspace | phase)"
+            "gate: unknown target `{other:?}` (card | workspace | phase | cli-e2e)"
         )),
     }
 }
@@ -260,6 +266,111 @@ fn accept_card(root: &Path, card: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // G1 — workspace
 
+/// P5-T1: the fixed marker line a live e2e test prints when it skips
+/// (`E2E-SKIP: <test name>: <reason>`). G1 collects every marker line from
+/// the tests step and fails on any of them: with the harness brought up by
+/// the gate, a live e2e test that still skipped means it did not run, and a
+/// skipped e2e must never let G1 pass (PLAN §9.5). Card gates (G0) keep
+/// today's behaviour — a skip is allowed there; the marker is printed
+/// either way so a human reading the log sees it too.
+const E2E_SKIP_MARKER: &str = "E2E-SKIP:";
+
+/// Every `E2E-SKIP:` line in a captured test run, in order (P5-T1). Only
+/// lines that START with the marker count — a mention inside a longer line
+/// is not a skip.
+fn scan_e2e_skips(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(E2E_SKIP_MARKER))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Tee one piped stream to the gate's own stdout/stderr while collecting it
+/// (P5-T1): the operator still watches the run live, and G1's tests step
+/// scans the collected text for E2E-SKIP markers.
+fn pump(stream: impl std::io::Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, to_stdout: bool) {
+    use std::io::Write;
+    let mut r = stream;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match r.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if to_stdout {
+            let _ = std::io::stdout().write_all(&chunk[..n]);
+            let _ = std::io::stdout().flush();
+        } else {
+            let _ = std::io::stderr().write_all(&chunk[..n]);
+            let _ = std::io::stderr().flush();
+        }
+        if let Ok(mut b) = buf.lock() {
+            b.extend_from_slice(&chunk[..n]);
+        }
+    }
+}
+
+/// P5-T1-F1: wait for a spawned `cargo test`, teeing both streams live into
+/// the gate output while collecting them (P5-T1's `pump`), then judge the
+/// run: a non-zero exit, or any E2E-SKIP marker in the captured output, is
+/// an error. The G1 `tests` step and — P5-T1-F1 — the final `rl-cli e2e
+/// (live harness)` step share this, so neither can pass on a skipped live
+/// e2e (P5-T1-R note N1).
+fn cargo_test_result(mut child: Child, what: &str) -> Result<(), String> {
+    let (so, se) = match (child.stdout.take(), child.stderr.take()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err(format!("{what}: missing piped streams")),
+    };
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_out = Arc::clone(&buf);
+    let t_out = thread::spawn(move || pump(so, buf_out, true));
+    let buf_err = Arc::clone(&buf);
+    let t_err = thread::spawn(move || pump(se, buf_err, false));
+    let status = child.wait().map_err(|e| format!("{what} wait: {e}"))?;
+    let _ = t_out.join();
+    let _ = t_err.join();
+    let text = match buf.lock() {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(_) => String::new(),
+    };
+    if !status.success() {
+        return Err(format!("{what} exited {status}"));
+    }
+    let skipped = scan_e2e_skips(&text);
+    if !skipped.is_empty() {
+        return Err(format!(
+            "{what}: {} live e2e test(s) skipped even with the harness up:\n{}",
+            skipped.len(),
+            skipped.join("\n")
+        ));
+    }
+    Ok(())
+}
+
+/// P5-T1: the G1 `tests` step against the live harness (the gate brings it
+/// up before this step and takes it down after, even on failure).
+/// `--nocapture` lets a skipping test print its E2E-SKIP marker through —
+/// cargo otherwise swallows the stdout of passing tests — and the output is
+/// scanned: any marker fails the step, listing the skipped tests.
+fn live_workspace_tests(root: &Path) -> Result<(), String> {
+    let child = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "test",
+            "--workspace",
+            "--",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run cargo: {e}"))?;
+    cargo_test_result(child, "cargo test --workspace")
+}
+
 pub fn workspace_gate() -> Result<(), String> {
     let root = checks::repo_root_alias()?;
     let members = checks::workspace_members()?;
@@ -278,12 +389,30 @@ pub fn workspace_gate() -> Result<(), String> {
             ],
         )
     })?;
+    // P5-T1: G1's tests run against a LIVE harness — a skipped live e2e
+    // test is a red gate, never a silent pass (PLAN §9.5). `up` tears any
+    // stale env down first, so every crate starts from the same fresh
+    // cluster; in the serial run rl-core's send e2e and rl-p2p's
+    // wire_effect restart the env themselves and leave it up again for the
+    // rl-spv live bins that follow them.
+    step("regtest up (live e2e)", || {
+        dispatch::regtest(&["up".to_string()])
+    })?;
     // `--test-threads=1`: same reason as the card gate — the live-harness
     // tests in the workspace (mempool_regtest's two mode-switching runs)
-    // must not race each other.
-    step("tests", || {
-        cargo(&root, &["test", "--workspace", "--", "--test-threads=1"])
-    })?;
+    // must not race each other. The output is captured (teed live) so the
+    // step can scan it for E2E-SKIP markers.
+    let tests_res = step("tests", || live_workspace_tests(&root));
+    // Down after the tests in every outcome: a red gate must not leave a
+    // five-node env running for the next card (the HarnessDown rule,
+    // P4-A2-F2).
+    let down_res = step("regtest down", || dispatch::regtest(&["down".to_string()]));
+    match (tests_res, down_res) {
+        (Ok(()), Ok(())) => {}
+        (Err(e), Ok(())) => return Err(e),
+        (Ok(()), Err(e)) => return Err(e),
+        (Err(e1), Err(e2)) => return Err(format!("{e1}; also regtest down failed: {e2}")),
+    }
     step("doc -D warnings", || {
         let st = Command::new("cargo")
             .current_dir(&root)
@@ -340,16 +469,47 @@ fn regtest_e2e_suite(root: &Path) -> Result<(), String> {
 fn cli_e2e_regtest(root: &Path) -> Result<(), String> {
     dispatch::regtest(&["up".to_string()])?;
     let env_json = root.join("tools/regtest/regtest-env.json");
-    let st = Command::new("cargo")
+    // P5-T1-F1 (P5-T1-R note N1): `--nocapture` + piped streams so the run's
+    // output is collected (teed live) and scanned for E2E-SKIP markers like
+    // the `tests` step — a marker means e2e_regtest skipped, which must fail
+    // the gate even though the test binary exits 0.
+    let child = Command::new("cargo")
         .current_dir(root)
         .env("RL_REGTEST_ENV", &env_json)
-        .args(["test", "-p", "rl-cli", "--test", "e2e_regtest"])
-        .status()
+        .args([
+            "test",
+            "-p",
+            "rl-cli",
+            "--test",
+            "e2e_regtest",
+            "--",
+            "--nocapture",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("failed to run cargo test: {e}"))?;
-    if !st.success() {
-        return Err("rl-cli e2e_regtest failed".into());
+    let tests_res = cargo_test_result(child, "rl-cli e2e_regtest");
+    // Down in EVERY outcome — the same HarnessDown rule as the `tests` step:
+    // a red step must not leave a five-node env running for the next card,
+    // and a green one must not leave it running at all (N1).
+    let down_res = dispatch::regtest(&["down".to_string()]);
+    match (tests_res, down_res) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(e)) => Err(e),
+        (Err(e1), Err(e2)) => Err(format!("{e1}; also regtest down failed: {e2}")),
     }
-    Ok(())
+}
+
+/// P5-T1-F1: run G1's final step — `rl-cli e2e (live harness)` — on its own.
+/// The gate_enforcement fixture drives it in a scratch workspace (stubbed
+/// `rl_env.py`) to pin that a marker in its output fails the gate and the
+/// harness is taken down in every outcome, without running the whole
+/// workspace gate.
+fn cli_e2e_step() -> Result<(), String> {
+    let root = checks::repo_root_alias()?;
+    step("rl-cli e2e (live harness)", || cli_e2e_regtest(&root))
 }
 
 // ---------------------------------------------------------------------------
@@ -703,5 +863,59 @@ mod tests {
             vec!["doc", "-p", "rl-cli", "--no-deps"]
         );
         assert_eq!(DOC_FLAGS, "-D warnings");
+    }
+
+    // P5-T1: the E2E-SKIP marker scan behind G1's tests step — none, one,
+    // several (no live harness needed: pure text).
+
+    #[test]
+    fn e2e_skip_scan_finds_nothing_in_a_clean_run() {
+        let out = "\
+Compiling rl-cli v0.1.0
+test e2e_assets_flow ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+";
+        assert!(scan_e2e_skips(out).is_empty());
+    }
+
+    #[test]
+    fn e2e_skip_scan_finds_one_marker() {
+        let out = "\
+test follow_regtest ... ok
+E2E-SKIP: follow_regtest: no harness
+test result: ok. 1 passed; 0 failed;
+";
+        assert_eq!(
+            scan_e2e_skips(out),
+            vec!["E2E-SKIP: follow_regtest: no harness"]
+        );
+    }
+
+    #[test]
+    fn e2e_skip_scan_finds_several_markers_in_order() {
+        let out = "\
+E2E-SKIP: e2e_assets_flow: no harness
+test a_b ... ok
+  E2E-SKIP: full_block_proves_a_future_the_filter_hides: node unreachable
+E2E-SKIP: scan_regtest_acceptance: no regtest env
+";
+        let v = scan_e2e_skips(out);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0], "E2E-SKIP: e2e_assets_flow: no harness");
+        assert_eq!(
+            v[1],
+            "E2E-SKIP: full_block_proves_a_future_the_filter_hides: node unreachable"
+        );
+        assert_eq!(v[2], "E2E-SKIP: scan_regtest_acceptance: no regtest env");
+    }
+
+    #[test]
+    fn e2e_skip_scan_ignores_mentions_that_do_not_start_the_line() {
+        let out = "\
+note: an E2E-SKIP: line would fail the gate
+test E2E-SKIP: odd but not a skip ... ok
+";
+        assert!(scan_e2e_skips(out).is_empty());
     }
 }
