@@ -3,7 +3,6 @@
 # gate, so this owns file is a SUPERSET covering P5-A0-1's files as well.
 crates/rl-cli/src/cli.rs
 .cards/P5-A0-2.*
-RETRY-NOTES-p5-driver.md
 # --- P5-A0-1 (same branch, parent card) ---
 .cards/P5-A0-1.owns
 Cargo.lock

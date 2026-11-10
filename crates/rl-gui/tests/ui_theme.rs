@@ -1,0 +1,287 @@
+//! Headless UI tests for the app shell and theme tokens (P5-B0-1, PLAN §7.3/§7.4).
+//!
+//! The crate's Cargo.toml is owned elsewhere and does not list `i-slint-backend-testing`, so
+//! these tests run on Slint's own software renderer (the S0 spike approach): render into a
+//! pixel buffer and assert on the resolved `Theme` properties plus the rendered pixels.
+//!
+//! The platform is process-global and the window handle is an `Rc` (not Send+Sync), so all
+//! scenarios run sequentially in one `#[test]` entry point on the test thread; each
+//! scenario constructs its own `App`, so `Theme` globals are fresh per scenario (a global is
+//! per component instance, not per process).
+//!
+//! Clippy's `allow-expect-in-tests` covers only `#[test]` functions; the helper and
+//! scenario functions below need their own crate-level allow for the workspace's denied
+//! `unwrap_used`/`expect_used` (PLAN §9.6 relaxes panics in test code via clippy.toml).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rl_gui::{App, Theme};
+use slint::ComponentHandle;
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
+use slint::platform::{Platform, WindowAdapter};
+use std::rc::Rc;
+
+struct SoftwarePlatform(Rc<MinimalSoftwareWindow>);
+
+impl Platform for SoftwarePlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Show the app at logical (width, height), force a repaint and return the pixel buffer.
+fn render(
+    window: &MinimalSoftwareWindow,
+    app: &App,
+    width: u32,
+    height: u32,
+) -> Vec<PremultipliedRgbaColor> {
+    app.show().expect("show app");
+    window.set_size(slint::PhysicalSize::new(width, height));
+    app.window().request_redraw();
+    slint::platform::update_timers_and_animations();
+    let mut buf = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
+    assert!(
+        window.draw_if_needed(|r| {
+            let _ = r.render(&mut buf, width as usize);
+        }),
+        "window must repaint after resize"
+    );
+    buf
+}
+
+fn pixel(buf: &[PremultipliedRgbaColor], width: u32, x: u32, y: u32) -> (u8, u8, u8) {
+    let p = &buf[(y * width + x) as usize];
+    (p.red, p.green, p.blue)
+}
+
+fn hex_of(c: slint::Color) -> String {
+    format!("{:02X}{:02X}{:02X}", c.red(), c.green(), c.blue())
+}
+
+/// Every semantic colour in declaration order: (token, light value, dark value) — the exact
+/// values from the P5-B0-1 body (raptoreum.com palette, Michael 11-07). The getter calls in
+/// `assert_palette` must stay in this same order.
+const PALETTE: [(&str, &str, &str); 13] = [
+    ("bg", "F7F6F4", "0F0F0F"),
+    ("surface", "FFFFFF", "1C1C1C"),
+    ("border", "E9E8E6", "353534"),
+    ("text", "1A1A1A", "F2F1EF"),
+    ("muted", "69727D", "9AA1AA"),
+    ("accent", "B64225", "B64225"),
+    ("accent-text", "B64225", "E2734F"),
+    ("on-accent", "FFFFFF", "FFFFFF"),
+    ("success", "2E7D32", "66BB6A"),
+    ("final", "1B5E20", "81C784"),
+    ("instant", "1275B1", "4FA3D9"),
+    ("warning", "9A5B00", "FFB74D"),
+    ("danger", "C2185B", "F06292"),
+];
+
+fn assert_palette(theme: &Theme, dark: bool) {
+    let got = [
+        hex_of(theme.get_bg()),
+        hex_of(theme.get_surface()),
+        hex_of(theme.get_border()),
+        hex_of(theme.get_text()),
+        hex_of(theme.get_muted()),
+        hex_of(theme.get_accent()),
+        hex_of(theme.get_accent_text()),
+        hex_of(theme.get_on_accent()),
+        hex_of(theme.get_success()),
+        hex_of(theme.get_final()),
+        hex_of(theme.get_instant()),
+        hex_of(theme.get_warning()),
+        hex_of(theme.get_danger()),
+    ];
+    for (i, (name, light, dk)) in PALETTE.iter().enumerate() {
+        let want = if dark { *dk } else { *light };
+        assert_eq!(
+            got[i].as_str(),
+            want,
+            "{name} must be #{want} in {dark:?} mode"
+        );
+    }
+}
+
+// ── scenarios (run sequentially by `ui_theme`) ───────────────────────────────────────────
+
+/// The window builds headless and renders the light theme background end to end.
+fn window_builds_headless_light(window: &MinimalSoftwareWindow) {
+    let app = App::new().expect("new App");
+    let theme = app.global::<Theme>();
+    assert!(!theme.get_dark(), "theme defaults to light");
+
+    let buf = render(window, &app, 640, 480);
+    // Whole window is the (transparent) content area over the window background: Theme.bg.
+    for (x, y) in [(0, 0), (1, 1), (320, 240), (639, 479)] {
+        assert_eq!(
+            pixel(&buf, 640, x, y),
+            (0xF7, 0xF6, 0xF4),
+            "bg pixel at ({x},{y})"
+        );
+    }
+    assert_eq!(
+        app.window().size(),
+        slint::PhysicalSize::new(640, 480),
+        "window reports its size"
+    );
+}
+
+/// Toggling `Theme.dark` switches every semantic colour between its light and dark value,
+/// and the rendered background follows.
+fn theme_dark_toggles_colours(window: &MinimalSoftwareWindow) {
+    let app = App::new().expect("new App");
+    let theme = app.global::<Theme>();
+
+    assert_palette(&theme, false);
+    let light = render(window, &app, 640, 480);
+    assert_eq!(
+        pixel(&light, 640, 320, 240),
+        (0xF7, 0xF6, 0xF4),
+        "light bg renders"
+    );
+
+    theme.set_dark(true);
+    assert_palette(&theme, true);
+    let dark = render(window, &app, 640, 480);
+    assert_eq!(
+        pixel(&dark, 640, 320, 240),
+        (0x0F, 0x0F, 0x0F),
+        "dark bg renders"
+    );
+
+    theme.set_dark(false);
+    assert_palette(&theme, false);
+    let back = render(window, &app, 640, 480);
+    assert_eq!(
+        pixel(&back, 640, 320, 240),
+        (0xF7, 0xF6, 0xF4),
+        "toggle back renders"
+    );
+}
+
+/// The window minimum size comes from the theme tokens: 480x360, and the shell renders
+/// correctly at exactly that size. (Real backends clamp resizing below it; the software
+/// window has no OS constraints, so the test pins the token values and the at-min render.)
+fn minimum_size_holds(window: &MinimalSoftwareWindow) {
+    let app = App::new().expect("new App");
+    let theme = app.global::<Theme>();
+
+    assert_eq!(theme.get_min_width(), 480.0, "min-width token");
+    assert_eq!(theme.get_min_height(), 360.0, "min-height token");
+
+    let buf = render(window, &app, 480, 360);
+    assert_eq!(app.window().size(), slint::PhysicalSize::new(480, 360));
+    // Content area covers the whole window at the minimum size.
+    assert_eq!(pixel(&buf, 480, 0, 0), (0xF7, 0xF6, 0xF4));
+    assert_eq!(pixel(&buf, 480, 479, 359), (0xF7, 0xF6, 0xF4));
+}
+
+/// Spacing, radii, type scale, motion and min-size tokens carry their declared values.
+fn non_color_tokens() {
+    let app = App::new().expect("new App");
+    let t = app.global::<Theme>();
+
+    for (name, got, want) in [
+        ("s1", t.get_s1(), 4.0),
+        ("s2", t.get_s2(), 8.0),
+        ("s3", t.get_s3(), 12.0),
+        ("s4", t.get_s4(), 16.0),
+        ("s5", t.get_s5(), 24.0),
+        ("s6", t.get_s6(), 32.0),
+        ("s7", t.get_s7(), 40.0),
+        ("s8", t.get_s8(), 48.0),
+        ("r-sm", t.get_r_sm(), 4.0),
+        ("r-md", t.get_r_md(), 8.0),
+        ("r-lg", t.get_r_lg(), 12.0),
+        ("t-caption", t.get_t_caption(), 12.0),
+        ("t-body", t.get_t_body(), 14.0),
+        ("t-title", t.get_t_title(), 18.0),
+        ("t-amount", t.get_t_amount(), 24.0),
+    ] {
+        assert_eq!(got, want, "{name} token");
+    }
+    assert_eq!(t.get_m_fast(), 150, "m-fast is 150 ms");
+    assert_eq!(t.get_m_normal(), 200, "m-normal is 200 ms");
+}
+
+// ── WCAG AA contrast (PLAN §7.3: "every text token is ≥ 4.5:1 on its background") ───────
+
+/// sRGB relative luminance (WCAG 2.x).
+fn luminance(rgb: (u8, u8, u8)) -> f64 {
+    let lin = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(rgb.0) + 0.7152 * lin(rgb.1) + 0.0722 * lin(rgb.2)
+}
+
+fn contrast(fg: slint::Color, bg: slint::Color) -> f64 {
+    let lfg = luminance((fg.red(), fg.green(), fg.blue()));
+    let lb = luminance((bg.red(), bg.green(), bg.blue()));
+    let (hi, lo) = (lfg.max(lb), lfg.min(lb));
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Every text token is ≥ 4.5:1 against `bg` and `surface` in both themes; `on-accent` is
+/// ≥ 4.5:1 against `accent`.
+fn theme_contrast_meets_wcag_aa() {
+    let app = App::new().expect("new App");
+    let theme = app.global::<Theme>();
+
+    for dark in [false, true] {
+        theme.set_dark(dark);
+        let bases = [("bg", theme.get_bg()), ("surface", theme.get_surface())];
+        let text_tokens: [(&str, slint::Color); 8] = [
+            ("text", theme.get_text()),
+            ("muted", theme.get_muted()),
+            ("accent-text", theme.get_accent_text()),
+            ("success", theme.get_success()),
+            ("final", theme.get_final()),
+            ("instant", theme.get_instant()),
+            ("warning", theme.get_warning()),
+            ("danger", theme.get_danger()),
+        ];
+        for (name, fg) in text_tokens {
+            for (base_name, bg) in bases {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} on {base_name} in {} mode: {:.2}:1 < 4.5:1",
+                    if dark { "dark" } else { "light" },
+                    ratio
+                );
+            }
+        }
+        let ratio = contrast(theme.get_on_accent(), theme.get_accent());
+        assert!(
+            ratio >= 4.5,
+            "on-accent on accent in {} mode: {:.2}:1 < 4.5:1",
+            if dark { "dark" } else { "light" },
+            ratio
+        );
+    }
+}
+
+// ── entry point ──────────────────────────────────────────────────────────────────────────
+
+/// One sequential pass over every app-shell UI behaviour: the platform is set exactly once
+/// for the process, and each scenario builds its own `App` on the shared software window.
+#[test]
+fn ui_theme() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(SoftwarePlatform(window.clone())))
+        .expect("set software platform");
+
+    window_builds_headless_light(&window);
+    theme_dark_toggles_colours(&window);
+    minimum_size_holds(&window);
+    non_color_tokens();
+    theme_contrast_meets_wcag_aa();
+}
