@@ -150,6 +150,8 @@ pub struct Row {
     pub countdown: String,
     /// The signed net amount.
     pub trailing: String,
+    /// The txid (hex, natural order) — the tap opens the tx detail (P5-B1-3).
+    pub txid: String,
 }
 
 /// The activity view model: the loaded rows (paged, deduplicated, sorted
@@ -463,6 +465,7 @@ impl ActivityVm {
                     subtitle: format::relative_time(s.timestamp, now),
                     countdown,
                     trailing: format::net_amount(s.net_sats),
+                    txid: s.txid.to_display_hex(),
                 }
             })
             .collect()
@@ -571,6 +574,7 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64, note: Option<&str>) 
             subtitle: SharedString::from(r.subtitle),
             countdown: SharedString::from(r.countdown),
             trailing: SharedString::from(r.trailing),
+            txid: SharedString::from(r.txid),
         })
         .collect();
     g.set_rows(ModelRc::new(VecModel::from(items)));

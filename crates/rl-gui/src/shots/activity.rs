@@ -11,6 +11,12 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
+/// A 64-char display-order txid for the fixtures (the tap callback feeds it
+/// to `open_tx_detail`, which parses it back).
+fn txd(n: u32) -> SharedString {
+    SharedString::from(format!("{n:064x}"))
+}
+
 /// Populate the `Activity` global with sample data (the VM shape: the rows
 /// model — src/vm/activity.rs's `sync_to_global` writes the same properties
 /// from live history + aux results).
@@ -29,6 +35,7 @@ fn sample_activity(app: &rl_gui::App) {
             subtitle: SharedString::from("2 min ago"),
             countdown: SharedString::new(),
             trailing: SharedString::from("+1.5 RTM"),
+            txid: txd(1),
         },
         rl_gui::ActivityItem {
             badge_status: rl_gui::BadgeStatus::Final,
@@ -37,6 +44,7 @@ fn sample_activity(app: &rl_gui::App) {
             subtitle: SharedString::from("3 h ago"),
             countdown: SharedString::new(),
             trailing: SharedString::from("-0.4 RTM"),
+            txid: txd(2),
         },
         rl_gui::ActivityItem {
             badge_status: rl_gui::BadgeStatus::Instant,
@@ -45,6 +53,7 @@ fn sample_activity(app: &rl_gui::App) {
             subtitle: SharedString::from("just now"),
             countdown: SharedString::new(),
             trailing: SharedString::from("+0.25 RTM"),
+            txid: txd(3),
         },
         rl_gui::ActivityItem {
             badge_status: rl_gui::BadgeStatus::Pending,
@@ -53,6 +62,7 @@ fn sample_activity(app: &rl_gui::App) {
             subtitle: SharedString::from("12 s ago"),
             countdown: SharedString::new(),
             trailing: SharedString::from("+0.25 RTM"),
+            txid: txd(4),
         },
         // A future row: the unlock countdown (PLAN §6.7).
         rl_gui::ActivityItem {
@@ -62,6 +72,7 @@ fn sample_activity(app: &rl_gui::App) {
             subtitle: SharedString::from("1 d ago"),
             countdown: SharedString::from("in 6 blocks"),
             trailing: SharedString::from("-2 RTM"),
+            txid: txd(5),
         },
         // An asset row (the assets view shows the asset name).
         rl_gui::ActivityItem {
@@ -71,6 +82,7 @@ fn sample_activity(app: &rl_gui::App) {
             subtitle: SharedString::from("2 d ago"),
             countdown: SharedString::new(),
             trailing: SharedString::from("-1 RTM"),
+            txid: txd(6),
         },
     ])));
 }

@@ -36,7 +36,10 @@ use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use rl_core::api::{AssetBalance, CoreError, CoreWarning, FutureLock, SecretString, TxSummary};
+use rl_core::api::{
+    AssetBalance, CoreError, CoreWarning, FutureLock, SecretString, TxDetail, TxSummary,
+};
+use rl_core::{Chain, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
@@ -45,7 +48,7 @@ use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
     Activity as ActivityGlobal, App, AutoLock, Home as HomeGlobal, Lock as LockGlobal,
-    Router as RouterGlobal, Toasts,
+    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -200,6 +203,12 @@ pub enum VmResult {
     },
     /// An activity `Core` call failed on the command thread (one toast).
     ActivityError,
+    /// The `Core::tx_detail` result landed (P5-B1-3): `None` = the ledger
+    /// does not know the txid (the screen shows "not found").
+    TxDetail {
+        /// The detail, or `None` when the txid is unknown.
+        detail: Option<TxDetail>,
+    },
 }
 
 /// The app view model (P5-A1-2 decisions 1–3): the router stack, the toast
@@ -216,6 +225,9 @@ pub struct AppVm {
     /// The activity screen state (P5-B1-2): the paged history list, filters,
     /// futures countdowns and asset rows.
     activity: activity::ActivityVm,
+    /// The tx detail screen state (P5-B1-3): the selected txid, the
+    /// `Core::tx_detail` result, the tip and the gui.toml settings.
+    tx_detail: tx_detail::TxDetailVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -256,6 +268,7 @@ impl AppVm {
             lock: lock::LockVm::new(),
             home: home::HomeVm::new(),
             activity: activity::ActivityVm::new(),
+            tx_detail: tx_detail::TxDetailVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -341,6 +354,17 @@ impl AppVm {
             self.activity.apply_flush(flush);
             if self.route() == Screen::Activity {
                 self.sync_activity();
+            }
+            // The tx detail (P5-B1-3): the tip drives the "n of 6" line and a
+            // `TxChanged` for the shown txid refreshes its badge.
+            if let Some(t) = flush.tip {
+                self.tx_detail.set_tip(t.height);
+            }
+            for tx in &flush.txs {
+                self.tx_detail.apply_tx(tx);
+            }
+            if self.route() == Screen::TxDetail {
+                self.sync_tx_detail();
             }
         }
     }
@@ -445,12 +469,88 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::TxDetail { detail } => {
+                    self.apply_tx_detail(detail);
+                }
             }
         }
         if any {
             self.sync_all();
         }
         any
+    }
+
+    /// An activity row was tapped (P5-B1-3): open the tx's detail — the load
+    /// is issued on the command thread and the result lands through
+    /// [`VmResult::TxDetail`] → [`Self::apply_tx_detail`]. A malformed hex
+    /// (should not happen — the rows carry the VM's own display strings)
+    /// simply does not navigate.
+    pub fn open_tx_detail(&mut self, txid_hex: String) {
+        self.note_activity();
+        let Ok(txid) = Txid::from_display_hex(&txid_hex) else {
+            return;
+        };
+        self.load_tx_detail(txid);
+        self.router.navigate(Screen::TxDetail);
+        self.sync_all();
+    }
+
+    /// Issue the `Core::tx_detail` fetch; the VM shows its loading state
+    /// until the result lands. A `None` handle (node-less UI tests) issues
+    /// nothing — those tests feed [`Self::apply_tx_detail`] directly.
+    fn load_tx_detail(&mut self, txid: Txid) {
+        self.tx_detail.open(txid);
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.tx_detail(txid)),
+            move |res| {
+                let _ = tx.send(VmResult::TxDetail {
+                    detail: res.ok().flatten(),
+                });
+            },
+        );
+    }
+
+    /// The `Core::tx_detail` result landed (the `VmResult::TxDetail` path;
+    /// the node-less UI tests call this directly as their feed): apply it to
+    /// the VM — `None` = unknown txid → "not found".
+    pub fn apply_tx_detail(&mut self, detail: Option<TxDetail>) {
+        self.tx_detail.apply(detail);
+        if self.route() == Screen::TxDetail {
+            self.sync_tx_detail();
+        }
+    }
+
+    /// The screen's "Open in explorer" button (P5-B1-3 decision 2): open the
+    /// URL in the system browser. A spawn failure toasts — the link never
+    /// dies silently.
+    pub fn on_explorer_clicked(&mut self) {
+        self.note_activity();
+        let url = self.tx_detail.view().explorer_url;
+        if url.is_empty() {
+            return;
+        }
+        if let Err(e) = tx_detail::open_in_browser(&url) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: format!("Could not open the explorer: {e}"),
+                sticky: false,
+            });
+        }
+    }
+
+    /// The gui.toml settings the screens read (set by `main` from the loaded
+    /// config): the wallet's chain (address display + explorer base) and
+    /// whether history rows open explorer links (default off).
+    pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
+        self.tx_detail.set_network(network);
+        self.tx_detail.set_explorer_links(explorer_links);
+        if self.route() == Screen::TxDetail {
+            self.sync_tx_detail();
+        }
     }
 
     /// One auto-lock tick (every `Theme.m-normal` = 200 ms): drain results,
@@ -671,6 +771,9 @@ impl AppVm {
         if self.router.current() == Screen::Activity {
             self.sync_activity();
         }
+        if self.router.current() == Screen::TxDetail {
+            self.sync_tx_detail();
+        }
     }
 
     /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
@@ -686,6 +789,13 @@ impl AppVm {
         let now = home::unix_now();
         let note = self.activity.take_note(now);
         activity::sync_to_global(&self.app, &self.activity, now, note);
+    }
+
+    /// Write the `TxDetail` global from the tx detail VM (P5-B1-3): the badge
+    /// and the "n of 6" line, the amount/time, the fee lines, the label, the
+    /// input/output models and the explorer link.
+    fn sync_tx_detail(&self) {
+        tx_detail::sync_to_global(&self.app, &self.tx_detail);
     }
 
     /// Write the toast global: the message, and the dwell (sticky = never).
@@ -753,6 +863,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_load_more_requested(move || {
             with_vm(&v, |vm| vm.on_activity_load_more());
         });
+    // Tx detail (P5-B1-3): an activity row tap opens the tx (the VM issues
+    // the `Core::tx_detail` fetch and pushes the route), and the screen's
+    // "Open in explorer" button hands its URL to the system browser.
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_row_clicked(move |txid| {
+        with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
+    });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>().on_explorer_clicked(move || {
+        with_vm(&v, |vm| vm.on_explorer_clicked());
+    });
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state

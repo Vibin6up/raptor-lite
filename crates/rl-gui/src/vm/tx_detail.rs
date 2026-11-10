@@ -1,21 +1,561 @@
-//! Transaction detail screen (P5-A1-2 router stub; the activity card fills this in).
+//! Transaction detail screen (P5-B1-3, PLAN §7.2): amounts, fee breakdown,
+//! confirmations toward Final ("n of 6"), inputs/outputs, label and an opt-in
+//! explorer link.
 //!
-//! Stub: the screen shows its title only, until then. Formatting and data
-//! live here (PLAN §7 rule 1: no business logic in `ui/screens/tx_detail.slint`).
+//! The VM holds the selected txid plus the `Core::tx_detail` result (and the
+//! latest tip for the "n of 6" line) and renders it into the `TxDetail` global
+//! via [`sync_to_global`]. Formatting is unit-tested here; no logic lives in
+//! `ui/screens/tx-detail.slint` (PLAN §7 rule 1).
 
-use crate::vm::router::Screen;
+use crate::vm::{format, home, router::Screen};
+use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
+use rl_core::api::{ScriptView, TxStatus, TxSummary};
+use rl_core::{Chain, Params, Txid};
+use slint::ComponentHandle;
+use slint::ModelRc;
+use slint::SharedString;
+use slint::VecModel;
 
-/// The Transaction detail screen view model (stub).
-#[derive(Default)]
-pub struct TxDetailVm;
+/// The documented Raptoreum explorer base (the public mainnet endpoint —
+/// `rl_core::asset_meta` rung 3; there is no public regtest explorer).
+pub const MAINNET_EXPLORER_BASE: &str = "https://explorer.raptoreum.com";
+
+/// One script side of the detail (an input or output), formatted for display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptRowView {
+    /// The display address, or "—" when the script has none (unknown).
+    pub address: String,
+    /// The formatted value, or "—" when the wallet cannot price the side.
+    pub value: String,
+    /// Whether this wallet is the (known) holder of the script.
+    pub ours: bool,
+    /// The asset reference (short id, with the unique index when unique) or
+    /// "" for RTM.
+    pub asset: String,
+}
+
+/// The formatted view of the screen. Empty strings / empty lists hide their
+/// elements in the slint screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DetailView {
+    /// A detail exists for the selected txid (`false` = "not found").
+    pub found: bool,
+    /// A `Core::tx_detail` fetch is in flight.
+    pub loading: bool,
+    /// The displayed txid (hex, natural order) — "" when none selected.
+    pub txid: String,
+    /// The status badge (from `TxStatus` via `badge_of` — never recomputed).
+    pub badge: BadgeStatus,
+    /// "n of 6" confirmations toward Final ("" = not applicable — only
+    /// `Confirmed` rows count, and v1 has no proof row: the Instant/Final
+    /// badges carry the proof state, Michael's sign-off 17).
+    pub progress: String,
+    /// The net amount ("+0.5 RTM" / "-0.4 RTM").
+    pub amount: String,
+    /// The absolute time of the tx ("Jan 12, 2026, 14:30", UTC) or "—".
+    pub time: String,
+    /// The miner-fee line ("" = unknown/none).
+    pub miner_fee: String,
+    /// The special-fee line (futures/assets, "" = none).
+    pub special_fee: String,
+    /// The user label ("" = none; read-only here, P5-B2-2 adds editing).
+    pub label: String,
+    /// The input rows.
+    pub inputs: Vec<ScriptRowView>,
+    /// The output rows.
+    pub outputs: Vec<ScriptRowView>,
+    /// The explorer URL ("" = hidden — the setting is off or the network has
+    /// no public explorer).
+    pub explorer_url: String,
+}
+
+/// The screen VM (P5-B1-3): the selected txid, the `Core::tx_detail` result,
+/// the latest tip and the gui.toml settings the screen reads.
+pub struct TxDetailVm {
+    /// The route this screen occupies.
+    _screen: Screen,
+    /// The selected txid (None = the screen is not open on anything).
+    txid: Option<Txid>,
+    /// The detail result (None = unknown txid → "not found").
+    detail: Option<rl_core::api::TxDetail>,
+    /// A fetch is in flight (between [`Self::open`] and [`Self::apply`]).
+    loading: bool,
+    /// The latest tip height — the reference for the "n of 6" line.
+    tip_height: Option<u32>,
+    /// gui.toml `explorer_links` (default off → the link is hidden).
+    explorer_links: bool,
+    /// The wallet's chain — address display params and the explorer base.
+    network: Chain,
+}
+
+impl Default for TxDetailVm {
+    fn default() -> Self {
+        Self {
+            _screen: Screen::TxDetail,
+            txid: None,
+            detail: None,
+            loading: false,
+            tip_height: None,
+            explorer_links: false,
+            // Matches the gui.toml default (a gui.toml-less node is mainnet).
+            network: Chain::Mainnet,
+        }
+    }
+}
+
+/// "n of 6" confirmations toward Final (P5-B1-3 decision 1): n = tip − height +
+/// 1, capped at [`rl_core::api::FINALITY_DEPTH`]. Shown only while the status is
+/// `Confirmed` — the badge comes from `TxStatus`, never recomputed.
+#[must_use]
+pub fn progress_toward_final(status: TxStatus, height: Option<u32>, tip: Option<u32>) -> String {
+    match (status, height, tip) {
+        (TxStatus::Confirmed, Some(h), Some(t)) if t >= h => {
+            let n = (u64::from(t) - u64::from(h) + 1).min(rl_core::api::FINALITY_DEPTH);
+            format!("{n} of {}", rl_core::api::FINALITY_DEPTH)
+        }
+        _ => String::new(),
+    }
+}
+
+/// The fee breakdown (P5-B1-3): the miner-fee line and the special-fee line
+/// (futures/assets, whole RTM → satoshi). Zero or unknown fees render ""
+/// (the screen hides them).
+#[must_use]
+pub fn fee_breakdown(miner: Option<u64>, special: Option<u64>) -> (String, String) {
+    let miner = miner
+        .filter(|&f| f > 0)
+        .map(format::amount_string)
+        .unwrap_or_default();
+    let special = special
+        .filter(|&f| f > 0)
+        .map(format::amount_string)
+        .unwrap_or_default();
+    (miner, special)
+}
+
+/// One script side of the detail, formatted (unknown address/value render
+/// "—"; the asset is its short id, with the unique index when unique).
+#[must_use]
+pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
+    ScriptRowView {
+        address: view
+            .address
+            .as_ref()
+            .map(|a| a.display(params_for(network)))
+            .unwrap_or_else(|| "—".to_owned()),
+        value: view
+            .value_sats
+            .map(format::amount_string)
+            .unwrap_or_else(|| "—".to_owned()),
+        ours: view.is_ours,
+        asset: view
+            .asset
+            .as_ref()
+            .map(|t| {
+                if t.is_unique {
+                    format!("{} #{}", t.asset_id, t.unique_id.unwrap_or(0))
+                } else {
+                    t.asset_id.clone()
+                }
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// The params for the wallet's chain (address display forms).
+#[must_use]
+pub fn params_for(network: Chain) -> &'static Params {
+    match network {
+        Chain::Mainnet => &Params::MAINNET,
+        Chain::Regtest => &Params::REGTEST,
+    }
+}
+
+/// The tx's explorer URL (P5-B1-3 decision 2): only the mainnet has a public
+/// explorer, so regtest returns "" (the link is hidden).
+#[must_use]
+pub fn explorer_url(network: Chain, txid: &Txid) -> String {
+    match network {
+        Chain::Mainnet => format!("{MAINNET_EXPLORER_BASE}/tx/{txid}"),
+        Chain::Regtest => String::new(),
+    }
+}
+
+/// Open `url` in the system browser (xdg-open on Linux, `open` on macOS,
+/// `start` on Windows). Non-blocking: the browser is spawned, not waited on.
+pub fn open_in_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("cmd")
+        .args(["/c", "start", "", url])
+        .spawn()?;
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open").arg(url).spawn()?;
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    std::process::Command::new("xdg-open").arg(url).spawn()?;
+    Ok(())
+}
 
 impl TxDetailVm {
-    /// The route this screen occupies.
-    pub const SCREEN: Screen = Screen::TxDetail;
-
-    /// The title the stub screen shows.
+    /// An empty screen (nothing selected, loading state clear).
     #[must_use]
-    pub const fn title() -> &'static str {
-        Self::SCREEN.title()
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The route this screen occupies.
+    #[must_use]
+    pub const fn screen() -> Screen {
+        Screen::TxDetail
+    }
+
+    /// The wallet's chain (set from gui.toml by `main`): address display and
+    /// the explorer base.
+    pub fn set_network(&mut self, network: Chain) {
+        self.network = network;
+    }
+
+    /// gui.toml `explorer_links` (default off → the link is hidden).
+    pub fn set_explorer_links(&mut self, on: bool) {
+        self.explorer_links = on;
+    }
+
+    /// Select a tx to show: the load goes in flight until [`Self::apply`]
+    /// lands.
+    pub fn open(&mut self, txid: Txid) {
+        self.txid = Some(txid);
+        self.detail = None;
+        self.loading = true;
+    }
+
+    /// The `Core::tx_detail` result: `Some(d)` = found, `None` = the ledger
+    /// does not know the txid → "not found".
+    pub fn apply(&mut self, detail: Option<rl_core::api::TxDetail>) {
+        self.loading = false;
+        self.detail = detail;
+    }
+
+    /// A tip update (the "n of 6" reference).
+    pub fn set_tip(&mut self, height: u32) {
+        self.tip_height = Some(height);
+    }
+
+    /// A `TxChanged` flush row: refresh this screen's summary when the txid
+    /// matches (the badge follows the new `TxStatus`).
+    pub fn apply_tx(&mut self, tx: &TxSummary) {
+        if self.txid != Some(tx.txid) {
+            return;
+        }
+        if let Some(d) = self.detail.as_mut() {
+            d.summary = tx.clone();
+        }
+    }
+
+    /// The formatted view (builds the model rows and the "n of 6" line).
+    #[must_use]
+    pub fn view(&self) -> DetailView {
+        let txid = self.txid.map(|t| t.to_display_hex()).unwrap_or_default();
+        let Some(d) = self.detail.as_ref() else {
+            return DetailView {
+                found: false,
+                loading: self.loading,
+                txid,
+                ..Default::default()
+            };
+        };
+        let s = &d.summary;
+        let (miner_fee, special_fee) = fee_breakdown(d.miner_fee_sats, d.special_fee_sats);
+        DetailView {
+            found: true,
+            loading: self.loading,
+            txid,
+            badge: home::badge_of(s.status),
+            progress: progress_toward_final(s.status, s.height, self.tip_height),
+            amount: format::net_amount(s.net_sats),
+            time: format::absolute_time(s.timestamp),
+            miner_fee,
+            special_fee,
+            label: s.label.clone().unwrap_or_default(),
+            inputs: d
+                .inputs
+                .iter()
+                .map(|v| script_row(v, self.network))
+                .collect(),
+            outputs: d
+                .outputs
+                .iter()
+                .map(|v| script_row(v, self.network))
+                .collect(),
+            explorer_url: if self.explorer_links {
+                explorer_url(self.network, &s.txid)
+            } else {
+                String::new()
+            },
+        }
+    }
+}
+
+/// Render the VM into the `TxDetail` global (called on the Slint thread).
+pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
+    let v = vm.view();
+    let g = app.global::<TxDetailGlobal>();
+    g.set_loading(v.loading);
+    g.set_found(v.found);
+    g.set_txid(SharedString::from(v.txid));
+    g.set_badge_status(v.badge);
+    g.set_progress(SharedString::from(v.progress));
+    g.set_amount(SharedString::from(v.amount));
+    g.set_time(SharedString::from(v.time));
+    g.set_miner_fee(SharedString::from(v.miner_fee));
+    g.set_special_fee(SharedString::from(v.special_fee));
+    g.set_label(SharedString::from(v.label));
+    g.set_inputs(ModelRc::new(VecModel::from(
+        v.inputs
+            .into_iter()
+            .map(|r| ScriptRow {
+                address: SharedString::from(r.address),
+                value: SharedString::from(r.value),
+                ours: r.ours,
+                asset: SharedString::from(r.asset),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    g.set_outputs(ModelRc::new(VecModel::from(
+        v.outputs
+            .into_iter()
+            .map(|r| ScriptRow {
+                address: SharedString::from(r.address),
+                value: SharedString::from(r.value),
+                ours: r.ours,
+                asset: SharedString::from(r.asset),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    g.set_explorer_url(SharedString::from(v.explorer_url));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_core::Address;
+    use rl_core::AssetTransfer;
+
+    /// A stored-order txid with a single non-zero byte.
+    fn txid(n: u8) -> Txid {
+        let mut b = [0u8; 32];
+        b[31] = n;
+        Txid::from_stored(b)
+    }
+
+    /// A mainnet P2PKH test address (key hash `[1; 20]` — base58check
+    /// verified against the Core `CMainParams` prefix 60).
+    const MAINNET_TEST_ADDR: &str = "R9NVxTj2ewfiTUzAfn7FSsq9kxNt6fjaaZ";
+
+    fn script(address: bool, ours: bool, value: Option<u64>) -> ScriptView {
+        let addr = if address {
+            Some(Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address"))
+        } else {
+            None
+        };
+        ScriptView {
+            script: vec![0x76, 0x41],
+            address: addr,
+            value_sats: value,
+            is_ours: ours,
+            asset: None,
+        }
+    }
+
+    #[test]
+    fn progress_confirmed_counts_toward_final() {
+        // Height 100 at tip 102 → "3 of 6" (the card's example).
+        assert_eq!(
+            progress_toward_final(TxStatus::Confirmed, Some(100), Some(102)),
+            "3 of 6"
+        );
+        assert_eq!(
+            progress_toward_final(TxStatus::Confirmed, Some(99), Some(102)),
+            "4 of 6"
+        );
+        // Capped at the depth.
+        assert_eq!(
+            progress_toward_final(TxStatus::Confirmed, Some(1), Some(400)),
+            "6 of 6"
+        );
+        // Only Confirmed rows count.
+        assert_eq!(
+            progress_toward_final(TxStatus::Final, Some(100), Some(102)),
+            ""
+        );
+        assert_eq!(
+            progress_toward_final(TxStatus::Instant, Some(100), Some(102)),
+            ""
+        );
+        assert_eq!(
+            progress_toward_final(TxStatus::Confirmed, None, Some(102)),
+            ""
+        );
+        assert_eq!(
+            progress_toward_final(TxStatus::Confirmed, Some(100), None),
+            ""
+        );
+        // A stale tip below the height: no count.
+        assert_eq!(
+            progress_toward_final(TxStatus::Confirmed, Some(102), Some(101)),
+            ""
+        );
+    }
+
+    #[test]
+    fn fee_lines() {
+        assert_eq!(
+            fee_breakdown(Some(10_000), Some(200_000_000)),
+            ("0.0001 RTM".to_owned(), "2 RTM".to_owned())
+        );
+        // Unknown miner fee → "" (hidden); zero special → "".
+        assert_eq!(fee_breakdown(None, Some(0)), (String::new(), String::new()));
+        assert_eq!(
+            fee_breakdown(Some(0), Some(0)),
+            (String::new(), String::new())
+        );
+        assert_eq!(fee_breakdown(None, None), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn row_forms() {
+        // An RTM row: the display address and the formatted value.
+        let r = script_row(&script(true, true, Some(50_000_000)), Chain::Mainnet);
+        assert!(r.address.starts_with('R'));
+        assert_eq!(r.value, "0.5 RTM");
+        assert!(r.ours);
+        assert_eq!(r.asset, "");
+        // Unknown script: "—" for both, not ours.
+        let r = script_row(&script(false, false, None), Chain::Mainnet);
+        assert_eq!(r.address, "—");
+        assert_eq!(r.value, "—");
+        assert!(!r.ours);
+    }
+
+    #[test]
+    fn row_asset_reference() {
+        let mut v = script(true, false, Some(100));
+        v.asset = Some(AssetTransfer {
+            asset_id: txid(7).to_display_hex(),
+            amount: 1,
+            is_unique: true,
+            unique_id: Some(5),
+        });
+        let r = script_row(&v, Chain::Mainnet);
+        assert_eq!(r.asset, format!("{} #5", txid(7).to_display_hex()));
+        v.asset.as_mut().unwrap().is_unique = false;
+        let r = script_row(&v, Chain::Mainnet);
+        assert_eq!(r.asset, txid(7).to_display_hex());
+    }
+
+    #[test]
+    fn explorer_link_mainnet_only() {
+        let t = txid(1);
+        assert_eq!(
+            explorer_url(Chain::Mainnet, &t),
+            format!("https://explorer.raptoreum.com/tx/{t}")
+        );
+        assert_eq!(explorer_url(Chain::Regtest, &t), "");
+    }
+
+    #[test]
+    fn open_apply_roundtrip_and_tx_change() {
+        let mut vm = TxDetailVm::new();
+        assert!(!vm.view().loading);
+        assert!(!vm.view().found);
+
+        vm.open(txid(1));
+        assert!(vm.view().loading);
+        assert!(!vm.view().found);
+
+        vm.set_tip(102);
+        let mut d = rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                txid: txid(1),
+                status: TxStatus::Confirmed,
+                net_sats: 50_000_000,
+                height: Some(100),
+                timestamp: 1_700_000_000,
+                label: Some("alice".to_owned()),
+            },
+            inputs: vec![script(true, true, Some(100_000_000))],
+            outputs: vec![script(true, false, Some(50_000_000))],
+            miner_fee_sats: Some(10_000),
+            special_fee_sats: None,
+        };
+        vm.apply(Some(d.clone()));
+        let v = vm.view();
+        assert!(v.found);
+        assert!(!v.loading);
+        assert_eq!(v.badge, BadgeStatus::Confirmed);
+        assert_eq!(v.progress, "3 of 6");
+        assert_eq!(v.amount, "+0.5 RTM");
+        assert_eq!(v.miner_fee, "0.0001 RTM");
+        assert_eq!(v.special_fee, "");
+        assert_eq!(v.label, "alice");
+        assert_eq!(v.inputs.len(), 1);
+        assert_eq!(v.outputs.len(), 1);
+        assert_eq!(v.explorer_url, ""); // the setting defaults off
+
+        // A TxChanged for the same txid refreshes the summary (badge → Instant).
+        d.summary.status = TxStatus::Instant;
+        vm.apply_tx(&d.summary);
+        let v = vm.view();
+        assert_eq!(v.badge, BadgeStatus::Instant);
+        assert_eq!(v.progress, ""); // Instant rows don't count
+
+        // A TxChanged for another txid: untouched.
+        let other = rl_core::api::TxSummary {
+            txid: txid(2),
+            status: TxStatus::Dropped,
+            net_sats: 0,
+            height: None,
+            timestamp: 0,
+            label: None,
+        };
+        vm.apply_tx(&other);
+        assert_eq!(vm.view().badge, BadgeStatus::Instant);
+    }
+
+    #[test]
+    fn apply_none_is_not_found() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(9));
+        vm.apply(None);
+        let v = vm.view();
+        assert!(!v.loading);
+        assert!(!v.found);
+        assert_eq!(v.txid, txid(9).to_display_hex());
+    }
+
+    #[test]
+    fn explorer_setting_gates_the_url() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                txid: txid(1),
+                status: TxStatus::Final,
+                net_sats: 0,
+                height: Some(50),
+                timestamp: 0,
+                label: None,
+            },
+            inputs: vec![],
+            outputs: vec![],
+            miner_fee_sats: None,
+            special_fee_sats: None,
+        }));
+        assert_eq!(vm.view().explorer_url, "");
+        vm.set_explorer_links(true);
+        assert_eq!(
+            vm.view().explorer_url,
+            format!("https://explorer.raptoreum.com/tx/{}", txid(1))
+        );
+        vm.set_network(Chain::Regtest);
+        assert_eq!(vm.view().explorer_url, "");
     }
 }

@@ -27,6 +27,7 @@ export struct ActivityItem {
     subtitle: string,
     countdown: string,
     trailing: string,
+    txid: string,
 }
 
 /// The activity screen's view state (the VM writes; chips/search/scroll fire
@@ -52,6 +53,8 @@ export global Activity {
     callback label-changed(string);
     // The user scrolled to the end: load the next 200 rows.
     callback load-more-requested;
+    // A row was tapped: its txid (the VM opens the tx detail, P5-B1-3).
+    callback row-clicked(string);
 }
 
 export component ActivityScreen inherits Rectangle {
@@ -192,6 +195,19 @@ export component ActivityScreen inherits Rectangle {
                 accessible-role: AccessibleRole.content-info;
                 accessible-label: item.title + " " + item.subtitle + " " +
                     item.trailing + (item.countdown != "" ? ", " + item.countdown : "");
+
+                // The row tap opens the tx detail (P5-B1-3): a full-cell touch
+                // area (1.18.1: TouchArea is a pure gesture item — no styling,
+                // sized to the cell).
+                cell-touch := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: "Open transaction details";
+                    clicked => {
+                        Activity.row-clicked(item.txid);
+                    }
+                }
 
                 HorizontalLayout {
                     width: parent.width;

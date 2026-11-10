@@ -169,6 +169,33 @@ pub fn relative_time(timestamp: i64, now: i64) -> String {
     }
 }
 
+/// Absolute time for the tx detail's timestamp (P5-B1-3): `Jan 12, 2026,
+/// 14:30` (UTC — the mined time / first-seen time, Unix seconds). The day
+/// part reuses `civil_from_days`; non-positive timestamps (no mined time)
+/// show `"—"`.
+#[must_use]
+pub fn absolute_time(timestamp: i64) -> String {
+    if timestamp <= 0 {
+        return "—".to_owned();
+    }
+    let days = timestamp.div_euclid(86_400);
+    let secs_of_day = timestamp.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{} {d}, {y}, {:02}:{:02}",
+        month_name(m),
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60
+    )
+}
+
+/// One-line month name (`"Jan"`, … `"Dec"`) for a 1..=12 month number.
+fn month_name(m: u32) -> &'static str {
+    [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(m - 1) as usize]
+}
+
 /// The one-line first-sight explanation for an Instant-locked row (PLAN §7.1:
 /// every RTM-specific concept gets a one-line explanation on first sight).
 pub const INSTANT_NOTE: &str = "Instant — locked by InstantSend: nearly immediate; only a large-scale attack could reverse it.";
