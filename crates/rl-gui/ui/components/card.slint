@@ -1,0 +1,75 @@
+// Kit Card (P5-B0-4, PLAN §7.3 component kit 1): the framed content container — title,
+// optional subtitle on the left, optional value on the right (amount weight 700).
+// Base elements + layouts only; data shaping (amounts, dates) stays in the view-models.
+//
+// 1.18.1: `visible: false` only hides rendering — the element still occupies layout
+// space (no Display::None lowering in this version), so the optional rows are
+// `if` blocks: absent from the tree (and the layout) when empty. Ids inside an
+// `if` block are not referenceable from outside it, so the card exposes no
+// per-row mirrors; a parent that wants the content size binds the card's height
+// to its own `preferred-height` (see the CardHost in components/hosts.slint).
+
+import { Theme } from "../theme.slint";
+
+export component KitCard inherits Rectangle {
+    in property<string> title: "";
+    in property<string> subtitle: "";
+    in property<string> value: "";
+    in property<color> value-color: Theme.text;
+
+    // Test mirrors.
+    out property<color> card-background: self.background;
+    out property<color> title-color: title-t.color;
+    out property<color> value-color-resolved: root.value-color;
+    out property<length> card-height: self.height;
+
+    min-width: Theme.s8;
+    min-height: Theme.s8;
+    border-radius: Theme.r-lg;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: Theme.s1 / 2;
+
+    // Combined reading for assistive tech (P5-B0-R3 note): title + amount, one element —
+    // the inner texts are role:none, so without this label the content was invisible.
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: root.title + (root.value != "" ? " " + root.value : "");
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding: Theme.s4;
+        spacing: Theme.s3;
+
+        body := VerticalLayout {
+            spacing: Theme.s1;
+            horizontal-stretch: 1;
+
+            title-t := Text {
+                accessible-role: none;
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+            }
+
+            if root.subtitle != "": Text {
+                accessible-role: none;
+                text: root.subtitle;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                font-weight: 400;
+            }
+        }
+
+        if root.value != "": Text {
+            accessible-role: none;
+            text: root.value;
+            color: root.value-color;
+            font-size: Theme.t-amount;
+            font-weight: 700;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}

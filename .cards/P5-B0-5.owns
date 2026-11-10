@@ -1,0 +1,53 @@
+# P5-B0-5 — component kit 2: AmountText, AmountInput, AddressInput, Sheet, Toast, QrView, Skeleton, Countdown
+crates/rl-gui/ui/components/amount-text.slint
+crates/rl-gui/ui/components/amount-input.slint
+crates/rl-gui/ui/components/address-input.slint
+crates/rl-gui/ui/components/sheet.slint
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/components/qr-view.slint
+crates/rl-gui/ui/components/skeleton.slint
+crates/rl-gui/ui/components/countdown.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/src/qr.rs
+# The registry's leaf file is kit_2.rs (underscore — Rust module names cannot use a
+# hyphen; the card body writes kit-2).
+crates/rl-gui/src/shots/kit_2.rs
+crates/rl-gui/tests/ui_components.rs
+# ── Supporting scope beyond the card body (disclosed in the commit body and the card
+# comment; the card's "one UI test per component" and "the QR crate S0 added" make them
+# structurally required): ──
+# Kit 2's test host windows and the KitGallery2 screen live in kit.slint (owned above) —
+# kit 1's hosts remain in hosts.slint; this card adds two re-export lines there (the
+# generated module is hosts.slint's: without the re-exports the kit-2 hosts and gallery
+# are invisible to Rust). Supporting scope beyond the card body, disclosed in the commit
+# body (same pattern as P5-B0-4's hosts.slint/build.rs disclosure).
+crates/rl-gui/ui/components/hosts.slint
+# The `qrcode` workspace dependency (S0's QR crate, PLAN §4.4, already in
+# deps-allowlist.toml) wired into rl-gui so src/qr.rs can use it:
+crates/rl-gui/Cargo.toml
+# One-line module declaration for src/qr.rs:
+crates/rl-gui/src/lib.rs
+# Lockfile entries added when the S0-declared qrcode workspace dependency is first used
+# by rl-gui (qrcode 0.14 + its num-traits dependency):
+Cargo.lock
+# The Countdown/Toast Timer tick paths are covered in tests/ui_components.rs with
+# mock_elapsed_time (the testing backend's synchronous step fires Timers under
+# init_no_event_loop too) — no separate event-loop binary is needed.
+.cards/P5-B0-5.owns
+# Worker handoff notes (deleted before the final commit):
+RETRY-NOTES-p5-kit.md
+
+# P5-B0-4's scope (same branch swarm/p5-kit, not yet merged into main): the owned
+# check diffs against merge-base(main, HEAD), so the predecessor's files count on this
+# follow-up — listed here per the P3-H5-F1 pattern (its .owns is unchanged otherwise):
+.cards/P5-B0-4.owns
+crates/rl-gui/build.rs
+crates/rl-gui/src/shots/kit_1.rs
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/card.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/components/list-row.slint
+crates/rl-gui/ui/components/sync-pill.slint
+crates/rl-gui/ui/components/toggle.slint

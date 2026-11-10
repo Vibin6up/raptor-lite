@@ -1,0 +1,76 @@
+// Kit Button (P5-B0-4, PLAN §7.3 component kit 1).
+//
+// Base elements only — a FocusScope root (so the button itself is focusable: `focus()`
+// and a window's `forward-focus` both target it) wrapping a Rectangle, Text, TouchArea.
+// No std-widgets (Claude 11-09: they ignore Theme.dark and stretch in layouts). Theme
+// tokens only. Keyboard: Space/Return fire `clicked` while the button holds focus —
+// the `key-pressed` pattern from the Slint 1.18.1 material widget source
+// (widgets/material/components.slint, StateLayer).
+
+import { Theme } from "../theme.slint";
+
+export component KitButton inherits FocusScope {
+    in property<string> text: "Button";
+    in property<bool> disabled: false;
+    callback clicked;
+
+    // Test mirrors (PLAN §7: headless tests assert presentation through these).
+    out property<color> fill: background.background;
+    out property<color> label-color: label.color;
+    out property<bool> pressed-state: touch.pressed;
+
+    width: max(label.width + Theme.s8, Theme.s7);
+    height: Theme.s6;
+    enabled: !root.disabled;
+
+    states [
+        pressed when touch.pressed && !root.disabled: {
+            background.opacity: 0.85;
+            in {
+                animate background.opacity { duration: Theme.m-fast; }
+            }
+        }
+    ]
+
+    key-pressed(event) => {
+        if (root.disabled) {
+            return reject;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        background: root.disabled ? Theme.surface : Theme.accent;
+        border-color: root.disabled ? Theme.border : transparent;
+        border-width: Theme.s1 / 2;
+    }
+
+    label := Text {
+        accessible-role: none;
+        x: Theme.s4;
+        y: (root.height - self.height) / 2;
+        text: root.text;
+        color: root.disabled ? Theme.muted : Theme.on-accent;
+        font-size: Theme.t-body;
+        font-weight: 500;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-enabled: !root.disabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

@@ -1,0 +1,51 @@
+// Kit Skeleton (P5-B0-5, PLAN §7.3 component kit 2): a loading placeholder (cookbook
+// pattern 22). `loading` swaps the real content for a `Theme.muted` bar in the SAME slot
+// — mutually exclusive `visible` bindings, no z-stacking — so the layout never jumps when
+// data arrives. Deliberately static (pattern 22's guidance: it costs nothing while a long
+// decode runs); a screen that wants a "breathing" pulse layers pattern 17's Timer — the
+// VM's call, not this component's.
+//
+// Base elements only (Claude 11-09), Theme tokens only; explicit preferred size
+// (s1..s8) — Theme.s8 * 3 by Theme.s8 — so it never stretches unless its parent asks.
+// Visibility mirrors are `out` properties so tests assert the swap directly.
+
+import { Theme } from "../theme.slint";
+
+export component KitSkeleton inherits Rectangle {
+    // true while the data is loading — the skeleton bar is shown, the content hidden.
+    in property<bool> loading: false;
+    // The real content, shown once `loading` is false.
+    in property<string> content: "";
+
+    out property<bool> content-visible: !root.loading;
+    out property<bool> skeleton-visible: root.loading;
+
+    width: Theme.s8 * 3;
+    height: Theme.s8;
+    border-radius: Theme.r-md;
+    background: Theme.surface;
+
+    content-t := Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: "skeleton content";
+        visible: root.content-visible;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        text: root.content;
+        color: Theme.text;
+        font-size: Theme.t-title;
+        font-weight: 600;
+    }
+
+    bar := Rectangle {
+        visible: root.skeleton-visible;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: Theme.s6 * 2;
+        height: Theme.s3;
+        border-radius: Theme.r-sm;
+        background: Theme.muted;
+        accessible-role: AccessibleRole.image;
+        accessible-label: "skeleton row";
+    }
+}
