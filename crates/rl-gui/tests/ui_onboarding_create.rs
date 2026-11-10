@@ -1,0 +1,417 @@
+//! Onboarding create screen UI test (P5-A2-1 decisions 1, 3, 4): the full
+//! flow — mismatched passwords (blocked, error line) → create → words
+//! (validated against the BIP39 list + checksum) → a wrong verify word
+//! (which position is flagged, retry allowed) → the words re-shown ONCE →
+//! right words → Home — plus the post-verify redaction: the words field is
+//! empty and a `Debug` of the VM state contains none of the created words.
+//!
+//! A real `Core` on a fresh regtest data dir, node-less (the live side never
+//! starts — `create_wallet` is a vault operation, same shape as
+//! tests/ui_lock.rs). ONE test: a process handles one `Core` (the runtime
+//! slot is global).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::Chain;
+use rl_core::api::CoreConfig;
+use rl_core::driver::LiveDriver;
+use rl_gui::core_handle::CoreHandle;
+use rl_gui::vm::onboarding_create::Step;
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+/// The vault password for this test's wallet (a test constant, never printed
+/// — closed lane: the assertion messages below never repeat it either).
+const PASSWORD: &str = "onboard-test-9";
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let p = std::env::temp_dir().join(format!("rl-gui-{tag}-{}-{nanos}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&p) {
+        panic!("test temp dir: {e}");
+    }
+    p
+}
+
+fn regtest_cfg(data_dir: PathBuf) -> CoreConfig {
+    CoreConfig {
+        data_dir,
+        network: Chain::Regtest,
+        peer_limit: 4,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: Vec::new(),
+        paranoid: false,
+    }
+}
+
+/// Drain the VM's pending `Core` results until `pred` holds (or the deadline).
+fn pump_until(vm: &Rc<Mutex<AppVm>>, pred: impl Fn(&AppVm) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut v = vm.lock().expect("vm lock");
+        let done = pred(&v);
+        let _ = v.pump_results();
+        drop(v);
+        if done {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("pump_until: the expected state was not reached within 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn key(app: &Rc<rl_gui::App>, k: Key) {
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+}
+
+/// Press Tab until the name field holds focus (the testing backend has no
+/// initial window focus landing — same recipe as ui_lock's tab_to_lock_field).
+fn tab_to_name_field(app: &Rc<rl_gui::App>) {
+    for _ in 0..16 {
+        if app.get_onboarding_name_focused() {
+            return;
+        }
+        key(app, Key::Tab);
+    }
+}
+
+#[test]
+fn create_wallet_flow_words_verify_redaction() {
+    init_no_event_loop();
+
+    // 1. A real Core on a fresh regtest dir, node-less (fake endpoint:
+    //    regtest has no embedded seeds — nothing dials it).
+    let dir = temp_dir("ui-onboard");
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // 2. The app + VM start ON the create screen (the route a wallet-less
+    //    install lands on). Auto-lock effectively off for the test.
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingCreate,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingCreate.discriminant()
+    );
+    assert_eq!(app.global::<rl_gui::Onboarding>().get_step(), 0);
+
+    // 3. Keyboard path with the screen VISIBLE: Tab lands in the name field
+    //    and its Return binding fires Create — an empty form yields
+    //    validation errors, not a Core call.
+    tab_to_name_field(&app);
+    assert!(
+        app.get_onboarding_name_focused(),
+        "Tab lands in the name field"
+    );
+    key(&app, Key::Return);
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        0,
+        "an empty form does not leave step 0"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_name_error().as_str(),
+        "Choose a wallet name"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>()
+            .get_password_error()
+            .as_str(),
+        "Choose a password"
+    );
+
+    // 4. Mismatched passwords: Create is blocked, the confirm field flags
+    //    "Passwords do not match", nothing leaves step 0, no Core call.
+    let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
+        .next()
+        .expect("the name field");
+    name.set_accessible_value("ui-create");
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field");
+    pw.set_accessible_value(PASSWORD);
+    let cf = ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the confirm field");
+    cf.set_accessible_value("something-else-9");
+    let create = ElementHandle::find_by_accessible_label(app.as_ref(), "Create wallet")
+        .next()
+        .expect("the Create button");
+    create.mock_single_click(PointerEventButton::Left);
+
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>()
+            .get_confirm_error()
+            .as_str(),
+        "Passwords do not match"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        0,
+        "a mismatched pair does not leave step 0"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_password().as_str(),
+        PASSWORD,
+        "a failed validation keeps the typed values (no Core call was made)"
+    );
+
+    // 5. Fix the confirm field: the stale mismatch line clears as the user
+    //    types (the live `changed value` callback). `set_accessible_value`
+    //    updates the bound value synchronously, but the `in changed value`
+    //    handler runs on the next evaluation pass — a window event or
+    //    `mock_elapsed_time`'s synchronous step — so flush before asserting.
+    cf.set_accessible_value(PASSWORD);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>()
+            .get_confirm_error()
+            .as_str(),
+        ""
+    );
+    // The live strength hint tracks the password field content (9 chars →
+    // Medium).
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>()
+            .get_strength_hint()
+            .as_str(),
+        "OK — 16 or more characters is stronger"
+    );
+
+    // 6. Create again: the call is in flight, the typed password/confirm
+    //    clear from the fields (decision 2), and the result lands on the
+    //    words step.
+    create.mock_single_click(PointerEventButton::Left);
+    assert!(app.global::<rl_gui::Onboarding>().get_create_in_flight());
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_password().as_str(),
+        "",
+        "the typed password clears when the call is in flight"
+    );
+    pump_until(&vm, |v| !v.onboarding_create().create_in_flight());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_create().step(), Step::Words);
+        assert!(v.onboarding_create().created());
+    }
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        1,
+        "the words step shows after create"
+    );
+    // The words validate as a BIP39 mnemonic (word list + checksum) — the
+    // closed lane checks Core gave a real mnemonic.
+    let created_words: Vec<String> = {
+        let v = vm.lock().expect("vm lock");
+        v.onboarding_create().words()
+    };
+    assert!(
+        created_words.len() == 12 || created_words.len() == 24,
+        "a BIP39 mnemonic has 12 or 24 words, got {}",
+        created_words.len()
+    );
+    bip39::Mnemonic::parse_normalized(&created_words.join(" "))
+        .expect("the created words parse as a BIP39 mnemonic");
+
+    // 7. A wrong verify word: WHICH position is named (decision 3), the step
+    //    stays for a retry, and the flagged field carries the error line.
+    //    First advance to the verify step ("I wrote them down").
+    let wrote_first = ElementHandle::find_by_accessible_label(app.as_ref(), "I wrote them down")
+        .next()
+        .expect("the wrote-down button");
+    wrote_first.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        2,
+        "the verify step shows after the words"
+    );
+    let (labels, positions) = {
+        let v = vm.lock().expect("vm lock");
+        (
+            v.onboarding_create().verify_labels().to_vec(),
+            v.onboarding_create().verify_positions(),
+        )
+    };
+    let wrong_word = if positions[1] != 0 {
+        created_words[0].clone()
+    } else {
+        created_words[1].clone()
+    };
+    let answers = [
+        created_words[positions[0]].clone(),
+        wrong_word.clone(),
+        created_words[positions[2]].clone(),
+    ];
+    let (v0, v1, v2) = (
+        ElementHandle::find_by_accessible_label(app.as_ref(), &labels[0])
+            .next()
+            .expect("the first verify field"),
+        ElementHandle::find_by_accessible_label(app.as_ref(), &labels[1])
+            .next()
+            .expect("the second verify field"),
+        ElementHandle::find_by_accessible_label(app.as_ref(), &labels[2])
+            .next()
+            .expect("the third verify field"),
+    );
+    v0.set_accessible_value(&answers[0]);
+    v1.set_accessible_value(&answers[1]);
+    v2.set_accessible_value(&answers[2]);
+    let verify = ElementHandle::find_by_accessible_label(app.as_ref(), "Verify")
+        .next()
+        .expect("the Verify button");
+    verify.mock_single_click(PointerEventButton::Left);
+
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        2,
+        "a wrong word keeps the verify step (retry)"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_wrong_slot(),
+        1,
+        "the wrong slot is flagged"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_error().as_str(),
+        format!("Word {} is wrong — check your notes", positions[1] + 1),
+        "the error names which position is wrong"
+    );
+
+    // 8. "Show the words again" works ONCE (decision 3): back to the grid,
+    //    then the button disables; the retry path re-enters the verify step.
+    let again = ElementHandle::find_by_accessible_label(app.as_ref(), "Show the words again")
+        .next()
+        .expect("the show-again button");
+    again.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        1,
+        "the words are re-shown once"
+    );
+    assert!(
+        !app.global::<rl_gui::Onboarding>().get_words_show_left(),
+        "the re-show is spent"
+    );
+    let wrote = ElementHandle::find_by_accessible_label(app.as_ref(), "I wrote them down")
+        .next()
+        .expect("the wrote-down button");
+    wrote.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        2,
+        "back to the verify step"
+    );
+    // The (now disabled) button swallows a second click — still verify.
+    again.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_step(),
+        2,
+        "the spent re-show button is disabled"
+    );
+
+    // 9. Right words: Done → Home (decision 1), the wallet counts as
+    //    unlocked, and the flow's secrets are gone (decision 2/4).
+    let right = [
+        created_words[positions[0]].clone(),
+        created_words[positions[1]].clone(),
+        created_words[positions[2]].clone(),
+    ];
+    v0.set_accessible_value(&right[0]);
+    v1.set_accessible_value(&right[1]);
+    v2.set_accessible_value(&right[2]);
+    verify.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "a correct verify lands on Home"
+    );
+    pump_until(&vm, |_| true); // drain any pending results
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(
+            v.onboarding_create().words().is_empty(),
+            "the words field is empty after verify"
+        );
+        // Whole-token check, not substring: the redacted Debug carries fixed
+        // labels, and sixteen of the 2048 BIP39 words are substrings of
+        // them ("name", "step", "true", "false", "word", "wrong", …) — a
+        // plain `contains` false-fails on roughly 1 in 6 random mnemonics.
+        // A leaked word appears as a VALUE (a bare or quoted token), which
+        // can never equal a label. The label set mirrors the manual Debug
+        // impl in src/vm/onboarding_create.rs — keep them together.
+        let dbg = format!("{:?}", v.onboarding_create());
+        let labels: std::collections::BTreeSet<&str> = [
+            "OnboardingCreateVm",
+            "step",
+            "NamePassword",
+            "Words",
+            "Verify",
+            "Done",
+            "name",
+            "created",
+            "create_in_flight",
+            "word_count",
+            "words_shown_again",
+            "leave_ask",
+            "wrong_slot",
+            "true",
+            "false",
+            "None",
+        ]
+        .into_iter()
+        .collect();
+        // Tokens are trimmed of bracket/comma punctuation so a word leaked in
+        // a container (Debug prints `["w", "x"]`) is still seen as a value.
+        let tokens: Vec<&str> = dbg
+            .split_whitespace()
+            .map(|t| t.trim_end_matches(':'))
+            .map(|t| t.trim_matches(|c| matches!(c, '[' | ']' | ',')))
+            .collect();
+        for (i, w) in created_words.iter().enumerate() {
+            let quoted = format!("\"{w}\"");
+            let leaked = tokens
+                .iter()
+                .any(|t| !labels.contains(t) && (*t == w.as_str() || *t == quoted.as_str()));
+            assert!(!leaked, "the VM Debug leaked a word at index {i}");
+        }
+        assert!(v.is_unlocked(), "the created wallet counts as unlocked");
+    }
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_password().as_str(),
+        "",
+        "no password left in the fields"
+    );
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
