@@ -10,7 +10,10 @@
 //!
 //! Birthday (PLAN §6.9): "I created it around \<month year\>" sends the Unix
 //! time of the day BEFORE that month's first day (UTC), so any history from
-//! that month is scanned; "I don't know" sends `None` = full history.
+//! that month is scanned; "I don't know" sends `None` = full history. The
+//! picker offers EVERY month from the chain's genesis month (February
+//! 2021) through the current month (read from the clock when the form
+//! opens), newest first — P5-A2-2-F1.
 //!
 //! Mode (PLAN §7.2): Private restores on the running Core (P2P only); Fast
 //! first restarts it with the Electrum fast path on (decision 2 —
@@ -23,6 +26,7 @@ use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, WalletInfo, WordError,
 };
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The form step (mirrors the screen's `step`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +48,61 @@ pub enum Mode {
     Fast = 1,
 }
 
-/// The first offered birthday month (January 2023) — index 0 of the picker
-/// is reserved for "I don't know".
-const FIRST_YEAR: i32 = 2023;
-/// The offered years, in order (Jan 2023 – Dec 2025).
-const YEARS: [i32; 3] = [2023, 2024, 2025];
+/// A calendar month: `year` plus `month` (1 = January … 12 = December).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Month {
+    /// The year (e.g. 2026).
+    pub year: i32,
+    /// The month, 1..=12 (1 = January).
+    pub month: i32,
+}
+
+impl Month {
+    /// The chain's genesis month: Raptoreum mainnet's genesis block
+    /// (`CMainParams::CreateGenesisBlock(1614369600, …)`, Core develop@458a069
+    /// `chainparams.cpp:238`) = 2021-02-26 20:00 UTC → February 2021;
+    /// regtest's genesis uses the same `nTime` (`chainparams.cpp:738`), so the
+    /// const covers both chains. `rl-primitives::Params` carries no
+    /// genesis-time field and rl-gui depends only on rl-core, so the month is
+    /// a const (P5-A2-2-F1 decision 1).
+    pub const GENESIS: Self = Self {
+        year: 2021,
+        month: 2,
+    };
+
+    /// Absolute month index (January of year 0 = 0) for range math.
+    fn index(self) -> i32 {
+        self.year * 12 + self.month - 1
+    }
+
+    /// The inverse of `index`: absolute index → (year, month).
+    fn from_index(i: i32) -> Self {
+        Self {
+            year: i / 12,
+            month: i % 12 + 1,
+        }
+    }
+
+    /// The picker's label ("November 2026").
+    fn label(self) -> String {
+        format!("{} {}", MONTH_NAMES[(self.month - 1) as usize], self.year)
+    }
+}
+
+/// The current UTC calendar month (the clock read when the form opens —
+/// P5-A2-2-F1 decision 1). A clock before the epoch degrades to 1970-01;
+/// the range then offers no months (only "I don't know").
+pub fn system_now() -> Month {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default() as i64;
+    let (y, m, _d) = civil_from_days(secs / 86_400);
+    Month {
+        year: y as i32,
+        month: m as i32,
+    }
+}
 const MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
@@ -75,6 +129,21 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// The inverse of `days_from_civil` (Howard Hinnant's algorithm): days from
+/// the civil epoch → (year, month, day).
+fn civil_from_days(z0: i64) -> (i64, i64, i64) {
+    let z = z0 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn is_leap(year: i32) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
@@ -87,31 +156,38 @@ fn last_day(year: i32, month: i32) -> i32 {
     }
 }
 
-/// The picker's labels: index 0 = "I don't know" (full history), then
-/// January 2023 … December 2025.
-pub fn month_labels() -> Vec<String> {
+/// The picker's labels for `now`: index 0 = "I don't know" (full history),
+/// then every month from `now` back to the genesis month — newest first
+/// (P5-A2-2-F1 decisions 1–2).
+pub fn month_labels(now: Month) -> Vec<String> {
     let mut out = vec!["I don't know".to_string()];
-    for &year in &YEARS {
-        for name in &MONTH_NAMES {
-            out.push(format!("{name} {year}"));
-        }
+    for i in (Month::GENESIS.index()..=now.index()).rev() {
+        out.push(Month::from_index(i).label());
     }
     out
 }
 
+/// The number of month rows offered for `now` (genesis month through
+/// `now`, both inclusive; 0 when `now` precedes the genesis month).
+pub fn month_count(now: Month) -> i32 {
+    (now.index() - Month::GENESIS.index() + 1).max(0)
+}
+
 /// The Unix time (seconds, UTC) a picker selection sends as the restore
-/// birthday: the midnight of the day before that month's first day.
-/// Selection 0 ("I don't know") → `None` = full history (PLAN §6.9).
-pub fn birthday_unix(birthday_sel: i32) -> Option<i64> {
-    if !(1..=YEARS.len() as i32 * 12).contains(&birthday_sel) {
+/// birthday: the midnight of the day before that month's first day
+/// (decision 3 kept). Selection 0 ("I don't know") → `None` = full history
+/// (PLAN §6.9); a selection past the end of `now`'s range is `None` too.
+/// Selections are newest-first: sel 1 = `now`, sel `month_count(now)` = the
+/// genesis month.
+pub fn birthday_unix(birthday_sel: i32, now: Month) -> Option<i64> {
+    if birthday_sel < 1 || birthday_sel > month_count(now) {
         return None;
     }
-    let year = FIRST_YEAR + (birthday_sel - 1) / 12;
-    let month = (birthday_sel - 1) % 12 + 1;
-    let (py, pm, pd) = if month == 1 {
-        (year - 1, 12, 31)
+    let m = Month::from_index(now.index() - (birthday_sel - 1));
+    let (py, pm, pd) = if m.month == 1 {
+        (m.year - 1, 12, 31)
     } else {
-        (year, month - 1, last_day(year, month - 1))
+        (m.year, m.month - 1, last_day(m.year, m.month - 1))
     };
     Some(days_from_civil(i64::from(py), i64::from(pm), i64::from(pd)) * 86_400)
 }
@@ -173,7 +249,10 @@ pub struct OnboardingRestoreVm {
     word_error: String,
     /// The live counter line ("5 of 12 words" / "all 12 words valid").
     word_counter: String,
-    /// Picker selection: 0 = "I don't know", 1..=36 = a month.
+    /// The month the picker covers THROUGH (the clock at form open —
+    /// P5-A2-2-F1): every month from `Month::GENESIS` to `now`.
+    now: Month,
+    /// Picker selection: 0 = "I don't know", 1.. = a month (newest first).
     birthday_sel: i32,
     mode: Mode,
     restore_in_flight: bool,
@@ -185,8 +264,16 @@ pub struct OnboardingRestoreVm {
 
 impl OnboardingRestoreVm {
     /// A fresh form: 12-word default, "I don't know" birthday, Private mode
-    /// (the safe default — P2P only).
+    /// (the safe default — P2P only); the picker range ends at the current
+    /// month (the clock, P5-A2-2-F1).
     pub fn new() -> Self {
+        Self::with_now(system_now())
+    }
+
+    /// A form whose picker covers `Month::GENESIS`…`now` (tests inject the
+    /// clock here; production uses [`OnboardingRestoreVm::new`]).
+    #[must_use]
+    pub fn with_now(now: Month) -> Self {
         Self {
             step: Step::Form,
             name: String::new(),
@@ -202,6 +289,7 @@ impl OnboardingRestoreVm {
             edit_gen: 0,
             word_error: String::new(),
             word_counter: String::new(),
+            now,
             birthday_sel: 0,
             mode: Mode::Private,
             restore_in_flight: false,
@@ -229,9 +317,21 @@ impl OnboardingRestoreVm {
         self.birthday_sel
     }
 
+    /// The month the picker covers through (P5-A2-2-F1).
+    pub fn now(&self) -> Month {
+        self.now
+    }
+
     /// The Unix seconds this picker selection sends (PLAN §6.9).
     pub fn birthday_unix(&self) -> Option<i64> {
-        birthday_unix(self.birthday_sel)
+        birthday_unix(self.birthday_sel, self.now)
+    }
+
+    /// The picker's labels for this form's `now` (0 = "I don't know", then
+    /// newest month first through the genesis month).
+    #[must_use]
+    pub fn month_labels(&self) -> Vec<String> {
+        month_labels(self.now)
     }
 
     pub fn word_error(&self) -> &str {
@@ -312,7 +412,7 @@ impl OnboardingRestoreVm {
 
     /// The birthday picker (0 = "I don't know").
     pub fn birthday_selected(&mut self, sel: i32) {
-        let max = YEARS.len() as i32 * 12;
+        let max = month_count(self.now);
         if sel < 0 || sel > max || sel == self.birthday_sel {
             return;
         }
@@ -484,7 +584,7 @@ impl OnboardingRestoreVm {
                 } else {
                     Some(self.passphrase.clone())
                 }),
-                birthday: birthday_unix(self.birthday_sel),
+                birthday: birthday_unix(self.birthday_sel, self.now),
                 fast: self.mode == Mode::Fast,
             });
         }
@@ -578,6 +678,7 @@ impl fmt::Debug for OnboardingRestoreVm {
             .field("words", &format!("<{} words>", self.word_count_typed()))
             .field("words_ok", &self.words_ok)
             .field("passphrase", &"<redacted>")
+            .field("now", &self.now)
             .field("birthday_sel", &self.birthday_sel)
             .field("mode", &self.mode)
             .field("word_error", &self.word_error)
@@ -597,23 +698,87 @@ mod tests {
         vm
     }
 
+    /// The injected clock for the range tests (P5-A2-2-F1 decision 4).
+    const NOW: Month = Month {
+        year: 2026,
+        month: 11,
+    };
+
     #[test]
     fn birthday_unknown_is_none() {
-        assert_eq!(birthday_unix(0), None);
-        assert_eq!(birthday_unix(-1), None);
-        assert_eq!(birthday_unix(37), None);
+        assert_eq!(birthday_unix(0, NOW), None);
+        assert_eq!(birthday_unix(-1, NOW), None);
+        // past the end of NOW's range (November 2026 → 70 month rows)
+        assert_eq!(birthday_unix(month_count(NOW) + 1, NOW), None);
     }
 
     #[test]
     fn birthday_month_gives_day_before_first() {
-        // January 2023 (sel 1) → 2022-12-31 00:00 UTC
-        assert_eq!(birthday_unix(1), Some(1_672_444_800));
-        // May 2023 (sel 5) → 2023-04-30 00:00 UTC (day before the 1st)
-        assert_eq!(birthday_unix(5), Some(1_682_812_800));
-        // February 2024 (sel 14) → 2024-01-31 00:00 UTC
-        assert_eq!(birthday_unix(14), Some(1_706_659_200));
-        // December 2025 (sel 36) → 2025-11-30 00:00 UTC
-        assert_eq!(birthday_unix(36), Some(1_764_460_800));
+        // November 2026 (sel 1, the current month) → 2026-10-31 00:00 UTC
+        assert_eq!(birthday_unix(1, NOW), Some(1_793_404_800));
+        // May 2023 (sel 43) → 2023-04-30 00:00 UTC (day before the 1st)
+        assert_eq!(birthday_unix(43, NOW), Some(1_682_812_800));
+        // March 2024 (sel 33) → 2024-02-29 00:00 UTC (leap day before the 1st)
+        assert_eq!(birthday_unix(33, NOW), Some(1_709_164_800));
+        // February 2024 (sel 34) → 2024-01-31 00:00 UTC
+        assert_eq!(birthday_unix(34, NOW), Some(1_706_659_200));
+        // December 2025 (sel 12) → 2025-11-30 00:00 UTC
+        assert_eq!(birthday_unix(12, NOW), Some(1_764_460_800));
+        // February 2021 (sel 70, the genesis month) → 2021-01-31 00:00 UTC
+        assert_eq!(birthday_unix(70, NOW), Some(1_612_051_200));
+    }
+
+    #[test]
+    fn picker_starts_at_genesis_and_ends_at_now() {
+        // The range starts at the genesis month (February 2021) and ends at
+        // the current month (November 2026) — decision 1.
+        let labels = month_labels(NOW);
+        assert_eq!(labels[0], "I don't know");
+        assert_eq!(labels[1], "November 2026");
+        assert_eq!(*labels.last().unwrap(), "February 2021");
+        assert_eq!(labels.len(), month_count(NOW) as usize + 1);
+        assert_eq!(month_count(NOW), 70);
+    }
+
+    #[test]
+    fn picker_is_newest_first_across_years() {
+        // Newest month first (decision 2), wrapping across a year boundary.
+        let now = Month {
+            year: 2026,
+            month: 1,
+        };
+        let labels = month_labels(now);
+        assert_eq!(
+            &labels[1..=3],
+            ["January 2026", "December 2025", "November 2025"]
+        );
+        assert_eq!(*labels.last().unwrap(), "February 2021");
+    }
+
+    #[test]
+    fn a_2021_month_maps_to_the_right_unix() {
+        // Pre-fix the picker stopped at December 2025, so a 2021 wallet's
+        // earliest offered month scanned too late. Now the 2021 months map
+        // to the right Unix values (decision 4).
+        assert_eq!(birthday_unix(70, NOW), Some(1_612_051_200)); // Feb 2021 → 2021-01-31
+        assert_eq!(birthday_unix(69, NOW), Some(1_614_470_400)); // Mar 2021 → 2021-02-28
+        // January 2023 (sel 47) → 2022-12-31 00:00 UTC (the old sel-1 value
+        // stays reachable, at its newest-first index).
+        assert_eq!(birthday_unix(47, NOW), Some(1_672_444_800));
+    }
+
+    #[test]
+    fn vm_uses_the_injected_now() {
+        let mut vm = OnboardingRestoreVm::with_now(NOW);
+        assert_eq!(vm.now(), NOW);
+        assert_eq!(vm.month_labels()[1], "November 2026");
+        vm.birthday_selected(70); // February 2021 (the last row)
+        assert_eq!(vm.birthday_sel(), 70);
+        assert_eq!(vm.birthday_unix(), Some(1_612_051_200));
+        vm.birthday_selected(71); // past the end — ignored
+        assert_eq!(vm.birthday_sel(), 70);
+        vm.birthday_selected(0); // "I don't know"
+        assert_eq!(vm.birthday_unix(), None);
     }
 
     #[test]
@@ -624,13 +789,20 @@ mod tests {
     }
 
     #[test]
-    fn month_labels_shape() {
-        let labels = month_labels();
-        assert_eq!(labels.len(), 37);
-        assert_eq!(labels[0], "I don't know");
-        assert_eq!(labels[1], "January 2023");
-        assert_eq!(labels[14], "February 2024");
-        assert_eq!(labels[36], "December 2025");
+    fn civil_from_days_roundtrip() {
+        for (y, m, d) in [
+            (1970, 1, 1),
+            (2000, 1, 1),
+            (2021, 2, 26), // mainnet genesis day (chainparams.cpp:238)
+            (2024, 2, 29), // leap day
+            (2026, 11, 10),
+        ] {
+            let days = days_from_civil(i64::from(y), i64::from(m), i64::from(d));
+            assert_eq!(
+                civil_from_days(days),
+                (i64::from(y), i64::from(m), i64::from(d))
+            );
+        }
     }
 
     #[test]
@@ -758,10 +930,11 @@ mod tests {
     #[test]
     fn begin_restore_builds_the_request() {
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let mut vm = vm_with_phrase(phrase);
+        let mut vm = OnboardingRestoreVm::with_now(NOW);
+        vm.words_edited(phrase);
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.birthday_selected(14); // February 2024
+        vm.birthday_selected(34); // February 2024 (newest-first index from November 2026)
         vm.mode_selected(1); // Fast
         let req = vm
             .begin_restore("restore-main", "pw-12345", "pw-12345", "pass-phrase")

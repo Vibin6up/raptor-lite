@@ -28,8 +28,8 @@ export global OnboardingRestore {
     in property<string> word-error: "";
     in property<string> word-counter: "";
     in property<int> word-count-sel: 12;
-    in property<int> birthday-sel: 0; // 0 = "I don't know", 1..=36 = a month
-    in property<[string]> months: []; // ["I don't know", "January 2023", ...]
+    in property<int> birthday-sel: 0; // 0 = "I don't know", 1.. = a month (newest first, P5-A2-2-F1)
+    in property<[string]> months: []; // ["I don't know", "<current month>", ..., "<genesis month>"]
     in property<int> mode-sel: 0; // 0 = Private, 1 = Fast
     in property<bool> restore-in-flight: false;
     in property<string> error: "";

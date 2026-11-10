@@ -38,7 +38,11 @@ pub fn render(
     o.set_word_count_sel(12);
     o.set_word_counter(SharedString::from("all 12 words valid"));
     o.set_mode_sel(0);
-    let months: Vec<SharedString> = rl_gui::vm::onboarding_restore::month_labels()
+    // The month list, as the form sees it (genesis month through the current
+    // month, newest first — P5-A2-2-F1).
+    let vm = rl_gui::vm::onboarding_restore::OnboardingRestoreVm::new();
+    let months: Vec<SharedString> = vm
+        .month_labels()
         .into_iter()
         .map(SharedString::from)
         .collect();

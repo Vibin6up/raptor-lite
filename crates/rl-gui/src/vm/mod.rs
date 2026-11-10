@@ -895,7 +895,8 @@ impl AppVm {
         o.set_word_counter(or_.word_counter().into());
         o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
         o.set_birthday_sel(or_.birthday_sel());
-        let months: Vec<SharedString> = onboarding_restore::month_labels()
+        let months: Vec<SharedString> = or_
+            .month_labels()
             .into_iter()
             .map(SharedString::from)
             .collect();

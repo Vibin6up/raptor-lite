@@ -6,9 +6,12 @@
 //!   (a) an unknown word     → `Core::check_words` names its position
 //!   (b) a bad checksum      → the checksum lands at the end of the phrase
 //!   (c) the valid vector    → "all 12 words valid"
-//!   (d) the birthday        → the month pick sends the Unix time of the
-//!                              day before that month's first day
-//!                              ("I don't know" → `None` = full history)
+//!   (d) the birthday        → the picker covers the chain's genesis month
+//!                              through the current month (newest first,
+//!                              P5-A2-2-F1), and the month pick sends the
+//!                              Unix time of the day before that month's
+//!                              first day ("I don't know" → `None` = full
+//!                              history)
 //!   (e) Fast                → the mode pick, and `fast_restore_config`
 //!                              flips Electrum on with the gui.toml servers
 //!   (f) cancel during scan  → the scan stops through the driver's stop
@@ -60,6 +63,60 @@ const BAD_CHECKSUM: &str = "abandon abandon abandon abandon abandon abandon aban
 /// `WordError::Unknown { position: 1 }`, shown 1-indexed as "word 2".
 const UNKNOWN_WORD: &str =
     "abandon quux abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// Twelve month names, index 0 = January (the label parser's table).
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Parse a picker label ("November 2026") into (year, month 1..=12).
+fn parse_month_label(label: &str) -> (i32, i32) {
+    let mut parts = label.rsplitn(2, ' ');
+    let year = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or_else(|| panic!("label {label:?} has no year"));
+    let name = parts
+        .next()
+        .unwrap_or_else(|| panic!("label {label:?} has no month name"));
+    let month = MONTH_NAMES
+        .iter()
+        .position(|m| *m == name)
+        .map(|p| p as i32 + 1)
+        .unwrap_or_else(|| panic!("label {label:?} has an unknown month"));
+    (year, month)
+}
+
+/// Test oracle: the Unix seconds of the midnight BEFORE (year, month)'s
+/// first day — a plain days loop, independent of the VM's civil math
+/// (decision 3's mapping, verified against a separate implementation).
+fn birthday_oracle(year: i32, month: i32) -> i64 {
+    let month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let leap = |y: i32| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mut days: i64 = 0;
+    for y in 1970..year {
+        days += if leap(y) { 366 } else { 365 };
+    }
+    for m in 1..month {
+        days += if m == 2 && leap(year) {
+            29
+        } else {
+            month_days[(m - 1) as usize] as i64
+        };
+    }
+    days * 86_400 - 86_400 // the day before the month's first day
+}
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -220,8 +277,12 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     assert_eq!(g().get_word_counter().as_str(), "all 12 words valid");
 
     // 6. (d) The birthday: "I don't know" (sel 0) sends `None` = full
-    //    history; picking January 2023 sends the midnight UTC of the day
-    //    before its first day (2022-12-31 → 1672454400).
+    //    history; the FIRST month row is the current month (newest first,
+    //    P5-A2-2-F1) and picking it sends the midnight UTC of the day
+    //    before its first day. The range itself — genesis month through
+    //    the current month — is asserted on the VM's label list (the
+    //    ListView only instantiates its visible rows).
+    let first_month;
     {
         let v = vm.lock().expect("vm lock");
         assert_eq!(
@@ -229,18 +290,27 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             None,
             "\"I don't know\" = full history"
         );
+        let labels = v.onboarding_restore().month_labels();
+        assert_eq!(labels[0], "I don't know");
+        assert_eq!(
+            *labels.last().unwrap(),
+            "February 2021",
+            "the range reaches the chain's genesis month"
+        );
+        first_month = labels[1].clone();
     }
-    let jan = ElementHandle::find_by_accessible_label(app.as_ref(), "January 2023")
+    let month_row = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
         .next()
-        .expect("the January 2023 row (visible in the bounded list)");
-    jan.mock_single_click(PointerEventButton::Left);
+        .expect("the current-month row (visible in the bounded list)");
+    month_row.mock_single_click(PointerEventButton::Left);
+    let (year, month) = parse_month_label(&first_month);
     {
         let v = vm.lock().expect("vm lock");
         assert_eq!(v.onboarding_restore().birthday_sel(), 1);
         assert_eq!(
             v.onboarding_restore().birthday_unix(),
-            Some(1_672_444_800),
-            "the day before January 2023"
+            Some(birthday_oracle(year, month)),
+            "the midnight of the day before that month's first day"
         );
     }
     assert_eq!(g().get_birthday_sel(), 1);
