@@ -49,7 +49,9 @@ use rl_wallet::ledger::{Ledger, LedgerError};
 use rusqlite::{Connection, params};
 
 use crate::Address;
-use crate::api::{AssetSendRequest, CoreError, Draft, DraftId, LongLockOverride, SendRequest};
+use crate::api::{
+    AssetSendRequest, CoreError, Draft, DraftId, LongLockOverride, SendAmount, SendRequest,
+};
 use crate::broadcast::Broadcaster;
 use crate::wallet_runtime::CoreRuntime;
 
@@ -209,16 +211,23 @@ fn long_lock_needed(maturity: i32, lock_time: i32) -> LongLockOverride {
 /// Build a spend draft (api.rs row 553). Requires an unlocked wallet (the
 /// key paths are derived from the keychain — see the module doc).
 pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
+    // P5-C1-2 decision 3: `Max` has its own builder — every spendable
+    // RTM coin into one output, no change (`draft_send_max`). Fixed
+    // amounts continue below.
+    let amount = match req.amount {
+        SendAmount::Max => return draft_send_max(rt, req),
+        SendAmount::Sats(n) => n,
+    };
     // P3-H9 (Fable F10): Core refuses an output below its dust threshold —
     // 546 sats for P2PKH (`GetDustThreshold`, src/policy/policy.cpp:18-33
     // @458a069) — so a sub-dust request must die here, before any state is
     // touched (no ledger open, no draft stored, no change index persisted):
     // otherwise the send would sign, persist a change index, broadcast and
     // exit 3 on the node's rejection.
-    if req.amount_sats < coinselect::DUST_P2PKH {
+    if amount < coinselect::DUST_P2PKH {
         return Err(CoreError::Other(format!(
             "amount {} sats is below the dust threshold ({dust} sats)",
-            req.amount_sats,
+            amount,
             dust = coinselect::DUST_P2PKH
         )));
     }
@@ -369,12 +378,12 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let sel = match special_fee_sats {
         Some(sf) => coinselect::select_future(
             &coins,
-            req.amount_sats.saturating_add(sf),
+            amount.saturating_add(sf),
             rate,
             Some(change_index),
             FUTURE_PAYLOAD_LEN,
         ),
-        None => coinselect::select(&coins, req.amount_sats, rate, Some(change_index)),
+        None => coinselect::select(&coins, amount, rate, Some(change_index)),
     }
     .map_err(map_select)?;
 
@@ -432,14 +441,14 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let to_script = p2pkh_script(&req.to)?;
     let to_ours = keymap.contains_key(&req.to.display(&rt.params));
     let mut outputs: Vec<TxOut> = vec![TxOut {
-        value: req.amount_sats,
+        value: amount,
         script: to_script.clone(),
     }];
     let mut output_views: Vec<(ScriptViewLike, bool)> = vec![(
         ScriptViewLike {
             script: to_script,
             address: req.to.clone(),
-            value: req.amount_sats,
+            value: amount,
         },
         to_ours,
     )];
@@ -514,8 +523,8 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // `checkSpecialTxFee` subtracts it from `inputs − outputs` before the
     // min-relay check).
     let fee_target = match special_fee_sats {
-        Some(sf) => req.amount_sats.saturating_add(sf),
-        None => req.amount_sats,
+        Some(sf) => amount.saturating_add(sf),
+        None => amount,
     };
 
     Ok(Draft {
@@ -544,6 +553,215 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         special_fee_sats,
         size_bytes: sel.size_bytes as u32,
         warnings,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 553b — draft_send_max (P5-C1-2 decision 3)
+
+/// Build a `SendAmount::Max` draft (api.rs row 553, P5-C1-2): spend
+/// EVERY selectable RTM coin into ONE payment output — no change — and
+/// size the miner fee like [`sweep_imported`]'s one-output path (input
+/// sizes + one output + overhead). The [`Draft`] then shows the
+/// resulting amount (Fable 048 — Core sizes Max): `amount +
+/// miner_fee == the spendable total`, by construction.
+///
+/// Refusals, before any state is touched:
+/// - a future wrapper (v0: pass a fixed amount);
+/// - a locked wallet (`WalletLocked`);
+/// - no spendable coin (typed `Other` naming the state);
+/// - fee rate 0 sat/vB (below the min relay);
+/// - `total < fee` → typed `InsufficientFunds`;
+/// - `total − fee` below the dust threshold → typed sub-dust refusal
+///   (the same refusal `sweep_imported` makes).
+pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
+    if req.future.is_some() {
+        return Err(CoreError::Other(
+            "Max amount does not combine with a future wrapper yet: pass a fixed amount".into(),
+        ));
+    }
+    // Fable F13: release the indexes held by expired drafts first —
+    // the same order as `draft_send`.
+    purge_expired_drafts(rt);
+    let keychain = rt.keychain.as_ref();
+    let imported = rt.imported.as_ref();
+    if keychain.is_none() && imported.is_none() {
+        return Err(CoreError::WalletLocked);
+    }
+    let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+
+    // 1. Coins: the ledger's selectable utxos (read-only open on the same
+    //    WAL file; the handle drops before any write path) — ALL of them;
+    //    there is no selection step for Max.
+    let db_path = db.path();
+    let ledger = Ledger::open(db_path, rt.params)
+        .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
+    let views = ledger
+        .selectable_utxos()
+        .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
+    drop(ledger);
+    let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
+    if coins.is_empty() {
+        return Err(CoreError::Other(
+            "no spendable coins to send: the wallet balance is zero".into(),
+        ));
+    }
+
+    // 2. Fee rate (sat/vB): request > settings > NORMAL preset — the same
+    //    ladder as `draft_send`.
+    let sat_vb = match req.fee_rate_sats_per_vb {
+        Some(v) => Some(v),
+        None => settings_fee(db)?,
+    };
+    let rate = match sat_vb {
+        Some(0) => {
+            return Err(CoreError::Other(
+                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
+            ));
+        }
+        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
+            .map_err(|e| CoreError::Other(e.to_string()))?,
+        None => FeeRate::NORMAL,
+    };
+
+    // 3. Inputs: every coin, matched to its derived or imported key —
+    //    the same keymap `draft_send` uses (scan window + imported keys).
+    //    Input sizes are per key form (P4F-4, as in `sweep_imported`):
+    //    derived keys are compressed (the 148 B estimate); an uncompressed
+    //    imported key pushes 65 bytes (+32 B → 180).
+    let keymap = keymap(keychain, rt)?;
+    let imported_compressed: HashMap<Hash160, bool> = rt
+        .imported
+        .as_ref()
+        .map(|acc| {
+            acc.keys()
+                .map(|k| (Hash160::of(&k.public_key_bytes()), k.is_compressed()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut inputs = Vec::with_capacity(coins.len());
+    let mut input_views = Vec::with_capacity(coins.len());
+    let mut total: u64 = 0;
+    let mut size = coinselect::OUTPUT_SIZE_P2PKH + coinselect::TX_OVERHEAD;
+    for c in &coins {
+        let view = views
+            .iter()
+            .find(|v| v.txid == c.outpoint.txid && v.vout == c.outpoint.vout)
+            .ok_or_else(|| CoreError::Other("selected coin missing from the ledger".into()))?;
+        let addr = Address::parse(&view.address, &rt.params)
+            .map_err(|e| CoreError::Other(format!("utxo {}: {e}", view.address)))?;
+        let script = p2pkh_script(&addr)?;
+        let key_source = keymap.get(&view.address).copied().ok_or_else(|| {
+            CoreError::Other(format!(
+                "utxo {}:{} not owned by any derived or imported key in the scan window",
+                c.outpoint.txid, c.outpoint.vout
+            ))
+        })?;
+        let compressed = match key_source {
+            // BIP32-derived keys are always compressed.
+            KeySource::KeyPath(_) => true,
+            KeySource::Imported(pkh) => imported_compressed.get(&pkh).copied().unwrap_or(true),
+        };
+        size += if compressed {
+            coinselect::INPUT_SIZE_P2PKH
+        } else {
+            UNCOMPRESSED_INPUT_SIZE_P2PKH
+        };
+        total += c.amount_sat;
+        inputs.push(SpendInput {
+            outpoint: c.outpoint,
+            value: c.amount_sat,
+            prev_script: script.clone(),
+            key_source,
+        });
+        input_views.push(ScriptViewLike {
+            script,
+            address: addr,
+            value: c.amount_sat,
+        });
+    }
+
+    // 4. Fee: sized like `sweep_imported`'s one-output path — the exact
+    //    one-payment size accumulated above (inputs + one output +
+    //    overhead).
+    let fee = coinselect::fee_for_size(rate, size);
+    if total < fee {
+        return Err(CoreError::InsufficientFunds {
+            required_sats: fee,
+            available_sats: total,
+        });
+    }
+    let amount = total - fee;
+    if amount < coinselect::DUST_P2PKH {
+        return Err(CoreError::Other(format!(
+            "Max would pay a sub-dust output: the {} sat miner fee leaves {} sats, below the {dust} sat threshold",
+            fee,
+            amount,
+            dust = coinselect::DUST_P2PKH
+        )));
+    }
+
+    // 5. Output: the single payment to the destination — no change output,
+    //    so there is no destination to reserve (`dest` stays `None`).
+    let to_script = p2pkh_script(&req.to)?;
+    let to_ours = keymap.contains_key(&req.to.display(&rt.params));
+    let outputs: Vec<TxOut> = vec![TxOut {
+        value: amount,
+        script: to_script.clone(),
+    }];
+    let output_views: Vec<(ScriptViewLike, bool)> = vec![(
+        ScriptViewLike {
+            script: to_script,
+            address: req.to.clone(),
+            value: amount,
+        },
+        to_ours,
+    )];
+
+    // 6. Store the draft and shape the frozen `Draft`.
+    let id = DraftId(rt.next_draft_id);
+    rt.next_draft_id += 1;
+    rt.drafts.insert(
+        id,
+        StoredDraft {
+            inputs,
+            outputs: outputs.clone(),
+            dest: None,
+            created_at: now_unix_secs(),
+            future: None,
+            asset: None,
+        },
+    );
+
+    // The miner fee is `inputs − output`; by construction `total −
+    // amount == fee`, so the draft shows amount + fee = the spendable
+    // total.
+    Ok(Draft {
+        id,
+        inputs: input_views
+            .into_iter()
+            .map(|v| crate::api::ScriptView {
+                script: v.script,
+                address: Some(v.address),
+                value_sats: Some(v.value),
+                is_ours: true,
+                asset: None,
+            })
+            .collect(),
+        outputs: output_views
+            .into_iter()
+            .map(|(v, ours)| crate::api::ScriptView {
+                script: v.script,
+                address: Some(v.address),
+                value_sats: Some(v.value),
+                is_ours: ours,
+                asset: None,
+            })
+            .collect(),
+        miner_fee_sats: fee,
+        special_fee_sats: None,
+        size_bytes: size as u32,
+        warnings: Vec::new(),
     })
 }
 
@@ -1875,7 +2093,7 @@ mod tests {
             let e = core
                 .draft_send(SendRequest {
                     to: dest,
-                    amount_sats: 500_000,
+                    amount: SendAmount::Sats(500_000),
                     label: None,
                     fee_rate_sats_per_vb: None,
                     future: None,
@@ -2037,7 +2255,7 @@ mod tests {
         fn send_req(to: Address, amount_sats: u64) -> SendRequest {
             SendRequest {
                 to,
-                amount_sats,
+                amount: SendAmount::Sats(amount_sats),
                 label: None,
                 fee_rate_sats_per_vb: None,
                 future: None,

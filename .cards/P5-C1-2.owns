@@ -1,0 +1,31 @@
+# P5-C1-2 — rl-core closed-lane methods: export words, change password, send Max, zeroized confirm
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/api_gui.rs
+# the Max build path (decision 3: "the fee is sized like sweep's one-output
+# path") lives with the other draft builders: draft_send branches on
+# SendAmount and the new draft_send_max sits beside sweep_imported; the two
+# SendRequest test literals in this file are wrapped in Sats
+crates/rl-core/src/send.rs
+# mechanical field renames for the SendAmount contract change
+# (card: "every SendRequest { … } literal outside rl-core"): amount: SendAmount::Sats(..) only
+crates/rl-cli/src/cli.rs
+# mechanical field renames in the rl-core integration tests
+crates/rl-core/tests/send.rs
+crates/rl-core/tests/send_change.rs
+crates/rl-core/tests/queries.rs
+crates/rl-core/tests/futures_triggers.rs
+# the owns file itself (P0-01 precedent):
+.cards/P5-C1-2.owns
+# NOTE: crates/rl-store was audited but needs no change — WalletDb::change_password
+# (vault/store.rs) already re-encrypts under a fresh nonce in one transaction
+# (PLAN §6.2) and VaultSecrets::mnemonic() covers decision 1's read side.
+# Shared branch (card: "later cards … dir:<same path>"): this branch carries
+# P5-C1-1 (a201ffab) as its parent commit, so the branch-vs-main diff includes
+# P5-C1-1's files too; declared here as the group superset (P3-B1-2 precedent)
+# so this card's gate is the group gate:
+.cards/P5-C1-1.owns
+# bip39 workspace dep edge added by P5-C1-1 (check_words → WordError mapping)
+crates/rl-core/Cargo.toml
+# the lock edge for that dep (dep-moved cards own their lock)
+Cargo.lock

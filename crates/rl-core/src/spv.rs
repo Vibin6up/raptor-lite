@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -3873,8 +3873,53 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
     Ok(ws)
 }
 
-/// Run the PLAN §5.2 startup sequence against the running core
-/// (headers → SML → sporks → ChainLock → scan → mempool → steady).
+/// The outcome of [`spv_startup_with_stop`] (P5-A0-3).
+#[derive(Debug)]
+pub enum SpvStartupResult {
+    /// The sequence reached steady state (the event stream decides the
+    /// rest).
+    Steady,
+    /// The stop flag tripped mid-sequence — header sync saw it between
+    /// rounds, or the scan at a batch boundary. A clean exit: the caller
+    /// returns, it does NOT retry.
+    Cancelled,
+    /// A phase failed and the stop flag never tripped: the caller may
+    /// retry after its delay.
+    Failed(CoreError),
+}
+
+/// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
+/// ChainLock → scan → mempool → steady) against the running core.
+///
+/// [`spv_startup_with_stop`] with a flag that never trips: no stop
+/// request is possible, so the side's cancel checks (header sync
+/// between rounds, the scan at each batch boundary) never fire.
+///
+/// (The runtime-slot notes of [`spv_startup_with_stop`] apply.)
+pub fn spv_startup() -> Result<(), CoreError> {
+    let never = Arc::new(AtomicBool::new(false));
+    match spv_startup_with_stop(&never) {
+        SpvStartupResult::Steady => Ok(()),
+        // Unreachable with a flag that never trips — mapped anyway, so
+        // the mapping stays total.
+        SpvStartupResult::Cancelled => Err(CoreError::Other("spv startup cancelled".into())),
+        SpvStartupResult::Failed(e) => Err(e),
+    }
+}
+
+/// Run the PLAN §5.2 startup sequence with the caller's stop flag
+/// (P5-A0-3 — the GUI can cancel a restore and close within 5 s):
+/// before the sequence runs, the flag is published to the `rl-spv` side
+/// on this thread (cleared on every exit path). Header sync checks it
+/// between rounds; the scanner at each batch boundary and returns a
+/// typed `Cancelled`. Nothing is half-written: the scan mark advances
+/// only on finished batches, so a cancelled restore resumes from its
+/// last batch on the next start.
+///
+/// A tripped flag maps a failed sequence to
+/// [`SpvStartupResult::Cancelled`] — a clean exit, not a retry (the
+/// flag is the single source of truth: an error with the flag set means
+/// a stop was requested, whatever the phase reported).
 ///
 /// The runtime is **taken out of the slot** for the duration of the
 /// sequence: [`RuntimeWatch::watch`] re-enters `crate::core::with_runtime`
@@ -3884,24 +3929,43 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
 /// failure. Call it from outside any tokio runtime: the production side
 /// (`rl-spv`'s `LiveNet`) blocks a runtime of its own (P3-B4-9: the CLI
 /// runs it on a plain `std::thread`).
-pub fn spv_startup() -> Result<(), CoreError> {
-    let mut spv = crate::core::with_runtime(|rt| {
+pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
+    // Publish the flag to the side; the guard clears it on every exit
+    // path, including the early ones below.
+    rl_spv::scan::scanner::set_stop_flag(Some(Arc::clone(stop)));
+    struct StopFlagGuard;
+    impl Drop for StopFlagGuard {
+        fn drop(&mut self) {
+            rl_spv::scan::scanner::set_stop_flag(None);
+        }
+    }
+    let _guard = StopFlagGuard;
+    let mut spv = match crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
             .spv
             .take()
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
         Ok(spv)
-    })?;
+    }) {
+        Ok(spv) => spv,
+        Err(e) => return SpvStartupResult::Failed(e),
+    };
     // No slot lock held here: `RuntimeWatch` re-locks it per `watch()`
     // call, and `Core::snapshot` (the CLI poll) may interleave freely
     // while the sequence runs.
     let res = spv.startup(&RuntimeWatch);
-    crate::core::with_runtime(|rt| {
+    if let Err(e) = crate::core::with_runtime(|rt| {
         rt.spv = Some(spv);
         Ok(())
-    })?;
-    res
+    }) {
+        return SpvStartupResult::Failed(e);
+    }
+    match res {
+        Ok(()) => SpvStartupResult::Steady,
+        Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
+        Err(e) => SpvStartupResult::Failed(e),
+    }
 }
 
 /// P4F-5 decision 1: asset ids that reached a `Verified` row through
