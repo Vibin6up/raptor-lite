@@ -18,7 +18,7 @@ use std::process::{Command, Output};
 
 use rl_core::api::{
     AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, DraftId, FutureParams,
-    LongLockOverride, RestoreSource, RestoreWallet, SecretString, SendRequest,
+    LongLockOverride, RestoreSource, RestoreWallet, SecretString, SendAmount, SendRequest,
 };
 use rl_core::broadcast::P2pBroadcaster;
 use rl_core::spv::{RuntimeWatch, WalletWatch};
@@ -244,7 +244,7 @@ async fn future_draft_covers_the_special_fee() {
     let d = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 50_000_000,
+            amount: SendAmount::Sats(50_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: Some(FutureParams {
@@ -302,7 +302,7 @@ async fn inactive_spork_22_means_zero_futures_fee() {
     let d = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 50_000_000,
+            amount: SendAmount::Sats(50_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: Some(FutureParams {
@@ -336,7 +336,7 @@ async fn future_without_any_trigger_is_refused() {
     let e = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 50_000_000,
+            amount: SendAmount::Sats(50_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: Some(FutureParams {
@@ -367,7 +367,7 @@ async fn future_updatable_by_destination_is_refused() {
     let e = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 50_000_000,
+            amount: SendAmount::Sats(50_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: Some(FutureParams {
@@ -403,7 +403,7 @@ async fn future_is_refused_when_spork22_is_unknown() {
     let e = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 50_000_000,
+            amount: SendAmount::Sats(50_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: Some(FutureParams {
@@ -478,7 +478,7 @@ async fn insufficient_funds_is_typed() {
     let e = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 1_000_000,
+            amount: SendAmount::Sats(1_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -515,7 +515,7 @@ async fn sub_dust_amounts_are_refused_before_state() {
         let e = core
             .draft_send(SendRequest {
                 to: dest,
-                amount_sats: amount,
+                amount: SendAmount::Sats(amount),
                 label: None,
                 fee_rate_sats_per_vb: None,
                 future: None,
@@ -574,7 +574,7 @@ async fn dust_boundary_amount_drafts() {
     let draft = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 546,
+            amount: SendAmount::Sats(546),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -607,7 +607,7 @@ async fn confirm_requires_a_wired_broadcaster() {
     let draft = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 1_000_000,
+            amount: SendAmount::Sats(1_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -643,7 +643,7 @@ async fn wrong_password_keeps_the_draft() {
     let draft = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 1_000_000,
+            amount: SendAmount::Sats(1_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -694,6 +694,7 @@ async fn start_wif_wallet(tag: &str, wif: &str) -> (Core, PathBuf) {
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::Wif(wif.to_string()),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
@@ -828,6 +829,7 @@ async fn start_mixed_wallet(tag: &str, wifs: &[(String, Address)]) -> (Core, Pat
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::DumpFile(dump),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
@@ -866,7 +868,7 @@ async fn wif_only_wallet_can_send() {
     let draft = core
         .draft_send(SendRequest {
             to: addr.clone(),
-            amount_sats: 1_000_000,
+            amount: SendAmount::Sats(1_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -931,7 +933,7 @@ async fn mixed_wallet_spends_an_imported_coin() {
     let draft = core
         .draft_send(SendRequest {
             to: hd_addr,
-            amount_sats: 900_000_000,
+            amount: SendAmount::Sats(900_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -1218,6 +1220,7 @@ async fn sweep_is_locked_when_the_vault_is_locked() {
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::Wif(wif),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
@@ -1318,6 +1321,7 @@ async fn restore_registers_the_imported_rows_before_any_unlock() {
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::DumpFile(dump),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
@@ -1453,7 +1457,7 @@ async fn regtest_draft_confirm_broadcast_e2e() {
     let draft = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 1_000_000,
+            amount: SendAmount::Sats(1_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,
@@ -1649,7 +1653,7 @@ async fn regtest_restored_imported_coins_e2e() {
     let draft = core
         .draft_send(SendRequest {
             to: dest,
-            amount_sats: 1_000_000,
+            amount: SendAmount::Sats(1_000_000),
             label: None,
             fee_rate_sats_per_vb: None,
             future: None,

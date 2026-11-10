@@ -1,0 +1,16 @@
+# P5-C1-1 — rl-core methods the GUI needs: labels, address book, word check, restore birthday
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/api_gui.rs
+# mechanical field additions for the RestoreWallet contract change
+# (card: "every RestoreWallet { … } literal"): birthday: None only
+crates/rl-core/tests/send.rs
+crates/rl-core/tests/send_change.rs
+crates/rl-cli/src/cli.rs
+# bip39 = workspace dep already allowlisted (P0-01, rl-wallet): named for
+# the KeyError::Mnemonic(bip39::Error) → WordError mapping in check_words
+crates/rl-core/Cargo.toml
+# the lock edge for the bip39 dep above (dep-moved cards own their lock)
+Cargo.lock
+# the owns file itself (P0-01 precedent):
+.cards/P5-C1-1.owns

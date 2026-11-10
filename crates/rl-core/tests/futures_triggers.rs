@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use rl_core::Chain;
 use rl_core::api::{
     Core, CoreConfig, CoreError, CreateWallet, Draft, FutureParams, LongLockOverride, SecretString,
-    SendRequest,
+    SendAmount, SendRequest,
 };
 use rusqlite::Connection;
 
@@ -109,7 +109,7 @@ async fn try_future(
     let dest = core.receive_address(None).await;
     core.draft_send(SendRequest {
         to: dest,
-        amount_sats: 50_000_000,
+        amount: SendAmount::Sats(50_000_000),
         label: None,
         fee_rate_sats_per_vb: None,
         future: Some(FutureParams {
