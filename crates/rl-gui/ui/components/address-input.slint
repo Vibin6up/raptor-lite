@@ -1,0 +1,104 @@
+// Kit AddressInput (P5-B0-5, PLAN §7.3 component kit 2, decision 1): a labelled address
+// field that reports raw text and shows the VM's error line — paste allowed (the base
+// TextInput accepts pasted text through the same `edited` path), the VM decides validity
+// and publishes `error`. The component never parses an address.
+//
+// Same base-element construction as KitAmountInput/KitField (Claude 11-09: a base
+// TextInput, not the std-widget LineEdit): a FocusScope root with `forward-focus: input`,
+// an explicit-height TextInput, and the headless typing hook (`accessible-action-set-value`).
+// Theme tokens only; explicit preferred sizes (s1..s8) — the box never stretches unless
+// its parent asks.
+
+import { Theme } from "../theme.slint";
+
+export component KitAddressInput inherits FocusScope {
+    in property<string> label: "";
+    in-out property<string> value: "";
+    in property<string> error: "";
+    in property<string> placeholder: "RTM…";
+    in property<bool> disabled: false;
+    // Every change — typing or paste — reports the raw text to the VM (decision 1).
+    callback text-edited(new-text: string);
+
+    // Test mirrors (PLAN §7: headless tests assert presentation through these).
+    out property<color> input-border: input-box.border-color;
+    out property<color> input-background: input-box.background;
+    out property<color> input-text-color: input.color;
+    out property<string> input-text: input.text;
+
+    min-width: Theme.s8 * 4;
+    height: Theme.s4 * 3 + input-box.height + Theme.s2;
+    forward-focus: input;
+    enabled: !root.disabled;
+
+    label-t := Text {
+        accessible-role: none;
+        x: 0;
+        y: 0;
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        visible: root.label != "";
+    }
+
+    input-box := Rectangle {
+        x: 0;
+        y: root.label == "" ? Theme.s4 : label-t.y + label-t.height + Theme.s2;
+        width: parent.width;
+        height: Theme.s6 + Theme.s2;
+        border-radius: Theme.r-md;
+        background: Theme.surface;
+        border-color: root.error != "" ? Theme.danger : Theme.border;
+        border-width: Theme.s1 / 2;
+    }
+
+    input := TextInput {
+        x: input-box.x + Theme.s3;
+        y: input-box.y + (input-box.height - self.height) / 2;
+        width: input-box.width - Theme.s6;
+        // Explicit height: an unsized base TextInput inherits the parent's height
+        // (96px here), which pushed its vertical centre — and the placeholder bound
+        // to `input.y` — out of the box (1.18.1; same fix as KitField).
+        height: Theme.s4;
+        single-line: true;
+        text: root.value;
+        input-type: InputType.text;
+        color: root.disabled ? Theme.muted : Theme.text;
+        font-size: Theme.t-body;
+        enabled: !root.disabled;
+        accessible-role: AccessibleRole.text-input;
+        accessible-label: root.label == "" ? "address" : root.label;
+        edited => {
+            root.value = self.text;
+            root.text-edited(self.text);
+        }
+        // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
+        // simulation is behind the testing backend's `ffi` feature; the documented path
+        // is this accessible action, driven via set_accessible_value(..) in tests).
+        accessible-action-set-value(value) => {
+            root.value = value;
+            root.text-edited(value);
+        }
+    }
+
+    placeholder-t := Text {
+        accessible-role: none;
+        x: input.x;
+        y: input.y;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: Theme.t-body;
+        vertical-alignment: center;
+        visible: input.text == "" && root.placeholder != "";
+    }
+
+    error-t := Text {
+        accessible-role: none;
+        x: 0;
+        y: input-box.y + input-box.height + Theme.s2;
+        text: root.error;
+        color: Theme.danger;
+        font-size: Theme.t-caption;
+        visible: root.error != "";
+    }
+}

@@ -1,0 +1,103 @@
+// Kit Sheet (P5-B0-5, PLAN §7.3 component kit 2): a bottom sheet — a `PopupWindow`
+// rising from the bottom edge of the area it occupies (cookbook pattern 13; popup
+// coordinates relative to the component's root, like material combobox.slint).
+//
+// The root is an invisible Rectangle (a plain Rectangle takes no pointer events — only
+// TouchAreas do); a screen sizes it to the area the sheet should cover (e.g. the whole
+// window), so the sheet's bottom edge IS that area's bottom edge. Content is base
+// elements only (Claude 11-09: no std-widget Button — the Dismiss is a Rectangle chip +
+// TouchArea), Theme tokens only.
+//
+// Pitfalls (pattern 13): properties INSIDE the popup cannot be read from outside (#4438),
+// so `shown` mirrors `sheet.is-open` — the only observation surface; `close-policy:
+// no-auto-close` makes closing app-controlled, and both entry points are `public`
+// (functions are private by default in 1.18.1) so the VM can drive them from Rust.
+
+import { Theme } from "../theme.slint";
+
+export component KitSheet inherits Rectangle {
+    in property<string> title: "";
+    in property<string> body: "";
+    in property<length> sheet-height: Theme.s7;
+
+    // Mirrors `sheet.is-open` (the only observation surface — #4438).
+    out property<bool> shown: sheet.is-open;
+
+    // Fired when the user dismisses the sheet through the Dismiss chip.
+    callback dismissed;
+
+    public function open() { sheet.show(); }
+    public function close() { sheet.close(); }
+
+    sheet := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0;
+        y: root.height - root.sheet-height;
+        width: root.width;
+        height: root.sheet-height;
+
+        content := Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.surface;
+            accessible-role: image;
+            accessible-label: "bottom sheet";
+
+            HorizontalLayout {
+                padding: Theme.s4;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    spacing: Theme.s2;
+                    horizontal-stretch: 1;
+
+                    title-t := Text {
+                        accessible-role: none;
+                        text: root.title;
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                    }
+
+                    body-t := Text {
+                        accessible-role: none;
+                        text: root.body;
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                    }
+                }
+
+                // Dismiss chip: a Rectangle with the label + a TouchArea on top
+                // (TouchArea is a pure gesture item — no background of its own,
+                // 1.18.1 — so the chip is its wrapping Rectangle).
+                dismiss-chip := Rectangle {
+                    width: dismiss-label.width + Theme.s6;
+                    height: Theme.s6;
+                    border-radius: Theme.r-md;
+                    background: Theme.accent;
+
+                    dismiss-label := Text {
+                        accessible-role: none;
+                        x: Theme.s3;
+                        y: (parent.height - self.height) / 2;
+                        text: "Dismiss";
+                        color: Theme.on-accent;
+                        font-size: Theme.t-body;
+                        font-weight: 500;
+                    }
+
+                    dismiss := TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-role: button;
+                        accessible-label: "dismiss sheet";
+                        clicked => {
+                            root.close();
+                            root.dismissed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

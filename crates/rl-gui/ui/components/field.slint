@@ -1,0 +1,103 @@
+// Kit Field (P5-B0-4, PLAN §7.3 component kit 1): a labelled single-line input.
+//
+// A FocusScope root with `forward-focus: input`, so `field.focus()` (and a window's
+// forward-focus to the field) land on the inner TextInput — the LabeledInput pattern
+// from the Slint 1.18.1 focus guide. The input is a base TextInput, not a std-widget
+// LineEdit (Claude 11-09: those ignore Theme.dark and self-stretch). `value` is
+// in-out so the view-model owns the data; `error` renders a validation line. Theme
+// tokens only.
+
+import { Theme } from "../theme.slint";
+
+export component KitField inherits FocusScope {
+    in property<string> label: "";
+    in-out property<string> value: "";
+    in property<bool> password: false;
+    in property<bool> disabled: false;
+    in property<string> error: "";
+    in property<string> placeholder: "";
+    callback submitted;
+
+    // Test mirrors (PLAN §7: headless tests assert presentation through these).
+    out property<color> input-border: input-box.border-color;
+    out property<color> input-background: input-box.background;
+    out property<color> input-text-color: input.color;
+    out property<string> input-text: input.text;
+
+    min-width: Theme.s8 * 3;
+    height: Theme.s4 * 3 + input-box.height + Theme.s2;
+    horizontal-stretch: 1;
+    forward-focus: input;
+    enabled: !root.disabled;
+
+    label-t := Text {
+        accessible-role: none;
+        x: 0;
+        y: 0;
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        visible: root.label != "";
+    }
+
+    input-box := Rectangle {
+        x: 0;
+        y: root.label == "" ? Theme.s4 : label-t.y + label-t.height + Theme.s2;
+        width: parent.width;
+        height: Theme.s6 + Theme.s2;
+        border-radius: Theme.r-md;
+        background: Theme.surface;
+        border-color: root.error != "" ? Theme.danger
+            : (root.disabled ? Theme.border : Theme.border);
+        border-width: Theme.s1 / 2;
+    }
+
+    input := TextInput {
+        x: input-box.x + Theme.s3;
+        y: input-box.y + (input-box.height - self.height) / 2;
+        width: input-box.width - Theme.s6;
+        // Explicit height: an unsized base TextInput inherits the parent's height
+        // (96px here), which pushed its vertical centre — and the placeholder bound
+        // to `input.y` — out of the box (1.18.1).
+        height: Theme.s4;
+        single-line: true;
+        text: root.value;
+        input-type: root.password ? InputType.password : InputType.text;
+        color: root.disabled ? Theme.muted : Theme.text;
+        font-size: Theme.t-body;
+        enabled: !root.disabled;
+        accessible-role: AccessibleRole.text-input;
+        accessible-label: root.label == "" ? "field" : root.label;
+        edited => {
+            root.value = self.text;
+        }
+        // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
+        // simulation is behind the testing backend's `ffi` feature; the documented
+        // path is this accessible action, driven via set_accessible_value(..) in
+        // tests).
+        accessible-action-set-value(value) => {
+            root.value = value;
+        }
+    }
+
+    placeholder-t := Text {
+        accessible-role: none;
+        x: input.x;
+        y: input.y;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: Theme.t-body;
+        vertical-alignment: center;
+        visible: input.text == "" && root.placeholder != "";
+    }
+
+    error-t := Text {
+        accessible-role: none;
+        x: 0;
+        y: input-box.y + input-box.height + Theme.s2;
+        text: root.error;
+        color: Theme.danger;
+        font-size: Theme.t-caption;
+        visible: root.error != "";
+    }
+}

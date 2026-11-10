@@ -1,0 +1,18 @@
+# P5-B0-4 — component kit 1: Button, IconButton, Card, Badge, SyncPill, Toggle, Field, ListRow
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/components/card.slint
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/components/sync-pill.slint
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/list-row.slint
+crates/rl-gui/ui/components/kit.slint
+# Test host windows + the kit-1 gallery, compiled with debug info by build.rs so the
+# ElementHandle search works in tests (Claude 11-09 note; build.rs may call slint_build
+# only, which the S0b unsafe-check allows).
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/build.rs
+crates/rl-gui/src/shots/kit_1.rs
+crates/rl-gui/tests/ui_components.rs
+.cards/P5-B0-4.owns
