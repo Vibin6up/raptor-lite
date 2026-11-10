@@ -36,6 +36,23 @@ use zeroize::Zeroizing;
 pub type SecretString = Zeroizing<String>;
 
 // ---------------------------------------------------------------------------
+// GUI read-only constants (P5-C1-1 decision 5): the GUI reads these and
+// copies nothing — both derive from rl-wallet at compile time, so a
+// preset or depth change lands here automatically.
+
+/// Finality depth (confirmations toward "Final", §6.3) — re-export of
+/// `rl_wallet::ledger::FINALITY_DEPTH` (6).
+pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;
+
+/// Fee presets in sat/vB — economy, normal, priority (PLAN §6.5),
+/// `FeeRate`'s sat/kB presets divided by 1,000.
+pub const FEE_PRESETS_SAT_PER_VB: [u32; 3] = [
+    (rl_wallet::coinselect::FeeRate::ECONOMY.sat_per_kb() / 1_000) as u32,
+    (rl_wallet::coinselect::FeeRate::NORMAL.sat_per_kb() / 1_000) as u32,
+    (rl_wallet::coinselect::FeeRate::PRIORITY.sat_per_kb() / 1_000) as u32,
+];
+
+// ---------------------------------------------------------------------------
 // configuration and errors
 
 /// Startup configuration for [`Core::start`].
@@ -140,6 +157,38 @@ impl std::fmt::Display for CoreError {
 }
 
 impl std::error::Error for CoreError {}
+
+/// BIP39 word-check failure ([`Core::check_words`], P5-C1-1 decision 3) —
+/// the positional detail the onboarding word entry (PLAN §7.2) shows. The
+/// check runs through rl-wallet's mnemonic parser, so the GUI never
+/// touches wallet crypto; the error carries positions and categories
+/// only, never the words themselves (AGENTS rule 8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WordError {
+    /// A word at `position` (0-indexed) is not in the BIP39 vocabulary.
+    Unknown {
+        /// 0-indexed position of the offending word.
+        position: usize,
+    },
+    /// The word count is not a valid BIP39 count (12–24 in steps of 3).
+    Count,
+    /// The checksum word is wrong for the entropy the words encode.
+    Checksum,
+}
+
+impl std::fmt::Display for WordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WordError::Unknown { position } => {
+                write!(f, "unknown word at position {position}")
+            }
+            WordError::Count => write!(f, "bad word count"),
+            WordError::Checksum => write!(f, "bad checksum"),
+        }
+    }
+}
+
+impl std::error::Error for WordError {}
 
 // ---------------------------------------------------------------------------
 // snapshot values (cheap, cached)
@@ -278,6 +327,13 @@ pub struct RestoreWallet {
     pub password: SecretString,
     /// Where the keys come from.
     pub source: RestoreSource,
+    /// Restore birthday (Unix seconds), written to the wallet's `birthday`
+    /// setting before the first scan exactly as B3's importers do — the
+    /// scan starts at that time instead of full history (PLAN §6.9).
+    /// `None` = full history (rl-cli passes `None`); a negative value
+    /// clamps to zero, mirroring the importers. An explicit value takes
+    /// precedence over any birthday the dump/WIF importer derived.
+    pub birthday: Option<i64>,
 }
 
 /// Info returned by create/restore. `words` is returned **once** (PLAN §4.7)
@@ -672,6 +728,15 @@ impl Core {
         crate::core::with_runtime(|rt| rt.restore_wallet(&_req))
     }
 
+    /// Validate BIP39 words before a restore (onboarding word entry,
+    /// PLAN §7.2): `Ok(())` when the words parse, count and checksum
+    /// through rl-wallet's mnemonic parser. Pure parse — no runtime slot
+    /// or wallet state is read, so it works before any wallet exists.
+    /// A failure names the case (`WordError`), never the words.
+    pub async fn check_words(&self, words: &str) -> Result<(), WordError> {
+        crate::wallet_runtime::check_words(words)
+    }
+
     /// Unlock the vault for keychain operations.
     pub async fn unlock(&self, _password: SecretString) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| rt.unlock(_password.as_bytes()))
@@ -773,6 +838,30 @@ impl Core {
         match crate::core::with_runtime(|rt| rt.receive_address(_label.as_deref())) {
             Ok(addr) => addr,
             Err(e) => panic!("receive_address precondition violated: {e}"),
+        }
+    }
+
+    /// Set or delete the address book label for `address` (PLAN §7.2
+    /// Receive screen): `Some(label)` upserts the row, `None` deletes it.
+    /// History labels resolve through this book — a tx row shows the
+    /// label of its first labelled output (P3-B4-1). Typed errors for a
+    /// not-started runtime or missing wallet.
+    pub async fn set_label(
+        &self,
+        address: Address,
+        label: Option<String>,
+    ) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| rt.set_label(&address, label.as_deref()))
+    }
+
+    /// The full address book (address → label), ordered by address. No
+    /// wallet reads as an empty book, as in [`Self::history`]; corrupt
+    /// book data fails loudly.
+    pub async fn address_book(&self) -> Vec<(Address, String)> {
+        match crate::core::with_runtime(|rt| rt.address_book()) {
+            Ok(rows) => rows,
+            Err(CoreError::NoWallet) => Vec::new(),
+            Err(e) => panic!("address_book failed (wallet data): {e}"),
         }
     }
 

@@ -1188,6 +1188,9 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         name: a.name.clone(),
         password: SecretString::new(password),
         source: RestoreSource::Wif(wif),
+        // P5-C1-1 decision 4: v0's CLI restore carries no user date
+        // (full-history birthday, as before).
+        birthday: None,
     };
     match guard
         .run(|c, rt| rt.block_on(c.restore_wallet(req)))
@@ -1332,6 +1335,9 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         name: a.name.clone(),
         password: SecretString::new(password),
         source,
+        // P5-C1-1 decision 4: v0's CLI restore carries no user date
+        // (full-history birthday, as before).
+        birthday: None,
     };
     match guard
         .run(|c, rt| rt.block_on(c.restore_wallet(req)))

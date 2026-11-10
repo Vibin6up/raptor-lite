@@ -694,6 +694,7 @@ async fn start_wif_wallet(tag: &str, wif: &str) -> (Core, PathBuf) {
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::Wif(wif.to_string()),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
@@ -828,6 +829,7 @@ async fn start_mixed_wallet(tag: &str, wifs: &[(String, Address)]) -> (Core, Pat
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::DumpFile(dump),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
@@ -1218,6 +1220,7 @@ async fn sweep_is_locked_when_the_vault_is_locked() {
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::Wif(wif),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
@@ -1318,6 +1321,7 @@ async fn restore_registers_the_imported_rows_before_any_unlock() {
         name: "w".into(),
         password: SecretString::new("pw".to_string()),
         source: RestoreSource::DumpFile(dump),
+        birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));

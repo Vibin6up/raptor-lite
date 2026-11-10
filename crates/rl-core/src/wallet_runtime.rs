@@ -27,10 +27,11 @@ use rl_primitives::address::{Address, wif_encode};
 use rl_primitives::network::{Chain, Params};
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
-use rl_wallet::keys::{GapPolicy, ImportedAccount, Keychain, Mnemonic, WatchOnly};
+use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, WatchOnly};
 
 use crate::api::{
     CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, WalletInfo,
+    WordError,
 };
 use crate::core::{map_import, map_key, map_store};
 use crate::events::EventBus;
@@ -276,6 +277,7 @@ impl CoreRuntime {
                     discard_wallet_files(&path);
                     return Err(e);
                 }
+                write_restore_birthday(&db, &path, req.birthday)?;
                 self.activate(db, &req.name, Some(keychain), None, secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -295,6 +297,7 @@ impl CoreRuntime {
                     discard_wallet_files(&path);
                     return Err(e);
                 }
+                write_restore_birthday(&db, &path, req.birthday)?;
                 self.activate(db, &req.name, None, None, secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -341,6 +344,10 @@ impl CoreRuntime {
                     discard_wallet_files(&db_path);
                     return Err(e);
                 }
+                // The importer's own birthday (derived from the file's
+                // account timestamps) stands unless the request carries an
+                // explicit one, which takes precedence (decision 4).
+                write_restore_birthday(&db, &db_path, req.birthday)?;
 
                 // Rebuild the keychain from the restored HD section (B3
                 // already cross-checked mnemonic ↔ seed ↔ xprv ↔ xpub).
@@ -379,6 +386,7 @@ impl CoreRuntime {
                     discard_wallet_files(&path);
                     return Err(e);
                 }
+                write_restore_birthday(&db, &path, req.birthday)?;
                 self.activate(db, &req.name, None, Some(imp.account), secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -528,6 +536,59 @@ impl CoreRuntime {
                 .map_err(|e| map_store(StoreError::Db(e)))?;
         }
         Ok(addr)
+    }
+
+    /// Set or delete the address book label for `address` (P5-C1-1
+    /// decision 1): `Some(label)` upserts the row, `None` deletes it —
+    /// the same table B3's importers and [`Self::receive_address`] write,
+    /// and the one history labels resolve through (P3-B4-1). No wallet
+    /// is a typed [`CoreError::NoWallet`].
+    pub(crate) fn set_label(
+        &mut self,
+        address: &Address,
+        label: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let s = address.display(&self.params);
+        let res = match label {
+            Some(l) => db
+                .conn()
+                .execute(
+                    "INSERT INTO address_book (address, label)\n             VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
+                    rusqlite::params![s, l],
+                ),
+            None => db
+                .conn()
+                .execute(
+                    "DELETE FROM address_book WHERE address = ?1",
+                    rusqlite::params![s],
+                ),
+        };
+        res.map_err(|e| map_store(StoreError::Db(e)))?;
+        Ok(())
+    }
+
+    /// The full address book (P5-C1-1 decision 2): address → label,
+    /// ordered by address — the test reader's shape promoted to the API.
+    /// A stored row that no longer parses as an address is corrupt wallet
+    /// data: a typed error, not a skip.
+    pub(crate) fn address_book(&self) -> Result<Vec<(Address, String)>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT address, label FROM address_book ORDER BY address")
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (a, l) = row.map_err(|e| map_store(StoreError::Db(e)))?;
+            let addr =
+                Address::parse(&a, &self.params).map_err(|e| CoreError::Other(e.to_string()))?;
+            out.push((addr, l));
+        }
+        Ok(out)
     }
 
     /// Derive the external address at `index`: the stored xpub row when
@@ -744,6 +805,49 @@ fn persist_scan_from(db: &WalletDb, chain: Chain, restored: bool) -> Result<(), 
     };
     db.settings_set("scan_from", &from.to_string())
         .map_err(map_store)
+}
+
+/// Write the user-given restore birthday (P5-C1-1 decision 4): `Some` sets
+/// the `birthday` setting before the first scan exactly as B3's importers
+/// do (spv resolves it to a height via `birthday_height`); `None` leaves
+/// whatever the importers wrote (their derived value, or nothing = full
+/// history). A negative value clamps to zero, mirroring the importers'
+/// `unwrap_or(0)`. On write failure the fresh wallet files are discarded
+/// like the other persist steps.
+fn write_restore_birthday(
+    db: &WalletDb,
+    path: &Path,
+    birthday: Option<i64>,
+) -> Result<(), CoreError> {
+    let Some(b) = birthday.map(|b| b.max(0)) else {
+        return Ok(());
+    };
+    if let Err(e) = db.settings_set("birthday", &b.to_string()) {
+        discard_wallet_files(path);
+        return Err(map_store(e));
+    }
+    Ok(())
+}
+
+/// Validate BIP39 words through rl-wallet's parser (P5-C1-1 decision 3) —
+/// the GUI's word entry never touches wallet crypto. `KeyError` maps onto
+/// the three [`WordError`] cases `from_words` can produce in this build
+/// (English-only bip39): `UnknownWord(idx)` → `Unknown { position: idx }`,
+/// `BadWordCount` → `Count`, `InvalidChecksum` → `Checksum`. The remaining
+/// variants are unreachable through `from_words` here (`BadEntropyBitCount`
+/// comes from entropy parsing; `AmbiguousLanguages` needs two enabled
+/// languages) and fall into the count case.
+pub(crate) fn check_words(words: &str) -> Result<(), WordError> {
+    if let Err(e) = Mnemonic::from_words(words) {
+        return Err(match e {
+            KeyError::Mnemonic(bip39::Error::UnknownWord(index)) => {
+                WordError::Unknown { position: index }
+            }
+            KeyError::Mnemonic(bip39::Error::InvalidChecksum) => WordError::Checksum,
+            _ => WordError::Count,
+        });
+    }
+    Ok(())
 }
 
 /// Store the account-xpub on both chains (B1's keychain storage).
@@ -1226,6 +1330,7 @@ mod tests {
             name: "dump".to_string(),
             password: pw("pw"),
             source: RestoreSource::DumpFile(dump_path),
+            birthday: None,
         };
         let info = with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
         assert_eq!(info.name, "dump");
@@ -1306,6 +1411,7 @@ mod tests {
             name: "wif".to_string(),
             password: pw("pw"),
             source: RestoreSource::Wif(wif),
+            birthday: None,
         };
         with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
 
@@ -1349,6 +1455,7 @@ mod tests {
                 words: M12.to_string(),
                 passphrase: None,
             },
+            birthday: None,
         };
         with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
 
@@ -1382,6 +1489,7 @@ mod tests {
             name: "watch".to_string(),
             password: pw("pw"),
             source: RestoreSource::Xpub(xpub),
+            birthday: None,
         };
         with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
 
@@ -1434,6 +1542,7 @@ mod tests {
                     name: format!("bad{i}"),
                     password: pw("pw"),
                     source: source.clone(),
+                    birthday: None,
                 })
             })
             .expect_err(&format!("source {i} must fail"));
@@ -1619,6 +1728,7 @@ mod tests {
             name: "dw".to_string(),
             password: pw("pw"),
             source: RestoreSource::Xpub(xpub),
+            birthday: None,
         };
         with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
         with_runtime(|rt| {
@@ -1864,6 +1974,7 @@ mod tests {
             name: "wif".to_string(),
             password: pw("pw"),
             source: RestoreSource::Wif(wif),
+            birthday: None,
         };
         with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
         shutdown();

@@ -450,6 +450,7 @@ async fn restored_wallet_sees_the_change() {
                 words: words.join(" "),
                 passphrase: None,
             },
+            birthday: None,
         })
         .await
         .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
