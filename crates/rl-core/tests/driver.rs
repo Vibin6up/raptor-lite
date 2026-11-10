@@ -22,7 +22,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,7 +30,7 @@ use rl_core::driver::{LiveDriver, PEER_LIMIT, broadcaster_endpoints, load_addres
 use rl_core::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
 use rl_core::{
     Chain, Endpoint, PeerRecord,
-    api::{CoreConfig, CoreError, SyncPhase},
+    api::{CoreConfig, CoreError, CreateWallet, SecretString, SyncPhase},
     broadcast::Broadcaster,
     embedded_seeds, set_broadcaster, set_spv_side,
 };
@@ -42,10 +42,23 @@ use rl_spv::bloom::policy::WatchSet;
 /// (sleeping `headers_sleep` per call, so a stop lands mid-phase), then
 /// succeeds at tip 42; every call records a timestamp (the retry-gap
 /// and pump-rhythm checks). Everything else succeeds quietly.
+///
+/// Two P5-A0-3 shapes: `slow_scan` makes `scan` a long restore (it
+/// spins in 250 ms slices checking the stop flag the driver publishes
+/// on the startup thread — the production scanner's batch-boundary
+/// cancel, seen from the fake's seat); `hang` sticks both `headers`
+/// and `pump` in a loop that ignores the driver's stop flag until
+/// `release` trips (threads stuck in a syscall: stop must detach them
+/// at the ONE shared deadline, not per thread).
 #[derive(Clone)]
 struct FakeSide {
     fail_headers: Arc<Mutex<u32>>,
     headers_sleep: Duration,
+    pump_sleep: Duration,
+    slow_scan: bool,
+    scan_calls: Arc<AtomicU32>,
+    hang: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
     headers_calls: Arc<Mutex<Vec<Instant>>>,
     pump_calls: Arc<Mutex<Vec<Instant>>>,
 }
@@ -55,14 +68,43 @@ impl FakeSide {
         Self {
             fail_headers: Arc::new(Mutex::new(fail_headers)),
             headers_sleep,
+            pump_sleep: Duration::ZERO,
+            slow_scan: false,
+            scan_calls: Arc::new(AtomicU32::new(0)),
+            hang: Arc::new(AtomicBool::new(false)),
+            release: Arc::new(AtomicBool::new(false)),
             headers_calls: Arc::new(Mutex::new(Vec::new())),
             pump_calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// The slow-scan shape: `headers` succeeds at once, `scan` spins
+    /// until the stop flag trips (P5-A0-3).
+    fn slow_scan() -> Self {
+        let mut s = Self::new(0, Duration::ZERO);
+        s.slow_scan = true;
+        s
+    }
+
+    /// Release the hung threads (the "syscall" returns).
+    fn release(&self) {
+        self.release.store(true, Ordering::SeqCst);
+    }
+
+    /// One hung slice: stick until `release` (the stop flag is
+    /// deliberately ignored — that is the point).
+    fn hang_while(&self) {
+        if self.hang.load(Ordering::SeqCst) {
+            while !self.release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }
 
 impl SpvSide for FakeSide {
     fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        self.hang_while();
         let failed = {
             let mut g = self.fail_headers.lock().unwrap();
             if *g > 0 {
@@ -106,6 +148,22 @@ impl SpvSide for FakeSide {
     }
 
     fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+        self.scan_calls.fetch_add(1, Ordering::SeqCst);
+        if self.slow_scan {
+            // The long restore: 250 ms slices, checking the stop flag
+            // the driver published on this thread (the scanner reads it
+            // at each batch boundary; from the fake's seat the same
+            // thread-local is the contract).
+            loop {
+                if rl_spv::scan::scanner::stop_requested() {
+                    return Err(SpvError::Phase {
+                        phase: "scan",
+                        message: "cancelled by the stop flag".into(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
         Ok(ScanPhase {
             scanned: 42,
             events: Vec::new(),
@@ -118,6 +176,10 @@ impl SpvSide for FakeSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
+        self.hang_while();
+        if self.pump_sleep > Duration::ZERO {
+            std::thread::sleep(self.pump_sleep);
+        }
         self.pump_calls.lock().unwrap().push(Instant::now());
         Vec::new()
     }
@@ -298,6 +360,132 @@ fn live_driver_scripted_lifecycle() {
     // (The last production LiveSide stays behind in the seam slots until
     // this process exits — nothing calls it, and a stopped core cannot
     // accept a side swap, so there is nothing further to release.)
+}
+
+// ---------------------------------------------------------------------------
+// P5-A0-3: cancel a restore in flight and close within 5 s.
+
+/// The GUI cancels a restore that is MID-SCAN: the startup thread runs
+/// `spv_startup_with_stop` with the driver's flag, which is published to
+/// the `rl-spv` side on that thread; the slow scan sees it on its next
+/// 250 ms slice and fails the phase, the startup maps `Cancelled` to a
+/// CLEAN EXIT (not a retry), and `stop` joins well inside 5 s.
+#[test]
+fn stop_cancels_a_slow_scan_within_5s() {
+    let dir = data_dir();
+    let (core, driver) =
+        LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    let side = FakeSide::slow_scan();
+    set_spv_side(Arc::new(side.clone())).expect("the slow-scan side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
+
+    // A wallet with one watched address: an EMPTY watch skips the scan
+    // phase outright (steady without a scan call), so the slow scan
+    // needs real watched material to drive.
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the wallet calls");
+        rt.block_on(async {
+            core.create_wallet(CreateWallet {
+                name: "scanw".into(),
+                password: SecretString::new("pw".to_string()),
+                passphrase: None,
+            })
+            .await
+            .expect("a wallet is created");
+            core.receive_address(None).await; // one watched address
+        });
+    }
+
+    driver.spawn_startup();
+    // Wait until the startup thread is actually inside the slow scan.
+    let t0 = Instant::now();
+    while side.scan_calls.load(Ordering::SeqCst) < 1 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "no scan attempt within 10 s (phase {:?})",
+            core.snapshot().sync.phase
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Let it enter a slice so the stop lands mid-scan, not between calls.
+    std::thread::sleep(Duration::from_millis(300));
+
+    let t0 = Instant::now();
+    driver.stop(core);
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "stop took {elapsed:?} (a cancelled restore closes within 5 s)"
+    );
+    // The cancel is a clean exit, NOT a retry: the startup thread makes
+    // exactly ONE scan call (a retrying loop would start a second one
+    // after its 5 s delay — give it past one delay window).
+    std::thread::sleep(Duration::from_millis(5_500));
+    assert_eq!(
+        side.scan_calls.load(Ordering::SeqCst),
+        1,
+        "Cancelled exits the startup thread; it does not retry the scan"
+    );
+}
+
+/// P5-A0-R1 note b: `stop` gives the TWO thread joins ONE total 5 s
+/// deadline, not 5 s each — a hung pair (threads stuck in a syscall,
+/// ignoring the stop flag) must not push the close past the bound.
+///
+/// Both threads are hung in a side call: the pump sits in a `pump()`
+/// round (the core is in steady state, so its rounds run), and a
+/// re-spawned startup thread sits in `headers()`. Neither exits within
+/// the deadline; stop warns and detaches both at the SHARED bound and
+/// returns well under twice it (per-thread bounds would pass ~10 s).
+#[test]
+fn stop_uses_one_total_deadline_for_both_joins() {
+    let dir = data_dir();
+    let (core, driver) =
+        LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    let side = FakeSide::new(0, Duration::ZERO); // everything succeeds at first
+    set_spv_side(Arc::new(side.clone())).expect("the side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    // Phase 1: steady state, so the pump thread actually runs rounds.
+    driver.spawn_startup();
+    let t0 = Instant::now();
+    while core.snapshot().sync.phase != SyncPhase::SteadyState {
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "no steady state within 15 s (phase {:?})",
+            core.snapshot().sync.phase
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    driver.spawn_pump(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(2_000)); // at least one round
+
+    // Phase 2: both side calls hang (ignoring the stop flag — the
+    // "stuck in a syscall" pair). The pump enters its hang at its next
+    // round (≤1 s); the re-spawned startup thread enters `headers` at
+    // once (the first one already exited on steady state).
+    side.hang.store(true, Ordering::SeqCst);
+    driver.spawn_startup();
+    std::thread::sleep(Duration::from_millis(1_500)); // both are inside their hangs
+
+    let t0 = Instant::now();
+    driver.stop(core);
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(7),
+        "stop took {elapsed:?} (ONE shared 5 s deadline across both joins — per-thread bounds would pass ~10 s)"
+    );
+
+    // Release the detached threads (their "syscall" returns): both see
+    // the driver's stop flag on their next slice and exit, so nothing
+    // outlives the test into the next core's slot.
+    side.release();
+    std::thread::sleep(Duration::from_millis(500));
 }
 
 // ---------------------------------------------------------------------------

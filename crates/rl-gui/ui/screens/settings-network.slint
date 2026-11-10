@@ -1,0 +1,34 @@
+// Settings — network and peers (P5-A1-2 router stub; the settings card fills this in).
+//
+// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
+// Layout + bindings stay here (PLAN §7); data and formatting live in
+// src/vm/settings_network.rs.
+
+import { Theme } from "../theme.slint";
+
+export component SettingsNetworkScreen inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        padding: Theme.s4;
+        spacing: Theme.s2;
+
+        title-t := Text {
+            text: "Network and peers";
+            color: Theme.text;
+            font-size: Theme.t-title;
+            font-weight: 600;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Network and peers";
+        }
+
+        hint-t := Text {
+            text: "Network and peers · SOCKS5 · Electrum";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+}

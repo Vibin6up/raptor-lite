@@ -16,6 +16,12 @@ rl-core = { path = "../rl-core", version = "0.0.0" }
 # built in `cli.rs` and `block_on`'d — no macros, no multi-thread runtime.
 # Card P2-B4-2 contract decision 2026-10-29 (approved: tokio rt only).
 tokio = { workspace = true, features = ["rt"] }
+# P5-A0-F1: one minimal stderr subscriber (warn level) so the live
+# driver's failed-startup / per-round warnings reach stderr again (they
+# were `eprintln!` lines before P5-A0-2). Workspace deps, allowlisted;
+# `tracing` is needed only for its `Level` (the subscriber's max level).
+tracing-subscriber = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 # The assert_cmd suite (card P2-B4-2). `predicates` is NOT on the allowlist,

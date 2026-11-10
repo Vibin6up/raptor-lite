@@ -1,0 +1,111 @@
+// Lock screen (P5-A1-2 decision 3): a password field (`input-type: password`)
+// and Unlock. A wrong password shows the error line, clears the field and keeps
+// focus in the field (the VM does all three — src/vm/lock.rs). Escape NEVER
+// unlocks: `AppVm::escape` (src/vm/mod.rs) refuses to pop the lock screen, so
+// this screen has no dead-end AND no bypass — the only way out is a correct
+// unlock (or the sticky-toast dismissal, which only clears the chip).
+//
+// The state lives in the `Lock` global (mirroring src/vm/lock.rs): the field
+// two-way binds `password`, the error line binds `error`, and the Unlock
+// button's disabled state tracks `unlock-in-flight` (the double-send guard,
+// cookbook pattern 24 — clicks are swallowed while the attempt is in flight).
+// Keyboard: Return fires Unlock when the FIELD holds focus (the `KeyBinding`
+// in this scope, pattern 15 — TextInput does not consume Return); when the
+// BUTTON holds focus its own key handler fires it. Base kit components only
+// (Claude 11-10: screens build from ui/components/kit.slint), Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitButton, KitField } from "../components/kit.slint";
+
+/// The lock screen's view state (the VM writes; the field reads/writes `password`).
+export global Lock {
+    in-out property<string> password: "";
+    in-out property<string> error: "";
+    in-out property<bool> unlock-in-flight: false;
+    // Fired when Unlock is pressed (pointer click, Space or Return).
+    callback unlock-requested;
+}
+
+export component LockScreen inherits FocusScope {
+    // Window focus lands here while this screen is shown; the VM then pushes it
+    // onto the password field through `focus-field()` (public functions are the
+    // Rust entry point, cookbook pattern 13's note).
+    forward-focus: field;
+
+    // Test mirror (PLAN §7): did the VM (re-)focus the password field.
+    out property<bool> field-focused: field.has-focus;
+
+    public function focus-field() { field.focus(); }
+    public function focus-unlock() { unlock.focus(); }
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    // Return with the FIELD focused (the button handles its own Return when it
+    // holds focus — pattern 15: the binding fires whenever focus is inside this
+    // scope, so the TextInput cannot swallow it).
+    KeyBinding {
+        keys: @keys(Return);
+        activated => { Lock.unlock-requested(); }
+    }
+
+    // Full-height VerticalLayout with `alignment: start`: the default
+    // alignment is `stretch`, which sizes children to fill the extra space
+    // (guide: positioning-and-layouts — Stretch algorithm), scattering the
+    // lock group over the whole screen. With `start` the group keeps its
+    // natural size and packs under the top margin (extra space stays at
+    // the bottom).
+    content := VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        cross-axis-alignment: center;
+        padding: Theme.s4;
+        spacing: Theme.s3;
+
+        // Top breathing room (Theme tokens only — no literal sizes).
+        spacer := Rectangle {
+            height: Theme.s8;
+        }
+
+        brand-t := Text {
+            text: "Raptor Lite";
+            color: Theme.text;
+            font-size: Theme.t-title;
+            font-weight: 600;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Raptor Lite";
+        }
+
+        status-t := Text {
+            text: "Wallet locked";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "Wallet locked";
+        }
+
+        // The kit's natural width (s8*3) is narrower than its own placeholder,
+        // which clips at the minimum window — widen the field with a theme
+        // token so "Enter your password" fits with padding.
+        field := KitField {
+            label: "Password";
+            password: true;
+            value <=> Lock.password;
+            error: Lock.error;
+            placeholder: "Enter your password";
+            min-width: Theme.s8 * 5;
+        }
+
+        unlock := KitButton {
+            text: "Unlock";
+            disabled: Lock.unlock-in-flight;
+            clicked => {
+                Lock.unlock-requested();
+            }
+        }
+    }
+}

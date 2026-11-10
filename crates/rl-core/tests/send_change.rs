@@ -31,7 +31,7 @@ use std::time::Instant;
 
 use rl_core::api::{
     Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
-    SendRequest,
+    SendAmount, SendRequest,
 };
 use rl_core::broadcast::Broadcaster;
 use rl_core::spv::{RuntimeWatch, WalletWatch};
@@ -241,7 +241,7 @@ fn pw() -> SecretString {
 fn send_req(to: Address, amount_sats: u64) -> SendRequest {
     SendRequest {
         to,
-        amount_sats,
+        amount: SendAmount::Sats(amount_sats),
         label: None,
         fee_rate_sats_per_vb: None,
         future: None,
@@ -450,6 +450,7 @@ async fn restored_wallet_sees_the_change() {
                 words: words.join(" "),
                 passphrase: None,
             },
+            birthday: None,
         })
         .await
         .unwrap_or_else(|e| panic!("restore_wallet: {e}"));

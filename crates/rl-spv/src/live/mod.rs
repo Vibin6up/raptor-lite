@@ -107,7 +107,9 @@ use crate::pow::pool::{AuditPool, pool_size};
 use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy, SyncBatchItem, SyncContext};
 use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::ScanPeer;
-use crate::scan::scanner::{MAX_SCAN_PEERS, ScanEvent, ScanSink, Scanner};
+use crate::scan::scanner::{
+    MAX_SCAN_PEERS, ScanError, ScanEvent, ScanSink, Scanner, stop_requested,
+};
 use crate::scan::tcp::TcpScanPeer;
 use crate::sml::{
     FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
@@ -232,6 +234,13 @@ pub enum LiveError {
     /// or an isdlock it could not verify).
     #[error("mempool: {0}")]
     Mempool(String),
+    /// The stop flag was set: the phase ends cleanly — a cancel, not a
+    /// failure (P5-A0-3). Header sync hits it between rounds; the scan
+    /// at a batch boundary. Nothing is half-written: the scan mark
+    /// advances only on finished batches, so the caller resumes from its
+    /// last persisted boundary.
+    #[error("cancelled by the stop flag")]
+    Cancelled,
 }
 
 /// Header-phase result (PLAN §5.2 step 3).
@@ -1917,10 +1926,14 @@ impl LiveNet {
             events: &mut sess.events,
         };
         loop {
-            let done = sess
-                .scanner
-                .step(&mut sink)
-                .map_err(|e| LiveError::Scan(e.to_string()))?;
+            let done = sess.scanner.step(&mut sink).map_err(|e| match e {
+                // P5-A0-3: the scanner's batch-boundary cancel keeps
+                // its type through the live layer (the session tears
+                // down; the caller resumes from its last persisted
+                // boundary — nothing half-written).
+                ScanError::Cancelled => LiveError::Cancelled,
+                e => LiveError::Scan(e.to_string()),
+            })?;
             // The frontier only moves forward: advance it across every
             // height that is now fully confirmed (out-of-order progress
             // does not matter — a hole below the frontier keeps it put).
@@ -2002,6 +2015,13 @@ impl LiveNet {
         watch: &WatchSet,
         start: u64,
     ) -> Result<(LiveScanBatch, Option<ScanSession>), LiveError> {
+        // P5-A0-3: a stop requested before the scan even starts
+        // (pressed during an earlier phase) is honoured before dialing a
+        // peer — no handshake round is spent on a restore that is being
+        // cancelled.
+        if stop_requested() {
+            return Err(LiveError::Cancelled);
+        }
         // P4F-15 (finding 031): the session's store comes from the
         // round's shared pool — a long-lived owner (the session lives
         // across batches), so a taken handle: zero re-reads when the
@@ -3183,6 +3203,12 @@ impl LiveNet {
         };
 
         for pass in 1..=MAX_PASSES {
+            // P5-A0-3: between rounds — a stop request ends the header
+            // sync cleanly (a typed cancel, not a failed pass that
+            // would retry into a new handshake round).
+            if stop_requested() {
+                return Err(LiveError::Cancelled);
+            }
             // P4F-10 (Fable F019): the remaining budget must SHRINK — the
             // old `overall - start` was the full deadline, so the loop's
             // own exit never fired and every pass after the deadline still
