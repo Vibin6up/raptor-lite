@@ -200,12 +200,14 @@ fn filteradd_live_effect() {
     let nodes = match load_nodes() {
         Some(n) => n,
         None => {
-            eprintln!("SKIP filteradd_live_effect: no regtest env (run `cargo xtask regtest up`)");
+            eprintln!(
+                "E2E-SKIP: filteradd_live_effect: no regtest env (run `cargo xtask regtest up`)"
+            );
             return;
         }
     };
     let Some(node) = nodes.iter().find(|n| n.role == "smartnode") else {
-        eprintln!("SKIP filteradd_live_effect: env has no role:smartnode node");
+        eprintln!("E2E-SKIP: filteradd_live_effect: env has no role:smartnode node");
         return;
     };
 
@@ -215,7 +217,7 @@ fn filteradd_live_effect() {
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     if height == 0 {
-        eprintln!("SKIP filteradd_live_effect: node unreachable");
+        eprintln!("E2E-SKIP: filteradd_live_effect: node unreachable");
         return;
     }
     let block_hash = node

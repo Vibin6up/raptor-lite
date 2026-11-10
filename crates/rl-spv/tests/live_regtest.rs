@@ -32,7 +32,7 @@
 //! (net_processing.cpp:4557), so a controller endpoint would sit silent
 //! and `Seen` would count one peer.
 //!
-//! The tests SKIP (pass with a note) unless a live regtest environment
+//! The tests print an `E2E-SKIP:` marker and pass unless a live regtest environment
 //! is present — bring it up first: `cargo xtask regtest up`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
@@ -181,14 +181,14 @@ fn skip_if_no_env() -> Option<(Vec<Node>, u64)> {
     let (nodes, mock_time) = match load_env() {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("SKIPPED: {e}");
+            eprintln!("E2E-SKIP: live_regtest: {e}");
             return None;
         }
     };
     // The env file existing does not mean the cluster is up: a dead node
     // would fail the whole suite, so probe node 0 and skip when it is down.
     if let Err(e) = height_of(&nodes[0]) {
-        eprintln!("SKIPPED: node 0 not reachable: {e}");
+        eprintln!("E2E-SKIP: live_regtest: node 0 not reachable: {e}");
         return None;
     }
     Some((nodes, mock_time))
