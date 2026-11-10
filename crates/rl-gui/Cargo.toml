@@ -14,6 +14,9 @@ png = { workspace = true }
 image = { workspace = true }
 # P5-B0-3 pattern 25: system clipboard behind src/clipboard.rs's Clipboard trait (S0, Michael 11-07).
 arboard = { workspace = true }
+# P5-B0-5 (decision 2): QR encoding for KitQrView (the QR crate S0 added; allowlist entry
+# from S0 — no new dependency, only wired into rl-gui).
+qrcode = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

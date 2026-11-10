@@ -1,0 +1,41 @@
+// Kit QrView (P5-B0-5, PLAN §7.3 component kit 2, decision 2): displays an image the VM
+// made with src/qr.rs (cookbook pattern 18 — a `SharedPixelBuffer<Rgba8Pixel>` from Rust
+// via `slint::Image::from_rgba8`). 1.18.1: there is no `source-size-*` on the Image
+// element — the `image` value's own `.width`/`.height` are the source of truth, so
+// `image-width`/`image-height` read the decoded geometry for tests.
+//
+// The bitmap carries its own white quiet zone (src/qr.rs), so the symbol stays scannable
+// in BOTH themes; the card around it uses Theme.surface. Base elements only (Claude
+// 11-09), Theme tokens only; explicit preferred size Theme.s8 * 4 — never stretches.
+
+import { Theme } from "../theme.slint";
+
+export component KitQrView inherits Rectangle {
+    // The QR image, built by the VM (src/qr.rs → slint::Image::from_rgba8).
+    in property<image> code;
+
+    // Decoded geometry (pattern 18: the image value's own size, 1.18.1 has no source-size-*).
+    out property<int> image-width: root.code.width;
+    out property<int> image-height: root.code.height;
+
+    // Explicit preferred size (Claude 11-09): Theme.s8 * 4 = 192 px, never stretches.
+    width: Theme.s8 * 4;
+    height: Theme.s8 * 4;
+    border-radius: Theme.r-lg;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: Theme.s1 / 2;
+
+    accessible-role: AccessibleRole.image;
+    accessible-label: "qr code";
+
+    qr := Image {
+        source: root.code;
+        x: Theme.s3;
+        y: Theme.s3;
+        width: root.width - Theme.s6;
+        height: root.height - Theme.s6;
+        image-fit: contain;
+        accessible-role: none;
+    }
+}

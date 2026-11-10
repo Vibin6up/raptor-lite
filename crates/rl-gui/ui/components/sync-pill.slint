@@ -1,0 +1,44 @@
+// Kit SyncPill (P5-B0-4, PLAN §7.3 component kit 1, decision 2): a pill that shows the
+// text the view-model gives it ("Synced · #1,458,817", "Syncing 62 %") plus a status dot
+// — `success` when synced, `instant` while syncing. All formatting lives in the VM.
+
+import { Theme } from "../theme.slint";
+
+export component KitSyncPill inherits Rectangle {
+    in property<string> text: "Synced";
+    in property<bool> syncing: false;
+
+    // Test mirrors.
+    out property<color> dot-color: dot.background;
+    out property<color> pill-background: self.background;
+    out property<string> pill-text: text-t.text;
+
+    width: text-t.width + Theme.s3 * 3 + Theme.s2;
+    height: Theme.s5;
+    border-radius: self.height / 2;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: Theme.s1 / 2;
+
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: root.text;
+
+    dot := Rectangle {
+        x: Theme.s3;
+        y: (root.height - self.height) / 2;
+        width: Theme.s3;
+        height: Theme.s3;
+        border-radius: self.width / 2;
+        background: root.syncing ? Theme.instant : Theme.success;
+    }
+
+    text-t := Text {
+        accessible-role: none;
+        x: dot.x + dot.width + Theme.s2;
+        y: Theme.s1;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.t-caption;
+        font-weight: 500;
+    }
+}

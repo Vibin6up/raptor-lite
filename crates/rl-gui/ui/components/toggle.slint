@@ -1,0 +1,92 @@
+// Kit Toggle (P5-B0-4, PLAN §7.3 component kit 1): an on/off switch.
+//
+// A FocusScope root (directly focusable) with a track Rectangle, a sliding knob
+// Rectangle, an optional label, and a TouchArea. Base elements and theme tokens only
+// (Claude 11-09 — the std-widget Switch ignores Theme.dark and self-stretches).
+// `checked` is in-out: the view-model owns the value, the component reports changes.
+// Keyboard: Space/Return while focused (material StateLayer pattern).
+
+import { Theme } from "../theme.slint";
+
+export component KitToggle inherits FocusScope {
+    in property<string> label: "";
+    in property<bool> disabled: false;
+    in-out property<bool> checked: false;
+    callback changed;
+
+    function do-toggle() {
+        if (root.disabled) {
+            return;
+        }
+        root.checked = !root.checked;
+        root.changed();
+    }
+
+    // Test mirrors.
+    out property<color> track-color: track.background;
+    out property<length> knob-x: knob.x;
+
+    // Label + an 8px gap + the track zone (s7 + s4): the track sits at
+    // root.width - s7 - s4, so without the gap the label's last glyph lands under
+    // the track (the measured label width is also slightly short of the rendered
+    // one, which the gap absorbs).
+    width: max(label-t.width + Theme.s7 + Theme.s4 + Theme.s2,
+               Theme.s7 + Theme.s4 + Theme.s2);
+    height: Theme.s7;
+    enabled: !root.disabled;
+
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.do-toggle();
+            return accept;
+        }
+        return reject;
+    }
+
+    label-t := Text {
+        accessible-role: none;
+        x: 0;
+        y: (root.height - self.height) / 2;
+        text: root.label;
+        color: root.disabled ? Theme.muted : Theme.text;
+        font-size: Theme.t-body;
+        font-weight: 400;
+    }
+
+    track := Rectangle {
+        x: root.width - Theme.s7 - Theme.s4;
+        y: (root.height - Theme.s4) / 2;
+        width: Theme.s7;
+        height: Theme.s4;
+        border-radius: Theme.s4;
+        background: root.disabled
+            ? Theme.surface
+            : (root.checked ? Theme.accent : Theme.border);
+        border-color: Theme.border;
+        border-width: Theme.s1 / 2;
+    }
+
+    knob := Rectangle {
+        x: track.x + Theme.s1 / 2 + (root.checked ? Theme.s7 - Theme.s3 - Theme.s1 / 2 : 0);
+        y: (root.height - Theme.s3) / 2;
+        width: Theme.s3;
+        height: Theme.s3;
+        border-radius: Theme.s3 / 2;
+        background: Theme.text;
+        animate x { duration: Theme.m-normal; easing: ease-in-out; }
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: switch;
+        accessible-checkable: true;
+        accessible-checked: root.checked;
+        accessible-label: root.label == "" ? "toggle" : root.label;
+        accessible-enabled: !root.disabled;
+        clicked => {
+            root.do-toggle();
+        }
+    }
+}
