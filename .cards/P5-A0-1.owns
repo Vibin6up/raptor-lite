@@ -1,0 +1,8 @@
+# P5-A0-1 — rl-core LiveDriver: the live side rl-cli drives today, moved beside Core
+crates/rl-core/src/driver.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/tests/driver.rs
+crates/rl-core/Cargo.toml
+# the lock edge for the tracing move above (dep-moved cards own their lock)
+Cargo.lock
+.cards/P5-A0-1.*
