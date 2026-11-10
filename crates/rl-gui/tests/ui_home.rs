@@ -1,0 +1,231 @@
+//! Home screen UI test (P5-B1-1 decision 5): Home with a fake snapshot; a
+//! `BalanceChanged` event updates it; Send/Receive navigate.
+//!
+//! Node-less: the home screen never talks to a `Core` itself — everything
+//! arrives through the pump's flushes (src/events.rs), so the tests feed
+//! [`rl_gui::events::UiFlush`]es (including one built from a fake
+//! `Snapshot`) straight into the app VM. No network, no wallet.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::api::{Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary};
+use rl_core::{BlockHash, Txid};
+use rl_gui::events::{UiFlush, snapshot_to_flush};
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::platform::PointerEventButton;
+use slint::{ComponentHandle, Model};
+
+fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
+    TxSummary {
+        txid: Txid::of(&[id]),
+        height: Some(100 + id as u32),
+        timestamp,
+        status,
+        net_sats: net,
+        label: None,
+    }
+}
+
+/// The fake snapshot (decision 5): steady state at a known tip, a mixed
+/// balance, three peers.
+fn fake_snapshot(balances: Balances) -> Snapshot {
+    Snapshot {
+        balances,
+        sync: SyncProgress {
+            phase: SyncPhase::SteadyState,
+            height: 1_458_817,
+            target_height: 1_458_817,
+            peers: 3,
+            eta_secs: None,
+        },
+        tip_height: 1_458_817,
+        tip_hash: BlockHash::of(&[1]),
+        tip_chainlocked: true,
+        peers: PeerSummary {
+            connected: 3,
+            limit: 8,
+            distinct_subnets: 2,
+        },
+    }
+}
+
+/// The app on Home with the VM wired (the same shape as tests/ui_lock.rs,
+/// without a `Core`).
+fn app_on_home() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    (app, vm)
+}
+
+#[test]
+fn home_fake_snapshot_then_balance_changed() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    // Empty state first (decision 3): no wallet / no rows → the line shows,
+    // never an error.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No activity yet")
+            .next()
+            .is_some(),
+        "the empty state renders before any row"
+    );
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "Syncing 0 %",
+        "the pill starts at 0 %"
+    );
+
+    // 1. The fake snapshot (through the pump's lag-recovery path).
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&snapshot_to_flush(fake_snapshot(Balances {
+            confirmed_sats: 1_250_000_000,
+            unconfirmed_sats: 50_000_000,
+            future_locked_sats: 200_000_000,
+        })));
+    // Decision 1: Available/Pending/Locked = confirmed/unconfirmed/future_locked.
+    assert_eq!(home().get_available_text().as_str(), "12.5 RTM");
+    assert_eq!(home().get_pending_text().as_str(), "0.5 RTM");
+    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+    // Decision 2: "Synced · #h" only in SteadyState.
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,817");
+    assert!(!home().get_syncing(), "the dot turns success when synced");
+    // Decision 1: no fiat_price result → the fiat line stays hidden.
+    assert!(!home().get_fiat_visible());
+    assert_eq!(home().get_fiat_text().as_str(), "");
+
+    // 2. A BalanceChanged flush updates the card (coalesced latest value).
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        balances: Some(Balances {
+            confirmed_sats: 1_200_000_000,
+            unconfirmed_sats: 30_000_000,
+            future_locked_sats: 200_000_000,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(home().get_available_text().as_str(), "12 RTM");
+    assert_eq!(home().get_pending_text().as_str(), "0.3 RTM");
+    // The flush didn't touch the locked balance — it stays where the
+    // snapshot left it (latest value wins, per field).
+    assert_eq!(home().get_locked_text().as_str(), "2 RTM");
+}
+
+#[test]
+fn home_recent_rows_refresh_on_tx_changed() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    // Six txs arrive out of order across two flushes; five newest survive.
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![
+            tx(1, 100, TxStatus::Final, 10),
+            tx(6, 600, TxStatus::Confirmed, -500_000_000),
+        ],
+        ..Default::default()
+    });
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![
+            tx(3, 300, TxStatus::Unconfirmed, 250_000_000),
+            tx(5, 500, TxStatus::Instant, -100),
+            tx(2, 200, TxStatus::Final, 1),
+            tx(4, 400, TxStatus::Conflicted, -2),
+        ],
+        ..Default::default()
+    });
+    let rows = home().get_rows();
+    assert_eq!(rows.row_count(), 5, "the six newest cap at five");
+    // Newest first: t=600 leads with its badge + signed net.
+    assert_eq!(rows.row_data(0).expect("row 0").trailing.as_str(), "-5 RTM");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").badge_status,
+        rl_gui::BadgeStatus::Confirmed
+    );
+    // t=200, +1 sat: the oldest of the five survives.
+    assert_eq!(
+        rows.row_data(4).expect("row 4").trailing.as_str(),
+        "+0.00000001 RTM"
+    );
+
+    // A later TxChanged for an EXISTING tx upserts (no duplicate row).
+    let updated = tx(6, 700, TxStatus::Final, -500_000_000);
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![updated],
+        ..Default::default()
+    });
+    let rows = home().get_rows();
+    assert_eq!(rows.row_count(), 5, "the upsert replaces, it does not grow");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").badge_status,
+        rl_gui::BadgeStatus::Final
+    );
+
+    // Tree level: the empty-state line is gone; the section title remains.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No activity yet")
+            .next()
+            .is_none(),
+        "rows replace the empty state"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Recent activity")
+            .next()
+            .is_some()
+    );
+}
+
+#[test]
+fn home_send_receive_navigate() {
+    let (app, vm) = app_on_home();
+
+    // Send: the button's click pushes Screen::Send (forward navigation — the
+    // screen's own action; Escape pops back to Home).
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Send")
+        .next()
+        .expect("the Send button")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "Send navigates"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::Send,
+        "the VM's router agrees"
+    );
+    // Back home (Escape pops the stack).
+    vm.lock().expect("vm lock").escape();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+
+    // Receive: the same path to Screen::Receive.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Receive")
+        .next()
+        .expect("the Receive button")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Receive.discriminant(),
+        "Receive navigates"
+    );
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Receive);
+}

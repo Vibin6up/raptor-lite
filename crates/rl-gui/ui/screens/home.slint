@@ -1,34 +1,234 @@
-// Home screen (P5-A1-2 router stub; the home card fills this in).
+// Home screen (P5-B1-1, PLAN §7.2): the Available balance large, Pending and
+// Locked (futures) small, the fiat line, the sync pill, Send/Receive and the
+// five newest activity rows. All formatting lives in the view-models (PLAN §7
+// rule 1): src/vm/home.rs feeds the `Home` global below and src/vm/format.rs
+// formats every string this screen binds.
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/home.rs.
+// Kit components only (Claude 11-10: screens build from ui/components/kit.slint),
+// Theme tokens only. Send/Receive fire the global's callbacks; the app VM wires
+// them to router pushes (forward navigation is the screen's own action — the
+// callback IS that action; src/vm/mod.rs's wire() gains the two handlers).
 
 import { Theme } from "../theme.slint";
+import { KitBadge, KitButton, KitCard, KitSyncPill, BadgeStatus } from "../components/kit.slint";
+
+/// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
+/// the badge (TxStatus → BadgeStatus), the counterparty title, the relative
+/// time subtitle and the signed net amount trailing.
+export struct ActivityRow {
+    badge-status: BadgeStatus,
+    badge-label: string,
+    title: string,
+    subtitle: string,
+    trailing: string,
+}
+
+/// The home screen's view state (the VM writes; Send/Receive fire the callbacks).
+export global Home {
+    // The big Available amount, pre-formatted ("12.5 RTM" — format::rtm_amount).
+    in property<string> available-text: "0 RTM";
+    // The fiat line under Available ("≈ $12.00"); the card hides it when empty
+    // (decision 1: fiat only when `fiat_price` returned a price).
+    in property<string> fiat-text: "";
+    in property<bool> fiat-visible: false;
+    // The small balances ("0.5 RTM" / "2 RTM").
+    in property<string> pending-text: "0 RTM";
+    in property<string> locked-text: "0 RTM";
+    // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_text.
+    in property<string> sync-text: "Syncing 0 %";
+    in property<bool> syncing: true;
+    // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
+    in property<[ActivityRow]> rows;
+    // Fired by the Send / Receive buttons (forward navigation — the VM pushes
+    // Screen::Send / Screen::Receive; Escape pops back here).
+    callback send-requested;
+    callback receive-requested;
+}
 
 export component HomeScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    // One scrollable column: at the minimum window the activity rows do not fit
+    // below the balances, so the whole screen scrolls (Flickable + for, the
+    // cookbook's list pattern).
+    Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
 
-        title-t := Text {
-            text: "Home";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Home";
-        }
+        VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
 
-        hint-t := Text {
-            text: "Balance · sync pill · Send/Receive · recent activity";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+            // Header: the screen title and the sync pill.
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: center;
+
+                title-t := Text {
+                    text: "Home";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Home";
+                }
+
+                spacer := Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s1;
+                }
+
+                pill := KitSyncPill {
+                    text: Home.sync-text;
+                    syncing: Home.syncing;
+                }
+            }
+
+            // Available: large; the fiat line is its subtitle (KitCard hides
+            // it when empty — decision 1).
+            available := KitCard {
+                title: "Available";
+                subtitle: Home.fiat-text;
+                value: Home.available-text;
+            }
+
+            // Pending / Locked (futures): the small balances.
+            balances := HorizontalLayout {
+                spacing: Theme.s5;
+
+                pending := VerticalLayout {
+                    spacing: Theme.s1;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: "Pending";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        font-weight: 400;
+                    }
+
+                    Text {
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Pending balance";
+                        text: Home.pending-text;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        font-weight: 500;
+                    }
+                }
+
+                locked := VerticalLayout {
+                    spacing: Theme.s1;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: "Locked (futures)";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        font-weight: 400;
+                    }
+
+                    Text {
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Locked futures balance";
+                        text: Home.locked-text;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        font-weight: 500;
+                    }
+                }
+            }
+
+            // Send / Receive: forward navigation (the VM pushes the routes).
+            actions := HorizontalLayout {
+                spacing: Theme.s3;
+
+                send-btn := KitButton {
+                    text: "Send";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        Home.send-requested();
+                    }
+                }
+
+                receive-btn := KitButton {
+                    text: "Receive";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        Home.receive-requested();
+                    }
+                }
+            }
+
+            section-t := Text {
+                text: "Recent activity";
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Recent activity";
+            }
+
+            // Empty state (decision 3): no wallet or no rows → this line, never an error.
+            if Home.rows.length == 0: Text {
+                text: "No activity yet";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No activity yet";
+            }
+
+            // The five newest rows (the VM keeps them sorted and capped — decision 3).
+            for row in Home.rows: Rectangle {
+                height: Theme.s8;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: row.title + " " + row.subtitle + " " + row.trailing;
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s3;
+
+                    badge := KitBadge {
+                        badge-status: row.badge-status;
+                        label: row.badge-label;
+                    }
+
+                    titles := VerticalLayout {
+                        spacing: Theme.s1;
+                        alignment: center;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: row.title;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+
+                        Text {
+                            text: row.subtitle;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            font-weight: 400;
+                        }
+                    }
+
+                    Text {
+                        text: row.trailing;
+                        color: Theme.accent-text;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                    }
+                }
+            }
         }
     }
 }

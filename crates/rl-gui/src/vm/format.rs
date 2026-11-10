@@ -1,0 +1,184 @@
+//! Home screen formatting (P5-B1-1 decisions 1, 2 and 4): RTM amounts, signed
+//! nets, fiat lines, heights, sync percents and relative times.
+//!
+//! Pure functions, unit-tested in `tests/format.rs` (decision 4: 0, 1 sat,
+//! 1 RTM, 21 M RTM, negative nets, percent rounding, height grouping). No
+//! state, no I/O — the view-models (src/vm/home.rs) call them and write the
+//! strings to the `Home` global (ui/screens/home.slint).
+
+use rl_core::api::{FiatPrice, SyncPhase};
+
+/// Satoshis per whole RTM (8 decimals, PLAN §6.1).
+pub const SATS_PER_RTM: u64 = 100_000_000;
+
+/// Thousands-separate a non-negative integer: `1458817` → `"1,458,817"`.
+#[must_use]
+pub fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*b as char);
+    }
+    out
+}
+
+/// Format whole satoshi as an RTM amount (decision 1): 8 decimals, trailing
+/// zeros trimmed, thousands separators.
+///
+/// Returns `(large, unit)` so the screen can show the number big and the unit
+/// small (the KitAmountText shape): `0` → `("0", "RTM")`, `1` sat →
+/// `("0.00000001", "RTM")`, `1` RTM → `("1", "RTM")`, 21 M RTM →
+/// `("21,000,000", "RTM")`.
+#[must_use]
+pub fn rtm_amount(sats: u64) -> (String, &'static str) {
+    let whole = sats / SATS_PER_RTM;
+    let frac = sats % SATS_PER_RTM;
+    let whole_s = group_digits(whole);
+    if frac == 0 {
+        return (whole_s, "RTM");
+    }
+    let frac_s = format!("{frac:08}");
+    let frac_s = frac_s.trim_end_matches('0');
+    (format!("{whole_s}.{frac_s}"), "RTM")
+}
+
+/// The one-string form of [`rtm_amount`] (`"12.5 RTM"`): the small balance
+/// rows and the activity trailing show amount + unit as one text.
+#[must_use]
+pub fn amount_string(sats: u64) -> String {
+    let (large, small) = rtm_amount(sats);
+    format!("{large} {small}")
+}
+
+/// The signed net for an activity row (decision 3): `+1.5 RTM` received,
+/// `-0.4 RTM` spent, `0 RTM` neutral.
+#[must_use]
+pub fn net_amount(net_sats: i64) -> String {
+    let body = amount_string(net_sats.unsigned_abs());
+    if net_sats > 0 {
+        format!("+{body}")
+    } else if net_sats < 0 {
+        format!("-{body}")
+    } else {
+        body
+    }
+}
+
+/// The sync percent (decision 2): `height` over `target`, rounded half-up
+/// (`62.5 %` → `63`). With no known target (`target == 0`) the pill cannot
+/// be a percentage: `100` once any height is known, else `0`.
+#[must_use]
+pub fn sync_percent(height: u32, target: u32) -> u8 {
+    if target == 0 {
+        // No known target: not a real percentage — full once any height is
+        // known, else empty (the pill still shows "Syncing 100 %" / "0 %").
+        return if height > 0 { 100 } else { 0 };
+    }
+    let h = u64::from(height);
+    let t = u64::from(target);
+    // Tenths of a percent, rounded half-up: `(x + 5) / 10` where x = h*1000/t.
+    let tenths = h * 1000 / t;
+    let pct = (tenths + 5) / 10;
+    u8::try_from(pct.min(100)).unwrap_or(100)
+}
+
+/// The sync pill's text and dot state (decision 2): `"Synced · #1,458,817"`
+/// ONLY in `SteadyState` (the dot turns `success`); every other phase shows
+/// `"Syncing 62 %"` (the dot stays `instant`).
+#[must_use]
+pub fn sync_text(phase: SyncPhase, height: u32, target: u32) -> (String, bool) {
+    match phase {
+        SyncPhase::SteadyState => (
+            format!("Synced · #{}", group_digits(u64::from(height))),
+            false,
+        ),
+        SyncPhase::Idle | SyncPhase::Headers | SyncPhase::Scanning => {
+            (format!("Syncing {} %", sync_percent(height, target)), true)
+        }
+    }
+}
+
+/// The fiat line under Available (decision 1): `"≈ $12.34"` for the whole
+/// balance at the given price. The currency symbol is looked up from the ISO
+/// code; an unknown code falls back to the upper-cased code prefix
+/// (`"USD 12.34"`). Prices under 0.01 show four decimals (`"$0.0042"`).
+#[must_use]
+pub fn fiat_line(amount_sats: u64, price: &FiatPrice) -> String {
+    let amount = (amount_sats as f64) / SATS_PER_RTM as f64;
+    let v = amount * price.price;
+    let value_s = if v < 0.01 && v > 0.0 {
+        format!("{v:.4}")
+    } else {
+        format!("{v:.2}")
+    };
+    let code = price.currency.to_lowercase();
+    let prefix = match code.as_str() {
+        "usd" | "aud" => "$",
+        "eur" => "€",
+        "gbp" => "£",
+        "jpy" | "cny" => "¥",
+        "cad" => "C$",
+        _ => "",
+    };
+    if prefix.is_empty() {
+        format!("≈ {} {value_s}", price.currency.to_uppercase())
+    } else {
+        format!("≈ {prefix}{value_s}")
+    }
+}
+
+/// Relative time against a fixed `now` (Unix seconds — the caller pins it,
+/// tests do): `< 60 s` → `"just now"`, minutes/hours/days while the count is
+/// small, then `"Mon D"` (`"Dec 18, 2022"` when the year differs from
+/// `now`'s). Future timestamps clamp to `"just now"`; non-positive ones (no
+/// mined time, no first-seen time) show `"—"`.
+#[must_use]
+pub fn relative_time(timestamp: i64, now: i64) -> String {
+    if timestamp <= 0 {
+        return "—".to_owned();
+    }
+    if timestamp > now {
+        return "just now".to_owned();
+    }
+    let dt = now - timestamp;
+    if dt < 60 {
+        return "just now".to_owned();
+    }
+    if dt < 3600 {
+        return format!("{} min ago", dt / 60);
+    }
+    if dt < 86_400 {
+        return format!("{} h ago", dt / 3600);
+    }
+    if dt < 604_800 {
+        return format!("{} d ago", dt / 86_400);
+    }
+    let (y, m, d) = civil_from_days(timestamp.div_euclid(86_400));
+    let (ny, _, _) = civil_from_days(now.div_euclid(86_400));
+    let mon = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(m - 1) as usize];
+    if y == ny {
+        format!("{mon} {d}")
+    } else {
+        format!("{mon} {d}, {y}")
+    }
+}
+
+/// Unix days → `(year, month 1..=12, day)` (the civil-from-days algorithm).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}

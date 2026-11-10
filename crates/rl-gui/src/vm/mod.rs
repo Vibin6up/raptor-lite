@@ -13,6 +13,7 @@ pub mod activity;
 pub mod address_book;
 pub mod asset_detail;
 pub mod assets;
+pub mod format;
 pub mod futures;
 pub mod home;
 pub mod lock;
@@ -42,7 +43,9 @@ use slint::SharedString;
 use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
-use crate::{App, AutoLock, Lock as LockGlobal, Router as RouterGlobal, Toasts};
+use crate::{
+    App, AutoLock, Home as HomeGlobal, Lock as LockGlobal, Router as RouterGlobal, Toasts,
+};
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
 /// and error).
@@ -189,6 +192,8 @@ pub struct AppVm {
     router: router::RouterVm,
     toasts: ToastQueue,
     lock: lock::LockVm,
+    /// The home screen state (P5-B1-1): balances, sync pill, recent rows.
+    home: home::HomeVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -227,6 +232,7 @@ impl AppVm {
             router: router::RouterVm::start(initial),
             toasts: ToastQueue::new(),
             lock: lock::LockVm::new(),
+            home: home::HomeVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -291,10 +297,17 @@ impl AppVm {
         self.sync_toast();
     }
 
-    /// Feed one pump flush: every `Warning` becomes a toast (in order).
+    /// Feed one pump flush: every `Warning` becomes a toast (in order), and
+    /// the coalesced values feed the home screen (P5-B1-1 decision 3: the
+    /// recent rows refresh on every `TxChanged`; the pill and balances on the
+    /// latest `Sync` / `BalanceChanged`).
     pub fn handle_flush(&mut self, flush: &UiFlush) {
         for w in &flush.warnings {
             self.push_toast(warning_toast(w));
+        }
+        if !flush.is_empty() {
+            self.home.apply_flush(flush);
+            self.sync_home();
         }
     }
 
@@ -443,7 +456,8 @@ impl AppVm {
         self.lock.unlock_in_flight()
     }
 
-    /// Write every global from the VM state (route, can-go-back, lock, toast).
+    /// Write every global from the VM state (route, can-go-back, lock, toast,
+    /// home).
     fn sync_all(&self) {
         self.app
             .global::<RouterGlobal>()
@@ -455,6 +469,13 @@ impl AppVm {
         g.set_error(self.lock.error().into());
         g.set_unlock_in_flight(self.lock.unlock_in_flight());
         self.sync_toast();
+        self.sync_home();
+    }
+
+    /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
+    /// the fiat line, the sync pill and the recent-activity model.
+    fn sync_home(&self) {
+        home::sync_to_global(&self.app, &self.home, home::unix_now());
     }
 
     /// Write the toast global: the message, and the dwell (sticky = never).
@@ -496,6 +517,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {
         with_vm(&v, |vm| vm.on_auto_lock_tick());
+    });
+    // Home Send / Receive (P5-B1-1 decision 5): forward navigation — the
+    // screen's own action pushes the route (Escape pops back to Home).
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_send_requested(move || {
+        with_vm(&v, |vm| vm.navigate(Screen::Send));
+    });
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_receive_requested(move || {
+        with_vm(&v, |vm| vm.navigate(Screen::Receive));
     });
 }
 
