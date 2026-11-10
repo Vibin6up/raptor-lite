@@ -1,20 +1,64 @@
-// Onboarding — Outbound services (P5-A1-2 router stub; the services card fills this in).
+// Onboarding — Outbound services (P5-A2-3, PLAN §7.2/§6.10):
 //
-// Thin placeholder: the themed title and the flow's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/onboarding_services.rs.
-
+//   One toggle per outbound service, each with a one-line privacy note
+//   (decision 2). Defaults come from `ServicesSettings`: price ON, update
+//   check ON, IPFS previews ASK (the consent sheet on first preview is
+//   P5-A4-2). The screen comes AFTER create / restore / import — before a
+//   wallet exists `set_settings` returns `NoWallet` (Fable 046), which the
+//   VM turns into an error line with a pointer back; the AppVm retries the
+//   load on every pump while this screen is showing.
+//
+//   done    Home
+//
+// Layout + bindings stay here (PLAN §7); state and the read-modify-write
+// save live in src/vm/onboarding_services.rs.
 import { Theme } from "../theme.slint";
+import { KitButton, KitListRow, KitToggle } from "../components/kit.slint";
 
-export component OnboardingServicesScreen inherits Rectangle {
-    background: Theme.bg;
+/// The services screen's view state (the VM writes; the form reads).
+export global OnboardingServices {
+    in property<int> load-state: 0; // 0 = loading, 1 = loaded, 2 = error
+    in property<bool> fiat-price: true; // PLAN §6.10 default: on
+    in property<bool> update-check: true; // PLAN §6.10 default: on
+    in property<int> ipfs-sel: 0; // 0 = ask, 1 = on, 2 = off (PLAN §6.10 default: ask)
+    in property<string> error: "";
+    in property<bool> save-in-flight: false;
+    in property<bool> saved: false;
+    callback fiat-price-changed(v: bool);
+    callback update-check-changed(v: bool);
+    callback ipfs-selected(n: int);
+    callback done-requested;
+}
 
-    VerticalLayout {
+export component OnboardingServicesScreen inherits FocusScope {
+    // Window focus lands here while this screen is shown; it forwards to the
+    // first toggle (always declared, so the binding target always exists).
+    forward-focus: price-toggle;
+
+    // Test mirror (PLAN §7).
+    out property<bool> price-focused: price-toggle.has-focus;
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    // Return acts as Done (pattern 15). The VM guards the not-loaded state.
+    KeyBinding {
+        keys: @keys(Return);
+        activated => {
+            OnboardingServices.done-requested();
+        }
+    }
+
+    content := VerticalLayout {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: center;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "Outbound services";
@@ -25,10 +69,210 @@ export component OnboardingServicesScreen inherits Rectangle {
             accessible-label: "Outbound services";
         }
 
-        hint-t := Text {
-            text: "Outbound services toggles (PLAN §6.10)";
+        sub-t := Text {
+            text: "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off.";
             color: Theme.muted;
-            font-size: Theme.t-body;
+            font-size: Theme.t-caption;
+            wrap: TextWrap.word-wrap;
+            width: parent.width - Theme.s8;
+        }
+
+        // The cards scroll in a small window (min 480×360), P5-A2-2 shape.
+        steps-scroll := Flickable {
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: Theme.s3;
+                cross-axis-alignment: center;
+
+                // ── Show RTM prices ──────────────────────────────────────────────
+                price-card := Rectangle {
+                    width: parent.width - Theme.s8;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        spacing: Theme.s1;
+                        padding: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            price-title-t := Text {
+                                text: "Show RTM prices";
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                            }
+
+                            price-toggle := KitToggle {
+                                label: "Show RTM prices";
+                                checked <=> OnboardingServices.fiat-price;
+                                changed => {
+                                    OnboardingServices.fiat-price-changed(self.checked);
+                                }
+                            }
+                        }
+
+                        price-note-t := Text {
+                            text: "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                        }
+                    }
+                }
+
+                // ── Check for updates ────────────────────────────────────────────
+                update-card := Rectangle {
+                    width: parent.width - Theme.s8;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        spacing: Theme.s1;
+                        padding: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            update-title-t := Text {
+                                text: "Check for updates";
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                            }
+
+                            update-toggle := KitToggle {
+                                label: "Check for updates";
+                                checked <=> OnboardingServices.update-check;
+                                changed => {
+                                    OnboardingServices.update-check-changed(self.checked);
+                                }
+                            }
+                        }
+
+                        update-note-t := Text {
+                            text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                        }
+                    }
+                }
+
+                // ── IPFS asset previews ──────────────────────────────────────────
+                ipfs-card := Rectangle {
+                    width: parent.width - Theme.s8;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        spacing: Theme.s2;
+                        padding: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        ipfs-title-t := Text {
+                            text: "IPFS asset previews";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            width: parent.width;
+                        }
+
+                        ipfs-note-t := Text {
+                            text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                        }
+
+                        ipfs-ask := KitListRow {
+                            title: "Ask first";
+                            subtitle: "a consent sheet on the first preview";
+                            selected: OnboardingServices.ipfs-sel == 0;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingServices.ipfs-selected(0);
+                            }
+                        }
+
+                        ipfs-on := KitListRow {
+                            title: "Always on";
+                            subtitle: "fetch previews without asking";
+                            selected: OnboardingServices.ipfs-sel == 1;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingServices.ipfs-selected(1);
+                            }
+                        }
+
+                        ipfs-off := KitListRow {
+                            title: "Off";
+                            subtitle: "never fetch previews";
+                            selected: OnboardingServices.ipfs-sel == 2;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingServices.ipfs-selected(2);
+                            }
+                        }
+                    }
+                }
+
+                // The pre-wallet state (Fable 046): `set_settings` has no
+                // wallet to write to yet, so the load errors and the AppVm
+                // retries while this screen is showing.
+                if OnboardingServices.load-state == 0 : loading-t := Text {
+                    text: "Loading your settings…";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    width: parent.width;
+                    accessible-label: "Loading settings";
+                }
+
+                if OnboardingServices.error != "" : err-t := Text {
+                    text: OnboardingServices.error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    width: parent.width;
+                }
+
+                done-btn := KitButton {
+                    text: OnboardingServices.saved ? "Continue" : "Done";
+                    disabled: OnboardingServices.save-in-flight
+                              || OnboardingServices.load-state == 0;
+                    clicked => {
+                        OnboardingServices.done-requested();
+                    }
+                }
+            }
         }
     }
 }
