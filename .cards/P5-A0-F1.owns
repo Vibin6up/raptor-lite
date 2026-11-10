@@ -1,0 +1,8 @@
+# P5-A0-F1 — rl-cli: startup errors on stderr again; the follow test survives a missing IS-lock
+crates/rl-cli/src/cli.rs
+crates/rl-cli/Cargo.toml
+Cargo.lock
+crates/rl-cli/tests/follow_regtest.rs
+crates/rl-cli/tests/startup_stderr.rs
+.cards/P5-A0-F1.*
+RETRY-NOTES-p5-cli-fixes.md
