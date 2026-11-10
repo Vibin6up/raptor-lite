@@ -47,8 +47,8 @@ use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
-    Activity as ActivityGlobal, App, AutoLock, Home as HomeGlobal, Lock as LockGlobal,
-    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
+    Lock as LockGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -209,6 +209,20 @@ pub enum VmResult {
         /// The detail, or `None` when the txid is unknown.
         detail: Option<TxDetail>,
     },
+    /// The futures fetch landed (P5-B1-4): the ledger's future locks, the tip
+    /// (the height-countdown reference) and each lock's creating-tx net (the
+    /// incoming/outgoing split — a send, net < 0, is our own future send).
+    Futures {
+        /// The ledger's future locks (`Core::futures`).
+        locks: Vec<FutureLock>,
+        /// The current tip height (`Core::snapshot`; 0 = no tip seen yet).
+        tip: u32,
+        /// Each lock's creating-tx net (`Core::tx_detail` per lock); absent =
+        /// the ledger does not know the txid → the row counts as incoming.
+        nets: std::collections::HashMap<Txid, i64>,
+    },
+    /// A futures `Core` call died on the command thread (one toast).
+    FuturesError,
 }
 
 /// The app view model (P5-A1-2 decisions 1–3): the router stack, the toast
@@ -228,6 +242,10 @@ pub struct AppVm {
     /// The tx detail screen state (P5-B1-3): the selected txid, the
     /// `Core::tx_detail` result, the tip and the gui.toml settings.
     tx_detail: tx_detail::TxDetailVm,
+    /// The futures screen state (P5-B1-4): the ledger's future locks, the
+    /// creating-tx nets (the incoming/outgoing split), the tip and the wall
+    /// clock.
+    futures: futures::FuturesVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -269,6 +287,7 @@ impl AppVm {
             home: home::HomeVm::new(),
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
+            futures: futures::FuturesVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -290,6 +309,10 @@ impl AppVm {
             // Entering the activity screen: plan its first page(s) and the
             // futures/assets aux fetch (P5-B1-2 decisions 1–3).
             self.enter_activity();
+        }
+        if s == Screen::Futures {
+            // Entering the futures screen: fetch its locks (P5-B1-4).
+            self.enter_futures();
         }
         self.sync_all();
     }
@@ -359,12 +382,18 @@ impl AppVm {
             // `TxChanged` for the shown txid refreshes its badge.
             if let Some(t) = flush.tip {
                 self.tx_detail.set_tip(t.height);
+                // The futures countdowns count blocks from the confirming
+                // block: the latest tip is their height reference (P5-B1-4).
+                self.futures.set_tip(t.height);
             }
             for tx in &flush.txs {
                 self.tx_detail.apply_tx(tx);
             }
             if self.route() == Screen::TxDetail {
                 self.sync_tx_detail();
+            }
+            if self.route() == Screen::Futures {
+                self.sync_futures();
             }
         }
     }
@@ -471,6 +500,18 @@ impl AppVm {
                 }
                 VmResult::TxDetail { detail } => {
                     self.apply_tx_detail(detail);
+                }
+                VmResult::Futures { locks, tip, nets } => {
+                    self.apply_futures(locks, tip, nets);
+                }
+                VmResult::FuturesError => {
+                    // A futures call died on the command thread: the screen
+                    // keeps its last rows (or stays empty); one toast.
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to load futures locks".into(),
+                        sticky: false,
+                    });
                 }
             }
         }
@@ -752,6 +793,87 @@ impl AppVm {
         );
     }
 
+    // ── Futures screen (P5-B1-4, PLAN §7.2) ──────────────────────────────────
+
+    /// The screen was entered: fetch the ledger's future locks (plus the tip
+    /// and each lock's creating-tx net — the incoming/outgoing split) and
+    /// sync. Idempotent — a re-entry refetches (local wallet queries, never
+    /// network).
+    pub fn enter_futures(&mut self) {
+        self.issue_futures();
+        self.sync_futures();
+    }
+
+    /// Apply the futures result (`VmResult::Futures`; the node-less UI tests
+    /// call this directly as their seed): the locks, the tip and the
+    /// creating-tx nets.
+    pub fn apply_futures(
+        &mut self,
+        locks: Vec<FutureLock>,
+        tip: u32,
+        nets: std::collections::HashMap<Txid, i64>,
+    ) {
+        // 0 = no tip seen yet: keep the last real tip (a 0 would corrupt the
+        // height countdown).
+        if tip > 0 {
+            self.futures.set_tip(tip);
+        }
+        self.futures.set_locks(locks, nets);
+        if self.route() == Screen::Futures {
+            self.sync_futures();
+        }
+    }
+
+    /// The screen's wall-clock tick (the Timer fires while it is visible;
+    /// decision 1): advance the time reference and re-sync the countdowns —
+    /// only when the second actually changed and the screen is shown.
+    pub fn on_futures_tick(&mut self) {
+        if self.route() == Screen::Futures && self.futures.tick(home::unix_now()) {
+            self.sync_futures();
+        }
+    }
+
+    /// Issue the futures fetch on the command thread; the result lands
+    /// through [`VmResult::Futures`]. A `None` handle (node-less UI tests)
+    /// issues nothing — those tests seed rows through [`Self::apply_futures`].
+    fn issue_futures(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                let locks = rt.block_on(core.futures());
+                // `snapshot` is the cheap cached read (sync — no runtime hop).
+                let tip = core.snapshot().tip_height;
+                // The direction (decision 1): each lock's creating-tx net —
+                // our own send (net < 0) is an outgoing lock we created;
+                // anything else pays this wallet → incoming.
+                let mut nets = std::collections::HashMap::new();
+                for l in &locks {
+                    if let Some(d) = rt.block_on(core.tx_detail(l.txid)) {
+                        nets.insert(l.txid, d.summary.net_sats);
+                    }
+                }
+                (locks, tip, nets)
+            },
+            move |res| match res {
+                Ok((locks, tip, nets)) => {
+                    let _ = tx.send(VmResult::Futures { locks, tip, nets });
+                }
+                Err(_) => {
+                    let _ = tx.send(VmResult::FuturesError);
+                }
+            },
+        );
+    }
+
+    /// Write the `Futures` global from the futures VM (P5-B1-4): the rows of
+    /// both sections (only while its screen is shown, like activity).
+    fn sync_futures(&mut self) {
+        futures::sync_to_global(&self.app, &mut self.futures);
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
     /// home — and activity, but only while its screen is shown: formatting
     /// every visible row on an unrelated navigation would stall large
@@ -773,6 +895,9 @@ impl AppVm {
         }
         if self.router.current() == Screen::TxDetail {
             self.sync_tx_detail();
+        }
+        if self.router.current() == Screen::Futures {
+            self.sync_futures();
         }
     }
 
@@ -873,6 +998,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<TxDetailGlobal>().on_explorer_clicked(move || {
         with_vm(&v, |vm| vm.on_explorer_clicked());
+    });
+    let v = vm.clone();
+    app.global::<FuturesGlobal>().on_ticked(move || {
+        with_vm(&v, |vm| vm.on_futures_tick());
     });
 }
 
