@@ -9,13 +9,16 @@ it here (example + test, same card).
 ## How the examples are wired
 
 * One file per pattern: `crates/rl-gui/ui/cookbook/NN-*.slint`, quoted verbatim below.
-* `crates/rl-gui/ui/cookbook/all.slint` re-exports the app shell, `Theme` and all twelve
+* `crates/rl-gui/ui/cookbook/all.slint` re-exports the app shell, `Theme` and all twenty-five
   components in one module; `build.rs` compiles `ui/app.slint` and then `all.slint`, and
   `slint::include_modules!()` picks up the last one.
 * Tests run headless on the `i-slint-backend-testing` backend with mocked time
   (`init_no_event_loop` per test thread — the platform is thread-local, so the tests run
-  in parallel).
-* Verify with `cargo test -p rl-gui --test ui_cookbook` (green as of P5-B0-2).
+  in parallel). Patterns 17/19/23/24 need the event loop (timers, `invoke_from_event_loop`),
+  so they live in a second binary that initializes `init_integration_test_with_mock_time`
+  once per process.
+* Verify with `cargo test -p rl-gui --test ui_cookbook` and `--test ui_cookbook_event_loop`
+  (green as of P5-B0-3).
 
 Every pattern's window binds `Theme.min-width/-height`, `Theme.bg` and theme tokens only —
 never literal colours, sizes or durations (PLAN §7).
@@ -612,4 +615,772 @@ export component AccessibleExample inherits Window {
 
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; later P5-B0 cards extend the list.*
+## Pattern 13 — `PopupWindow` as a bottom sheet
+
+Use when a sheet must rise from the bottom edge of a screen (account details, a send form) without covering what is behind: bind the popup's `width` to the root width, pin its `y` to the bottom edge, and set `close-policy: no-auto-close` so the sheet's own Dismiss button is the only exit (`open-sheet()`/`close-sheet()` are the native entry points).
+**Pitfalls:** elements inside a `PopupWindow` live in a separate window — properties inside cannot be read from outside (#4438), so observe `sheet.is-open` through the `sheet-shown` mirror. Functions are private by default in 1.18.1; both entry points carry `public` to be callable from Rust.
+1.18.1 surprises: none beyond #4438.
+
+```
+// Cookbook pattern 13 — PopupWindow as a bottom sheet (P5-B0-3).
+//
+// `PopupWindow` is a real top-level window anchored to the parent window: bind its
+// `width` to the root width and its `y` to the bottom edge and it reads as a sheet.
+// `close-policy: no-auto-close` makes closing app-controlled — the sheet's own
+// "Dismiss" button calls `root.close-sheet()`; `open-sheet()`/`close-sheet()` are
+// the native entry points (functions are PRIVATE by default in 1.18.1, so both
+// carry `public` to be callable from Rust). `sheet-shown` mirrors `sheet.is-open` —
+// properties of elements INSIDE the popup cannot be read from outside (#4438), so
+// `is-open` is the only observation surface.
+
+import { Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component SheetExample inherits Window {
+    title: "13 — popup bottom sheet";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in property<length> sheet-height: Theme.s7;
+    out property<bool> sheet-shown: sheet.is-open;
+
+    public function open-sheet() { sheet.show(); }
+    public function close-sheet() { sheet.close(); }
+
+    VerticalBox {
+        padding: Theme.s4;
+        Button {
+            text: "Open sheet";
+            accessible-label: "open sheet";
+            clicked => { root.open-sheet(); }
+        }
+        Text {
+            text: root.sheet-shown ? "sheet is open" : "sheet is closed";
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+
+    sheet := PopupWindow {
+        close-policy: no-auto-close;
+        width: root.width;
+        height: root.sheet-height;
+        x: 0;
+        y: root.height - root.sheet-height;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.surface;
+            accessible-role: image;
+            accessible-label: "bottom sheet";
+
+            HorizontalBox {
+                padding: Theme.s4;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Sheet content";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Dismiss";
+                    accessible-label: "dismiss sheet";
+                    clicked => { root.close-sheet(); }
+                }
+            }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p13_popup_bottom_sheet`.*
+
+## Pattern 14 — `LineEdit` with validation and an error line
+
+Use for any input with a validation error line. The `edited(text)` callback forwards every change to the root's `text-edited`; the view model validates and publishes `error-text` (empty = valid), and the error line's `visible` binds to `error-text != ""`, coloured `Theme.danger`.
+**Pitfalls:** validation logic lives in the view model (PLAN §7), never in .slint; string setters take `SharedString`; headless tests drive input through `set_accessible_value`, which dispatches the set-value accessible action — the material `LineEdit` declares no handler of its own, so the `accessible-action-set-value` hook below (pattern 12's trick) is how the test "types".
+1.18.1 surprises: the set-value hook is required for headless input.
+
+```
+// Cookbook pattern 14 — LineEdit with validation and an error line (P5-B0-3).
+//
+// The `edited(text)` callback (from the LineEdit interface) fires on every change and
+// forwards the new text to the root's `text-edited` callback; headless tests drive it
+// with `set_accessible_value(..)` through the `accessible-action-set-value` hook below
+// (pattern 12 — the material LineEdit declares no set-value handler of its own). The
+// Rust side validates and publishes
+// `error-text` (empty = valid). The error line is a `Text` whose `visible` binds
+// to `root.error-text != ""`, coloured `Theme.danger`. Validation logic lives in
+// the view model (PLAN §7 — no business logic in .slint); this file only wires
+// input to error line.
+
+import { LineEdit, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component ValidationExample inherits Window {
+    title: "14 — input validation";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<string> input-text: "";
+    in-out property<string> error-text: "";
+    out property<bool> error-visible: root.error-text != "";
+
+    callback text-edited(new-text: string);
+
+    VerticalBox {
+        padding: Theme.s4;
+        Text {
+            text: "Label";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+        }
+        LineEdit {
+            text <=> root.input-text;
+            placeholder-text: "e.g. a valid entry";
+            accessible-label: "label input";
+            edited(new-text) => { root.text-edited(new-text); }
+            // Headless input hook (pattern 12): `set_accessible_value` dispatches the
+            // set-value accessible action; set the text and fire the same callback a
+            // real edit would.
+            accessible-action-set-value(value) => {
+                root.input-text = value;
+                root.text-edited(value);
+            }
+        }
+        Text {
+            visible: root.error-visible;
+            text: root.error-text;
+            color: Theme.danger;
+            font-size: Theme.t-caption;
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p14_textinput_validation`.*
+
+## Pattern 15 — focus order and keyboard navigation (Tab, Enter, Escape)
+
+Use when a screen needs keyboard navigation. `forward-focus: scope` hands the `FocusScope` the initial focus; Tab walks the focusable children in declaration order and wraps at the end; `KeyBinding` children of the scope fire `activated` for the matching LOGICAL key (`@keys(Return)`, `@keys(Escape)` — not physical positions, so layouts don't matter).
+**Pitfalls:** the key is `Key::Return`, not `Key::Enter`; whole-key events come through the public `window().dispatch_event(WindowEvent::KeyPressed { .. })` — pattern 12's keyboard limitation is about typing CHARACTERS, not keys. A KeyBinding fires whenever the focus is inside its scope, so Escape works even with the LineEdit focused.
+1.18.1 surprises: none — `Key` and `WindowEvent` are public `slint::platform` API.
+
+```
+// Cookbook pattern 15 — focus order and keyboard navigation: Tab, Enter, Escape (P5-B0-3).
+//
+// `forward-focus: scope` hands the FocusScope the initial focus when the window
+// shows; `Tab` then walks the focusable children in declaration order (Button,
+// LineEdit, Button) and wraps at the end. `KeyBinding` children of the scope fire
+// their `activated` callback when the scope receives a matching key; the `keys`
+// value is built with the `@keys(..)` macro (LOGICAL keys — `Return`, `Escape` —
+// not physical positions, so layouts don't matter). Each step exposes a
+// `has-focus` mirror so tests can observe the traversal. Rust injects real key
+// events through the PUBLIC platform API — `window.dispatch_event(
+// WindowEvent::KeyPressed { text: Key::Tab.into() })` — no testing-backend
+// `internal`/`ffi` feature needed (pattern 12's keyboard limitation is about
+// typing characters; whole-key events are first-class).
+
+import { Button, LineEdit, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component KeyNavExample inherits Window {
+    title: "15 — keyboard navigation";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+    forward-focus: scope;
+
+    out property<string> status: "";
+    out property<bool> scope-focused: scope.has-focus;
+    out property<bool> first-focused: first.has-focus;
+    out property<bool> second-focused: second.has-focus;
+    out property<bool> third-focused: third.has-focus;
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        // The scope keeps the INITIAL focus (via `forward-focus`) but is not a
+        // TAB stop: with this off, Tab wraps third → first directly instead of
+        // landing back on the scope.
+        focus-on-tab-navigation: false;
+
+        KeyBinding {
+            keys: @keys(Escape);
+            activated => { root.status = "escape"; }
+        }
+        KeyBinding {
+            keys: @keys(Return);
+            activated => { root.status = "return"; }
+        }
+
+        VerticalBox {
+            padding: Theme.s4;
+            first := Button {
+                text: "First";
+                accessible-label: "first step";
+                clicked => { root.status = "first-click"; }
+            }
+            second := LineEdit {
+                placeholder-text: "type here";
+                accessible-label: "second step";
+            }
+            third := Button {
+                text: "Done";
+                accessible-label: "third step";
+                clicked => { root.status = "third-click"; }
+            }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p15_keyboard_navigation`.*
+
+## Pattern 16 — a 150–200 ms animation that never blocks input
+
+Use when a short tween (`Theme.m-fast`/`Theme.m-normal`) highlights a change. The state transition animates `tile.background` over the motion token in the render pass, so a click pressed MID-TWEEN is dispatched normally — the `clicks` counter proves every press lands.
+**Pitfalls:** sample start → end with `mock_elapsed_time` (pattern 9's technique); declare only an `in` transition when the exit should snap back to the base value; a plain `Box` with a `width: parent.width` child is a binding loop (deprecated in 1.18.1) — fill the slot with a layout and `horizontal-stretch` instead.
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 16 — a 150-200 ms animation that never blocks input (P5-B0-3).
+//
+// The state transition tweens `tile.background` over `Theme.m-normal`; the tween
+// runs in the render pass and never sits on the event path, so clicks pressed
+// MID-TWEEN are dispatched normally — `clicks` proves every press lands. `tile-color`
+// mirrors the animated brush so a test can sample start / mid / end values while
+// advancing mocked time (pattern 9's technique).
+
+import { Button } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component AnimationExample inherits Window {
+    title: "16 — non-blocking animation";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> lit: false;
+    out property<int> clicks: 0;
+    out property<color> tile-color: tile.background;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        tile := Rectangle {
+            horizontal-stretch: 1;
+            height: Theme.s8;
+            border-radius: Theme.r-md;
+            background: Theme.surface;
+            accessible-role: image;
+            accessible-label: "animated tile";
+        }
+        Button {
+            text: "Toggle tile";
+            accessible-label: "toggle tile";
+            clicked => { root.lit = !root.lit; root.clicks += 1; }
+        }
+    }
+
+    states [
+        lit-state when root.lit: {
+            tile.background: Theme.accent;
+            in {
+                animate tile.background { duration: Theme.m-normal; }
+            }
+        }
+    ]
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p16_nonblocking_animation`.*
+
+## Pattern 17 — a `Timer` countdown
+
+Use when something must count down (a dwell, a retry, pattern 23's toast). The countdown is integral TICKS — `ticks-left` is the source of truth, one decrement per `Theme.m-normal`; `expired` flips at zero and the timer turns OFF (`running: root.started && !root.expired`) because a running Timer burns CPU even between ticks.
+**Pitfalls:** literal durations are banned in .slint — express dwell as ticks; `Timer`s do not fire under `init_no_event_loop`, so this test lives in the event-loop binary (pattern 19's file).
+1.18.1 surprises: the no-event-loop timer limitation (documented on `init_no_event_loop`).
+
+```
+// Cookbook pattern 17 — a Timer countdown (P5-B0-3).
+//
+// `Timer` is the declarative clock: `interval: Theme.m-normal` (only theme tokens
+// are legal durations in .slint), `running` gates it. Each `triggered` fires one
+// tick; the countdown is integral TICKS (one per motion token), so `ticks-left`
+// is the source of truth and `expired` flips when it reaches zero. `running` is
+// bound to `root.started && !root.expired` — an idle or finished timer is OFF,
+// because a running Timer burns CPU even between ticks (documented in Slint).
+// A real screen renders seconds from ticks (`ticks * interval`); the integral
+// form keeps this file free of duration arithmetic.
+
+import { VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component CountdownExample inherits Window {
+    title: "17 — timer countdown";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> ticks-total: 5;
+    in-out property<bool> started: false;
+    in-out property<int> ticks-left: root.ticks-total;
+    out property<bool> expired: false;
+    out property<length> progress: Theme.s6 * root.ticks-left / root.ticks-total;
+
+    VerticalBox {
+        padding: Theme.s4;
+        Text {
+            text: "ticks left: " + root.ticks-left + (root.expired ? "  — expired" : "");
+            color: root.expired ? Theme.warning : Theme.text;
+            font-size: Theme.t-body;
+        }
+        bar := Rectangle {
+            width: root.progress;
+            height: Theme.s2;
+            border-radius: Theme.r-sm;
+            background: Theme.accent;
+            accessible-role: image;
+            accessible-label: "countdown progress";
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.started && !root.expired;
+        triggered => {
+            if root.ticks-left > 0 { root.ticks-left -= 1; }
+            if root.ticks-left == 0 { root.expired = true; }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook_event_loop.rs` — `event_loop_patterns`.*
+
+## Pattern 18 — an image from Rust: `SharedPixelBuffer`
+
+Use when an image comes from Rust (QrView's QR codes, avatars). An `image`-typed property carries a `slint::Image` built with `Image::from_rgba8` out of a `SharedPixelBuffer<Rgba8Pixel>`; `image-width/-height` read the buffer dimensions straight off the `image` value.
+**Pitfalls:** in 1.18.1 there is no `source-size-*` on the Image element — the `image` value's own `.width/.height` are the source of truth; decode OFF the UI thread (`rl_gui::pixels::png_to_pixels`, `image` crate, S0) and post the result back with `invoke_from_event_loop` (pattern 19).
+1.18.1 surprises: the vanished `source-size-*`.
+
+```
+// Cookbook pattern 18 — an image from Rust: SharedPixelBuffer (P5-B0-3).
+//
+// An `image`-typed property carries a `slint::Image` that Rust builds with
+// `slint::Image::from_rgba8(buffer)` out of a `SharedPixelBuffer<Rgba8Pixel>` —
+// this is exactly what QrView will do for QR codes. `image-width/-height` read
+// the buffer dimensions straight off the `image` value (`pixels.width/height` —
+// in 1.18.1 there is no more `source-size-*` on the Image element), so tests
+// verify the decoded geometry. In production the PNG decode itself runs OFF the
+// UI thread (`rl_gui::pixels::png_to_pixels`, `image` crate, S0) and the result
+// is posted back with `slint::invoke_from_event_loop` (pattern 19).
+
+import { Theme } from "../theme.slint";
+
+export component PixelBufferExample inherits Window {
+    title: "18 — shared pixel buffer";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<image> pixels;
+    out property<int> image-width: root.pixels.width;
+    out property<int> image-height: root.pixels.height;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        qr := Image {
+            source: root.pixels;
+            horizontal-stretch: 1;
+            height: Theme.s8;
+            image-fit: contain;
+            accessible-role: image;
+            accessible-label: "decoded image";
+        }
+        Text {
+            text: "decoded: " + root.image-width + " x " + root.image-height + " px";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p18_shared_pixel_buffer`.*
+
+## Pattern 19 — `invoke_from_event_loop` from a worker thread
+
+Use when a worker (a tokio task in the app) must update the UI. The UI thread owns every component; the worker never touches one directly — it posts a closure with `slint::invoke_from_event_loop`, which the event loop executes ON the UI thread.
+**Pitfalls:** the closure captures the component only through a `slint::Weak` handle (pattern 20), so a slow worker can never resurrect a dropped screen; the test needs the threading mode (`init_integration_test_with_mock_time` — once per process, so its own binary with a single `#[test]`).
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 19 — invoke_from_event_loop from a worker thread (P5-B0-3).
+//
+// The UI thread owns every component; a worker (a tokio task in the app — a
+// std::thread in the test, same mechanics) never touches one directly. It posts
+// a closure with `slint::invoke_from_event_loop`, which the event loop executes
+// ON the UI thread; `slint::quit_event_loop` inside it ends the test's loop.
+// The closure captures the component only through a `slint::Weak` handle
+// (pattern 20) so a slow worker can never resurrect a dropped screen.
+// `increment-requested` is how a screen triggers such work.
+
+import { Button, VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component InvokeExample inherits Window {
+    title: "19 — invoke from event loop";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> applied: 0;
+
+    callback increment-requested();
+
+    VerticalBox {
+        padding: Theme.s4;
+        Button {
+            text: "Request increment";
+            accessible-label: "request increment";
+            clicked => { root.increment-requested(); }
+        }
+        Text {
+            text: "applied: " + root.applied;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook_event_loop.rs` — `event_loop_patterns`.*
+
+## Pattern 20 — `Weak` handles from callbacks
+
+Use in every long-lived closure that captures a component. Holding a strong `Rc` in such a closure pins the component forever (a leak by design); capture `slint::Weak::new(&app)` instead and `upgrade()` on every fire — the upgrade is `None` once the component is dropped, so a slow callback becomes a no-op rather than resurrecting a dead screen.
+**Pitfalls:** the whole pattern lives in the Rust wiring — the .slint side is just a callback + counter.
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 20 — Weak handles from callbacks (P5-B0-3).
+//
+// Callback closures registered from Rust capture the component; holding a strong
+// `Rc` in a long-lived closure pins the component forever (a leak by design).
+// Capture `slint::Weak::new(&app)` instead and `upgrade()` on every fire: the
+// upgrade is `None` once the component is dropped, so a slow callback becomes
+// a no-op rather than resurrecting a dead screen. The `.slint` side is a user action
+// (`call-note`) firing a callback + counter — the whole pattern lives in the Rust
+// wiring the test shows.
+
+import { Theme } from "../theme.slint";
+
+export component WeakExample inherits Window {
+    title: "20 — weak handles";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> notes: 0;
+
+    callback note();
+    // The user action that fires it (e.g. a long-press); the test drives it from Rust.
+    public function call-note() { root.note(); }
+
+    Text {
+        x: Theme.s4;
+        y: Theme.s4;
+        text: "notes: " + root.notes;
+        color: Theme.text;
+        font-size: Theme.t-body;
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p20_weak_handles`.*
+
+## Pattern 21 — filtered and sorted models (`FilterModel` / `SortModel`)
+
+Use when a list is filtered and/or sorted from a base model. The model is assembled on the Rust side (the VM-side equivalent): a base `VecModel` wrapped in a `FilterModel` (keeps rows the closure accepts) and a `SortModel` (live re-sort) — BOTH wrappers attach to the source model's tracker, so a `push_row` on the base re-filters and re-sorts by itself. The component just binds a `ListView` to the `[string]` property.
+**Pitfalls:** keep the `Rc` to the base model to mutate it; hand the wrapped chain to the component with `ModelRc::new(wrapped)`.
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 21 — filtered and sorted models (P5-B0-3).
+//
+// The model is assembled on the RUST side (the VM-side equivalent the card
+// allows): a base `VecModel` wrapped in a `FilterModel` (keeps rows the closure
+// accepts) and a `SortModel` (live re-sort — BOTH wrappers attach to the source
+// model's tracker, so `push_row` on the base re-filters and re-sorts by itself).
+// The component just binds a `ListView` to the `[string]` property; the test
+// pushes the wrapped model in with `app.set_rows(ModelRc::new(sorted))`.
+// `visible-count` mirrors `rows.length` so tests observe the outcome.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component ModelFilterSortExample inherits Window {
+    title: "21 — filter and sort models";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<[string]> rows: [];
+    out property<int> visible-count: rows.length;
+
+    ListView {
+        for row in rows : cell := Rectangle {
+            height: Theme.s5;
+            background: Theme.surface;
+            Text {
+                x: Theme.s3;
+                text: row;
+                color: Theme.text;
+                font-size: Theme.t-body;
+            }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p21_filter_and_sort_models`.*
+
+## Pattern 22 — a skeleton / loading state
+
+Use when data is loading and the slot must not jump. `loading` swaps the real content for a skeleton row in the SAME slot — mutually exclusive `visible` bindings, no z-stacking — and the `content-visible`/`skeleton-visible` mirrors let tests assert the swap directly.
+**Pitfalls:** keep the skeleton deliberately static (it costs nothing while a long decode runs); layer pattern 17's Timer on top for a "breathing" pulse.
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 22 — a skeleton / loading state (P5-B0-3).
+//
+// `loading` swaps the real content for a skeleton row — a `Theme.muted` bar in
+// the same slot (mutually exclusive `visible` bindings, no z-stacking) — so the
+// layout never jumps when data arrives. A screen that wants a "breathing" pulse
+// layers on pattern 17's Timer; the skeleton itself is deliberately static so it
+// costs nothing while a long decode is running. Visibility mirrors are `out`
+// properties so tests assert the swap directly.
+
+import { VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component SkeletonExample inherits Window {
+    title: "22 — skeleton loading";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> loading: false;
+    in-out property<string> content: "RTM balance";
+
+    out property<bool> content-visible: !root.loading;
+    out property<bool> skeleton-visible: root.loading;
+
+    VerticalBox {
+        padding: Theme.s4;
+        Text {
+            visible: root.content-visible;
+            text: root.content;
+            color: Theme.text;
+            font-size: Theme.t-title;
+            accessible-role: text;
+            accessible-label: "content";
+        }
+        Rectangle {
+            visible: root.skeleton-visible;
+            width: Theme.s6;
+            height: Theme.s3;
+            border-radius: Theme.r-sm;
+            background: Theme.muted;
+            accessible-role: image;
+            accessible-label: "skeleton row";
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p22_skeleton_loading`.*
+
+## Pattern 23 — a toast that auto-dismisses
+
+Use for transient confirmations ("copied", "sent"). The toast is a `Theme.surface` chip pinned to the top edge; `show-toast(message)` (the native entry point) sets the text, shows it and resets `ticks-left` to `dismiss-after-ticks`; a `Timer` (one tick per `Theme.m-normal`, `running: root.toast-shown`) counts down and flips `toast-shown` off — the dismissal is purely declarative. Re-showing while visible simply resets the counter.
+**Pitfalls:** a literal dwell is banned in .slint — express it in TICKS (`dismiss-after-ticks: 5` ≈ 1 s at m-normal); this test runs in the event-loop binary.
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 23 — a toast that auto-dismisses (P5-B0-3).
+//
+// The toast is a `Theme.surface` chip pinned to the top edge. Showing it
+// (`show-toast`, the native entry point) starts a `Timer` at one tick per
+// `Theme.m-normal`; `ticks-left` counts down and `toast-shown` flips off when it
+// runs out, so the dismissal is purely declarative. Re-showing while visible
+// simply resets the counter. Literal durations are banned in .slint, so the
+// dwell is expressed in TICKS (`dismiss-after-ticks: 5` ≈ 1 s at m-normal).
+
+import { Theme } from "../theme.slint";
+
+export component ToastExample inherits Window {
+    title: "23 — auto-dismiss toast";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<string> toast-text: "";
+    in-out property<bool> toast-shown: false;
+    in-out property<int> dismiss-after-ticks: 5;
+    in-out property<int> ticks-left: 0;
+
+    public function show-toast(message: string) {
+        root.toast-text = message;
+        root.toast-shown = true;
+        root.ticks-left = root.dismiss-after-ticks;
+    }
+
+    Rectangle {
+        visible: root.toast-shown;
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: Theme.s5;
+        background: Theme.surface;
+        accessible-role: image;
+        accessible-label: "toast";
+
+        Text {
+            x: Theme.s3;
+            y: Theme.s1;
+            text: root.toast-text;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.toast-shown;
+        triggered => {
+            if root.ticks-left > 1 { root.ticks-left -= 1; }
+            else { root.toast-shown = false; }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook_event_loop.rs` — `event_loop_patterns`.*
+
+## Pattern 24 — a disabled/busy button during async work
+
+Use for a send button during async work — the double-send guard. The click flips `busy`: the material `Button` takes an `enabled` property (there is NO `disabled` property), so the button greys and its clicks are SWALLOWED — `processed` only advances on live clicks. A `Spinner` appears while busy, and a `Timer` (one tick per `Theme.m-normal`) stands in for the async work: when it fires, `busy` clears and `finished` records the result.
+**Pitfalls:** `accessible-enabled` follows `enabled`, so tests assert the a11y state too; this test runs in the event-loop binary.
+1.18.1 surprises: no `disabled` property on `Button`.
+
+```
+// Cookbook pattern 24 — a disabled/busy button during async work (P5-B0-3).
+//
+// The click flips `busy`: the material `Button` takes an `enabled` property (there
+// is NO `disabled` property), so the button is greyed and its clicks SWALLOWED —
+// `processed` only advances on live clicks, which is exactly the double-send
+// guard. A `Spinner` appears while busy, and a `Timer` (one tick per
+// `Theme.m-normal`) stands in for the async work: when it fires, `busy` clears
+// and `finished` records the result. `accessible-enabled` follows `enabled`, so
+// tests assert the a11y state too.
+
+import { Button, HorizontalBox, Spinner } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component BusyButtonExample inherits Window {
+    title: "24 — busy button";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> busy: false;
+    out property<bool> finished: false;
+    out property<int> processed: 0;
+
+    HorizontalBox {
+        padding: Theme.s4;
+        Button {
+            text: "Send";
+            enabled: !root.busy;
+            accessible-label: "send";
+            clicked => {
+                root.processed += 1;
+                root.busy = true;
+                root.finished = false;
+            }
+        }
+        Spinner {
+            visible: root.busy;
+        }
+        Text {
+            text: root.finished ? "done" : (root.busy ? "working" : "idle");
+            color: Theme.muted;
+            font-size: Theme.t-body;
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.busy;
+        triggered => {
+            root.busy = false;
+            root.finished = true;
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook_event_loop.rs` — `event_loop_patterns`.*
+
+## Pattern 25 — copying text to the clipboard behind a `Clipboard` trait
+
+Use when the user copies an address or a hash — always an explicit user action (PLAN §7 closed lane). The button's `clicked` fires `copy-requested`; the view-model side calls `rl_gui::clipboard::Clipboard::copy_text` on the production `ArboardClipboard` (arboard, S0 sign-off, Michael 11-07) or on a FAKE in tests. The outcome lands in `copy-status` — "" is neutral, "copied" renders in `Theme.success`, "copy failed" in `Theme.danger`.
+**Pitfalls:** `ArboardClipboard::new` fails in headless environments (no X11/Wayland session) — the caller decides what that means (a "copy failed" status, never a panic); nothing in this crate writes to the clipboard without an explicit user action.
+1.18.1 surprises: none.
+
+```
+// Cookbook pattern 25 — copying text to the clipboard behind a Clipboard trait (P5-B0-3).
+//
+// The screen never names `arboard`: the button's `clicked` fires
+// `copy-requested`, and the view-model side calls `rl_gui::clipboard::Clipboard`
+// on the production `ArboardClipboard` (S0, Michael 11-07) or a FAKE in tests.
+// The outcome lands in `copy-status` — "" is neutral, "copied" renders in
+// `Theme.success`, "copy failed" in `Theme.danger`. Copying is always an
+// explicit user action (PLAN §7 closed-lane rule: nothing reaches the clipboard
+// without one).
+
+import { Button, HorizontalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component CopyClipboardExample inherits Window {
+    title: "25 — copy to clipboard";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in property<string> address: "";
+    in-out property<string> copy-status: "";
+
+    callback copy-requested();
+
+    HorizontalBox {
+        padding: Theme.s4;
+        Text {
+            text: root.address;
+            color: Theme.text;
+            font-size: Theme.t-body;
+            accessible-role: text;
+            accessible-label: "address";
+        }
+        Button {
+            text: "Copy";
+            accessible-label: "copy address";
+            clicked => { root.copy-requested(); }
+        }
+        Text {
+            text: root.copy-status;
+            color: root.copy-status == "copy failed" ? Theme.danger : Theme.success;
+            font-size: Theme.t-caption;
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p25_clipboard_copy`.*
+
+---
+
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3.*

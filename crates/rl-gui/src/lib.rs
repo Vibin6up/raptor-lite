@@ -25,3 +25,8 @@ mod generated {
     slint::include_modules!();
 }
 pub use generated::*;
+
+/// Clipboard abstraction (pattern 25): screens copy through this trait, tests use a fake.
+pub mod clipboard;
+/// PNG decoding into Slint pixel buffers (pattern 18), run off the UI thread.
+pub mod pixels;

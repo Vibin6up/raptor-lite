@@ -1,0 +1,32 @@
+// Cookbook pattern 20 — Weak handles from callbacks (P5-B0-3).
+//
+// Callback closures registered from Rust capture the component; holding a strong
+// `Rc` in a long-lived closure pins the component forever (a leak by design).
+// Capture `slint::Weak::new(&app)` instead and `upgrade()` on every fire: the
+// upgrade is `None` once the component is dropped, so a slow callback becomes
+// a no-op rather than resurrecting a dead screen. The `.slint` side is a user action
+// (`call-note`) firing a callback + counter — the whole pattern lives in the Rust
+// wiring the test shows.
+
+import { Theme } from "../theme.slint";
+
+export component WeakExample inherits Window {
+    title: "20 — weak handles";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<int> notes: 0;
+
+    callback note();
+    // The user action that fires it (e.g. a long-press); the test drives it from Rust.
+    public function call-note() { root.note(); }
+
+    Text {
+        x: Theme.s4;
+        y: Theme.s4;
+        text: "notes: " + root.notes;
+        color: Theme.text;
+        font-size: Theme.t-body;
+    }
+}

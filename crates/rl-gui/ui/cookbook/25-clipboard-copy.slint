@@ -1,0 +1,45 @@
+// Cookbook pattern 25 — copying text to the clipboard behind a Clipboard trait (P5-B0-3).
+//
+// The screen never names `arboard`: the button's `clicked` fires
+// `copy-requested`, and the view-model side calls `rl_gui::clipboard::Clipboard`
+// on the production `ArboardClipboard` (S0, Michael 11-07) or a FAKE in tests.
+// The outcome lands in `copy-status` — "" is neutral, "copied" renders in
+// `Theme.success`, "copy failed" in `Theme.danger`. Copying is always an
+// explicit user action (PLAN §7 closed-lane rule: nothing reaches the clipboard
+// without one).
+
+import { Button, HorizontalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component CopyClipboardExample inherits Window {
+    title: "25 — copy to clipboard";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in property<string> address: "";
+    in-out property<string> copy-status: "";
+
+    callback copy-requested();
+
+    HorizontalBox {
+        padding: Theme.s4;
+        Text {
+            text: root.address;
+            color: Theme.text;
+            font-size: Theme.t-body;
+            accessible-role: text;
+            accessible-label: "address";
+        }
+        Button {
+            text: "Copy";
+            accessible-label: "copy address";
+            clicked => { root.copy-requested(); }
+        }
+        Text {
+            text: root.copy-status;
+            color: root.copy-status == "copy failed" ? Theme.danger : Theme.success;
+            font-size: Theme.t-caption;
+        }
+    }
+}

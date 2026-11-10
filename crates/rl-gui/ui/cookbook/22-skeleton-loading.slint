@@ -1,0 +1,45 @@
+// Cookbook pattern 22 — a skeleton / loading state (P5-B0-3).
+//
+// `loading` swaps the real content for a skeleton row — a `Theme.muted` bar in
+// the same slot (mutually exclusive `visible` bindings, no z-stacking) — so the
+// layout never jumps when data arrives. A screen that wants a "breathing" pulse
+// layers on pattern 17's Timer; the skeleton itself is deliberately static so it
+// costs nothing while a long decode is running. Visibility mirrors are `out`
+// properties so tests assert the swap directly.
+
+import { VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component SkeletonExample inherits Window {
+    title: "22 — skeleton loading";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<bool> loading: false;
+    in-out property<string> content: "RTM balance";
+
+    out property<bool> content-visible: !root.loading;
+    out property<bool> skeleton-visible: root.loading;
+
+    VerticalBox {
+        padding: Theme.s4;
+        Text {
+            visible: root.content-visible;
+            text: root.content;
+            color: Theme.text;
+            font-size: Theme.t-title;
+            accessible-role: text;
+            accessible-label: "content";
+        }
+        Rectangle {
+            visible: root.skeleton-visible;
+            width: Theme.s6;
+            height: Theme.s3;
+            border-radius: Theme.r-sm;
+            background: Theme.muted;
+            accessible-role: image;
+            accessible-label: "skeleton row";
+        }
+    }
+}

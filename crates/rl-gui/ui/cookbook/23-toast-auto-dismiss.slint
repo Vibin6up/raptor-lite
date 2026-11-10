@@ -1,0 +1,56 @@
+// Cookbook pattern 23 — a toast that auto-dismisses (P5-B0-3).
+//
+// The toast is a `Theme.surface` chip pinned to the top edge. Showing it
+// (`show-toast`, the native entry point) starts a `Timer` at one tick per
+// `Theme.m-normal`; `ticks-left` counts down and `toast-shown` flips off when it
+// runs out, so the dismissal is purely declarative. Re-showing while visible
+// simply resets the counter. Literal durations are banned in .slint, so the
+// dwell is expressed in TICKS (`dismiss-after-ticks: 5` ≈ 1 s at m-normal).
+
+import { Theme } from "../theme.slint";
+
+export component ToastExample inherits Window {
+    title: "23 — auto-dismiss toast";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<string> toast-text: "";
+    in-out property<bool> toast-shown: false;
+    in-out property<int> dismiss-after-ticks: 5;
+    in-out property<int> ticks-left: 0;
+
+    public function show-toast(message: string) {
+        root.toast-text = message;
+        root.toast-shown = true;
+        root.ticks-left = root.dismiss-after-ticks;
+    }
+
+    Rectangle {
+        visible: root.toast-shown;
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: Theme.s5;
+        background: Theme.surface;
+        accessible-role: image;
+        accessible-label: "toast";
+
+        Text {
+            x: Theme.s3;
+            y: Theme.s1;
+            text: root.toast-text;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+    }
+
+    Timer {
+        interval: Theme.m-normal;
+        running: root.toast-shown;
+        triggered => {
+            if root.ticks-left > 1 { root.ticks-left -= 1; }
+            else { root.toast-shown = false; }
+        }
+    }
+}

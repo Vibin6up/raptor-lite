@@ -2,7 +2,7 @@
 //
 // build.rs compiles ui/app.slint and then this file; `slint::include_modules!()` pulls in
 // the LAST compiled module, so everything below — the app shell, the Theme global and the
-// twelve cookbook patterns — lands in one generated module re-exported by lib.rs.
+// twenty-five cookbook patterns — lands in one generated module re-exported by lib.rs.
 export { App } from "../app.slint";
 export { Theme } from "../theme.slint";
 export { PropsExample } from "01-component-props.slint";
@@ -17,3 +17,16 @@ export { StatesExample } from "09-states-transitions.slint";
 export { LayoutExample } from "10-layout-min-size.slint";
 export { ThemeSwitchExample } from "11-theme-dark-light.slint";
 export { AccessibleExample } from "12-accessible-testing.slint";
+export { SheetExample } from "13-popup-bottom-sheet.slint";
+export { ValidationExample } from "14-textinput-validation.slint";
+export { KeyNavExample } from "15-keyboard-navigation.slint";
+export { AnimationExample } from "16-nonblocking-animation.slint";
+export { CountdownExample } from "17-timer-countdown.slint";
+export { PixelBufferExample } from "18-shared-pixel-buffer.slint";
+export { InvokeExample } from "19-invoke-from-event-loop.slint";
+export { WeakExample } from "20-weak-handle.slint";
+export { ModelFilterSortExample } from "21-filter-sort-model.slint";
+export { SkeletonExample } from "22-skeleton-loading.slint";
+export { ToastExample } from "23-toast-auto-dismiss.slint";
+export { BusyButtonExample } from "24-busy-button.slint";
+export { CopyClipboardExample } from "25-clipboard-copy.slint";

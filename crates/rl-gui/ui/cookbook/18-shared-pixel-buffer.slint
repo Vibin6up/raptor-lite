@@ -1,0 +1,40 @@
+// Cookbook pattern 18 — an image from Rust: SharedPixelBuffer (P5-B0-3).
+//
+// An `image`-typed property carries a `slint::Image` that Rust builds with
+// `slint::Image::from_rgba8(buffer)` out of a `SharedPixelBuffer<Rgba8Pixel>` —
+// this is exactly what QrView will do for QR codes. `image-width/-height` read
+// the buffer dimensions straight off the `image` value (`pixels.width/height` —
+// in 1.18.1 there is no more `source-size-*` on the Image element), so tests
+// verify the decoded geometry. In production the PNG decode itself runs OFF the
+// UI thread (`rl_gui::pixels::png_to_pixels`, `image` crate, S0) and the result
+// is posted back with `slint::invoke_from_event_loop` (pattern 19).
+
+import { Theme } from "../theme.slint";
+
+export component PixelBufferExample inherits Window {
+    title: "18 — shared pixel buffer";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    in-out property<image> pixels;
+    out property<int> image-width: root.pixels.width;
+    out property<int> image-height: root.pixels.height;
+
+    VerticalLayout {
+        padding: Theme.s4;
+        qr := Image {
+            source: root.pixels;
+            horizontal-stretch: 1;
+            height: Theme.s8;
+            image-fit: contain;
+            accessible-role: image;
+            accessible-label: "decoded image";
+        }
+        Text {
+            text: "decoded: " + root.image-width + " x " + root.image-height + " px";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+        }
+    }
+}
