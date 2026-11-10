@@ -1,21 +1,478 @@
-//! Futures screen (P5-A1-2 router stub; the futures card fills this in).
+//! Futures screen (P5-B1-4, PLAN §7.2): incoming and outgoing future locks
+//! with the unlock rule in words and a countdown (Fable 040).
 //!
-//! Stub: the screen shows its title only, until then. Formatting and data
-//! live here (PLAN §7 rule 1: no business logic in `ui/screens/futures.slint`).
+//! The VM holds the `Core::futures` locks, each lock's creating-tx net (from
+//! `Core::tx_detail` — a send, net < 0, is an outgoing lock WE created;
+//! anything else is an incoming lock paying us), the latest tip (the height
+//! countdown reference) and the wall-clock time (the time countdown
+//! reference, ticked by the screen's Timer). Formatting lives here and in
+//! [`super::format`] (the countdown itself — P5-B1-2); no logic in
+//! `ui/screens/futures.slint` (PLAN §7 rule 1).
+//!
+//! "Ready" is `FutureLock::spendable` — Core's flag, never recomputed here
+//! (Fable 040). While `confirmed_height` is `None` the row shows "waiting
+//! for confirmation" with no countdown (the format helper decides).
 
-use crate::vm::router::Screen;
+use std::collections::HashMap;
 
-/// The Futures screen view model (stub).
-#[derive(Default)]
-pub struct FuturesVm;
+use rl_core::Txid;
+use rl_core::api::FutureLock;
+
+use crate::vm::{format, home, router::Screen};
+use crate::{App, FutureRow, Futures as FuturesGlobal};
+use slint::ComponentHandle;
+use slint::ModelRc;
+use slint::SharedString;
+use slint::VecModel;
+
+/// One row of the screen (the VM formats; the screen binds).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuturesRowView {
+    /// The locked amount ("1.5 RTM").
+    pub amount: String,
+    /// The unlock rule in words ([`rule_text`]).
+    pub rule: String,
+    /// The countdown text ([`format::countdown`] — "Spendable" from the flag).
+    pub countdown: String,
+}
+
+/// The screen view: the two sections (incoming, outgoing).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FuturesView {
+    /// Locks paying this wallet, created by someone else (net ≥ 0 or unknown).
+    pub incoming: Vec<FuturesRowView>,
+    /// Locks created by this wallet's own future send (net < 0).
+    pub outgoing: Vec<FuturesRowView>,
+}
+
+/// The screen VM (P5-B1-4): the locks, each creating-tx net (the direction),
+/// the tip and the wall clock.
+#[derive(Debug)]
+pub struct FuturesVm {
+    /// The route this screen occupies.
+    _screen: Screen,
+    /// The ledger's future locks (`Core::futures`, Core's txid order).
+    locks: Vec<FutureLock>,
+    /// Each lock's creating-tx net (`Core::tx_detail`); absent = unknown →
+    /// incoming (conservative: the coin pays this wallet either way).
+    nets: HashMap<Txid, i64>,
+    /// The last seen tip height (the height-countdown reference).
+    tip_height: Option<u32>,
+    /// The wall-clock time in Unix seconds (the time-countdown reference).
+    now: i64,
+    /// The last view written to the global (identical views are not re-written).
+    last_view: FuturesView,
+}
 
 impl FuturesVm {
-    /// The route this screen occupies.
-    pub const SCREEN: Screen = Screen::Futures;
-
-    /// The title the stub screen shows.
+    /// A fresh screen VM (the wall clock starts now).
     #[must_use]
-    pub const fn title() -> &'static str {
-        Self::SCREEN.title()
+    pub fn new() -> Self {
+        Self {
+            _screen: Screen::Futures,
+            locks: Vec::new(),
+            nets: HashMap::new(),
+            tip_height: None,
+            now: home::unix_now(),
+            last_view: FuturesView::default(),
+        }
+    }
+
+    /// The locks plus their creating-tx nets (the fetch result's shape; the
+    /// node-less UI tests feed the same data straight in).
+    pub fn set_locks(&mut self, locks: Vec<FutureLock>, nets: HashMap<Txid, i64>) {
+        self.locks = locks;
+        self.nets = nets;
+    }
+
+    /// The latest tip (the height-countdown reference; a `Tip` flush).
+    pub fn set_tip(&mut self, height: u32) {
+        self.tip_height = Some(height);
+    }
+
+    /// A wall-clock tick (the screen's Timer, decision 1). Returns whether
+    /// the second advanced — the caller syncs the global only then.
+    pub fn tick(&mut self, now: i64) -> bool {
+        if now <= self.now {
+            return false;
+        }
+        self.now = now;
+        true
+    }
+
+    /// Pin the wall-clock reference (deterministic tests; the same value the
+    /// Timer would pass).
+    pub fn set_now(&mut self, now: i64) {
+        self.now = now;
+    }
+
+    /// The last seen tip height.
+    #[must_use]
+    pub fn tip_height(&self) -> Option<u32> {
+        self.tip_height
+    }
+
+    /// The two sections (Core's txid order preserved within each).
+    #[must_use]
+    pub fn view(&self) -> FuturesView {
+        let mut incoming = Vec::new();
+        let mut outgoing = Vec::new();
+        for l in &self.locks {
+            let row = FuturesRowView {
+                amount: format::amount_string(l.amount_sats),
+                rule: rule_text(l),
+                countdown: format::countdown(l, self.tip_height, self.now),
+            };
+            // An outgoing lock is one WE created: the creating tx is our own
+            // send (net < 0). Everything else pays this wallet → incoming.
+            if self.nets.get(&l.txid).is_some_and(|n| *n < 0) {
+                outgoing.push(row);
+            } else {
+                incoming.push(row);
+            }
+        }
+        FuturesView { incoming, outgoing }
+    }
+}
+
+impl Default for FuturesVm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The unlock rule in words (decision 1 + Fable 040: both triggers count
+/// from the confirming block — "N blocks after confirmation" / "a time after
+/// confirmation", or both, "whichever comes first").
+#[must_use]
+pub fn rule_text(lock: &FutureLock) -> String {
+    let maturity = lock.maturity.filter(|m| *m >= 0);
+    let lock_time = lock.lock_time.filter(|t| *t >= 0);
+    match (maturity, lock_time) {
+        (Some(m), Some(t)) => format!(
+            "Unlocks {m} blocks or {} after confirmation (whichever comes first)",
+            duration_word(i64::from(t))
+        ),
+        (Some(m), None) => format!("Unlocks {m} blocks after confirmation"),
+        (None, Some(t)) => format!("Unlocks {} after confirmation", duration_word(i64::from(t))),
+        (None, None) => "Locked (no unlock rule)".to_owned(),
+    }
+}
+
+/// A non-negative second count in words for the rule line: `"45 s"`,
+/// `"12 min"`, `"3 h 20 min"`, `"2 d 4 h"` (the same units as
+/// [`format::humanize_secs`], minus its `"in "` prefix).
+#[must_use]
+pub fn duration_word(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 60 {
+        return format!("{s} s");
+    }
+    if s < 3600 {
+        return format!("{} min", s / 60);
+    }
+    if s < 86_400 {
+        let h = s / 3600;
+        let m = (s % 3600) / 60;
+        return if m == 0 {
+            format!("{h} h")
+        } else {
+            format!("{h} h {m} min")
+        };
+    }
+    let d = s / 86_400;
+    let h = (s % 86_400) / 3600;
+    if h == 0 {
+        format!("{d} d")
+    } else {
+        format!("{d} d {h} h")
+    }
+}
+
+/// Write the `Futures` global from the VM state (the rows of both sections).
+/// An identical view is not re-written (the Timer ticks often).
+pub fn sync_to_global(app: &App, vm: &mut FuturesVm) {
+    let v = vm.view();
+    if v == vm.last_view {
+        return;
+    }
+    let g = app.global::<FuturesGlobal>();
+    g.set_incoming(rows_model(&v.incoming));
+    g.set_outgoing(rows_model(&v.outgoing));
+    vm.last_view = v;
+}
+
+fn rows_model(rows: &[FuturesRowView]) -> ModelRc<FutureRow> {
+    ModelRc::new(VecModel::from(
+        rows.iter()
+            .map(|r| FutureRow {
+                amount: SharedString::from(r.amount.as_str()),
+                rule: SharedString::from(r.rule.as_str()),
+                countdown: SharedString::from(r.countdown.as_str()),
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn txid(n: u8) -> Txid {
+        let mut b = [0u8; 32];
+        b[31] = n;
+        Txid::from_stored(b)
+    }
+
+    fn lock(
+        tx: u8,
+        amount_sats: u64,
+        maturity: Option<i32>,
+        lock_time: Option<i32>,
+        confirmed_height: Option<u32>,
+        confirmed_time: Option<i64>,
+        spendable: bool,
+    ) -> FutureLock {
+        FutureLock {
+            txid: txid(tx),
+            amount_sats,
+            maturity,
+            lock_time,
+            confirmed_height,
+            confirmed_time,
+            spendable,
+        }
+    }
+
+    fn vm_with(locks: Vec<FutureLock>, tip: Option<u32>, now: i64) -> FuturesVm {
+        let mut vm = FuturesVm::new();
+        vm.set_locks(locks, HashMap::new());
+        if let Some(t) = tip {
+            vm.set_tip(t);
+        }
+        vm.set_now(now);
+        vm
+    }
+
+    // ── rule text (decision 1) ───────────────────────────────────────────────
+
+    #[test]
+    fn rule_text_height_only() {
+        let l = lock(
+            1,
+            100_000_000,
+            Some(10),
+            None,
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        assert_eq!(rule_text(&l), "Unlocks 10 blocks after confirmation");
+    }
+
+    #[test]
+    fn rule_text_time_only() {
+        let l = lock(
+            1,
+            100_000_000,
+            None,
+            Some(7200),
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        assert_eq!(rule_text(&l), "Unlocks 2 h after confirmation");
+    }
+
+    #[test]
+    fn rule_text_both_triggers() {
+        let l = lock(
+            1,
+            100_000_000,
+            Some(10),
+            Some(7200),
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        assert_eq!(
+            rule_text(&l),
+            "Unlocks 10 blocks or 2 h after confirmation (whichever comes first)"
+        );
+    }
+
+    #[test]
+    fn rule_text_no_trigger() {
+        let l = lock(
+            1,
+            100_000_000,
+            None,
+            None,
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        assert_eq!(rule_text(&l), "Locked (no unlock rule)");
+    }
+
+    #[test]
+    fn duration_word_units() {
+        assert_eq!(duration_word(45), "45 s");
+        assert_eq!(duration_word(60), "1 min");
+        assert_eq!(duration_word(7200), "2 h");
+        assert_eq!(duration_word(5400), "1 h 30 min");
+        assert_eq!(duration_word(93_600), "1 d 2 h");
+        assert_eq!(duration_word(86_400), "1 d");
+        assert_eq!(duration_word(-5), "0 s");
+    }
+
+    // ── countdowns (Fable 040: from the confirming block; the flag decides) ──
+
+    #[test]
+    fn height_countdown_from_tip() {
+        // confirmed 100, maturity 10, tip 105 → 5 blocks left.
+        let vm = vm_with(
+            vec![lock(
+                1,
+                150_000_000,
+                Some(10),
+                None,
+                Some(100),
+                Some(1_700_000_000),
+                false,
+            )],
+            Some(105),
+            1_700_001_000,
+        );
+        let v = vm.view();
+        assert_eq!(v.incoming.len(), 1);
+        assert_eq!(v.incoming[0].countdown, "in 5 blocks");
+        assert_eq!(v.incoming[0].amount, "1.5 RTM");
+    }
+
+    #[test]
+    fn unconfirmed_lock_waits() {
+        let vm = vm_with(
+            vec![lock(1, 100_000_000, Some(5), None, None, None, false)],
+            Some(105),
+            1_700_001_000,
+        );
+        let v = vm.view();
+        assert_eq!(v.incoming[0].countdown, "waiting for confirmation");
+        assert_eq!(v.incoming[0].rule, "Unlocks 5 blocks after confirmation");
+    }
+
+    #[test]
+    fn time_countdown_from_wall_clock() {
+        // lock_time 7200, confirmed at 1_700_000_000, now 1_700_001_800
+        // (1800 s elapsed) → 5400 s left = 1 h 30 min.
+        let vm = vm_with(
+            vec![lock(
+                1,
+                100_000_000,
+                None,
+                Some(7200),
+                Some(100),
+                Some(1_700_000_000),
+                false,
+            )],
+            Some(105),
+            1_700_001_800,
+        );
+        let v = vm.view();
+        assert_eq!(v.incoming[0].countdown, "in 1 h 30 min");
+        assert_eq!(v.incoming[0].rule, "Unlocks 2 h after confirmation");
+    }
+
+    #[test]
+    fn spendable_never_recomputed() {
+        // Tip past maturity — the flag still says no → no "Spendable".
+        let vm = vm_with(
+            vec![lock(
+                1,
+                100_000_000,
+                Some(10),
+                None,
+                Some(100),
+                Some(1_700_000_000),
+                false,
+            )],
+            Some(150),
+            1_700_001_000,
+        );
+        assert_eq!(vm.view().incoming[0].countdown, "in 0 blocks");
+        // …and the flag says yes → "Spendable", whatever the tip.
+        let vm = vm_with(
+            vec![lock(
+                1,
+                100_000_000,
+                Some(10),
+                None,
+                Some(100),
+                Some(1_700_000_000),
+                true,
+            )],
+            Some(101),
+            1_700_001_000,
+        );
+        assert_eq!(vm.view().incoming[0].countdown, "Spendable");
+    }
+
+    // ── the incoming/outgoing split ──────────────────────────────────────────
+
+    #[test]
+    fn outgoing_is_our_own_future_send() {
+        let mut nets = HashMap::new();
+        nets.insert(txid(1), -200_000_000i64); // our send → outgoing
+        nets.insert(txid(2), 150_000_000i64); // their lock pays us → incoming
+        let mut vm = FuturesVm::new();
+        vm.set_locks(
+            vec![
+                lock(
+                    1,
+                    200_000_000,
+                    Some(10),
+                    None,
+                    Some(100),
+                    Some(1_700_000_000),
+                    false,
+                ),
+                lock(
+                    2,
+                    150_000_000,
+                    None,
+                    Some(7200),
+                    Some(100),
+                    Some(1_700_000_000),
+                    false,
+                ),
+                // No net known (unknown creating tx) → incoming, conservative.
+                lock(
+                    3,
+                    50_000_000,
+                    Some(1),
+                    None,
+                    Some(100),
+                    Some(1_700_000_000),
+                    false,
+                ),
+            ],
+            nets,
+        );
+        let v = vm.view();
+        assert_eq!(v.outgoing.len(), 1);
+        assert_eq!(v.outgoing[0].amount, "2 RTM");
+        assert_eq!(v.incoming.len(), 2);
+        assert_eq!(v.incoming[0].amount, "1.5 RTM");
+        assert_eq!(v.incoming[1].amount, "0.5 RTM");
+    }
+
+    #[test]
+    fn tick_reports_second_advances() {
+        let mut vm = FuturesVm::new();
+        vm.set_now(100);
+        assert!(!vm.tick(100), "the same second is no change");
+        assert!(vm.tick(101));
+        assert_eq!(vm.view().incoming.len(), 0);
     }
 }

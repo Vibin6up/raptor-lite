@@ -13,6 +13,7 @@ import { Theme } from "theme.slint"; // bindings reach the tokens by name…
 export { Theme } from "theme.slint"; // …and business logic gets it: app.global::<Theme>()
 export { SendForm } from "screens/send.slint"; // the VM reaches it: app.global::<SendForm>()
 import { KitToast } from "components/kit.slint";
+import { Palette } from "std-widgets.slint";
 import { LockScreen } from "screens/lock.slint";
 export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
 import { OnboardingCreateScreen } from "screens/onboarding-create.slint";
@@ -66,6 +67,15 @@ export component App inherits Window {
     min-height: Theme.min-height;
     background: Theme.bg;
     default-font-family: "Inter";
+    // The ONE std-widget this app uses (Activity's virtualized ListView —
+    // docs/slint-cookbook.md's documented exception) draws its scrollbar from
+    // the fluent palette: mirror Theme.dark into a local property and sync the
+    // palette's color-scheme when it changes, so the scrollbar stays readable
+    // in both themes (P5-B1-F2 decision 3).
+    in property <bool> theme-dark-sync: Theme.dark;
+    changed theme-dark-sync => {
+        Palette.color-scheme = theme-dark-sync ? ColorScheme.dark : ColorScheme.light;
+    }
     // Initial window focus (pattern 15): lands on the router scope at show;
     // screens' own `forward-focus` (e.g. the lock field) then pull it where
     // the VM points (`focus-lock-field()`).

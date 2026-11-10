@@ -1,34 +1,243 @@
-// Futures screen (P5-A1-2 router stub; the futures card fills this in).
+// Futures screen (P5-B1-4, PLAN §7.2): incoming and outgoing locks, each row
+// the amount, the unlock rule in words and the countdown (Fable 040: both
+// triggers count from the confirming block; "Spendable" is Core's flag).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/futures.rs.
+// Layout + bindings only (PLAN §7 rule 1): the VM (src/vm/futures.rs) writes
+// the `Futures` global below (amounts, rule text, countdown strings); the
+// screen's Timer ticks the wall clock for the time countdown. Theme tokens
+// only — the rows are a screen-local component (below): P5-B1-F1 blocker 1
+// found KitListRow unusable at the supported minimum size (Theme.min-width/-
+// height 480×360) — its subtitle is width-unconstrained and its trailing is
+// right-anchored, so at 480 the rule runs under the countdown and the column
+// (pushed past the viewport by the unwrapped texts) is centred and clipped.
+// `list-row.slint` is not this card's file, so the fix lives in the screen.
 
 import { Theme } from "../theme.slint";
+
+/// One lock row (the VM formats: the amount, the unlock rule in words, the
+/// countdown — src/vm/futures.rs).
+export struct FutureRow {
+    amount: string,
+    rule: string,
+    countdown: string,
+}
+
+/// The futures screen's view state (the VM writes; the Timer fires `ticked` —
+/// src/vm/mod.rs wires it to the wall-clock tick).
+export global Futures {
+    // The incoming section: locks paying this wallet, created by someone else.
+    in property<[FutureRow]> incoming;
+    // The outgoing section: locks created by this wallet's own future send.
+    in property<[FutureRow]> outgoing;
+    // Fired every `Theme.m-normal` while the screen is visible (the time
+    // countdown's wall-clock tick — decision 1).
+    callback ticked;
+}
+
+// One lock row, sized to the viewport (P5-B1-F1 blocker 1, P5-B1-F3):
+//  - the rule WRAPS, so it never widens the column past the window;
+//  - wide rows: the amount sits left and the countdown is pushed to the row's
+//    RIGHT edge (the previous KitListRow look — P5-B1-F3 removed head's
+//    `alignment: center`, which floated the pair mid-row);
+//  - narrow rows (below Theme.s8 * 15): the countdown moves UNDER the rule,
+//    so nothing overlaps or clips at 480×360.
+component LockRow inherits Rectangle {
+    in property<string> amount;
+    in property<string> rule;
+    in property<string> countdown;
+    // The SCREEN root's width (not `root.width`: that is set by the column
+    // layout, so deriving `narrow` from it is a binding loop —
+    // layout-cache-ortho → row width → narrow → content layoutinfo).
+    in property<length> screen-width: 0px;
+
+    // The narrow/wide split (a layout decision, theme-derived): the 480-wide
+    // window gives the row 480 − 2·s4 = 448 < 720 → narrow; 1024 gives 992 →
+    // wide.
+    in property<bool> narrow: screen-width < Theme.s8 * 15;
+
+    min-width: Theme.s8 * 4;
+    min-height: Theme.s8;
+    horizontal-stretch: 1;
+
+    content := VerticalLayout {
+        width: parent.width;
+        padding: Theme.s3;
+        spacing: Theme.s1;
+        alignment: start;
+        cross-axis-alignment: stretch;
+
+        if !root.narrow:
+        // No `width: parent.width` here: an explicit width on a nested layout
+        // feeds back into the column's cross-axis cache (binding loop); the
+        // stretch below gives it the full width instead. P5-B1-F3: alignment
+        // is `start` (the default) — with `center` the amount/countdown pair
+        // floats mid-row at wide sizes (the 1024×700 shot showed the
+        // countdowns at x≈470–630 and the right ~40% empty); `start` plus
+        // the amount's horizontal-stretch pushes the countdown to the row's
+        // right edge, the pre-F1 KitListRow look.
+        head := HorizontalLayout {
+            spacing: Theme.s3;
+
+            amount-t := Text {
+                text: root.amount;
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                horizontal-stretch: 1;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Lock amount";
+            }
+            count-w := Text {
+                text: root.countdown;
+                color: Theme.accent-text;
+                font-size: Theme.t-body;
+                font-weight: 600;
+                horizontal-alignment: right;
+                visible: root.countdown != "";
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Lock countdown";
+            }
+        }
+
+        if root.narrow:
+        amount-n := Text {
+            text: root.amount;
+            color: Theme.text;
+            font-size: Theme.t-body;
+            font-weight: 500;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Lock amount";
+        }
+
+        rule-t := Text {
+            text: root.rule;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            // The wrap keeps the row's implicit width small, so the column
+            // fits the viewport and the Flickable stops centring it.
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "Unlock rule";
+        }
+
+        if root.narrow:
+        count-n := Text {
+            text: root.countdown;
+            color: Theme.accent-text;
+            font-size: Theme.t-body;
+            font-weight: 600;
+            visible: root.countdown != "";
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "Lock countdown";
+        }
+    }
+}
 
 export component FuturesScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    // One scrollable column (the tx-detail pattern: the column carries the
+    // explicit `width: parent.width` — 1.18.1 Flickable children get no
+    // cross-axis stretch from the layout). With every long text now wrapping,
+    // the column's implicit width stays inside the window, so at the minimum
+    // size it fills the width with Theme padding instead of overflowing and
+    // centring (P5-B1-F1 blocker 1).
+    Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
 
-        title-t := Text {
-            text: "Futures";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Futures";
+        column := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+
+            title-t := Text {
+                text: "Futures";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Futures";
+            }
+
+            // Decision 2: the one-line first-sight explanation (PLAN §7.1 —
+            // every RTM concept gets one line on first sight; this screen is
+            // where Futures are explained). It wraps: an unwrapped line was
+            // ~590 px wide and pushed the whole column past 480.
+            note-t := Text {
+                text: "A Future locks coins until a rule is met: a number of blocks, or a time, after the transaction confirms.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "What a future is";
+            }
+
+            // ── Incoming ──────────────────────────────────────────────────────
+            incoming-h := Text {
+                text: "Incoming";
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Incoming locks";
+            }
+
+            if Futures.incoming.length == 0:
+            incoming-empty-t := Text {
+                text: "No incoming locks";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No incoming locks";
+            }
+
+            for row in Futures.incoming:
+            incoming-row := LockRow {
+                amount: row.amount;
+                rule: row.rule;
+                countdown: row.countdown;
+                screen-width: root.width;
+            }
+
+            // ── Outgoing ──────────────────────────────────────────────────────
+            outgoing-h := Text {
+                text: "Outgoing";
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Outgoing locks";
+            }
+
+            if Futures.outgoing.length == 0:
+            outgoing-empty-t := Text {
+                text: "No outgoing locks";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No outgoing locks";
+            }
+
+            for row in Futures.outgoing:
+            outgoing-row := LockRow {
+                amount: row.amount;
+                rule: row.rule;
+                countdown: row.countdown;
+                screen-width: root.width;
+            }
         }
+    }
 
-        hint-t := Text {
-            text: "Incoming/outgoing locks with unlock rules and countdowns";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+    // The wall-clock tick (decision 1): the time countdown advances with the
+    // real clock while the screen is visible; the VM re-syncs the countdowns.
+    Timer {
+        interval: Theme.m-normal;
+        running: root.visible;
+        triggered => {
+            Futures.ticked();
         }
     }
 }

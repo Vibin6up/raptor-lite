@@ -1,0 +1,19 @@
+# P5-T1 — G1: live e2e tests can't skip
+# G1 brings the regtest harness up before the tests step, scans the
+# captured output for E2E-SKIP markers (any skipped live e2e = red gate,
+# PLAN §9.5) and takes the harness down after the step, also on failure.
+# Card gates (G0) keep today's behaviour: a skip is allowed there and
+# still prints the marker. The skip-print sites changed are print lines
+# only (plus the doc sentences that quote the old string).
+xtask/src/gate.rs
+.cards/P5-T1.*
+crates/rl-cli/tests/e2e_assets.rs
+crates/rl-cli/tests/e2e_futures.rs
+crates/rl-cli/tests/e2e_regtest.rs
+crates/rl-cli/tests/follow_regtest.rs
+crates/rl-cli/tests/socks5_p2p.rs
+crates/rl-p2p/tests/wire_effect.rs
+crates/rl-spv/tests/filteradd_live.rs
+crates/rl-spv/tests/full_block.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/scan_regtest.rs

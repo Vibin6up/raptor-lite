@@ -34,7 +34,7 @@
 //!
 //! Harness resolution and the skip-if-no-harness contract mirror
 //! `e2e_regtest.rs`: `$RL_REGTEST_ENV` if set, else the harness default
-//! path; no env json (or a dead node) prints `SKIP (no harness)` and
+//! path; no env json (or a dead node) prints an `E2E-SKIP:` marker and
 //! passes — bring one up with `cargo xtask regtest up`.
 //!
 //! PLAN §4.3 keeps this test crate on `rl-cli`'s own deps only (no
@@ -562,23 +562,23 @@ fn parse_fund(out: &str) -> (String, bool) {
 // the scenario
 
 /// The full asset flow against one live harness. Without a live env json the
-/// test prints `SKIP (no harness)` and passes.
+/// test prints an `E2E-SKIP:` marker and passes.
 #[test]
 fn e2e_assets_flow() {
     if !env_json_path().is_file() {
-        println!("SKIP (no harness)");
+        println!("E2E-SKIP: e2e_assets_flow: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("SKIP (no harness: {e})");
+            println!("E2E-SKIP: e2e_assets_flow: no harness ({e})");
             return;
         }
     };
     // Liveness: node0 must answer. A stale env json is a skip, not a fail.
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("SKIP (no harness: node0 does not answer)");
+        println!("E2E-SKIP: e2e_assets_flow: node0 does not answer");
         return;
     }
 

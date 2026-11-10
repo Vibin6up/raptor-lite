@@ -71,6 +71,10 @@ fn run() -> Result<(), String> {
     {
         let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
         v.start();
+        // gui.toml (P5-B1-3 decision 2): the wallet's chain (address display
+        // + the explorer base URL) and whether history rows open explorer
+        // links (default off).
+        v.set_gui_settings(cfg.network, cfg.explorer_links);
     }
     vm::wire(&app, &app_vm);
 
