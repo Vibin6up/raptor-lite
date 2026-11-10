@@ -1,0 +1,253 @@
+//! The router (P5-A1-2 decision 1): the `Screen` enum plus a back stack.
+//!
+//! Every screen in P5 gets one variant, one `.slint` file (ui/screens/, names
+//! as in the shot registry, src/shots/mod.rs) and one stub VM module
+//! (`src/vm/<name>.rs`), all wired into `ui/app.slint` now — so each screen
+//! card later edits only its own two files and parallel lanes never conflict
+//! in `app.slint` or `vm/mod.rs`.
+//!
+//! Forward navigation is a push (a screen's own action); Escape is a pop
+//! (`RouterVm::go_back`). No screen without a way back: the stack root is
+//! reached from every screen, and the lock screen is an overlay with no back
+//! (its only exit is a correct unlock — see [`crate::vm::lock`]).
+//!
+//! `Screen` discriminants ARE the `Router.route` values in `ui/app.slint`
+//! (the `visible: Router.route == N` bindings) — keep the two in sync.
+
+/// Every screen in P5, in shot-registry order (src/shots/mod.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Screen {
+    /// The lock screen (P5-A1-2 decision 3).
+    Lock = 0,
+    /// Onboarding — create a wallet (PLAN §7.2).
+    OnboardingCreate = 1,
+    /// Onboarding — restore a wallet (PLAN §7.2).
+    OnboardingRestore = 2,
+    /// Onboarding — import a wallet (PLAN §7.2).
+    OnboardingImport = 3,
+    /// Onboarding — outbound services (PLAN §6.10/§7.2).
+    OnboardingServices = 4,
+    /// Home: balance, sync pill, actions (PLAN §7.2).
+    Home = 5,
+    /// Activity: the filterable tx list (PLAN §7.2).
+    Activity = 6,
+    /// Transaction detail (PLAN §7.2).
+    TxDetail = 7,
+    /// Futures: locked/unlocking txs (PLAN §7.2).
+    Futures = 8,
+    /// Send: address, amount, fee, future expander (PLAN §7.2).
+    Send = 9,
+    /// Send review sheet, as a route for the keyboard flow (PLAN §7.2).
+    SendReview = 10,
+    /// Future send review (PLAN §7.2).
+    SendReviewFuture = 11,
+    /// Assets: balances, NFTs (PLAN §7.2).
+    Assets = 12,
+    /// Asset detail (PLAN §7.2).
+    AssetDetail = 13,
+    /// Receive: QR, address, amount request (PLAN §7.2).
+    Receive = 14,
+    /// Address book (shot registry; send card's territory).
+    AddressBook = 15,
+    /// Settings root (PLAN §7.2).
+    Settings = 16,
+    /// Settings — network and peers (PLAN §7.2).
+    SettingsNetwork = 17,
+    /// Settings — security (PLAN §7.2).
+    SettingsSecurity = 18,
+    /// About (PLAN §7.2).
+    About = 19,
+}
+
+impl Screen {
+    /// All screens in registry order (the order of the `visible:` bindings).
+    pub const ALL: [Screen; 20] = [
+        Screen::Lock,
+        Screen::OnboardingCreate,
+        Screen::OnboardingRestore,
+        Screen::OnboardingImport,
+        Screen::OnboardingServices,
+        Screen::Home,
+        Screen::Activity,
+        Screen::TxDetail,
+        Screen::Futures,
+        Screen::Send,
+        Screen::SendReview,
+        Screen::SendReviewFuture,
+        Screen::Assets,
+        Screen::AssetDetail,
+        Screen::Receive,
+        Screen::AddressBook,
+        Screen::Settings,
+        Screen::SettingsNetwork,
+        Screen::SettingsSecurity,
+        Screen::About,
+    ];
+
+    /// The `Router.route` value (ui/app.slint binding index).
+    #[must_use]
+    pub const fn discriminant(self) -> i32 {
+        self as i32
+    }
+
+    /// The human title: the stub screens show it and the shot registry uses it.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Screen::Lock => "Locked",
+            Screen::OnboardingCreate => "Create a wallet",
+            Screen::OnboardingRestore => "Restore a wallet",
+            Screen::OnboardingImport => "Import a wallet",
+            Screen::OnboardingServices => "Outbound services",
+            Screen::Home => "Home",
+            Screen::Activity => "Activity",
+            Screen::TxDetail => "Transaction detail",
+            Screen::Futures => "Futures",
+            Screen::Send => "Send",
+            Screen::SendReview => "Review send",
+            Screen::SendReviewFuture => "Review future send",
+            Screen::Assets => "Assets",
+            Screen::AssetDetail => "Asset detail",
+            Screen::Receive => "Receive",
+            Screen::AddressBook => "Address book",
+            Screen::Settings => "Settings",
+            Screen::SettingsNetwork => "Network and peers",
+            Screen::SettingsSecurity => "Security",
+            Screen::About => "About",
+        }
+    }
+}
+
+/// The back stack: the current screen is the last entry.
+///
+/// Forward = push, back = pop. At the root (depth 1) back is a no-op — the
+/// caller decides what else to do (e.g. dismiss the on-screen toast).
+#[derive(Debug, Clone)]
+pub struct RouterVm {
+    stack: Vec<Screen>,
+}
+
+impl RouterVm {
+    /// A fresh router rooted at `initial` (a one-entry back stack).
+    #[must_use]
+    pub fn start(initial: Screen) -> Self {
+        Self {
+            stack: vec![initial],
+        }
+    }
+
+    /// The screen currently shown.
+    #[must_use]
+    pub fn current(&self) -> Screen {
+        self.stack.last().copied().unwrap_or(Screen::Home)
+    }
+
+    /// Whether Escape (or a back button) can pop.
+    #[must_use]
+    pub fn can_go_back(&self) -> bool {
+        self.stack.len() > 1
+    }
+
+    /// Stack depth (the root is 1).
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Forward navigation (a screen's action): pushes `s`.
+    pub fn navigate(&mut self, s: Screen) {
+        self.stack.push(s);
+    }
+
+    /// Escape / back: pops unless at the root. Returns the NEW current screen,
+    /// or `None` when already at the root (nothing popped).
+    #[must_use]
+    pub fn go_back(&mut self) -> Option<Screen> {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+            Some(self.current())
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discriminants_match_registry_order() {
+        for (i, &s) in Screen::ALL.iter().enumerate() {
+            assert_eq!(
+                s.discriminant(),
+                i as i32,
+                "registry order drifted for {s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_screen_has_a_title_and_is_unique() {
+        let titles: Vec<&str> = Screen::ALL.iter().map(|s| s.title()).collect();
+        assert!(titles.iter().all(|t| !t.is_empty()));
+        for t in &titles {
+            assert_eq!(
+                titles.iter().filter(|x| *x == t).count(),
+                1,
+                "two screens share the title {t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_pushes_and_escape_pops() {
+        let mut r = RouterVm::start(Screen::OnboardingCreate);
+        assert_eq!(r.current(), Screen::OnboardingCreate);
+        assert!(!r.can_go_back());
+
+        r.navigate(Screen::Home);
+        assert_eq!(r.current(), Screen::Home);
+        assert!(r.can_go_back());
+        assert_eq!(r.depth(), 2);
+
+        r.navigate(Screen::Activity);
+        r.navigate(Screen::TxDetail);
+        assert_eq!(r.depth(), 4);
+
+        assert_eq!(r.go_back(), Some(Screen::Activity));
+        assert_eq!(r.go_back(), Some(Screen::Home));
+        assert_eq!(r.go_back(), Some(Screen::OnboardingCreate));
+        assert_eq!(r.go_back(), None, "at the root back is a no-op");
+        assert!(!r.can_go_back());
+    }
+
+    #[test]
+    fn every_screen_reachable_and_escapable() {
+        // Decision 1: no screen without a way back. From the root, each screen
+        // is one push away and one Escape home.
+        for s in Screen::ALL {
+            let mut r = RouterVm::start(Screen::OnboardingCreate);
+            r.navigate(s);
+            assert_eq!(r.current(), s, "{s:?}");
+            assert!(r.can_go_back(), "{s:?}");
+            assert_eq!(r.go_back(), Some(Screen::OnboardingCreate), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn lock_is_an_overlay_not_a_stack_entry() {
+        // The lock screen replaces whatever was shown and returns you there:
+        // show-lock = push Lock, unlock = pop back.
+        let mut r = RouterVm::start(Screen::OnboardingCreate);
+        r.navigate(Screen::Home);
+        r.navigate(Screen::Lock);
+        assert_eq!(r.current(), Screen::Lock);
+        assert_eq!(
+            r.go_back(),
+            Some(Screen::Home),
+            "unlock returns to where you were"
+        );
+    }
+}

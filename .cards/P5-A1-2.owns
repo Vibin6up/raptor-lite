@@ -1,0 +1,49 @@
+# P5-A1-2 — router, toasts, lock screen and auto-lock
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/screens/*.slint
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/vm/lock.rs
+crates/rl-gui/src/vm/about.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/address_book.rs
+crates/rl-gui/src/vm/asset_detail.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/onboarding_services.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/send_review.rs
+crates/rl-gui/src/vm/send_review_future.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/settings_network.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/tx_detail.rs
+# The `vm` module has to be declared somewhere; main wires the pump's flush and
+# the global callbacks into the AppVm (both were marked "P5-A1-2 onward").
+crates/rl-gui/src/lib.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/shots/lock.rs
+crates/rl-gui/tests/ui_router.rs
+crates/rl-gui/tests/ui_lock.rs
+# Predecessor P5-A1-1 (04021d31) lives on this branch, not on main (its card
+# landed on swarm/p5-shell), so the gate's branch-vs-main diff counts its
+# files against this card too; list them here (P3-H5-F1 precedent).
+.cards/P5-A1-1.owns
+Cargo.lock
+crates/rl-gui/Cargo.toml
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/events.rs
+crates/rl-gui/tests/config.rs
+crates/rl-gui/tests/core_handle.rs
+# The generated slint module is hosts.slint's (build.rs compiles it last); the VM
+# wiring and the ui_router/ui_lock tests need the Router/Toasts/AutoLock/Lock
+# globals visible from Rust, so this card adds two re-export lines there (same
+# disclosure pattern as P5-B0-5's hosts.slint entry).
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-A1-2.owns

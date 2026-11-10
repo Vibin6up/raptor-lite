@@ -39,3 +39,5 @@ pub mod events;
 pub mod pixels;
 /// QR encoding into Slint pixel buffers (P5-B0-5, decision 2), run off the UI thread.
 pub mod qr;
+/// View models (PLAN §7 rule 1): router, toasts, lock, one stub per screen.
+pub mod vm;

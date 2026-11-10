@@ -5,13 +5,14 @@
 //! (`spv_*` never inside tokio, PLAN §4.5); every `Core` call goes through
 //! [`CoreHandle`] on its small multi-threaded tokio runtime; events flow to
 //! the UI thread through [`events::spawn_pump`] at ≤ 10 flushes/s (each
-//! flush is posted to the Slint thread and kept in the `latest` slot the
-//! view-model layer — P5-A1-2 onward — consumes).
+//! flush is posted to the Slint thread, where the app VM — P5-A1-2 — feeds
+//! its warnings to the toast queue and keeps them in the `latest` slot).
 //!
 //! Closing the window stops the driver (it joins) and shuts `Core` down
 //! within 5 s, else the process exits with a warning (PLAN §4.5).
 #![forbid(unsafe_code)]
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,6 +24,7 @@ use rl_gui::App;
 use rl_gui::config::{GuiConfig, Theme};
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::{self, UiFlush};
+use rl_gui::vm::{self, AppVm};
 
 /// The close-path bound (PLAN §4.5: within 5 s, else exit with a warning).
 const SHUTDOWN_BOUND: Duration = Duration::from_secs(5);
@@ -51,45 +53,86 @@ fn run() -> Result<(), String> {
 
     let handle = CoreHandle::new(core, driver).map_err(|e| format!("core handle: {e}"))?;
 
-    let app = App::new().map_err(|e| format!("slint: {e}"))?;
+    let app = Rc::new(App::new().map_err(|e| format!("slint: {e}"))?);
     app.global::<rl_gui::Theme>()
         .set_dark(cfg.theme == Theme::Dark);
 
-    // The latest flush the pump posts ON the Slint thread; the view-model
-    // layer (P5-A1-2 onward) reads it. Kept here so the handoff point is
-    // visible at the top level.
+    // The app VM (P5-A1-2): the router stack, the toast queue and the
+    // lock/auto-lock state. Starts on onboarding (a fresh data dir has no
+    // wallet); a locked-wallet start lands on the lock screen once the home
+    // card reads the first snapshot. `auto_lock_minutes` is the idle limit
+    // (PLAN §6.2, default 10).
+    let app_vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(u64::from(cfg.auto_lock_minutes) * 60),
+        vm::router::Screen::OnboardingCreate,
+    )));
+    {
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.start();
+    }
+    vm::wire(&app, &app_vm);
+
+    // The latest flush, read by screen cards; updated on the UI thread by
+    // the 200 ms drain timer below (the handoff point stays visible here).
     let latest: Arc<Mutex<Option<UiFlush>>> = Arc::new(Mutex::new(None));
 
+    // The pump's deliver closure runs on the pump thread and must be
+    // `Send` — it therefore hands each `UiFlush` to the UI thread through a
+    // channel; the drain timer (below) applies it to the VM there.
+    let (ui_flush_tx, ui_flush_rx) = std::sync::mpsc::channel::<UiFlush>();
+
     let pump_handle = handle.clone();
-    let pump_latest_lag = latest.clone();
-    let pump_latest_deliver = latest.clone();
+    let pump_lag_tx = ui_flush_tx.clone(); // lag recovery posts through the same channel
+    let pump_ui_flush = ui_flush_tx;
     let pump = events::spawn_pump(
         handle.subscribe(),
         move || {
             // `Lagged`: the receiver missed events — re-read `snapshot()`
             // through the handle (PLAN §4.5) and post the re-read state.
             let h = pump_handle.clone();
-            let slot = pump_latest_lag.clone();
+            let tx = pump_lag_tx.clone();
             h.snapshot(move |res| match res {
                 Ok(snap) => {
                     let flush = events::snapshot_to_flush(snap);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(flush);
-                    });
+                    let _ = tx.send(flush);
                 }
                 Err(e) => tracing::error!("event pump: lag recovery snapshot failed: {e}"),
             });
         },
         move |flush: UiFlush| {
-            let slot = pump_latest_deliver.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(flush);
-            });
+            if pump_ui_flush.send(flush).is_err() {
+                tracing::error!("event pump: the UI flush receiver is gone");
+            }
         },
     );
     if let Err(e) = pump {
         tracing::error!("raptor-lite: {e}");
         eprintln!("raptor-lite: {e}");
+    }
+
+    // The 200 ms UI-thread tick (the kit's `Theme.m-normal`): drain the
+    // pump's flushes into the VM (each `Warning` becomes a toast) and run
+    // one auto-lock tick (drain Core results + idle check).
+    {
+        let vm_tick = app_vm.clone();
+        let slot_tick = latest.clone();
+        let rx_tick = ui_flush_rx;
+        let tick = slint::Timer::default();
+        tick.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(200),
+            move || {
+                while let Ok(flush) = rx_tick.try_recv() {
+                    *slot_tick.lock().unwrap_or_else(|p| p.into_inner()) = Some(flush.clone());
+                    let mut v = vm_tick.lock().unwrap_or_else(|p| p.into_inner());
+                    v.handle_flush(&flush);
+                }
+                let mut v = vm_tick.lock().unwrap_or_else(|p| p.into_inner());
+                v.on_auto_lock_tick();
+            },
+        );
     }
 
     // Note: a network switch (`CoreHandle::restart`) re-creates the `Core` —

@@ -1,12 +1,63 @@
-// Raptor Lite app shell (P5-B0-1, PLAN §7.4): the window only. Title, minimum size from the
-// theme, the embedded Inter weights, and an empty content area that P5-A1-2's router fills.
-// Screens land in ui/screens/ later; this file stays free of business logic (PLAN §7 rule).
+// Raptor Lite app shell (P5-B0-1) + router (P5-A1-2, PLAN §7.1/§7.4): the window,
+// a FocusScope hosting every screen (exactly one visible — `route` is the
+// `Screen` discriminant from src/vm/router.rs), the toast overlay, and the
+// app-level globals (Router, Toasts, AutoLock; Lock lives in screens/lock.slint).
+// No business logic here (PLAN §7): the VM (src/vm/mod.rs) writes the globals;
+// the bindings below only mirror them. Screens build from the kit
+// (ui/components/kit.slint) and Theme tokens (Claude 11-10 cookbook note).
 import "fonts/Inter-Regular.ttf";  // weight 400 (caption)
 import "fonts/Inter-Medium.ttf";   // weight 500 (body)
 import "fonts/Inter-SemiBold.ttf"; // weight 600 (title)
 import "fonts/Inter-Bold.ttf";     // weight 700 (amount)
 import { Theme } from "theme.slint"; // bindings reach the tokens by name…
 export { Theme } from "theme.slint"; // …and business logic gets it: app.global::<Theme>()
+import { KitToast } from "components/kit.slint";
+import { LockScreen } from "screens/lock.slint";
+export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
+import { OnboardingCreateScreen } from "screens/onboarding-create.slint";
+import { OnboardingRestoreScreen } from "screens/onboarding-restore.slint";
+import { OnboardingImportScreen } from "screens/onboarding-import.slint";
+import { OnboardingServicesScreen } from "screens/onboarding-services.slint";
+import { HomeScreen } from "screens/home.slint";
+import { ActivityScreen } from "screens/activity.slint";
+import { TxDetailScreen } from "screens/tx-detail.slint";
+import { FuturesScreen } from "screens/futures.slint";
+import { SendScreen } from "screens/send.slint";
+import { SendReviewScreen } from "screens/send-review.slint";
+import { SendReviewFutureScreen } from "screens/send-review-future.slint";
+import { AssetsScreen } from "screens/assets.slint";
+import { AssetDetailScreen } from "screens/asset-detail.slint";
+import { ReceiveScreen } from "screens/receive.slint";
+import { AddressBookScreen } from "screens/address-book.slint";
+import { SettingsScreen } from "screens/settings.slint";
+import { SettingsNetworkScreen } from "screens/settings-network.slint";
+import { SettingsSecurityScreen } from "screens/settings-security.slint";
+import { AboutScreen } from "screens/about.slint";
+
+/// The router's view state (the VM writes; Escape fires `escape`).
+/// `route` IS the `Screen` discriminant (src/vm/router.rs — keep the two in sync;
+/// the registry order is src/shots/mod.rs, lock first).
+export global Router {
+    in-out property<int> route: 1; // Screen::OnboardingCreate
+    in-out property<bool> can-go-back: false;
+    // Fired when Escape reaches the app scope (pattern 15: the KeyBinding fires
+    // whenever the key bubble reaches the scope, children included).
+    callback escape;
+}
+
+/// The toast queue's event surface (the VM owns the queue — src/vm/mod.rs).
+export global Toasts {
+    // Fired when the on-screen toast dismisses itself (the KitToast timer runs
+    // out) so the VM can advance the queue.
+    callback dismissed;
+}
+
+/// The auto-lock idle tick (one per Theme.m-normal). The VM compares
+/// last-activity against gui.toml's `auto_lock_minutes` (decision 3) and calls
+/// `Core::lock` when the wallet is unlocked and idle past the limit.
+export global AutoLock {
+    callback tick;
+}
 
 export component App inherits Window {
     title: "Raptor Lite";
@@ -14,11 +65,85 @@ export component App inherits Window {
     min-height: Theme.min-height;
     background: Theme.bg;
     default-font-family: "Inter";
+    // Initial window focus (pattern 15): lands on the router scope at show;
+    // screens' own `forward-focus` (e.g. the lock field) then pull it where
+    // the VM points (`focus-lock-field()`).
+    forward-focus: scope;
 
-    // Content area: a plain Rectangle child covers the whole window by default (geometry
-    // defaults). Transparent, so the window's Theme.bg shows until P5-A1-2 fills it with the
-    // router's screens; keep it empty here.
-    Rectangle {
-        background: transparent;
+    // Test mirrors (PLAN §7): read the app state through out properties.
+    out property<int> route-mirror: Router.route;
+    out property<bool> can-go-back-mirror: Router.can-go-back;
+    out property<bool> toast-visible: toast.shown;
+    out property<string> toast-message: toast.current-message;
+    out property<bool> lock-field-focused: lock-screen.field-focused;
+
+    // Non-sticky toasts dwell 20 ticks × Theme.m-normal (200 ms) = 4 s
+    // (decision 2); a sticky toast runs on i32::MAX ticks (never self-dismisses
+    // — only Escape or a newer toast clears it).
+    in property<int> toast-ticks: 20;
+
+    // Public functions: the Rust entry points into the UI (pattern 13's note —
+    // globals cover data, public functions cover focus/show/hide).
+    public function toast-show(message: string) { toast.show-toast(message); }
+    public function toast-hide() { toast.shown = false; }
+    public function focus-lock-field() { lock-screen.focus-field(); }
+    public function focus-lock-unlock() { lock-screen.focus-unlock(); }
+
+    // The router: every screen lives here; exactly one is visible. Each screen
+    // card later edits only its own two files (ui/screens/<name>.slint +
+    // src/vm/<name>.rs) — the router never conflicts between parallel lanes.
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        // Escape goes back (decision 1): the VM pops the stack; at the root it
+        // dismisses the on-screen toast; on the lock screen it does nothing
+        // (the lock screen has no back — a correct unlock is the only way out).
+        KeyBinding {
+            keys: @keys(Escape);
+            activated => { Router.escape(); }
+        }
+
+        lock-screen := LockScreen { visible: Router.route == 0; width: parent.width; height: parent.height; }
+        onboarding-create-screen := OnboardingCreateScreen { visible: Router.route == 1; width: parent.width; height: parent.height; }
+        onboarding-restore-screen := OnboardingRestoreScreen { visible: Router.route == 2; width: parent.width; height: parent.height; }
+        onboarding-import-screen := OnboardingImportScreen { visible: Router.route == 3; width: parent.width; height: parent.height; }
+        onboarding-services-screen := OnboardingServicesScreen { visible: Router.route == 4; width: parent.width; height: parent.height; }
+        home-screen := HomeScreen { visible: Router.route == 5; width: parent.width; height: parent.height; }
+        activity-screen := ActivityScreen { visible: Router.route == 6; width: parent.width; height: parent.height; }
+        tx-detail-screen := TxDetailScreen { visible: Router.route == 7; width: parent.width; height: parent.height; }
+        futures-screen := FuturesScreen { visible: Router.route == 8; width: parent.width; height: parent.height; }
+        send-screen := SendScreen { visible: Router.route == 9; width: parent.width; height: parent.height; }
+        send-review-screen := SendReviewScreen { visible: Router.route == 10; width: parent.width; height: parent.height; }
+        send-review-future-screen := SendReviewFutureScreen { visible: Router.route == 11; width: parent.width; height: parent.height; }
+        assets-screen := AssetsScreen { visible: Router.route == 12; width: parent.width; height: parent.height; }
+        asset-detail-screen := AssetDetailScreen { visible: Router.route == 13; width: parent.width; height: parent.height; }
+        receive-screen := ReceiveScreen { visible: Router.route == 14; width: parent.width; height: parent.height; }
+        address-book-screen := AddressBookScreen { visible: Router.route == 15; width: parent.width; height: parent.height; }
+        settings-screen := SettingsScreen { visible: Router.route == 16; width: parent.width; height: parent.height; }
+        settings-network-screen := SettingsNetworkScreen { visible: Router.route == 17; width: parent.width; height: parent.height; }
+        settings-security-screen := SettingsSecurityScreen { visible: Router.route == 18; width: parent.width; height: parent.height; }
+        about-screen := AboutScreen { visible: Router.route == 19; width: parent.width; height: parent.height; }
+    }
+
+    // The toast overlay floats above the screens (the kit chip is centred and
+    // sized to its message; the root is invisible — toast.slint).
+    toast := KitToast {
+        width: parent.width;
+        height: parent.height;
+        dismiss-after-ticks: root.toast-ticks;
+        dismissed => {
+            Toasts.dismissed();
+        }
+    }
+
+    // The auto-lock idle tick (decision 3). Under the testing backends the
+    // timer fires through mock_elapsed_time; the VM's check is a no-op unless
+    // the wallet is unlocked and idle past the limit.
+    Timer {
+        interval: Theme.m-normal;
+        running: true;
+        triggered => { AutoLock.tick(); }
     }
 }
