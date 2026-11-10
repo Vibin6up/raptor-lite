@@ -1,0 +1,13 @@
+# P5-A1-1 — app threading: LiveDriver off the Slint thread, CoreHandle, throttled events, gui.toml
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/events.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/lib.rs
+crates/rl-gui/tests/core_handle.rs
+crates/rl-gui/tests/config.rs
+crates/rl-gui/Cargo.toml
+# rl-gui gains rl-core/tokio/toml dependency edges → the lock records them
+Cargo.lock
+RETRY-NOTES-P5-A1-1.md
+.cards/P5-A1-1.owns

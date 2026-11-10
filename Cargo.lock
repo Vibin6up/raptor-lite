@@ -5629,8 +5629,12 @@ dependencies = [
  "i-slint-backend-testing",
  "image",
  "png",
+ "rl-core",
  "slint",
  "slint-build",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

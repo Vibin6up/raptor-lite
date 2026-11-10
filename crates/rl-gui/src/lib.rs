@@ -28,5 +28,12 @@ pub use generated::*;
 
 /// Clipboard abstraction (pattern 25): screens copy through this trait, tests use a fake.
 pub mod clipboard;
+/// `gui.toml` (PLAN §4.6): loaded in `main` before the driver starts.
+pub mod config;
+/// Every `Core` call on the runtime, panics caught, results via
+/// `invoke_from_event_loop` (PLAN §7.4).
+pub mod core_handle;
+/// Event coalescing (≤ 10 flushes/s; Warning and TxChanged never collapsed).
+pub mod events;
 /// PNG decoding into Slint pixel buffers (pattern 18), run off the UI thread.
 pub mod pixels;

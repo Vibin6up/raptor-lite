@@ -7,6 +7,17 @@ description = "raptor-lite GUI: Slint views + Rust view-models (PLAN §4.2, §7)
 
 [dependencies]
 slint = { workspace = true }
+# P5-A1-1: the app threading layer — `LiveDriver` + `Core` behind the
+# §4.3 boundary (rl-gui depends only on rl-core among workspace crates).
+rl-core = { path = "../rl-core", version = "0.0.0" }
+# A small multi-threaded tokio runtime drives `Core`'s async methods (PLAN §4.5);
+# the event pump polls the broadcast receiver on its own current-thread runtime.
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+# gui.toml (PLAN §4.6 `<data>/gui.toml`); already in the lock through Slint.
+toml = { workspace = true }
+# The handle's panic path is a `tracing::error!` (decision 2); the pump logs
+# lagged receivers the same way.
+tracing = { workspace = true }
 # P5 S0 (Michael's sign-off 14, 11-07): ui-shots PNG encoding. `png` is already in
 # Cargo.lock through Slint, so adding it to rl-gui adds no new lock entry (P5-T2).
 png = { workspace = true }
