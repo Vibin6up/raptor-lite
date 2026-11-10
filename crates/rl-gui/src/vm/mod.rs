@@ -33,10 +33,10 @@ pub mod tx_detail;
 use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
-use rl_core::api::{CoreError, CoreWarning, SecretString, WalletInfo};
+use rl_core::api::{CoreConfig, CoreError, CoreWarning, SecretString, WalletInfo, WordError};
 use slint::ComponentHandle;
 use slint::SharedString;
 
@@ -44,8 +44,8 @@ use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
-    App, AutoLock, Lock as LockGlobal, Onboarding as OnboardingGlobal, Router as RouterGlobal,
-    Toasts,
+    App, AutoLock, Lock as LockGlobal, Onboarding as OnboardingGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal, Router as RouterGlobal, Toasts,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -183,6 +183,15 @@ pub enum VmResult {
     Lock,
     /// The outcome of `Core::create_wallet` (the onboarding create screen).
     Create(Result<WalletInfo, CoreError>),
+    /// A `Core::check_words` result: the generation it belongs to + the
+    /// check outcome (the onboarding restore screen).
+    CheckWords(u32, Result<Result<(), WordError>, CoreError>),
+    /// A Fast restore's `CoreHandle::restart` finished (the restore request
+    /// waits for this before hitting `Core::restore_wallet`).
+    RestartDone(u64),
+    /// The outcome of `Core::restore_wallet` (the onboarding restore
+    /// screen).
+    Restore(Result<WalletInfo, CoreError>),
 }
 
 impl fmt::Debug for VmResult {
@@ -194,6 +203,10 @@ impl fmt::Debug for VmResult {
             Self::Lock => f.write_str("Lock"),
             Self::Create(Ok(_info)) => f.write_str("Create(Ok(WalletInfo{redacted}))"),
             Self::Create(Err(e)) => write!(f, "Create(Err({e:?}))"),
+            Self::CheckWords(_, res) => write!(f, "CheckWords({res:?})"),
+            Self::RestartDone(_) => f.write_str("RestartDone"),
+            Self::Restore(Ok(_info)) => f.write_str("Restore(Ok(WalletInfo{redacted}))"),
+            Self::Restore(Err(e)) => write!(f, "Restore(Err({e:?}))"),
         }
     }
 }
@@ -209,6 +222,17 @@ pub struct AppVm {
     lock: lock::LockVm,
     /// The onboarding create flow (P5-A2-1: name+password → words → verify).
     onboarding_create: onboarding_create::OnboardingCreateVm,
+    /// The onboarding restore flow (P5-A2-2: words/passphrase, birthday,
+    /// Private vs Fast, cancel).
+    onboarding_restore: onboarding_restore::OnboardingRestoreVm,
+    /// The startup `CoreConfig` (main hands it over): the base for a Fast
+    /// restore restart — Electrum on + the gui.toml servers (decision 2).
+    base_config: Option<CoreConfig>,
+    /// A Fast restore waiting for its restart to land: `(seq, request)`.
+    /// `None` once the restore itself is fired (or the restart failed).
+    pending_restore: Option<(u64, onboarding_restore::RestoreRequest)>,
+    /// Monotonic restore sequence (stale `RestartDone`s are dropped).
+    restore_seq: u64,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -248,6 +272,10 @@ impl AppVm {
             toasts: ToastQueue::new(),
             lock: lock::LockVm::new(),
             onboarding_create: onboarding_create::OnboardingCreateVm::new(),
+            onboarding_restore: onboarding_restore::OnboardingRestoreVm::new(),
+            base_config: None,
+            pending_restore: None,
+            restore_seq: 0,
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -329,6 +357,11 @@ impl AppVm {
     pub fn handle_flush(&mut self, flush: &UiFlush) {
         for w in &flush.warnings {
             self.push_toast(warning_toast(w));
+        }
+        // The restore screen's progress line (PLAN §7.2 decision 2): a
+        // `Sync` event drives "Restoring… <phase>" while a restore runs.
+        if let Some(sync) = &flush.sync {
+            self.onboarding_restore.sync_phase(sync.phase);
         }
     }
 
@@ -433,6 +466,177 @@ impl AppVm {
         }
     }
 
+    /// The startup config handed over by main: the base for a Fast restore
+    /// restart (P5-A2-2 decision 2 — Electrum on, gui.toml servers).
+    pub fn set_base_config(&mut self, cfg: CoreConfig) {
+        self.base_config = Some(cfg);
+    }
+
+    /// The Fast-restart config: the startup config with the Electrum fast
+    /// path on ("Fast" is the verified-Electrum fast restore, PLAN §7.2;
+    /// the server list rides along with the base, from gui.toml).
+    #[must_use]
+    pub fn fast_restore_config(base: &CoreConfig) -> CoreConfig {
+        let mut cfg = base.clone();
+        cfg.electrum_enabled = true;
+        cfg
+    }
+
+    /// The words field was edited (wire): the VM mirrors the text
+    /// (closed lane: `SecretString`) and, once the phrase holds exactly the
+    /// selected count, a `Core::check_words` is fired — the only word
+    /// oracle (PLAN §7.2 decision 1).
+    pub fn words_edited(&mut self, text: &str) {
+        self.note_activity();
+        self.onboarding_restore.words_edited(text);
+        self.fire_check();
+    }
+
+    /// The 12/24 toggle fired: re-evaluate the counter, then a check when
+    /// the phrase is complete at the new count.
+    pub fn word_count_selected(&mut self, n: i32) {
+        self.note_activity();
+        self.onboarding_restore.word_count_selected(n);
+        self.fire_check();
+    }
+
+    /// A birthday month was picked (0 = "I don't know").
+    pub fn birthday_selected(&mut self, sel: i32) {
+        self.note_activity();
+        self.onboarding_restore.birthday_selected(sel);
+        self.sync_all();
+    }
+
+    /// The Private/Fast toggle fired (0 = Private, 1 = Fast).
+    pub fn mode_selected(&mut self, m: i32) {
+        self.note_activity();
+        self.onboarding_restore.mode_selected(m);
+        self.sync_all();
+    }
+
+    /// Fire a `Core::check_words` when the VM says the phrase is ready; the
+    /// result lands in [`AppVm::pump_results`] tagged with its generation.
+    fn fire_check(&mut self) {
+        let Some(check_gen) = self.onboarding_restore.begin_check() else {
+            self.sync_all();
+            return;
+        };
+        let words = self.onboarding_restore.words_snapshot();
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.check_words(&words)),
+                    move |res| {
+                        let _ = tx.send(VmResult::CheckWords(check_gen, res));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::CheckWords(check_gen, Err(CoreError::NotStarted)));
+            }
+        }
+        self.sync_all();
+    }
+
+    /// The "Restore wallet" button fired (or Return on the form): validate
+    /// the form through the VM, then — Private keeps the running Core and
+    /// restores in place; Fast restarts the Core first (Electrum on + the
+    /// gui.toml servers) and restores once the restart lands (decision 2).
+    pub fn request_restore(&mut self) {
+        self.note_activity();
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let name = o.get_name().to_string();
+        let password = o.get_password().to_string();
+        let confirm = o.get_confirm_password().to_string();
+        let passphrase = o.get_passphrase().to_string();
+        let Some(req) =
+            self.onboarding_restore
+                .begin_restore(&name, &password, &confirm, &passphrase)
+        else {
+            // Invalid input: the field errors show; the typed values stay
+            // so the user can fix them.
+            self.sync_all();
+            return;
+        };
+        // In flight: the password fields clear (the VM's SecretStrings hold
+        // them for the flight — P5-A2-1 decision 2). The words and
+        // passphrase stay on the (now hidden) form and clear on the
+        // result.
+        o.set_password(SharedString::new());
+        o.set_confirm_password(SharedString::new());
+        let fast = req.fast;
+        self.sync_all();
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                if fast {
+                    let Some(base) = self.base_config.clone() else {
+                        // No startup config (only possible outside main):
+                        // degrade to a Private restore of the running Core.
+                        tracing::warn!("restore: no base config — using Private");
+                        let wallet = req.into_wallet();
+                        h.call(
+                            move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                            move |res| {
+                                let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                            },
+                        );
+                        return;
+                    };
+                    self.restore_seq += 1;
+                    let seq = self.restore_seq;
+                    self.pending_restore = Some((seq, req));
+                    let cfg = Self::fast_restore_config(&base);
+                    h.restart(cfg, move |res| match res {
+                        Ok(()) => {
+                            let _ = tx.send(VmResult::RestartDone(seq));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(VmResult::Restore(Err(e)));
+                        }
+                    });
+                } else {
+                    let wallet = req.into_wallet();
+                    h.call(
+                        move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                        move |res| {
+                            let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                        },
+                    );
+                }
+            }
+            None => {
+                let _ = tx.send(VmResult::Restore(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// The "Cancel" button fired while restoring (decision 2): the scan
+    /// stops through the driver's stop flag (P5-A0-3) and the form comes
+    /// back — everything typed stays.
+    pub fn cancel_restore(&mut self) {
+        self.note_activity();
+        if self.onboarding_restore.cancel_restore() {
+            if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            self.sync_all();
+        }
+    }
+
+    /// The restore flow finished (success): the route goes Home and the
+    /// restored wallet counts as unlocked (already unlocked in Core — the
+    /// same shape as the create flow's end).
+    pub fn finish_restore(&mut self) {
+        // The restored wallet is already unlocked in Core: mirror it in the
+        // lock VM (its only public transition is the unlock result shape).
+        let _ = self.lock.apply_unlock(Ok(()));
+        self.router.navigate(Screen::Home);
+    }
+
     /// The onboarding create flow finished (verify complete): the route goes
     /// Home (decision 1), the created wallet counts as unlocked (so auto-lock
     /// watches it) and the create VM resets — every secret field clears
@@ -484,6 +688,65 @@ impl AppVm {
                     o.set_password(SharedString::new());
                     o.set_confirm_password(SharedString::new());
                     let _ = self.onboarding_create.apply_create(res);
+                }
+                VmResult::CheckWords(check_gen, res) => {
+                    match res {
+                        Ok(inner) => {
+                            self.onboarding_restore.apply_check_words(check_gen, inner);
+                        }
+                        // Command-thread failure: leave the phrase
+                        // unchecked (the counter keeps "checking…"); the
+                        // next edit re-checks.
+                        Err(e) => {
+                            tracing::error!("check_words transport: {e:?}");
+                            self.onboarding_restore.abort_check(check_gen);
+                        }
+                    }
+                }
+                VmResult::RestartDone(seq) => {
+                    // The Fast restart landed: fire the restore itself —
+                    // unless a newer request (or a cancel) superseded it.
+                    let Some((pseq, req)) = self.pending_restore.take() else {
+                        continue;
+                    };
+                    if pseq != seq || !self.onboarding_restore.restore_in_flight() {
+                        continue;
+                    }
+                    let tx = self.results_tx.clone();
+                    match &self.handle {
+                        Some(h) => {
+                            let h = h.clone();
+                            let wallet = req.into_wallet();
+                            h.call(
+                                move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                                move |res| {
+                                    let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                                },
+                            );
+                        }
+                        None => {
+                            let _ = tx.send(VmResult::Restore(Err(CoreError::NotStarted)));
+                        }
+                    }
+                }
+                VmResult::Restore(res) => {
+                    // A restart failure leaves the request pending; take it
+                    // either way so its SecretStrings drop.
+                    self.pending_restore = None;
+                    // The typed password/confirm clear in BOTH outcomes (the
+                    // VM's SecretStrings clear inside apply_restore); on
+                    // success the words and passphrase fields clear too —
+                    // the form is going Home and its values would otherwise
+                    // linger in the global.
+                    let o = self.app.global::<OnboardingRestoreGlobal>();
+                    o.set_password(SharedString::new());
+                    o.set_confirm_password(SharedString::new());
+                    let ok = self.onboarding_restore.apply_restore(res);
+                    if ok {
+                        o.set_words(SharedString::new());
+                        o.set_passphrase(SharedString::new());
+                        self.finish_restore();
+                    }
                 }
             }
         }
@@ -559,6 +822,19 @@ impl AppVm {
         &mut self.onboarding_create
     }
 
+    /// The onboarding restore VM (P5-A2-2; the UI test asserts its state and
+    /// Debug redaction through this).
+    #[must_use]
+    pub fn onboarding_restore(&self) -> &onboarding_restore::OnboardingRestoreVm {
+        &self.onboarding_restore
+    }
+
+    /// The onboarding restore VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn onboarding_restore_mut(&mut self) -> &mut onboarding_restore::OnboardingRestoreVm {
+        &mut self.onboarding_restore
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast).
     fn sync_all(&self) {
         self.app
@@ -600,6 +876,38 @@ impl AppVm {
         o.set_words_show_left(oc.words_show_left());
         o.set_leave_ask(oc.leave_ask());
         o.set_created(oc.created());
+        // Onboarding restore (P5-A2-2): step + line state. As with create,
+        // the name / password / confirm / words / passphrase fields are the
+        // USER's input — never written back here (stomping a half-typed
+        // value); they clear only through explicit paths (submit, the
+        // restore result).
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let or_ = &self.onboarding_restore;
+        o.set_step(match or_.step() {
+            onboarding_restore::Step::Form => 0,
+            onboarding_restore::Step::Restoring => 1,
+            onboarding_restore::Step::Done => 2,
+        });
+        o.set_name_error(or_.name_error().into());
+        o.set_password_error(or_.password_error().into());
+        o.set_confirm_error(or_.confirm_error().into());
+        o.set_word_error(or_.word_error().into());
+        o.set_word_counter(or_.word_counter().into());
+        o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
+        o.set_birthday_sel(or_.birthday_sel());
+        let months: Vec<SharedString> = onboarding_restore::month_labels()
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        o.set_months(slint::ModelRc::from(months.as_slice()));
+        o.set_mode_sel(match or_.mode() {
+            onboarding_restore::Mode::Private => 0,
+            onboarding_restore::Mode::Fast => 1,
+        });
+        o.set_restore_in_flight(or_.restore_in_flight());
+        o.set_error(or_.error().into());
+        o.set_progress(or_.progress().into());
+        o.set_created(or_.created());
         self.sync_toast();
     }
 
@@ -698,6 +1006,40 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             });
         },
     );
+
+    // Onboarding restore (P5-A2-2): the form actions. Each callback syncs
+    // after the VM mutates, so the globals follow in the same tick.
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_words_edited(move |t: SharedString| {
+            with_vm(&v, |vm| vm.words_edited(t.as_str()));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_count_selected(move |n: i32| {
+            with_vm(&v, |vm| vm.word_count_selected(n));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_birthday_selected(move |sel: i32| {
+            with_vm(&v, |vm| vm.birthday_selected(sel));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_mode_selected(move |m: i32| {
+            with_vm(&v, |vm| vm.mode_selected(m));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_restore_requested(move || {
+            with_vm(&v, |vm| vm.request_restore());
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_restore());
+        });
+
     let v = vm.clone();
     app.global::<OnboardingGlobal>()
         .on_dismiss_leave_ask(move || {

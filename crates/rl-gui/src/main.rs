@@ -46,8 +46,12 @@ fn run() -> Result<(), String> {
 
     // Start the live side (frozen `LiveDriver::start`) OUTSIDE any tokio
     // runtime, exactly as the CLI always did (PLAN §4.5).
+    // The startup config doubles as the base for the restore screen's
+    // Fast-mode restart (P5-A2-2 decision 2): Electrum on + the gui.toml
+    // servers, same values the Core started with.
+    let base_core_cfg = cfg.to_core_config();
     let (core, driver) =
-        LiveDriver::start(cfg.to_core_config(), None).map_err(|e| format!("start failed: {e}"))?;
+        LiveDriver::start(base_core_cfg.clone(), None).map_err(|e| format!("start failed: {e}"))?;
     driver.spawn_startup();
     driver.spawn_pump(Duration::from_secs(5));
 
@@ -71,6 +75,7 @@ fn run() -> Result<(), String> {
     {
         let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
         v.start();
+        v.set_base_config(base_core_cfg);
     }
     vm::wire(&app, &app_vm);
 

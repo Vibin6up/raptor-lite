@@ -23,6 +23,7 @@
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -229,6 +230,18 @@ impl CoreHandle {
                 "failed to spawn the core-restart thread: {e}"
             ))));
         }
+    }
+
+    /// The driver's cancel flag (P5-A0-3): setting it makes the startup and
+    /// scan loops abort a running restore scan (the onboarding Cancel
+    /// button, PLAN §7.2). `None` once the driver is stopped.
+    pub fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.inner
+            .driver
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|d| d.stop_flag())
     }
 
     /// Stop (PLAN §4.5): take the `Core` and the driver, drain the command

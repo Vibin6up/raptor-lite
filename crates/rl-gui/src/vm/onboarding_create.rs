@@ -133,8 +133,8 @@ pub struct OnboardingCreateVm {
 
 /// The user-facing name error, mirroring Core's `validate_wallet_name`
 /// (crates/rl-core/src/wallet_runtime.rs:891): 1–64 chars, no leading '.',
-/// no '/', '\\' or NUL.
-fn name_error_for(name: &str) -> Option<&'static str> {
+/// no '/', '\\' or NUL. Shared with the restore screen (P5-A2-2).
+pub fn name_error_for(name: &str) -> Option<&'static str> {
     if name.is_empty() {
         Some("Choose a wallet name")
     } else if name.chars().count() > 64 {
