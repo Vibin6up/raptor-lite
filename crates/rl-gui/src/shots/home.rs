@@ -6,46 +6,83 @@
 //! synced pill, three activity rows — Claude 11-10: the shot must show THIS
 //! screen, not the default route), then the same draw procedure as
 //! [`super::lock::render`].
+//!
+//! P5-B1-F1 decision 5: the sample data is driven THROUGH `HomeVm` (the VM
+//! sorts newest-first, caps and formats — the shot matches what the app
+//! renders, including the "Confirmed n" badge label from finding 3).
 
+use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
-/// Populate the `Home` global with sample data (the VM shape: formatted
-/// strings + the rows model — src/vm/home.rs's `sync_to_global` writes the
-/// same properties from a live snapshot).
+/// Populate the `Home` global through the view model (P5-B1-F1 decision 5):
+/// one flush with the balances, the sync progress, the tip and three txs —
+/// `sync_to_global` writes exactly what the app's sync path writes.
 fn sample_home(app: &rl_gui::App) {
-    let g = app.global::<rl_gui::Home>();
-    g.set_available_text(SharedString::from("12.5 RTM"));
-    g.set_fiat_text(SharedString::from("≈ $12.00"));
-    g.set_fiat_visible(true);
-    g.set_pending_text(SharedString::from("0.5 RTM"));
-    g.set_locked_text(SharedString::from("2 RTM"));
-    g.set_sync_text(SharedString::from("Synced · #1,458,817"));
-    g.set_syncing(false);
-    g.set_rows(ModelRc::new(VecModel::from(vec![
-        rl_gui::ActivityRow {
-            badge_status: rl_gui::BadgeStatus::Final,
-            badge_label: SharedString::new(),
-            title: SharedString::from("Raptoreum"),
-            subtitle: SharedString::from("2 min ago"),
-            trailing: SharedString::from("+1.5 RTM"),
-        },
-        rl_gui::ActivityRow {
-            badge_status: rl_gui::BadgeStatus::Confirmed,
-            badge_label: SharedString::new(),
-            title: SharedString::from("Raptoreum"),
-            subtitle: SharedString::from("3 h ago"),
-            trailing: SharedString::from("-0.4 RTM"),
-        },
-        rl_gui::ActivityRow {
-            badge_status: rl_gui::BadgeStatus::Pending,
-            badge_label: SharedString::new(),
-            title: SharedString::from("Raptoreum"),
-            subtitle: SharedString::from("just now"),
-            trailing: SharedString::from("+0.25 RTM"),
-        },
-    ])));
+    use rl_core::api::{Balances, FiatPrice, SyncPhase, SyncProgress, TxStatus, TxSummary};
+    use rl_core::{BlockHash, Txid};
+    use rl_gui::events::{TipInfo, UiFlush};
+    use rl_gui::vm::home::{HomeVm, sync_to_global};
+
+    /// The pinned clock (the subtitles are deterministic against it).
+    const NOW: i64 = 1_700_000_000;
+    /// The pinned tip (the "Confirmed n" reference).
+    const TIP: u32 = 1_458_817;
+
+    let mut vm = HomeVm::default();
+    vm.apply_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::SteadyState,
+            height: TIP,
+            target_height: TIP,
+            peers: 3,
+            eta_secs: None,
+        }),
+        balances: Some(Balances {
+            confirmed_sats: 1_250_000_000,   // 12.5 RTM
+            unconfirmed_sats: 50_000_000,    // 0.5 RTM
+            future_locked_sats: 200_000_000, // 2 RTM
+        }),
+        tip: Some(TipInfo {
+            height: TIP,
+            hash: BlockHash::of(&[1]),
+            chainlocked: true,
+        }),
+        peers: None,
+        warnings: Vec::new(),
+        txs: vec![
+            // Oldest first in the flush — the VM sorts them newest-first.
+            TxSummary {
+                txid: Txid::of(&[3]),
+                height: Some(TIP - 7),
+                timestamp: NOW - 12_000, // "3 h ago"
+                status: TxStatus::Confirmed,
+                net_sats: -40_000_000, // -0.4 RTM
+                label: None,
+            },
+            TxSummary {
+                txid: Txid::of(&[2]),
+                height: Some(TIP - 2),
+                timestamp: NOW - 150, // "2 min ago"
+                status: TxStatus::Final,
+                net_sats: 150_000_000, // +1.5 RTM
+                label: None,
+            },
+            TxSummary {
+                txid: Txid::of(&[1]),
+                height: None,        // unconfirmed
+                timestamp: NOW - 30, // "just now"
+                status: TxStatus::Unconfirmed,
+                net_sats: 25_000_000, // +0.25 RTM
+                label: None,
+            },
+        ],
+    });
+    vm.set_fiat(Some(FiatPrice {
+        price: 0.96,
+        currency: "usd".into(),
+    }));
+    sync_to_global(app, &vm, NOW);
 }
 
 /// Render `Home` at `(width, height)` in `dark` mode.

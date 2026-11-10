@@ -4,11 +4,31 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rl_core::api::{FiatPrice, SyncPhase};
+use rl_core::Txid;
+use rl_core::api::{FiatPrice, FutureLock, SyncPhase};
 use rl_gui::vm::format::{
-    SATS_PER_RTM, amount_string, fiat_line, group_digits, net_amount, relative_time, rtm_amount,
-    sync_percent, sync_text,
+    SATS_PER_RTM, amount_string, countdown, fiat_line, group_digits, net_amount, relative_time,
+    rtm_amount, sync_percent, sync_text,
 };
+
+/// A future-lock fixture for the countdown tests (P5-B1-R finding 2).
+fn lock(
+    maturity: Option<i32>,
+    lock_time: Option<i32>,
+    confirmed_height: Option<u32>,
+    confirmed_time: Option<i64>,
+    spendable: bool,
+) -> FutureLock {
+    FutureLock {
+        txid: Txid::of(&[1]),
+        amount_sats: 100,
+        maturity,
+        lock_time,
+        confirmed_height,
+        confirmed_time,
+        spendable,
+    }
+}
 
 #[test]
 fn amounts_per_decision_4() {
@@ -140,4 +160,77 @@ fn fiat_lines_per_decision_1() {
         ),
         "≈ $0.00"
     );
+}
+
+// ── countdown (P5-B1-R finding 2: mirror the ledger's future_mature) ─────────
+
+#[test]
+fn countdown_blocks_only() {
+    // confirmed 100, maturity 10, tip 105 → 5 blocks left.
+    let l = lock(Some(10), None, Some(100), Some(1_700_000_000), false);
+    assert_eq!(countdown(&l, Some(105), 1_700_001_000), "in 5 blocks");
+    // Tip past maturity but the flag says no: clamped at zero, not negative.
+    assert_eq!(countdown(&l, Some(150), 1_700_001_000), "in 0 blocks");
+    // No tip seen yet: the block trigger is off (mirrors future_mature).
+    assert_eq!(countdown(&l, None, 1_700_001_000), "Locked");
+}
+
+#[test]
+fn countdown_time_only() {
+    // lock_time 7200, confirmed at 1_700_000_000, now 1800 s later → 5400 s.
+    let l = lock(None, Some(7200), Some(100), Some(1_700_000_000), false);
+    assert_eq!(countdown(&l, Some(105), 1_700_001_800), "in 1 h 30 min");
+    // Elapsed past the lock time (flag still no): clamped at zero.
+    assert_eq!(countdown(&l, Some(105), 1_700_009_000), "in 0 s");
+}
+
+#[test]
+fn countdown_both_triggers_whichever_first() {
+    // maturity 10 from confirmed 100; lock_time 7200 from confirmed 1 h ago.
+    // At tip 105: 5 blocks vs 5400 s (45 block-equivalents) → the block
+    // countdown wins (the time trigger is far away).
+    let l = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), false);
+    assert_eq!(countdown(&l, Some(105), 1_700_001_800), "in 5 blocks");
+    // At tip 109: 1 block vs 5400 s → the block countdown.
+    assert_eq!(countdown(&l, Some(109), 1_700_001_800), "in 1 blocks");
+    // Time first: 5 blocks left vs 70 s left (70/120 < 5) → the seconds
+    // countdown (70 s humanises to minutes).
+    let l2 = lock(Some(10), Some(90), Some(100), Some(1_700_000_000), false);
+    assert_eq!(countdown(&l2, Some(105), 1_700_000_020), "in 1 min");
+}
+
+#[test]
+fn countdown_confirmed_time_none_disables_the_time_trigger() {
+    // The blocker: the header time AND the stored time may both be absent
+    // (rl-wallet/src/ledger/mod.rs:836). The ledger's future_mature never
+    // fires the time trigger then — the countdown must not either (it would
+    // compute against the epoch and read "in 0 s" for a permanently locked
+    // coin).
+    // Time-only lock, unknown confirmation time → the waiting state.
+    let time_only = lock(None, Some(7200), Some(100), None, false);
+    assert_eq!(
+        countdown(&time_only, Some(105), 1_700_001_000),
+        "waiting for confirmation time",
+        "never 'in 0 s' against the epoch"
+    );
+    // Both triggers, unknown confirmation time → the block countdown.
+    let both = lock(Some(10), Some(7200), Some(100), None, false);
+    assert_eq!(countdown(&both, Some(105), 1_700_001_000), "in 5 blocks");
+    // Unconfirmed (no confirming block at all) still waits on confirmation.
+    let unconfirmed = lock(Some(10), Some(7200), None, None, false);
+    assert_eq!(
+        countdown(&unconfirmed, Some(105), 1_700_001_000),
+        "waiting for confirmation"
+    );
+}
+
+#[test]
+fn countdown_already_mature_is_the_flag() {
+    // Both triggers long elapsed — Core's flag decides "Spendable"; the
+    // countdown never recomputes maturity.
+    let l = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), true);
+    assert_eq!(countdown(&l, Some(200), 1_800_000_000), "Spendable");
+    // Flag no, triggers elapsed: clamped zeros, not "Spendable".
+    let l2 = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), false);
+    assert_eq!(countdown(&l2, Some(200), 1_800_000_000), "in 0 blocks");
 }

@@ -20,6 +20,7 @@ use crate::vm::router::Screen;
 use crate::{ActivityRow, App, BadgeStatus, Home as HomeGlobal};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use super::activity::ActivityVm;
 use super::format;
 
 /// How many recent-activity rows the home shows (decision 3).
@@ -68,6 +69,9 @@ pub struct HomeVm {
     /// The last `fiat_price` result (`None` = the fiat line stays hidden —
     /// decision 1).
     fiat: Option<FiatPrice>,
+    /// The last seen tip height (the "Confirmed n" badge reference — P5-B1-R
+    /// finding 3: the Home rows match Activity's badges).
+    tip: Option<u32>,
     /// The recent rows' raw data, sorted (timestamp desc, txid), capped.
     txs: Vec<TxSummary>,
 }
@@ -115,6 +119,9 @@ impl HomeVm {
         if let Some(s) = flush.sync {
             self.sync = Some(s);
         }
+        if let Some(t) = flush.tip {
+            self.tip = Some(t.height);
+        }
         for tx in &flush.txs {
             self.apply_tx(tx);
         }
@@ -143,14 +150,20 @@ impl HomeVm {
     }
 
     /// The recent rows formatted against `now` (Unix seconds — tests pin it;
-    /// the app passes [`unix_now`]).
+    /// the app passes [`unix_now`]). Confirmed rows carry the same
+    /// `"Confirmed n"` badge label as Activity (P5-B1-R finding 3: the tip is
+    /// the reference; [`ActivityVm::confirmations`] is the shared helper).
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
         self.txs
             .iter()
             .map(|t| Row {
                 badge: badge_of(t.status),
-                badge_label: String::new(),
+                badge_label: if t.status == TxStatus::Confirmed {
+                    ActivityVm::confirmations(t.height, self.tip)
+                } else {
+                    String::new()
+                },
                 title: t.label.clone().unwrap_or_else(|| "Raptoreum".to_owned()),
                 subtitle: format::relative_time(t.timestamp, now),
                 trailing: format::net_amount(t.net_sats),

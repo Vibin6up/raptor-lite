@@ -48,19 +48,20 @@ export global Home {
 export component HomeScreen inherits Rectangle {
     background: Theme.bg;
 
-    // One scrollable column: at the minimum window the activity rows do not fit
-    // below the balances, so the whole screen scrolls (Flickable + for, the
-    // cookbook's list pattern).
-    Flickable {
+    // Fixed section on top (header, the balances card, Pending/Locked, the
+    // Send/Receive actions, the section title) + ONE Flickable for the
+    // activity rows (P5-B1-F1 finding 4). The previous single Flickable
+    // constrained the WHOLE column to the viewport: at 480×360 (a supported
+    // size) the layout compressed the Available card below its min-height
+    // (measured 44 px) and clipped the fiat line. Now the card keeps the
+    // height it needs at every size; only the rows section scrolls.
+    VerticalLayout {
         width: parent.width;
         height: parent.height;
-
-        VerticalLayout {
-            width: parent.width;
-            alignment: start;
-            cross-axis-alignment: stretch;
-            padding: Theme.s4;
-            spacing: Theme.s3;
+        alignment: start;
+        cross-axis-alignment: stretch;
+        padding: Theme.s4;
+        spacing: Theme.s3;
 
             // Header: the screen title and the sync pill.
             HorizontalLayout {
@@ -88,7 +89,10 @@ export component HomeScreen inherits Rectangle {
             }
 
             // Available: large; the fiat line is its subtitle (KitCard hides
-            // it when empty — decision 1).
+            // it when empty — decision 1). It sits in the fixed section above
+            // the rows Flickable, so the layout gives it its natural height
+            // at every window size (P5-B1-F1 finding 4: the fiat line no
+            // longer clips at 480×360).
             available := KitCard {
                 title: "Available";
                 subtitle: Home.fiat-text;
@@ -172,63 +176,83 @@ export component HomeScreen inherits Rectangle {
                 accessible-label: "Recent activity";
             }
 
-            // Empty state (decision 3): no wallet or no rows → this line, never an error.
-            if Home.rows.length == 0: Text {
-                text: "No activity yet";
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "No activity yet";
-            }
+            // Rows section: the rows inside ONE Flickable — its column carries
+            // the explicit content height (rows × row-height + spacing), so
+            // when the rows do not fit (the minimum window) the Flickable
+            // scrolls instead of the layout compressing something: 1.18.1
+            // sizes a Flickable child to the viewport unless the child is
+            // explicitly taller (which is what squashed the card before).
+            rows-flick := Flickable {
+                vertical-stretch: 1;
 
-            // The five newest rows (the VM keeps them sorted and capped — decision 3).
-            for row in Home.rows: Rectangle {
-                height: Theme.s8;
-                background: Theme.surface;
-                border-radius: Theme.r-md;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: row.title + " " + row.subtitle + " " + row.trailing;
-
-                HorizontalLayout {
+                rows-col := VerticalLayout {
                     width: parent.width;
-                    height: parent.height;
-                    padding-left: Theme.s3;
-                    padding-right: Theme.s3;
+                    cross-axis-alignment: stretch;
                     spacing: Theme.s3;
+                    height: Home.rows.length > 0
+                        ? Home.rows.length * Theme.s8 + (Home.rows.length - 1) * Theme.s3
+                        : Theme.s4 * 2;
 
-                    badge := KitBadge {
-                        badge-status: row.badge-status;
-                        label: row.badge-label;
-                    }
-
-                    titles := VerticalLayout {
-                        spacing: Theme.s1;
-                        alignment: center;
-                        horizontal-stretch: 1;
-
-                        Text {
-                            text: row.title;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 500;
-                        }
-
-                        Text {
-                            text: row.subtitle;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            font-weight: 400;
-                        }
-                    }
-
-                    Text {
-                        text: row.trailing;
-                        color: Theme.accent-text;
+                    // Empty state (decision 3): no wallet or no rows → this
+                    // line, never an error.
+                    if Home.rows.length == 0: Text {
+                        text: "No activity yet";
+                        color: Theme.muted;
                         font-size: Theme.t-body;
-                        font-weight: 600;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "No activity yet";
+                    }
+
+                    // The five newest rows (the VM keeps them sorted and
+                    // capped — decision 3).
+                    for row in Home.rows: Rectangle {
+                        height: Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: row.title + " " + row.subtitle + " " + row.trailing;
+
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s3;
+
+                            badge := KitBadge {
+                                badge-status: row.badge-status;
+                                label: row.badge-label;
+                            }
+
+                            titles := VerticalLayout {
+                                spacing: Theme.s1;
+                                alignment: center;
+                                horizontal-stretch: 1;
+
+                                Text {
+                                    text: row.title;
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    font-weight: 500;
+                                }
+
+                                Text {
+                                    text: row.subtitle;
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                    font-weight: 400;
+                                }
+                            }
+
+                            Text {
+                                text: row.trailing;
+                                color: Theme.accent-text;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                            }
+                        }
                     }
                 }
             }
         }
     }
-}

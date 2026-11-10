@@ -194,6 +194,37 @@ fn home_recent_rows_refresh_on_tx_changed() {
 }
 
 #[test]
+fn home_confirmed_rows_carry_the_confirmation_count() {
+    // P5-B1-R finding 3: the Home rows show "Confirmed n" like Activity —
+    // the tip is the reference (snapshot_to_flush carries it), and the label
+    // is ActivityVm::confirmations (tip − height + 1).
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&snapshot_to_flush(fake_snapshot(Balances::default())));
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![
+            tx(6, 600, TxStatus::Confirmed, -500_000_000),
+            tx(3, 300, TxStatus::Unconfirmed, 250_000_000),
+        ],
+        ..Default::default()
+    });
+    let rows = home().get_rows();
+    assert_eq!(rows.row_count(), 2);
+    // Confirmed, height 106, tip 1_458_817 → the count is 1_458_712
+    // ("Confirmed 1458712" — the badge word comes from the status).
+    assert_eq!(
+        rows.row_data(0).expect("row 0").badge_label.as_str(),
+        "1458712",
+        "the Confirmed badge carries its count, like Activity"
+    );
+    // Unconfirmed rows never carry a count.
+    assert_eq!(rows.row_data(1).expect("row 1").badge_label.as_str(), "");
+}
+
+#[test]
 fn home_send_receive_navigate() {
     let (app, vm) = app_on_home();
 

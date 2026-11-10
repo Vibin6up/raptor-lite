@@ -243,6 +243,13 @@ pub fn humanize_secs(secs: i64) -> String {
 /// confirmed + lockTime, **whichever comes first**, blocks estimated at 120 s.
 /// `"Spendable"` is Core's flag, never recomputed; before confirmation the row
 /// shows `"waiting for confirmation"`; both triggers disabled shows `"Locked"`.
+///
+/// The time trigger mirrors the ledger's `future_mature`
+/// (rl-wallet/src/ledger/mod.rs): it fires only while `confirmed_time` is
+/// known — when it is `None` (the header time and the stored time may both be
+/// absent) the trigger stays OFF and the row shows the block countdown (if
+/// it has one) or `"waiting for confirmation time"`, never a countdown
+/// computed against the epoch (`"in 0 s"` for a lock the ledger keeps locked).
 #[must_use]
 pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String {
     if lock.spendable {
@@ -260,10 +267,14 @@ pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String
             i64::from(maturity) - (i64::from(tip) - i64::from(confirmed_height)),
         ));
     }
-    // The lock-time trigger counts seconds from the confirming block's time.
+    // The lock-time trigger counts seconds from the confirming block's time —
+    // only when that time is known (see the doc: it mirrors `future_mature`).
     let mut best_secs: Option<i64> = None;
-    if let Some(lock_time) = lock.lock_time.filter(|l| *l >= 0) {
-        let since = now.saturating_sub(lock.confirmed_time.map(|t| t.max(0)).unwrap_or(0));
+    let time_waiting = lock.lock_time.is_some_and(|t| t >= 0) && lock.confirmed_time.is_none();
+    if let Some(lock_time) = lock.lock_time.filter(|l| *l >= 0)
+        && let Some(confirmed_time) = lock.confirmed_time
+    {
+        let since = now.saturating_sub(confirmed_time.max(0));
         best_secs = Some(clamp_zero(i64::from(lock_time) - since));
     }
     // Whichever comes first: the time trigger converted at 120 s per block.
@@ -285,6 +296,7 @@ pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String
             }
         }
         (None, Some(s)) => humanize_secs(s),
+        (None, None) if time_waiting => "waiting for confirmation time".to_owned(),
         (None, None) => "Locked".to_owned(),
     }
 }
