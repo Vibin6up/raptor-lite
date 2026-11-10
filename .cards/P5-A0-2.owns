@@ -1,0 +1,12 @@
+# P5-A0-2 — rl-cli runs on LiveDriver; its E2E suites are the regression test
+# Shared branch with P5-A0-1 (swarm/p5-driver): P5-A0-2's gate is the group
+# gate, so this owns file is a SUPERSET covering P5-A0-1's files as well.
+crates/rl-cli/src/cli.rs
+.cards/P5-A0-2.*
+# --- P5-A0-1 (same branch, parent card) ---
+.cards/P5-A0-1.owns
+Cargo.lock
+crates/rl-core/Cargo.toml
+crates/rl-core/src/driver.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/tests/driver.rs

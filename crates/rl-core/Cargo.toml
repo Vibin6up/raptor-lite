@@ -39,6 +39,10 @@ rl-electrum = { path = "../rl-electrum", version = "0.0.0" }
 serde_json = { workspace = true }
 # P4-A3: typed errors for the resolver (workspace dep, allowlisted since P0-01).
 thiserror = { workspace = true }
+# P5-A0-1: the LiveDriver's logging channel (the CLI's stderr prints move
+# here as `tracing` events). Workspace dep, allowlisted since P0-01;
+# already in Cargo.lock through the P5 S0 Slint stack.
+tracing = { workspace = true }
 
 [dev-dependencies]
 # P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.

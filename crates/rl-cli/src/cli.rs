@@ -5,11 +5,13 @@
 //! ## Process shape (v0)
 //!
 //! One-shot: resolve the data dir → pre-checks (name, password, wallet
-//! state) → `Core::start` (**synchronous**, called outside any runtime) →
-//! one current-thread [`Runtime`] (card decision 2026-10-29: no macros,
-//! no multi-thread runtime) → `block_on` the async [`Core`] calls →
-//! `Core::shutdown` exactly once (via [`CoreGuard`], whatever the exit
-//! path) → exit code.
+//! state) → [`start_core`] (`Core::start` and, where the chain can carry
+//! a live side, its [`LiveDriver`] — **synchronous**, called outside any
+//! runtime) → one current-thread [`Runtime`] (card decision 2026-10-29:
+//! no macros, no multi-thread runtime) → `block_on` the async [`Core`]
+//! calls → `Core::shutdown` exactly once (via [`CoreGuard`] — through
+//! `LiveDriver::stop` when the command built a live side — whatever the
+//! exit path) → exit code.
 //!
 //! Boundary types (`Chain`, `Params`, `Address`, …) arrive through
 //! `rl-core`'s re-exports (PLAN §4.3; card P2-B4-2 contract decision).
@@ -23,36 +25,28 @@
 //! error text is user-safe `Display` text from the frozen API or this
 //! module's own messages).
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rl_core::{
     Address,
-    // P4-T2 decision 2: the broadcaster's address-book fallback reads the
-    // `peers` table through the §4.3 boundary (re-exports, rl-core lib.rs).
-    AddressStore,
     Chain,
     MetaSource,
     Params,
-    PeerRecord,
-    RecordingBroadcaster,
-    SqliteAddressStore,
     api::{
         AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
         FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride, RestoreSource,
         RestoreWallet, ScriptView, SecretString, SendRequest, ServicesSettings, Snapshot,
         SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
-    broadcast::P2pBroadcaster,
+    // P5-A0-2: the live side (broadcaster + SPV side + the sync/follow
+    // threads) runs beside `Core` in rl-core, shared with the GUI.
+    driver::{LiveDriver, broadcaster_endpoints, load_address_book},
     embedded_seeds,
-    set_broadcaster,
     stored_account_xpub,
 };
 use serde_json::{Value, json};
@@ -848,193 +842,36 @@ fn parse_electrum_server(raw: &str) -> Result<String, String> {
 /// 4): Raptoreum's two ElectrumX hosts on the TLS port.
 const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
 
-/// The p2p peer cap (PLAN §5.3): `CoreConfig::peer_limit` in [`start_core`]
-/// and the address-book fallback's dial list (P4-T2 decision 2).
-const PEER_LIMIT: usize = 8;
-
-/// The address book (`peers` table of `<data_dir>/<chain>/chain.sqlite`) —
-/// what an earlier `sync --connect` wrote: one record per dialed peer with
-/// its score and last successful handshake (P4-T2 decision 2).
+/// Start a `Core` for `data_dir`/`network` (frozen `Core::start(cfg)`) and,
+/// where the chain can carry a live side, its [`LiveDriver`] (P5-A0-2):
+/// `LiveDriver::start` picks the broadcaster endpoints exactly as before
+/// (`connect` alone, else the address-book tiers plus the embedded seeds),
+/// resolves `--socks5` up front (fail closed, P4F-12), wires the
+/// broadcaster and the SPV side, and owns the sync/follow threads.
 ///
-/// An empty result means "no book": `SqliteAddressStore::open` CREATES a
-/// missing file (plus migrations), and `send` must not create chain files —
-/// the chain dir is disposable cache owned by the live side (PLAN §4.3).
-/// A read failure degrades to the empty book (the other fallback layers
-/// still apply); the warning goes to stderr so `--json` stdout stays one
-/// object.
-fn load_address_book(data_dir: &Path, network: Network) -> Vec<PeerRecord> {
-    let db = data_dir.join(network.chain_name()).join("chain.sqlite");
-    if !db.is_file() {
-        return Vec::new();
-    }
-    match SqliteAddressStore::open(&db) {
-        Ok(store) => store.load(),
-        Err(e) => {
-            eprintln!("warning: could not read the address book ({db:?}): {e}");
-            Vec::new()
-        }
-    }
-}
-
-/// The broadcaster endpoints for `start_core` (P3-G-F2, P4-T2 decision 2
-/// and the 2026-11-03 tier decision), concatenated in order:
-/// 1. If a `--connect` list is given: that list alone, as before.
-/// 2. Otherwise: the address book's peers that passed a handshake
-///    (`last_handshake > 0`, not banned — `banned_until` unset or in the
-///    past), best score first, at most [`PEER_LIMIT`];
-/// 3. then the chain's embedded seeds (mainnet only — [`embedded_seeds`]
-///    keeps them 10226-only and non-empty there), skipping any already
-///    listed;
-/// 4. then the address book's never-handshaken peers
-///    (`last_handshake == 0`, not banned), best score first, at most
-///    [`PEER_LIMIT`], skipping any already listed.
+/// Called **outside** any tokio runtime (card decision 2026-10-29, kept by
+/// the driver): the production `LiveNet` builds its own runtime inside
+/// `start`, so this must not be entered from within a runtime context.
 ///
-/// Tier 4 exists because the p2p `/16` bookkeeping cap
-/// (`ManagerConfig::max_per_sixteen` = 2, PLAN §5.3) records at most two
-/// peers per address block: on a pure-loopback regtest every node shares
-/// one /16, so a third peer is handshaken successfully yet recorded with
-/// `last_handshake == 0`. Without tier 4 the book could never hand the
-/// broadcaster its third endpoint. It is safe because `broadcast_tx`
-/// performs a full handshake of every endpoint at send time, so a
-/// never-handshaken row adds no unverified trust; mainnet's trust order
-/// is unchanged — handshaken rows and the curated seeds still come
-/// before never-handshaken gossip rows.
-///
-/// An empty list leaves the broadcaster unwired and `confirm` names
-/// `--connect` in its error.
-fn broadcaster_endpoints(
-    network: Network,
-    connect: &Option<Vec<(String, u16)>>,
-    address_book: &[PeerRecord],
-) -> Vec<(String, u16)> {
-    let connect = connect.as_deref().unwrap_or_default();
-    if !connect.is_empty() {
-        return connect.to_vec();
-    }
-    let now = unix_secs();
-    let mut out: Vec<(String, u16)> = Vec::new();
-    let mut listed: HashSet<String> = HashSet::new();
-    let push =
-        |out: &mut Vec<(String, u16)>, listed: &mut HashSet<String>, host: String, port: u16| {
-            if listed.insert(format!("{host}:{port}")) {
-                out.push((host, port));
-            }
-        };
-    // Tier 2: handshooked book rows, best score first.
-    for r in best_score_first(
-        address_book
-            .iter()
-            .filter(|r| r.last_handshake > 0 && !is_banned(r, now))
-            .collect::<Vec<_>>(),
-    )
-    .into_iter()
-    .take(PEER_LIMIT)
-    {
-        push(
-            &mut out,
-            &mut listed,
-            r.endpoint.host.clone(),
-            r.endpoint.port,
-        );
-    }
-    // Tier 3: the embedded seeds (mainnet only), skipping duplicates.
-    if matches!(network, Network::Mainnet) {
-        for ep in embedded_seeds(network.chain()) {
-            push(&mut out, &mut listed, ep.host, ep.port);
-        }
-    }
-    // Tier 4: never-handshaken book rows (see the doc comment for why).
-    for r in best_score_first(
-        address_book
-            .iter()
-            .filter(|r| r.last_handshake == 0 && !is_banned(r, now))
-            .collect::<Vec<_>>(),
-    )
-    .into_iter()
-    .take(PEER_LIMIT)
-    {
-        push(
-            &mut out,
-            &mut listed,
-            r.endpoint.host.clone(),
-            r.endpoint.port,
-        );
-    }
-    out
-}
-
-/// Unix seconds now (u32 — `banned_until`/`last_handshake` are u32 too;
-/// the overflow into year 2106 is far outside this project's window).
-fn unix_secs() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0)
-}
-
-/// A record is banned while `banned_until` lies in the future.
-fn is_banned(r: &PeerRecord, now: u32) -> bool {
-    r.banned_until.is_some_and(|until| until > now)
-}
-
-/// Book rows sorted by score, best first. `sort_by` is stable: equal scores
-/// keep the store's (endpoint-key) order. Scores are finite credits, so
-/// `partial_cmp` cannot hit NaN — the `Equal` fallback keeps a would-be NaN
-/// from reordering anything either way.
-fn best_score_first(rows: Vec<&PeerRecord>) -> Vec<&PeerRecord> {
-    let mut best = rows;
-    best.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    best
-}
-
-/// Start a `Core` runtime for `data_dir`/`network` (frozen
-/// `Core::start(cfg)`).
-///
-/// Called **outside** any tokio runtime (card decision 2026-10-29): a later
-/// `rl-core` that builds its own runtime inside `start` must not be entered
-/// Config values per PLAN: `peer_limit` 8 (§5.3), paranoid off (PLAN
-/// line 700 default). P4-A1-3 adds `electrum`/`socks5`: only `restore
-/// --fast` enables the Electrum servers (the curated or `--electrum`
-/// servers behind the verified-Electrum fast restore). P4F-8: every
-/// command passes `--socks5` through — the Electrum and online services
-/// traffic goes through it; the P2P side honours it from P4F-12.
-///
-/// When `endpoints` is non-empty (the `--connect` flag), wire
-/// [`P2pBroadcaster`] as the broadcaster after `start` (api.rs row 567's
-/// seam — the frozen `CoreConfig` carries no p2p peer list): `send` then
-/// broadcasts through those peers and waits for the relay echo. The
-/// broadcaster is wrapped in [`RecordingBroadcaster`] so an own broadcast
-/// records the ledger `OwnBroadcast` row even when the command stays
-/// offline — `send` and `sync` are separate processes, and that row is
-/// what keeps a sent tx known to the next `sync` (P3-B4-9 item 4).
-///
-/// `live_side` (the `sync` command only) additionally wires the
-/// production SPV side ([`rl_core::wire_live_side`]): the live side builds
-/// its own tokio runtime inside `LiveNet`, so this must stay outside any
-/// runtime context — as the whole of `start_core` already is.
+/// A command that does NOT drive the live side and has no endpoints at all
+/// (regtest without `--connect` and an empty address book — the chain has
+/// no embedded seeds) cannot build a side: `LiveNet` errors there. Such a
+/// command starts the `Core` alone (no broadcaster, no side) and gets back
+/// `None` for the driver — the offline shape of those commands before
+/// P5-A0-2. `sync` / `restore --fast` never take that path: a missing side
+/// there is an error, as before.
 fn start_core(
     data_dir: &Path,
     network: Network,
-    endpoints: &[(String, u16)],
     live_side: bool,
     electrum: Option<&[String]>,
     socks5: Option<&str>,
-) -> Result<Core, CoreError> {
-    // P4F-12: resolve `--socks5` once, up front — fail closed. With a
-    // proxy set, every connection (Electrum, services, P2P) goes through
-    // it, so a bad URL or an unresolvable proxy host is an error here,
-    // never a silent direct connection later.
-    let proxy = match socks5 {
-        Some(url) => Some(rl_core::socks5_addr(url)?),
-        None => None,
-    };
+    connect: Option<Vec<(String, u16)>>,
+) -> Result<(Core, Option<LiveDriver>), CoreError> {
+    let chain = network.chain();
     let cfg = CoreConfig {
         data_dir: data_dir.to_path_buf(),
-        network: network.chain(),
+        network: chain,
         peer_limit: 8,
         socks5: socks5.map(str::to_string),
         // P4-A1-3: `restore --fast` turns the verified-Electrum fast
@@ -1043,34 +880,45 @@ fn start_core(
         electrum_servers: electrum.map(<[String]>::to_vec).unwrap_or_default(),
         paranoid: false,
     };
-    let core = Core::start(cfg)?;
-    if !endpoints.is_empty() {
-        // P4F-12: the broadcaster dials its peers through the proxy too.
-        let broadcaster =
-            P2pBroadcaster::from_params(&Params::for_chain(network.chain()), endpoints.to_vec())
-                .with_socks5(proxy);
-        set_broadcaster(Arc::new(RecordingBroadcaster::new(Arc::new(broadcaster))))?;
+    if !live_side {
+        let book = load_address_book(data_dir, chain);
+        let endpoints = broadcaster_endpoints(chain, &connect, &book);
+        if endpoints.is_empty() && embedded_seeds(chain).is_empty() {
+            // P4F-12: resolve `--socks5` once, up front — fail closed —
+            // even when nothing ends up connecting through it.
+            if let Some(url) = socks5 {
+                rl_core::socks5_addr(url)?;
+            }
+            return Ok((Core::start(cfg)?, None));
+        }
     }
-    if live_side {
-        rl_core::wire_live_side(endpoints.to_vec())?;
-    }
-    Ok(core)
+    let (core, driver) = LiveDriver::start(cfg, connect)?;
+    Ok((core, Some(driver)))
 }
 
-/// Owns a started [`Core`] plus its current-thread [`Runtime`].
+/// Owns a started [`Core`], its current-thread [`Runtime`] and — when the
+/// command built a live side — its [`LiveDriver`] (P5-A0-2).
 ///
 /// Card decision 2026-10-29: one `tokio::runtime::Builder::new_current_thread()`
 /// runtime per CLI process, driving the async `Core` surface via `block_on`
-/// (no macros, no multi-thread runtime). The guard shuts the runtime down
+/// (no macros, no multi-thread runtime). The guard shuts the core down
 /// exactly once — `Core::shutdown` is consuming — on whatever exit path the
 /// command takes, so the DB WAL is flushed on both success and failure.
+///
+/// With a driver present the shutdown goes through [`LiveDriver::stop`]:
+/// it sets both threads' stop flag, joins each (bounded, 5 s) and *then*
+/// shuts the core down — the join-before-shutdown ordering the old inline
+/// startup thread needed, now owned by the driver. A sideless command
+/// (`start_core` returned `None`) shuts the core down on the guard's own
+/// runtime, as before.
 struct CoreGuard {
     core: Option<Core>,
+    driver: Option<LiveDriver>,
     rt: Runtime,
 }
 
 impl CoreGuard {
-    fn new(core: Core) -> Result<Self, String> {
+    fn new(core: Core, driver: Option<LiveDriver>) -> Result<Self, String> {
         let rt = Builder::new_current_thread()
             // IO and timers must be enabled (current-thread runtimes come
             // with both off): the `send` broadcast dials peers via the
@@ -1084,6 +932,7 @@ impl CoreGuard {
             .map_err(|e| format!("failed to build tokio runtime: {e}"))?;
         Ok(Self {
             core: Some(core),
+            driver,
             rt,
         })
     }
@@ -1102,14 +951,28 @@ impl CoreGuard {
             .ok_or_else(|| CoreError::Other("core is no longer available".to_string()))?;
         Ok(f(core, &self.rt))
     }
+
+    /// The command's [`LiveDriver`] (present for `sync` and
+    /// `restore --fast`; `None` for the sideless offline commands).
+    fn driver(&self) -> Option<&LiveDriver> {
+        self.driver.as_ref()
+    }
 }
 
 impl Drop for CoreGuard {
     fn drop(&mut self) {
         if let Some(core) = self.core.take() {
-            // `shutdown` consumes the runtime; a panic inside it would
-            // surface at process exit regardless.
-            self.rt.block_on(core.shutdown());
+            match self.driver.take() {
+                // Join the live threads (bounded), then shut the core
+                // down — the driver owns the runtime for the shutdown.
+                Some(driver) => driver.stop(core),
+                // Sideless: shut the core down on the guard's own runtime.
+                None => {
+                    // `shutdown` consumes the runtime; a panic inside it would
+                    // surface at process exit regardless.
+                    self.rt.block_on(core.shutdown());
+                }
+            }
         }
     }
 }
@@ -1288,19 +1151,18 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
             );
         }
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -1340,19 +1202,18 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
             EXIT_STORE,
         );
     }
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -1418,7 +1279,6 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
             );
         }
     };
-    let address_book = load_address_book(&data_dir, cli.network);
     // P4-A1-3 decision 4: `--fast` enables the verified-Electrum fast
     // restore with the curated servers (or the `--electrum` overrides),
     // routes the connections through `--socks5`, and drives the live side
@@ -1435,18 +1295,18 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     } else {
         Vec::new()
     };
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         a.fast, // only `--fast` drives the live side (like `sync`)
         a.fast.then_some(electrum_servers.as_slice()),
         cli.socks5.as_deref(), // P4F-8: rides along for every command
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -1545,19 +1405,18 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
         }
         WalletState::One => {}
     }
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, json, EXIT_STORE),
     };
@@ -1672,19 +1531,20 @@ fn status_name(s: TxStatus) -> &'static str {
 /// lands first; exit 0 once steady state is reached. Strict `--json`
 /// prints nothing until the end, then one object.
 ///
-/// The real startup (PLAN §5.2) runs on a plain `std::thread`, never
-/// inside this process's tokio runtime: the production side (`LiveNet`)
-/// calls `block_on` on a runtime of its own, which panics from within a
-/// runtime context (P3-B4-9 item 3). A failed phase retries every 5 s
-/// until `--timeout`; the snapshot poll below decides the exit — steady
-/// state first, then the timeout — and the thread is joined before
-/// `Core::shutdown` (the guard drop) clears the slot.
+/// The real startup (PLAN §5.2) runs on the driver's plain `std::thread`
+/// (`LiveDriver::spawn_startup`, P5-A0-2), never inside this process's
+/// tokio runtime: the production side (`LiveNet`) calls `block_on` on a
+/// runtime of its own, which panics from within a runtime context
+/// (P3-B4-9 item 3). A failed phase retries every 5 s until `--timeout`;
+/// the snapshot poll below decides the exit — steady state first, then
+/// the timeout — and the thread is stopped (and joined) by the guard's
+/// drop through `LiveDriver::stop`, before `Core::shutdown` clears the
+/// slot.
 fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
     // P4F-5 decision 1: `--electrum` turns the verified-Electrum asset
     // resolver on with the curated servers (or the `--electrum-server`
     // overrides); `--socks5` rides along the same way `restore --fast`
@@ -1698,18 +1558,18 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         a.electrum_server.clone()
     };
     let electrum_on = a.electrum || !a.electrum_server.is_empty();
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         true, // only `sync` drives the live side (P3-B4-9 item 2)
         electrum_on.then_some(electrum_servers.as_slice()),
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -1733,60 +1593,24 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
     }
 }
 
-/// P4-B1-F5E decision 1: one steady-state round — pump the live side's
-/// new facts, run the hidden-tx catch-up pass (P4-B1-F5: full-block
-/// confirmation of the type-7 futures that filtered blocks leave out),
-/// then the 48 h drop tick. The sync loop runs it once after startup
-/// and on every steady-state round, in exactly this order (the
-/// catch-up sits after `pump` and before `tick`).
-///
-/// P4-B1-F7 decision 2: between `pump` and the catch-up the round also
-/// notes the current tip's verified time if it isn't recorded yet — a
-/// `Tip` whose stored header lagged the event records nothing at event
-/// time, and this retry catches it here (the startup Headers phase
-/// records the tip too).
-///
-/// P4-B1-F10 decision 3: the catch-up takes the sync's deadline as its
-/// own — `drive_to_steady` passes `timeout.map(|t| started + t)`, so
-/// `sync --timeout` bounds the WHOLE sync, including the catch-up (the
-/// pass stops fetching once it passes, keeping what it booked); `None`
-/// (no `--timeout`, and `drive_follow`'s rounds — follow is past the
-/// sync's deadline and keeps catching up unbounded) fetches as before.
-///
-/// Every step is best-effort: an error is a warning, never fatal. While
-/// the startup thread still holds the runtime out of the slot the steps
-/// fail and warn — the pass retries on the next round/sync, and a
-/// failed confirmation must never abort a sync (F5's contract).
-fn steady_round(guard: &CoreGuard, deadline: Option<Instant>) {
-    if let Err(e) = rl_core::spv_pump() {
-        eprintln!("sync: pump: {e} (warning, continuing)");
-    }
-    if let Err(e) = rl_core::spv::spv_note_tip_time() {
-        eprintln!("sync: tip time: {e} (warning, continuing)");
-    }
-    if let Err(e) = guard.run(|_c, rt| rt.block_on(rl_core::spv::spv_catch_up_hidden(deadline))) {
-        eprintln!("sync: hidden catch-up: {e} (warning, continuing)");
-    }
-    if let Err(e) = rl_core::spv_tick() {
-        eprintln!("sync: tick: {e} (warning, continuing)");
-    }
-}
-
 /// Drive the started core to steady state, printing progress as it goes
 /// (one line per change of phase/height/target/peers). Shared by `sync`
 /// and `restore --fast` (P4-A1-3 decision 4): both wire the live side and
 /// both need the same startup-to-steady driver.
 ///
-/// The real startup (PLAN §5.2) runs on a plain `std::thread`, never
-/// inside this process's tokio runtime: the production side (`LiveNet`)
-/// calls `block_on` on a runtime of its own, which panics from within a
-/// runtime context (P3-B4-9 item 3). A failed phase retries every 5 s
-/// until `timeout`; the snapshot poll below decides the exit — steady
-/// state first, then the timeout — and the thread is joined before
-/// `Core::shutdown` (the guard drop) clears the slot. `timeout` `None`
-/// (the `restore --fast` case) waits indefinitely. Exit 5 when the
-/// timeout lands first; exit 0 once steady state is reached. Strict
-/// `--json` prints nothing until the end, then one object.
+/// The real startup (PLAN §5.2) runs on the driver's plain
+/// `std::thread` (P5-A0-2: `LiveDriver::spawn_startup`), never inside
+/// this process's tokio runtime: the production side (`LiveNet`) calls
+/// `block_on` on a runtime of its own, which panics from within a runtime
+/// context (P3-B4-9 item 3). A failed phase retries every 5 s (the
+/// driver's warning goes through `tracing`, so strict `--json` stdout
+/// stays one object); the snapshot poll below decides the exit — steady
+/// state first, then the timeout. The thread is stopped (and joined) by
+/// the guard's drop through `LiveDriver::stop` before `Core::shutdown`
+/// clears the slot. `timeout` `None` (the `restore --fast` case) waits
+/// indefinitely. Exit 5 when the timeout lands first; exit 0 once steady
+/// state is reached. Strict `--json` prints nothing until the end, then
+/// one object.
 ///
 /// `log_done`: print the terminal "synced"/JSON object. `sync --follow`
 /// (P4-A4-1) passes `false`: the follow phase keeps running and prints
@@ -1800,47 +1624,25 @@ fn drive_to_steady(
 ) -> i32 {
     let started = Instant::now();
     // P4-B1-F10 decision 3: the one deadline — `--timeout` bounds the
-    // whole sync, including the steady-round catch-up (`steady_round`
-    // passes the time left). No timeout (also `restore --fast`) → no
-    // deadline: the catch-up fetches as before.
+    // whole sync, including the steady-round catch-up (the driver's
+    // steady round takes the time left). No timeout (also `restore
+    // --fast`) → no deadline: the catch-up fetches as before.
     let deadline = timeout.map(|t| started + t);
     let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
 
-    // The startup driver: attempt `spv_startup` now, retry a failed
-    // phase every 5 s, stop on the flag. Phase failures go to stderr so
-    // strict `--json` stdout stays one object.
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = stop.clone();
-    let spv_thread = match std::thread::Builder::new()
-        .name("spv-startup".into())
-        .spawn(move || {
-            loop {
-                if thread_stop.load(Ordering::SeqCst) {
-                    return;
-                }
-                match rl_core::spv_startup() {
-                    Ok(()) => return, // steady state; the poll decides exit
-                    Err(e) => eprintln!("sync: startup: {e} (retrying in 5 s)"),
-                }
-                // 5 s in 250 ms slices so a stop request is honoured
-                // between attempts without a blocking join.
-                for _ in 0..20 {
-                    if thread_stop.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-            }
-        }) {
-        Ok(t) => t,
-        Err(e) => {
-            return report_error(
-                &format!("cannot spawn the startup thread: {e}"),
-                json,
-                EXIT_STORE,
-            );
-        }
+    // The driver owns the startup thread: attempt `spv_startup` now,
+    // retry a failed phase every 5 s, stop on the flag (its stop flag —
+    // the guard's drop stops and joins the thread before shutdown).
+    // `sync` always has a driver: the sideless path of `start_core`
+    // returns an error for a live command instead.
+    let Some(driver) = guard.driver() else {
+        return report_error(
+            "live driver unavailable (the live side must be wired for sync)",
+            json,
+            EXIT_STORE,
+        );
     };
+    driver.spawn_startup();
 
     let code = loop {
         let snap = match guard.run(|c, _rt| c.snapshot()) {
@@ -1876,9 +1678,9 @@ fn drive_to_steady(
             // P4-B1-F5E decision 1: steady state means the startup
             // thread returned and the runtime is back in the slot — run
             // the round once after startup (and on every steady-state
-            // round): pump → hidden-tx catch-up → tick. Best-effort;
-            // warnings only.
-            steady_round(guard, deadline);
+            // round): pump → tip time → hidden-tx catch-up → tick.
+            // Best-effort; warnings only (the driver's).
+            driver.steady_round(deadline);
             // P4F-5 decision 1/3: the sync-side resolver ran with the
             // phases (and the steady round just now) — count what it
             // verified this process (0 with Electrum off / no held
@@ -1917,15 +1719,14 @@ fn drive_to_steady(
         std::thread::sleep(Duration::from_millis(500));
     };
 
-    // Join before the guard drops: `Core::shutdown` clears the slot, and
-    // a startup retry in flight must not race it (P3-B4-9 item 3).
-    stop.store(true, Ordering::SeqCst);
-    let _ = spv_thread.join();
+    // The guard's drop stops the driver (both threads' stop flag,
+    // bounded joins) before `Core::shutdown` clears the slot: a startup
+    // retry in flight must not race it (P3-B4-9 item 3).
     code
 }
 
-/// `sync --follow` (P4-A4-1 decision 3): after steady state, call the
-/// steady-state pump every 5 s until `follow_secs` elapses. Each pump
+/// `sync --follow` (P4-A4-1 decision 3): after steady state, run the
+/// steady-state round every 5 s until `follow_secs` elapses. Each round
 /// re-syncs headers when a peer announced a new tip (or every 30 s),
 /// scans from `scanned_height + 1` to the new tip, and runs one mempool
 /// step (the `LiveSide::pump` steps); the runtime applies the events as
@@ -1933,10 +1734,12 @@ fn drive_to_steady(
 /// object (one line / one JSON object) prints at the end — strict
 /// `--json` prints nothing before it.
 ///
-/// The pump runs inline on THIS thread: `spv_pump` → `LiveSide::pump`
-/// calls `block_on` on the side's own tokio runtime, which panics from
-/// inside a runtime context (P3-B4-9 item 3) — the same reason `sync`
-/// runs the startup on a plain thread.
+/// The round runs inline on THIS thread (`driver.steady_round`: pump →
+/// tip time → catch-up → tick; the catch-up `block_on`s on the driver's
+/// own small runtime): `LiveSide::pump` calls `block_on` on the side's
+/// own tokio runtime, which panics from inside a runtime context
+/// (P3-B4-9 item 3) — the same reason `sync` runs the startup on the
+/// driver's plain thread.
 ///
 /// Ctrl-C note (P4-A4-1): the allowlist is closed (no `ctrlc`/`signal-hook`)
 /// and the repo bans raw-FFI code outside `rl-ghostrider/src/ffi.rs`
@@ -1947,6 +1750,13 @@ fn drive_to_steady(
 /// bigger number.
 fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 {
     let started = Instant::now();
+    let Some(driver) = guard.driver() else {
+        return report_error(
+            "live driver unavailable (the live side must be wired for sync)",
+            json,
+            EXIT_STORE,
+        );
+    };
     let mut last_tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
     // P4F-5: the steady rounds re-run the resolver (the pump); report
     // newly verified assets as they arrive, cumulatively.
@@ -1975,7 +1785,7 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         // future mined or unlocked while following is seen too.
         // P4-B1-F10: `None` — the sync's deadline has already passed here;
         // follow rounds keep catching up unbounded, as before this card.
-        steady_round(guard, None);
+        driver.steady_round(None);
         // P4F-5 decision 3: the steady round re-ran the resolver — report
         // newly verified assets as they arrive (cumulative; a per-asset
         // failure is a warning there, never an exit).
@@ -2062,19 +1872,18 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2216,19 +2025,18 @@ fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2281,19 +2089,18 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2373,19 +2180,18 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2446,19 +2252,18 @@ fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2548,19 +2353,18 @@ fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2595,19 +2399,18 @@ fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2655,19 +2458,18 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, json, EXIT_STORE),
     };
@@ -2714,19 +2516,18 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
             );
         }
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2803,22 +2604,18 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(
-            cli.network,
-            &cli.connect,
-            &load_address_book(&data_dir, cli.network),
-        ),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -2904,19 +2701,18 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
             );
         }
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -3054,7 +2850,6 @@ fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
             EXIT_USAGE,
         );
     }
-    let address_book = load_address_book(&data_dir, cli.network);
     let servers: Vec<String> = if a.electrum_server.is_empty() {
         CURATED_ELECTRUM_SERVERS
             .iter()
@@ -3065,18 +2860,18 @@ fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
     };
     // Electrum on by construction (decision 2); no live side — resolving
     // one id needs no peer connection.
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         Some(servers.as_slice()),
         cli.socks5.as_deref(),
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let _guard = match CoreGuard::new(core) {
+    let _guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -3164,19 +2959,18 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         Ok(t) => t,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -3277,19 +3071,18 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let address_book = load_address_book(&data_dir, cli.network);
-    let core = match start_core(
+    let (core, driver) = match start_core(
         &data_dir,
         cli.network,
-        &broadcaster_endpoints(cli.network, &cli.connect, &address_book),
         false,
         None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
         cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
     ) {
-        Ok(c) => c,
+        Ok(cd) => cd,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
-    let guard = match CoreGuard::new(core) {
+    let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
@@ -3767,7 +3560,6 @@ fn draft_json(d: &Draft, params: &Params) -> Value {
 mod tests {
     use super::*;
     use rl_core::BlockHash;
-    use rl_core::Endpoint;
     use rl_core::Txid;
     use rl_core::api::{Balances, DraftId, PeerSummary, SyncProgress};
 
@@ -4001,164 +3793,6 @@ mod tests {
         assert_eq!(phase_name(SyncPhase::Headers), "headers");
         assert_eq!(phase_name(SyncPhase::Scanning), "scanning");
         assert_eq!(phase_name(SyncPhase::SteadyState), "steady_state");
-    }
-
-    /// A synthetic book record: `handshake` = last successful handshake in
-    /// unix seconds (0 = never), `score` taken as-is.
-    fn book_rec(host: &str, port: u16, score: f64, handshake: u32) -> PeerRecord {
-        let mut r = PeerRecord::new(
-            Endpoint {
-                host: host.into(),
-                port,
-            },
-            handshake.max(1),
-        );
-        r.score = score;
-        r.last_handshake = handshake;
-        r
-    }
-
-    /// A book record banned until `until` (unix seconds).
-    fn banned_rec(host: &str, port: u16, score: f64, handshake: u32, until: u32) -> PeerRecord {
-        let mut r = book_rec(host, port, score, handshake);
-        r.banned_until = Some(until);
-        r
-    }
-
-    #[test]
-    fn broadcaster_endpoints_tiers_connect_book_seeds_unhandshaken() {
-        // P3-G-F2 decision 2 + P4-T2 decision 2 + the 2026-11-03 tier
-        // decision: a `--connect` list wins outright; otherwise the tiers
-        // concatenate — handshooked book rows (best score first, ≤
-        // PEER_LIMIT) → embedded seeds (mainnet only) → never-handshooked
-        // book rows (best score first, ≤ PEER_LIMIT) — skipping duplicates.
-        // Banned rows (`banned_until` in the future) are left out of both
-        // book tiers.
-        let now = unix_secs();
-        let connect = Some(vec![("1.2.3.4".into(), 10226)]);
-        let book = vec![
-            book_rec("10.0.0.2", 20226, 5.0, 1_000),
-            book_rec("10.0.0.1", 20226, 9.0, 1_000),
-            book_rec("10.0.0.3", 20226, 7.0, 0), // never handshooked: tier 4
-        ];
-        // Tier 1: `--connect` wins over book and seeds on both networks.
-        let e = broadcaster_endpoints(Network::Mainnet, &connect, &book);
-        assert_eq!(e, vec![("1.2.3.4".to_string(), 10226)]);
-        let e = broadcaster_endpoints(Network::Regtest, &connect, &book);
-        assert_eq!(e, vec![("1.2.3.4".to_string(), 10226)]);
-        // The embedded seeds (mainnet): non-empty, 10226-only.
-        let seeds = embedded_seeds(Chain::Mainnet);
-        let seed_list: Vec<(String, u16)> =
-            seeds.iter().map(|ep| (ep.host.clone(), ep.port)).collect();
-        assert!(!seed_list.is_empty(), "mainnet seeds must be non-empty");
-        assert!(
-            seed_list.iter().all(|(_, p)| *p == 10226),
-            "10226 only: {seed_list:?}"
-        );
-        // Tiers 2+3(+4): handshooked book rows first (best score first),
-        // then the seeds, then the never-handshooked row — concatenated.
-        let expected: Vec<(String, u16)> = vec![
-            ("10.0.0.1".to_string(), 20226),
-            ("10.0.0.2".to_string(), 20226),
-        ]
-        .into_iter()
-        .chain(seed_list.iter().cloned())
-        .chain(std::iter::once(("10.0.0.3".to_string(), 20226)))
-        .collect();
-        let e = broadcaster_endpoints(Network::Mainnet, &None, &book);
-        assert_eq!(
-            e, expected,
-            "concat: handshooked > seeds > unhandshooked: {e:?}"
-        );
-        // Tier 4 on regtest (no seeds): the never-handshooked row supplies
-        // the third endpoint — the loopback /16-cap case (P4-T2 finding).
-        let e = broadcaster_endpoints(Network::Regtest, &None, &book);
-        assert_eq!(
-            e,
-            vec![
-                ("10.0.0.1".to_string(), 20226),
-                ("10.0.0.2".to_string(), 20226),
-                ("10.0.0.3".to_string(), 20226)
-            ],
-            "tier 4 fills in on regtest: {e:?}"
-        );
-        // Each book tier caps at PEER_LIMIT, best score first.
-        for handshake in [0u32, 1u32] {
-            let big: Vec<PeerRecord> = (0..PEER_LIMIT + 3)
-                .map(|i| book_rec("10.1.0.0", 20_000 + i as u16, i as f64, handshake))
-                .collect();
-            let e = broadcaster_endpoints(Network::Regtest, &None, &big);
-            assert_eq!(
-                e.len(),
-                PEER_LIMIT,
-                "handshake={handshake}: capped at the peer limit: {e:?}"
-            );
-            assert_eq!(
-                e[0],
-                ("10.1.0.0".to_string(), 20_000 + (PEER_LIMIT + 2) as u16),
-                "handshake={handshake}: highest score first: {e:?}"
-            );
-        }
-        // Banned rows are dropped from both book tiers; an expired ban
-        // (banned_until in the past) still qualifies.
-        let banned_book = vec![
-            book_rec("10.3.0.1", 20226, 9.0, 1_000),
-            banned_rec("10.3.0.2", 20226, 8.0, 1_000, now + 3_600), // tier 2 ban
-            book_rec("10.3.0.3", 20226, 7.0, 0),
-            banned_rec("10.3.0.4", 20226, 6.0, 0, now + 3_600), // tier 4 ban
-            banned_rec("10.3.0.5", 20226, 5.0, 0, 1_000_000_000), // expired ban
-        ];
-        let e = broadcaster_endpoints(Network::Regtest, &None, &banned_book);
-        assert_eq!(
-            e,
-            vec![
-                ("10.3.0.1".to_string(), 20226),
-                ("10.3.0.3".to_string(), 20226),
-                ("10.3.0.5".to_string(), 20226)
-            ],
-            "banned rows dropped, expired ban kept: {e:?}"
-        );
-        // Duplicates skipped: a book row equal to an embedded seed is
-        // listed once — a handshooked copy keeps its tier-2 position, an
-        // unhandshooked copy rides in at the seeds' position and is not
-        // repeated from tier 4.
-        let dup = seeds.first().cloned().expect("seeds non-empty");
-        let dup_host = dup.host.clone();
-        let e = broadcaster_endpoints(
-            Network::Mainnet,
-            &None,
-            &[book_rec(&dup_host, dup.port, 9.0, 1_000)],
-        );
-        assert_eq!(
-            e, seed_list,
-            "handshooked seed copy stays first, seed listed once: {e:?}"
-        );
-        let dup_book = vec![
-            book_rec(&dup_host, dup.port, 9.0, 0),
-            book_rec("10.4.0.9", 20226, 1.0, 0),
-        ];
-        let e = broadcaster_endpoints(Network::Mainnet, &None, &dup_book);
-        let expected: Vec<(String, u16)> = seed_list
-            .clone()
-            .into_iter()
-            .chain(std::iter::once(("10.4.0.9".to_string(), 20226)))
-            .collect();
-        assert_eq!(
-            e, expected,
-            "unhandshooked seed copy not repeated after tier 4: {e:?}"
-        );
-        // Empty book: mainnet falls back to the embedded seeds; a fresh
-        // regtest (no seeds) leaves the broadcaster unwired.
-        let e = broadcaster_endpoints(Network::Mainnet, &None, &[]);
-        assert_eq!(e, seed_list, "seeds only: {e:?}");
-        assert!(broadcaster_endpoints(Network::Regtest, &None, &[]).is_empty());
-        // Regtest `--connect` still wins outright.
-        let e = broadcaster_endpoints(
-            Network::Regtest,
-            &Some(vec![("127.0.0.1".into(), 20226)]),
-            &book,
-        );
-        assert_eq!(e, vec![("127.0.0.1".to_string(), 20226)]);
     }
 
     #[test]

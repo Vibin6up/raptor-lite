@@ -10,6 +10,7 @@ pub mod api;
 pub mod asset_meta;
 pub mod broadcast;
 mod core;
+pub mod driver;
 pub mod events;
 pub mod live;
 mod queries;
@@ -21,6 +22,12 @@ mod wallet_runtime;
 /// §5.9; api.rs row 567, P3-B3-2) — e.g.
 /// [`broadcast::P2pBroadcaster`] after `start`.
 pub use crate::core::set_broadcaster;
+
+/// The live side shared by `rl-cli` and `rl-gui` (P5-A0, Fable 036):
+/// the broadcaster + SPV-side wiring beside a started [`api::Core`],
+/// with the PLAN §5.2 startup sequence and the steady-state pump on
+/// plain threads. Contract addition (PLAN §4.7, Michael 11-07).
+pub use crate::driver::LiveDriver;
 
 /// Broadcaster decorator that records each successful own broadcast into
 /// the SPV runtime (ledger `OwnBroadcast` + rebroadcast registry, P3-B4-9).
