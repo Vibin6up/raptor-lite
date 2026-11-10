@@ -141,9 +141,14 @@ export component ActivityScreen inherits Rectangle {
         }
 
         // The first-sight explanation (PLAN §7.1): one line, exactly once per
-        // Instant / Final the user has not been explained yet.
+        // Instant / Final the user has not been explained yet. It wraps at the
+        // content width (P5-B1-F2 finding 2): unwrapped, the ~590 px line
+        // clips at the 480x360 minimum window. No explicit width — the
+        // layout's default cross-axis stretch sizes it to the content box
+        // (an explicit `width: root.width - …` is a binding loop in 1.18.1).
         if Activity.note != "": note-t := Text {
             text: Activity.note;
+            wrap: word-wrap;
             color: Theme.muted;
             font-size: Theme.t-caption;
             font-weight: 400;
@@ -216,11 +221,20 @@ export component ActivityScreen inherits Rectangle {
                     padding-right: Theme.s3;
                     spacing: Theme.s3;
 
-                    badge := KitBadge {
-                        badge-status: item.badge-status;
-                        // For `confirmed` the badge appends the label ("Confirmed 3");
-                        // the VM only fills it for confirmed rows (Claude 11-10).
-                        label: item.badge-label;
+                    // P5-B1-F2 finding 1: a fixed-width badge column (96 px — the
+                    // widest badge text, "Confirmed 18", measures 77 px at Inter
+                    // 12px SemiBold + the pill's 16 px padding), so every row's
+                    // titles start at the same x.
+                    badge-col := HorizontalLayout {
+                        width: 96px;
+                        cross-axis-alignment: center;
+
+                        badge := KitBadge {
+                            badge-status: item.badge-status;
+                            // For `confirmed` the badge appends the label ("Confirmed 3");
+                            // the VM only fills it for confirmed rows (Claude 11-10).
+                            label: item.badge-label;
+                        }
                     }
 
                     titles := VerticalLayout {

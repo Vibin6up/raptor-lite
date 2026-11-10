@@ -10,7 +10,8 @@
 import { Theme } from "../theme.slint";
 import { KitBadge, KitButton, KitCard, BadgeStatus } from "../components/kit.slint";
 
-/// One input/output row (the VM formats: the display address or "—", the
+/// One input/output row (the VM formats: the display address, or
+/// "Unknown script"/"Data (OP_RETURN)" when the script has none, the
 /// formatted value or "—", whether the wallet is the holder, the asset ref).
 export struct ScriptRow {
     address: string,
@@ -90,7 +91,6 @@ export component TxDetailScreen inherits Rectangle {
             // badges carry the proof state, so v1 has no proof row).
             status-row := HorizontalLayout {
                 spacing: Theme.s3;
-                alignment: center;
 
                 badge := KitBadge {
                     badge-status: TxDetail.badge-status;
@@ -143,7 +143,6 @@ export component TxDetailScreen inherits Rectangle {
 
                     miner-row := HorizontalLayout {
                         spacing: Theme.s3;
-                        alignment: center;
 
                         Text {
                             text: "Miner fee";
@@ -169,7 +168,6 @@ export component TxDetailScreen inherits Rectangle {
                     if TxDetail.special-fee != "":
                     special-row := HorizontalLayout {
                         spacing: Theme.s3;
-                        alignment: center;
 
                         Text {
                             text: "Special fee (future)";
@@ -198,7 +196,6 @@ export component TxDetailScreen inherits Rectangle {
             if TxDetail.label != "":
             label-row := HorizontalLayout {
                 spacing: Theme.s3;
-                alignment: center;
 
                 Text {
                     text: "Label";

@@ -43,6 +43,17 @@ fn sample_tx_detail(app: &rl_gui::App) {
             asset: SharedString::from("1234abcd… #5"),
         },
     ])));
+    // The third output has no decoded address: an OP_RETURN (data) script,
+    // formatted THROUGH the VM's `script_row` so the shot shows the real
+    // label — "Data (OP_RETURN)", not a bare "—" (P5-B1-F2 finding 4).
+    let data_view = rl_core::api::ScriptView {
+        script: vec![0x6a, 0x04, 0x74, 0x78],
+        address: None,
+        value_sats: None,
+        is_ours: false,
+        asset: None,
+    };
+    let data_row = rl_gui::vm::tx_detail::script_row(&data_view, rl_core::Chain::Mainnet);
     g.set_outputs(ModelRc::new(VecModel::from(vec![
         rl_gui::ScriptRow {
             address: SharedString::from("R7KqLm3VxTzAbCdEfGh1j2kLmNoPqRsTuV"),
@@ -57,8 +68,8 @@ fn sample_tx_detail(app: &rl_gui::App) {
             asset: SharedString::new(),
         },
         rl_gui::ScriptRow {
-            address: SharedString::from("—"),
-            value: SharedString::from("—"),
+            address: SharedString::from(data_row.address),
+            value: SharedString::from(data_row.value),
             ours: false,
             asset: SharedString::new(),
         },

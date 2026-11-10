@@ -23,7 +23,8 @@ pub const MAINNET_EXPLORER_BASE: &str = "https://explorer.raptoreum.com";
 /// One script side of the detail (an input or output), formatted for display.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptRowView {
-    /// The display address, or "—" when the script has none (unknown).
+    /// The display address, or "Unknown script"/"Data (OP_RETURN)" when the
+    /// script has none (P5-B1-F2 finding 4).
     pub address: String,
     /// The formatted value, or "—" when the wallet cannot price the side.
     pub value: String,
@@ -133,8 +134,9 @@ pub fn fee_breakdown(miner: Option<u64>, special: Option<u64>) -> (String, Strin
     (miner, special)
 }
 
-/// One script side of the detail, formatted (unknown address/value render
-/// "—"; the asset is its short id, with the unique index when unique).
+/// One script side of the detail, formatted (an address-less script renders
+/// "Unknown script"/"Data (OP_RETURN)" via [`script_label`], a missing value
+/// "—").
 #[must_use]
 pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
     ScriptRowView {
@@ -142,7 +144,7 @@ pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
             .address
             .as_ref()
             .map(|a| a.display(params_for(network)))
-            .unwrap_or_else(|| "—".to_owned()),
+            .unwrap_or_else(|| script_label(&view.script).to_owned()),
         value: view
             .value_sats
             .map(format::amount_string)
@@ -159,6 +161,19 @@ pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
                 }
             })
             .unwrap_or_default(),
+    }
+}
+
+/// The label for a script that has no decoded address (P5-B1-F2 finding 4):
+/// an OP_RETURN output (`script[0] == 0x6a` — Core's `OP_RETURN = 0x6a`,
+/// src/script/script.h:84) is data, every other address-less script is
+/// unknown. A bare "—" reads as a missing value, so the row shows what it is.
+#[must_use]
+pub fn script_label(script: &[u8]) -> &'static str {
+    if script.first() == Some(&0x6a) {
+        "Data (OP_RETURN)"
+    } else {
+        "Unknown script"
     }
 }
 
@@ -428,11 +443,25 @@ mod tests {
         assert_eq!(r.value, "0.5 RTM");
         assert!(r.ours);
         assert_eq!(r.asset, "");
-        // Unknown script: "—" for both, not ours.
+        // Address-less script: labelled by what it is, not a bare "—".
         let r = script_row(&script(false, false, None), Chain::Mainnet);
-        assert_eq!(r.address, "—");
+        assert_eq!(r.address, "Unknown script");
         assert_eq!(r.value, "—");
         assert!(!r.ours);
+        // An OP_RETURN output (0x6a prefix) is data.
+        let mut v = script(false, false, Some(0));
+        v.script = vec![0x6a, 0x04, 0xde, 0xad];
+        let r = script_row(&v, Chain::Mainnet);
+        assert_eq!(r.address, "Data (OP_RETURN)");
+    }
+
+    #[test]
+    fn script_labels() {
+        // 0x6a is Core's OP_RETURN (src/script/script.h:84).
+        assert_eq!(script_label(&[0x6a]), "Data (OP_RETURN)");
+        assert_eq!(script_label(&[0x6a, 0x04]), "Data (OP_RETURN)");
+        assert_eq!(script_label(&[0x76, 0x41]), "Unknown script");
+        assert_eq!(script_label(&[]), "Unknown script");
     }
 
     #[test]
