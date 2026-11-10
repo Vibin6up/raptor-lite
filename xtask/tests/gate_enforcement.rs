@@ -499,3 +499,81 @@ fn s0b_rl_gui_include_fails() {
         "S0b: include!() of generated code is not allowed in rl-gui"
     );
 }
+
+// ---------------------------------------------------------------------------
+// P5-T1-F1 (P5-T1-R note N1): G1's final `rl-cli e2e (live harness)` step
+// must (a) fail the gate when ITS OWN output carries an E2E-SKIP marker
+// (the test exits 0 on a skip — the scan is what catches it) and (b) take
+// its harness down in every outcome. Fixture: a scratch workspace whose
+// tools/regtest/rl_env.py is a stub logging every verb it is called with,
+// and whose rl-cli e2e_regtest test either prints the marker (and still
+// passes) or runs "live". `gate cli-e2e` drives the real step function
+// (see xtask/src/gate.rs cli_e2e_step).
+// ---------------------------------------------------------------------------
+const P5T1F1_STUB_PY: &str = "import sys\n\n\
+with open(\"regtest-verbs.log\", \"a\") as f:\n    \
+f.write(sys.argv[1] + \"\\n\")\nprint(\"stub regtest \" + sys.argv[1] + \" ok\")\n";
+
+fn p5t1f1_fixture(tag: &str, e2e_test_body: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    write(
+        &dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/rl-cli\"]\n",
+    );
+    write(
+        &dir.join("crates/rl-cli/Cargo.toml"),
+        "[package]\nname = \"rl-cli\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    write(&dir.join("crates/rl-cli/src/lib.rs"), "//! probe\n");
+    write(
+        &dir.join("crates/rl-cli/tests/e2e_regtest.rs"),
+        e2e_test_body,
+    );
+    write(&dir.join("tools/regtest/rl_env.py"), P5T1F1_STUB_PY);
+    dir
+}
+
+fn p5t1f1_verb_log(dir: &Path) -> String {
+    ok(std::fs::read_to_string(dir.join("regtest-verbs.log")))
+}
+
+#[test]
+fn p5t1f1_cli_e2e_step_marker_fails_the_gate() {
+    let dir = p5t1f1_fixture(
+        "p5t1f1-marker",
+        "#[test]\nfn e2e_regtest_scenarios() {\n    \
+         println!(\"E2E-SKIP: e2e_regtest_scenarios: no harness (fixture)\");\n}\n",
+    );
+    let st = xtask(&["gate", "cli-e2e"], &dir);
+    assert!(
+        !st.success(),
+        "P5-T1-F1: `gate cli-e2e` passed although the step's own output carried an \
+         E2E-SKIP marker — a skipped e2e_regtest must fail the gate (N1)"
+    );
+    let log = p5t1f1_verb_log(&dir);
+    assert!(
+        log.contains("up") && log.contains("down"),
+        "P5-T1-F1: the step must take its harness down after a RED run too \
+         (stub log: {log:?})"
+    );
+}
+
+#[test]
+fn p5t1f1_cli_e2e_step_clean_run_passes_and_downs() {
+    let dir = p5t1f1_fixture(
+        "p5t1f1-clean",
+        "#[test]\nfn e2e_regtest_scenarios() {\n    // fixture: ran live\n}\n",
+    );
+    let st = xtask(&["gate", "cli-e2e"], &dir);
+    assert!(
+        st.success(),
+        "P5-T1-F1: `gate cli-e2e` failed although e2e_regtest ran \
+         (no marker in its output)"
+    );
+    let log = p5t1f1_verb_log(&dir);
+    assert!(
+        log.contains("up") && log.contains("down"),
+        "P5-T1-F1: the step must take its harness down after a GREEN run too \
+         (stub log: {log:?})"
+    );
+}

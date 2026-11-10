@@ -282,7 +282,10 @@ fn fresh_dir(tag: &str) -> PathBuf {
 #[test]
 fn socks5_relay_carries_sync_to_steady_state() {
     let Ok(ports) = node_p2p_ports() else {
-        eprintln!("SKIP (no harness: {})", env_json_path().display());
+        eprintln!(
+            "E2E-SKIP: socks5_relay_carries_sync_to_steady_state: no harness ({})",
+            env_json_path().display()
+        );
         return;
     };
     let relay = Relay::start();

@@ -200,12 +200,14 @@ fn filteradd_live_effect() {
     let nodes = match load_nodes() {
         Some(n) => n,
         None => {
-            eprintln!("SKIP filteradd_live_effect: no regtest env (run `cargo xtask regtest up`)");
+            eprintln!(
+                "E2E-SKIP: filteradd_live_effect: no regtest env (run `cargo xtask regtest up`)"
+            );
             return;
         }
     };
     let Some(node) = nodes.iter().find(|n| n.role == "smartnode") else {
-        eprintln!("SKIP filteradd_live_effect: env has no role:smartnode node");
+        eprintln!("E2E-SKIP: filteradd_live_effect: env has no role:smartnode node");
         return;
     };
 
@@ -215,7 +217,7 @@ fn filteradd_live_effect() {
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     if height == 0 {
-        eprintln!("SKIP filteradd_live_effect: node unreachable");
+        eprintln!("E2E-SKIP: filteradd_live_effect: node unreachable");
         return;
     }
     let block_hash = node
@@ -231,7 +233,7 @@ fn filteradd_live_effect() {
     ) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("SKIP filteradd_live_effect: getblock: {e}");
+            eprintln!("E2E-SKIP: filteradd_live_effect: getblock: {e}");
             return;
         }
     };
@@ -246,7 +248,7 @@ fn filteradd_live_effect() {
     let (known_txid, hash160) = match find_p2pkh_output(node, &txids) {
         Some(x) => x,
         None => {
-            eprintln!("SKIP filteradd_live_effect: no P2PKH output in block {height}");
+            eprintln!("E2E-SKIP: filteradd_live_effect: no P2PKH output in block {height}");
             return;
         }
     };
@@ -266,13 +268,13 @@ fn filteradd_live_effect() {
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("SKIP filteradd_live_effect: fetch_headers: {e}");
+            eprintln!("E2E-SKIP: filteradd_live_effect: fetch_headers: {e}");
             return;
         }
     };
     if (headers_vec.len() as u64) < height + 1 {
         eprintln!(
-            "SKIP filteradd_live_effect: only {} headers, tip {height}",
+            "E2E-SKIP: filteradd_live_effect: only {} headers, tip {height}",
             headers_vec.len()
         );
         return;
@@ -286,7 +288,7 @@ fn filteradd_live_effect() {
     let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep, index) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("SKIP filteradd_live_effect: connect: {e}");
+            eprintln!("E2E-SKIP: filteradd_live_effect: connect: {e}");
             return;
         }
     };
