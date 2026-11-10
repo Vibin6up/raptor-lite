@@ -30,6 +30,11 @@ export component KitCard inherits Rectangle {
     border-color: Theme.border;
     border-width: Theme.s1 / 2;
 
+    // Combined reading for assistive tech (P5-B0-R3 note): title + amount, one element —
+    // the inner texts are role:none, so without this label the content was invisible.
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: root.title + (root.value != "" ? " " + root.value : "");
+
     HorizontalLayout {
         width: parent.width;
         height: parent.height;

@@ -21,6 +21,7 @@ export component KitListRow inherits FocusScope {
     // Test mirrors.
     out property<color> row-background: background.background;
     out property<color> title-color: title-t.color;
+    out property<color> subtitle-color: subtitle-t.color;
 
     min-width: Theme.s8 * 4;
     height: Theme.s8 + Theme.s4;
@@ -74,7 +75,10 @@ export component KitListRow inherits FocusScope {
         x: (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
         y: title-t.y + title-t.height + Theme.s1 / 2;
         text: root.subtitle;
-        color: Theme.muted;
+        // Selected: on-accent (white) on the accent fill — 5.5:1 in both themes, since
+        // `accent`/`on-accent` share one value across themes (P5-B0-R3 finding 1: the
+        // muted grey was 1.13:1 light / 2.12:1 dark — WCAG-AA fail).
+        color: root.selected ? Theme.on-accent : Theme.muted;
         font-size: Theme.t-caption;
         visible: root.subtitle != "";
     }

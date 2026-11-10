@@ -121,7 +121,8 @@ fn kit_icon_button_render_click_keyboard_disabled() {
 }
 
 /// Card: the surface repaints with the theme, title on `text`, value on the given colour
-/// token; the content column is taller with a subtitle than without.
+/// token; the card reads as ONE content-info element labelled title + amount (its texts
+/// are role:none); the content column is taller with a subtitle than without.
 #[test]
 fn kit_card_render_themes_and_content() {
     init_no_event_loop();
@@ -137,6 +138,13 @@ fn kit_card_render_themes_and_content() {
     assert_eq!(hex_of(host.get_card_title_color()), "F2F1EF"); // text, dark
     host.invoke_set_dark(false);
 
+    // Assistive tech: one element, labelled title + amount (the inner texts are
+    // role:none — P5-B0-R3 note).
+    let card = ElementHandle::find_by_accessible_label(&host, "Raptoreum 12.5 RTM")
+        .next()
+        .expect("card");
+    assert_eq!(card.accessible_role(), Some(AccessibleRole::ContentInfo));
+
     // The VM's semantic choice flows through: value on the `final` token.
     host.set_value_color(host.get_theme_final());
     assert_eq!(hex_of(host.get_card_value_color()), "1B5E20"); // final, light
@@ -151,8 +159,8 @@ fn kit_card_render_themes_and_content() {
 }
 
 /// Badge: every variant resolves to its semantic token and its word; `label` overrides
-/// the word (a confirmed tx with 3 confirmations reads "3"); the badge reads as a
-/// content-info element.
+/// the word for most statuses, but Confirmed keeps its word and appends the count
+/// ("Confirmed 3", PLAN §7.2); the badge reads as a content-info element.
 #[test]
 fn kit_badge_variants_and_label() {
     init_no_event_loop();
@@ -204,14 +212,21 @@ fn kit_badge_variants_and_label() {
         assert_eq!(host.get_badge_text(), word);
     }
 
-    // Decision 1: Confirmed carries the confirmation count as its label.
+    // Decision 1 + PLAN §7.2: Confirmed keeps its word and appends the count.
     host.set_status(BadgeStatus::Confirmed);
     host.set_label(SharedString::from("3"));
-    assert_eq!(host.get_badge_text(), "3");
+    assert_eq!(host.get_badge_text(), "Confirmed 3");
     assert_eq!(
         hex_of(host.get_status_color()),
         hex_of(host.get_theme_success())
     );
+
+    // The label override still applies to the other statuses (e.g. a custom note).
+    host.set_status(BadgeStatus::Pending);
+    host.set_label(SharedString::from("62 %"));
+    assert_eq!(host.get_badge_text(), "62 %");
+    host.set_label(SharedString::from(""));
+    assert_eq!(host.get_badge_text(), "Pending");
 }
 
 /// SyncPill: shows the VM's text verbatim; the dot is `success` when synced and
@@ -324,22 +339,24 @@ fn kit_field_value_typing_error_disabled() {
     host.invoke_set_dark(true);
 }
 
-/// ListRow: transparent by default, `accent` when selected (title flips to on-accent);
-/// a pointer click and Return/Space while focused fire `clicked`; a disabled row fires
-/// neither.
+/// ListRow: transparent by default, `accent` when selected (title AND subtitle flip to
+/// on-accent — the subtitle was the WCAG-AA failure, P5-B0-R3 finding 1); a pointer
+/// click and Return/Space while focused fire `clicked`; a disabled row fires neither.
 #[test]
 fn kit_list_row_render_click_keyboard_disabled() {
     init_no_event_loop();
     let host = ListRowHost::new().expect("new");
     host.show().expect("show");
 
-    // Render: unselected — not the accent, text-coloured title.
+    // Render: unselected — not the accent, text-coloured title, muted subtitle.
     assert_ne!(hex_of(host.get_row_background()), "B64225");
     assert_eq!(hex_of(host.get_row_title_color()), "1A1A1A"); // text, light
+    assert_eq!(hex_of(host.get_row_subtitle_color()), "69727D"); // muted, light
 
     host.set_selected(true);
     assert_eq!(hex_of(host.get_row_background()), "B64225"); // accent
     assert_eq!(hex_of(host.get_row_title_color()), "FFFFFF"); // on-accent
+    assert_eq!(hex_of(host.get_row_subtitle_color()), "FFFFFF"); // on-accent, ≥ 4.5:1
     host.set_selected(false);
 
     // Interaction: pointer click on the row.
@@ -369,6 +386,12 @@ fn kit_list_row_render_click_keyboard_disabled() {
     });
     assert_eq!(host.get_clicks(), 3); // unchanged
     host.invoke_set_dark(true);
+
+    // The on-accent subtitle holds in the dark theme too (the accent and on-accent tokens
+    // share one value across themes, but pin it — finding 1 failed in BOTH themes).
+    host.set_selected(true);
+    assert_eq!(hex_of(host.get_row_subtitle_color()), "FFFFFF"); // on-accent, dark
+    host.set_selected(false);
 }
 
 // ── Kit 2 (P5-B0-5) ─────────────────────────────────────────────────────────────────────
@@ -525,11 +548,12 @@ fn kit_sheet_open_dismiss_and_app_close() {
     host.invoke_set_dark(true);
 }
 
-/// Toast (pattern 23): `show-toast` sets the message, shows the `Theme.surface` chip and
-/// arms the Timer; the dwell runs in ticks (one per `Theme.m-normal`) — the tick path
-/// drives on `mock_elapsed_time`'s synchronous step (arming is off-by-one: the first call
-/// after the timer starts only arms it); when the ticks run out the chip hides and
-/// `dismissed` fires exactly once.
+/// Toast (pattern 23): `show-toast` sets the message, shows the floating `Theme.surface`
+/// chip and arms the Timer; the dwell runs in ticks (one per `Theme.m-normal`) — the tick
+/// path drives on `mock_elapsed_time`'s synchronous step (arming is off-by-one: the first
+/// call after the timer starts only arms it); when the ticks run out the chip hides and
+/// `dismissed` fires exactly once. The chip's accessible label is the message itself (the
+/// confirmation is announced — P5-B0-R3 note), not a constant.
 #[test]
 fn kit_toast_show_tick_and_dismiss() {
     init_no_event_loop();
@@ -546,6 +570,12 @@ fn kit_toast_show_tick_and_dismiss() {
     assert_eq!(host.get_toast_text(), "Copied");
     assert_eq!(host.get_ticks_left(), 3);
     assert_eq!(hex_of(host.get_chip_background()), "FFFFFF"); // surface, light
+
+    // The chip announces the message: it is the content-info element labelled "Copied".
+    let chip = ElementHandle::find_by_accessible_label(&host, "Copied")
+        .next()
+        .expect("toast chip");
+    assert_eq!(chip.accessible_role(), Some(AccessibleRole::ContentInfo));
 
     // Tick path: 3 → 2 → 1 → hide + `dismissed` (3 Timer triggers, 4 time steps with
     // the arming call included).

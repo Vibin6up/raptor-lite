@@ -231,6 +231,7 @@ export component ListRowHost inherits Window {
     in-out property<int> clicks: 0;
     out property<color> row-background: row.row-background;
     out property<color> row-title-color: row.title-color;
+    out property<color> row-subtitle-color: row.subtitle-color;
     public function focus-target() { row.focus(); }
     row := KitListRow {
         x: Theme.s4;

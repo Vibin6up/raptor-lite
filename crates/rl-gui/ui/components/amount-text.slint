@@ -1,7 +1,8 @@
 // Kit AmountText (P5-B0-5, PLAN §7.3 component kit 2): a pre-formatted amount shown as a
 // large part and a small part (decision 1) — e.g. large "12.5" + small "RTM". The view
 // model formats the string (PLAN §7: formatting lives in the VM); this component only lays
-// the two parts out, baseline-aligned.
+// the two parts out: the small part follows the large one (unit after number), both
+// vertically centred in the `Theme.s8` row.
 //
 // Base elements only (Claude 11-09: std-widgets ignore Theme.dark and stretch). Theme
 // tokens only. Explicit preferred sizes from Theme (s1..s8): width grows with the text

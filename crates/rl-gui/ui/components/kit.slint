@@ -136,7 +136,8 @@ export component KitGallery2 inherits Window {
         padding: Theme.s4;
         spacing: Theme.s3;
 
-        // AmountText: pre-formatted amounts, large + small parts (decision 1).
+        // AmountText: pre-formatted amounts, large + small parts (decision 1) — both
+        // examples carry their unit, so each reads as ONE amount (P5-B0-R3 finding 5).
         HorizontalLayout {
             spacing: Theme.s3;
             KitAmountText {
@@ -145,6 +146,7 @@ export component KitGallery2 inherits Window {
             }
             KitAmountText {
                 large-text: "0.001";
+                small-text: "RTM";
             }
         }
 
@@ -191,7 +193,7 @@ export component KitGallery2 inherits Window {
     }
 
     // Overlay components: sized to the whole window (invisible until shown) — the sheet
-    // rises from the bottom edge, the toast chip sits at the top edge.
+    // rises from the bottom edge, the toast chip floats s4 below the top edge, centred.
     sheet := KitSheet {
         x: 0;
         y: 0;

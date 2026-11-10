@@ -18,7 +18,9 @@ export enum BadgeStatus {
 
 export component KitBadge inherits Rectangle {
     in property<BadgeStatus> badge-status: unverified;
-    // Extra text, e.g. "3" for a tx with 3 confirmations; empty → the status word.
+    // Extra text, e.g. "3" for a tx with 3 confirmations. For `confirmed` it is appended
+    // to the word — "Confirmed 3" (PLAN §7.2: "status badges … Confirmed n"); for the
+    // other statuses it replaces the word; empty → the status word.
     in property<string> label: "";
 
     // Test mirrors.
@@ -52,9 +54,13 @@ export component KitBadge inherits Rectangle {
     }
 
     pure function badge-text-of(s: BadgeStatus) -> string {
+        // Confirmed always keeps its word; the count appends ("Confirmed 3").
+        if s == confirmed {
+            return root.label != "" ? "Confirmed " + root.label : "Confirmed";
+        }
         return root.label != "" ? root.label :
             s == instant ? "Instant" : s == final ? "Final" :
             s == conflicted ? "Conflicted" : s == pending ? "Pending" :
-            s == confirmed ? "Confirmed" : s == dropped ? "Dropped" : "Unverified";
+            s == dropped ? "Dropped" : "Unverified";
     }
 }

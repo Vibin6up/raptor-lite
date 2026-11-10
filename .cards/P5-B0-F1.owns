@@ -1,0 +1,47 @@
+# P5-B0-F1 — component kit: P5-B0-R3's review fixes
+#
+# Group gate for the p5-kit branch (the P5-A0-2 pattern): the union of P5-B0-4's and
+# P5-B0-5's owns plus this card's files, so `cargo xtask gate card --crate rl-gui
+# --card P5-B0-F1` covers the whole kit. The owned check diffs against
+# merge-base(main, HEAD), so the predecessors' files count on this follow-up.
+#
+# This card's own files are all inside that union (list-row/badge/toast/card/
+# amount-text/kit .slint, ui_components.rs, hosts.slint's ListRowHost mirror); the
+# shots files (kit_1.rs/kit_2.rs) are covered but untouched — no gallery example moved.
+
+# P5-B0-4 — kit 1
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/components/card.slint
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/components/sync-pill.slint
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/list-row.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/build.rs
+crates/rl-gui/src/shots/kit_1.rs
+
+# P5-B0-5 — kit 2
+crates/rl-gui/ui/components/amount-text.slint
+crates/rl-gui/ui/components/amount-input.slint
+crates/rl-gui/ui/components/address-input.slint
+crates/rl-gui/ui/components/sheet.slint
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/components/qr-view.slint
+crates/rl-gui/ui/components/skeleton.slint
+crates/rl-gui/ui/components/countdown.slint
+crates/rl-gui/src/qr.rs
+crates/rl-gui/src/shots/kit_2.rs
+crates/rl-gui/Cargo.toml
+crates/rl-gui/src/lib.rs
+Cargo.lock
+
+# Shared by both cards (listed once)
+crates/rl-gui/tests/ui_components.rs
+
+# The predecessors' .owns rows (their scope is unchanged; listed per the P5-B0-5 pattern)
+.cards/P5-B0-4.owns
+.cards/P5-B0-5.owns
+.cards/P5-B0-F1.owns
