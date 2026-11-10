@@ -1,0 +1,8 @@
+# P5-A0-3 — a stop check inside startup and the scan: cancel a restore, close within 5 s
+crates/rl-core/src/spv.rs
+crates/rl-core/src/driver.rs
+crates/rl-core/tests/driver.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/scan_core.rs
+.cards/P5-A0-3.*
