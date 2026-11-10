@@ -1,0 +1,15 @@
+# P5-B1-1 — Home: balances, sync pill, Send/Receive, recent activity
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/format.rs
+# Two one-line wiring edits outside the card's list, disclosed like P5-A1-2's
+# hosts.slint entry: `pub mod format;` declares the new shared formatting
+# module (vm/mod.rs is the module root), and the hosts.slint re-export makes
+# the Home global + ActivityRow struct visible from Rust (the generated module
+# is hosts.slint's — build.rs compiles it last).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-B1-1.owns

@@ -1,0 +1,24 @@
+# P5-B1-2 — Activity: filterable list with status badges, futures countdowns, asset rows
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/tests/ui_activity.rs
+# Two disclosed wiring edits outside the card's list (like P5-B1-1's hosts.slint
+# entry): vm/mod.rs carries the AppVm state (the activity VM field, the flush
+# feed, the sync path, the Activity-global callback wiring + Core page fetches),
+# and the hosts.slint re-export makes the Activity global + ActivityItem struct
+# visible from Rust (build.rs compiles hosts.slint last — one generated module).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-B1-2.owns
+# Predecessor card P5-B1-1 (home screen) landed on this same slug branch
+# before main picked it up, so its files show in the vs-merge-base diff
+# (owned-check, like P3-H5-F1): listed here so this card's gate passes;
+# they are unchanged by P5-B1-2 (format.rs is shared and IS touched).
+.cards/P5-B1-1.owns
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/tests/format.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/ui/screens/home.slint

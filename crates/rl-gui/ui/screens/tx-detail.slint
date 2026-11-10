@@ -1,34 +1,424 @@
-// Transaction detail screen (P5-A1-2 router stub; the activity card fills this in).
+// Transaction detail screen (P5-B1-3, PLAN §7.2): the status badge with the
+// "n of 6" progress toward Final, the net amount and time, the fee breakdown
+// (miner + special fee), the label (read-only — P5-B2-2 adds editing), the
+// inputs/outputs and the opt-in explorer link (gui.toml `explorer_links`).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/tx_detail.rs.
+// Kit components only (Claude 11-10: screens build from ui/components/kit.slint),
+// Theme tokens only. All formatting lives in the view-model (PLAN §7 rule 1):
+// src/vm/tx_detail.rs feeds the `TxDetail` global below; the screen binds.
 
 import { Theme } from "../theme.slint";
+import { KitBadge, KitButton, KitCard, BadgeStatus } from "../components/kit.slint";
+
+/// One input/output row (the VM formats: the display address, or
+/// "Unknown script"/"Data (OP_RETURN)" when the script has none, the
+/// formatted value or "—", whether the wallet is the holder, the asset ref).
+export struct ScriptRow {
+    address: string,
+    value: string,
+    ours: bool,
+    asset: string,
+}
+
+/// The tx detail's view state (the VM writes; the explorer button fires the
+/// callback — src/vm/mod.rs wires it to the system browser).
+export global TxDetail {
+    // A `Core::tx_detail` fetch is in flight (between open and apply).
+    in property<bool> loading: false;
+    // A detail exists for the selected txid (false = "not found").
+    in property<bool> found: false;
+    // The displayed txid (hex, natural order) — "" when none selected.
+    in property<string> txid: "";
+    // The status badge (from `TxStatus` via `badge_of` — never recomputed).
+    in property<BadgeStatus> badge-status: unverified;
+    // "n of 6" confirmations toward Final ("" = not applicable).
+    in property<string> progress: "";
+    // The net amount ("+0.5 RTM" / "-0.4 RTM").
+    in property<string> amount: "";
+    // The absolute time ("Jan 12, 2026, 14:30" UTC) or "—".
+    in property<string> time: "";
+    // The fee lines ("" hides the element).
+    in property<string> miner-fee: "";
+    in property<string> special-fee: "";
+    // The user label ("" = none; read-only here).
+    in property<string> label: "";
+    // The input / output rows.
+    in property<[ScriptRow]> inputs;
+    in property<[ScriptRow]> outputs;
+    // The explorer URL ("" = hidden: the setting is off or the network has
+    // no public explorer — the VM decides, P5-B1-3 decision 2).
+    in property<string> explorer-url: "";
+    // Fired by the "Open in explorer" button.
+    callback explorer-clicked;
+}
 
 export component TxDetailScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    // One scrollable column per state: the full detail does not fit the minimum
+    // window, so the whole screen scrolls. The column is an `if` child of the
+    // Flickable — in 1.18.1 that child gets neither the layout's cross-axis
+    // stretch nor `horizontal-stretch` from it (both measured: it collapses to
+    // its natural width and the Flickable clips the right edge), but an explicit
+    // `width: parent.width` IS honoured (v1 overflowed the padding by exactly
+    // the padding width, proving it binds to the Flickable's width) — so the
+    // column carries it explicitly and pads itself.
+    Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
 
-        title-t := Text {
-            text: "Transaction detail";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Transaction detail";
+        // Three mutually exclusive states (no `else` in the .slint element
+        // tree — the conditions partition by construction).
+        if TxDetail.found && !TxDetail.loading:
+        detail-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+
+            title-t := Text {
+                text: "Transaction detail";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Transaction detail";
+            }
+
+            // The status line: the badge (from TxStatus) and the "n of 6"
+            // progress toward Final (Confirmed rows only — the Instant/Final
+            // badges carry the proof state, so v1 has no proof row).
+            status-row := HorizontalLayout {
+                spacing: Theme.s3;
+
+                badge := KitBadge {
+                    badge-status: TxDetail.badge-status;
+                }
+
+                if TxDetail.progress != "":
+                progress-t := Text {
+                    text: TxDetail.progress;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: TxDetail.progress;
+                }
+            }
+
+            // The net amount + when the tx happened (format::absolute_time).
+            amount-card := KitCard {
+                title: "Amount";
+                value: TxDetail.amount;
+            }
+
+            time-t := Text {
+                text: TxDetail.time;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Transaction time";
+            }
+
+            // The fee breakdown (miner fee always; the special fee for
+            // futures/assets when the wallet prices it).
+            fee-card := Rectangle {
+                background: Theme.surface;
+                border-radius: Theme.r-lg;
+                border-width: 1px;
+                border-color: Theme.border;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Fee breakdown";
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s4;
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Fee";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                    }
+
+                    miner-row := HorizontalLayout {
+                        spacing: Theme.s3;
+
+                        Text {
+                            text: "Miner fee";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                        }
+
+                        fee-spacer := Rectangle {
+                            horizontal-stretch: 1;
+                            height: Theme.s1;
+                        }
+
+                        Text {
+                            text: TxDetail.miner-fee;
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "Miner fee";
+                        }
+                    }
+
+                    if TxDetail.special-fee != "":
+                    special-row := HorizontalLayout {
+                        spacing: Theme.s3;
+
+                        Text {
+                            text: "Special fee (future)";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                        }
+
+                        special-spacer := Rectangle {
+                            horizontal-stretch: 1;
+                            height: Theme.s1;
+                        }
+
+                        Text {
+                            text: TxDetail.special-fee;
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "Special fee";
+                        }
+                    }
+                }
+            }
+
+            // The label (read-only — P5-B2-2 adds editing).
+            if TxDetail.label != "":
+            label-row := HorizontalLayout {
+                spacing: Theme.s3;
+
+                Text {
+                    text: "Label";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                }
+
+                label-spacer := Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s1;
+                }
+
+                label-t := Text {
+                    text: TxDetail.label;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Transaction label";
+                }
+            }
+
+            // The inputs (ours = the accent pill; values accent-colored).
+            inputs-section := VerticalLayout {
+                cross-axis-alignment: stretch;
+                spacing: Theme.s2;
+
+                Text {
+                    text: "Inputs";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    font-weight: 600;
+                }
+
+                for inp in TxDetail.inputs:
+                input-row := Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s8;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: inp.address + (inp.ours ? " (us)" : "") + " " + inp.value;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        padding: Theme.s3;
+                        spacing: Theme.s3;
+
+                        Text {
+                            text: inp.address;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            color: inp.ours ? Theme.accent-text : Theme.text;
+                            font-size: Theme.t-caption;
+                        }
+
+                        if inp.asset != "":
+                        asset-t := Text {
+                            text: inp.asset;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                        }
+
+                        if inp.ours:
+                        ours-chip := Rectangle {
+                            width: Theme.s5;
+                            height: Theme.s3;
+                            background: Theme.accent;
+                            border-radius: Theme.r-sm;
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                text: "us";
+                                color: Theme.on-accent;
+                                font-size: Theme.t-caption;
+                            }
+                        }
+
+                        val-t := Text {
+                            text: inp.value;
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                        }
+                    }
+                }
+            }
+
+            // The outputs (same row shape as the inputs).
+            outputs-section := VerticalLayout {
+                cross-axis-alignment: stretch;
+                spacing: Theme.s2;
+
+                Text {
+                    text: "Outputs";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    font-weight: 600;
+                }
+
+                for out in TxDetail.outputs:
+                output-row := Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s8;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: out.address + (out.ours ? " (us)" : "") + " " + out.value;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        padding: Theme.s3;
+                        spacing: Theme.s3;
+
+                        Text {
+                            text: out.address;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            color: out.ours ? Theme.accent-text : Theme.text;
+                            font-size: Theme.t-caption;
+                        }
+
+                        if out.asset != "":
+                        out-asset-t := Text {
+                            text: out.asset;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                        }
+
+                        if out.ours:
+                        out-ours-chip := Rectangle {
+                            width: Theme.s5;
+                            height: Theme.s3;
+                            background: Theme.accent;
+                            border-radius: Theme.r-sm;
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                text: "us";
+                                color: Theme.on-accent;
+                                font-size: Theme.t-caption;
+                            }
+                        }
+
+                        out-val-t := Text {
+                            text: out.value;
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                        }
+                    }
+                }
+            }
+
+            // The explorer link (opt-in: gui.toml `explorer_links`; the VM
+            // keeps the URL "" when the setting is off or the network has
+            // no public explorer).
+            if TxDetail.explorer-url != "":
+            explorer-btn := KitButton {
+                text: "Open in explorer";
+                clicked => {
+                    TxDetail.explorer-clicked();
+                }
+            }
         }
+        if TxDetail.loading:
+        loading-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.s4;
+            spacing: Theme.s3;
 
-        hint-t := Text {
-            text: "Amounts · fee · confirmations toward Final · inputs/outputs";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+            Text {
+                text: "Transaction detail";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Transaction detail";
+            }
+
+            loading-t := Text {
+                text: "Loading…";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Loading transaction";
+            }
+        }
+        if !TxDetail.loading && !TxDetail.found:
+        notfound-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+
+            Text {
+                text: "Transaction detail";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Transaction detail";
+            }
+
+            notfound-t := Text {
+                text: "Not found";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Transaction not found";
+            }
         }
     }
 }

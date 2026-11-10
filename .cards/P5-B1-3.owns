@@ -1,0 +1,35 @@
+# P5-B1-3 — Tx detail: fee breakdown, confirmations toward Final, proofs, inputs/outputs
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/shots/tx_detail.rs
+crates/rl-gui/tests/ui_tx_detail.rs
+.cards/P5-B1-3.owns
+# Disclosed wiring edits outside the card's list (same pattern as P5-B1-1/P5-B1-2):
+# vm/mod.rs carries the AppVm state (TxDetailVm field, open/load/apply paths, the
+# explorer-clicked + row-clicked callback wiring, the tip/txs flush feed),
+# hosts.slint re-exports the TxDetail global + ScriptRow struct to Rust
+# (build.rs compiles hosts.slint last — one generated module), main.rs applies
+# the gui.toml explorer_links setting to the VM after startup, activity.slint
+# + vm/activity.rs add the per-row tap (row-clicked -> open tx detail) and the
+# txid on the activity item, shots/activity.rs feeds that fixture field, and
+# vm/format.rs adds shared date formatting (month_name/absolute_time).
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/src/vm/format.rs
+# Predecessor cards P5-B1-1 (home) and P5-B1-2 (activity) landed on this same
+# slug branch before main picked them up, so their files show in the
+# vs-merge-base diff (owned-check, like P3-H5-F1): listed so this card's gate
+# passes; unchanged by P5-B1-3 except the shared files above (format.rs IS
+# touched, activity.slint/activity.rs get the row tap).
+.cards/P5-B1-1.owns
+.cards/P5-B1-2.owns
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/tests/format.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/tests/ui_activity.rs

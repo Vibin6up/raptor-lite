@@ -1,0 +1,38 @@
+# P5-B1-4 — Futures: incoming and outgoing locks with unlock rules and countdowns
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/shots/futures.rs
+crates/rl-gui/tests/ui_futures.rs
+.cards/P5-B1-4.owns
+# Disclosed wiring edits outside the card's list (same pattern as
+# P5-B1-1/P5-B1-2/P5-B1-3): vm/mod.rs carries the AppVm state (FuturesVm field,
+# the enter/apply/tick paths, the VmResult::Futures/FuturesError variants, the
+# Tip flush feed, the sync_all guard, the Timer tick callback in wire()) and
+# hosts.slint re-exports the Futures global + FutureRow struct to Rust
+# (build.rs compiles hosts.slint last — one generated module). app.slint is
+# untouched: it already imports FuturesScreen and the global reaches the VM
+# through the generated module (no export line needed there).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+# Predecessor cards P5-B1-1 (home), P5-B1-2 (activity) and P5-B1-3 (tx detail)
+# landed on this same slug branch before main picked them up, so their files
+# show in the vs-merge-base diff (owned-check, like P3-H5-F1): listed so this
+# card's gate passes; unchanged by P5-B1-4 except the shared files above.
+.cards/P5-B1-1.owns
+.cards/P5-B1-2.owns
+.cards/P5-B1-3.owns
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/src/shots/tx_detail.rs
+crates/rl-gui/tests/format.rs
+crates/rl-gui/tests/ui_activity.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/ui_tx_detail.rs
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/tx-detail.slint

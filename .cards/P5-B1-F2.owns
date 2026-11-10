@@ -1,0 +1,35 @@
+# P5-B1-F2 — Activity/Tx detail/Home: P5-B1-R's remaining findings.
+# Group gate: the FLAT union of P5-B1-1..4's owns (each predecessor's globs
+# listed directly — .owns lines are not expanded transitively), P5-B1-F1's
+# files, and this card's own files. `cargo xtask gate card --crate rl-gui
+# --card P5-B1-F2` is the group gate.
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/format.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-B1-1.owns
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/tests/ui_activity.rs
+.cards/P5-B1-2.owns
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/shots/tx_detail.rs
+crates/rl-gui/tests/ui_tx_detail.rs
+crates/rl-gui/src/main.rs
+.cards/P5-B1-3.owns
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/shots/futures.rs
+crates/rl-gui/tests/ui_futures.rs
+.cards/P5-B1-4.owns
+.cards/P5-B1-F1.owns
+# P5-B1-F2 (this card):
+crates/rl-gui/ui/app.slint
+docs/slint-cookbook.md
+.cards/P5-B1-F2.owns

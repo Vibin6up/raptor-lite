@@ -1,0 +1,285 @@
+//! Tx detail screen UI test (P5-B1-3, PLAN §7.2): the confirmed / instant /
+//! final examples render their badge; a tx at height 100 under tip 102 shows
+//! "3 of 6" toward Final; an unknown txid shows "not found"; the explorer
+//! link is hidden while gui.toml `explorer_links` is off and appears when on
+//! (mainnet); tapping an activity row opens the detail (the route flips to
+//! `Screen::TxDetail`).
+//!
+//! Node-less: the screen never talks to a `Core` itself — the detail arrives
+//! through the pump's `VmResult`s, so the tests feed it straight into the
+//! app VM via [`AppVm::apply_tx_detail`] (exactly what the command thread
+//! delivers). No network, no wallet.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
+use rl_core::{Chain, Txid};
+use rl_gui::events::{TipInfo, UiFlush};
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+fn txid(n: u8) -> Txid {
+    let mut b = [0u8; 32];
+    b[31] = n;
+    Txid::from_stored(b)
+}
+
+/// A detail whose summary carries `status` at `height` (tip-102 test rows).
+fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
+    TxDetail {
+        summary: TxSummary {
+            txid: txid(1),
+            status,
+            net_sats: 50_000_000,
+            height,
+            timestamp: 1_700_000_000,
+            label: Some("alice".to_owned()),
+        },
+        inputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: Some(100_000_000),
+            is_ours: true,
+            asset: None,
+        }],
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: Some(50_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: Some(10_000),
+        special_fee_sats: None,
+    }
+}
+
+fn tip_flush(height: u32) -> UiFlush {
+    UiFlush {
+        tip: Some(TipInfo {
+            height,
+            hash: rl_core::BlockHash::of(&[9]),
+            chainlocked: true,
+        }),
+        ..Default::default()
+    }
+}
+
+/// The app on TxDetail with the VM wired (node-less: no `Core`).
+fn app_on_tx_detail() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::TxDetail,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::TxDetail.discriminant(),
+        "the route mirror shows TxDetail"
+    );
+    (app, vm)
+}
+
+fn tx_detail(app: &rl_gui::App) -> rl_gui::TxDetail<'_> {
+    app.global::<rl_gui::TxDetail>()
+}
+
+// ── 1. the confirmed example: the "n of 6" line under tip 102 ──────────────
+
+#[test]
+fn confirmed_shows_progress_line() {
+    let (app, vm) = app_on_tx_detail();
+
+    // Loading first (a tap opened the screen): nothing found yet.
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&UiFlush::default());
+    assert!(!tx_detail(&app).get_found());
+    assert!(!tx_detail(&app).get_loading());
+
+    // The tip arrives, then the detail (height 100 under tip 102).
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(102));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+
+    let g = tx_detail(&app);
+    assert!(g.get_found(), "the detail is found");
+    assert_eq!(
+        g.get_badge_status(),
+        rl_gui::BadgeStatus::Confirmed,
+        "a mined-but-unfinal tx → the Confirmed badge"
+    );
+    assert_eq!(
+        g.get_progress().as_str(),
+        "3 of 6",
+        "102 − 100 + 1 confirmations toward Final"
+    );
+    assert_eq!(
+        g.get_amount().as_str(),
+        "+0.5 RTM",
+        "the net amount renders"
+    );
+    assert_eq!(g.get_label().as_str(), "alice", "the label renders");
+    assert!(
+        !g.get_miner_fee().as_str().is_empty(),
+        "the fee line renders"
+    );
+}
+
+// ── 2. the instant and final examples carry their badges ───────────────────
+
+#[test]
+fn instant_and_final_badges() {
+    let (app, vm) = app_on_tx_detail();
+
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(102));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Instant, Some(100))));
+    assert_eq!(
+        tx_detail(&app).get_badge_status(),
+        rl_gui::BadgeStatus::Instant,
+        "the InstantSend badge"
+    );
+    assert_eq!(
+        tx_detail(&app).get_progress().as_str(),
+        "",
+        "the proof state lives in the badge — no progress line for Instant"
+    );
+
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Final, Some(100))));
+    assert_eq!(
+        tx_detail(&app).get_badge_status(),
+        rl_gui::BadgeStatus::Final,
+        "the Final badge"
+    );
+    assert_eq!(
+        tx_detail(&app).get_progress().as_str(),
+        "",
+        "no progress line once Final"
+    );
+}
+
+// ── 3. an unknown txid shows "not found" ────────────────────────────────────
+
+#[test]
+fn unknown_txid_is_not_found() {
+    let (app, vm) = app_on_tx_detail();
+
+    vm.lock().expect("vm lock").apply_tx_detail(None);
+    let g = tx_detail(&app);
+    assert!(!g.get_found(), "an unknown txid → not found");
+    assert!(!g.get_loading(), "the fetch is done");
+}
+
+// ── 4. the explorer link follows gui.toml `explorer_links` ─────────────────
+
+#[test]
+fn explorer_link_follows_the_setting() {
+    let (app, vm) = app_on_tx_detail();
+    let vm = vm.clone();
+
+    // The setting defaults off: the link stays hidden.
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Final, Some(100))));
+    assert!(
+        tx_detail(&app).get_explorer_url().as_str().is_empty(),
+        "the link is hidden while the setting is off"
+    );
+
+    // On, mainnet: the link appears (the public mainnet explorer).
+    vm.lock()
+        .expect("vm lock")
+        .set_gui_settings(Chain::Mainnet, true);
+    let url = tx_detail(&app).get_explorer_url();
+    assert!(
+        url.as_str()
+            .starts_with("https://explorer.raptoreum.com/tx/"),
+        "the mainnet explorer link, got: {}",
+        url.as_str()
+    );
+
+    // On, but regtest has no public explorer: the link stays hidden.
+    vm.lock()
+        .expect("vm lock")
+        .set_gui_settings(Chain::Regtest, true);
+    assert!(
+        tx_detail(&app).get_explorer_url().as_str().is_empty(),
+        "regtest has no public explorer"
+    );
+}
+
+// ── 5. tapping an activity row opens the detail ────────────────────────────
+
+#[test]
+fn activity_row_tap_opens_detail() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::Activity,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), Screen::Activity.discriminant());
+
+    // One history row, then tap it.
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[TxSummary {
+            txid: txid(3),
+            status: TxStatus::Confirmed,
+            net_sats: 25_000_000,
+            height: Some(100),
+            timestamp: 1_700_000_000,
+            label: None,
+        }],
+    );
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+        .next()
+        .expect("the row tap area")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::TxDetail.discriminant(),
+        "the tap navigates to the tx detail"
+    );
+    // The fetch went in flight (node-less: no result until we feed one).
+    assert!(tx_detail(&app).get_loading());
+
+    // The result lands: the screen fills in.
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(102));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+    assert!(tx_detail(&app).get_found());
+    assert_eq!(tx_detail(&app).get_progress().as_str(), "3 of 6");
+}
