@@ -572,3 +572,241 @@ fn cancel_drops_the_draft_and_returns_to_the_form() {
     );
     absent(&app, "Review send");
 }
+
+// ── P5-A3-2-F2: measure the sheet, don't eyeball it ─────────────────────────
+//
+// F1's shot showed the fee/total values sliced at the window's right edge at
+// 480x360 and ~125 px of dead space above the title at 1024x700. These tests
+// pin both: every value Text's right edge stays inside `window − Theme.s4`
+// at the minimum size, and the title sits a normal Theme gap (s4) below the
+// sheet's top edge at the default size. Geometry comes from the testing
+// backend (`ElementHandle::absolute_position`/`size`), never a screenshot.
+
+/// Populate the `SendReview` global with the PLAIN draft the `send-review`
+/// shot renders (two outputs, miner fee, total, no warnings, no future).
+fn plain_fixture(app: &App) {
+    let g = app.global::<SendReview>();
+    g.set_sheet_open(true);
+    g.set_has_future(false);
+    let rows = vec![
+        rl_gui::OutputRow {
+            address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
+            amount: "2".into(),
+        },
+        rl_gui::OutputRow {
+            address: "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu".into(),
+            amount: "0.5".into(),
+        },
+    ];
+    use slint::{ModelRc, VecModel};
+    g.set_output_rows(ModelRc::new(VecModel::from(rows)));
+    g.set_miner_fee("0.0002".into());
+    g.set_special_fee("".into());
+    g.set_total("2.5002".into());
+    g.set_warnings(ModelRc::new(VecModel::from(
+        Vec::<slint::SharedString>::new(),
+    )));
+    g.set_lock_line("".into());
+    g.set_future_open(false);
+}
+
+/// Populate the `SendReview` global with the FUTURE draft the
+/// `send-review-future` shot renders (one locked output, special fee, the
+/// Core warning, the lock line, the expander open with the durations).
+fn future_fixture(app: &App) {
+    let g = app.global::<SendReview>();
+    g.set_sheet_open(true);
+    g.set_has_future(true);
+    let rows = vec![rl_gui::OutputRow {
+        address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
+        amount: "2".into(),
+    }];
+    use slint::{ModelRc, VecModel};
+    g.set_output_rows(ModelRc::new(VecModel::from(rows)));
+    g.set_miner_fee("0.0002".into());
+    g.set_special_fee("0.0003".into());
+    g.set_total("2.0005".into());
+    g.set_warnings(ModelRc::new(VecModel::from(vec![
+        "Future output: locked until 100 blocks after the transaction confirms.".into(),
+    ])));
+    g.set_lock_line(
+        "Locked until 100 blocks after the transaction confirms (about Nov 15, 2023 if confirmed now). Can't be spent before."
+            .into(),
+    );
+    g.set_future_open(true);
+    g.set_blocks_text("100".into());
+    g.set_days_text("".into());
+    g.set_hours_text("".into());
+    g.set_minutes_text("".into());
+    g.set_future_ready(true);
+    g.set_building(false);
+    g.set_future_error("".into());
+}
+
+/// Dump the sheet's key elements at the current window size (debug aid).
+fn dump_geometry(app: &App, tag: &str) {
+    for id in [
+        "SendReviewSheet::panel",
+        "SendReviewSheet::flick",
+        "SendReviewSheet::content-col",
+    ] {
+        match ElementHandle::find_by_element_id(app, id).next() {
+            Some(el) => {
+                let p = el.absolute_position();
+                let s = el.size();
+                eprintln!(
+                    "{tag} GEO {id}: x={:.1} y={:.1} w={:.1} h={:.1}",
+                    p.x, p.y, s.width, s.height
+                );
+            }
+            None => eprintln!("{tag} GEO {id}: NOT FOUND"),
+        }
+    }
+    for t in ElementHandle::find_by_element_type_name(app, "Text") {
+        let p = t.absolute_position();
+        let s = t.size();
+        let label = t
+            .accessible_label()
+            .map(|l| l.to_string())
+            .unwrap_or_default();
+        let id = t.id().map(|i| i.to_string()).unwrap_or_default();
+        eprintln!(
+            "{tag} GEO Text [id={id}] [{label}] x={:.1} y={:.1} w={:.1} h={:.1} right={:.1}",
+            p.x,
+            p.y,
+            s.width,
+            s.height,
+            p.x + s.width
+        );
+    }
+}
+
+/// The app on one review route at one size, the sheet open with the given
+/// fixture, laid out (several flushes — the send-form tests' pattern).
+fn sheet_at(route: i32, width: f32, height: f32, future: bool) -> Rc<App> {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width,
+            height,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<Router>().set_route(route);
+    if future {
+        future_fixture(&app);
+    } else {
+        plain_fixture(&app);
+    }
+    for _ in 0..10 {
+        flush();
+    }
+    app
+}
+
+/// Every VALUE text (the output amounts, the fees, the total) keeps its
+/// right edge inside the window minus one Theme padding — the F1 clip was
+/// the values sliced exactly at the window's right edge. Looked up by
+/// element id: the texts are `accessible-role: none` (the row Rectangle
+/// carries the combined reading), so a label search can't see them.
+fn assert_values_fit(app: &App, window_w: f32, ids: &[&str]) {
+    let limit = window_w - 16.0; // Theme.s4
+    for id in ids {
+        let found = ElementHandle::find_by_element_id(app, id);
+        let mut any = false;
+        for el in found {
+            any = true;
+            let p = el.absolute_position();
+            let s = el.size();
+            let right = p.x + s.width;
+            assert!(
+                right <= limit + 0.5,
+                "value [{id}] right edge {:.1} exceeds the window minus Theme.s4 ({:.0})",
+                right,
+                limit
+            );
+            assert!(
+                p.x >= 15.5,
+                "value [{id}] left edge {:.1} clipped inside the window padding",
+                p.x
+            );
+        }
+        assert!(any, "value [{id}] not found");
+    }
+}
+
+#[test]
+fn review_sheet_values_fit_at_minimum_size() {
+    let app = sheet_at(10, 480.0, 360.0, false);
+    dump_geometry(&app, "[plain 480x360]");
+    assert_values_fit(
+        &app,
+        480.0,
+        &[
+            "SendReviewSheet::amount-t",
+            "SendReviewSheet::miner-val",
+            "SendReviewSheet::total-val",
+        ],
+    );
+}
+
+#[test]
+fn future_review_sheet_values_fit_at_minimum_size() {
+    let app = sheet_at(11, 480.0, 360.0, true);
+    dump_geometry(&app, "[future 480x360]");
+    assert_values_fit(
+        &app,
+        480.0,
+        &[
+            "SendReviewSheet::amount-t",
+            "SendReviewSheet::miner-val",
+            "SendReviewSheet::special-val",
+            "SendReviewSheet::total-val",
+        ],
+    );
+    // The banner grows to its wrapped text (no fixed height): its Text is
+    // fully inside the banner's Rectangle (not centred-past it).
+    let warn = find(
+        &app,
+        "Warning: Future output: locked until 100 blocks after the transaction confirms.",
+    );
+    let wp = warn.absolute_position();
+    let ws = warn.size();
+    let row = find(
+        &app,
+        "Warning: Future output: locked until 100 blocks after the transaction confirms.",
+    )
+    .query_descendants()
+    .match_type_name("Text")
+    .find_first()
+    .expect("banner text");
+    let tp = row.absolute_position();
+    let ts = row.size();
+    assert!(
+        tp.y >= wp.y - 0.5 && tp.y + ts.height <= wp.y + ws.height + 0.5,
+        "banner text (y={:.1}..{:.1}) escapes the banner (y={:.1}..{:.1}) — fixed height again",
+        tp.y,
+        tp.y + ts.height,
+        wp.y,
+        wp.y + ws.height
+    );
+}
+
+#[test]
+fn review_sheet_title_sits_a_theme_gap_below_the_top() {
+    // At 1024x700 the panel is min(700*0.85, 820) = 595 px tall, so its top
+    // edge is at y = 105. The title must sit one Theme gap (s4 = 16) below
+    // it — F1 left ~125 px of dead space there.
+    let app = sheet_at(10, 1024.0, 700.0, false);
+    dump_geometry(&app, "[plain 1024x700]");
+    let title = find(&app, "Review send");
+    let y = title.absolute_position().y;
+    let panel_top = 700.0f32 - (700.0f32 * 0.85).min(820.0f32);
+    assert!(
+        y >= panel_top + 15.0 && y <= panel_top + 16.0 + 40.0 - 8.0,
+        "title top {y:.1} is not a Theme gap below the sheet top {panel_top:.0} (F1 dead space)"
+    );
+}
