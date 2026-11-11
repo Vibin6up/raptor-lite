@@ -1,34 +1,26 @@
-// Future send review screen (P5-A1-2 router stub; the send card fills this in).
+// Future send review screen (P5-A3-2): route 11 — the review sheet for a
+// draft that carries `FutureParams`. It renders the SAME shared panel as
+// the plain review (send-review.slint's `SendReviewSheet`) with its own
+// title; the VM (`ReviewVm` in src/vm/send.rs) pushes the draft's content
+// (decision 1: outputs, fees, warnings) plus the pre-filled "Make this a
+// Future" expander (the params of the current draft) through the
+// `SendReview` global, so both routes render one implementation.
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/send_review_future.rs.
+// No business logic here (PLAN §7) — the shared panel holds the layout;
+// the validation and formatting live in src/vm/send.rs. Theme tokens
+// only.
 
 import { Theme } from "../theme.slint";
+import { SendReviewSheet } from "send-review.slint";
 
+/// Route 11 (the future-send review): the shared sheet under the future
+/// title.
 export component SendReviewFutureScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    sheet := SendReviewSheet {
+        screen-title: "Review future send";
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
-
-        title-t := Text {
-            text: "Review future send";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Review future send";
-        }
-
-        hint-t := Text {
-            text: "Future send review · unlock rule · password confirm";
-            color: Theme.muted;
-            font-size: Theme.t-body;
-        }
     }
 }

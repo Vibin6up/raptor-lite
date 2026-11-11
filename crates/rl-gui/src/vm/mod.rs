@@ -24,7 +24,6 @@ pub mod onboarding_services;
 pub mod receive;
 pub mod router;
 pub mod send;
-pub mod send_review;
 pub mod send_review_future;
 pub mod settings;
 pub mod settings_network;
@@ -34,7 +33,7 @@ pub mod tx_detail;
 use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::{Mutex, atomic::Ordering, mpsc};
+use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
@@ -2725,6 +2724,29 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_check_updates_requested(move || {
             with_vm(&v, |vm| vm.request_update_check());
         });
+}
+
+/// Bootstrap the send flow in the running app (P5-A3-F2 — P5-A3-R N1):
+/// create the form and review view models on `chain`, wire the form's field
+/// handlers ([`send::wire`]) and register the real Next/review handlers
+/// (`send::wire_next_review` / `send::wire_review`) over `door`. Production
+/// passes the process Core handle door (`send::CoreDoor`); the tests inject
+/// a fake `send::ReviewDoor` (the live test drives the same calls with its
+/// teed door). Returns the shared VMs (the app holds them for the run).
+pub fn wire_send(
+    app: &Rc<App>,
+    chain: Chain,
+    door: Arc<dyn send::ReviewDoor>,
+) -> (Arc<Mutex<send::SendVm>>, Arc<Mutex<send::ReviewVm>>) {
+    let send_vm = Arc::new(Mutex::new(send::SendVm::new(chain)));
+    // The sheet's base request is unknown until the first Next — the
+    // pending review VM gets it from `start_review` (the form's
+    // `build_request`) when the draft fires.
+    let review = Arc::new(Mutex::new(send::ReviewVm::pending(chain)));
+    send::wire(app, &send_vm);
+    send::wire_next_review(app, &send_vm, &review, &door);
+    send::wire_review(app, &review, &send_vm, &door);
+    (send_vm, review)
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state
