@@ -2,11 +2,15 @@
 // sub-asset arrives ROOT|sub), the amount in its decimals (for unique
 // assets the count + the ID ranges), the metadata status badge and the
 // Send button, which stays DISABLED until the decimals come from a verified
-// source (PLAN §6.8, Fable 041). The send itself (→ the review sheet) is
-// P5-A4-1b; until then the callback is wired to nothing (the scope note).
+// source (PLAN §6.8, Fable 041). P5-A4-1b wires the send itself: below the
+// details the form (address + amount in the asset's decimals — or the
+// chosen unique IDs for a unique asset) feeds `Core::draft_asset_send`,
+// which opens the SAME review sheet + confirm path as the send flow.
 // All formatting happens in src/vm/assets.rs (PLAN §7 rule 1: binds only).
 import { Theme } from "../theme.slint";
 import { KitBadge, KitButton, BadgeStatus } from "../components/kit.slint";
+import { KitAddressInput } from "../components/address-input.slint";
+import { KitAmountInput } from "../components/amount-input.slint";
 
 // The view-model global (P5-A4-1): the VM writes the selected asset's view
 // (src/vm/assets.rs, sync_detail_to_global).
@@ -21,9 +25,31 @@ export global AssetDetail {
     in property<string> decimals: "";
     in property<string> ranges: "";
 
-    // The Send button (P5-A4-1b wires this to the asset send → the review
-    // sheet; until then it fires into nothing — the button's enabled state
-    // is the deliverable of P5-A4-1, PLAN §6.8).
+    // ── the send form (P5-A4-1b): the asset send → the review sheet ──────
+    // User side (two-way with the fields — the VM never writes values back).
+    in-out property<string> address-value: "";
+    in-out property<string> amount-value: "";
+    in-out property<string> unique-value: "";
+    // VM side (pushed by src/vm/assets.rs after every edit / draft outcome).
+    in property<string> address-error: "";
+    in property<string> amount-error: "";
+    in property<string> unique-error: "";
+    // The selected asset is unique: the amount field is replaced by the
+    // unique-ID field.
+    in property<bool> is-unique: false;
+    // The form is complete and valid (the Send button enables on top of the
+    // verified-only `send-enabled`).
+    in property<bool> send-ready: false;
+    // A `draft_asset_send` is in flight (the double-send guard).
+    in property<bool> send-busy: false;
+    // Raw text up to the VM (it owns all validation).
+    callback address-edited(text: string);
+    callback amount-edited(text: string);
+    callback unique-edited(text: string);
+
+    // The Send button (P5-A4-1b): builds the `AssetSendRequest` and fires
+    // `Core::draft_asset_send` (src/vm/assets.rs, wire_asset_send) — the
+    // draft opens the shared review sheet (route 10).
     callback send-requested;
 }
 
@@ -79,7 +105,10 @@ export component AssetDetailScreen inherits Rectangle {
             if AssetDetail.has-asset:
             id-t := Text {
                 text: AssetDetail.asset-id;
-                wrap: word-wrap;
+                // The id is one unbreakable 64-char word: `word-wrap` cannot
+                // break it (it clips mid-glyph at the minimum width) —
+                // char-wrap wraps it instead (the full id stays readable).
+                wrap: char-wrap;
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
@@ -135,10 +164,52 @@ export component AssetDetailScreen inherits Rectangle {
                 accessible-label: "Sending disabled";
             }
 
+            // The send form (P5-A4-1b): only for a VERIFIED asset (the
+            // unverified state shows the warning above, no form).
+            if AssetDetail.has-asset && AssetDetail.send-enabled:
+            addr-f := KitAddressInput {
+                label: "Address";
+                value <=> AssetDetail.address-value;
+                error: AssetDetail.address-error;
+                placeholder: "raptoreum:… or paste";
+                text-edited(t) => {
+                    AssetDetail.address-edited(t);
+                }
+            }
+
+            // Fungible: the amount in the asset's decimals (the unit line
+            // above already names the asset — the label repeats it so the
+            // field stands alone when read by a screen reader).
+            if AssetDetail.has-asset && AssetDetail.send-enabled && !AssetDetail.is-unique:
+            amt-f := KitAmountInput {
+                label: "Amount" + (AssetDetail.unit != "" ? " (" + AssetDetail.unit + ")" : "");
+                value <=> AssetDetail.amount-value;
+                error: AssetDetail.amount-error;
+                placeholder: "0";
+                text-edited(t) => {
+                    AssetDetail.amount-edited(t);
+                }
+            }
+
+            // Unique: the chosen IDs (a single id or `start-end` runs; the
+            // VM expands the ranges for the request, decision 2).
+            if AssetDetail.has-asset && AssetDetail.send-enabled && AssetDetail.is-unique:
+            unique-f := KitAmountInput {
+                label: "Unique IDs";
+                value <=> AssetDetail.unique-value;
+                error: AssetDetail.unique-error;
+                placeholder: "e.g. 5, 7-9";
+                text-edited(t) => {
+                    AssetDetail.unique-edited(t);
+                }
+            }
+
             if AssetDetail.has-asset:
             send-b := KitButton {
                 text: "Send";
-                disabled: !AssetDetail.send-enabled;
+                // Verified (PLAN §6.8) AND the form is complete/valid, and
+                // nothing is in flight (the double-send guard, P5-A4-1b).
+                disabled: !AssetDetail.send-enabled || !AssetDetail.send-ready || AssetDetail.send-busy;
                 clicked => {
                     AssetDetail.send-requested();
                 }

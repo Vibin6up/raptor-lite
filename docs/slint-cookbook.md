@@ -1394,4 +1394,58 @@ export component CopyClipboardExample inherits Window {
 
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3.*
+## Pattern 26 — a long unbreakable id at the minimum width (`char-wrap`)
+
+Use when a screen shows an asset id, a txid or an address in full: one word with no spaces. At `Theme.min-width` (480x360, a SUPPORTED size) `wrap: word-wrap` cannot break that word — the glyphs clip mid-character at the window edge (the asset-detail shot caught it: the 64-char id run on past the right edge). `wrap: char-wrap` breaks anywhere, so the id wraps to a second line and the full string stays readable; wrap the column in a Flickable (pattern 10) so the extra line grows the scroll height instead of squeezing the rows below. `ellipsize` does not exist on the base `Text` item in 1.18.1 — wrapping is the only way to keep all of the text.
+**Pitfalls:** `word-wrap` silently clips unbreakable words (no error, no ellipsis) — verify id/hash rows in the 480x360 shot. A bare `VerticalBox` as the Window's direct child stretches its `Text` children to fill the window height — measure a Text's wrap inside the real screen shape (a `Flickable` column) or the test reads the stretch, not the wrap.
+
+```
+// Cookbook pattern 26 — a long unbreakable id at the minimum width (P5-A4-1b).
+import { VerticalBox } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component LongTextExample inherits Window {
+    title: "26 — long text wrap";
+    min-width: Theme.min-width;
+    min-height: Theme.min-height;
+    background: Theme.bg;
+
+    // "char" or "word": which TextWrap mode the id row uses.
+    in property<string> wrap-mode: "char";
+    in property<string> long-id: "";
+    in property<string> short-line: "";
+
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        column := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+
+            long-id-t := Text {
+                text: root.long-id;
+                wrap: root.wrap-mode == "char" ? char-wrap : word-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: text;
+                accessible-label: "long id";
+            }
+            Text {
+                text: root.short-line;
+                color: Theme.text;
+                font-size: Theme.t-caption;
+                accessible-role: text;
+                accessible-label: "short line";
+            }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_cookbook.rs` — `p26_long_text_wrap`.*
+
+---
+
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b.*

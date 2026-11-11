@@ -42,7 +42,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
-use rl_core::api::{CoreConfig, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest};
+use rl_core::api::{
+    AssetSendRequest, CoreConfig, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest,
+};
 use rl_core::driver::LiveDriver;
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::core_handle::CoreHandle;
@@ -761,6 +763,21 @@ impl send::ReviewDoor for LiveDoor {
         );
     }
 
+    fn draft_asset_send(
+        &self,
+        req: AssetSendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        let tx = self.drafts.clone();
+        self.inner.draft_asset_send(
+            req,
+            Box::new(move |res| {
+                let _ = tx.send(res.clone());
+                on_done(res);
+            }),
+        );
+    }
+
     fn confirm(
         &self,
         id: DraftId,
@@ -1059,7 +1076,7 @@ fn send_phase(dir: &Path) {
     // handler.
     let door_dyn: Arc<dyn send::ReviewDoor> = door.clone();
     send::wire_next_review(&app, &send_vm, &review, &door_dyn);
-    send::wire_review(&app, &review, &send_vm, &door_dyn);
+    send::wire_review(&app, &review, &send_vm, &door_dyn, Some(&appvm));
 
     // ── PLAIN send: form → sheet → confirm ──
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Send);
@@ -1218,7 +1235,7 @@ fn send_phase(dir: &Path) {
     };
     let review: Arc<Mutex<send::ReviewVm>> =
         Arc::new(Mutex::new(send::ReviewVm::new(future_req, Chain::Regtest)));
-    send::wire_review(&app, &review, &send_vm, &door_dyn);
+    send::wire_review(&app, &review, &send_vm, &door_dyn, Some(&appvm));
     send::wire_next_review(&app, &send_vm, &review, &door_dyn);
 
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Send);

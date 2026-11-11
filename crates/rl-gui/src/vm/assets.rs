@@ -14,19 +14,27 @@
 //!   `Core::assets`, end exclusive);
 //! - the metadata status — PLAN §6.8 (Fable 041): an asset send stays DISABLED
 //!   until the decimals come from a verified source. The detail screen's Send
-//!   button mirrors that state; the send itself (→ the review sheet) is
-//!   P5-A4-1b.
+//!   button mirrors that state, and the send itself (P5-A4-1b, decision 2):
+//!   the form holds address + amount in the asset's decimals (fungible) or
+//!   the chosen unique IDs (unique), validated here (no logic in `.slint`);
+//!   `wire_asset_send` fires `Core::draft_asset_send` through the shared
+//!   review door and opens the SAME review sheet + confirm path as the send
+//!   flow (`src/vm/send.rs`'s `ReviewVm` — reused, not copied).
 //!
 //! The detail screen (route `Screen::AssetDetail`) reads the same VM state for
 //! one selected asset id — a row tap selects it, no extra fetch.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use rl_core::api::AssetBalance;
-use rl_core::{AssetMeta, MetaSource};
+use rl_core::api::{AssetBalance, AssetSendRequest, CoreError, Draft};
+use rl_core::{Address, AssetMeta, Chain, MetaSource, Params};
 
+use crate::vm::AppVm;
 use crate::vm::format;
 use crate::vm::router::Screen;
+use crate::vm::send;
 use crate::{
     App, AssetDetail as AssetDetailGlobal, AssetRow as AssetRowGlobal, Assets as AssetsGlobal,
 };
@@ -34,6 +42,12 @@ use slint::ComponentHandle;
 use slint::ModelRc;
 use slint::SharedString;
 use slint::VecModel;
+
+/// One unique id = one RTM-scale coin (rl-wallet's `ASSET_COIN`; the frozen
+/// API `AssetSendRequest::amount` counts in those base units): a unique spend
+/// of N ids costs `N * ASSET_UNIT`, and the review sheet divides back to the
+/// id-range display.
+pub const ASSET_UNIT: i64 = 100_000_000;
 
 /// The first-sight explanation (PLAN §7.1: every RTM concept gets one line on
 /// first sight — the assets screen is where assets are explained).
@@ -83,6 +97,30 @@ pub struct AssetDetailView {
     pub decimals: String,
     /// The unique-ID ranges, empty when unknown or non-unique.
     pub ranges: String,
+    /// The selected asset is unique (the verified metadata says so): the
+    /// send form swaps its amount field for the unique-ID field.
+    pub is_unique: bool,
+}
+
+/// The detail screen's send-form state (P5-A4-1b): the validation errors and
+/// the send button's state. The field VALUES are the user's input (two-way
+/// bound, never written back); only the VM-side state is synced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetFormView {
+    /// The address field's error ("Invalid address: …"), empty when ok.
+    pub address_error: String,
+    /// The amount field's error (parse / positive / balance), empty when ok.
+    pub amount_error: String,
+    /// The unique-ID field's error (not held / listed twice), empty when ok.
+    pub unique_error: String,
+    /// The selected asset is unique (the amount field is replaced by the
+    /// unique-ID field).
+    pub is_unique: bool,
+    /// The form is complete and valid (the Send button enables on top of the
+    /// verified-only `send_enabled`).
+    pub send_ready: bool,
+    /// A `draft_asset_send` is in flight (the double-send guard).
+    pub send_busy: bool,
 }
 
 /// The assets screen VM (P5-A4-1): the held balances, each asset's metadata
@@ -107,6 +145,26 @@ pub struct AssetsVm {
     selected: Option<String>,
     /// The last detail written to the global (identical views are not re-written).
     last_detail: AssetDetailView,
+    /// The last form state written to the global (identical views are not re-written).
+    last_form: AssetFormView,
+    /// The wallet's chain (from `AppVm::set_gui_settings`): address parsing
+    /// validates against the chain's address params.
+    chain: Chain,
+    // ── the send form (P5-A4-1b): the user's input, validated here ────────
+    /// The address field's text (two-way bound; never written back).
+    address: String,
+    /// The fungible amount field's text (in the asset's decimals).
+    amount: String,
+    /// The unique-ID field's text (`"5"` or `"5, 7-9"`).
+    unique: String,
+    /// The address field's error (empty = valid or empty).
+    address_error: String,
+    /// The amount field's error.
+    amount_error: String,
+    /// The unique-ID field's error.
+    unique_error: String,
+    /// A `draft_asset_send` is in flight (the double-send guard, decision 2).
+    send_in_flight: bool,
 }
 
 impl AssetsVm {
@@ -122,6 +180,15 @@ impl AssetsVm {
             note_hidden: false,
             selected: None,
             last_detail: AssetDetailView::default(),
+            last_form: AssetFormView::default(),
+            chain: Chain::Mainnet,
+            address: String::new(),
+            amount: String::new(),
+            unique: String::new(),
+            address_error: String::new(),
+            amount_error: String::new(),
+            unique_error: String::new(),
+            send_in_flight: false,
         }
     }
 
@@ -213,6 +280,7 @@ impl AssetsVm {
                 } else {
                     String::new()
                 },
+                is_unique: m.unique,
             };
         }
         // Unverified (or the verified-without-metadata invariant broken):
@@ -227,6 +295,210 @@ impl AssetsVm {
             unit: String::new(),
             decimals: String::new(),
             ranges: String::new(),
+            is_unique: false,
+        }
+    }
+
+    /// The wallet's chain (from `AppVm::set_gui_settings`): address parsing
+    /// validates against the chain's address params.
+    pub fn set_chain(&mut self, chain: Chain) {
+        self.chain = chain;
+    }
+
+    /// The chain's address params (address validation).
+    fn params(&self) -> Params {
+        match self.chain {
+            Chain::Mainnet => Params::MAINNET,
+            Chain::Regtest => Params::REGTEST,
+        }
+    }
+
+    /// The selected asset WITH verified metadata (PLAN §6.8): `None` when
+    /// nothing is selected, the id left the held list, or the metadata is
+    /// missing / unverified — the last case keeps the Send button disabled.
+    #[must_use]
+    pub fn selected_verified(&self) -> Option<(&AssetBalance, &AssetMeta)> {
+        let b = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.balances.iter().find(|b| b.asset_id == id))?;
+        let verified = self.sources.get(&b.asset_id) == Some(&MetaSource::Verified);
+        let m = b.meta.as_ref()?;
+        if !verified {
+            return None;
+        }
+        Some((b, m))
+    }
+
+    /// The address field's text changed (the screen callback): store it and
+    /// re-validate (empty clears the error; otherwise parse against the
+    /// chain's address params — Core re-validates at draft time).
+    pub fn set_address(&mut self, text: &str) {
+        self.address = text.to_owned();
+        if self.address.is_empty() {
+            self.address_error = String::new();
+            return;
+        }
+        self.address_error = match Address::parse(&self.address, &self.params()) {
+            Ok(_) => String::new(),
+            Err(e) => format!("Invalid address: {e}"),
+        };
+    }
+
+    /// The fungible amount field's text changed: store it and re-validate
+    /// against the SELECTED asset's decimals and balance (Core re-validates
+    /// at draft time). With nothing verifiable (no verified selection), the
+    /// error clears — the field is hidden then anyway.
+    pub fn set_amount(&mut self, text: &str) {
+        self.amount = text.to_owned();
+        let Some((b, m)) = self.selected_verified() else {
+            self.amount_error = String::new();
+            return;
+        };
+        if self.amount.trim().is_empty() {
+            self.amount_error = String::new();
+            return;
+        }
+        let base = match parse_asset_amount_to_base(&self.amount, m.decimals) {
+            Ok(base) => base,
+            Err(e) => {
+                self.amount_error = e;
+                return;
+            }
+        };
+        self.amount_error = if base <= 0 {
+            "The amount must be greater than 0".to_owned()
+        } else if base > b.balance {
+            format!(
+                "Exceeds the held amount ({})",
+                decimal_amount(b.balance, m.decimals)
+            )
+        } else {
+            String::new()
+        };
+    }
+
+    /// The unique-ID field's text changed (`"5"` or `"5, 7-9"`): store it and
+    /// re-validate every expanded id against the held `[start, end)` ranges
+    /// (Core re-validates at draft time). With nothing verifiable (no
+    /// verified unique selection), the error clears — the field is hidden
+    /// then anyway.
+    pub fn set_unique(&mut self, text: &str) {
+        self.unique = text.to_owned();
+        let Some((b, m)) = self.selected_verified() else {
+            self.unique_error = String::new();
+            return;
+        };
+        if !m.unique || self.unique.trim().is_empty() {
+            self.unique_error = String::new();
+            return;
+        }
+        self.unique_error = match parse_unique_selection(&self.unique, &b.unique_ids) {
+            Ok(_) => String::new(),
+            Err(e) => e,
+        };
+    }
+
+    /// The form is complete and valid (the Send button enables on top of the
+    /// verified-only `send_enabled`): the address parses, and — fungible —
+    /// the amount parses, is positive and fits the balance; unique — the
+    /// selection parses against the held ranges.
+    #[must_use]
+    pub fn can_send(&self) -> bool {
+        if self.send_in_flight {
+            return false;
+        }
+        let Some((_, m)) = self.selected_verified() else {
+            return false;
+        };
+        if self.address.is_empty() || !self.address_error.is_empty() {
+            return false;
+        }
+        if m.unique {
+            !self.unique.trim().is_empty() && self.unique_error.is_empty()
+        } else {
+            !self.amount.trim().is_empty() && self.amount_error.is_empty()
+        }
+    }
+
+    /// A `draft_asset_send` is in flight (the double-send guard, decision 2).
+    #[must_use]
+    pub fn in_flight(&self) -> bool {
+        self.send_in_flight
+    }
+
+    /// Send pressed: the draft goes in flight (the form freezes until the
+    /// result lands).
+    pub fn begin_send(&mut self) {
+        self.send_in_flight = true;
+    }
+
+    /// The draft result landed: the form unfreezes.
+    pub fn end_send(&mut self) {
+        self.send_in_flight = false;
+    }
+
+    /// Build the `AssetSendRequest` for the current form (decision 2):
+    ///
+    /// - fungible — `to` + `amount` in the asset's decimals (base units,
+    ///   `unique_ids` empty);
+    /// - unique — `to` + the chosen ids EXPANDED from the `[start, end)`
+    ///   ranges (each held exactly once), `amount` = `N * ASSET_UNIT`.
+    ///
+    /// `None` when the form is incomplete (a defensive re-check; the Send
+    /// button is disabled then anyway).
+    #[must_use]
+    pub fn build_asset_request(&self) -> Option<AssetSendRequest> {
+        let (b, m) = self.selected_verified()?;
+        if self.address.is_empty() || !self.address_error.is_empty() {
+            return None;
+        }
+        let Ok(to) = Address::parse(&self.address, &self.params()) else {
+            return None;
+        };
+        if m.unique {
+            let ids = parse_unique_selection(&self.unique, &b.unique_ids).ok()?;
+            return Some(AssetSendRequest {
+                to,
+                asset_id: b.asset_id.clone(),
+                amount: ids.len() as i64 * ASSET_UNIT,
+                unique_ids: ids,
+                fee_rate_sats_per_vb: None,
+            });
+        }
+        let base = parse_asset_amount_to_base(&self.amount, m.decimals).ok()?;
+        if base <= 0 || base > b.balance {
+            return None;
+        }
+        Some(AssetSendRequest {
+            to,
+            asset_id: b.asset_id.clone(),
+            amount: base,
+            unique_ids: Vec::new(),
+            fee_rate_sats_per_vb: None,
+        })
+    }
+
+    /// The verified display context for the review sheet (the asset's name +
+    /// decimals — the output rows' unit).
+    #[must_use]
+    pub fn asset_display(&self) -> Option<(String, u8)> {
+        let (b, m) = self.selected_verified()?;
+        let _ = b;
+        Some((m.name.clone(), m.decimals))
+    }
+
+    /// The form state for the sync (the errors, the field swap and the send
+    /// button's state).
+    #[must_use]
+    pub fn form_view(&self) -> AssetFormView {
+        AssetFormView {
+            address_error: self.address_error.clone(),
+            amount_error: self.amount_error.clone(),
+            unique_error: self.unique_error.clone(),
+            is_unique: self.selected_verified().is_some_and(|(_, m)| m.unique),
+            send_ready: self.can_send(),
+            send_busy: self.send_in_flight,
         }
     }
 }
@@ -288,12 +560,18 @@ fn status_of(meta: Option<&AssetMeta>, source: Option<MetaSource>) -> (String, b
     (status.to_owned(), verified)
 }
 
-/// A held-asset amount in the asset's decimals (0–8): base units divided by
-/// 10^(8−decimals) — Core's `validateAmount` divisor table (`assets.cpp`) —
-/// the integer part digit-grouped, the fractional part
-/// trailing-zero-trimmed (12_500_000 at 2 → `"12.5"`, 10 at 8 → `"10"`).
+/// A held-asset amount on Core's 10^8 (COIN) grid, like RTM: base units
+/// divided by 10^8, with at most `decimals` (0–8) fraction digits — Core's
+/// display convention (`listassetsbalance` divides by COIN regardless of
+/// `decimalPoint`; QT's `formatWithCustomName` does the same, and the
+/// `validateAmount` divisor table only bounds *input*, see ERRATA.md).
+/// The integer part is digit-grouped, the fractional part truncated to
+/// `decimals` digits (Core's integer arithmetic) and trailing-zero-trimmed
+/// (1_250_000_000 at 2 → `"12.5"`, 12_500_000 at 2 → `"0.12"`, 10 at 8 →
+/// `"0.0000001"`).
 #[must_use]
 pub fn decimal_amount(base: i64, decimals: u8) -> String {
+    const COIN: u64 = 100_000_000;
     let d = u32::from(decimals.min(8));
     let neg = base < 0;
     let mag = if neg {
@@ -301,17 +579,18 @@ pub fn decimal_amount(base: i64, decimals: u8) -> String {
     } else {
         u64::try_from(base).unwrap_or(u64::MAX)
     };
-    let divisor = 10u64.pow(8 - d);
-    let int_part = mag / divisor;
-    let frac = mag % divisor;
+    let int_part = mag / COIN;
+    let frac_kept = if d == 0 {
+        0
+    } else {
+        (mag % COIN) / 10u64.pow(8 - d)
+    };
     let mut out = format::group_digits(int_part);
-    if frac > 0 {
-        let padded = format!("{:0width$}", frac, width = (8 - d) as usize);
+    if frac_kept > 0 {
+        let padded = format!("{:0width$}", frac_kept, width = d as usize);
         let trimmed = padded.trim_end_matches('0');
-        if !trimmed.is_empty() {
-            out.push('.');
-            out.push_str(trimmed);
-        }
+        out.push('.');
+        out.push_str(trimmed);
     }
     if neg {
         out.insert(0, '-');
@@ -330,6 +609,117 @@ pub fn grouped_i64(n: i64) -> String {
     } else {
         format::group_digits(u64::try_from(n).unwrap_or(0))
     }
+}
+
+/// Parse a fungible amount typed in the asset's decimals (0–8) into base
+/// units (`"12.5"` at 2 → `1_250_000_000`): plain digits, at most one dot,
+/// no more than `decimals` fractional places (the step rule falls out of it),
+/// a value that fits an `i64`. Everything else is a typed error (rule 5:
+/// never a panic on user text).
+pub fn parse_asset_amount_to_base(s: &str, decimals: u8) -> Result<i64, String> {
+    let s = s.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (s, ""),
+    };
+    let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+    // "", ".", "abc", "-5" or "1.2.3" (the second dot lands in `frac_part`)
+    // — anything that is not `digits? . digits?`.
+    if !digits(int_part) || !frac_part.is_empty() && !digits(frac_part) {
+        return Err(format!("'{s}' is not a plain decimal number"));
+    }
+    let d = decimals as usize;
+    if frac_part.len() > d {
+        return Err(format!(
+            "'{s}' has more than {d} decimal place(s) (this asset uses {d})"
+        ));
+    }
+    let int: u128 = int_part
+        .parse()
+        .map_err(|_| format!("'{s}' is too large"))?;
+    let frac: u128 = if frac_part.is_empty() {
+        0
+    } else {
+        format!("{:0<8}", frac_part).parse().unwrap_or(0)
+    };
+    let base = int
+        .checked_mul(10u128.pow(8))
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| format!("'{s}' is too large"))?;
+    i64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+}
+
+/// One token of the unique-ID selection: `"5"` (one id) or `"7-9"` (the run
+/// `7..=9`). Digit-only, `start <= end`.
+fn unique_token(tok: &str) -> Result<(u64, u64), String> {
+    let digits64 = |t: &str| {
+        if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("'{tok}' is not a unique id or range"));
+        }
+        t.parse::<u64>()
+            .map_err(|_| format!("'{tok}' is out of range"))
+    };
+    match tok.split_once('-') {
+        Some((a, b)) => {
+            let lo = digits64(a)?;
+            let hi = digits64(b)?;
+            if lo > hi {
+                return Err(format!("'{tok}': the start id is past the end id"));
+            }
+            Ok((lo, hi))
+        }
+        None => {
+            let v = digits64(tok)?;
+            Ok((v, v))
+        }
+    }
+}
+
+/// A held `[start, end)` range (the flat pairs from `Core::assets`, end
+/// exclusive) contains the id.
+fn held_range_contains(held: &[u64], id: u64) -> bool {
+    let mut i = 0;
+    while i + 1 < held.len() {
+        let (start, end) = (held[i], held[i + 1]);
+        if start <= id && id < end {
+            return true;
+        }
+        i += 2;
+    }
+    false
+}
+
+/// Parse the unique-ID selection text (decision 2: `"5, 7-9"`; ranges are
+/// EXPANDED here, only for `AssetSendRequest::unique_ids`) against the held
+/// ranges: every expanded id must be held, and no id may appear twice
+/// (overlapping tokens / duplicates are a local error — Core would reject
+/// the same ids in one tx anyway).
+pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<u64>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("No unique IDs".to_owned());
+    }
+    let mut out: Vec<u64> = Vec::new();
+    for tok in s.split(',') {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue; // a trailing comma is not an error
+        }
+        let (lo, hi) = unique_token(t)?;
+        for id in lo..=hi {
+            if !held_range_contains(held, id) {
+                return Err(format!("#{id} is not held"));
+            }
+            if out.contains(&id) {
+                return Err(format!("#{id} is listed twice"));
+            }
+            out.push(id);
+        }
+    }
+    if out.is_empty() {
+        return Err("No unique IDs".to_owned());
+    }
+    Ok(out)
 }
 
 /// The unique-id ranges as display text (decision 1): the flat
@@ -401,10 +791,12 @@ pub fn sync_to_global(app: &App, vm: &mut AssetsVm) {
 }
 
 /// Write the `AssetDetail` global from the VM state (the selected asset's
-/// detail). An identical view is not re-written.
+/// detail PLUS the send form's state — the errors, the amount/unique field
+/// swap and the Send button; P5-A4-1b). An identical view is not re-written.
 pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     let v = vm.detail_view();
-    if v == vm.last_detail {
+    let f = vm.form_view();
+    if v == vm.last_detail && f == vm.last_form {
         return;
     }
     let g = app.global::<AssetDetailGlobal>();
@@ -417,7 +809,17 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     g.set_unit(v.unit.clone().into());
     g.set_decimals(v.decimals.clone().into());
     g.set_ranges(v.ranges.clone().into());
+    // The send form (P5-A4-1b): the field VALUES are never written back
+    // (two-way bound user input — writing would stomp a half-typed value);
+    // only the VM-side state is.
+    g.set_address_error(f.address_error.clone().into());
+    g.set_amount_error(f.amount_error.clone().into());
+    g.set_unique_error(f.unique_error.clone().into());
+    g.set_is_unique(f.is_unique);
+    g.set_send_ready(f.send_ready);
+    g.set_send_busy(f.send_busy);
     vm.last_detail = v;
+    vm.last_form = f;
 }
 
 fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
@@ -432,6 +834,125 @@ fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
             })
             .collect::<Vec<_>>(),
     ))
+}
+
+/// Wire the detail screen's send flow (P5-A4-1b, decision 2 — the card's
+/// split of P5-A4-1): the form fields reach the VM on every edit (the VM
+/// owns all validation); `send-requested` builds the `AssetSendRequest`
+/// (fungible = address + amount in the asset's decimals; unique = the chosen
+/// ids expanded from the `[start, end)` ranges), records it on the SHARED
+/// review VM (P5-A3-2's — reused, not copied) and fires
+/// `Core::draft_asset_send` through `door` (the same door the send flow
+/// uses, `send::CoreDoor` in production). The result lands on the UI thread
+/// through [`apply_asset_draft`] — success opens the review sheet (route 10,
+/// the SAME sheet + confirm path as the send flow); a failure toasts and the
+/// form unfreezes.
+///
+/// Production calls this from `main` beside `wire_send` (the review VM and
+/// the door come from there); the headless UI tests call it with a fake door
+/// and drive the callbacks by hand (no event loop).
+pub fn wire_asset_send(
+    app: &Rc<App>,
+    app_vm: &Rc<std::sync::Mutex<AppVm>>,
+    review: &Arc<std::sync::Mutex<send::ReviewVm>>,
+    door: &Arc<dyn send::ReviewDoor>,
+) {
+    let a = app.clone();
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>()
+        .on_address_edited(move |t: SharedString| {
+            super::with_vm(&v, |vm| {
+                vm.assets.set_address(t.as_str());
+                vm.sync_asset_detail();
+            });
+        });
+    let a = app.clone();
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>()
+        .on_amount_edited(move |t: SharedString| {
+            super::with_vm(&v, |vm| {
+                vm.assets.set_amount(t.as_str());
+                vm.sync_asset_detail();
+            });
+        });
+    let a = app.clone();
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>()
+        .on_unique_edited(move |t: SharedString| {
+            super::with_vm(&v, |vm| {
+                vm.assets.set_unique(t.as_str());
+                vm.sync_asset_detail();
+            });
+        });
+    let a = app.clone();
+    let v = app_vm.clone();
+    let r = review.clone();
+    let d = Arc::clone(door);
+    a.global::<AssetDetailGlobal>().on_send_requested(move || {
+        let built = {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.assets.build_asset_request() {
+                Some(req) => {
+                    // The display context is recorded with the request
+                    // (the review sheet renders the output unit from it).
+                    let display = guard.assets.asset_display();
+                    guard.assets.begin_send(); // the double-send guard
+                    Some((req, display))
+                }
+                None => {
+                    // The form is incomplete (Send is disabled anyway):
+                    // keep the button's state truthful.
+                    guard.sync_asset_detail();
+                    None
+                }
+            }
+        };
+        let Some((req, display)) = built else {
+            return;
+        };
+        let (name, decimals) = display.unwrap_or_default();
+        r.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_asset_request(req.clone(), name, decimals);
+        // The door callback fires on the command thread: post the
+        // result on the VM's result channel (the same path every other
+        // `Core` call result takes — `AppVm::pump_results` applies it
+        // on the UI thread).
+        let tx = v.lock().unwrap_or_else(|p| p.into_inner()).results_sender();
+        d.draft_asset_send(
+            req,
+            Box::new(move |res| {
+                let _ = tx.send(super::VmResult::AssetDraft(res));
+            }),
+        );
+    });
+}
+
+/// Apply a `Core::draft_asset_send` result on the UI thread (the body of
+/// [`wire_asset_send`]'s `invoke_from_event_loop`; the headless UI tests
+/// call it directly with their door's result): success opens the shared
+/// review sheet (route 10 — the SAME sheet + confirm path as the send
+/// flow); a failure toasts and the form unfreezes (the sheet stays closed).
+pub fn apply_asset_draft(
+    app: &App,
+    assets: &mut AssetsVm,
+    review: &mut send::ReviewVm,
+    res: Result<Draft, CoreError>,
+) {
+    match res {
+        Ok(draft) => {
+            assets.end_send();
+            review.set_draft(draft);
+            send::sync_review(app, review);
+            app.global::<crate::Router>().set_route(10); // Screen::SendReview
+        }
+        Err(e) => {
+            assets.end_send();
+            sync_detail_to_global(app, assets); // the form unfreezes
+            app.set_toast_ticks(20);
+            app.invoke_toast_show(send::confirm_error_message(&e).into());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -464,24 +985,27 @@ mod tests {
 
     #[test]
     fn decimal_amount_two_decimals() {
-        assert_eq!(decimal_amount(12_500_000, 2), "12.5");
-        assert_eq!(decimal_amount(12_000_000, 2), "12");
+        // Core's COIN grid: 1_250_000_000 base = 12.5, 12_500_000 base = 0.125 → truncated to 0.12.
+        assert_eq!(decimal_amount(1_250_000_000, 2), "12.5");
+        assert_eq!(decimal_amount(12_500_000, 2), "0.12");
+        assert_eq!(decimal_amount(12_000_000, 2), "0.12");
         assert_eq!(decimal_amount(0, 2), "0");
-        assert_eq!(decimal_amount(1, 2), "0.000001");
+        assert_eq!(decimal_amount(1, 2), "0");
     }
 
     #[test]
     fn decimal_amount_four_and_zero_decimals() {
-        assert_eq!(decimal_amount(12_345_000, 4), "1,234.5");
+        assert_eq!(decimal_amount(12_345_000, 4), "0.1234");
         assert_eq!(decimal_amount(101_000_000_000, 0), "1,010");
         assert_eq!(decimal_amount(123_000_000_000, 0), "1,230");
     }
 
     #[test]
     fn decimal_amount_eight_decimals_and_grouping() {
-        assert_eq!(decimal_amount(10, 8), "10");
-        assert_eq!(decimal_amount(1_234_567_890, 0), "12.3456789");
-        assert_eq!(decimal_amount(-12_500_000, 2), "-12.5");
+        assert_eq!(decimal_amount(10, 8), "0.0000001");
+        // dp=0: whole units only (a unique asset's count), no fraction digits.
+        assert_eq!(decimal_amount(1_234_567_890, 0), "12");
+        assert_eq!(decimal_amount(-1_250_000_000, 2), "-12.5");
     }
 
     // ── ranges_text / unique_count (decision 1: `#0–#99, #150`) ──────────────
@@ -548,7 +1072,7 @@ mod tests {
         let b = bal(
             &aid("gam"),
             Some(meta("GAMMA", 2, false)),
-            12_500_000,
+            1_250_000_000,
             Vec::new(),
         );
         let r = row_view(&b, Some(MetaSource::Verified));

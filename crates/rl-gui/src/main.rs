@@ -94,7 +94,20 @@ fn run() -> Result<(), String> {
     // binding keeps them alive for the run too.
     let send_door: Arc<dyn vm::send::ReviewDoor> =
         Arc::new(vm::send::CoreDoor::new(handle.clone()));
-    let _send_vms = vm::wire_send(&app, cfg.network, send_door);
+    let (send_vm, review) = vm::wire_send(&app, cfg.network, send_door.clone(), Some(&app_vm));
+    // The ASSET send (P5-A4-1b, decision 2): the asset detail's form fires
+    // `Core::draft_asset_send` through the SAME door and opens the SAME
+    // review sheet + confirm path as the send flow above (Claude 11-11:
+    // wired through the same place; the test checks an app built through
+    // this wiring reaches the review sheet for an asset send). The result
+    // lands on the VM's result channel, so the app VM binds the shared
+    // review VM first.
+    {
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.set_asset_review(review.clone());
+    }
+    vm::assets::wire_asset_send(&app, &app_vm, &review, &send_door);
+    let _send_vms = (send_vm, review);
 
     // The latest flush, read by screen cards; updated on the UI thread by
     // the 200 ms drain timer below (the handoff point stays visible here).

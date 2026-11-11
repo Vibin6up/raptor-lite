@@ -29,7 +29,8 @@
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::api::{
-    CoreError, Draft, DraftId, LongLockOverride, ScriptView, SecretString, SendAmount, SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, LongLockOverride, ScriptView, SecretString,
+    SendAmount, SendRequest,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
@@ -52,6 +53,7 @@ fn flush() {
 /// non-empty — the secret itself never enters the test state).
 struct FakeDoor {
     draft_reqs: Arc<Mutex<Vec<SendRequest>>>,
+    asset_reqs: Arc<Mutex<Vec<AssetSendRequest>>>,
     confirm_ids: Arc<Mutex<Vec<DraftId>>>,
     confirm_pw_nonempty: Arc<Mutex<Vec<bool>>>,
 }
@@ -60,6 +62,7 @@ impl FakeDoor {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             draft_reqs: Arc::new(Mutex::new(Vec::new())),
+            asset_reqs: Arc::new(Mutex::new(Vec::new())),
             confirm_ids: Arc::new(Mutex::new(Vec::new())),
             confirm_pw_nonempty: Arc::new(Mutex::new(Vec::new())),
         })
@@ -82,6 +85,13 @@ impl ReviewDoor for FakeDoor {
         _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     ) {
         self.draft_reqs.lock().unwrap().push(req);
+    }
+    fn draft_asset_send(
+        &self,
+        req: AssetSendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.asset_reqs.lock().unwrap().push(req);
     }
     fn confirm(
         &self,
@@ -162,7 +172,7 @@ fn setup() -> Setup {
     // The app bootstrap registers the review global's handlers
     // (`wire_review`), then the real Next handler (last registration
     // wins over `wire`'s placeholder).
-    send::wire_review(&app, &review, &send_vm, &door_dyn);
+    send::wire_review(&app, &review, &send_vm, &door_dyn, None);
     send::wire_next_review(&app, &send_vm, &review, &door_dyn);
     (app, send_vm, review, door)
 }
@@ -592,10 +602,12 @@ fn plain_fixture(app: &App) {
         rl_gui::OutputRow {
             address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
             amount: "2".into(),
+            unit: "RTM".into(),
         },
         rl_gui::OutputRow {
             address: "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu".into(),
             amount: "0.5".into(),
+            unit: "RTM".into(),
         },
     ];
     use slint::{ModelRc, VecModel};
@@ -620,6 +632,7 @@ fn future_fixture(app: &App) {
     let rows = vec![rl_gui::OutputRow {
         address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
         amount: "2".into(),
+        unit: "RTM".into(),
     }];
     use slint::{ModelRc, VecModel};
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));

@@ -44,7 +44,13 @@ pub fn render(
     app.show()?;
     window.set_size(slint::PhysicalSize::new(width, height));
     app.window().request_redraw();
-    slint::platform::update_timers_and_animations();
+    // Several layout passes: after a size change the Text re-measures on a
+    // LATER pass (the asset id's char-wrap needs the width to land before
+    // it wraps — one pass draws the pre-wrap frame; the headless test
+    // id_line_wraps_at_the_minimum_window flushes the same way).
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
     let mut buf = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
     let drew = window.draw_if_needed(|r| {
         let _ = r.render(&mut buf, width as usize);

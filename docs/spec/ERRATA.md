@@ -416,3 +416,22 @@ Action: `rl_primitives::tx::RawTx::hidden_from_filtered_blocks()` (`version == 3
         verify_full_block` (non-empty, txids' root equals the STORED header's root, not
         mutated — CVE-2012-2459 flag via `merkle_root_mutated`), re-exported from `rl_spv`
         (`verify_full_block`, `FullBlockError`). Live proof: `crates/rl-spv/tests/full_block.rs`.
+
+### 2026-11-11 — asset amounts sit on the 10^8 (COIN) grid; `decimalPoint` bounds INPUT precision, not the display scale (card: P5-A4-1b)
+Spec:  P5-A4-1's `decimal_amount` divided base units by 10^(8−decimals), reading Core's
+        `validateAmount` divisor table (src/assets/assets.cpp) as the display scale.
+Core:  Asset amounts sit on the SAME 10^8 grid as RTM. `listassetsbalance` divides the raw
+        amount by COIN regardless of `decimalPoint` (test/functional/feature_assets.py:162 —
+        minted 10000×10^8 → balance 10000); `sendasset` parses its amount with `AmountFromValue`
+        (COIN scale, src/rpc/rpcassets.cpp:627+) and then `validateAmount`'s divisor is an
+        INPUT check (raw % 10^(8−d) == 0, i.e. at most d fraction digits); QT displays via
+        `formatHtmlWithCustomName` → `formatWithCustomName(name, amount / factorAsset(8−d), …,
+        d)` — the same ÷10^8, truncated to d fraction digits (src/qt/bitcoinunits.cpp:151-156,
+        216-232; src/qt/sendassetsdialog.cpp:308-310); QT's asset input field is
+        `assetParse` (≤ d fraction digits) × factorAsset(8−d) (src/qt/bitcoinamountfield.cpp:239-240).
+        A run of unique ids costs N × 10^8 (src/qt/assetcontroldialog.cpp:682 renders
+        `nAmount/COIN + uniqueId − 1`).
+Action: `rl_gui::vm::assets::decimal_amount` now divides by 10^8 and truncates the fraction to
+        `decimals` digits (trailing-zero-trimmed); `parse_asset_amount_to_base` ("X" → X×10^8)
+        was already Core-conformant and is unchanged. P5-A4-1's `decimal_amount` unit tests and
+        the GAMMA row fixture are re-pinned to the COIN scale (1_250_000_000 base = "12.5").

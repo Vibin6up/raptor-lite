@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
-    AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings, TxDetail,
-    TxSummary, WalletInfo, WordError,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, SecretString, Settings,
+    TxDetail, TxSummary, WalletInfo, WordError,
 };
 use rl_core::{Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -255,6 +255,16 @@ pub enum VmResult {
     },
     /// An assets `Core` call died on the command thread (one toast).
     AssetsError,
+    /// A `Core::draft_asset_send` result landed (P5-A4-1b): success opens
+    /// the shared review sheet (route 10), a failure toasts and unfreezes
+    /// the form.
+    AssetDraft(Result<Draft, CoreError>),
+    /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
+    /// went Home (`finish_confirm` on the event-loop thread); this marker
+    /// (the confirm closure is `Send`-constrained and cannot touch the
+    /// `AppVm`) brings the router top back in line so a later result pump
+    /// doesn't write the sheet route (10) again.
+    ReviewSheetClosed,
 }
 
 impl fmt::Debug for VmResult {
@@ -302,6 +312,9 @@ impl fmt::Debug for VmResult {
                 sources.len()
             ),
             Self::AssetsError => f.write_str("AssetsError"),
+            Self::AssetDraft(Ok(_draft)) => f.write_str("AssetDraft(Ok(Draft{redacted}))"),
+            Self::AssetDraft(Err(e)) => write!(f, "AssetDraft(Err({e:?}))"),
+            Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
         }
     }
 }
@@ -348,6 +361,10 @@ pub struct AppVm {
     /// The assets screen state (P5-A4-1): the held balances, each asset's
     /// metadata source and the selected asset (the detail screen).
     assets: assets::AssetsVm,
+    /// The shared review VM the asset send opens (P5-A4-1b): `main` binds
+    /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
+    /// the draft to it.
+    asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -398,6 +415,7 @@ impl AppVm {
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
             assets: assets::AssetsVm::new(),
+            asset_review: None,
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -1126,6 +1144,17 @@ impl AppVm {
                 VmResult::AssetsError => {
                     self.apply_assets_error();
                 }
+                VmResult::AssetDraft(res) => {
+                    self.apply_asset_draft(res);
+                }
+                VmResult::ReviewSheetClosed => {
+                    // The asset sheet's confirm landed (posted through the
+                    // channel by the event-loop closure — an `Rc<AppVm>` is
+                    // not `Send`): the route is already Home; bring the
+                    // router top in line (a no-op for the plain sheet — it
+                    // never pushes SendReview).
+                    self.review_sheet_closed();
+                }
             }
         }
         if any {
@@ -1202,6 +1231,9 @@ impl AppVm {
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
+        // The assets send form (P5-A4-1b): address validation runs against
+        // the chain's params.
+        self.assets.set_chain(network);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -1584,6 +1616,76 @@ impl AppVm {
         self.sync_all();
     }
 
+    /// Bind the shared review VM for the asset send flow (P5-A4-1b):
+    /// `main` calls this after `wire_send` (the same review VM the send
+    /// flow uses) so the `VmResult::AssetDraft` pump path can open the
+    /// sheet on its arrival.
+    pub fn set_asset_review(&mut self, review: Arc<Mutex<send::ReviewVm>>) {
+        self.asset_review = Some(review);
+    }
+
+    /// A clone of the result channel's sender (P5-A4-1b): the asset send's
+    /// door callback fires on the command thread and posts its result here
+    /// — the same path every other `Core` call result takes.
+    #[must_use]
+    pub fn results_sender(&self) -> mpsc::Sender<VmResult> {
+        self.results_tx.clone()
+    }
+
+    /// Apply a `Core::draft_asset_send` result (P5-A4-1b, the
+    /// `VmResult::AssetDraft` path; the headless UI tests call this
+    /// directly): success opens the shared review sheet (route 10, the
+    /// same sheet + confirm path as the send flow); a failure toasts and
+    /// unfreezes the form.
+    ///
+    /// The success also pushes `SendReview` onto the ROUTER stack: this
+    /// result arrives through the pump (the door's command-thread closure
+    /// posts it on the result channel — an `Rc<AppVm>` is not `Send`), and
+    /// the `sync_all` that follows every pump writes the route from
+    /// `router.current()` — without the push, it would write the asset
+    /// detail (13) straight over the sheet. The sheet's close paths keep
+    /// the stack in line (`review_sheet_cancelled` / `review_sheet_closed`).
+    pub fn apply_asset_draft(&mut self, res: Result<Draft, CoreError>) {
+        let Some(r) = &self.asset_review else {
+            // No review VM bound (bootstrap order): unfreeze the form and
+            // surface the result as a toast.
+            self.assets.end_send();
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Send wiring missing".into(),
+                sticky: false,
+            });
+            return;
+        };
+        if res.is_ok() {
+            self.router.navigate(Screen::SendReview);
+        }
+        let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+        assets::apply_asset_draft(&self.app, &mut self.assets, &mut rg, res);
+    }
+
+    /// A shared review sheet was CANCELLED (P5-A4-1b): the route already
+    /// went back (the send form — 9 — or the asset detail — 13 —); if the
+    /// asset sheet owns the router top, pop it so a later result pump
+    /// doesn't write the sheet route (10) back. The plain-flow sheet never
+    /// touches the router (it opens outside the pump): the guard no-ops.
+    pub fn review_sheet_cancelled(&mut self) {
+        if self.router.current() == Screen::SendReview {
+            let _ = self.router.go_back();
+        }
+    }
+
+    /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
+    /// went Home (the "Sent" toast fired on the event-loop thread); bring
+    /// the router top in line so a later result pump doesn't write the
+    /// sheet route (10) back. The plain-flow sheet never pushes
+    /// SendReview: the guard no-ops there.
+    pub fn review_sheet_closed(&mut self) {
+        if self.router.current() == Screen::SendReview {
+            self.router.navigate(Screen::Home);
+        }
+    }
+
     /// Issue the assets fetch on the command thread; the result lands
     /// through [`VmResult::Assets`]. A `None` handle (node-less UI tests)
     /// issues nothing — those tests seed rows through [`Self::apply_assets`].
@@ -1740,8 +1842,15 @@ impl AppVm {
             self.sync_assets();
         }
         if self.router.current() == Screen::AssetDetail {
-            assets::sync_detail_to_global(&self.app, &mut self.assets);
+            self.sync_asset_detail();
         }
+    }
+
+    /// Write the `AssetDetail` global from the assets VM (P5-A4-1/P5-A4-1b):
+    /// the selected asset's detail plus the send form's state (only while
+    /// its screen is shown).
+    fn sync_asset_detail(&mut self) {
+        assets::sync_detail_to_global(&self.app, &mut self.assets);
     }
 
     /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
@@ -2008,8 +2117,9 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
     // Assets (P5-A4-1): a row tap opens the asset detail (the data is
-    // already in the VM — no fetch). The detail's send-requested callback
-    // stays unwired until P5-A4-1b (the asset send → the review sheet).
+    // already in the VM — no fetch). The detail's send form + send-requested
+    // flow is wired by `vm::assets::wire_asset_send` (P5-A4-1b), which main
+    // calls beside `wire_send` with the shared review VM + door.
     let v = vm.clone();
     app.global::<AssetsGlobal>()
         .on_row_clicked(move |asset_id| {
@@ -2024,10 +2134,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
 /// passes the process Core handle door (`send::CoreDoor`); the tests inject
 /// a fake `send::ReviewDoor` (the live test drives the same calls with its
 /// teed door). Returns the shared VMs (the app holds them for the run).
+///
+/// `app_vm` (P5-A4-1b): the app VM, when available — the ASSET sheet opens
+/// and closes THROUGH the result channel (the door closures are
+/// `Send`-constrained), so the sheet's close handlers need the router back
+/// in line. `None` (tests without an app VM) keeps the plain-flow
+/// behaviour exactly.
 pub fn wire_send(
     app: &Rc<App>,
     chain: Chain,
     door: Arc<dyn send::ReviewDoor>,
+    app_vm: Option<&Rc<Mutex<AppVm>>>,
 ) -> (Arc<Mutex<send::SendVm>>, Arc<Mutex<send::ReviewVm>>) {
     let send_vm = Arc::new(Mutex::new(send::SendVm::new(chain)));
     // The sheet's base request is unknown until the first Next — the
@@ -2036,7 +2153,7 @@ pub fn wire_send(
     let review = Arc::new(Mutex::new(send::ReviewVm::pending(chain)));
     send::wire(app, &send_vm);
     send::wire_next_review(app, &send_vm, &review, &door);
-    send::wire_review(app, &review, &send_vm, &door);
+    send::wire_review(app, &review, &send_vm, &door, app_vm);
     (send_vm, review)
 }
 
