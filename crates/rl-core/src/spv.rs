@@ -4046,27 +4046,28 @@ pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
     // call, and `Core::snapshot` (the CLI poll) may interleave freely
     // while the sequence runs.
     let res = spv.startup(&RuntimeWatch);
-    // P5-A0-F2: the scan can outlive the driver's join deadline — a
-    // restart may have swapped the slot to the NEXT Core while we were
-    // away. Writing the old runtime back would clobber the new Core's
-    // runtime; the entry check covers the backoff case, this covers the
-    // mid-sequence case. Drop `spv` (its `Drop` stops the side) and exit
+    // P5-A0-F2 + P5-X1 (P5-A0-F2-R note b): the scan can outlive the
+    // driver's join deadline — a restart may have swapped the slot to the
+    // NEXT Core while we were away. The stale check and the slot write
+    // run under ONE lock acquisition (`core::store_spv`; the entry check
+    // above covers the backoff case, this covers the mid-sequence case),
+    // so a restart — generation bump and runtime swap under that same
+    // lock — is atomic with respect to the check: a stale thread can
+    // never write the old runtime into the next Core's slot. On `Stale`
+    // `spv` is dropped there (its `Drop` stops the side) and we exit
     // cleanly instead.
-    if stale_driver_thread() {
-        eprintln!(
-            "spv: startup finished on a stale thread — discarding the result (the Core restarted mid-sequence)"
-        );
-        return SpvStartupResult::Cancelled;
-    }
-    if let Err(e) = crate::core::with_runtime(|rt| {
-        rt.spv = Some(spv);
-        Ok(())
-    }) {
-        return SpvStartupResult::Failed(e);
-    }
-    match res {
-        Ok(()) => SpvStartupResult::Steady,
-        Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
+    match crate::core::store_spv(spv) {
+        Ok(crate::core::SpvStoreOutcome::Stale) => {
+            eprintln!(
+                "spv: startup finished on a stale thread — discarding the result (the Core restarted mid-sequence)"
+            );
+            SpvStartupResult::Cancelled
+        }
+        Ok(crate::core::SpvStoreOutcome::Stored) => match res {
+            Ok(()) => SpvStartupResult::Steady,
+            Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
+            Err(e) => SpvStartupResult::Failed(e),
+        },
         Err(e) => SpvStartupResult::Failed(e),
     }
 }
@@ -4599,7 +4600,7 @@ impl Broadcaster for RecordingBroadcaster {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -4663,7 +4664,9 @@ mod tests {
     }
 
     /// A side whose phases are all no-ops — `on_event` never touches it.
-    struct NullSide;
+    /// `pub(crate)`: the P5-X1 `gen_guard_tests` (core.rs) build a
+    /// standalone runtime with it for the post-sequence store test.
+    pub(crate) struct NullSide;
 
     impl SpvSide for NullSide {
         fn headers(&self) -> Result<HeaderPhase, SpvError> {
