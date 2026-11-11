@@ -1259,9 +1259,20 @@ impl SpvRuntime {
                                     .map_err(Self::map_side)?;
                                 scanned = sc.scanned;
                                 batch.extend(sc.withheld.iter().cloned());
-                                for ev in &sc.events {
-                                    self.on_event(ev.clone())?;
-                                }
+                                // P5-A0-F3: persist the batch's paid-address
+                                // rows BEFORE `on_event` books its ScanTx
+                                // events. A restored wallet has no `addresses`
+                                // row for a gap-window payee until
+                                // `mark_paid` writes one, and `relevant_on`
+                                // drops a coin that pays a row-less address —
+                                // and every later scan starts at
+                                // `scanned_height + 1`, so a row persisted
+                                // after the batch's booking is never
+                                // re-covered (the side dedups re-delivered
+                                // txs). Marking first makes the first scan
+                                // book pre-mined coins; `mark_paid` is
+                                // idempotent, so the order changes nothing
+                                // for a created wallet.
                                 for ev in &sc.events {
                                     if let SpvEvent::ScanTx { tx, .. } = ev {
                                         let mut seen: Vec<Hash160> = Vec::new();
@@ -1278,6 +1289,9 @@ impl SpvRuntime {
                                             wallet.mark_paid(&h).map_err(Self::map_side)?;
                                         }
                                     }
+                                }
+                                for ev in &sc.events {
+                                    self.on_event(ev.clone())?;
                                 }
                                 // Persist the batch's resume point: the
                                 // batch's highest fully-scanned height,
@@ -2599,7 +2613,18 @@ impl SpvRuntime {
             if let SpvEvent::Reorg { fork_height } = &ev {
                 fork_at = Some(*fork_height);
             }
+            // P5-A0-F3: persist this event's payee rows BEFORE `on_event`
+            // books it — a restored wallet's gap-window payee has no
+            // `addresses` row until `mark_paid` writes one, and the round's
+            // resume point passes the paid block before the growth block
+            // below would mark it (the side dedups re-delivered txs, so the
+            // too-late row is never re-covered). `paid` keeps accumulating
+            // for the growth block (a re-mark there is idempotent).
+            let before = paid.len();
             self.collect_paid(&ev, &mut paid);
+            for h in &paid[before..] {
+                wallet.mark_paid(h).map_err(Self::map_side)?;
+            }
             self.on_event(ev)?;
         }
         // Fable F18: the walk's detection fires inside `on_event`, after
@@ -2656,8 +2681,15 @@ impl SpvRuntime {
                             None => ph.scanned,
                         };
                         self.persist_scanned_height(resume);
+                        // P5-A0-F3: same mark-before-book order as the
+                        // round's step-1 loop — a fork-rescan delivery is
+                        // the first sight of its payee row, not a re-cover.
+                        let before = paid.len();
                         for ev in &ph.events {
                             self.collect_paid(ev, &mut paid);
+                        }
+                        for h in &paid[before..] {
+                            wallet.mark_paid(h).map_err(Self::map_side)?;
                         }
                         for ev in ph.events {
                             self.on_event(ev)?;
@@ -2713,14 +2745,22 @@ impl SpvRuntime {
                     for ev in &ph.events {
                         self.collect_paid(ev, &mut more);
                     }
+                    // P5-A0-F3: mark this pass's payees BEFORE booking its
+                    // events. For a wallet that appeared mid-run (P5-A0-F2)
+                    // this pass is the first sight of its gap-window coins:
+                    // without the row `relevant_on` drops them, and the
+                    // resume point has already passed the paid block — the
+                    // side dedups re-delivered txs, so nothing re-covers it.
+                    // `mark_paid` is idempotent, so marking the empty set
+                    // (the `break` case) is a no-op.
+                    for h in &more {
+                        wallet.mark_paid(h).map_err(Self::map_side)?;
+                    }
                     for ev in ph.events {
                         self.on_event(ev)?;
                     }
                     if more.is_empty() {
                         break; // fixed point: nothing new paid this pass
-                    }
-                    for h in &more {
-                        wallet.mark_paid(h).map_err(Self::map_side)?;
                     }
                     let wider = wallet.watch().map_err(Self::map_side)?;
                     if wider.len() <= grown.len() {

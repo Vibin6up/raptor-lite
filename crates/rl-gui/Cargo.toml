@@ -28,6 +28,9 @@ arboard = { workspace = true }
 # P5-B0-5 (decision 2): QR encoding for KitQrView (the QR crate S0 added; allowlist entry
 # from S0 — no new dependency, only wired into rl-gui).
 qrcode = { workspace = true }
+# P5-A2-1 (decision 2): the create VM holds the words in Zeroizing<Vec<Zeroizing<String>>>
+# (allowlisted; already in the lock through rl-wallet).
+zeroize = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }
@@ -36,6 +39,9 @@ slint-build = { workspace = true }
 # P5-B0-2: pattern 12's UI test drives the Slint testing backend (find, click, type,
 # assert). Version is pinned workspace-wide (=1.18.1) and the crate is in deps-allowlist.toml.
 i-slint-backend-testing = { workspace = true }
+# P5-A2-1 (decision 4): the UI test checks the created words against the BIP39 word
+# list + checksum (the official vectors are the closed-lane fixtures). Allowlisted.
+bip39 = { workspace = true }
 
 [lints]
 workspace = true

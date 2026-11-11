@@ -41,15 +41,7 @@ fn every_key_round_trips() {
     let dir = temp_dir("full");
     std::fs::write(
         dir.join("gui.toml"),
-        "\
-network = \"regtest\"
-peer_limit = 12
-socks5 = \"socks5://127.0.0.1:9050\"
-electrum = { enabled = true, servers = [\"tcp://127.0.0.1:50001\", \"ssl://127.0.0.1:50002\"] }
-theme = \"dark\"
-auto_lock_minutes = 30
-explorer_links = true
-",
+        "network = \"regtest\"\npeer_limit = 12\nsocks5 = \"socks5://127.0.0.1:9050\"\nelectrum = { enabled = true, servers = [\"tcp://127.0.0.1:50001\", \"ssl://127.0.0.1:50002\"] }\ntheme = \"dark\"\nauto_lock_minutes = 30\nexplorer_links = true\nconnect = [\"127.0.0.1:18445\", \"127.0.0.1:18446\"]"
     )
     .expect("write gui.toml");
 
@@ -65,6 +57,21 @@ explorer_links = true
     assert_eq!(cfg.theme, Theme::Dark);
     assert_eq!(cfg.auto_lock_minutes, 30);
     assert!(cfg.explorer_links);
+    assert_eq!(
+        cfg.connect,
+        vec![
+            ("127.0.0.1".to_string(), 18445),
+            ("127.0.0.1".to_string(), 18446)
+        ]
+    );
+    // The `LiveDriver::start` hand-off: a non-empty list passes through.
+    assert_eq!(
+        cfg.connect_list(),
+        Some(vec![
+            ("127.0.0.1".to_string(), 18445),
+            ("127.0.0.1".to_string(), 18446)
+        ])
+    );
     assert_eq!(cfg.data_dir, dir);
 
     // The CoreConfig hand-off: everything except `paranoid` (PLAN §5.5: off,
@@ -122,6 +129,21 @@ fn invalid_values_are_errors() {
     std::fs::write(dir.join("gui.toml"), "theme = \"neon\"\n").expect("write");
     let e = GuiConfig::load(&dir).expect_err("bad theme");
     assert!(matches!(e, rl_gui::config::ConfigError::InvalidValue(_)));
+
+    // connect: each malformed shape is a typed InvalidValue (never silent).
+    for bad in [
+        "127.0.0.1",
+        ":18445",
+        "127.0.0.1:notaport",
+        "127.0.0.1:999999",
+    ] {
+        std::fs::write(dir.join("gui.toml"), format!("connect = [\"{bad}\"]\n")).expect("write");
+        let e = GuiConfig::load(&dir).expect_err(&format!("connect = [{bad:?}] must be an error"));
+        assert!(
+            matches!(e, rl_gui::config::ConfigError::InvalidValue(_)),
+            "connect = [{bad:?}]: got {e:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
