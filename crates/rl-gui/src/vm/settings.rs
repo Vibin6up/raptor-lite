@@ -98,6 +98,22 @@ fn host_port_is_valid(s: &str) -> bool {
         && matches!(port.parse::<u16>(), Ok(p) if (1..=65535).contains(&p))
 }
 
+/// The auto-lock minutes the user can pick (P5-B3-2 decision 3): 1 to 60.
+pub const AUTO_LOCK_MIN: u32 = 1;
+
+/// The auto-lock ceiling in minutes (P5-B3-2 decision 3).
+pub const AUTO_LOCK_MAX: u32 = 60;
+
+/// The error line for an out-of-range auto-lock value (`None` = valid).
+#[must_use]
+pub fn auto_lock_range_error(m: u32) -> Option<&'static str> {
+    if (AUTO_LOCK_MIN..=AUTO_LOCK_MAX).contains(&m) {
+        None
+    } else {
+        Some("Enter between 1 and 60 minutes")
+    }
+}
+
 /// The read-only peers line (decision 1: count + /16 groups):
 /// `"{connected}/{limit} peers · {distinct_subnets} /16 subnets"`.
 #[must_use]
@@ -176,6 +192,14 @@ pub struct SettingsVm {
     /// The selected theme (applies at once — `Theme.dark` mirrors
     /// `theme.is_dark()` on every sync).
     theme: Theme,
+    /// The auto-lock minutes (P5-B3-2 decision 3: seeded from `gui.toml`,
+    /// 1–60; a valid edit persists at once and feeds the lock limit).
+    auto_lock_minutes: u32,
+    /// The auto-lock field text (the user's input, live-validated like the
+    /// SOCKS5 entry).
+    auto_lock_input: String,
+    /// The auto-lock validation error ("" = valid or empty).
+    auto_lock_error: String,
     /// The outbound-services section (P5-B3-1b): onboarding's shared
     /// [`OnboardingServicesVm`] — the same three toggles as the onboarding
     /// services screen, the same read-modify-write save.
@@ -199,6 +223,9 @@ impl Default for SettingsVm {
             currency_pending: None,
             explorer_links: false,
             theme: Theme::Light,
+            auto_lock_minutes: 10,
+            auto_lock_input: "10".to_owned(),
+            auto_lock_error: String::new(),
             services: OnboardingServicesVm::new(),
         }
     }
@@ -230,6 +257,9 @@ impl SettingsVm {
         self.electrum_servers_input = cfg.electrum_servers.join(", ");
         self.explorer_links = cfg.explorer_links;
         self.theme = cfg.theme;
+        self.auto_lock_minutes = cfg.auto_lock_minutes;
+        self.auto_lock_input = cfg.auto_lock_minutes.to_string();
+        self.auto_lock_error.clear();
         self.gui = Some(cfg);
     }
 
@@ -354,6 +384,49 @@ impl SettingsVm {
         gui.save()?;
         self.theme = theme;
         Ok(())
+    }
+
+    /// The auto-lock field edited (P5-B3-2 decision 3, live validation like
+    /// the SOCKS5 entry: the error shows under the field as the user types).
+    pub fn set_auto_lock(&mut self, text: &str) {
+        self.auto_lock_input = text.to_owned();
+        let trimmed = text.trim();
+        self.auto_lock_error = match trimmed.parse::<u32>() {
+            Ok(n) => auto_lock_range_error(n).unwrap_or_default().to_owned(),
+            Err(_) if trimmed.is_empty() => String::new(),
+            Err(_) => "Enter a number of minutes".to_owned(),
+        };
+    }
+
+    /// A `gui.toml` is loaded. The live app always loads one at startup
+    /// (`GuiConfig::load` yields defaults for a missing file), so this is
+    /// `false` only in tests that skip `apply_gui_config` (the router
+    /// tests): there an edit validates and shows but persists nothing, and
+    /// no "saving failed" toast fires on a screen entry.
+    #[must_use]
+    pub fn gui_is_loaded(&self) -> bool {
+        self.gui.is_some()
+    }
+
+    /// A valid auto-lock edit persisted (decision 3: `gui.toml` AND the
+    /// lock limit). The in-memory value moves only on a successful write
+    /// (the app VM reverts the field on `Err` and toasts it).
+    pub fn set_auto_lock_minutes(&mut self, minutes: u32) -> Result<(), SettingsSaveError> {
+        let Some(gui) = self.gui.as_mut() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        gui.auto_lock_minutes = minutes;
+        gui.save()?;
+        self.auto_lock_minutes = minutes;
+        Ok(())
+    }
+
+    /// A `gui.toml` write FAILED: the field reverts to the last saved value
+    /// (the sync writes it back) and the error line goes (the toast carries
+    /// the failure).
+    pub fn revert_auto_lock(&mut self) {
+        self.auto_lock_input = self.auto_lock_minutes.to_string();
+        self.auto_lock_error.clear();
     }
 
     // ── Services section (P5-B3-1b: onboarding's shared VM) ────────────
@@ -559,6 +632,36 @@ impl SettingsVm {
     #[must_use]
     pub fn theme(&self) -> Theme {
         self.theme
+    }
+
+    /// The auto-lock minutes (the last value that reached `gui.toml`).
+    #[must_use]
+    pub fn auto_lock_minutes(&self) -> u32 {
+        self.auto_lock_minutes
+    }
+
+    /// The auto-lock field text (P5-B3-2 decision 3).
+    #[must_use]
+    pub fn auto_lock_text(&self) -> &str {
+        &self.auto_lock_input
+    }
+
+    /// The auto-lock validation error ("" = valid or empty).
+    #[must_use]
+    pub fn auto_lock_error(&self) -> &str {
+        &self.auto_lock_error
+    }
+
+    /// The parsed + range-checked auto-lock value (`None` = the field does
+    /// not hold a valid 1–60 minutes — nothing to save).
+    #[must_use]
+    pub fn auto_lock_value(&self) -> Option<u32> {
+        let n = self.auto_lock_input.trim().parse::<u32>().ok()?;
+        if auto_lock_range_error(n).is_none() {
+            Some(n)
+        } else {
+            None
+        }
     }
 }
 
@@ -1035,5 +1138,85 @@ mod tests {
         // dropped (onboarding's shape), and a success with no base cannot
         // fabricate a reset.
         assert!(!vm.apply_services_save(Ok(())), "stale result dropped");
+    }
+
+    #[test]
+    fn auto_lock_range_edges() {
+        assert_eq!(
+            auto_lock_range_error(0),
+            Some("Enter between 1 and 60 minutes")
+        );
+        assert_eq!(auto_lock_range_error(AUTO_LOCK_MIN), None);
+        assert_eq!(auto_lock_range_error(AUTO_LOCK_MAX), None);
+        assert_eq!(
+            auto_lock_range_error(61),
+            Some("Enter between 1 and 60 minutes")
+        );
+        assert_eq!(
+            auto_lock_range_error(u32::MAX),
+            Some("Enter between 1 and 60 minutes")
+        );
+    }
+
+    #[test]
+    fn auto_lock_edit_validates_live() {
+        let mut vm = SettingsVm::new();
+        vm.apply_gui_config(GuiConfig::defaults(temp_dir("al-seed")));
+        assert_eq!(vm.auto_lock_minutes(), 10);
+        assert_eq!(vm.auto_lock_text(), "10", "seeded from gui.toml");
+
+        // In range: no error, the value parses.
+        vm.set_auto_lock("15");
+        assert_eq!(vm.auto_lock_error(), "");
+        assert_eq!(vm.auto_lock_value(), Some(15));
+
+        // Zero is out of range: the error shows, nothing would save.
+        vm.set_auto_lock("0");
+        assert_eq!(vm.auto_lock_error(), "Enter between 1 and 60 minutes");
+        assert_eq!(vm.auto_lock_value(), None);
+
+        // Not a number.
+        vm.set_auto_lock("abc");
+        assert_eq!(vm.auto_lock_error(), "Enter a number of minutes");
+        assert_eq!(vm.auto_lock_value(), None);
+
+        // Empty clears the error (mid-typing).
+        vm.set_auto_lock("");
+        assert_eq!(vm.auto_lock_error(), "");
+        assert_eq!(vm.auto_lock_value(), None);
+    }
+
+    #[test]
+    fn auto_lock_save_writes_guiconfig_and_reverts_on_failure() {
+        let dir = temp_dir("al-save");
+        let mut vm = SettingsVm::new();
+        vm.apply_gui_config(GuiConfig::defaults(dir.clone()));
+        assert_eq!(vm.auto_lock_minutes(), 10);
+
+        // A valid edit persists at once (decision 3).
+        vm.set_auto_lock("15");
+        vm.set_auto_lock_minutes(vm.auto_lock_value().expect("valid"))
+            .expect("save ok");
+        assert_eq!(vm.auto_lock_minutes(), 15);
+        let reloaded = GuiConfig::load(&dir).expect("reload");
+        assert_eq!(reloaded.auto_lock_minutes, 15, "gui.toml carries the value");
+
+        // A failed write reverts the FIELD to the last saved value.
+        vm.set_auto_lock("45");
+        // Break the target so the next save FAILS: `gui.toml` becomes a
+        // DIRECTORY, so the write is an IO error. (A corrupt FILE would not
+        // do it — `save` replaces the file whole and never parses it first.)
+        let _ = std::fs::remove_file(dir.join("gui.toml"));
+        std::fs::create_dir(dir.join("gui.toml")).expect("gui.toml becomes a directory");
+        assert!(vm.set_auto_lock_minutes(45).is_err());
+        assert_eq!(
+            vm.auto_lock_minutes(),
+            15,
+            "the in-memory value did not move"
+        );
+        vm.revert_auto_lock();
+        assert_eq!(vm.auto_lock_text(), "15", "the field reverts");
+        assert_eq!(vm.auto_lock_error(), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

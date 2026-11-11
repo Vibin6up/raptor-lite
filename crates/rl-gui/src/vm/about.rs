@@ -1,21 +1,192 @@
-//! About screen (P5-A1-2 router stub; the settings card fills this in).
+//! About screen (P5-B3-2, PLAN §7.2 + §7.6): the version, the latest-release
+//! tag from `Core::update_info`, the release-notes link, the licenses note and
+//! the `AboutSlint` badge ("Made with Slint" also goes into the README).
 //!
-//! Stub: the screen shows its title only, until then. Formatting and data
-//! live here (PLAN §7 rule 1: no business logic in `ui/screens/about.slint`).
+//! The release-notes link is GATED (decision 4, Fable 027/046): it renders
+//! only when the URL's host is `github.com` AND the path is THIS repo's
+//! releases — the same `RELEASE_PAGE_PREFIX` the service client enforces at
+//! fetch time (P4F-9). A spoofed `update_info` body must never steer the link
+//! to a non-releases URL: [`release_page_ok`] re-checks before the GUI
+//! renders, so a foreign URL lands with an EMPTY link.
+//!
+//! Formatting and data live here (PLAN §7 rule 1: no business logic in
+//! `ui/screens/about.slint`).
+
+use rl_core::api::UpdateInfo;
 
 use crate::vm::router::Screen;
 
-/// The About screen view model (stub).
+/// The one release-page prefix this build may link (decision 4; mirrors
+/// `rl_services::is_release_page_url`, which the service client applies at
+/// fetch time — the GUI re-checks before RENDERING).
+pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/inodezRW/raptor-lite/releases/";
+
+/// Whether `url` is a verified release page of THIS repo: the `github.com`
+/// host AND the repo's releases path (decision 4, Fable 027/046). Anything
+/// else (a foreign host, a tree/blob URL, the prefix alone) is `false`.
+#[must_use]
+pub fn release_page_ok(url: &str) -> bool {
+    url.starts_with(RELEASE_PAGE_PREFIX) && url.len() > RELEASE_PAGE_PREFIX.len()
+}
+
+/// The About screen view model (P5-B3-2 decision 4).
 #[derive(Default)]
-pub struct AboutVm;
+pub struct AboutVm {
+    /// The running build's version (`CARGO_PKG_VERSION`).
+    version: String,
+    /// The latest release metadata from `Core::update_info` (None = the check
+    /// is off or failed — the tag line and link stay hidden).
+    update: Option<UpdateInfo>,
+    /// An update check is in flight (the button stays disabled).
+    checking: bool,
+}
 
 impl AboutVm {
     /// The route this screen occupies.
     pub const SCREEN: Screen = Screen::About;
 
-    /// The title the stub screen shows.
+    /// The title the screen header shows.
     #[must_use]
     pub const fn title() -> &'static str {
         Self::SCREEN.title()
+    }
+
+    /// A fresh VM: the version is the build's `CARGO_PKG_VERSION`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// The running build's version.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// The latest release tag (empty = no `update_info` result yet).
+    #[must_use]
+    pub fn update_tag(&self) -> &str {
+        self.update.as_ref().map_or("", |u| u.tag.as_str())
+    }
+
+    /// The release-notes URL — ONLY when the URL is a verified release page
+    /// of this repo (decision 4); otherwise empty (the line hides).
+    #[must_use]
+    pub fn release_notes_url(&self) -> &str {
+        self.update
+            .as_ref()
+            .filter(|u| release_page_ok(&u.url))
+            .map_or("", |u| u.url.as_str())
+    }
+
+    /// The latest release is newer than this build (the "update available"
+    /// hint — it follows the link's gate: a spoofed URL shows neither).
+    #[must_use]
+    pub fn update_newer(&self) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(|u| u.newer && release_page_ok(&u.url))
+    }
+
+    /// An update check is in flight (the button stays disabled).
+    #[must_use]
+    pub fn checking(&self) -> bool {
+        self.checking
+    }
+
+    /// The "Check for updates" button fired. Returns whether
+    /// `Core::update_info` should be fired (refused while one is in flight).
+    #[must_use]
+    pub fn begin_update_check(&mut self) -> bool {
+        if self.checking {
+            return false;
+        }
+        self.checking = true;
+        true
+    }
+
+    /// The `Core::update_info` result landed (None = the check is off / the
+    /// fetch failed — the tag line and link hide again).
+    pub fn apply_update(&mut self, info: Option<UpdateInfo>) {
+        self.checking = false;
+        self.update = info;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(tag: &str, url: &str, newer: bool) -> UpdateInfo {
+        UpdateInfo {
+            tag: tag.to_owned(),
+            url: url.to_owned(),
+            newer,
+        }
+    }
+
+    #[test]
+    fn release_link_only_for_this_repos_release_pages() {
+        let mut v = AboutVm::new();
+
+        // No result yet: everything hidden.
+        assert_eq!(v.update_tag(), "");
+        assert_eq!(v.release_notes_url(), "");
+        assert!(!v.update_newer());
+
+        // A verified github.com releases URL: tag + link + hint.
+        let good = "https://github.com/inodezRW/raptor-lite/releases/tag/v0.5.1";
+        v.apply_update(Some(info("v0.5.1", good, true)));
+        assert_eq!(v.update_tag(), "v0.5.1");
+        assert_eq!(v.release_notes_url(), good);
+        assert!(v.update_newer());
+
+        // A FOREIGN host: the link hides (decision 4).
+        v.apply_update(Some(info(
+            "v9.9.9",
+            "https://evil.example/raptor-lite/releases/tag/v9.9.9",
+            true,
+        )));
+        assert_eq!(v.update_tag(), "v9.9.9");
+        assert_eq!(v.release_notes_url(), "", "a non-github URL never renders");
+        assert!(!v.update_newer());
+
+        // github.com but NOT the releases path (a tree URL): also hidden.
+        v.apply_update(Some(info(
+            "v9.9.9",
+            "https://github.com/inodezRW/raptor-lite/tree/main",
+            true,
+        )));
+        assert_eq!(v.release_notes_url(), "");
+
+        // The prefix ALONE (no tag): hidden.
+        v.apply_update(Some(info(
+            "v9.9.9",
+            "https://github.com/inodezRW/raptor-lite/releases/",
+            false,
+        )));
+        assert_eq!(v.release_notes_url(), "");
+
+        // The check is off / failed: None hides everything again.
+        v.apply_update(None);
+        assert_eq!(v.update_tag(), "");
+        assert_eq!(v.release_notes_url(), "");
+    }
+
+    #[test]
+    fn check_button_is_single_flight_and_version_is_the_build() {
+        let mut v = AboutVm::new();
+        assert!(!v.checking());
+        assert!(v.begin_update_check());
+        assert!(!v.begin_update_check(), "in flight: refused");
+        assert!(v.checking());
+        v.apply_update(Some(info("v1.0.0", RELEASE_PAGE_PREFIX, false)));
+        assert!(!v.checking());
+
+        // The version is the BUILD's CARGO_PKG_VERSION.
+        assert_eq!(v.version(), env!("CARGO_PKG_VERSION"));
     }
 }

@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use rl_core::api::{
     AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings, TxDetail,
-    TxSummary, WalletInfo, WordError,
+    TxSummary, UpdateInfo, WalletInfo, WordError,
 };
 use rl_core::{Chain, Txid};
 use slint::ComponentHandle;
@@ -50,12 +50,14 @@ use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
-    Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
-    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
-    Router as RouterGlobal, Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal,
-    Toasts, TxDetail as TxDetailGlobal,
+    About as AboutGlobal, Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal,
+    Home as HomeGlobal, Lock as LockGlobal, Onboarding as OnboardingGlobal,
+    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
+    OnboardingServices as OnboardingServicesGlobal, Router as RouterGlobal,
+    Security as SecurityGlobal, Settings as SettingsGlobal,
+    SettingsNetwork as SettingsNetworkGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
+use zeroize::Zeroizing;
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
 /// and error).
@@ -214,6 +216,16 @@ pub enum VmResult {
     /// A `Core::set_settings` save from the SETTINGS screen's services
     /// section (P5-B3-1b: the toggles round-trip through the shared VM).
     SettingsServicesSave(Result<(), CoreError>),
+    /// A `Core::export_words` result from the security screen (P5-B3-2):
+    /// the words arrive zeroized (closed lane) and move straight into the
+    /// VM's zeroized storage.
+    WordsExport(Result<Zeroizing<Vec<String>>, CoreError>),
+    /// A `Core::change_password` result from the security screen (P5-B3-2).
+    PasswordChange(Result<(), CoreError>),
+    /// An `update_info` result from the About screen (P5-B3-2 decision 4):
+    /// `None` = no info (the check is off or failed — the tag line stays
+    /// hidden; metadata only, nothing is downloaded).
+    UpdateCheck(Option<UpdateInfo>),
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
@@ -286,6 +298,13 @@ impl fmt::Debug for VmResult {
             Self::SettingsServicesSave(res) => {
                 write!(f, "SettingsServicesSave({res:?})")
             }
+            Self::WordsExport(res) => match res {
+                // Closed lane: the WORDS NEVER print — only their count.
+                Ok(words) => write!(f, "WordsExport(Ok({} words))", words.len()),
+                Err(e) => write!(f, "WordsExport(Err({e}))"),
+            },
+            Self::PasswordChange(res) => write!(f, "PasswordChange({res:?})"),
+            Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
             Self::ActivityPage { asset_id, rows } => write!(
@@ -356,6 +375,12 @@ pub struct AppVm {
     /// links, the theme (the settings root) and the network & peers screen
     /// (peers line, SOCKS5, Electrum, the restart in flight).
     settings: settings::SettingsVm,
+    /// The security screen state (P5-B3-2): show words (the backup) and the
+    /// password change (decisions 1–2).
+    security: settings_security::SettingsSecurityVm,
+    /// The About screen state (P5-B3-2): the version, the latest-release
+    /// tag and its gated release-notes link (decision 4).
+    about: about::AboutVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -406,6 +431,8 @@ impl AppVm {
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
             settings: settings::SettingsVm::new(),
+            security: settings_security::SettingsSecurityVm::new(),
+            about: about::AboutVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -421,6 +448,13 @@ impl AppVm {
 
     /// The router (forward navigation is a screen's own action).
     pub fn navigate(&mut self, s: Screen) {
+        // Leaving the security screen: the revealed words wipe (closed lane
+        // — decision 1: "cleared when you leave"), in the VM AND in the
+        // global's model (the one display surface).
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
+        }
         self.router.navigate(s);
         self.note_activity();
         if s == Screen::Activity {
@@ -438,6 +472,17 @@ impl AppVm {
             // RMW may have moved `fiat_currency` since the last visit;
             // P5-B3-1b).
             self.enter_settings();
+        }
+        if s == Screen::SettingsSecurity {
+            // Entering the security screen (P5-B3-2): a FRESH VM — the
+            // previous visit's words were wiped when the screen was left.
+            self.enter_security();
+        }
+        if s == Screen::About {
+            // Entering the About screen (P5-B3-2): the version and the
+            // update state sync to the global (a failed check or a gated
+            // URL leaves the lines empty until the next result).
+            self.sync_about();
         }
         self.sync_all();
     }
@@ -458,6 +503,12 @@ impl AppVm {
         }
         if self.router.current() == Screen::Lock {
             return;
+        }
+        // Leaving the security screen by back: the revealed words wipe
+        // (closed lane — decision 1), before the route changes.
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
         }
         // The onboarding create screen owns its own back behaviour (P5-A2-1
         // decision 1): before the words are shown a back pops normally; after,
@@ -569,6 +620,13 @@ impl AppVm {
     /// password field.
     pub fn show_lock(&mut self) {
         self.note_activity();
+        // The lock screen replaces the whole app: the revealed words wipe
+        // (closed lane — decision 1), even though the route change here
+        // bypasses `navigate`.
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
+        }
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -1135,6 +1193,34 @@ impl AppVm {
                     }
                     self.sync_settings();
                 }
+                VmResult::WordsExport(res) => {
+                    // The export landed (P5-B3-2): success moves the words
+                    // into the VM's zeroized storage (the grid shows); a
+                    // refusal shows the error and clears the password field
+                    // once (the sync consumes the latch).
+                    self.security.apply_show_words(res);
+                    self.sync_security();
+                }
+                VmResult::PasswordChange(res) => {
+                    // The change landed (P5-B3-2): success → a toast; either
+                    // way the fields clear once (the sync consumes the
+                    // latch — decision 2).
+                    let ok = self.security.apply_change_password(res);
+                    if ok {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Password changed".into(),
+                            sticky: false,
+                        });
+                    }
+                    self.sync_security();
+                }
+                VmResult::UpdateCheck(info) => {
+                    // The About screen's check landed (P5-B3-2 decision 4):
+                    // the VM re-checks the URL before the link line renders.
+                    self.about.apply_update(info);
+                    self.sync_about();
+                }
                 VmResult::ActivityPage { asset_id, rows } => {
                     self.apply_activity_page(asset_id, &rows);
                 }
@@ -1341,6 +1427,31 @@ impl AppVm {
     #[must_use]
     pub fn onboarding_create_mut(&mut self) -> &mut onboarding_create::OnboardingCreateVm {
         &mut self.onboarding_create
+    }
+
+    /// The security screen VM (P5-B3-2; the UI test asserts its state — the
+    /// words are redacted from its Debug).
+    #[must_use]
+    pub fn security(&self) -> &settings_security::SettingsSecurityVm {
+        &self.security
+    }
+
+    /// The security screen VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn security_mut(&mut self) -> &mut settings_security::SettingsSecurityVm {
+        &mut self.security
+    }
+
+    /// The About screen VM (P5-B3-2; the UI test asserts its state).
+    #[must_use]
+    pub fn about(&self) -> &about::AboutVm {
+        &self.about
+    }
+
+    /// The About screen VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn about_mut(&mut self) -> &mut about::AboutVm {
+        &mut self.about
     }
 
     /// The onboarding restore VM (P5-A2-2; the UI test asserts its state and
@@ -1622,6 +1733,19 @@ impl AppVm {
         if self.route() == Screen::SettingsNetwork {
             self.sync_network();
         }
+        if self.route() == Screen::SettingsSecurity {
+            self.sync_security();
+        }
+        if self.route() == Screen::About {
+            self.sync_about();
+        }
+    }
+
+    /// The idle limit currently in force (decision 3: gui.toml's
+    /// `auto_lock_minutes`, updated by a valid auto-lock edit).
+    #[must_use]
+    pub fn auto_lock_limit(&self) -> Duration {
+        self.auto_lock
     }
 
     /// A navigation entered the settings screen (P5-B3-1b): a FRESH shared
@@ -1698,6 +1822,221 @@ impl AppVm {
             }
         }
         self.sync_settings();
+    }
+
+    // ── Security screen (P5-B3-2, PLAN §7.2) ──────────────────────────────
+
+    /// A navigation entered the security screen (P5-B3-2): a FRESH VM — the
+    /// previous visit's words were wiped when the screen was left
+    /// (decision 1); the auto-lock field seeds from the settings VM (the
+    /// `gui.toml` owner, decision 3).
+    pub fn enter_security(&mut self) {
+        self.security = settings_security::SettingsSecurityVm::new();
+        self.sync_security();
+    }
+
+    /// The "Show words" button fired (P5-B3-2 decision 1): the password is
+    /// read ONCE from the global (user input), validated, and
+    /// `Core::export_words` is fired with a `SecretString` (closed lane —
+    /// the VM holds no plaintext). The result lands in
+    /// [`VmResult::WordsExport`].
+    pub fn request_export_words(&mut self) {
+        self.note_activity();
+        let password = self
+            .app
+            .global::<SecurityGlobal>()
+            .get_words_password()
+            .to_string();
+        if !self.security.begin_show_words(&password) {
+            // The validation error shows (empty password).
+            self.sync_security();
+            return;
+        }
+        let secret = SecretString::new(password);
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.export_words(secret)),
+                    move |res| {
+                        let _ = tx.send(VmResult::WordsExport(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::WordsExport(Err(CoreError::NotStarted)));
+            }
+        }
+        // The password field clears once the call has been taken (the
+        // result's sync writes only the outcome back — never the
+        // password); a refusal clears it again through the VM's latch.
+        self.app
+            .global::<SecurityGlobal>()
+            .set_words_password(SharedString::new());
+        self.sync_security();
+    }
+
+    /// The "Change password" button fired (P5-B3-2 decision 2: old, then
+    /// new TWICE): the three fields are read once from the global,
+    /// validated, and `Core::change_password` is fired with `SecretString`s
+    /// (closed lane — the VM stores nothing). The result lands in
+    /// [`VmResult::PasswordChange`]; success toasts, either way the fields
+    /// clear once (the VM's latch).
+    pub fn request_change_password(&mut self) {
+        self.note_activity();
+        let g = self.app.global::<SecurityGlobal>();
+        let old = g.get_old_password().to_string();
+        let new = g.get_new_password().to_string();
+        let confirm = g.get_confirm_password().to_string();
+        if !self.security.begin_change_password(&old, &new, &confirm) {
+            // The validation error shows (an empty field / a mismatch).
+            self.sync_security();
+            return;
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| {
+                        rt.block_on(
+                            core.change_password(SecretString::new(old), SecretString::new(new)),
+                        )
+                    },
+                    move |res| {
+                        let _ = tx.send(VmResult::PasswordChange(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::PasswordChange(Err(CoreError::NotStarted)));
+            }
+        }
+        // The three fields clear once the call has been taken (the result's
+        // sync writes only the outcome back).
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_old_password(SharedString::new());
+        g.set_new_password(SharedString::new());
+        g.set_confirm_password(SharedString::new());
+        self.sync_security();
+    }
+
+    /// The auto-lock field was edited (P5-B3-2 decision 3): LIVE validation
+    /// in the settings VM (the `gui.toml` owner) — the error line shows
+    /// under the field as the user types; a VALID value persists at once
+    /// and the idle limit takes effect immediately (feeds
+    /// [`Self::auto_lock_limit`], which drives `lock.rs`).
+    pub fn on_auto_lock_edited(&mut self, text: &str) {
+        self.settings.set_auto_lock(text);
+        let Some(minutes) = self.settings.auto_lock_value() else {
+            // Invalid (or empty): the error line shows, nothing persists.
+            self.sync_security();
+            return;
+        };
+        if self.settings.gui_is_loaded() {
+            match self.settings.set_auto_lock_minutes(minutes) {
+                Ok(()) => {
+                    // Persisted to `gui.toml`: the limit feeds the lock NOW —
+                    // the next idle tick measures against the new value.
+                    self.auto_lock = Duration::from_secs(u64::from(minutes) * 60);
+                }
+                Err(e) => {
+                    // The write failed: revert the field to the last saved
+                    // value and toast (the field's error line goes — the toast
+                    // carries the failure).
+                    self.settings.revert_auto_lock();
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: format!("Saving the auto-lock failed: {e}"),
+                        sticky: false,
+                    });
+                }
+            }
+        }
+        // No `gui.toml` loaded (a test that skips `apply_gui_config`): the
+        // edit validated and showed; there is nothing to persist and no
+        // failure to report — entering the screen stays toast-free.
+        self.sync_security();
+    }
+
+    /// The "Check for updates" button fired (P5-B3-2 decision 4):
+    /// `Core::update_info` is metadata only (nothing is downloaded or
+    /// installed); the result lands in [`VmResult::UpdateCheck`] and the VM
+    /// re-checks the URL before the link line renders.
+    pub fn request_update_check(&mut self) {
+        self.note_activity();
+        if !self.about.begin_update_check() {
+            return; // one check at a time (the button is disabled anyway)
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.update_info()),
+                    move |res| {
+                        // `None` = the check is off or the fetch failed —
+                        // the tag line hides (a failure is not an error
+                        // state here: metadata is optional).
+                        let info = res.ok().flatten();
+                        let _ = tx.send(VmResult::UpdateCheck(info));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::UpdateCheck(None));
+            }
+        }
+        self.sync_about();
+    }
+
+    /// Write the `Security` global from the VM (P5-B3-2): the auto-lock
+    /// field + error (the settings VM owns the value), the show-words
+    /// password outcome (the field itself is user input — written only on
+    /// a refusal's one-shot clear), the words model (read-only display) and
+    /// the change-password fields' outcome + strength hint. The one-shot
+    /// clear latches consume here, hence the mutable self.
+    fn sync_security(&mut self) {
+        let s = self.app.global::<SecurityGlobal>();
+        let sec = &mut self.security;
+        // Auto-lock: the settings VM is the source (it owns `gui.toml`).
+        s.set_auto_lock(self.settings.auto_lock_text().into());
+        s.set_auto_lock_error(self.settings.auto_lock_error().into());
+        // Show words (the backup).
+        if sec.take_clear_words_password() {
+            s.set_words_password(SharedString::new());
+        }
+        s.set_words_error(sec.words_error().into());
+        s.set_show_in_flight(sec.words_in_flight());
+        let words: Vec<SharedString> = sec.words().into_iter().map(SharedString::from).collect();
+        s.set_words(slint::ModelRc::from(words.as_slice()));
+        s.set_has_words(sec.has_words());
+        // Change password.
+        if sec.take_clear_change_fields() {
+            s.set_old_password(SharedString::new());
+            s.set_new_password(SharedString::new());
+            s.set_confirm_password(SharedString::new());
+        }
+        s.set_change_error(sec.change_error().into());
+        s.set_strength_hint(sec.new_strength_hint().into());
+        s.set_change_in_flight(sec.change_in_flight());
+    }
+
+    /// Write the `About` global from the VM (P5-B3-2 decision 4): the
+    /// version, the latest-release tag, the GATED release-notes URL (empty
+    /// for anything that is not a verified release page of this repo) and
+    /// the in-flight flag. The update-check's pump arm calls it; tests
+    /// call it after a direct `about_mut()` change (there is no `Core`
+    /// to drive the arm in the node-less About test).
+    pub fn sync_about(&self) {
+        let a = self.app.global::<AboutGlobal>();
+        let about = &self.about;
+        a.set_version(about.version().into());
+        a.set_update_tag(about.update_tag().into());
+        a.set_release_notes_url(about.release_notes_url().into());
+        a.set_update_newer(about.update_newer());
+        a.set_checking(about.checking());
     }
 
     /// A currency chip fired (decision 2): the chip index is by definition
@@ -2328,6 +2667,63 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsNetworkGlobal>()
         .on_save_network(move || {
             with_vm(&v, |vm| vm.on_save_network());
+        });
+
+    // Security screen (P5-B3-2): the two closed-lane password actions, the
+    // live auto-lock edit and the field edits (each syncs after the VM
+    // mutates, so the globals follow in the same tick).
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_words_password_edited(move |_t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.security_mut().words_password_edited();
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_old_password_edited(move || {
+            with_vm(&v, |vm| {
+                vm.security_mut().old_password_edited();
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_new_password_edited(move |t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.security_mut().new_password_edited(t.as_str());
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_confirm_password_edited(move || {
+            with_vm(&v, |vm| {
+                vm.security_mut().confirm_password_edited();
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_show_words_requested(move || {
+            with_vm(&v, |vm| vm.request_export_words());
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>().on_change_requested(move || {
+        with_vm(&v, |vm| vm.request_change_password());
+    });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_auto_lock_edited(move |t: SharedString| {
+            with_vm(&v, |vm| vm.on_auto_lock_edited(t.as_str()));
+        });
+
+    // About screen (P5-B3-2): the update check (metadata only — decision 4).
+    let v = vm.clone();
+    app.global::<AboutGlobal>()
+        .on_check_updates_requested(move || {
+            with_vm(&v, |vm| vm.request_update_check());
         });
 }
 
