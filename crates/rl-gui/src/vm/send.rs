@@ -569,7 +569,7 @@ pub fn sync(app: &App, vm: &mut SendVm) {
 /// component (`T: Global<'a, Self>`), so it cannot be generic — the test
 /// window drives the same `App` at route 9 (the send screen), and P5-A3-2
 /// calls this from the app bootstrap.
-pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<SendVm>>) {
+pub fn wire(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
     let a = app.clone();
     let v = vm.clone();
     app.global::<SendForm>()
@@ -1047,8 +1047,10 @@ impl DurationValues {
 #[derive(Debug)]
 pub struct ReviewVm {
     /// The request the current draft was built from (the base for the
-    /// future rebuild).
-    request: SendRequest,
+    /// future rebuild). `None` while the sheet was opened before a Next
+    /// draft (the bootstrap [`Self::pending`] shape) — `start_review`
+    /// records the form's request when the draft fires.
+    request: Option<SendRequest>,
     /// The chain (address display form for the draft's outputs).
     params: Params,
     /// What Core drafted (`None` = the sheet is closed / cancelled).
@@ -1090,6 +1092,19 @@ impl ReviewVm {
     /// `chain`.
     #[must_use]
     pub fn new(request: SendRequest, chain: Chain) -> Self {
+        Self::from_parts(Some(request), chain)
+    }
+
+    /// A fresh sheet with no base request yet (the app bootstrap — the
+    /// request is unknown until the first Next; `start_review` records the
+    /// form's request through [`Self::set_request`] when the draft fires).
+    #[must_use]
+    pub fn pending(chain: Chain) -> Self {
+        Self::from_parts(None, chain)
+    }
+
+    /// The shared constructor body.
+    fn from_parts(request: Option<SendRequest>, chain: Chain) -> Self {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1119,6 +1134,13 @@ impl ReviewVm {
         }
     }
 
+    /// Record the base request for a future rebuild (the form's
+    /// `build_request` result — `start_review` does this when the draft
+    /// fires).
+    pub fn set_request(&mut self, request: SendRequest) {
+        self.request = Some(request);
+    }
+
     /// Pin the wall clock (tests; production uses the startup time).
     pub fn set_now(&mut self, secs: i64) {
         self.now_secs = secs;
@@ -1144,10 +1166,11 @@ impl ReviewVm {
         self.draft.as_ref().map(|d| d.id)
     }
 
-    /// The request behind the current draft (the base for the rebuild).
+    /// The request behind the current draft (the base for the rebuild),
+    /// when one is recorded (`None` = the bootstrap sheet before a Next).
     #[must_use]
-    pub fn request(&self) -> &SendRequest {
-        &self.request
+    pub fn request(&self) -> Option<&SendRequest> {
+        self.request.as_ref()
     }
 
     /// The chain the wallet runs on.
@@ -1408,11 +1431,13 @@ impl ReviewVm {
     }
 
     /// The request rebuilt with `params` (the future wrapper added).
+    /// `None` while no base request is recorded — unreachable in the app
+    /// flow (the sheet opens only after a Next draft, which records it).
     #[must_use]
-    pub fn request_with_future(&self, params: FutureParams) -> SendRequest {
-        let mut r = self.request.clone();
+    pub fn request_with_future(&self, params: FutureParams) -> Option<SendRequest> {
+        let mut r = self.request.clone()?;
         r.future = Some(params);
-        r
+        Some(r)
     }
 
     /// The future rebuild failed (the sheet stays open on the draft; the
@@ -1897,9 +1922,14 @@ pub fn wire_review(
         let Some(p) = params else {
             return; // not ready — the error line explains
         };
-        let req = {
+        let req_opt = {
             let guard = v.lock().unwrap_or_else(|p| p.into_inner());
             guard.request_with_future(p)
+        };
+        let Some(req) = req_opt else {
+            // No base request recorded (unreachable in the app flow — the
+            // sheet opens only after a Next draft).
+            return;
         };
         let weak2 = a.as_weak();
         let v2 = v.clone();
@@ -2037,6 +2067,13 @@ pub fn start_review(
             None => return false,
         }
     };
+    // The sheet's base request for a future rebuild: the form's request as
+    // sent to Core, recorded synchronously (the headless tests see it
+    // without an event loop).
+    review
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .set_request(req.clone());
     let weak = app.as_weak();
     let v = review.clone();
     let s = send_vm.clone();

@@ -1,0 +1,36 @@
+# P5-A3-F2 — Send: scrolls at 480x360, wired in the app (P5-A3-R F1 + N1)
+#
+# Union of .cards/P5-A3-E.owns (itself the P5-A3-2-F2 ∪ P5-A3-2 ∪ P5-A3-1
+# superset) plus this card's own files. P5-A3-1, P5-A3-2, P5-A3-2-F2 and
+# P5-A3-E sit on this branch (swarm/p5-send), not on main, and
+# changed_files() diffs against merge-base(main, HEAD), so every one of them
+# rides along — group-gate precedent (P3-H5-F1 / P5-A3-E).
+#
+# owns_patterns() treats every non-comment line as a literal glob and does NOT
+# expand references to other .owns files, so the union is written inline here.
+#
+# ── this card's own delta ──
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send_review.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/ui/screens/send.slint
+.cards/P5-A3-F2.*
+RETRY-NOTES-p5-a3-f2.md
+# ── riding along: .cards/P5-A3-E.owns contents (P5-A3-2-F2 ∪ P5-A3-2 ∪ P5-A3-1) ──
+crates/rl-gui/tests/ui_send_live.rs
+.cards/P5-A3-E.*
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/tests/ui_send_review.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-A3-2-F2.owns
+.cards/P5-A3-2.owns
+.cards/P5-A3-1.owns
+crates/rl-gui/src/shots/send.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/tests/uri.rs

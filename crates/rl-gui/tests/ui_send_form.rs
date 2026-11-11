@@ -20,14 +20,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
-use rl_core::api::{FiatPrice, SendAmount};
-use rl_core::{Address, Chain, Params};
-use rl_gui::vm::send::{self, FeePreset, SendVm};
+use rl_core::api::{
+    CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount, SendRequest,
+};
+use rl_core::{Address, Chain, Params, Txid};
+use rl_gui::vm::{
+    self,
+    send::{self, FeePreset, ReviewDoor, SendVm},
+};
 use rl_gui::{App, SendForm};
 use slint::ComponentHandle;
 use slint::platform::PointerEventButton;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// A valid regtest address (key hash 0x09×20, prefix 140 — verified by
 /// `Address::parse` in vm/send.rs's unit tests).
@@ -42,7 +47,7 @@ fn flush() {
 }
 
 /// The app on the send screen (route 9), wired to a fresh VM on `chain`.
-fn setup(chain: Chain) -> (Rc<App>, Rc<Mutex<SendVm>>) {
+fn setup(chain: Chain) -> (Rc<App>, Arc<Mutex<SendVm>>) {
     init_no_event_loop();
     let app = Rc::new(App::new().expect("app builds"));
     app.show().expect("app shows");
@@ -60,13 +65,13 @@ fn setup(chain: Chain) -> (Rc<App>, Rc<Mutex<SendVm>>) {
     for _ in 0..3 {
         flush();
     }
-    let vm = Rc::new(Mutex::new(SendVm::new(chain)));
+    let vm = Arc::new(Mutex::new(SendVm::new(chain)));
     send::wire(&app, &vm);
     (app, vm)
 }
 
 /// `sync` against the app (the deref the concrete `&App` parameter needs).
-fn push(app: &Rc<App>, vm: &Rc<Mutex<SendVm>>) {
+fn push(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
     let mut guard = vm.lock().unwrap();
     send::sync(app, &mut guard);
 }
@@ -90,7 +95,7 @@ fn absent(app: &App, label: &str) {
 
 /// The VM's spendable balance arrives out of band (P5-A3-2 wires the
 /// `Core` call); push it through the same `sync` the production path uses.
-fn set_spendable(app: &Rc<App>, vm: &Rc<Mutex<SendVm>>, sats: u64) {
+fn set_spendable(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>, sats: u64) {
     vm.lock().unwrap().set_spendable(sats);
     push(app, vm);
 }
@@ -389,4 +394,207 @@ fn next_fires_only_when_enabled() {
         vm.lock().unwrap().draft_in_flight(),
         "the second click adds no second draft"
     );
+}
+
+/// Fake `Core` door for the production-wiring test: records the draft
+/// requests. `on_done` is never run headless (the result is applied
+/// through the same public `apply_plain_draft` the UI thread runs); the
+/// confirm path is covered by tests/ui_send_review.rs (closed lane: no
+/// password state in this file).
+#[derive(Default)]
+struct FakeDoor {
+    draft_reqs: Mutex<Vec<SendRequest>>,
+}
+
+impl FakeDoor {
+    fn requests(&self) -> Vec<SendRequest> {
+        self.draft_reqs.lock().unwrap().clone()
+    }
+}
+
+impl ReviewDoor for FakeDoor {
+    fn draft_send(
+        &self,
+        req: SendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.draft_reqs.lock().unwrap().push(req);
+    }
+
+    fn confirm(
+        &self,
+        _id: DraftId,
+        _password: SecretString,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+    }
+}
+
+/// A draft the fake Core hands back: one output to the form's address,
+/// fee deducted (the same shape ui_send_review.rs feeds its sheet).
+fn fake_plain_draft() -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+            address: Some(address),
+            value_sats: Some(100_000_000 - 20_000), // the fee goes to the miner
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+    }
+}
+
+/// The minimum window (480x360 — Theme.min, a SUPPORTED size): the form
+/// overflows, so the screen scrolls (P5-A3-R F1 — before the Flickable,
+/// "Next" at y 588-620 was out of reach and the send flow dead-ended).
+/// Scroll the Flickable and "Next" ends up inside the window, found by
+/// its label.
+#[test]
+fn form_scrolls_at_the_minimum_window() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+
+    // Below the fold before scrolling: the testing backend reports
+    // clipped elements as absent (P5-A2-3).
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Next")
+            .next()
+            .is_none(),
+        "Next sits below the fold before scrolling"
+    );
+
+    // Scroll down through the Flickable until Next is inside the window.
+    // Slint's wheel convention: a NEGATIVE delta_y scrolls toward the end
+    // of the content (positive scrolls up — the no-op direction from the
+    // top). Each wheel event drives a WHEEL_SCROLL_DURATION (180 ms)
+    // physics animation on the wall clock (the test backend's clock is
+    // real time), so each round gives it room to run before checking.
+    let flick = ElementHandle::find_by_element_id(app.as_ref(), "SendScreen::flick")
+        .next()
+        .unwrap_or_else(|| panic!("the send screen's Flickable"));
+    for round in 0..20 {
+        flick.scroll(0.0, -400.0);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        for _ in 0..10 {
+            flush();
+        }
+        if let Some(next) = ElementHandle::find_by_accessible_label(app.as_ref(), "Next").next() {
+            let p = next.absolute_position();
+            let s = next.size();
+            assert!(
+                p.y >= 0.0 && p.y + s.height <= 360.0,
+                "Next at y={:.0}-{:.0} is inside the 360px window (round {round})",
+                p.y,
+                p.y + s.height
+            );
+            return;
+        }
+    }
+    panic!("Next never scrolled into view at 480x360");
+}
+
+/// An app built through the production wiring (P5-A3-F2 — P5-A3-R N1):
+/// `vm::wire_send` with a fake Core door is the only send-flow wiring
+/// `main.rs` makes. Field edits reach the VM through the wired callbacks
+/// (not direct VM calls), a valid form enables Next, a Next press fires
+/// the door with the form's request, and the draft opens the review sheet
+/// on route 10.
+#[test]
+fn production_wiring_reaches_the_review_sheet() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+
+    // The production bootstrap (src/main.rs): the real door stand-in and
+    // one wire_send call — the same calls the running app makes.
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door);
+
+    // The spendable balance arrives out of band (the Core snapshot):
+    // pushed through the same `sync` the UI thread runs.
+    {
+        let mut g = send_vm.lock().unwrap();
+        g.set_spendable(100_000_000);
+        send::sync(&app, &mut g);
+    }
+
+    // The form is filled through the UI — the field edits reach the VM
+    // through wire_send's field callbacks (the production path).
+    fill_valid(&app);
+    assert!(
+        find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "a valid form enables Next through the wiring"
+    );
+
+    // The Next press: the real handler (wire_next_review) fires the door
+    // with the form's request — the placeholder handler would only build
+    // it locally.
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(
+        reqs[0].to,
+        Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("addr")
+    );
+    assert_eq!(reqs[0].amount, SendAmount::Sats(100_000_000));
+
+    // The sheet's base request is recorded when the draft fires (the
+    // future rebuild's base — start_review's synchronous set_request).
+    {
+        let g = review.lock().unwrap();
+        assert_eq!(
+            g.request().map(|r| r.amount),
+            Some(SendAmount::Sats(100_000_000))
+        );
+    }
+
+    // The draft lands: the headless equivalent of the event-loop closure
+    // main.rs installs — the same public `apply_plain_draft`.
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()));
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(
+        app.global::<rl_gui::Router>().get_route(),
+        10,
+        "the draft opened the review sheet"
+    );
+    assert!(find(&app, "Review send").is_valid(), "the sheet title");
 }
