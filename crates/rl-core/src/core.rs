@@ -8,6 +8,7 @@
 //! PLAN §4.7: "CLI/GUI hold at most one instance" — enforced: a second
 //! `start` while one is up is a typed error, not a second runtime.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rl_primitives::network::Params;
@@ -21,6 +22,20 @@ use crate::wallet_runtime::CoreRuntime;
 /// guard holding no secret is harmless to re-take).
 static SLOT: Mutex<Option<CoreRuntime>> = Mutex::new(None);
 
+/// P5-A0-F2: how many Cores have entered the slot — the generation of
+/// the runtime currently in it (`0` before the first [`start`]). A
+/// driver thread records its own generation at thread start and
+/// re-checks before writing long-lived results back: a restart swaps
+/// the runtime under it, and a startup thread detached past
+/// [`crate::driver::LiveDriver::stop`]'s join deadline must not write
+/// the PREVIOUS Core's runtime into the next Core's slot.
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// The current Core generation (see [`STARTED`]).
+pub(crate) fn generation() -> u64 {
+    STARTED.load(Ordering::SeqCst)
+}
+
 fn slot() -> MutexGuard<'static, Option<CoreRuntime>> {
     SLOT.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -32,6 +47,32 @@ pub(crate) fn with_runtime<R>(
     let mut slot = slot();
     let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
     f(rt)
+}
+
+/// The outcome of [`store_spv`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SpvStoreOutcome {
+    /// Stored: the caller's generation matched the slot's.
+    Stored,
+    /// Refused: the caller is a stale driver thread — nothing was written.
+    Stale,
+}
+
+/// P5-X1 (P5-A0-F2-R note b): the post-sequence stale check and the slot
+/// write under ONE lock acquisition. A restart bumps the generation and
+/// swaps the runtime under this same lock, so it is atomic with respect
+/// to this check: a stale driver thread can never write the PREVIOUS
+/// Core's runtime into the next Core's slot (a check and a write in
+/// separate acquisitions left a window for exactly that clobber).
+/// On `Stale` the runtime is dropped here (its `Drop` stops the side).
+pub(crate) fn store_spv(spv: crate::spv::SpvRuntime) -> Result<SpvStoreOutcome, CoreError> {
+    let mut slot = slot();
+    if crate::spv::stale_driver_thread() {
+        return Ok(SpvStoreOutcome::Stale);
+    }
+    let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
+    rt.spv = Some(spv);
+    Ok(SpvStoreOutcome::Stored)
 }
 
 /// Wire the broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9;
@@ -130,6 +171,10 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
 
     let rt = CoreRuntime::new(cfg, params, chain_dir, wallets_dir, db, wallet_name, events)?;
 
+    // P5-A0-F2: this runtime's generation — driver threads compare it
+    // against the one they recorded at thread start (a mismatch means a
+    // restart happened while they were running).
+    STARTED.fetch_add(1, Ordering::SeqCst);
     slot.replace(rt);
     Ok(())
 }
@@ -171,4 +216,200 @@ pub(crate) fn map_import(e: rl_wallet::import::ImportError) -> CoreError {
 pub(crate) fn test_reset() {
     let mut slot = slot();
     *slot = None;
+}
+
+#[cfg(test)]
+mod gen_guard_tests {
+    //! P5-A0-F2: the driver-thread generation guard, proven without any
+    //! network: a thread that recorded the OLDER Core's generation at
+    //! spawn becomes stale after a restart, and the SPV entry points
+    //! refuse it; non-driver threads are never stale.
+
+    use super::*;
+    use rl_primitives::network::Chain;
+
+    /// One runtime per process: serialize the gen-guard tests (the same
+    /// pattern as the wallet_runtime test module), and clear any runtime
+    /// a previously panicked test left behind (a panic skips its
+    /// `shutdown()`; without this, the next test sees "core is already
+    /// started").
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        let g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        shutdown();
+        test_reset();
+        g
+    }
+
+    fn fresh_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "rl-genguard-{}-{}",
+            std::process::id(),
+            generation()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A standalone (side-only) runtime — enough to stand in for the
+    /// sequence's result in the post-sequence store test.
+    fn standalone_spv() -> crate::spv::SpvRuntime {
+        let (sender, _rx) = tokio::sync::broadcast::channel(64);
+        crate::spv::SpvRuntime::new(
+            Chain::Regtest,
+            Arc::new(crate::spv::tests::NullSide),
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            None,
+        )
+    }
+
+    #[test]
+    fn restart_generation_makes_old_driver_threads_stale() {
+        // A non-driver thread is never stale.
+        assert!(!crate::spv::stale_driver_thread());
+
+        let _guard = guard();
+        let dir = fresh_dir();
+        let cfg = CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        start(cfg).unwrap();
+        let g1 = generation();
+
+        // A driver thread records its generation at spawn and then
+        // "works" (waits) — the shape of a startup thread inside a long
+        // scan when a restart lands.
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::spv::set_thread_generation();
+            assert!(
+                !crate::spv::stale_driver_thread(),
+                "a freshly spawned driver thread must not be stale"
+            );
+            report_tx.send("ready".to_string()).unwrap();
+            wake_rx.recv().unwrap();
+            let stale = crate::spv::stale_driver_thread();
+            // The startup entry point must REFUSE the stale thread
+            // (no write into the next Core's runtime).
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let r = crate::spv::spv_startup_with_stop(&stop);
+            report_tx
+                .send(format!("stale={stale},startup={r:?}"))
+                .unwrap();
+        });
+        assert_eq!(report_rx.recv().unwrap(), "ready");
+
+        // The restart lands while the thread is in its scan.
+        shutdown();
+        let cfg2 = CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        start(cfg2).unwrap();
+        let g2 = generation();
+        assert!(g2 > g1, "restart must bump the generation ({g1} -> {g2})");
+
+        // The old thread wakes up: stale, and its startup refused.
+        wake_tx.send(()).unwrap();
+        let done = report_rx.recv().unwrap();
+        assert_eq!(done, "stale=true,startup=Cancelled");
+        worker.join().unwrap();
+
+        // Non-driver threads stay non-stale; clean up.
+        assert!(!crate::spv::stale_driver_thread());
+        shutdown();
+        test_reset();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_sequence_store_refuses_a_stale_thread() {
+        // P5-X1 (P5-A0-F2-R note b): the thread was FRESH at its entry
+        // check; the restart lands mid-"scan"; the post-sequence store —
+        // stale check and slot write under ONE lock — must refuse to
+        // write the old runtime into the next Core's slot (a split
+        // check/write would clobber it), while a fresh thread still stores.
+        let _guard = guard();
+        let dir = fresh_dir();
+        let cfg = CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        start(cfg).unwrap();
+        let g1 = generation();
+
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::spv::set_thread_generation();
+            assert!(
+                !crate::spv::stale_driver_thread(),
+                "fresh at the entry check"
+            );
+            report_tx.send("ready".to_string()).unwrap();
+            wake_rx.recv().unwrap();
+            // The restart landed while the thread was in its scan.
+            assert!(crate::spv::stale_driver_thread());
+            let r = crate::core::store_spv(standalone_spv());
+            report_tx.send(format!("{r:?}")).unwrap();
+        });
+        assert_eq!(report_rx.recv().unwrap(), "ready");
+
+        // The restart lands while the thread is away.
+        shutdown();
+        let cfg2 = CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        start(cfg2).unwrap();
+        let g2 = generation();
+        assert!(g2 > g1, "restart must bump the generation ({g1} -> {g2})");
+
+        // The old thread wakes: its post-sequence store is refused, and
+        // the new Core's slot must be untouched — the clobber the split
+        // check/write allowed.
+        wake_tx.send(()).unwrap();
+        assert_eq!(report_rx.recv().unwrap(), "Ok(Stale)");
+        worker.join().unwrap();
+        let clobbered = with_runtime(|rt| Ok(rt.spv.is_some())).unwrap();
+        assert!(
+            !clobbered,
+            "the stale thread's runtime must not land in the next Core's slot"
+        );
+
+        // A fresh (non-driver) thread still stores: the refusal is
+        // generation-specific, the slot itself is fine.
+        let r = crate::core::store_spv(standalone_spv());
+        assert_eq!(r, Ok(crate::core::SpvStoreOutcome::Stored));
+        assert!(with_runtime(|rt| Ok(rt.spv.is_some())).unwrap());
+
+        shutdown();
+        test_reset();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

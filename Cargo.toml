@@ -82,6 +82,12 @@ tokio-rustls = "0.26.6"
 serde_json = "1.0.154"
 tracing-subscriber = "0.3.23"
 
+# Line tables only in dev/test builds (Michael, 11-10): crash backtraces keep file:line, but the full DWARF
+# debug info (78% of an rl-gui test binary: 367 of 473 MB) is dropped, cutting build/link disk writes and
+# target-dir size. Release builds are unaffected. Switch back locally if you need a debugger's variable view.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package.argon2]
 opt-level = 3
 

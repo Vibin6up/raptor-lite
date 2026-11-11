@@ -50,8 +50,12 @@ fn run() -> Result<(), String> {
     // Fast-mode restart (P5-A2-2 decision 2): Electrum on + the gui.toml
     // servers, same values the Core started with.
     let base_core_cfg = cfg.to_core_config();
-    let (core, driver) =
-        LiveDriver::start(base_core_cfg.clone(), None).map_err(|e| format!("start failed: {e}"))?;
+    // The optional `connect` list (P5-A2-E): empty means the normal seeds +
+    // address book (mainnet default); set it to reach a specific node (the
+    // regtest harness ports, which regtest has no built-in seeds for).
+    let connect = cfg.connect_list();
+    let (core, driver) = LiveDriver::start(base_core_cfg.clone(), connect)
+        .map_err(|e| format!("start failed: {e}"))?;
     driver.spawn_startup();
     driver.spawn_pump(Duration::from_secs(5));
 
@@ -94,6 +98,7 @@ fn run() -> Result<(), String> {
 
     let pump_handle = handle.clone();
     let pump_lag_tx = ui_flush_tx.clone(); // lag recovery posts through the same channel
+    let pump_initial_tx = ui_flush_tx.clone(); // the initial snapshot (below) posts through it
     let pump_ui_flush = ui_flush_tx;
     let pump = events::spawn_pump(
         handle.subscribe(),
@@ -120,6 +125,21 @@ fn run() -> Result<(), String> {
         tracing::error!("raptor-lite: {e}");
         eprintln!("raptor-lite: {e}");
     }
+
+    // P5-A2-E: the pump subscribed AFTER the Core's startup had (partly)
+    // run — state booked before its first round (a startup-scan coin, a
+    // restored wallet's balance) never arrives as an event (the bus does
+    // not replay) and lag recovery fires only on `Lagged`. Post one
+    // initial snapshot through the same channel so the first UI tick
+    // starts from the current state, not from zero.
+    let init_handle = handle.clone();
+    let init_tx = pump_initial_tx;
+    init_handle.snapshot(move |res| match res {
+        Ok(snap) => {
+            let _ = init_tx.send(events::snapshot_to_flush(snap));
+        }
+        Err(e) => tracing::error!("event pump: initial snapshot failed: {e}"),
+    });
 
     // The 200 ms UI-thread tick (the kit's `Theme.m-normal`): drain the
     // pump's flushes into the VM (each `Warning` becomes a toast) and run

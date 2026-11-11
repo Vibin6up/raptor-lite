@@ -21,7 +21,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // `--tag <name>`: re-gates (e.g. phase 3.1 after 3) tag `<name>`
             // instead of `phase-<n>` and write `reports/PHASE_<name>_REPORT.md`.
             let tag = crate::opt_flag(args, "--tag").map(String::from);
-            phase_gate(phase, tag)
+            // P5-T3 decision 4: `--dry-run` prints the phase's suite list and
+            // exits without running anything (no builds, no suites, no tag).
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            phase_gate(phase, tag, dry_run)
         }
         // P5-T1-F1: G1's final step on its own (the gate_enforcement fixture
         // exercises its E2E-SKIP scan + down-in-every-outcome without the
@@ -528,7 +531,7 @@ struct PhaseSuite {
 /// environment each suite gets. Pure, so unit tests pin it (P3-B5-2): phase 2
 /// keeps its three suites, phase 3 adds mainnet-spend with
 /// RL_ALLOW_MAINNET_SPEND scoped to that run only, phase 4+ adds
-/// upstream-watch.
+/// upstream-watch, and phase 5 (P5-T3) is phase 4 plus `ui-shots`.
 fn phase_profile(phase: u32) -> Vec<PhaseSuite> {
     const SPEND: &[(&str, &str)] = &[("RL_ALLOW_MAINNET_SPEND", "1")];
     match phase {
@@ -569,33 +572,66 @@ fn phase_profile(phase: u32) -> Vec<PhaseSuite> {
                 env: &[],
             },
         ],
-        _ => vec![
-            PhaseSuite {
-                name: "fuzz-smoke",
+        4 => phase_four_suites(SPEND),
+        5 => {
+            // P5-T3 decision 1: phase 5 = phase 4's suites + `ui-shots`
+            // (all screens; a render failure fails the gate). The report's
+            // "Screenshots (P5+)" section picks up the manifest afterwards.
+            let mut suites = phase_four_suites(SPEND);
+            suites.push(PhaseSuite {
+                name: "ui-shots",
                 env: &[],
-            },
-            PhaseSuite {
-                name: "mainnet-ro",
-                env: &[],
-            },
-            PhaseSuite {
-                name: "mainnet-spend",
-                env: SPEND,
-            },
-            PhaseSuite {
-                name: "bench",
-                env: &[],
-            },
-            PhaseSuite {
-                name: "upstream-watch",
-                env: &[],
-            },
-        ],
+            });
+            suites
+        }
+        _ => phase_four_suites(SPEND),
     }
 }
 
-fn phase_gate(phase: u32, tag: Option<String>) -> Result<(), String> {
+/// The phase-4 suite list (phases 4 and 5 share it; P5-T3 appends
+/// `ui-shots` for phase 5). `SPEND` is the module-level
+/// `RL_ALLOW_MAINNET_SPEND` pair.
+fn phase_four_suites(spend: &'static [(&'static str, &'static str)]) -> Vec<PhaseSuite> {
+    vec![
+        PhaseSuite {
+            name: "fuzz-smoke",
+            env: &[],
+        },
+        PhaseSuite {
+            name: "mainnet-ro",
+            env: &[],
+        },
+        PhaseSuite {
+            name: "mainnet-spend",
+            env: spend,
+        },
+        PhaseSuite {
+            name: "bench",
+            env: &[],
+        },
+        PhaseSuite {
+            name: "upstream-watch",
+            env: &[],
+        },
+    ]
+}
+
+fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), String> {
     println!("G2 phase gate — phase {phase} (fail closed, PLAN §9.5)");
+    if dry_run {
+        // P5-T3 decision 4: print the suite list and exit — no builds, no
+        // suites, no report, no tag.
+        println!("dry run — suites that would run:");
+        for s in phase_profile(phase) {
+            let env: Vec<&str> = s.env.iter().map(|(k, _)| *k).collect();
+            if env.is_empty() {
+                println!("  {}", s.name);
+            } else {
+                println!("  {} (env: {})", s.name, env.join(", "));
+            }
+        }
+        return Ok(());
+    }
     let root = checks::repo_root_alias()?;
     workspace_gate()?;
 
@@ -700,6 +736,9 @@ fn run_suites(
         env.extend(extra_env.iter().cloned());
         let r: Result<String, String> = match s.name {
             "bench" => dispatch::bench(&["--check".to_string()]).map(|()| "PASS".into()),
+            // `ui-shots` (P5-T2): render every screen headless; a render
+            // failure exits non-zero and fails the gate (P5-T3 decision 1).
+            "ui-shots" => dispatch::ui_shots(&[]).map(|()| "PASS".into()),
             // `upstream-watch` (PLAN Appendix D, P4-G-F8) returns its own
             // report row: `PASS (0 ...)` or `PASS (FLAG: <k> ...)` — the
             // gate goes on either way; the report flags the change.
@@ -767,10 +806,86 @@ fn write_phase_report(
     }
     s += "\n## Merged cards\n\n(fill in by the integrator)\n";
     s += "\n## Open issues / blocked cards\n\n(none — phase gate is green)\n";
-    s += "\n## Screenshots (P5+)\n\n(none)\n";
+    // P5-T3 decision 1: every PNG of the run's `ui-shots` step, copied next
+    // to the report; pre-P5 phases keep the "(none)" placeholder.
+    let screenshots = screenshots_section(root)?;
+    s += &format!("\n## Screenshots (P5+)\n\n{screenshots}\n");
     s += "\n## What to try yourself (optional)\n\n    cargo xtask help\n";
     std::fs::write(reports.join(file_name), s).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The "Screenshots (P5+)" section body (P5-T3 decision 1): lists every PNG
+/// from the last `ui-shots` run (`target/ui-shots/manifest.json`) and copies
+/// each one to `reports/p5-shots/` so the report and its images ship
+/// together. Missing manifest → `(none)` (pre-P5 phases); a present-but-
+/// malformed manifest fails closed.
+fn screenshots_section(root: &Path) -> Result<String, String> {
+    let shots_src = root.join("target").join("ui-shots");
+    let manifest = shots_src.join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return Ok("(none)".into());
+    };
+    // The manifest is machine-generated by `ui_shots` in a constrained
+    // shape (names/paths are `[a-z0-9-]`, one object per line), so a line
+    // scan suffices — xtask stays dependency-free (pure std).
+    if !text.contains("\"screens\"") {
+        return Err(format!(
+            "malformed ui-shots manifest (no \"screens\"): {}",
+            manifest.display()
+        ));
+    }
+    let mut section: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line
+            .strip_prefix("{")
+            .and_then(|r| r.split_once("\"name\": \""))
+            .and_then(|(_, r)| r.split_once('"').map(|(v, _)| v))
+        {
+            current = Some(rest.to_string());
+        }
+        if let Some(rest) = line
+            .strip_prefix("{")
+            .and_then(|r| r.split_once("\"path\": \""))
+            .and_then(|(_, r)| r.split_once('"').map(|(v, _)| v))
+        {
+            let fname = rest.to_string();
+            // Reject anything that could escape the shots dir (`..`, `/`).
+            if fname.starts_with("..") || fname.contains('/') || fname.is_empty() {
+                return Err(format!(
+                    "ui-shots manifest path escapes the shots dir: {fname}"
+                ));
+            }
+            let src = shots_src.join(&fname);
+            if !src.is_file() {
+                return Err(format!(
+                    "ui-shots manifest lists a missing PNG: {}",
+                    src.display()
+                ));
+            }
+            let shots = root.join("reports").join("p5-shots");
+            std::fs::create_dir_all(&shots).map_err(|e| e.to_string())?;
+            let dst = shots.join(&fname);
+            std::fs::copy(&src, &dst)
+                .map_err(|e| format!("copy {} to {}: {e}", src.display(), dst.display()))?;
+            match &mut current {
+                Some(screen) => {
+                    let entry = format!("- `{screen}`: {fname}");
+                    if !section.iter().any(|e| e == &entry) {
+                        section.push(entry);
+                    }
+                }
+                None => section.push(format!("- `{fname}`")),
+            }
+        }
+    }
+    if section.is_empty() {
+        Ok("(none)".into())
+    } else {
+        Ok(section.join("\n"))
+    }
 }
 
 /// Create the phase tag. `tag_name` is `phase-<n>` for the initial gate, or
@@ -813,9 +928,49 @@ mod tests {
         );
     }
 
+    /// P5-T3 decision 1: phase 5 = phase 4's suites + `ui-shots` (last), and
+    /// the extraction of `phase_four_suites` left phases 4/6 untouched.
+    #[test]
+    fn phase_five_is_phase_four_plus_ui_shots() {
+        let four = phase_profile(4);
+        let names4: Vec<_> = four.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names4,
+            vec![
+                "fuzz-smoke",
+                "mainnet-ro",
+                "mainnet-spend",
+                "bench",
+                "upstream-watch"
+            ]
+        );
+        let five = phase_profile(5);
+        let names5: Vec<_> = five.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names5,
+            vec![
+                "fuzz-smoke",
+                "mainnet-ro",
+                "mainnet-spend",
+                "bench",
+                "upstream-watch",
+                "ui-shots"
+            ],
+            "ui-shots must run last (the report reads its manifest after)"
+        );
+        // The helper keeps the fallback for unknown phases stable.
+        let six: Vec<_> = phase_profile(6).iter().map(|s| s.name).collect();
+        assert_eq!(six, names4, "phase 6+ keeps the phase-4 profile");
+        assert!(
+            five.iter()
+                .all(|s| s.env.is_empty() || s.name == "mainnet-spend"),
+            "phase 5 sets no suite env besides mainnet-spend"
+        );
+    }
+
     #[test]
     fn spend_var_is_scoped_to_the_mainnet_spend_run() {
-        for phase in [1u32, 2, 3, 4] {
+        for phase in [1u32, 2, 3, 4, 5] {
             for s in phase_profile(phase) {
                 if s.name == "mainnet-spend" {
                     assert_eq!(s.env.len(), 1, "phase {phase}: mainnet-spend sets one var");
@@ -837,6 +992,77 @@ mod tests {
         let (k, v) = spend_cli_env(Path::new("/repo"), None);
         assert_eq!(k, "RL_SPEND_CLI");
         assert_eq!(v, "/repo/target/release/rl-cli");
+    }
+
+    /// P5-T3 decision 1: the report section lists every manifest PNG, copies
+    /// it to `reports/p5-shots/`, and keeps the pre-P5 "(none)" shape when the
+    /// manifest is absent.
+    #[test]
+    fn screenshots_section_lists_and_copies_the_shots() {
+        // One screen entry in exactly the shape `ui_shots` writes.
+        let entry = |name: &str, path: &str, theme: &str| {
+            format!(
+                "    {{ \"name\": \"{name}\", \"files\": [\n\
+                 {{ \"path\": \"{path}\", \"theme\": \"{theme}\", \"width\": 1024, \"height\": 700 }}\n\
+                 ]}}\n"
+            )
+        };
+        let manifest =
+            |entries: &[&str]| format!("{{\n  \"screens\": [\n{}\n  ]\n}}\n", entries.join(",\n"));
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("rl-gate-shots-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shots = root.join("target").join("ui-shots");
+        std::fs::create_dir_all(&shots).unwrap();
+        // Pre-P5 shape: no manifest at all.
+        assert_eq!(screenshots_section(&root).unwrap(), "(none)");
+
+        // A real-shaped manifest with one screen.
+        std::fs::write(shots.join("home-light-1024x700.png"), [0u8, 1, 2]).unwrap();
+        let e1 = entry("home", "home-light-1024x700.png", "light");
+        std::fs::write(shots.join("manifest.json"), manifest(&[&e1])).unwrap();
+        let section = screenshots_section(&root).unwrap();
+        assert!(
+            section.contains("`home`: home-light-1024x700.png"),
+            "got: {section}"
+        );
+        assert!(
+            root.join("reports")
+                .join("p5-shots")
+                .join("home-light-1024x700.png")
+                .is_file(),
+            "PNG must be copied next to the report"
+        );
+
+        // A second screen joins the same section (no duplicate on re-run).
+        std::fs::write(shots.join("activity-dark-1024x700.png"), [0u8, 3, 4]).unwrap();
+        let e2 = entry("activity", "activity-dark-1024x700.png", "dark");
+        std::fs::write(shots.join("manifest.json"), manifest(&[&e1, &e2])).unwrap();
+        let section = screenshots_section(&root).unwrap();
+        assert!(
+            section.contains("`home`: home-light-1024x700.png"),
+            "got: {section}"
+        );
+        assert!(
+            section.contains("`activity`: activity-dark-1024x700.png"),
+            "got: {section}"
+        );
+        assert_eq!(section.matches("`home`").count(), 1, "no duplicate entries");
+
+        // A listed-but-missing PNG fails closed (a broken run must not
+        // silently drop screenshots from the report).
+        let e3 = entry("ghost", "gone-1024x700.png", "light");
+        std::fs::write(shots.join("manifest.json"), manifest(&[&e3])).unwrap();
+        assert!(
+            screenshots_section(&root).is_err(),
+            "missing PNG in manifest must fail closed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

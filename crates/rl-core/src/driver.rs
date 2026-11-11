@@ -34,8 +34,9 @@ use crate::api::{Core, CoreConfig, CoreError, SyncPhase};
 use crate::broadcast::P2pBroadcaster;
 use crate::live::wire_live_side;
 use crate::spv::{
-    RecordingBroadcaster, SpvStartupResult, WatchElement, spv_catch_up_hidden,
-    spv_mark_address_used, spv_note_tip_time, spv_pump, spv_startup_with_stop, spv_tick,
+    RecordingBroadcaster, SpvStartupResult, WatchElement, set_thread_generation,
+    spv_catch_up_hidden, spv_mark_address_used, spv_note_tip_time, spv_pump, spv_startup_with_stop,
+    spv_tick,
 };
 use crate::{AddressStore, SqliteAddressStore, embedded_seeds, set_broadcaster, socks5_addr};
 
@@ -283,6 +284,10 @@ impl LiveDriver {
         let handle = match std::thread::Builder::new()
             .name("spv-startup".into())
             .spawn(move || {
+                // P5-A0-F2: record this Core's generation — after a
+                // restart the slot holds the next Core's runtime, and a
+                // stale thread's results must be refused, not written in.
+                set_thread_generation();
                 loop {
                     if stop.load(Ordering::SeqCst) {
                         return;
@@ -333,6 +338,9 @@ impl LiveDriver {
         let handle = match std::thread::Builder::new()
             .name("spv-pump".into())
             .spawn(move || {
+                // P5-A0-F2: same generation record as the startup thread
+                // — a stale pump round is skipped in `spv_pump`.
+                set_thread_generation();
                 // Wait for steady state (drive_to_steady's exit
                 // condition) before the first round.
                 while !stop.load(Ordering::SeqCst) {
@@ -450,7 +458,8 @@ impl LiveDriver {
 /// One steady round (the [`LiveDriver::steady_round`] body): pump → tip
 /// time → hidden-tx catch-up → tick, warnings only.
 fn round(deadline: Option<Instant>) {
-    if let Err(e) = spv_pump() {
+    let pr = spv_pump();
+    if let Err(e) = pr {
         tracing::warn!("live driver: pump: {e} (warning, continuing)");
     }
     if let Err(e) = spv_note_tip_time() {

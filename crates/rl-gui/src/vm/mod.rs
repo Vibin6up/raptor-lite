@@ -38,8 +38,8 @@ use std::sync::{Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
-    AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings,
-    TxDetail, TxSummary, WalletInfo, WordError,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings, TxDetail,
+    TxSummary, WalletInfo, WordError,
 };
 use rl_core::{Chain, Txid};
 use slint::ComponentHandle;
@@ -50,10 +50,9 @@ use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
     Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Onboarding as OnboardingGlobal,
-    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
-    OnboardingServices as OnboardingServicesGlobal, Router as RouterGlobal, Toasts,
-    TxDetail as TxDetailGlobal,
+    Lock as LockGlobal, Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
+    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -247,8 +246,6 @@ pub enum VmResult {
     FuturesError,
 }
 
-
-impl fmt::Debug for VmResult {
 impl fmt::Debug for VmResult {
     /// Closed lane (P5-A2-1 decision 2): a successful `Create` carries the
     /// seed words inside the `WalletInfo` — they are never printed.
@@ -281,7 +278,7 @@ impl fmt::Debug for VmResult {
             Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
             Self::Futures { locks, tip, nets } => write!(
                 f,
-                "Futures {{ locks: {}, tip: {tip}, nets: {} }}",
+                "Futures {{ locks: {}, tip: {}, nets: {} }}",
                 locks.len(),
                 tip,
                 nets.len()
@@ -1847,6 +1844,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             }
             vm.sync_all();
         });
+    });
     // Home Send / Receive (P5-B1-1 decision 5): forward navigation — the
     // screen's own action pushes the route (Escape pops back to Home).
     let v = vm.clone();
