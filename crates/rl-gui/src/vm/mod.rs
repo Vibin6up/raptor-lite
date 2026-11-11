@@ -208,6 +208,12 @@ pub enum VmResult {
     SettingsLoad(Result<Settings, CoreError>),
     /// A `Core::set_settings` save from the services screen (P5-A2-3).
     SettingsSave(Result<(), CoreError>),
+    /// A `Core::settings` load for the SETTINGS screen's services section
+    /// (P5-B3-1b: the shared onboarding VM, re-read on every visit).
+    SettingsServicesLoad(Result<Settings, CoreError>),
+    /// A `Core::set_settings` save from the SETTINGS screen's services
+    /// section (P5-B3-1b: the toggles round-trip through the shared VM).
+    SettingsServicesSave(Result<(), CoreError>),
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
@@ -274,6 +280,12 @@ impl fmt::Debug for VmResult {
             Self::Import(Err(e)) => write!(f, "Import(Err({e:?}))"),
             Self::SettingsLoad(res) => write!(f, "SettingsLoad({res:?})"),
             Self::SettingsSave(res) => write!(f, "SettingsSave({res:?})"),
+            Self::SettingsServicesLoad(res) => {
+                write!(f, "SettingsServicesLoad({res:?})")
+            }
+            Self::SettingsServicesSave(res) => {
+                write!(f, "SettingsServicesSave({res:?})")
+            }
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
             Self::ActivityPage { asset_id, rows } => write!(
@@ -419,6 +431,13 @@ impl AppVm {
         if s == Screen::Futures {
             // Entering the futures screen: fetch its locks (P5-B1-4).
             self.enter_futures();
+        }
+        if s == Screen::Settings {
+            // Entering the settings screen: the services section re-reads
+            // the wallet's values (a fresh shared VM — the currency chips'
+            // RMW may have moved `fiat_currency` since the last visit;
+            // P5-B3-1b).
+            self.enter_settings();
         }
         self.sync_all();
     }
@@ -968,6 +987,9 @@ impl AppVm {
         // The services screen auto-loads its settings (Fable 046 — retrying
         // while it is shown, so a wallet that arrives later lights it up).
         self.autoload_services();
+        // The settings screen's services section does the same (P5-B3-1b:
+        // the shared VM re-reads the wallet on every visit).
+        self.autoload_settings_services();
         let mut any = false;
         while let Ok(r) = self.results_rx.try_recv() {
             any = true;
@@ -1089,6 +1111,29 @@ impl AppVm {
                     if self.onboarding_services.apply_save(res) {
                         self.finish_services();
                     }
+                }
+                VmResult::SettingsServicesLoad(res) => {
+                    // The shared VM maps `NoWallet` (Fable 046) to the error
+                    // line; the next pump retries the load while the screen
+                    // stays showing (P5-B3-1b).
+                    self.settings.apply_services_load(res);
+                    self.sync_settings();
+                }
+                VmResult::SettingsServicesSave(res) => {
+                    // A save landed (P5-B3-1b): a success resets the shared
+                    // VM (its one-shot `saved` flag) and re-loads a fresh
+                    // base so the section stays live for the next
+                    // round-trip; a failure keeps the base (retry possible).
+                    let ok = self.settings.apply_services_save(res);
+                    if ok {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Services saved".into(),
+                            sticky: false,
+                        });
+                        self.start_services_load();
+                    }
+                    self.sync_settings();
                 }
                 VmResult::ActivityPage { asset_id, rows } => {
                     self.apply_activity_page(asset_id, &rows);
@@ -1331,6 +1376,13 @@ impl AppVm {
         &self.onboarding_services
     }
 
+    /// The settings screen's VM (the services-section UI test, P5-B3-1b,
+    /// asserts its shared services VM through this).
+    #[must_use]
+    pub fn settings(&self) -> &settings::SettingsVm {
+        &self.settings
+    }
+
     /// The onboarding services VM, mutable (the wire() callbacks mutate it).
     #[must_use]
     pub fn onboarding_services_mut(&mut self) -> &mut onboarding_services::OnboardingServicesVm {
@@ -1570,6 +1622,82 @@ impl AppVm {
         if self.route() == Screen::SettingsNetwork {
             self.sync_network();
         }
+    }
+
+    /// A navigation entered the settings screen (P5-B3-1b): a FRESH shared
+    /// services VM plus the auto-load — every visit reads the wallet's
+    /// current values (the currency chips' read-modify-write may have moved
+    /// `fiat_currency` out from under a stale base since the last visit).
+    pub fn enter_settings(&mut self) {
+        self.settings.reset_services();
+        self.start_services_load();
+    }
+
+    /// Start the `Core::settings` load for the settings screen's services
+    /// section (P5-B3-1b): a no-op while a load is in flight or after one
+    /// landed (the shared VM's own guard).
+    pub fn start_services_load(&mut self) {
+        if !self.settings.begin_services_load() {
+            return;
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.settings()),
+                    move |res| {
+                        let _ = tx.send(VmResult::SettingsServicesLoad(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::SettingsServicesLoad(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// Auto-load the wallet's settings while the SETTINGS screen is shown
+    /// (P5-B3-1b; mirrors `autoload_services` — fired from every pump until
+    /// the load lands, so a wallet that arrives later lights the section up
+    /// without a reload click).
+    pub fn autoload_settings_services(&mut self) {
+        if self.router.current() != Screen::Settings {
+            return;
+        }
+        self.start_services_load();
+    }
+
+    /// The services section's Save fired (P5-B3-1b): the shared VM builds
+    /// the read-modify-write payload (only the three service fields change);
+    /// the result lands through [`VmResult::SettingsServicesSave`] — a
+    /// success reloads a fresh base so the section stays live for the next
+    /// round-trip (the shared VM is one-shot per load — onboarding's
+    /// Done-routes-home shape).
+    pub fn request_services_save(&mut self) {
+        self.note_activity();
+        let Some(payload) = self.settings.begin_services_save() else {
+            // Nothing to save (no wallet loaded yet): the error line shows,
+            // the toggles keep their values.
+            self.sync_settings();
+            return;
+        };
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.set_settings(payload)),
+                    move |res| {
+                        let _ = tx.send(VmResult::SettingsServicesSave(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::SettingsServicesSave(Err(CoreError::NotStarted)));
+            }
+        }
+        self.sync_settings();
     }
 
     /// A currency chip fired (decision 2): the chip index is by definition
@@ -2147,6 +2275,38 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsGlobal>().on_theme_selected(move || {
         with_vm(&v, |vm| vm.on_theme_selected());
     });
+    // Services section (P5-B3-1b: the shared onboarding VM): the toggles
+    // and IPFS rows delegate to the settings VM (the global's in-out
+    // binding already moved the new value), Save fires the persist.
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_fiat_changed(move |checked: bool| {
+            with_vm(&v, |vm| {
+                vm.settings.set_services_fiat_price(checked);
+                vm.sync_settings();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_update_changed(move |checked: bool| {
+            with_vm(&v, |vm| {
+                vm.settings.set_services_update_check(checked);
+                vm.sync_settings();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_ipfs_selected(move |n: i32| {
+            with_vm(&v, |vm| {
+                vm.settings.set_services_ipfs(n);
+                vm.sync_settings();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_save_requested(move || {
+            with_vm(&v, |vm| vm.request_services_save());
+        });
     // Network & peers (P5-B3-1): the live field edits, the Electrum toggle
     // and save (validate → gui.toml → `CoreHandle::restart`).
     let v = vm.clone();

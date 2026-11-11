@@ -1,9 +1,11 @@
 //! The Settings view model (P5-B3-1, PLAN §7.2): the settings root screen
 //! (the fixed-list currency picker, explorer links, the light/dark/system
-//! theme; the services toggles land in P5-B3-1b behind a placeholder spot —
-//! onboarding's services VM is not on main yet) and the network & peers
-//! screen (the read-only `PeerSummary`, SOCKS5 with validation, Electrum
-//! on/off + the server list).
+//! theme, and the outbound-services section — P5-B3-1b: the same three
+//! toggles as onboarding, driven by onboarding's shared
+//! [`OnboardingServicesVm`]; the save round-trips through
+//! `Core::set_settings`) and the network & peers screen (the
+//! read-only `PeerSummary`, SOCKS5 with validation, Electrum on/off + the
+//! server list).
 //!
 //! Pure state — no Slint platform of its own: the screens bind the `Settings`
 //! and `SettingsNetwork` globals (`ui/screens/settings.slint`,
@@ -17,15 +19,18 @@
 //! `CoreConfig`; the network screen shows "Reconnecting…" from the `Sync`
 //! events until the first one arrives after the restart (Fable 043). The
 //! currency persists per-wallet through `Core::set_settings` (read-modify
-//! write on `ServicesSettings::fiat_currency`); explorer links and the theme
-//! live in `gui.toml` only — the theme applies at once (the `Theme` global's
-//! `dark` flag mirrors `theme.is_dark()`), no restart.
+//! write on `ServicesSettings::fiat_currency`); the services toggles do
+//! the same through the shared VM's read-modify-write save (P5-B3-1b);
+//! explorer links and the theme live in `gui.toml` only — the theme
+//! applies at once (the `Theme` global's `dark` flag mirrors
+//! `theme.is_dark()`), no restart.
 
-use rl_core::api::{CoreConfig, CoreError, PeerSummary};
+use rl_core::api::{CoreConfig, CoreError, PeerSummary, Settings};
 use slint::{ComponentHandle, SharedString};
 
 use crate::config::{ConfigError, GuiConfig, Theme};
 use crate::events::UiFlush;
+use crate::vm::onboarding_services::OnboardingServicesVm;
 use crate::vm::router::Screen;
 use crate::{App, Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal};
 
@@ -171,6 +176,10 @@ pub struct SettingsVm {
     /// The selected theme (applies at once — `Theme.dark` mirrors
     /// `theme.is_dark()` on every sync).
     theme: Theme,
+    /// The outbound-services section (P5-B3-1b): onboarding's shared
+    /// [`OnboardingServicesVm`] — the same three toggles as the onboarding
+    /// services screen, the same read-modify-write save.
+    services: OnboardingServicesVm,
 }
 
 impl Default for SettingsVm {
@@ -190,6 +199,7 @@ impl Default for SettingsVm {
             currency_pending: None,
             explorer_links: false,
             theme: Theme::Light,
+            services: OnboardingServicesVm::new(),
         }
     }
 }
@@ -344,6 +354,76 @@ impl SettingsVm {
         gui.save()?;
         self.theme = theme;
         Ok(())
+    }
+
+    // ── Services section (P5-B3-1b: onboarding's shared VM) ────────────
+
+    /// The shared outbound-services VM: onboarding's
+    /// [`OnboardingServicesVm`] drives the settings' services section
+    /// (the screen binds to it; the toggles round-trip through
+    /// `Core::set_settings` — the same VM code as onboarding, not a copy).
+    #[must_use]
+    pub fn services(&self) -> &OnboardingServicesVm {
+        &self.services
+    }
+
+    /// A navigation entered the settings screen (the app VM fires it): a
+    /// FRESH services VM — each visit re-reads the wallet's current values
+    /// (the currency chips' read-modify-write can have moved
+    /// `fiat_currency` out from under a stale base since the last visit).
+    pub fn reset_services(&mut self) {
+        self.services = OnboardingServicesVm::new();
+    }
+
+    /// Fire the load of the wallet's settings for the section: `true` when
+    /// the app VM must send the `Core::settings` call (no-op while one is
+    /// in flight or after a successful load — the shared VM's own guard).
+    #[must_use]
+    pub fn begin_services_load(&mut self) -> bool {
+        self.services.begin_load()
+    }
+
+    /// The `Core::settings` result for the section.
+    pub fn apply_services_load(&mut self, res: Result<Settings, CoreError>) {
+        self.services.apply_load(res);
+    }
+
+    /// "Show RTM prices" was flipped (delegated to the shared VM).
+    pub fn set_services_fiat_price(&mut self, v: bool) {
+        self.services.set_fiat_price(v);
+    }
+
+    /// "Check for updates" was flipped (delegated to the shared VM).
+    pub fn set_services_update_check(&mut self, v: bool) {
+        self.services.set_update_check(v);
+    }
+
+    /// An IPFS preview row was picked (0 = ask, 1 = on, 2 = off).
+    pub fn set_services_ipfs(&mut self, n: i32) {
+        self.services.set_ipfs(n);
+    }
+
+    /// The Save button fired: `Some(payload)` = the app VM must send the
+    /// `Core::set_settings` call (read-modify-write over the loaded base —
+    /// only the three service fields change); `None` = nothing to save (no
+    /// wallet loaded — the error line shows).
+    #[must_use]
+    pub fn begin_services_save(&mut self) -> Option<Settings> {
+        self.services.begin_save()
+    }
+
+    /// The `Core::set_settings` result for the section: returns whether a
+    /// save SUCCEEDED. On success the shared VM's one-shot `saved` flag
+    /// (onboarding's Done-routes-home shape) would block the next
+    /// round-trip, so the VM is reset and the app VM re-loads a fresh base
+    /// — the section stays live for the next toggle within the visit.
+    #[must_use]
+    pub fn apply_services_save(&mut self, res: Result<(), CoreError>) -> bool {
+        let ok = self.services.apply_save(res);
+        if ok {
+            self.reset_services();
+        }
+        ok
     }
 
     /// Save the network section (decision 1): validate the SOCKS5 entry
@@ -518,7 +598,8 @@ pub fn theme_from_choice(n: i32) -> Theme {
 /// Write the `Settings` global from the VM (the app VM's sync path calls
 /// this): the currency picker choice + error, explorer links, the theme
 /// choice (and the `Theme` global's `dark` flag — decision 2: applied at
-/// once) and the services placeholder spot.
+/// once) and the services section (P5-B3-1b: the shared VM's load state,
+/// the three toggles, the error line and the save-in-flight flag).
 pub fn sync_to_global(app: &App, vm: &SettingsVm) {
     let g = app.global::<SettingsGlobal>();
     g.set_currency_choice(currency_choice_index(vm.currency()));
@@ -527,6 +608,14 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
     g.set_theme_choice(i32::from(theme_choice_index(vm.theme())));
     // Decision 2: the theme applies at once — no restart, no delay.
     app.global::<crate::Theme>().set_dark(vm.theme().is_dark());
+    // Services section (P5-B3-1b).
+    let s = vm.services();
+    g.set_services_load_state(s.load_state().discriminant());
+    g.set_services_fiat_price(s.fiat_price());
+    g.set_services_update_check(s.update_check());
+    g.set_services_ipfs_sel(s.ipfs_sel().discriminant());
+    g.set_services_error(SharedString::from(s.error()));
+    g.set_services_save_in_flight(s.save_in_flight());
 }
 
 /// Write the `SettingsNetwork` global from the VM (the app VM's sync path
@@ -550,6 +639,7 @@ pub fn sync_network_to_global(app: &App, vm: &SettingsVm) {
 mod tests {
     use super::*;
     use crate::config::ConfigError;
+    use crate::vm::onboarding_services::LoadState;
     use std::path::PathBuf;
 
     /// A temp data dir for `gui.toml` round trips (removed best-effort).
@@ -825,5 +915,125 @@ mod tests {
         let under_file = GuiConfig::defaults(dir.join("plain.txt/child"));
         assert!(matches!(under_file.save(), Err(ConfigError::Io(_))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── services section (P5-B3-1b: onboarding's shared VM) ────────────
+
+    use rl_core::api::{IpfsPreviews, ServicesSettings};
+
+    /// A wallet settings snapshot for the section's round trips: non-default
+    /// values in every passthrough field so a save that dropped them fails.
+    fn sample_settings() -> Settings {
+        Settings {
+            fee_rate_sats_per_vb: Some(7),
+            paranoid: true,
+            services: ServicesSettings {
+                fiat_price: true,
+                fiat_currency: "eur".into(),
+                update_check: true,
+                ipfs_previews: IpfsPreviews::Ask,
+                ipfs_gateway: "https://gw.example".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn services_section_round_trips_repeatedly() {
+        let mut vm = SettingsVm::default();
+        // Fresh visit: a load is due; it never double-fires.
+        assert!(vm.begin_services_load(), "a fresh load is due");
+        assert!(!vm.begin_services_load(), "no double load");
+        vm.apply_services_load(Ok(sample_settings()));
+        assert_eq!(vm.services().load_state(), LoadState::Loaded);
+        assert!(vm.services().fiat_price());
+        assert!(vm.services().update_check());
+
+        // Round trip 1 (price off + update check off): the payload keeps
+        // the fee rate, paranoia, currency and gateway untouched
+        // (read-modify-write over the loaded base).
+        vm.set_services_fiat_price(false);
+        vm.set_services_update_check(false);
+        let Some(p1) = vm.begin_services_save() else {
+            panic!("a save is due");
+        };
+        assert!(!p1.services.fiat_price, "the flipped price lands");
+        assert!(!p1.services.update_check, "the flipped update check lands");
+        assert_eq!(p1.fee_rate_sats_per_vb, Some(7), "fee rate passes through");
+        assert!(p1.paranoid, "paranoia passes through");
+        assert_eq!(p1.services.fiat_currency, "eur", "currency passes through");
+        assert_eq!(
+            p1.services.ipfs_gateway, "https://gw.example",
+            "the gateway passes through"
+        );
+        assert_eq!(
+            p1.services.ipfs_previews,
+            IpfsPreviews::Ask,
+            "IPFS passes through"
+        );
+
+        // Success: the shared VM's one-shot `saved` flag would block the
+        // next round-trip, so the section resets and re-loads a fresh base.
+        assert!(vm.apply_services_save(Ok(())), "the save landed");
+        assert_eq!(
+            vm.services().load_state(),
+            LoadState::Loading,
+            "success resets for the next round-trip"
+        );
+        assert!(vm.begin_services_load(), "the reload is due");
+
+        // The wallet now holds the saved values; round trip 2 works on the
+        // fresh base (the IPFS row to off).
+        let mut wallet = sample_settings();
+        wallet.services.fiat_price = false;
+        wallet.services.update_check = false;
+        vm.apply_services_load(Ok(wallet));
+        assert_eq!(vm.services().load_state(), LoadState::Loaded);
+        assert!(
+            !vm.services().fiat_price(),
+            "the reload reads the saved value"
+        );
+        vm.set_services_ipfs(2);
+        let Some(p2) = vm.begin_services_save() else {
+            panic!("round trip 2 is due");
+        };
+        assert_eq!(p2.services.ipfs_previews, IpfsPreviews::Off);
+        assert!(!p2.services.fiat_price, "round trip 2 keeps round trip 1");
+        assert!(vm.apply_services_save(Ok(())), "round trip 2 lands");
+    }
+
+    #[test]
+    fn services_save_failure_keeps_the_base() {
+        let mut vm = SettingsVm::default();
+        assert!(vm.begin_services_load(), "the fresh load is due");
+        vm.apply_services_load(Ok(sample_settings()));
+        vm.set_services_update_check(false);
+        assert!(vm.begin_services_save().is_some(), "a save is due");
+        // A failure: no reset — the error line shows, the base survives and
+        // a retry is possible.
+        assert!(
+            !vm.apply_services_save(Err(CoreError::Other("boom".into()))),
+            "the failure is reported"
+        );
+        assert!(!vm.services().error().is_empty(), "the error line shows");
+        assert_eq!(
+            vm.services().load_state(),
+            LoadState::Loaded,
+            "the base survives a failed save"
+        );
+        assert!(vm.begin_services_save().is_some(), "the retry save is due");
+    }
+
+    #[test]
+    fn services_save_without_a_load_has_nothing_to_write() {
+        let mut vm = SettingsVm::default();
+        assert!(vm.begin_services_save().is_none(), "no base, no payload");
+        assert!(
+            !vm.services().error().is_empty(),
+            "the error line points back at a wallet"
+        );
+        // The stale-result guard: a save result with nothing in flight is
+        // dropped (onboarding's shape), and a success with no base cannot
+        // fabricate a reset.
+        assert!(!vm.apply_services_save(Ok(())), "stale result dropped");
     }
 }

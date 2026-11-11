@@ -1,7 +1,8 @@
 // Settings screen (P5-B3-1, PLAN §7.2): the fixed-list currency picker,
-// explorer links, the light/dark/system theme — plus the placeholder spot
-// where the services toggles land in P5-B3-1b (onboarding's services VM is
-// not on main yet, Claude 11-11 scope note).
+// explorer links, the light/dark/system theme — and the outbound-services
+// section (P5-B3-1b): the same three toggles as the onboarding services
+// screen, driven by onboarding's shared VM (the save round-trips through
+// `Core::set_settings`).
 //
 // Layout + bindings only (PLAN §7): state lives in the `Settings` global,
 // written by `vm::settings::sync_to_global`; the callbacks hand user
@@ -9,6 +10,7 @@
 // headless tests drive the same actions the clicks would fire.
 import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
+import { KitListRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 
 /// The settings screen's view state (the VM writes; the callbacks fire).
@@ -21,6 +23,24 @@ export global Settings {
     in-out property<bool> explorer-links: false;
     // The theme picker: 0 = light, 1 = dark, 2 = system (applied at once).
     in-out property<int> theme-choice: 0;
+    // The services section (P5-B3-1b: onboarding's shared VM) — the VM
+    // writes these; the section reads them.
+    in property<int> services-load-state: 0; // 0 = loading, 1 = loaded, 2 = error
+    in property<bool> services-fiat-price: true; // PLAN §6.10 default: on
+    in property<bool> services-update-check: true; // PLAN §6.10 default: on
+    in property<int> services-ipfs-sel: 0; // 0 = ask, 1 = on, 2 = off
+    in property<string> services-error: "";
+    in property<bool> services-save-in-flight: false;
+    // A services toggle was flipped (the app VM delegates it to the shared
+    // VM; the in-out binding already moved the new value into the
+    // property).
+    callback services-fiat-changed(v: bool);
+    callback services-update-changed(v: bool);
+    // An IPFS row was picked (0/1/2).
+    callback services-ipfs-selected(n: int);
+    // The Save button fired (the app VM builds the read-modify-write
+    // payload and issues `Core::set_settings`).
+    callback services-save-requested;
     // A chip fired (the app VM validates list membership + shape, then
     // persists through Core::set_settings). The choice ALREADY sits in
     // `currency-choice` (the chip sets it before firing) — 1.18.1 has no
@@ -79,17 +99,16 @@ export component SettingsScreen inherits Rectangle {
 
             form-col := VerticalLayout {
                 width: parent.width;
-                cross-axis-alignment: stretch;
+                // No explicit cross-axis alignment: in 1.18.1 an explicit
+                // `cross-axis-alignment` suppresses stretch distribution —
+                // the default lets the cards fill the column's width (which
+                // the widest row defines).
                 spacing: Theme.s3;
-                height: Theme.t-title // Currency header
-                    + 2 * Theme.s6 // the two currency chip rows
-                    + (Settings.currency-error != "" ? Theme.t-caption : 0)
-                    + Theme.t-title // General header
-                    + Theme.s7 // the explorer toggle
-                    + Theme.t-title // Theme header
-                    + Theme.s6 // the theme chip row
-                    + 2 * Theme.t-body // the services placeholder
-                    + 8 * Theme.s3; // the gaps
+                // The column is exactly its content (the Flickable scrolls
+                // it); `preferred-height` tracks the real card/row sizes —
+                // a hand-rolled sum clips the Save button once the services
+                // section's cards grow.
+                height: self.preferred-height;
 
                 // ── Currency (decision 2: the fixed list) ──────────────────
                 section-currency := Text {
@@ -206,14 +225,171 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
 
-                // ── Services: the placeholder spot (P5-B3-1b reuses
-                // onboarding's services VM; it is not on main yet).
-                services-placeholder := Text {
-                    text: "Services — coming in the next build";
+                // ── Services (P5-B3-1b: onboarding's shared VM) ─────────
+                // The same three toggles as the onboarding services screen
+                // (P5-A2-3): one toggle per outbound service, each with a
+                // one-line privacy note; the save round-trips through
+                // `Core::set_settings` (read-modify-write — only the three
+                // service fields change).
+                section-services := Text {
+                    text: "Services";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Services";
+                }
+
+                // ── Show RTM prices ──────────────────────────────────────────────
+                price-card := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        height: self.preferred-height;
+                        spacing: Theme.s1;
+                        padding: Theme.s3;
+
+                        // The toggle's own label is the card's title (the
+                        // explorer row's pattern) — a second title Text
+                        // beside it read as a duplicated label.
+                        price-toggle := KitToggle {
+                            label: "Show RTM prices";
+                            checked <=> Settings.services-fiat-price;
+                            changed => {
+                                Settings.services-fiat-changed(self.checked);
+                            }
+                        }
+
+                        price-note-t := Text {
+                            text: "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                // ── Check for updates ────────────────────────────────────────────
+                update-card := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        height: self.preferred-height;
+                        spacing: Theme.s1;
+                        padding: Theme.s3;
+
+                        update-toggle := KitToggle {
+                            label: "Check for updates";
+                            checked <=> Settings.services-update-check;
+                            changed => {
+                                Settings.services-update-changed(self.checked);
+                            }
+                        }
+
+                        update-note-t := Text {
+                            text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                // ── IPFS asset previews ──────────────────────────────────────────
+                ipfs-card := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        height: self.preferred-height;
+                        spacing: Theme.s2;
+                        padding: Theme.s3;
+
+                        ipfs-title-t := Text {
+                            text: "IPFS asset previews";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                        }
+
+                        ipfs-note-t := Text {
+                            text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            horizontal-stretch: 1;
+                        }
+
+                        ipfs-ask := KitListRow {
+                            title: "Ask first";
+                            subtitle: "a consent sheet on the first preview";
+                            selected: Settings.services-ipfs-sel == 0;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                Settings.services-ipfs-selected(0);
+                            }
+                        }
+
+                        ipfs-on := KitListRow {
+                            title: "Always on";
+                            subtitle: "fetch previews without asking";
+                            selected: Settings.services-ipfs-sel == 1;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                Settings.services-ipfs-selected(1);
+                            }
+                        }
+
+                        ipfs-off := KitListRow {
+                            title: "Off";
+                            subtitle: "never fetch previews";
+                            selected: Settings.services-ipfs-sel == 2;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                Settings.services-ipfs-selected(2);
+                            }
+                        }
+                    }
+                }
+
+                if Settings.services-load-state == 0 : services-loading-t := Text {
+                    text: "Loading your settings…";
                     color: Theme.muted;
-                    font-size: Theme.t-body;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Services placeholder";
+                    font-size: Theme.t-caption;
+                    accessible-label: "Loading services settings";
+                }
+
+                if Settings.services-error != "" : services-error-t := Text {
+                    text: Settings.services-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                }
+
+                save-services-btn := KitButton {
+                    text: "Save services";
+                    disabled: Settings.services-save-in-flight
+                              || Settings.services-load-state != 1;
+                    clicked => {
+                        Settings.services-save-requested();
+                    }
                 }
             }
         }
