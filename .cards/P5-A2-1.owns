@@ -1,0 +1,21 @@
+# P5-A2-1 — onboarding: create a wallet (words shown once, verify 3 words, password)
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/shots/onboarding_create.rs
+crates/rl-gui/tests/ui_onboarding_create.rs
+# Two one-line wiring edits outside the card's list, disclosed like P5-B1-1's:
+# vm/mod.rs owns the AppVm that holds this screen VM (field, VmResult::Create,
+# request_create, escape integration, wire() handlers), and the hosts.slint
+# re-export makes the Onboarding global visible from Rust.
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+# Third one-line edit: ui/app.slint re-exports the Onboarding global for the
+# VM and mirrors the name-field focus (the UI test asserts Tab lands there).
+crates/rl-gui/ui/app.slint
+# Decision 2 names Zeroizing for the words field; decision 4's UI test checks
+# the displayed words against the BIP39 word list (both already allowlisted,
+# so only rl-gui's manifest + lock pick them up).
+crates/rl-gui/Cargo.toml
+Cargo.lock
+RETRY-NOTES-p5-onboard.md
+.cards/P5-A2-1.owns

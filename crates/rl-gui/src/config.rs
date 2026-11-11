@@ -1,7 +1,8 @@
 //! `gui.toml` (PLAN §4.6 `<data>/gui.toml`, P5-A1-1): the GUI-side settings —
 //! `network`, `peer_limit`, `socks5`, `electrum { enabled, servers }`,
-//! `theme`, `auto_lock_minutes` (default 10, PLAN §6.2) and
-//! `explorer_links` (default off).
+//! `theme`, `auto_lock_minutes` (default 10, PLAN §6.2), `explorer_links`
+//! (default off) and `connect` (default unset — the normal seeds + address
+//! book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
 //! is not valid TOML, or a value that is not one of the accepted ones, is a
@@ -47,6 +48,10 @@ pub struct GuiConfig {
     pub auto_lock_minutes: u32,
     /// Whether the history rows open explorer links (default off).
     pub explorer_links: bool,
+    /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
+    /// normal seeds + address book (mainnet default behaviour); set it to
+    /// point the live side at a specific node (the regtest harness ports).
+    pub connect: Vec<(String, u16)>,
 }
 
 /// Loading `gui.toml` failed (a missing file or key is NOT an error).
@@ -99,6 +104,7 @@ impl GuiConfig {
             theme: Theme::Light,
             auto_lock_minutes: 10,
             explorer_links: false,
+            connect: Vec::new(),
         }
     }
 
@@ -160,7 +166,19 @@ impl GuiConfig {
             .get("explorer_links")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
+        cfg.connect = parse_connect(&value)?;
         Ok(cfg)
+    }
+
+    /// The P2P endpoint list for [`rl_core::driver::LiveDriver::start`]
+    /// (PLAN §5.3): an empty `connect` is `None` (the normal seeds + address
+    /// book, as on mainnet); a non-empty list is passed through.
+    pub fn connect_list(&self) -> Option<Vec<(String, u16)>> {
+        if self.connect.is_empty() {
+            None
+        } else {
+            Some(self.connect.clone())
+        }
     }
 
     /// Resolve the default data dir (PLAN §4.6, the CLI's order) and load
@@ -234,6 +252,40 @@ fn parse_auto_lock(value: &toml::Value) -> Result<u32, ConfigError> {
         return Ok(10);
     };
     positive_u32(n, "auto_lock_minutes")
+}
+
+/// `connect`: an array of `"host:port"` strings (default unset when absent).
+/// A non-string entry, a missing `:`, a bad port or an empty host is
+/// [`ConfigError::InvalidValue`] — the user wrote that file, so fail loudly.
+fn parse_connect(value: &toml::Value) -> Result<Vec<(String, u16)>, ConfigError> {
+    let Some(list) = value.get("connect").and_then(toml::Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for e in list {
+        let Some(s) = e.as_str() else {
+            return Err(ConfigError::InvalidValue(
+                "connect entries must be \"host:port\" strings".into(),
+            ));
+        };
+        let Some((host, port)) = s.rsplit_once(':') else {
+            return Err(ConfigError::InvalidValue(format!(
+                "connect entry {s:?} must be \"host:port\""
+            )));
+        };
+        if host.is_empty() {
+            return Err(ConfigError::InvalidValue(format!(
+                "connect entry {s:?} has an empty host"
+            )));
+        }
+        let Ok(port) = port.parse::<u16>() else {
+            return Err(ConfigError::InvalidValue(format!(
+                "connect entry {s:?}: the port is not a 16-bit number"
+            )));
+        };
+        out.push((host.to_string(), port));
+    }
+    Ok(out)
 }
 
 /// A positive `u32` out of a TOML integer (rejects 0, negatives and overflow).

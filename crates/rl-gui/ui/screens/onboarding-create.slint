@@ -1,20 +1,121 @@
-// Onboarding — Create a wallet (P5-A1-2 router stub; the onboarding card fills this in).
+// Onboarding — Create a wallet (P5-A2-1, closed lane):
 //
-// Thin placeholder: the themed title and the flow's content line (PLAN §7.2),
-// so the router and this screen's shot exist from day one. Layout + bindings
-// stay here (PLAN §7); data and formatting live in src/vm/onboarding_create.rs.
+//   step 0  name + vault password (twice, live strength hint)
+//   step 1  the BIP39 words, shown ONCE, in a grid ("I wrote them down")
+//   step 2  verify 3 words at random positions (one retry, words re-shown once)
+//   done    Home
+//
+// Back works on every step until the words are shown; after that the VM shows
+// an ask-before-leaving overlay saying the wallet already exists and the words
+// can be shown again in Settings → Security with the password (P5-C1-2)
+// (decision 1). A wrong verify word shows WHICH position is wrong — the field
+// is flagged through `error` — and lets the user retry (decision 3).
+//
+// The state lives in the `Onboarding` global (mirroring
+// src/vm/onboarding_create.rs). Closed-lane rules (decision 2): the words are
+// never selectable and get no copy button (paper backup only); the password
+// fields use the kit's masked input; the name/password/confirm values are the
+// USER's input — the VM reads them on create and CLEARS them, never writes
+// them back (sync_all must not stomp a half-typed value). Base kit components
+// only (Claude 11-10), Theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { KitButton, KitField } from "../components/kit.slint";
+// The words grid scrolls inside its bounded card: a std-widget `ListView`
+// over the global's model (cookbook pattern 8 — same as the activity screen,
+// P5-B1-2). The rows are our own theme-styled elements, so nothing of the
+// std-widget's own material theming is visible.
+import { ListView } from "std-widgets.slint";
 
-export component OnboardingCreateScreen inherits Rectangle {
-    background: Theme.bg;
+/// The onboarding create flow's view state (the VM writes; the fields read and
+/// write `name` / `password` / `confirm-password`).
+export global Onboarding {
+    // The step: 0 name+password, 1 words, 2 verify, 3 done (the VM's Step).
+    in property<int> step: 0;
+    in property<string> step-subtitle: "";
+    // The name / password / confirm fields: two-way bound to the user's input.
+    in-out property<string> name: "";
+    in-out property<string> password: "";
+    in-out property<string> confirm-password: "";
+    in property<string> name-error: "";
+    in property<string> password-error: "";
+    in property<string> confirm-error: "";
+    // Live strength hint under the password field (the VM computes it from
+    // the field content on every edit).
+    in property<string> strength-hint: "";
+    in property<bool> create-in-flight: false;
+    // Step 1: the BIP39 words, shown exactly once. Never selectable, no copy
+    // button — paper backup only (decision 2).
+    in property<[string]> words: [];
+    // Step 2: the three verify fields, labelled by 1-based grid position.
+    in property<[string]> verify-labels: ["Word 1", "Word 2", "Word 3"];
+    in-out property<string> verify-a0: "";
+    in-out property<string> verify-a1: "";
+    in-out property<string> verify-a2: "";
+    // -1 = none; 0..=2 = which verify field to flag (decision 3).
+    in property<int> wrong-slot: -1;
+    // One last look at the words before verifying (decision 3).
+    in property<bool> words-show-left: true;
+    // Step-level error line (create failure; a wrong verify word lands in the
+    // flagged field's error slot instead).
+    in property<string> error: "";
+    // Leave-confirmation overlay (decision 1): the wallet already exists.
+    in property<bool> leave-ask: false;
+    in property<bool> created: false;
 
-    VerticalLayout {
+    // Fired from the UI (the VM's wire() in src/vm/mod.rs receives them).
+    callback create-requested;
+    callback password-edited(t: string);
+    callback confirm-edited;
+    callback wrote-down;
+    callback show-words-again;
+    callback verify-submitted(a0: string, a1: string, a2: string);
+    callback dismiss-leave-ask;
+    callback confirm-leave;
+}
+
+export component OnboardingCreateScreen inherits FocusScope {
+    // Window focus lands here while this screen is shown; it forwards to the
+    // name field. All three step groups are always DECLARED (visibility is
+    // bound), so the forward-focus target always exists.
+    forward-focus: name-field;
+
+    // Test mirror (PLAN §7): did focus land in the name field.
+    out property<bool> name-focused: name-field.has-focus;
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    // Return acts on the CURRENT step (pattern 15: the binding fires whenever
+    // focus is inside this scope, so the TextInput cannot swallow it). The
+    // leave-ask overlay owns the keys while open.
+    KeyBinding {
+        keys: @keys(Return);
+        activated => {
+            if Onboarding.leave-ask {
+                return;
+            }
+            if Onboarding.step == 0 {
+                Onboarding.create-requested();
+            } else if Onboarding.step == 1 {
+                Onboarding.wrote-down();
+            } else if Onboarding.step == 2 {
+                Onboarding.verify-submitted(
+                    Onboarding.verify-a0, Onboarding.verify-a1, Onboarding.verify-a2);
+            }
+        }
+    }
+
+    content := VerticalLayout {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: center;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "Create a wallet";
@@ -25,10 +126,299 @@ export component OnboardingCreateScreen inherits Rectangle {
             accessible-label: "Create a wallet";
         }
 
-        hint-t := Text {
-            text: "Create — words shown once, verify 3 words, password";
+        subtitle-t := Text {
+            text: Onboarding.step-subtitle;
             color: Theme.muted;
-            font-size: Theme.t-body;
+            font-size: Theme.t-caption;
+        }
+
+        // ── Step 0: name + password (twice) ──────────────────────────────────
+        // Collapses to 0 height when inactive but stays DECLARED, so `name-field`
+        // below always exists for the forward-focus / name-focused bindings.
+        // (An `if` would drop the id from scope; a plain `visible: false` would
+        // not — 1.18.1 keeps hidden items in the layout at full height, and
+        // the phantom space pushes the active step off-window at small sizes.)
+        step1 := Rectangle {
+            // Inset by s8 (the content layout's padding does not apply to
+            // explicitly-sized children in 1.18.1): one margin for the whole
+            // step, inherited by its full-width children.
+            width: parent.width - Theme.s8;
+            visible: Onboarding.step == 0;
+            height: Onboarding.step == 0 ? self.preferred-height : 0;
+
+            VerticalLayout {
+                width: parent.width;
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                name-field := KitField {
+                    label: "Wallet name";
+                    value <=> Onboarding.name;
+                    error: Onboarding.name-error;
+                    placeholder: "e.g. main";
+                    width: parent.width;
+                }
+
+                // Password + confirm as a side-by-side pair (the standard
+                // signup layout). Explicit half widths (stretch distribution is
+                // unreliable in 1.18.1 layouts — P5-B1-2), so the centred gap
+                // between the two boxes keeps the window's middle clear of
+                // surface: the default route is what the theme's
+                // background-pixel test renders, and it samples (320,240).
+                pw-cf-row := HorizontalLayout {
+                    width: parent.width;
+                    spacing: Theme.s2;
+                    cross-axis-alignment: center;
+
+                    pw-field := KitField {
+                        label: "Vault password";
+                        password: true;
+                        value <=> Onboarding.password;
+                        error: Onboarding.password-error;
+                        placeholder: "Choose a strong password";
+                        width: (parent.width - Theme.s2) / 2;
+                        // Live strength hint (the VM computes it on every edit).
+                        changed value => {
+                            Onboarding.password-edited(self.value);
+                        }
+                    }
+
+                    cf-field := KitField {
+                        label: "Repeat the password";
+                        password: true;
+                        value <=> Onboarding.confirm-password;
+                        error: Onboarding.confirm-error;
+                        placeholder: "Type it again";
+                        width: (parent.width - Theme.s2) / 2;
+                        // Clears a stale mismatch line as the user types.
+                        changed value => {
+                            Onboarding.confirm-edited();
+                        }
+                    }
+                }
+
+                hint-t := Text {
+                    text: Onboarding.strength-hint;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    width: parent.width;
+                }
+
+                // Only present with an error — `if`, not `visible:`, so the
+                // clean form keeps its compact height (no phantom row).
+                if Onboarding.error != "" : err-t := Text {
+                    text: Onboarding.error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    width: parent.width;
+                }
+
+                create-btn := KitButton {
+                    text: "Create wallet";
+                    disabled: Onboarding.create-in-flight;
+                    clicked => {
+                        Onboarding.create-requested();
+                    }
+                }
+            }
+        }
+
+        // ── Step 1: the words, shown once ────────────────────────────────────
+        step2 := Rectangle {
+            width: parent.width - Theme.s8;
+            visible: Onboarding.step == 1;
+            height: Onboarding.step == 1 ? self.preferred-height : 0;
+
+            VerticalLayout {
+                width: parent.width;
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                note-t := Text {
+                    text: "These words are shown only once. Write them down in order — you can show them again in Settings → Security with your password.";
+                    color: Theme.text;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    width: parent.width;
+                }
+
+                // Bounded card around the scrollable grid: an explicit width
+                // (not stretch — dead in 1.18.1 layouts, P5-B1-2), so the card
+                // is the full content width and the list fills it; without a
+                // deterministic size the card collapsed to ~0 px and clipped
+                // every word.
+                words-card := Rectangle {
+                    width: parent.width;
+                    height: Theme.s8 * 3;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+
+                    words-list := ListView {
+                        width: parent.width;
+                        height: parent.height;
+
+                        for w[i] in Onboarding.words : cell := Rectangle {
+                            height: Theme.s5;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "word \{i + 1}";
+
+                            HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                spacing: Theme.s2;
+                                padding-left: Theme.s3;
+                                cross-axis-alignment: center;
+
+                                num-t := Text {
+                                    text: "\{i + 1}";
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                    width: Theme.s4;
+                                }
+
+                                word-t := Text {
+                                    text: w;
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    font-weight: 500;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                wrote-btn := KitButton {
+                    text: "I wrote them down";
+                    clicked => {
+                        Onboarding.wrote-down();
+                    }
+                }
+            }
+        }
+
+        // ── Step 2: verify three words ───────────────────────────────────────
+        step3 := Rectangle {
+            width: parent.width - Theme.s8;
+            visible: Onboarding.step == 2;
+            height: Onboarding.step == 2 ? self.preferred-height : 0;
+
+            VerticalLayout {
+                width: parent.width;
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                v0 := KitField {
+                    label: Onboarding.verify-labels[0];
+                    value <=> Onboarding.verify-a0;
+                    // The wrong position is flagged IN its field (decision 3).
+                    error: Onboarding.wrong-slot == 0 ? Onboarding.error : "";
+                    placeholder: "Type the word";
+                    min-width: Theme.s8 * 5;
+                }
+
+                v1 := KitField {
+                    label: Onboarding.verify-labels[1];
+                    value <=> Onboarding.verify-a1;
+                    error: Onboarding.wrong-slot == 1 ? Onboarding.error : "";
+                    placeholder: "Type the word";
+                    min-width: Theme.s8 * 5;
+                }
+
+                v2 := KitField {
+                    label: Onboarding.verify-labels[2];
+                    value <=> Onboarding.verify-a2;
+                    error: Onboarding.wrong-slot == 2 ? Onboarding.error : "";
+                    placeholder: "Type the word";
+                    min-width: Theme.s8 * 5;
+                }
+
+                verify-btn := KitButton {
+                    text: "Verify";
+                    clicked => {
+                        Onboarding.verify-submitted(
+                            Onboarding.verify-a0, Onboarding.verify-a1, Onboarding.verify-a2);
+                    }
+                }
+
+                words-again-btn := KitButton {
+                    text: "Show the words again";
+                    disabled: !Onboarding.words-show-left;
+                    clicked => {
+                        Onboarding.show-words-again();
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Leave-confirmation overlay (decision 1) ─────────────────────────────
+    // Covers the step below (the content stays in the VM — nothing is lost);
+    // Theme tokens only (no scrim colour token exists, so the overlay is the
+    // background colour and the box is the surface).
+    ask-overlay := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        visible: Onboarding.leave-ask;
+        background: Theme.bg;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            cross-axis-alignment: center;
+            spacing: Theme.s3;
+
+            ask-box := Rectangle {
+                width: parent.width - Theme.s8;
+                background: Theme.surface;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+                border-radius: Theme.r-lg;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s5;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: center;
+
+                    ask-title-t := Text {
+                        text: "Leave onboarding?";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Leave onboarding?";
+                    }
+
+                    ask-body-t := Text {
+                        text: "The wallet already exists. You can show its words again in Settings → Security with your password.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: TextWrap.word-wrap;
+                        horizontal-stretch: 1;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        stay-btn := KitButton {
+                            text: "Stay";
+                            clicked => {
+                                Onboarding.dismiss-leave-ask();
+                            }
+                        }
+
+                        leave-btn := KitButton {
+                            text: "Leave";
+                            clicked => {
+                                Onboarding.confirm-leave();
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
