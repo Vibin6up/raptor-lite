@@ -1,34 +1,243 @@
-// Address book screen (P5-A1-2 router stub; the address-book card fills this in).
+// Address book screen (P5-B2-2, PLAN §7.2 decision 2): the saved name +
+// address pairs — add / edit / delete through `Core::set_label` (P5-C1-1)
+// and pick-for-Send (a row's Send hands the address to the Send screen; the
+// app VM records it as the recipient — src/vm/mod.rs).
 //
-// Thin placeholder: the themed title and the screen's content line.
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/address_book.rs. Lists use a Flickable over KitListRow rows (kit note).
+// Layout + bindings only (PLAN §7 rule 1): every string is pre-formatted by
+// src/vm/address_book.rs (`sync_to_global`), and the screen binds the
+// `AddressBook` global. The whole screen scrolls (the tx-detail pattern —
+// one Flickable wrapping the column; no child stretches, so the 1.18.1
+// alignment/stretch quirk (P5-B1-2) never binds). Kit components + Theme
+// tokens only (Claude 11-10).
 
 import { Theme } from "../theme.slint";
+import { KitButton, KitAddressInput, KitIconButton, KitListRow } from "../components/kit.slint";
+
+/// One book row (the VM builds the model — src/vm/address_book.rs): the
+/// contact name, the display address and the row's index (the row actions
+/// carry it back to the VM).
+export struct BookEntry {
+    index: int,
+    label: string,
+    address: string,
+}
+
+/// The address book's view state (the VM writes; the form fields mirror the
+/// VM through their edited callbacks — typing never goes straight to a Core
+/// call; Save / Cancel / the row actions fire the callbacks the app wires to
+// the VM in src/vm/mod.rs).
+export global AddressBook {
+    // The rows, in book order (address display string).
+    in property<[BookEntry]> rows;
+    // Whether the add/edit form is open.
+    in property<bool> form-open: false;
+    // The form's heading ("New contact" / "Edit contact").
+    in property<string> form-heading: "";
+    // The name field (the VM mirrors it through name-edited).
+    in-out property<string> form-name: "";
+    // The address field (the VM mirrors it through address-edited and
+    // validates it live — the same check Send uses).
+    in-out property<string> form-address: "";
+    // The name field's validation line ("" = none).
+    in property<string> form-name-error: "";
+    // The address field's validation line ("" = none).
+    in property<string> form-address-error: "";
+    // Edit mode fixes the address field (only the name changes).
+    in property<bool> form-address-fixed: false;
+    // A `set_label` write is in flight (the buttons stay disabled —
+    // cookbook pattern 24).
+    in property<bool> busy: false;
+    // The "Add" button fired (open the add form).
+    callback add-requested;
+    // The name field changed (the VM mirrors + clears its error).
+    callback name-edited(string);
+    // The address field changed (the VM mirrors + validates live).
+    callback address-edited(string);
+    // The form's Save fired (the VM validates and issues the write).
+    callback save-clicked;
+    // The form's Cancel fired (close without writing).
+    callback cancel-clicked;
+    // A row's edit fired (argument = the row index).
+    callback edit-clicked(int);
+    // A row's delete fired (argument = the row index).
+    callback delete-clicked(int);
+    // A row's Send fired — pick for Send (argument = the row index).
+    callback use-clicked(int);
+}
 
 export component AddressBookScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    // One scrollable column (the tx-detail pattern: the content does not
+    // fit the minimum window, so the whole screen scrolls; an explicit
+    // `width: parent.width` on the column — measured to be honoured in
+    // 1.18.1).
+    Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
 
-        title-t := Text {
-            text: "Address book";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Address book";
-        }
+        col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
 
-        hint-t := Text {
-            text: "Saved contacts for sending";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+            // Header: the screen title and the "Add" action.
+            header := HorizontalLayout {
+                spacing: Theme.s3;
+                cross-axis-alignment: center;
+
+                title-t := Text {
+                    text: "Address book";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Address book";
+                }
+
+                header-spacer := Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                add-b := KitButton {
+                    text: "Add";
+                    disabled: AddressBook.busy;
+                    clicked => {
+                        AddressBook.add-requested();
+                    }
+                }
+            }
+
+            // The add / edit form (hidden when closed). `width: parent.width`
+            // would bind to the column's FULL width (padding included) and
+            // overflow the padding box by exactly the padding — the card binds
+            // to the content box instead (measured: the tx-detail column's
+            // direct children fill 16..1008 at 1024).
+            if AddressBook.form-open:
+            form-card := Rectangle {
+                width: parent.width - 2 * Theme.s4;
+                background: Theme.surface;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+                border-radius: Theme.r-md;
+
+                form-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    cross-axis-alignment: stretch;
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    form-heading-t := Text {
+                        text: AddressBook.form-heading;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: AddressBook.form-heading;
+                    }
+
+                    name-f := KitAddressInput {
+                        label: "Name";
+                        placeholder: "Contact name";
+                        value <=> AddressBook.form-name;
+                        error: AddressBook.form-name-error;
+                        text-edited(new-text) => {
+                            AddressBook.name-edited(new-text);
+                        }
+                    }
+
+                    addr-f := KitAddressInput {
+                        label: "Address";
+                        value <=> AddressBook.form-address;
+                        error: AddressBook.form-address-error;
+                        disabled: AddressBook.form-address-fixed;
+                        text-edited(new-text) => {
+                            AddressBook.address-edited(new-text);
+                        }
+                    }
+
+                    form-actions := HorizontalLayout {
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        save-b := KitButton {
+                            text: "Save";
+                            disabled: AddressBook.busy;
+                            clicked => {
+                                AddressBook.save-clicked();
+                            }
+                        }
+
+                        cancel-b := KitButton {
+                            text: "Cancel";
+                            clicked => {
+                                AddressBook.cancel-clicked();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Empty state.
+            if !AddressBook.form-open && AddressBook.rows.length == 0:
+            empty-t := Text {
+                text: "No saved addresses yet";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "No saved addresses yet";
+            }
+
+            // The rows (when the form is closed) — direct children of the
+            // column (the tx-detail pattern): a nested wrapper layout with
+            // `width: parent.width` binds to the column's FULL width
+            // (padding included), overflows the padding box, and without the
+            // binding 1.18.1 flags a layoutinfo -> layout-cache-ortho binding
+            // loop. Cross-axis stretch gives each row exactly the content box
+            // (16..1008 at 1024).
+            if !AddressBook.form-open:
+            row-list := VerticalLayout {
+                spacing: Theme.s2;
+                alignment: start;
+                cross-axis-alignment: stretch;
+
+                for item in AddressBook.rows : row := HorizontalLayout {
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                list-row := KitListRow {
+                    title: item.label;
+                    subtitle: item.address;
+                    trailing: "Send";
+                    horizontal-stretch: 1;
+                    disabled: AddressBook.busy;
+                    clicked => {
+                        AddressBook.use-clicked(item.index);
+                    }
+                }
+
+                row-edit-b := KitIconButton {
+                    icon: "✎";
+                    accessible-text: "Edit " + item.label;
+                    disabled: AddressBook.busy;
+                    clicked => {
+                        AddressBook.edit-clicked(item.index);
+                    }
+                }
+
+                row-delete-b := KitIconButton {
+                    icon: "✕";
+                    accessible-text: "Delete " + item.label;
+                    disabled: AddressBook.busy;
+                    clicked => {
+                        AddressBook.delete-clicked(item.index);
+                    }
+                }
+                }
+            }
         }
     }
 }

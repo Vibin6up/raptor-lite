@@ -10,7 +10,7 @@
 use crate::vm::{format, home, router::Screen};
 use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
 use rl_core::api::{ScriptView, TxStatus, TxSummary};
-use rl_core::{Chain, Params, Txid};
+use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::ModelRc;
 use slint::SharedString;
@@ -70,6 +70,20 @@ pub struct DetailView {
     pub explorer_url: String,
 }
 
+/// The tx's label edit (P5-B2-2 decision 1): the address being labelled —
+/// the tx's OWN address (the first ours input) — and the name currently in
+/// the edit field. `None` = not editing (the label renders read-only, as
+/// P5-B1-3 shipped). The save goes through `Core::set_label` (P5-C1-1); the
+/// the app VM issues it and applies the result (`AppVm::apply_tx_label`,
+/// src/vm/mod.rs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelDraft {
+    /// The address the edit labels (the tx's own address).
+    pub address: Address,
+    /// The name currently typed ("" clears the label on save).
+    pub name: String,
+}
+
 /// The screen VM (P5-B1-3): the selected txid, the `Core::tx_detail` result,
 /// the latest tip and the gui.toml settings the screen reads.
 pub struct TxDetailVm {
@@ -87,6 +101,9 @@ pub struct TxDetailVm {
     explorer_links: bool,
     /// The wallet's chain — address display params and the explorer base.
     network: Chain,
+    /// The label edit (P5-B2-2 decision 1) — `None` = the label renders
+    /// read-only (P5-B1-3's shape).
+    label_draft: Option<LabelDraft>,
 }
 
 impl Default for TxDetailVm {
@@ -100,6 +117,7 @@ impl Default for TxDetailVm {
             explorer_links: false,
             // Matches the gui.toml default (a gui.toml-less node is mainnet).
             network: Chain::Mainnet,
+            label_draft: None,
         }
     }
 }
@@ -186,7 +204,7 @@ pub fn params_for(network: Chain) -> &'static Params {
     }
 }
 
-/// The tx's explorer URL (P5-B1-3 decision 2): only the mainnet has a public
+/// The explorer URL (P5-B1-3 decision 2): only the mainnet has a public
 /// explorer, so regtest returns "" (the link is hidden).
 #[must_use]
 pub fn explorer_url(network: Chain, txid: &Txid) -> String {
@@ -242,11 +260,20 @@ impl TxDetailVm {
         self.loading = true;
     }
 
+    /// The selected txid (the label write's activity-row target; `None` =
+    /// nothing selected).
+    #[must_use]
+    pub fn txid(&self) -> Option<Txid> {
+        self.txid
+    }
+
     /// The `Core::tx_detail` result: `Some(d)` = found, `None` = the ledger
-    /// does not know the txid → "not found".
+    /// does not know the txid → "not found". A fresh load also closes the
+    /// label edit (its draft belonged to the previous selection).
     pub fn apply(&mut self, detail: Option<rl_core::api::TxDetail>) {
         self.loading = false;
         self.detail = detail;
+        self.label_draft = None;
     }
 
     /// A tip update (the "n of 6" reference).
@@ -307,6 +334,97 @@ impl TxDetailVm {
             },
         }
     }
+
+    /// The tx's own address for the label edit (P5-B2-2 decision 1): the
+    /// FIRST ours input of the loaded detail — the wallet's own script in
+    /// the tx (an incoming tx is paid TO our output, an outgoing one SPENDS
+    /// from our input; either way the ours side is the address the user
+    /// would label). `None` when no detail is loaded or the tx has no ours
+    /// side (the screen hides the edit then — "labels the tx's address" has
+    /// no address to label).
+    #[must_use]
+    pub fn address(&self) -> Option<Address> {
+        self.detail
+            .as_ref()?
+            .inputs
+            .iter()
+            .find(|v| v.is_ours)
+            .and_then(|v| v.address.clone())
+    }
+
+    /// Begin the label edit: the field prefills the current label ("" =
+    /// none) and targets [`Self::address`]. A no-op without an ours address
+    /// (the screen hides the edit button then).
+    pub fn begin_label_edit(&mut self) {
+        let Some(address) = self.address() else {
+            return;
+        };
+        let name = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.summary.label.clone())
+            .unwrap_or_default();
+        self.label_draft = Some(LabelDraft { address, name });
+    }
+
+    /// A label edit is open (the screen swaps the read-only line for the
+    /// edit field + Save/Cancel then).
+    #[must_use]
+    pub fn label_editing(&self) -> bool {
+        self.label_draft.is_some()
+    }
+
+    /// The edit field's text (a copy out for [`sync_to_global`]).
+    #[must_use]
+    pub fn label_edit_value(&self) -> String {
+        self.label_draft
+            .as_ref()
+            .map(|d| d.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// The edit field changed (live mirror — a save reads the draft back
+    /// through [`Self::label_draft`]).
+    pub fn set_label_text(&mut self, t: impl Into<String>) {
+        if let Some(d) = self.label_draft.as_mut() {
+            d.name = t.into();
+        }
+    }
+
+    /// Cancel the edit (no write; the read-only line returns).
+    pub fn cancel_label_edit(&mut self) {
+        self.label_draft = None;
+    }
+
+    /// The pending edit (a clone out — the app VM issues the
+    /// `Core::set_label` write with it; `None` = not editing).
+    #[must_use]
+    pub fn label_draft(&self) -> Option<LabelDraft> {
+        self.label_draft.clone()
+    }
+
+    /// A `Core::set_label` result for the pending edit landed (P5-B2-2
+    /// decision 1): `Ok` updates the detail's label IN PLACE (the screen
+    /// and a re-opened tx show the new name without a refetch) and closes
+    /// the edit; `Err` keeps the edit open for a retry (the app VM toasts).
+    ///
+    /// `address` is the write's target (the caller passes the draft's back):
+    /// a summary update happens only when it is still one of this detail's
+    /// addresses (a reloaded detail in between must not be relabelled).
+    pub fn apply_label_result(&mut self, address: &Address, label: Option<&str>, ok: bool) {
+        if !ok {
+            return; // the edit stays open for a retry
+        }
+        let Some(d) = self.detail.as_mut() else {
+            self.label_draft = None;
+            return; // nothing loaded — nothing to update in place
+        };
+        let ours = d.inputs.iter().any(|v| v.address.as_ref() == Some(address));
+        if ours {
+            d.summary.label = label.map(str::to_owned);
+        }
+        self.label_draft = None; // the edit is done ("" cleared the label)
+    }
 }
 
 /// Render the VM into the `TxDetail` global (called on the Slint thread).
@@ -323,6 +441,11 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_miner_fee(SharedString::from(v.miner_fee));
     g.set_special_fee(SharedString::from(v.special_fee));
     g.set_label(SharedString::from(v.label));
+    // The label edit (P5-B2-2 decision 1): editable = the tx has an ours
+    // address; editing = the field is up; the field mirrors the draft.
+    g.set_label_editable(vm.address().is_some());
+    g.set_label_editing(vm.label_editing());
+    g.set_label_edit_value(SharedString::from(vm.label_edit_value()));
     g.set_inputs(ModelRc::new(VecModel::from(
         v.inputs
             .into_iter()
@@ -586,5 +709,124 @@ mod tests {
         );
         vm.set_network(Chain::Regtest);
         assert_eq!(vm.view().explorer_url, "");
+    }
+
+    /// A loaded detail with one ours input (the labelled address) and one
+    /// foreign output.
+    fn labelled_detail(label: Option<&str>) -> rl_core::api::TxDetail {
+        rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                txid: txid(1),
+                status: TxStatus::Confirmed,
+                net_sats: 1_000,
+                height: Some(10),
+                timestamp: 0,
+                label: label.map(str::to_owned),
+            },
+            inputs: vec![
+                script(true, true, Some(2_000)),
+                script(false, false, Some(1_000)),
+            ],
+            outputs: vec![script(true, false, Some(1_000))],
+            miner_fee_sats: None,
+            special_fee_sats: None,
+        }
+    }
+
+    #[test]
+    fn label_edit_prefills_and_saves_through_the_draft() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(labelled_detail(Some("alice"))));
+        // The ours input carries MAINNET_TEST_ADDR — that is the editable
+        // address (decision 1: "labels the tx's address").
+        let expected = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
+        assert_eq!(vm.address(), Some(expected.clone()));
+        assert!(!vm.label_editing());
+
+        vm.begin_label_edit();
+        assert!(vm.label_editing());
+        assert_eq!(vm.label_edit_value(), "alice", "the field prefills");
+        vm.set_label_text("Alice P.");
+        let draft = vm.label_draft().expect("the pending edit");
+        assert_eq!(draft.address, expected);
+        assert_eq!(draft.name, "Alice P.");
+
+        // The write lands: the summary's label updates in place and the
+        // edit closes.
+        vm.apply_label_result(&expected, Some("Alice P."), true);
+        assert!(!vm.label_editing());
+        assert_eq!(vm.view().label, "Alice P.");
+        assert_eq!(vm.label_edit_value(), "", "the field is down");
+    }
+
+    #[test]
+    fn label_edit_without_an_ours_side_is_a_noop() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        // No ours side at all (the foreign input is not ours).
+        vm.apply(Some(labelled_detail(None)));
+        vm.apply(Some(rl_core::api::TxDetail {
+            inputs: vec![script(false, false, Some(1_000))],
+            ..labelled_detail(None)
+        }));
+        assert_eq!(vm.address(), None, "nothing to label");
+        vm.begin_label_edit();
+        assert!(!vm.label_editing(), "the edit cannot open");
+    }
+
+    #[test]
+    fn label_edit_error_keeps_the_draft_open() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(labelled_detail(None)));
+        let expected = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
+        vm.begin_label_edit();
+        vm.set_label_text("Bob");
+        vm.apply_label_result(&expected, Some("Bob"), false);
+        assert!(vm.label_editing(), "the retry keeps the edit open");
+        assert_eq!(vm.label_edit_value(), "Bob");
+        assert_eq!(vm.view().label, "", "the failed write changed nothing");
+    }
+
+    #[test]
+    fn label_edit_clears_with_an_empty_name() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(labelled_detail(Some("alice"))));
+        let expected = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
+        vm.begin_label_edit();
+        vm.set_label_text("");
+        vm.apply_label_result(&expected, None, true);
+        assert_eq!(vm.view().label, "");
+        assert!(!vm.label_editing());
+    }
+
+    #[test]
+    fn a_fresh_load_closes_the_label_edit() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(labelled_detail(None)));
+        vm.begin_label_edit();
+        assert!(vm.label_editing());
+        vm.open(txid(2));
+        vm.apply(Some(labelled_detail(Some("carol"))));
+        assert!(
+            !vm.label_editing(),
+            "the draft belonged to the old selection"
+        );
+    }
+
+    #[test]
+    fn cancel_label_edit_drops_the_draft() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(labelled_detail(Some("alice"))));
+        vm.begin_label_edit();
+        vm.set_label_text("nope");
+        vm.cancel_label_edit();
+        assert!(!vm.label_editing());
+        assert_eq!(vm.label_draft(), None);
+        assert_eq!(vm.view().label, "alice", "no write: the label stands");
     }
 }
