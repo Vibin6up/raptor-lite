@@ -9,6 +9,14 @@
 //! calls `main` makes) reaches the sheet for a fungible AND a unique send
 //! with the right `AssetSendRequest`, and an unverified asset can't start one.
 //!
+//! P5-A4-2: the IPFS preview (Fable 042) — a row open shows loading, then the
+//! five states render in the detail screen: the consent sheet (the default
+//! `ask` mode, with the gateway), the decoded image (GIF = first frame),
+//! "previews are off" + the settings link, "no preview" (not a CID) and the
+//! failed text. "Allow previews" persists `ipfs_previews = on` through the
+//! door and re-fetches; "Not now" keeps the sheet down for the session; a
+//! stale result for another asset is dropped.
+//!
 //! Node-less: the screen never talks to a `Core` itself — the fetch arrives
 //! through the pump's `VmResult`s, so the tests feed it straight into the
 //! app VM via [`AppVm::apply_assets`] (exactly what the command thread
@@ -766,5 +774,249 @@ fn unverified_asset_cannot_start_an_asset_send() {
     assert!(
         !find(&app, "Send").accessible_enabled().unwrap_or(true),
         "the Send button is disabled"
+    );
+}
+
+// ── the IPFS preview (P5-A4-2, Fable 042) ─────────────────────────────────
+
+/// The detail screen's preview state word as displayed.
+fn pstate(app: &rl_gui::App) -> String {
+    app.global::<rl_gui::AssetDetail>()
+        .get_preview_state()
+        .as_str()
+        .to_owned()
+}
+
+/// The fake `Core` preview door (the card's "fake Core" pattern): records
+/// each `asset_preview` fetch and captures its `on_done` (the test invokes
+/// it with a chosen [`rl_gui::vm::assets::PreviewOutcome`], exactly what the
+/// command thread does in production) and the consent `enable_previews` call.
+type PreviewDone =
+    Mutex<Option<Box<dyn FnOnce(rl_gui::vm::assets::PreviewOutcome) + Send + 'static>>>;
+type EnableDone = Mutex<Option<Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>>>;
+
+#[derive(Default)]
+struct PreviewFakeDoor {
+    /// Each `asset_preview` fetch's asset id, in order.
+    ids: Mutex<Vec<String>>,
+    /// Whether the consent "Allow previews" persisted `ipfs_previews = on`.
+    enabled: std::sync::atomic::AtomicBool,
+    /// The captured `asset_preview` completion (one in flight at a time).
+    preview_done: PreviewDone,
+    /// The captured `enable_previews` completion.
+    enable_done: EnableDone,
+}
+
+impl rl_gui::vm::assets::PreviewDoor for PreviewFakeDoor {
+    fn enable_previews(&self, on_done: Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>) {
+        self.enabled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.enable_done.lock().unwrap() = Some(on_done);
+    }
+
+    fn asset_preview(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(rl_gui::vm::assets::PreviewOutcome) + Send + 'static>,
+    ) {
+        self.ids.lock().unwrap().push(asset_id);
+        *self.preview_done.lock().unwrap() = Some(on_done);
+    }
+}
+
+/// A solid `w`×`h` RGBA8 buffer (all pixels `px`) — a preview image the VM
+/// would hand back decoded.
+fn rgba(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..(w * h) {
+        out.extend_from_slice(&px);
+    }
+    out
+}
+
+/// The app on an asset's detail with the PRODUCTION preview wiring: the fake
+/// door is bound and `wire_asset_preview` runs (the same two calls `main`
+/// makes), and the row tap opens the detail (which fires the first fetch).
+type PreviewSetup = (Rc<rl_gui::App>, Rc<Mutex<AppVm>>, Arc<PreviewFakeDoor>);
+
+fn setup_preview(id: &str) -> PreviewSetup {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_gui_settings(Chain::Regtest, false);
+        v.apply_assets(
+            vec![bal(
+                &gam,
+                Some(meta("GAMMA", 2, false)),
+                1_250_000_000,
+                Vec::new(),
+            )],
+            HashMap::from([(gam.clone(), MetaSource::Verified)]),
+        );
+    }
+    let fake = Arc::new(PreviewFakeDoor::default());
+    let door: Arc<dyn rl_gui::vm::assets::PreviewDoor> = fake.clone();
+    vm.lock().expect("vm lock").set_preview_door(door.clone());
+    vm::assets::wire_asset_preview(&app, &vm, &door);
+    vm.lock().expect("vm lock").open_asset_detail(id.to_owned());
+    flush();
+    (app, vm, fake)
+}
+
+/// Drive the in-flight fetch to the consent sheet (`ask`, the default).
+fn to_consent(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, fake: &Arc<PreviewFakeDoor>) {
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the row tap fired the first fetch")(
+        rl_gui::vm::assets::PreviewOutcome::NeedsConsent {
+            gateway: "https://ipfs.io".into(),
+        },
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(app), "consent", "the consent sheet is up");
+}
+
+/// The default (`ask`) mode: opening the detail loads, then shows the consent
+/// sheet naming the gateway; "Not now" dismisses it and it does not re-pop.
+#[test]
+fn preview_ask_shows_the_consent_sheet_and_not_now_dismisses() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    assert_eq!(pstate(&app), "loading", "a fetch is in flight");
+    find(&app, "Loading preview");
+    to_consent(&app, &vm, &fake);
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_preview_gateway()
+            .as_str(),
+        "https://ipfs.io",
+        "the consent names the configured gateway"
+    );
+    find(&app, "Load preview");
+    find(&app, "Allow previews");
+    find(&app, "Not now");
+
+    find(&app, "Not now").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(pstate(&app), "", "Not now dismisses the sheet");
+    absent(&app, "Load preview");
+    // Re-tapping the row does NOT re-pop the first-open sheet this session.
+    let before = fake.ids.lock().unwrap().len();
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert_eq!(
+        fake.ids.lock().unwrap().len(),
+        before,
+        "no re-fetch after Not now"
+    );
+    assert_eq!(pstate(&app), "", "the sheet stays down");
+}
+
+/// "Allow previews" persists `ipfs_previews = on` (through the door) and
+/// re-fetches; the decoded image (RGBA8, off-thread — pattern 18) renders.
+#[test]
+fn preview_allow_persists_on_and_shows_the_image() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    to_consent(&app, &vm, &fake);
+
+    find(&app, "Allow previews").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(
+        fake.enabled.load(std::sync::atomic::Ordering::SeqCst),
+        "the consent flipped ipfs_previews to on"
+    );
+    // The setting persisted; the fetch went out again.
+    fake.enable_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the allow fired enable_previews")(Ok(()));
+    assert_eq!(fake.ids.lock().unwrap().len(), 2, "a re-fetch went out");
+    assert_eq!(pstate(&app), "loading");
+
+    // The decoded preview lands (4×2 solid red).
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the re-fetch captured on_done")(rl_gui::vm::assets::PreviewOutcome::Image {
+        width: 4,
+        height: 2,
+        bytes: rgba(4, 2, [255, 0, 0, 255]),
+    });
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "image", "the decoded preview renders");
+    find(&app, "Asset preview");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>().get_preview_width(),
+        4.0,
+        "the preview width is the decoded width"
+    );
+}
+
+/// Previews switched OFF: "Previews are off" + a settings link that
+/// navigates to Settings (the recovery path).
+#[test]
+fn preview_off_shows_the_settings_link_that_navigates() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    fake.preview_done.lock().unwrap().take().expect("the fetch")(
+        rl_gui::vm::assets::PreviewOutcome::Disabled,
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "off");
+    find(&app, "Previews are off");
+    let settings = find(&app, "Open settings");
+    settings.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "the link navigates to Settings"
+    );
+}
+
+/// The creating tx's `referenceHash` is not a CID: "No preview." (no
+/// consent, no network).
+#[test]
+fn preview_not_a_cid_shows_no_preview() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    fake.preview_done.lock().unwrap().take().expect("the fetch")(
+        rl_gui::vm::assets::PreviewOutcome::NotACid,
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "no-preview");
+    find(&app, "No preview");
+}
+
+/// A failed fetch/decode: the "Preview failed" card with the `Service` text.
+#[test]
+fn preview_failed_shows_the_service_text() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    fake.preview_done.lock().unwrap().take().expect("the fetch")(
+        rl_gui::vm::assets::PreviewOutcome::Failed {
+            message: "preview too large (3.2 MiB > 2 MiB)".into(),
+        },
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "failed");
+    find(&app, "Preview failed");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_preview_error()
+            .as_str(),
+        "preview too large (3.2 MiB > 2 MiB)",
+        "the failed card shows the Service text"
     );
 }

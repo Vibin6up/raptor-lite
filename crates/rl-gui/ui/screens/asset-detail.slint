@@ -51,6 +51,30 @@ export global AssetDetail {
     // `Core::draft_asset_send` (src/vm/assets.rs, wire_asset_send) — the
     // draft opens the shared review sheet (route 10).
     callback send-requested;
+
+    // ── the IPFS preview (P5-A4-2, Fable 042) ──────────────────────────
+    // VM-side preview state: "" (hidden), "loading", "off", "consent",
+    // "image", "no-preview" or "failed".
+    in property<string> preview-state: "";
+    // The consent panel's gateway (the configured `ipfs_gateway`).
+    in property<string> preview-gateway: "";
+    // The failed state's text (the `Service` message — too large, not an
+    // image, network errors).
+    in property<string> preview-error: "";
+    // The decoded preview's size in px (0 outside the image state): the
+    // Image caps to the column width, aspect preserved.
+    in property<length> preview-width: 0px;
+    in property<length> preview-height: 0px;
+    // The decoded preview (RGBA8 `SharedPixelBuffer`, cookbook pattern 18 —
+    // a GIF shows its first frame; the decode ran off the Slint thread).
+    in property<image> preview-image;
+    // The consent panel's buttons (src/vm/assets.rs, wire_asset_preview):
+    // "Allow previews" persists `ipfs_previews = on` and fetches; "Not now"
+    // dismisses (no re-pop this session).
+    callback preview-allow;
+    callback preview-not-now;
+    // The "off" state's settings link (navigates to Settings).
+    callback preview-open-settings;
 }
 
 // The screen root (app.slint imports it; the AppVm owns the VM): the
@@ -162,6 +186,154 @@ export component AssetDetailScreen inherits Rectangle {
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.content-info;
                 accessible-label: "Sending disabled";
+            }
+
+            // The IPFS preview (P5-A4-2, Fable 042): below the details, the
+            // selected asset's preview — its five states render here (the
+            // copy is VM-side, the screen binds only). The consent is an
+            // IN-SCREEN panel (the send-review.slint pattern — the software
+            // renderer captures one window per shot, so a PopupWindow would
+            // be invisible in every shot).
+            if AssetDetail.has-asset && AssetDetail.preview-state == "loading":
+            preview-loading-t := Text {
+                text: "Loading preview…";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Loading preview";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "off":
+            preview-off-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                HorizontalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    cross-axis-alignment: center;
+
+                    preview-off-t := Text {
+                        text: "Previews are off.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Previews are off";
+                    }
+
+                    preview-settings-b := KitButton {
+                        text: "Open settings";
+                        clicked => {
+                            AssetDetail.preview-open-settings();
+                        }
+                    }
+                }
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "consent":
+            preview-consent-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    preview-consent-title-t := Text {
+                        text: "Load preview?";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Load preview";
+                    }
+
+                    preview-consent-body-t := Text {
+                        text: "Load the preview from " + AssetDetail.preview-gateway
+                            + "? The gateway learns your IP address and which asset you opened.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Preview consent";
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+
+                        preview-allow-b := KitButton {
+                            text: "Allow previews";
+                            clicked => {
+                                AssetDetail.preview-allow();
+                            }
+                        }
+
+                        preview-notnow-b := KitButton {
+                            text: "Not now";
+                            clicked => {
+                                AssetDetail.preview-not-now();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "image":
+            preview-img := Image {
+                source: AssetDetail.preview-image;
+                // Capped to the column width (a decoded buffer can be up to
+                // 2048 px wide); the height follows the aspect ratio.
+                width: AssetDetail.preview-width < parent.width
+                    ? AssetDetail.preview-width
+                    : parent.width;
+                height: AssetDetail.preview-width > 0px
+                    ? AssetDetail.preview-height * (self.width / AssetDetail.preview-width)
+                    : 0px;
+                image-fit: contain;
+                accessible-role: AccessibleRole.image;
+                accessible-label: "Asset preview";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "no-preview":
+            preview-none-t := Text {
+                text: "No preview.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No preview";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "failed":
+            preview-failed-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    preview-failed-t := Text {
+                        text: "Preview failed.";
+                        color: Theme.warning;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Preview failed";
+                    }
+
+                    preview-failed-detail-t := Text {
+                        text: AssetDetail.preview-error;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Preview error";
+                    }
+                }
             }
 
             // The send form (P5-A4-1b): only for a VERIFIED asset (the

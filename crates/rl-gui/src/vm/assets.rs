@@ -28,9 +28,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rl_core::api::{AssetBalance, AssetSendRequest, CoreError, Draft};
+use rl_core::api::{
+    AssetBalance, AssetSendRequest, Core, CoreError, Draft, IpfsPreviews, PreviewResult,
+};
 use rl_core::{Address, AssetMeta, Chain, MetaSource, Params};
 
+use crate::core_handle::CoreHandle;
 use crate::vm::AppVm;
 use crate::vm::format;
 use crate::vm::router::Screen;
@@ -39,9 +42,12 @@ use crate::{
     App, AssetDetail as AssetDetailGlobal, AssetRow as AssetRowGlobal, Assets as AssetsGlobal,
 };
 use slint::ComponentHandle;
+use slint::Image;
 use slint::ModelRc;
+use slint::SharedPixelBuffer;
 use slint::SharedString;
 use slint::VecModel;
+use tokio::runtime::Runtime;
 
 /// One unique id = one RTM-scale coin (rl-wallet's `ASSET_COIN`; the frozen
 /// API `AssetSendRequest::amount` counts in those base units): a unique spend
@@ -123,6 +129,78 @@ pub struct AssetFormView {
     pub send_busy: bool,
 }
 
+/// The detail screen's IPFS preview state (P5-A4-2, Fable 042): one per
+/// selected asset — the `NeedsConsent` gate (the default, `ask` mode), the
+/// fetch and the decode (off the Slint thread), or the error states.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PreviewState {
+    /// The asset this state describes (a stale result for another asset is
+    /// dropped on apply).
+    asset_id: String,
+    /// The state machine (Fable 042's five UI states + loading/declined).
+    kind: PreviewKind,
+    /// The consent sheet's gateway (the configured `ipfs_gateway`).
+    gateway: String,
+    /// The failed state's text (the `Service` message — too large, not an
+    /// image, network errors).
+    message: String,
+    /// The decoded RGBA8 pixels (only in the image state; a GIF shows its
+    /// first frame).
+    image: Option<DecodedImage>,
+}
+
+/// One preview state (Fable 042).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewKind {
+    /// Nothing to show: no asset opened yet, or the consent was dismissed
+    /// ("Not now" — the first-open pop-up does not re-pop this session).
+    #[default]
+    Hidden,
+    /// A fetch is in flight (after a new open or "Allow previews").
+    Loading,
+    /// Previews are switched off (`ipfs_previews == off`): "Previews are
+    /// off" + the settings link.
+    Off,
+    /// The consent sheet is up (`ipfs_previews == ask`, first open).
+    Consent,
+    /// A validated preview, decoded (RGBA8) off the Slint thread.
+    Image,
+    /// The creating tx's `referenceHash` is not a CID: "No preview".
+    NotACid,
+    /// The fetch/decode failed: the `Service` text.
+    Failed,
+}
+
+/// The decoded preview pixels (the `image` crate, S0 — a GIF decodes its
+/// first frame).
+#[derive(Clone, Debug, PartialEq)]
+struct DecodedImage {
+    /// The width in pixels (≤ 2048 — the service client's bound).
+    width: u32,
+    /// The height in pixels (≤ 2048).
+    height: u32,
+    /// The RGBA8 rows (width × height × 4 bytes).
+    bytes: Vec<u8>,
+}
+
+/// The detail screen's preview view (the VM formats; the screen binds).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviewView {
+    /// The state word the screen binds: "" (hidden), "loading", "off",
+    /// "consent", "image", "no-preview" or "failed".
+    pub state: String,
+    /// The consent sheet's gateway (the configured `ipfs_gateway`).
+    pub gateway: String,
+    /// The failed state's text (the `Service` message).
+    pub error: String,
+    /// The decoded preview's width (0 outside the image state).
+    pub width: u32,
+    /// The decoded preview's height (0 outside the image state).
+    pub height: u32,
+    /// The decoded RGBA8 pixels (only in the image state).
+    pub image: Option<Vec<u8>>,
+}
+
 /// The assets screen VM (P5-A4-1): the held balances, each asset's metadata
 /// source and the selected asset (for the detail screen).
 #[derive(Debug)]
@@ -165,6 +243,13 @@ pub struct AssetsVm {
     unique_error: String,
     /// A `draft_asset_send` is in flight (the double-send guard, decision 2).
     send_in_flight: bool,
+    // ── the IPFS preview (P5-A4-2, Fable 042) ─────────────────────────────
+    /// The preview state for the selected asset (a stale result for another
+    /// asset is dropped on apply).
+    preview: PreviewState,
+    /// The last preview view written to the global (identical views are not
+    /// re-written).
+    last_preview: PreviewView,
 }
 
 impl AssetsVm {
@@ -189,6 +274,8 @@ impl AssetsVm {
             amount_error: String::new(),
             unique_error: String::new(),
             send_in_flight: false,
+            preview: PreviewState::default(),
+            last_preview: PreviewView::default(),
         }
     }
 
@@ -296,6 +383,114 @@ impl AssetsVm {
             decimals: String::new(),
             ranges: String::new(),
             is_unique: false,
+        }
+    }
+
+    /// A detail open (a row tap): start the preview for the asset (Fable
+    /// 042). Returns whether a fetch must be issued: a first open of the
+    /// asset, or a repeat open whose state is not yet settled — an image is
+    /// KEPT (no re-fetch on every tap), and a dismissed consent ("Not now")
+    /// stays down for the session (the `NeedsConsent` doc's "first-open
+    /// consent pop-up"; the next real fetch happens when the user Allows —
+    /// which flips the setting to `on`).
+    pub fn begin_preview(&mut self, asset_id: &str) -> bool {
+        if self.preview.asset_id == asset_id {
+            return !matches!(self.preview.kind, PreviewKind::Image | PreviewKind::Hidden);
+        }
+        self.preview = PreviewState {
+            asset_id: asset_id.to_owned(),
+            kind: PreviewKind::Loading,
+            ..PreviewState::default()
+        };
+        true
+    }
+
+    /// A preview pipeline result landed (the `VmResult::AssetPreview` path;
+    /// the headless UI tests call this directly through their door fake).
+    /// A result for a different asset than the selected one is dropped
+    /// (a stale fetch).
+    pub fn apply_preview(&mut self, asset_id: String, outcome: PreviewOutcome) {
+        if self.selected.as_deref() != Some(asset_id.as_str()) {
+            return;
+        }
+        match outcome {
+            PreviewOutcome::Disabled => {
+                self.preview.kind = PreviewKind::Off;
+                self.preview.image = None;
+            }
+            PreviewOutcome::NeedsConsent { gateway } => {
+                self.preview.kind = PreviewKind::Consent;
+                self.preview.gateway = gateway;
+                self.preview.image = None;
+            }
+            PreviewOutcome::Image {
+                width,
+                height,
+                bytes,
+            } => {
+                self.preview.kind = PreviewKind::Image;
+                self.preview.image = Some(DecodedImage {
+                    width,
+                    height,
+                    bytes,
+                });
+            }
+            PreviewOutcome::NotACid => {
+                self.preview.kind = PreviewKind::NotACid;
+                self.preview.image = None;
+            }
+            PreviewOutcome::Failed { message } => {
+                self.preview.kind = PreviewKind::Failed;
+                self.preview.message = message;
+                self.preview.image = None;
+            }
+        }
+    }
+
+    /// The consent sheet's "Allow previews": the setting flips to `on`
+    /// (through the door) and the fetch is about to run — show loading.
+    pub fn begin_preview_fetch(&mut self) {
+        if self.selected.is_some() {
+            self.preview.kind = PreviewKind::Loading;
+        }
+    }
+
+    /// The consent sheet's "Not now": the sheet closes and does not re-pop
+    /// for the session (the first-open pop-up); the setting stays `ask`.
+    pub fn dismiss_consent(&mut self) {
+        if self.preview.kind == PreviewKind::Consent {
+            self.preview.kind = PreviewKind::Hidden;
+        }
+    }
+
+    /// The preview view for the selected asset (the screen binds the state
+    /// word, the consent gateway, the failed text and the image).
+    #[must_use]
+    pub fn preview_view(&self) -> PreviewView {
+        let (state, width, height) = match self.preview.kind {
+            PreviewKind::Hidden => ("", 0, 0),
+            PreviewKind::Loading => ("loading", 0, 0),
+            PreviewKind::Off => ("off", 0, 0),
+            PreviewKind::Consent => ("consent", 0, 0),
+            PreviewKind::Image => {
+                let Some(img) = self.preview.image.as_ref() else {
+                    return PreviewView {
+                        state: "loading".into(),
+                        ..PreviewView::default()
+                    };
+                };
+                ("image", img.width, img.height)
+            }
+            PreviewKind::NotACid => ("no-preview", 0, 0),
+            PreviewKind::Failed => ("failed", 0, 0),
+        };
+        PreviewView {
+            state: state.into(),
+            gateway: self.preview.gateway.clone(),
+            error: self.preview.message.clone(),
+            width,
+            height,
+            image: self.preview.image.as_ref().map(|img| img.bytes.clone()),
         }
     }
 
@@ -792,11 +987,14 @@ pub fn sync_to_global(app: &App, vm: &mut AssetsVm) {
 
 /// Write the `AssetDetail` global from the VM state (the selected asset's
 /// detail PLUS the send form's state — the errors, the amount/unique field
-/// swap and the Send button; P5-A4-1b). An identical view is not re-written.
+/// swap and the Send button; P5-A4-1b — PLUS the IPFS preview's state, the
+/// consent gateway, the failed text and the decoded image; P5-A4-2). An
+/// identical view is not re-written.
 pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     let v = vm.detail_view();
     let f = vm.form_view();
-    if v == vm.last_detail && f == vm.last_form {
+    let p = vm.preview_view();
+    if v == vm.last_detail && f == vm.last_form && p == vm.last_preview {
         return;
     }
     let g = app.global::<AssetDetailGlobal>();
@@ -818,8 +1016,23 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     g.set_is_unique(f.is_unique);
     g.set_send_ready(f.send_ready);
     g.set_send_busy(f.send_busy);
+    // The IPFS preview (P5-A4-2): the state word, the consent gateway, the
+    // failed text and the decoded image (RGBA8, off-thread — pattern 18).
+    g.set_preview_state(p.state.clone().into());
+    g.set_preview_gateway(p.gateway.clone().into());
+    g.set_preview_error(p.error.clone().into());
+    g.set_preview_width(p.width as f32);
+    g.set_preview_height(p.height as f32);
+    let image = match p.image.as_ref() {
+        Some(bytes) => Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+            bytes, p.width, p.height,
+        )),
+        None => Image::default(),
+    };
+    g.set_preview_image(image);
     vm.last_detail = v;
     vm.last_form = f;
+    vm.last_preview = p;
 }
 
 fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
@@ -953,6 +1166,229 @@ pub fn apply_asset_draft(
             app.invoke_toast_show(send::confirm_error_message(&e).into());
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The IPFS preview (P5-A4-2, Fable 042): the consent gate, the fetch and
+// the decode — the bytes are decoded with `image` (S0) on the Core runtime
+// thread, NEVER the Slint thread (cookbook pattern 18); a GIF shows its
+// first frame.
+
+/// The outcome of one asset-preview pipeline run (`run_preview_pipeline`):
+/// the settings gate, the fetch and the decode — everything that is NOT a
+/// display-ready state is mapped here, so the VM never sees a `CoreError`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreviewOutcome {
+    /// Previews are switched off (`ipfs_previews == off`) — nothing was
+    /// fetched, no network touched: "Previews are off" + the settings link.
+    Disabled,
+    /// Previews are in `ask` mode (the default): show the first-open
+    /// consent sheet with the configured gateway; nothing was fetched.
+    NeedsConsent { gateway: String },
+    /// A validated preview (raster only, ≤ 2 MiB, ≤ 2048 px per side),
+    /// already decoded to RGBA8 off the Slint thread (a GIF = first frame).
+    Image {
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    },
+    /// The creating tx's `referenceHash` is not a CID: "No preview".
+    NotACid,
+    /// The fetch/decode failed: the `Service` text (too large, not an image,
+    /// network errors — or the command thread died).
+    Failed { message: String },
+}
+
+/// The `Core` door the asset preview uses: the read-modify-write of the
+/// `ipfs_previews` policy (the consent sheet's "Allow previews") and one
+/// preview pipeline run for one asset. Production is [`AssetCoreDoor`]
+/// (the process `CoreHandle`); the UI tests inject a fake (the card's
+/// "fake Core" pattern).
+pub trait PreviewDoor: Send + Sync {
+    /// Persist `ipfs_previews = On` (read-modify-write: every other
+    /// settings field stays untouched); the result arrives through
+    /// `on_done` (the GUI wraps it in `invoke_from_event_loop`).
+    fn enable_previews(&self, on_done: Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>);
+    /// One preview pipeline for one asset (settings gate → fetch → decode);
+    /// the result arrives through `on_done` (never a `CoreError` — see
+    /// [`PreviewOutcome`]).
+    fn asset_preview(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(PreviewOutcome) + Send + 'static>,
+    );
+}
+
+/// The production door: the process [`CoreHandle`] (PLAN §7.4 — the only
+/// path the UI has into `Core`). Both calls run on the Core runtime thread.
+#[derive(Clone)]
+pub struct AssetCoreDoor {
+    handle: CoreHandle,
+}
+
+impl AssetCoreDoor {
+    /// Wrap a started handle.
+    #[must_use]
+    pub fn new(handle: CoreHandle) -> Self {
+        Self { handle }
+    }
+}
+
+/// Flatten a `CoreHandle::call` transport result (`mod.rs`'s
+/// `flatten_result` pattern — the inner error is the real one).
+fn flatten_preview_result(res: Result<Result<(), CoreError>, CoreError>) -> Result<(), CoreError> {
+    match res {
+        Ok(inner) => inner,
+        Err(e) => Err(e),
+    }
+}
+
+impl PreviewDoor for AssetCoreDoor {
+    fn enable_previews(&self, on_done: Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>) {
+        self.handle.call(
+            move |core, rt| {
+                let mut s = rt.block_on(core.settings())?;
+                s.services.ipfs_previews = IpfsPreviews::On;
+                rt.block_on(core.set_settings(s))
+            },
+            move |res| on_done(flatten_preview_result(res)),
+        );
+    }
+
+    fn asset_preview(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(PreviewOutcome) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| run_preview_pipeline(core, rt, &asset_id),
+            move |res| {
+                // The pipeline maps every expected error; only a command-
+                // thread panic (CoreError::Other) escapes as Err.
+                on_done(match res {
+                    Ok(outcome) => outcome,
+                    Err(e) => PreviewOutcome::Failed {
+                        message: e.to_string(),
+                    },
+                })
+            },
+        );
+    }
+}
+
+/// The preview pipeline on the Core runtime thread (the door's closure
+/// body): the settings gate — off → [`PreviewOutcome::Disabled`], ask →
+/// [`PreviewOutcome::NeedsConsent`] with the configured gateway (before any
+/// network) — then the fetch (`Core::asset_preview`); for an image the
+/// decode runs HERE (never the Slint thread, pattern 18), a GIF yielding
+/// its first frame. Every error maps to a display-ready outcome (AGENTS.md
+/// rule 5: no panic on network/disk data).
+pub fn run_preview_pipeline(core: &Core, rt: &Runtime, asset_id: &str) -> PreviewOutcome {
+    match rt.block_on(core.asset_preview(asset_id)) {
+        Ok(PreviewResult::Disabled) => PreviewOutcome::Disabled,
+        Ok(PreviewResult::NeedsConsent) => {
+            // The gateway for the consent text (a settings read failure
+            // leaves the sheet showing a placeholder, not a crash).
+            let gateway = match rt.block_on(core.settings()) {
+                Ok(s) => s.services.ipfs_gateway,
+                Err(e) => format!("gateway unknown ({e})"),
+            };
+            PreviewOutcome::NeedsConsent { gateway }
+        }
+        Ok(PreviewResult::Image(img)) => match decode_preview(&img.bytes) {
+            Ok((width, height, bytes)) => PreviewOutcome::Image {
+                width,
+                height,
+                bytes,
+            },
+            Err(e) => PreviewOutcome::Failed { message: e },
+        },
+        Err(CoreError::NotACid(_)) => PreviewOutcome::NotACid,
+        Err(e) => PreviewOutcome::Failed {
+            message: e.to_string(),
+        },
+    }
+}
+
+/// Decode preview bytes to RGBA8 with the `image` crate (S0): the service
+/// client already validated them (raster only, ≤ 2 MiB, ≤ 2048 px per side),
+/// and a GIF yields its first frame (`to_rgba8`). Runs on the Core runtime
+/// thread — never the Slint thread (pattern 18).
+fn decode_preview(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let decoded = image::load_from_memory(bytes).map_err(|e| format!("preview decode: {e}"))?;
+    let rgba = decoded.to_rgba8();
+    Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
+/// Wire the detail screen's preview (P5-A4-2, Fable 042): the consent
+/// sheet's buttons and the "off" state's settings link. "Allow previews"
+/// persists `ipfs_previews = On` (the door's read-modify-write) and then
+/// issues the fetch for the selected asset; the result lands on the UI
+/// thread through the SAME result channel as the asset draft (the
+/// `VmResult::AssetPreview` path). "Not now" dismisses the sheet (no
+/// re-pop this session). The settings link navigates to the Settings root.
+///
+/// Production calls this from `main` beside `wire_asset_send`; the headless
+/// UI tests call it with a fake door and drive the callbacks by hand (no
+/// event loop).
+pub fn wire_asset_preview(
+    app: &Rc<App>,
+    app_vm: &Rc<std::sync::Mutex<AppVm>>,
+    door: &Arc<dyn PreviewDoor>,
+) {
+    let a = app.clone();
+    let v = app_vm.clone();
+    let d = Arc::clone(door);
+    a.global::<AssetDetailGlobal>().on_preview_allow(move || {
+        let (id, tx) = {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(id) = guard.assets.selected().map(str::to_owned) else {
+                return;
+            };
+            guard.assets.begin_preview_fetch();
+            // The consent sheet comes down and the loading state shows
+            // immediately (before the fetch result lands).
+            guard.sync_asset_detail();
+            let tx = guard.results_sender();
+            (id, tx)
+        };
+        let d2 = Arc::clone(&d);
+        d.enable_previews(Box::new(move |res| match res {
+            Ok(()) => {
+                d2.asset_preview(
+                    id.clone(),
+                    Box::new(move |outcome| {
+                        let _ = tx.send(super::VmResult::AssetPreview {
+                            asset_id: id,
+                            outcome,
+                        });
+                    }),
+                );
+            }
+            Err(e) => {
+                let _ = tx.send(super::VmResult::AssetPreview {
+                    asset_id: id,
+                    outcome: PreviewOutcome::Failed {
+                        message: e.to_string(),
+                    },
+                });
+            }
+        }));
+    });
+    let a = app.clone();
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>().on_preview_not_now(move || {
+        super::with_vm(&v, |vm| {
+            vm.assets.dismiss_consent();
+            vm.sync_asset_detail();
+        });
+    });
+    let a = app.clone();
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>()
+        .on_preview_open_settings(move || {
+            super::with_vm(&v, |vm| vm.navigate(Screen::Settings));
+        });
 }
 
 #[cfg(test)]
@@ -1223,5 +1659,160 @@ mod tests {
             MetaSource::from_str("verified").expect("parses"),
             MetaSource::Verified
         );
+    }
+
+    // ── the IPFS preview (P5-A4-2) ─────────────────────────────────────────
+
+    /// A 2×2 PNG decodes to its RGBA8 rows (the `image` crate, S0).
+    #[test]
+    fn decode_preview_png_to_rgba8() {
+        let mut img: image::RgbaImage = image::ImageBuffer::new(2, 2);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(1, 0, image::Rgba([0, 255, 0, 255]));
+        img.put_pixel(0, 1, image::Rgba([0, 0, 255, 255]));
+        img.put_pixel(1, 1, image::Rgba([255, 255, 255, 255]));
+        let bytes = {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut buf, image::ImageFormat::Png)
+                .expect("encode png");
+            buf.into_inner()
+        };
+        let decoded = decode_preview(&bytes).expect("png decodes");
+        assert_eq!((decoded.0, decoded.1), (2, 2));
+        assert_eq!(decoded.2.len(), 2 * 2 * 4);
+        assert_eq!(&decoded.2[..4], &[255, 0, 0, 255], "first pixel red");
+    }
+
+    /// A two-frame GIF decodes its FIRST frame (frame 1 red, frame 2 green —
+    /// every decoded pixel must be the red one). The bytes are a fixed
+    /// 4×2 fixture (PIL-verified: frame 0 all red, frame 1 all green):
+    /// `image 0.25.10`'s `animation` module is private, so the two-frame
+    /// GIF can't be encoded inside the test.
+    const GIF_TWO_FRAMES_RED_THEN_GREEN: &[u8] = &[
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x04, 0x00, 0x02, 0x00, 0x81, 0x00, 0x00, 0xff, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xff, 0x0b, 0x4e, 0x45,
+        0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30, 0x03, 0x01, 0x00, 0x00, 0x00, 0x21,
+        0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x02,
+        0x00, 0x00, 0x08, 0x07, 0x00, 0x01, 0x08, 0x1c, 0x28, 0x30, 0x20, 0x00, 0x21, 0xf9, 0x04,
+        0x01, 0x0a, 0x00, 0x01, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x02, 0x00, 0x81,
+        0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x08, 0x07, 0x00, 0x01, 0x08, 0x1c, 0x28, 0x30, 0x20, 0x00, 0x3b,
+    ];
+
+    #[test]
+    fn decode_preview_gif_shows_the_first_frame() {
+        let decoded = decode_preview(GIF_TWO_FRAMES_RED_THEN_GREEN).expect("gif decodes");
+        assert_eq!((decoded.0, decoded.1), (4, 2));
+        for row in decoded.2.chunks_exact(4 * 4) {
+            assert_eq!(
+                row[..4],
+                [255, 0, 0, 255],
+                "first frame is red, not the green second"
+            );
+        }
+    }
+
+    /// Garbage bytes are a typed error (never a panic — rule 5).
+    #[test]
+    fn decode_preview_garbage_is_a_typed_error() {
+        let err = decode_preview(b"definitely not an image").expect_err("garbage fails");
+        assert!(err.contains("decode"), "{err}");
+    }
+
+    /// A new asset fetches; an image is kept (no re-fetch on every tap); a
+    /// different asset fetches again.
+    #[test]
+    fn preview_begin_fetches_only_when_due() {
+        let a = aid("a");
+        let b = aid("b");
+        let mut vm = AssetsVm::new();
+        vm.open_detail(&a);
+        assert!(vm.begin_preview(&a), "first open of A fetches");
+        assert_eq!(vm.preview_view().state, "loading");
+        vm.apply_preview(
+            a.clone(),
+            PreviewOutcome::Image {
+                width: 2,
+                height: 2,
+                bytes: vec![0u8; 16],
+            },
+        );
+        assert_eq!(vm.preview_view().state, "image");
+        assert!(!vm.begin_preview(&a), "a shown image is kept (no re-fetch)");
+        vm.open_detail(&b);
+        assert!(vm.begin_preview(&b), "opening B fetches");
+        assert_eq!(vm.selected(), Some(b.as_str()));
+    }
+
+    /// "Not now" dismisses the consent sheet and it does NOT re-pop this
+    /// session (the first-open pop-up); the setting stays `ask`.
+    #[test]
+    fn preview_not_now_does_not_repop() {
+        let a = aid("a");
+        let mut vm = AssetsVm::new();
+        vm.open_detail(&a);
+        vm.begin_preview(&a);
+        vm.apply_preview(
+            a.clone(),
+            PreviewOutcome::NeedsConsent {
+                gateway: "https://ipfs.io".into(),
+            },
+        );
+        assert_eq!(vm.preview_view().state, "consent");
+        assert_eq!(vm.preview_view().gateway, "https://ipfs.io");
+        vm.dismiss_consent();
+        assert_eq!(vm.preview_view().state, "", "the sheet is down");
+        assert!(!vm.begin_preview(&a), "no re-fetch after Not now");
+    }
+
+    /// A result for a DIFFERENT asset than the selected one is dropped (a
+    /// stale fetch); the selected asset's result applies.
+    #[test]
+    fn preview_stale_result_is_dropped() {
+        let a = aid("a");
+        let b = aid("b");
+        let mut vm = AssetsVm::new();
+        vm.open_detail(&a);
+        vm.begin_preview(&a);
+        vm.apply_preview(b, PreviewOutcome::NotACid);
+        assert_eq!(
+            vm.preview_view().state,
+            "loading",
+            "the stale B result is dropped (A still loading)"
+        );
+        vm.apply_preview(a, PreviewOutcome::NotACid);
+        assert_eq!(vm.preview_view().state, "no-preview");
+    }
+
+    /// Every state maps to its screen word (the Fable 042 rendering).
+    #[test]
+    fn preview_state_words() {
+        let a = aid("a");
+        let mut vm = AssetsVm::new();
+        vm.open_detail(&a);
+        vm.begin_preview(&a);
+        assert_eq!(vm.preview_view().state, "loading");
+        vm.apply_preview(a.clone(), PreviewOutcome::Disabled);
+        assert_eq!(vm.preview_view().state, "off");
+        vm.apply_preview(
+            a.clone(),
+            PreviewOutcome::NeedsConsent {
+                gateway: "g".into(),
+            },
+        );
+        assert_eq!(vm.preview_view().state, "consent");
+        vm.dismiss_consent();
+        assert_eq!(vm.preview_view().state, "");
+        vm.apply_preview(a.clone(), PreviewOutcome::NotACid);
+        assert_eq!(vm.preview_view().state, "no-preview");
+        vm.apply_preview(
+            a.clone(),
+            PreviewOutcome::Failed {
+                message: "m".into(),
+            },
+        );
+        assert_eq!(vm.preview_view().state, "failed");
+        assert_eq!(vm.preview_view().error, "m");
     }
 }

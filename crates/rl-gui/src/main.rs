@@ -109,6 +109,20 @@ fn run() -> Result<(), String> {
     vm::assets::wire_asset_send(&app, &app_vm, &review, &send_door);
     let _send_vms = (send_vm, review);
 
+    // The IPFS preview (P5-A4-2, Fable 042): the asset detail's preview
+    // fetches through the same Core door — the settings gate, the consent
+    // read-modify-write and the decode all run on the Core runtime thread
+    // (never the Slint thread, pattern 18). A row open issues the fetch
+    // once the app VM binds the door; the result lands through the same
+    // result channel as every other `Core` call.
+    let preview_door: Arc<dyn vm::assets::PreviewDoor> =
+        Arc::new(vm::assets::AssetCoreDoor::new(handle.clone()));
+    {
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.set_preview_door(preview_door.clone());
+    }
+    vm::assets::wire_asset_preview(&app, &app_vm, &preview_door);
+
     // The latest flush, read by screen cards; updated on the UI thread by
     // the 200 ms drain timer below (the handoff point stays visible here).
     let latest: Arc<Mutex<Option<UiFlush>>> = Arc::new(Mutex::new(None));

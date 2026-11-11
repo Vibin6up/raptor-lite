@@ -259,6 +259,17 @@ pub enum VmResult {
     /// the shared review sheet (route 10), a failure toasts and unfreezes
     /// the form.
     AssetDraft(Result<Draft, CoreError>),
+    /// An asset preview pipeline result landed (P5-A4-2, Fable 042): the
+    /// selected asset's preview state (a stale result for a non-selected
+    /// asset is dropped). The outcome is display-ready — no `CoreError`
+    /// (the pipeline maps every expected error; only a command-thread
+    /// panic escapes as `Failed`).
+    AssetPreview {
+        /// The asset id the result is for (a stale fetch is dropped).
+        asset_id: String,
+        /// The pipeline outcome (off, consent, image, no CID, failed).
+        outcome: assets::PreviewOutcome,
+    },
     /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
     /// went Home (`finish_confirm` on the event-loop thread); this marker
     /// (the confirm closure is `Send`-constrained and cannot touch the
@@ -314,6 +325,12 @@ impl fmt::Debug for VmResult {
             Self::AssetsError => f.write_str("AssetsError"),
             Self::AssetDraft(Ok(_draft)) => f.write_str("AssetDraft(Ok(Draft{redacted}))"),
             Self::AssetDraft(Err(e)) => write!(f, "AssetDraft(Err({e:?}))"),
+            Self::AssetPreview { asset_id, outcome } => {
+                write!(
+                    f,
+                    "AssetPreview {{ asset_id: {asset_id}, outcome: {outcome:?} }}"
+                )
+            }
             Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
         }
     }
@@ -365,6 +382,11 @@ pub struct AppVm {
     /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
     /// the draft to it.
     asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
+    /// The asset-preview door (P5-A4-2, Fable 042): production is the
+    /// process `CoreHandle` (`assets::AssetCoreDoor`); the headless UI and
+    /// live tests inject a fake. `None` = node-less test: row opens keep
+    /// the detail, no preview fetch is issued.
+    preview_door: Option<Arc<dyn assets::PreviewDoor>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -416,6 +438,7 @@ impl AppVm {
             futures: futures::FuturesVm::new(),
             assets: assets::AssetsVm::new(),
             asset_review: None,
+            preview_door: None,
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -1147,6 +1170,9 @@ impl AppVm {
                 VmResult::AssetDraft(res) => {
                     self.apply_asset_draft(res);
                 }
+                VmResult::AssetPreview { asset_id, outcome } => {
+                    self.apply_asset_preview(asset_id, outcome);
+                }
                 VmResult::ReviewSheetClosed => {
                     // The asset sheet's confirm landed (posted through the
                     // channel by the event-loop closure — an `Rc<AppVm>` is
@@ -1608,11 +1634,30 @@ impl AppVm {
 
     /// An asset row was tapped: select the asset and open the detail screen
     /// (the data is already in the VM — no fetch; an id the held list does
-    /// not know renders the detail's empty state).
+    /// not know renders the detail's empty state). The IPFS preview starts
+    /// at the same time (P5-A4-2, Fable 042): when a fetch is due (first
+    /// open / repeat open not yet settled) and a door is bound, it goes out
+    /// on the command thread — the result lands through
+    /// [`VmResult::AssetPreview`]. A node-less test (no door) keeps the
+    /// detail; its rows stay seeded through [`Self::apply_assets`].
     pub fn open_asset_detail(&mut self, asset_id: String) {
         self.note_activity();
         self.assets.open_detail(&asset_id);
         self.router.navigate(Screen::AssetDetail);
+        let due = self.assets.begin_preview(&asset_id);
+        if due && let Some(door) = self.preview_door.clone() {
+            let tx = self.results_tx.clone();
+            let id = asset_id.clone();
+            door.asset_preview(
+                id.clone(),
+                Box::new(move |outcome| {
+                    let _ = tx.send(VmResult::AssetPreview {
+                        asset_id: id,
+                        outcome,
+                    });
+                }),
+            );
+        }
         self.sync_all();
     }
 
@@ -1622,6 +1667,15 @@ impl AppVm {
     /// sheet on its arrival.
     pub fn set_asset_review(&mut self, review: Arc<Mutex<send::ReviewVm>>) {
         self.asset_review = Some(review);
+    }
+
+    /// Bind the asset-preview door (P5-A4-2): `main` calls this with the
+    /// process `CoreHandle` door (`assets::AssetCoreDoor`) so a row open
+    /// issues the preview fetch (the settings gate, the consent and the
+    /// decode run on the Core runtime thread); the headless UI and live
+    /// tests inject a fake door and drive its callbacks by hand.
+    pub fn set_preview_door(&mut self, door: Arc<dyn assets::PreviewDoor>) {
+        self.preview_door = Some(door);
     }
 
     /// A clone of the result channel's sender (P5-A4-1b): the asset send's
@@ -1662,6 +1716,18 @@ impl AppVm {
         }
         let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
         assets::apply_asset_draft(&self.app, &mut self.assets, &mut rg, res);
+    }
+
+    /// Apply an asset preview pipeline result (P5-A4-2, Fable 042; the
+    /// `VmResult::AssetPreview` path; the headless UI tests call this
+    /// directly): the selected asset's preview state — a result for a
+    /// non-selected asset is dropped (a stale fetch). The detail screen
+    /// re-syncs while it is shown.
+    pub fn apply_asset_preview(&mut self, asset_id: String, outcome: assets::PreviewOutcome) {
+        self.assets.apply_preview(asset_id, outcome);
+        if self.route() == Screen::AssetDetail {
+            self.sync_asset_detail();
+        }
     }
 
     /// A shared review sheet was CANCELLED (P5-A4-1b): the route already
