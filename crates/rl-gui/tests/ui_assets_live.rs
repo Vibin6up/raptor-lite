@@ -21,15 +21,14 @@
 //! 4. The wallet (a clean core#2 scan) shows the row VERIFIED on the
 //!    Assets screen; a row tap opens the detail, where the REAL-Core IPFS
 //!    preview pipeline reaches its TERMINAL state — never "loading" and
-//!    never "consent". Regtest's terminal is "failed": the FOREIGN
-//!    creating tx is never in the wallet's ledger (spec 06 — BIP37 never
-//!    filters it in), so `Core::asset_preview`'s `asset_reference_hash`
-//!    lookup errors BEFORE the CID parse (the seeded verified row carries
-//!    metadata only, no raw tx; the resolver writes no ledger row). A
-//!    self-created asset (creating tx in the ledger, regtest's empty
-//!    `referenceHash`) would instead end at "no-preview" (`NotACid`).
-//!    The consent path is unreachable live (no CID ever parses here) and
-//!    is headless-tested in `ui_assets.rs`.
+//!    never "consent". P5-A4-F1: the reference hash now comes from the
+//!    seeded VERIFIED metadata row (the ledger decode is gone — spec 06
+//!    keeps the creating tx only for own-created assets, which made the
+//!    old lookup error for every RECEIVED asset). The seeded row carries
+//!    the regtest asset's empty `referenceHash`, which is not a CID, so
+//!    regtest's terminal is "no-preview" (`NotACid`). The consent path is
+//!    unreachable live (no CID ever parses here) and is headless-tested
+//!    in `ui_assets.rs`.
 //! 5. The asset is sent BACK through the detail's form (address + amount)
 //!    → the SAME review sheet as the plain send flow (route 10) → password
 //!    → Confirm and send → the toast carries the txid and the harness sees
@@ -391,22 +390,6 @@ fn wait_steady_before_ui(handle: &CoreHandle, label: &str) {
         "{label}: no steady state within 60s (snapshot: {})",
         snapshot_line(handle)
     );
-}
-
-/// Poll the sync phase every 2 s for `secs` and print each change (the
-/// ui_onboarding_live shape: shows which startup phases a fresh Core runs).
-fn poll_sync_phase(handle: &CoreHandle, label: &str, secs: u64) {
-    let end = Instant::now() + Duration::from_secs(secs);
-    let mut last = String::new();
-    while Instant::now() < end {
-        let line = snapshot_line(handle);
-        if line != last {
-            mark(&format!("{label}: {line}"));
-            last = line;
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    mark(&format!("{label}: poll done ({secs}s)"));
 }
 
 /// Pump until Home shows at least `rtm` RTM available AND the Core reports
@@ -1151,9 +1134,40 @@ fn asset_phase(dir: &Path) {
 
     // ── core#2: a clean startup scan of the created wallet ──
     let handle = start_core(dir.to_path_buf(), connect);
-    poll_sync_phase(&handle, "asset core#2", 45);
+    wait_steady_before_ui(&handle, "asset core#2");
     let (app, appvm) = fresh_app(&handle, Screen::Home);
     let pump = Pumped::start(&handle);
+    // The persistent harness chain grows across runs. Once its tip passes
+    // the 720-block hidden-tx catch-up window, core#2's startup scan emits
+    // the one-shot catch-up WARNING a few steady rounds AFTER the sync
+    // already reports steady (gap = tip − wallet floor > 720). It lands in
+    // the VM's toast queue; once on screen it would OVERWRITE the confirm's
+    // "Sent <txid>" toast, which the send flow shows directly (outside the
+    // queue — send.rs `finish_confirm`). Drain any such toast before
+    // starting the flow so the confirm's toast is uncontended (Escape
+    // dismisses a shown toast — priority 1, no back-stack pop yet here).
+    // While tip ≤ 720 the gap can't exceed the window, so no warning comes
+    // and the drain is skipped.
+    if snapshot_once(&handle).tip_height > 720 {
+        let drain_end = Instant::now() + Duration::from_secs(25);
+        let mut seen_toast = false;
+        let mut quiet_since = Instant::now();
+        loop {
+            pump.pass(&app, &appvm, None);
+            if app.get_toast_visible() {
+                seen_toast = true;
+                quiet_since = Instant::now();
+                appvm.lock().expect("vm lock").escape();
+            }
+            if seen_toast && quiet_since.elapsed() >= Duration::from_secs(5) {
+                break; // the one-shot warning is out
+            }
+            if Instant::now() >= drain_end {
+                break; // none came
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     // The production bootstrap reads gui.toml and tells the VMs the chain
     // (main.rs: `set_gui_settings(cfg.network, …)`): the asset send form
     // validates its address against the chain's params — without this the
@@ -1235,16 +1249,17 @@ fn asset_phase(dir: &Path) {
         "Verified",
         "the detail shows the verified status"
     );
-    // The REAL-Core preview pipeline must reach a TERMINAL state. Regtest
-    // lands at "failed" (the foreign creating tx is never in the wallet
-    // ledger — spec 06 — so `asset_reference_hash` errors before the CID
-    // parse); a self-created asset would end at "no-preview". Either way:
-    // never "loading", never "consent" (see the file header; the consent
-    // path is headless-tested).
+    // The REAL-Core preview pipeline must reach a TERMINAL state. P5-A4-F1:
+    // the reference hash now comes from the seeded VERIFIED metadata row,
+    // which carries the regtest asset's EMPTY referenceHash (regtest
+    // NewAssets carry none — mainnet-ro covers a real CID, P4F-5): the CID
+    // parse refuses it, so the terminal state is "no-preview". Never
+    // "loading", never "consent" (see the file header; the consent path
+    // is headless-tested).
     let state = wait_preview_terminal(&app, &appvm, &pump, Duration::from_secs(60));
-    assert!(
-        state != "loading" && state != "consent",
-        "a terminal preview state, got {state:?}"
+    assert_eq!(
+        state, "no-preview",
+        "the empty referenceHash is not a CID: the terminal state is \"no-preview\""
     );
 
     // ── send the asset back: form → sheet → confirm ──
@@ -1298,11 +1313,28 @@ fn asset_phase(dir: &Path) {
         Screen::Home.discriminant(),
         "confirm navigates home"
     );
-    assert_eq!(
-        app.get_toast_message(),
-        format!("Sent {txid}"),
-        "the toast carries the txid"
-    );
+    // The confirm's "Sent <txid>" toast is shown directly by the send flow
+    // (send.rs `finish_confirm`), outside the VM's toast queue — so a stray
+    // queued toast landing while it is on screen overwrites it. The scan's
+    // one-shot catch-up warning (drained above) is the only such source in
+    // this flow; if one still appears, dismiss it (Escape, priority 1) and
+    // keep pumping until the "Sent" one is on screen.
+    let want = format!("Sent {txid}");
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        pump.pass(&app, &appvm, None);
+        let msg = app.get_toast_message();
+        if msg == want {
+            break;
+        }
+        if app.get_toast_visible() && !msg.is_empty() {
+            appvm.lock().expect("vm lock").escape();
+        }
+        if Instant::now() >= end {
+            panic!("the toast never showed {want:?} (last: {msg:?})");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     mark(&format!("asset send-back confirmed: {txid}"));
 
     // The harness sees it (node0's mempool) — the wallet's P2P broadcast

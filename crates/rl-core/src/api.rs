@@ -19,10 +19,8 @@ pub use rl_services::{FiatPrice, IpfsPreviews, PreviewImage, ServicesSettings, U
 
 use rl_primitives::address::Address;
 use rl_primitives::block::BlockHash;
-use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::network::Chain;
-use rl_primitives::tx::{AssetMeta, AssetTransfer, RawTx, Txid};
-use rusqlite::{OptionalExtension, params};
+use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
 use zeroize::Zeroizing;
 
 /// A secret value crossing the API (passwords, passphrases).
@@ -1204,40 +1202,34 @@ impl Core {
         })
     }
 
-    /// The creating tx's `referenceHash` (CNewAssetTx head, spec 06):
-    /// `asset_id` is the create txid, its ledger `raw` row carries the
-    /// payload — the varstring right after [`AssetMeta`]'s head fields
-    /// (`nVersion name updatable unique maxMintCount decimalPoint`).
+    /// The `referenceHash` of the asset's **verified** metadata (P5-A4-F1,
+    /// spec 06): the resolver's ladder stores the proven NewAsset payload —
+    /// including its `referenceHash` — in the wallet database, and it runs
+    /// for every held asset, so an asset this wallet RECEIVED gets a
+    /// preview too (per spec 06 the ledger holds the creating tx only for
+    /// assets this wallet created, which made the old ledger decode fail
+    /// for any received asset). Only a `Verified` row counts — a CID from
+    /// unverified (or missing) metadata is never fetched. A verified row
+    /// whose hash is empty (regtest NewAssets carry none) returns `""`:
+    /// the existing `NotACid` path in [`Core::asset_preview`], no new
+    /// error.
     fn asset_reference_hash(&self, asset_id: &str) -> Result<String, CoreError> {
-        let txid = Txid::from_display_hex(asset_id)
+        let _ = Txid::from_display_hex(asset_id)
             .map_err(|e| CoreError::Other(format!("not a txid: {e}")))?;
         crate::core::with_runtime(|rt| {
-            let ledger = crate::queries::open_ledger(rt)?;
-            let conn = ledger.db().conn();
-            let raw: Option<Vec<u8>> = conn
-                .prepare("SELECT raw FROM transactions WHERE txid = ?1")
-                .map_err(|e| CoreError::Io(e.to_string()))?
-                .query_row(params![txid.as_bytes()], |r| r.get(0))
-                .optional()
+            let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+            let row = crate::asset_meta::cache_get(db.conn(), asset_id)
                 .map_err(|e| CoreError::Io(e.to_string()))?;
-            let raw = raw.ok_or_else(|| {
-                CoreError::Other(format!("no asset creation tx in the ledger for {asset_id}"))
-            })?;
-            let tx = RawTx::decode(&mut Decoder::new(&raw))
-                .map_err(|e| CoreError::Other(format!("tx {asset_id}: undecodable raw: {e}")))?;
-            if tx.tx_type != 8 {
-                return Err(CoreError::Other(format!(
-                    "tx {asset_id} is not an asset creation tx (type 8)"
-                )));
+            match row {
+                Some(meta) if meta.source == crate::asset_meta::MetaSource::Verified => {
+                    Ok(meta.reference_hash.unwrap_or_default())
+                }
+                // No row at all, or a rung weaker than proven: the
+                // existing no-preview path (no new CoreError variant).
+                _ => Err(CoreError::Other(format!(
+                    "no verified asset metadata for {asset_id}"
+                ))),
             }
-            let mut d = Decoder::new(&tx.extra_payload);
-            AssetMeta::decode(&mut d)
-                .map_err(|e| CoreError::Other(format!("tx {asset_id}: bad asset payload: {e}")))?;
-            let bytes = d.var_bytes().map_err(|e| {
-                CoreError::Other(format!("tx {asset_id}: truncated referenceHash: {e}"))
-            })?;
-            String::from_utf8(bytes)
-                .map_err(|_| CoreError::Other(format!("tx {asset_id}: referenceHash is not UTF-8")))
         })
     }
 }
@@ -1245,8 +1237,10 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asset_meta::{CachedMeta, MetaSource, cache_upsert};
     use rl_primitives::hash::Hash256;
     use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+    use rl_store::WalletDb;
     use rl_wallet::ledger::{Ledger, LedgerEvent};
     use std::path::{Path, PathBuf};
 
@@ -1646,7 +1640,11 @@ mod tests {
 
         /// A started core with a wallet holding one asset whose creating
         /// tx carries `reference_hash`; returns (core, dir, asset_id) —
-        /// the id is the create txid in display form (spec 06).
+        /// the id is the create txid in display form (spec 06). The ledger
+        /// feed models an own-created asset's ledger row; P5-A4-F1 reads
+        /// the resolver's `Verified` metadata row instead — the fixture
+        /// writes it too (rung 2 writes one for every proven asset, own-
+        /// created included).
         async fn preview_core(
             mock: &Mock,
             tag: &str,
@@ -1656,7 +1654,49 @@ mod tests {
             let (core, addr) = test_core(&dir, endpoints(mock)).await;
             let tx = synthetic_asset_create(&addr, reference_hash);
             feed_asset_create(&dir, &tx);
-            (core, dir, tx.txid().to_display_hex())
+            let id = tx.txid().to_display_hex();
+            meta_row(&dir, &id, reference_hash, MetaSource::Verified);
+            (core, dir, id)
+        }
+
+        /// Insert the resolver's cached metadata row (the `asset_meta`
+        /// table — the rung-1 store `Core::asset_reference_hash` reads)
+        /// for `asset_id` at `source`, carrying `reference_hash` (an empty
+        /// string stores as "no hash", like the ladder does).
+        fn meta_row(dir: &Path, asset_id: &str, reference_hash: &str, source: MetaSource) {
+            let db = WalletDb::open(ledger_path(dir)).unwrap_or_else(|e| panic!("open db: {e}"));
+            cache_upsert(
+                db.conn(),
+                &CachedMeta {
+                    asset_id: asset_id.into(),
+                    name: "A".into(),
+                    decimals: Some(0),
+                    unique: false,
+                    reference_hash: (!reference_hash.is_empty()).then_some(reference_hash.into()),
+                    source,
+                },
+            )
+            .unwrap_or_else(|e| panic!("cache_upsert: {e}"));
+        }
+
+        /// P5-A4-F1: a started core whose wallet has NO creating tx in the
+        /// ledger (a RECEIVED asset — spec 06 keeps that only for own-
+        /// created ones) but a metadata row at `source` carrying
+        /// `reference_hash`. Same shape as `preview_core` minus the
+        /// ledger feed.
+        async fn preview_meta_only(
+            mock: &Mock,
+            tag: &str,
+            reference_hash: &str,
+            source: MetaSource,
+        ) -> (Core, PathBuf, String) {
+            let dir = fresh_dir(tag);
+            let (core, addr) = test_core(&dir, endpoints(mock)).await;
+            let id = synthetic_asset_create(&addr, reference_hash)
+                .txid()
+                .to_display_hex();
+            meta_row(&dir, &id, reference_hash, source);
+            (core, dir, id)
         }
 
         /// Previews on + the gateway pointed at the mock (read-modify-write
@@ -1778,6 +1818,78 @@ mod tests {
                 .expect_err("a non-CID referenceHash must fail");
             assert!(
                 matches!(&e, CoreError::NotACid(h) if h == "not-a-cid"),
+                "unexpected error: {e:?}"
+            );
+            core.shutdown().await;
+        }
+
+        // P5-A4-F1: the reference hash comes from the VERIFIED metadata
+        // row, not the ledger — a received asset (no creating tx in the
+        // ledger, spec 06) previews as well as an own-created one.
+        #[tokio::test]
+        async fn preview_verified_metadata_without_a_ledger_create_allows_consent() {
+            // Default `ipfs_previews` is `ask`. RED on pre-F1 main: the
+            // ledger decode had no creating tx for this asset and errored
+            // before the consent check.
+            let mock = mock_server(vec![(
+                format!("/{CARD_CID}"),
+                200,
+                png_bytes(640, 480),
+                None,
+            )]);
+            let (core, _dir, asset_id) =
+                preview_meta_only(&mock, "metaverified", CARD_CID, MetaSource::Verified).await;
+            let r = core.asset_preview(&asset_id).await.expect("asset_preview");
+            assert_eq!(r, PreviewResult::NeedsConsent);
+            assert_eq!(
+                mock.hits(&format!("/{CARD_CID}")),
+                0,
+                "ask mode must not fetch before consent"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_unverified_metadata_gives_no_preview_and_fetches_nothing() {
+            // Previews ON + gateway pointed at the mock: a CID carried by
+            // an UNVERIFIED row must not be fetched — the existing
+            // no-preview path, no new error variant.
+            let mock = mock_server(vec![(
+                format!("/{CARD_CID}"),
+                200,
+                png_bytes(640, 480),
+                None,
+            )]);
+            let (core, _dir, asset_id) =
+                preview_meta_only(&mock, "metaunverified", CARD_CID, MetaSource::Unverified).await;
+            enable_previews(&core, &mock).await;
+            let e = core
+                .asset_preview(&asset_id)
+                .await
+                .expect_err("an unverified row must give no preview");
+            assert!(matches!(&e, CoreError::Other(_)), "unexpected error: {e:?}");
+            assert_eq!(
+                mock.hits(&format!("/{CARD_CID}")),
+                0,
+                "a CID from unverified metadata is never fetched"
+            );
+            core.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn preview_verified_metadata_with_an_empty_hash_is_not_a_cid() {
+            // Regtest NewAssets carry an empty referenceHash: the verified
+            // row yields "", the CID parse refuses it — the existing
+            // `NotACid` path (the screen's "No preview").
+            let mock = mock_server(Vec::new());
+            let (core, _dir, asset_id) =
+                preview_meta_only(&mock, "metaempty", "", MetaSource::Verified).await;
+            let e = core
+                .asset_preview(&asset_id)
+                .await
+                .expect_err("an empty referenceHash is not a CID");
+            assert!(
+                matches!(&e, CoreError::NotACid(h) if h.is_empty()),
                 "unexpected error: {e:?}"
             );
             core.shutdown().await;
