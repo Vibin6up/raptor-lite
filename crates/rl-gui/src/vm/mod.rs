@@ -24,7 +24,6 @@ pub mod onboarding_services;
 pub mod receive;
 pub mod router;
 pub mod send;
-pub mod send_review;
 pub mod send_review_future;
 pub mod settings;
 pub mod settings_network;
@@ -32,12 +31,14 @@ pub mod settings_security;
 pub mod tx_detail;
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::rc::Rc;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
-    AssetBalance, CoreError, CoreWarning, FutureLock, SecretString, TxDetail, TxSummary,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings, TxDetail,
+    TxSummary, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, Txid};
 use slint::ComponentHandle;
@@ -51,8 +52,10 @@ use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
 use crate::{
     Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App, AutoLock,
-    Futures as FuturesGlobal, Home as HomeGlobal, Lock as LockGlobal, Receive as ReceiveGlobal,
-    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Futures as FuturesGlobal, Home as HomeGlobal, Lock as LockGlobal,
+    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -183,12 +186,29 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 }
 
 /// A result from a `Core` call the VM fired; applied by [`AppVm::pump_results`].
-#[derive(Debug)]
 pub enum VmResult {
     /// The outcome of a `Core::unlock` attempt (the lock screen).
     Unlock(Result<(), CoreError>),
     /// `Core::lock` finished (auto-lock or a manual lock).
     Lock,
+    /// The outcome of `Core::create_wallet` (the onboarding create screen).
+    Create(Result<WalletInfo, CoreError>),
+    /// A `Core::check_words` result: the generation it belongs to + the
+    /// check outcome (the onboarding restore screen).
+    CheckWords(u32, Result<Result<(), WordError>, CoreError>),
+    /// A Fast restore's `CoreHandle::restart` finished (the restore request
+    /// waits for this before hitting `Core::restore_wallet`).
+    RestartDone(u64),
+    /// The outcome of `Core::restore_wallet` (the onboarding restore
+    /// screen).
+    Restore(Result<WalletInfo, CoreError>),
+    /// The outcome of `Core::restore_wallet` (the onboarding import screen
+    /// — WIF / xpub / dump-file source, P5-A2-3).
+    Import(Result<WalletInfo, CoreError>),
+    /// A `Core::settings` load for the services screen (P5-A2-3).
+    SettingsLoad(Result<Settings, CoreError>),
+    /// A `Core::set_settings` save from the services screen (P5-A2-3).
+    SettingsSave(Result<(), CoreError>),
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
@@ -267,6 +287,48 @@ pub struct SendRecipient {
     pub name: String,
 }
 
+impl fmt::Debug for VmResult {
+    /// Closed lane (P5-A2-1 decision 2): a successful `Create` carries the
+    /// seed words inside the `WalletInfo` — they are never printed.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unlock(res) => write!(f, "Unlock({res:?})"),
+            Self::Lock => f.write_str("Lock"),
+            Self::Create(Ok(_info)) => f.write_str("Create(Ok(WalletInfo{redacted}))"),
+            Self::Create(Err(e)) => write!(f, "Create(Err({e:?}))"),
+            Self::CheckWords(_, res) => write!(f, "CheckWords({res:?})"),
+            Self::RestartDone(_) => f.write_str("RestartDone"),
+            Self::Restore(Ok(_info)) => f.write_str("Restore(Ok(WalletInfo{redacted}))"),
+            Self::Restore(Err(e)) => write!(f, "Restore(Err({e:?}))"),
+            Self::Import(Ok(_info)) => f.write_str("Import(Ok(WalletInfo{redacted}))"),
+            Self::Import(Err(e)) => write!(f, "Import(Err({e:?}))"),
+            Self::SettingsLoad(res) => write!(f, "SettingsLoad({res:?})"),
+            Self::SettingsSave(res) => write!(f, "SettingsSave({res:?})"),
+            Self::ActivityPage { asset_id, rows } => write!(
+                f,
+                "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
+                rows.len()
+            ),
+            Self::ActivityAux { futures, assets } => write!(
+                f,
+                "ActivityAux {{ futures: {}, assets: {} }}",
+                futures.len(),
+                assets.len()
+            ),
+            Self::ActivityError => f.write_str("ActivityError"),
+            Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
+            Self::Futures { locks, tip, nets } => write!(
+                f,
+                "Futures {{ locks: {}, tip: {}, nets: {} }}",
+                locks.len(),
+                tip,
+                nets.len()
+            ),
+            Self::FuturesError => f.write_str("FuturesError"),
+        }
+    }
+}
+
 /// The app view model (P5-A1-2 decisions 1–3): the router stack, the toast
 /// queue and the lock/auto-lock state. Everything here runs on the Slint
 /// thread; `Core` calls go through [`CoreHandle`] (P5-A1-1) and their results
@@ -276,6 +338,24 @@ pub struct AppVm {
     router: router::RouterVm,
     toasts: ToastQueue,
     lock: lock::LockVm,
+    /// The onboarding create flow (P5-A2-1: name+password → words → verify).
+    onboarding_create: onboarding_create::OnboardingCreateVm,
+    /// The onboarding restore flow (P5-A2-2: words/passphrase, birthday,
+    /// Private vs Fast, cancel).
+    onboarding_restore: onboarding_restore::OnboardingRestoreVm,
+    /// The onboarding import flow (P5-A2-3: dump file / WIF / xpub source).
+    onboarding_import: onboarding_import::OnboardingImportVm,
+    /// The onboarding outbound-services screen (P5-A2-3: PLAN §6.10
+    /// toggles; comes after create/restore/import).
+    onboarding_services: onboarding_services::OnboardingServicesVm,
+    /// The startup `CoreConfig` (main hands it over): the base for a Fast
+    /// restore restart — Electrum on + the gui.toml servers (decision 2).
+    base_config: Option<CoreConfig>,
+    /// A Fast restore waiting for its restart to land: `(seq, request)`.
+    /// `None` once the restore itself is fired (or the restart failed).
+    pending_restore: Option<(u64, onboarding_restore::RestoreRequest)>,
+    /// Monotonic restore sequence (stale `RestartDone`s are dropped).
+    restore_seq: u64,
     /// The home screen state (P5-B1-1): balances, sync pill, recent rows.
     home: home::HomeVm,
     /// The activity screen state (P5-B1-2): the paged history list, filters,
@@ -337,6 +417,13 @@ impl AppVm {
             router: router::RouterVm::start(initial),
             toasts: ToastQueue::new(),
             lock: lock::LockVm::new(),
+            onboarding_create: onboarding_create::OnboardingCreateVm::new(),
+            onboarding_restore: onboarding_restore::OnboardingRestoreVm::new(),
+            onboarding_import: onboarding_import::OnboardingImportVm::new(),
+            onboarding_services: onboarding_services::OnboardingServicesVm::new(),
+            base_config: None,
+            pending_restore: None,
+            restore_seq: 0,
             home: home::HomeVm::new(),
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
@@ -400,6 +487,19 @@ impl AppVm {
         if self.router.current() == Screen::Lock {
             return;
         }
+        // The onboarding create screen owns its own back behaviour (P5-A2-1
+        // decision 1): before the words are shown a back pops normally; after,
+        // an ask-before-leaving shows first (Escape on the ask stays).
+        if self.router.current() == Screen::OnboardingCreate {
+            match self.onboarding_create.escape_request() {
+                onboarding_create::EscapeOutcome::GoBack => {}
+                onboarding_create::EscapeOutcome::AskToLeave
+                | onboarding_create::EscapeOutcome::Stay => {
+                    self.sync_all();
+                    return;
+                }
+            }
+        }
         if self.router.can_go_back() {
             let _ = self.router.go_back();
             self.sync_all();
@@ -436,6 +536,14 @@ impl AppVm {
     pub fn handle_flush(&mut self, flush: &UiFlush) {
         for w in &flush.warnings {
             self.push_toast(warning_toast(w));
+        }
+        // The restore screen's progress line (PLAN §7.2 decision 2): a
+        // `Sync` event drives "Restoring… <phase>" while a restore runs.
+        // The import screen rides the same line ("Importing… <phase>");
+        // each VM ignores the phase outside its own in-flight step.
+        if let Some(sync) = &flush.sync {
+            self.onboarding_restore.sync_phase(sync.phase);
+            self.onboarding_import.sync_phase(sync.phase);
         }
         if !flush.is_empty() {
             self.home.apply_flush(flush);
@@ -517,11 +625,386 @@ impl AppVm {
         }
     }
 
+    /// The "Create wallet" button fired: validate the name + password pair,
+    /// run `Core::create_wallet` (decision 2: the typed password is the VM's
+    /// `SecretString` for the flight) and land the result in
+    /// [`AppVm::pump_results`].
+    pub fn request_create(&mut self) {
+        self.note_activity();
+        let o = self.app.global::<OnboardingGlobal>();
+        let name = o.get_name().to_string();
+        let password = o.get_password().to_string();
+        let confirm = o.get_confirm_password().to_string();
+        if !self
+            .onboarding_create
+            .begin_create(&name, &password, &confirm)
+        {
+            // Invalid input (empty / weak / mismatched): the VM carries the
+            // field errors; the typed values stay so the user can fix them.
+            self.sync_all();
+            return;
+        }
+        // The call is in flight: the typed password clears from the fields
+        // (decision 2 — the VM's SecretString holds it for the flight).
+        o.set_password(SharedString::new());
+        o.set_confirm_password(SharedString::new());
+        self.sync_all();
+        let tx = self.results_tx.clone();
+        let password_secret = SecretString::new(password);
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| {
+                        rt.block_on(core.create_wallet(rl_core::api::CreateWallet {
+                            name,
+                            password: password_secret,
+                            passphrase: None,
+                        }))
+                    },
+                    move |res| {
+                        let _ = tx.send(VmResult::Create(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::Create(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// The startup config handed over by main: the base for a Fast restore
+    /// restart (P5-A2-2 decision 2 — Electrum on, gui.toml servers).
+    pub fn set_base_config(&mut self, cfg: CoreConfig) {
+        self.base_config = Some(cfg);
+    }
+
+    /// The Fast-restart config: the startup config with the Electrum fast
+    /// path on ("Fast" is the verified-Electrum fast restore, PLAN §7.2;
+    /// the server list rides along with the base, from gui.toml).
+    #[must_use]
+    pub fn fast_restore_config(base: &CoreConfig) -> CoreConfig {
+        let mut cfg = base.clone();
+        cfg.electrum_enabled = true;
+        cfg
+    }
+
+    /// The words field was edited (wire): the VM mirrors the text
+    /// (closed lane: `SecretString`) and, once the phrase holds exactly the
+    /// selected count, a `Core::check_words` is fired — the only word
+    /// oracle (PLAN §7.2 decision 1).
+    pub fn words_edited(&mut self, text: &str) {
+        self.note_activity();
+        self.onboarding_restore.words_edited(text);
+        self.fire_check();
+    }
+
+    /// The 12/24 toggle fired: re-evaluate the counter, then a check when
+    /// the phrase is complete at the new count.
+    pub fn word_count_selected(&mut self, n: i32) {
+        self.note_activity();
+        self.onboarding_restore.word_count_selected(n);
+        self.fire_check();
+    }
+
+    /// A birthday month was picked (0 = "I don't know").
+    pub fn birthday_selected(&mut self, sel: i32) {
+        self.note_activity();
+        self.onboarding_restore.birthday_selected(sel);
+        self.sync_all();
+    }
+
+    /// The Private/Fast toggle fired (0 = Private, 1 = Fast).
+    pub fn mode_selected(&mut self, m: i32) {
+        self.note_activity();
+        self.onboarding_restore.mode_selected(m);
+        self.sync_all();
+    }
+
+    /// Fire a `Core::check_words` when the VM says the phrase is ready; the
+    /// result lands in [`AppVm::pump_results`] tagged with its generation.
+    fn fire_check(&mut self) {
+        let Some(check_gen) = self.onboarding_restore.begin_check() else {
+            self.sync_all();
+            return;
+        };
+        let words = self.onboarding_restore.words_snapshot();
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.check_words(&words)),
+                    move |res| {
+                        let _ = tx.send(VmResult::CheckWords(check_gen, res));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::CheckWords(check_gen, Err(CoreError::NotStarted)));
+            }
+        }
+        self.sync_all();
+    }
+
+    /// The "Restore wallet" button fired (or Return on the form): validate
+    /// the form through the VM, then — Private keeps the running Core and
+    /// restores in place; Fast restarts the Core first (Electrum on + the
+    /// gui.toml servers) and restores once the restart lands (decision 2).
+    pub fn request_restore(&mut self) {
+        self.note_activity();
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let name = o.get_name().to_string();
+        let password = o.get_password().to_string();
+        let confirm = o.get_confirm_password().to_string();
+        let passphrase = o.get_passphrase().to_string();
+        let Some(req) =
+            self.onboarding_restore
+                .begin_restore(&name, &password, &confirm, &passphrase)
+        else {
+            // Invalid input: the field errors show; the typed values stay
+            // so the user can fix them.
+            self.sync_all();
+            return;
+        };
+        // In flight: the password fields clear (the VM's SecretStrings hold
+        // them for the flight — P5-A2-1 decision 2). The words and
+        // passphrase stay on the (now hidden) form and clear on the
+        // result.
+        o.set_password(SharedString::new());
+        o.set_confirm_password(SharedString::new());
+        let fast = req.fast;
+        self.sync_all();
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                if fast {
+                    let Some(base) = self.base_config.clone() else {
+                        // No startup config (only possible outside main):
+                        // degrade to a Private restore of the running Core.
+                        tracing::warn!("restore: no base config — using Private");
+                        let wallet = req.into_wallet();
+                        h.call(
+                            move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                            move |res| {
+                                let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                            },
+                        );
+                        return;
+                    };
+                    self.restore_seq += 1;
+                    let seq = self.restore_seq;
+                    self.pending_restore = Some((seq, req));
+                    let cfg = Self::fast_restore_config(&base);
+                    h.restart(cfg, move |res| match res {
+                        Ok(()) => {
+                            let _ = tx.send(VmResult::RestartDone(seq));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(VmResult::Restore(Err(e)));
+                        }
+                    });
+                } else {
+                    let wallet = req.into_wallet();
+                    h.call(
+                        move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                        move |res| {
+                            let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                        },
+                    );
+                }
+            }
+            None => {
+                let _ = tx.send(VmResult::Restore(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// The "Cancel" button fired while restoring (decision 2): the scan
+    /// stops through the driver's stop flag (P5-A0-3) and the form comes
+    /// back — everything typed stays.
+    pub fn cancel_restore(&mut self) {
+        self.note_activity();
+        if self.onboarding_restore.cancel_restore() {
+            if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            self.sync_all();
+        }
+    }
+
+    /// The "Import wallet" button fired (or Return on the form): validate
+    /// through the VM, then `Core::restore_wallet` with the picked source
+    /// (dump file / WIF / xpub — P5-A2-3 decision 1). Same call as the
+    /// restore screen; no Fast restart (v0 import has no mode choice — the
+    /// wallet imports in place, full history).
+    pub fn request_import(&mut self) {
+        self.note_activity();
+        let o = self.app.global::<OnboardingImportGlobal>();
+        let name = o.get_name().to_string();
+        let password = o.get_password().to_string();
+        let confirm = o.get_confirm_password().to_string();
+        let dump_path = o.get_dump_path().to_string();
+        let wif = o.get_wif().to_string();
+        let xpub = o.get_xpub().to_string();
+        let Some(req) = self
+            .onboarding_import
+            .begin_import(&name, &password, &confirm, &dump_path, &wif, &xpub)
+        else {
+            // Invalid input: the field errors show; the typed values stay
+            // so the user can fix them.
+            self.sync_all();
+            return;
+        };
+        // In flight: the password fields clear (the VM's SecretStrings hold
+        // them for the flight — P5-A2-1 decision 2). The source fields clear
+        // on the result.
+        o.set_password(SharedString::new());
+        o.set_confirm_password(SharedString::new());
+        self.sync_all();
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                let wallet = req.into_wallet();
+                h.call(
+                    move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                    move |res| {
+                        let _ = tx.send(VmResult::Import(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::Import(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// The "Cancel" button fired while importing: the scan stops through
+    /// the driver's stop flag (P5-A0-3) and the form comes back — everything
+    /// typed stays.
+    pub fn cancel_import(&mut self) {
+        self.note_activity();
+        if self.onboarding_import.cancel_import() {
+            if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            self.sync_all();
+        }
+    }
+
+    /// The import flow finished (success): the route goes to the SERVICES
+    /// screen (P5-A2-3 decision 2 — services comes after create/restore/
+    /// import; before a wallet exists `set_settings` returns `NoWallet`,
+    /// Fable 046). The imported wallet is already unlocked in Core: mirror
+    /// it in the lock VM (same shape as the create/restore flow's end).
+    pub fn finish_import(&mut self) {
+        let _ = self.lock.apply_unlock(Ok(()));
+        self.router.navigate(Screen::OnboardingServices);
+    }
+
+    /// Auto-load the wallet's settings while the services screen is shown
+    /// (P5-A2-3 decision 2): fired from every pump until the load lands, so
+    /// a wallet that arrives later (e.g. imported while the app is open)
+    /// lights the screen up without a reload click. Before any wallet
+    /// exists the load fails with `NoWallet` (Fable 046) and the retry
+    /// continues (a local store read — cheap).
+    pub fn autoload_services(&mut self) {
+        if self.router.current() != Screen::OnboardingServices {
+            return;
+        }
+        if !self.onboarding_services.begin_load() {
+            return;
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.settings()),
+                    move |res| {
+                        let _ = tx.send(VmResult::SettingsLoad(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::SettingsLoad(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// The "Done" button fired on the services screen (or Return): if a
+    /// save already landed, route Home; otherwise fire the
+    /// `Core::set_settings` save (the result routes Home when it lands —
+    /// `pump_results`).
+    pub fn request_services_done(&mut self) {
+        self.note_activity();
+        if self.onboarding_services.saved() {
+            self.finish_services();
+            self.sync_all();
+            return;
+        }
+        let Some(payload) = self.onboarding_services.begin_save() else {
+            // Nothing to save (no wallet loaded yet): the error line shows
+            // (Fable 046), the toggles keep their values.
+            self.sync_all();
+            return;
+        };
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.set_settings(payload)),
+                    move |res| {
+                        let _ = tx.send(VmResult::SettingsSave(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::SettingsSave(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// The services screen finished (the save landed): the route goes Home
+    /// (onboarding done; the wallet stays unlocked — it was unlocked by
+    /// the flow that created it).
+    pub fn finish_services(&mut self) {
+        self.router.navigate(Screen::Home);
+    }
+
+    /// The restore flow finished (success): the route goes Home and the
+    /// restored wallet counts as unlocked (already unlocked in Core — the
+    /// same shape as the create flow's end).
+    pub fn finish_restore(&mut self) {
+        // The restored wallet is already unlocked in Core: mirror it in the
+        // lock VM (its only public transition is the unlock result shape).
+        let _ = self.lock.apply_unlock(Ok(()));
+        self.router.navigate(Screen::Home);
+    }
+
+    /// The onboarding create flow finished (verify complete): the route goes
+    /// Home (decision 1), the created wallet counts as unlocked (so auto-lock
+    /// watches it) and the create VM resets — every secret field clears
+    /// (decision 2).
+    pub fn finish_onboarding(&mut self) {
+        self.onboarding_create.confirm_leave();
+        // The created wallet is already unlocked in Core: mirror it in the
+        // lock VM (its only public transition is the unlock result shape).
+        let _ = self.lock.apply_unlock(Ok(()));
+        self.router.navigate(Screen::Home);
+    }
+
     /// Apply the pending `Core` results (drained; returns whether anything
     /// was applied). The real app calls it from the 200 ms tick
     /// ([`AppVm::on_auto_lock_tick`]); tests call it directly.
     #[must_use]
     pub fn pump_results(&mut self) -> bool {
+        // The services screen auto-loads its settings (Fable 046 — retrying
+        // while it is shown, so a wallet that arrives later lights it up).
+        self.autoload_services();
         let mut any = false;
         while let Ok(r) = self.results_rx.try_recv() {
             any = true;
@@ -547,6 +1030,102 @@ impl AppVm {
                 VmResult::Lock => {
                     self.lock.apply_lock();
                     self.show_lock();
+                }
+                VmResult::Create(res) => {
+                    // The call returned: the typed password/confirm clear in
+                    // BOTH outcomes (decision 2; the VM's SecretString clears
+                    // inside apply_create).
+                    let o = self.app.global::<OnboardingGlobal>();
+                    o.set_password(SharedString::new());
+                    o.set_confirm_password(SharedString::new());
+                    let _ = self.onboarding_create.apply_create(res);
+                }
+                VmResult::CheckWords(check_gen, res) => {
+                    match res {
+                        Ok(inner) => {
+                            self.onboarding_restore.apply_check_words(check_gen, inner);
+                        }
+                        // Command-thread failure: leave the phrase
+                        // unchecked (the counter keeps "checking…"); the
+                        // next edit re-checks.
+                        Err(e) => {
+                            tracing::error!("check_words transport: {e:?}");
+                            self.onboarding_restore.abort_check(check_gen);
+                        }
+                    }
+                }
+                VmResult::RestartDone(seq) => {
+                    // The Fast restart landed: fire the restore itself —
+                    // unless a newer request (or a cancel) superseded it.
+                    let Some((pseq, req)) = self.pending_restore.take() else {
+                        continue;
+                    };
+                    if pseq != seq || !self.onboarding_restore.restore_in_flight() {
+                        continue;
+                    }
+                    let tx = self.results_tx.clone();
+                    match &self.handle {
+                        Some(h) => {
+                            let h = h.clone();
+                            let wallet = req.into_wallet();
+                            h.call(
+                                move |core, rt| rt.block_on(core.restore_wallet(wallet)),
+                                move |res| {
+                                    let _ = tx.send(VmResult::Restore(flatten_result(res)));
+                                },
+                            );
+                        }
+                        None => {
+                            let _ = tx.send(VmResult::Restore(Err(CoreError::NotStarted)));
+                        }
+                    }
+                }
+                VmResult::Restore(res) => {
+                    // A restart failure leaves the request pending; take it
+                    // either way so its SecretStrings drop.
+                    self.pending_restore = None;
+                    // The typed password/confirm clear in BOTH outcomes (the
+                    // VM's SecretStrings clear inside apply_restore); on
+                    // success the words and passphrase fields clear too —
+                    // the form is going Home and its values would otherwise
+                    // linger in the global.
+                    let o = self.app.global::<OnboardingRestoreGlobal>();
+                    o.set_password(SharedString::new());
+                    o.set_confirm_password(SharedString::new());
+                    let ok = self.onboarding_restore.apply_restore(res);
+                    if ok {
+                        o.set_words(SharedString::new());
+                        o.set_passphrase(SharedString::new());
+                        self.finish_restore();
+                    }
+                }
+                VmResult::Import(res) => {
+                    // The typed password/confirm clear in BOTH outcomes (the
+                    // VM's SecretString clears inside apply_import); on
+                    // success the source fields clear too — the WIF is a
+                    // private key (closed lane) and the form is moving to
+                    // services, where the values would only linger.
+                    let o = self.app.global::<OnboardingImportGlobal>();
+                    o.set_password(SharedString::new());
+                    o.set_confirm_password(SharedString::new());
+                    let ok = self.onboarding_import.apply_import(res);
+                    if ok {
+                        o.set_dump_path(SharedString::new());
+                        o.set_wif(SharedString::new());
+                        o.set_xpub(SharedString::new());
+                        self.finish_import();
+                    }
+                }
+                VmResult::SettingsLoad(res) => {
+                    // The VM maps `NoWallet` (Fable 046) to the error line;
+                    // the next pump retries the load while the screen stays
+                    // showing.
+                    self.onboarding_services.apply_load(res);
+                }
+                VmResult::SettingsSave(res) => {
+                    if self.onboarding_services.apply_save(res) {
+                        self.finish_services();
+                    }
                 }
                 VmResult::ActivityPage { asset_id, rows } => {
                     self.apply_activity_page(asset_id, &rows);
@@ -754,6 +1333,58 @@ impl AppVm {
     #[must_use]
     pub fn unlock_in_flight(&self) -> bool {
         self.lock.unlock_in_flight()
+    }
+
+    /// The onboarding create VM (P5-A2-1; the UI test asserts its state and
+    /// Debug redaction through this).
+    #[must_use]
+    pub fn onboarding_create(&self) -> &onboarding_create::OnboardingCreateVm {
+        &self.onboarding_create
+    }
+
+    /// The onboarding create VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn onboarding_create_mut(&mut self) -> &mut onboarding_create::OnboardingCreateVm {
+        &mut self.onboarding_create
+    }
+
+    /// The onboarding restore VM (P5-A2-2; the UI test asserts its state and
+    /// Debug redaction through this).
+    #[must_use]
+    pub fn onboarding_restore(&self) -> &onboarding_restore::OnboardingRestoreVm {
+        &self.onboarding_restore
+    }
+
+    /// The onboarding restore VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn onboarding_restore_mut(&mut self) -> &mut onboarding_restore::OnboardingRestoreVm {
+        &mut self.onboarding_restore
+    }
+
+    /// The onboarding import VM (P5-A2-3; the UI test asserts its state and
+    /// Debug redaction through this).
+    #[must_use]
+    pub fn onboarding_import(&self) -> &onboarding_import::OnboardingImportVm {
+        &self.onboarding_import
+    }
+
+    /// The onboarding import VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn onboarding_import_mut(&mut self) -> &mut onboarding_import::OnboardingImportVm {
+        &mut self.onboarding_import
+    }
+
+    /// The onboarding services VM (P5-A2-3; the UI test asserts its state
+    /// through this).
+    #[must_use]
+    pub fn onboarding_services(&self) -> &onboarding_services::OnboardingServicesVm {
+        &self.onboarding_services
+    }
+
+    /// The onboarding services VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn onboarding_services_mut(&mut self) -> &mut onboarding_services::OnboardingServicesVm {
+        &mut self.onboarding_services
     }
 
     // ── Activity screen (P5-B1-2, PLAN §7.2) ──────────────────────────────────
@@ -1413,6 +2044,95 @@ impl AppVm {
         let g = self.app.global::<LockGlobal>();
         g.set_error(self.lock.error().into());
         g.set_unlock_in_flight(self.lock.unlock_in_flight());
+        // Onboarding create (P5-A2-1): step + line state. The name /
+        // password / confirm fields are the USER's input — the VM never
+        // writes them back here (it would stomp a half-typed value); they
+        // clear only through explicit paths (the create result, leave).
+        let o = self.app.global::<OnboardingGlobal>();
+        let oc = &self.onboarding_create;
+        o.set_step(oc.step().discriminant());
+        o.set_step_subtitle(oc.step_subtitle().into());
+        o.set_strength_hint(oc.strength_hint().into());
+        o.set_name_error(oc.name_error().into());
+        o.set_password_error(oc.password_error().into());
+        o.set_confirm_error(oc.confirm_error().into());
+        o.set_error(oc.error().into());
+        o.set_create_in_flight(oc.create_in_flight());
+        let words: Vec<SharedString> = oc
+            .words()
+            .into_iter()
+            .map(|w| SharedString::from(w.as_str()))
+            .collect();
+        o.set_words(slint::ModelRc::from(words.as_slice()));
+        let v = oc.verify_labels();
+        o.set_verify_labels(slint::ModelRc::from([
+            SharedString::from(v[0].as_str()),
+            SharedString::from(v[1].as_str()),
+            SharedString::from(v[2].as_str()),
+        ]));
+        o.set_wrong_slot(oc.wrong_slot().map_or(-1, |s| s as i32));
+        o.set_words_show_left(oc.words_show_left());
+        o.set_leave_ask(oc.leave_ask());
+        o.set_created(oc.created());
+        // Onboarding restore (P5-A2-2): step + line state. As with create,
+        // the name / password / confirm / words / passphrase fields are the
+        // USER's input — never written back here (stomping a half-typed
+        // value); they clear only through explicit paths (submit, the
+        // restore result).
+        let o = self.app.global::<OnboardingRestoreGlobal>();
+        let or_ = &self.onboarding_restore;
+        o.set_step(match or_.step() {
+            onboarding_restore::Step::Form => 0,
+            onboarding_restore::Step::Restoring => 1,
+            onboarding_restore::Step::Done => 2,
+        });
+        o.set_name_error(or_.name_error().into());
+        o.set_password_error(or_.password_error().into());
+        o.set_confirm_error(or_.confirm_error().into());
+        o.set_word_error(or_.word_error().into());
+        o.set_word_counter(or_.word_counter().into());
+        o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
+        o.set_birthday_sel(or_.birthday_sel());
+        let months: Vec<SharedString> = or_
+            .month_labels()
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        o.set_months(slint::ModelRc::from(months.as_slice()));
+        o.set_mode_sel(match or_.mode() {
+            onboarding_restore::Mode::Private => 0,
+            onboarding_restore::Mode::Fast => 1,
+        });
+        o.set_restore_in_flight(or_.restore_in_flight());
+        o.set_error(or_.error().into());
+        o.set_progress(or_.progress().into());
+        o.set_created(or_.created());
+        // Onboarding import (P5-A2-3): step + row state. Like restore, the
+        // name / password / confirm / source fields are user input — never
+        // written back (they would stomp typed values); the pump clears
+        // them on a successful outcome instead.
+        let o = self.app.global::<OnboardingImportGlobal>();
+        let oi = &self.onboarding_import;
+        o.set_step(oi.step().discriminant());
+        o.set_name_error(oi.name_error().into());
+        o.set_password_error(oi.password_error().into());
+        o.set_confirm_error(oi.confirm_error().into());
+        o.set_source_sel(oi.source_sel().discriminant());
+        o.set_source_error(oi.source_error().into());
+        o.set_import_in_flight(oi.import_in_flight());
+        o.set_error(oi.error().into());
+        o.set_progress(oi.progress().into());
+        o.set_created(oi.created());
+        // Onboarding services (P5-A2-3): load state + toggle rows.
+        let o = self.app.global::<OnboardingServicesGlobal>();
+        let os = &self.onboarding_services;
+        o.set_load_state(os.load_state().discriminant());
+        o.set_fiat_price(os.fiat_price());
+        o.set_update_check(os.update_check());
+        o.set_ipfs_sel(os.ipfs_sel().discriminant());
+        o.set_error(os.error().into());
+        o.set_save_in_flight(os.save_in_flight());
+        o.set_saved(os.saved());
         self.sync_toast();
         self.sync_home();
         if self.router.current() == Screen::Activity {
@@ -1493,6 +2213,167 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {
         with_vm(&v, |vm| vm.on_auto_lock_tick());
+    });
+    // Onboarding create (P5-A2-1): every action callback syncs after the VM
+    // mutates, so the globals follow in the same tick.
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_create_requested(move || {
+            with_vm(&v, |vm| vm.request_create());
+        });
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_password_edited(move |t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_create_mut().password_edited(t.as_str());
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>().on_confirm_edited(move || {
+        with_vm(&v, |vm| {
+            vm.onboarding_create_mut().confirm_edited();
+            vm.sync_all();
+        });
+    });
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>().on_wrote_down(move || {
+        with_vm(&v, |vm| {
+            vm.onboarding_create_mut().i_wrote_them_down();
+            vm.sync_all();
+        });
+    });
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_show_words_again(move || {
+            with_vm(&v, |vm| {
+                let _ = vm.onboarding_create_mut().show_words_again();
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>().on_verify_submitted(
+        move |a0: SharedString, a1: SharedString, a2: SharedString| {
+            with_vm(&v, |vm| {
+                let done = vm.onboarding_create_mut().submit_verify(&[
+                    a0.to_string(),
+                    a1.to_string(),
+                    a2.to_string(),
+                ]);
+                if done {
+                    // Verify complete: Home, unlocked, secrets cleared
+                    // (decision 1).
+                    vm.finish_onboarding();
+                }
+                vm.sync_all();
+            });
+        },
+    );
+
+    // Onboarding restore (P5-A2-2): the form actions. Each callback syncs
+    // after the VM mutates, so the globals follow in the same tick.
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_words_edited(move |t: SharedString| {
+            with_vm(&v, |vm| vm.words_edited(t.as_str()));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_count_selected(move |n: i32| {
+            with_vm(&v, |vm| vm.word_count_selected(n));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_birthday_selected(move |sel: i32| {
+            with_vm(&v, |vm| vm.birthday_selected(sel));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_mode_selected(move |m: i32| {
+            with_vm(&v, |vm| vm.mode_selected(m));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_restore_requested(move || {
+            with_vm(&v, |vm| vm.request_restore());
+        });
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>()
+        .on_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_restore());
+        });
+
+    // Onboarding import (P5-A2-3): the form actions.
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_source_selected(move |n: i32| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().source_selected(n);
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_import_requested(move || {
+            with_vm(&v, |vm| vm.request_import());
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_import());
+        });
+
+    // Onboarding services (P5-A2-3): the toggle actions (each one re-fires
+    // a save when a wallet is loaded — see OnboardingServicesVm).
+    let v = vm.clone();
+    app.global::<OnboardingServicesGlobal>()
+        .on_fiat_price_changed(move |checked: bool| {
+            with_vm(&v, |vm| {
+                vm.onboarding_services_mut().set_fiat_price(checked);
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingServicesGlobal>()
+        .on_update_check_changed(move |checked: bool| {
+            with_vm(&v, |vm| {
+                vm.onboarding_services_mut().set_update_check(checked);
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingServicesGlobal>()
+        .on_ipfs_selected(move |n: i32| {
+            with_vm(&v, |vm| {
+                vm.onboarding_services_mut().set_ipfs(n);
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingServicesGlobal>()
+        .on_done_requested(move || {
+            with_vm(&v, |vm| vm.request_services_done());
+        });
+
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>()
+        .on_dismiss_leave_ask(move || {
+            with_vm(&v, |vm| {
+                vm.onboarding_create_mut().dismiss_leave_ask();
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingGlobal>().on_confirm_leave(move || {
+        with_vm(&v, |vm| {
+            vm.onboarding_create_mut().confirm_leave();
+            // Leaving confirmed: pop the screen when the router can (the
+            // startup root has nothing to pop to — the VM reset alone).
+            if vm.router.can_go_back() {
+                let _ = vm.router.go_back();
+            }
+            vm.sync_all();
+        });
     });
     // Home Send / Receive (P5-B1-1 decision 5): forward navigation — the
     // screen's own action pushes the route (Escape pops back to Home).
@@ -1608,6 +2489,29 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_cancel_label_clicked(move || {
             with_vm(&v, |vm| vm.on_tx_label_cancel());
         });
+}
+
+/// Bootstrap the send flow in the running app (P5-A3-F2 — P5-A3-R N1):
+/// create the form and review view models on `chain`, wire the form's field
+/// handlers ([`send::wire`]) and register the real Next/review handlers
+/// (`send::wire_next_review` / `send::wire_review`) over `door`. Production
+/// passes the process Core handle door (`send::CoreDoor`); the tests inject
+/// a fake `send::ReviewDoor` (the live test drives the same calls with its
+/// teed door). Returns the shared VMs (the app holds them for the run).
+pub fn wire_send(
+    app: &Rc<App>,
+    chain: Chain,
+    door: Arc<dyn send::ReviewDoor>,
+) -> (Arc<Mutex<send::SendVm>>, Arc<Mutex<send::ReviewVm>>) {
+    let send_vm = Arc::new(Mutex::new(send::SendVm::new(chain)));
+    // The sheet's base request is unknown until the first Next — the
+    // pending review VM gets it from `start_review` (the form's
+    // `build_request`) when the draft fires.
+    let review = Arc::new(Mutex::new(send::ReviewVm::pending(chain)));
+    send::wire(app, &send_vm);
+    send::wire_next_review(app, &send_vm, &review, &door);
+    send::wire_review(app, &review, &send_vm, &door);
+    (send_vm, review)
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state

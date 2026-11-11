@@ -1,0 +1,37 @@
+# P5-A2-E — onboarding live e2e (create, restore, import against the regtest core).
+# Group gate: the union of P5-A2-3's owns (the whole onboarding branch — the
+# owned-check baselines at merge-base(main), so every file on the branch
+# counts) plus this card's files.
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/shots/onboarding_create.rs
+crates/rl-gui/tests/ui_onboarding_create.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/Cargo.toml
+Cargo.lock
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/shots/onboarding_restore.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/main.rs
+.cards/P5-A2-1.owns
+.cards/P5-A2-2.owns
+.cards/P5-A2-2-F1.owns
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_services.rs
+crates/rl-gui/src/shots/onboarding_import.rs
+crates/rl-gui/src/shots/onboarding_services.rs
+crates/rl-gui/tests/ui_onboarding_import.rs
+.cards/P5-A2-3.owns
+RETRY-NOTES-p5-onboard.md
+# This card's files (P5-A2-E): the `connect` gui.toml setting + its wiring,
+# one config round-trip case, and the self-managing live onboarding test.
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/config.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
+.cards/P5-A2-E.owns

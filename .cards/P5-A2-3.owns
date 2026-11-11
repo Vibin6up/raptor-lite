@@ -1,0 +1,32 @@
+# P5-A2-3 — onboarding: import (dumpwallet, WIF, watch-only xpub) and services screen.
+# Group gate: the union of P5-A2-1's, P5-A2-2's and P5-A2-2-F1's owns plus this
+# card's files, so `--card P5-A2-3` covers the whole onboarding branch (the
+# owned-check baselines at merge-base(main), so the branch's files all count).
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/shots/onboarding_create.rs
+crates/rl-gui/tests/ui_onboarding_create.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/Cargo.toml
+Cargo.lock
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/shots/onboarding_restore.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/main.rs
+.cards/P5-A2-1.owns
+.cards/P5-A2-2.owns
+.cards/P5-A2-2-F1.owns
+# This card's files:
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_services.rs
+crates/rl-gui/src/shots/onboarding_import.rs
+crates/rl-gui/src/shots/onboarding_services.rs
+crates/rl-gui/tests/ui_onboarding_import.rs
+.cards/P5-A2-3.owns
+RETRY-NOTES-p5-onboard.md

@@ -1,0 +1,34 @@
+# P5-A3-2 — review sheet, "Make this a Future", password confirm
+crates/rl-gui/ui/screens/send-review.slint
+# The Future screen (route 11): SendReviewFutureScreen hosting the same
+# SendReviewSheet panel with its own title.
+crates/rl-gui/ui/screens/send-review-future.slint
+# The form VM's file; this card adds the review + confirm part (ReviewVm,
+# future-duration rules, wire_review/sync_review) — the card's "review +
+# confirm part" of src/vm/send.rs.
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/tests/ui_send_review.rs
+# One export line only (claude pre-approval 11-10 10:5x, card thread): the VM
+# reaches the SendReview global only if app.slint re-exports it from
+# screens/send-review.slint — same one-line scope grant as P5-A3-1's SendForm.
+crates/rl-gui/ui/app.slint
+# The slint-build root (build.rs compiles hosts.slint LAST — include_modules!
+# takes that unit), so the public rl_gui::* surface needs the same one-line
+# re-export of SendReview here; app.slint's export alone leaves it invisible
+# to Rust. P5-A3-1 precedent (de3c2836) touched both files; disclosed in the
+# card thread at completion.
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-A3-2.owns
+# P5-A3-1's files (commit de3c2836 sits on this branch's lineage, not yet
+# on main): changed_files() diffs against merge-base(main, HEAD), so
+# P5-A3-1's delta counts on this card too. Listed per the P3-H5-F1
+# precedent; the [P5-A3-2] commit itself touches none of them (its diff
+# vs db8ccb5d is only the files above).
+.cards/P5-A3-1.owns
+crates/rl-gui/src/shots/send.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/uri.rs
+crates/rl-gui/ui/screens/send.slint

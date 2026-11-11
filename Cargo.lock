@@ -5647,6 +5647,7 @@ name = "rl-gui"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "bip39",
  "i-slint-backend-testing",
  "image",
  "png",
@@ -5657,6 +5658,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,21 +1,2697 @@
-//! Send screen (P5-A1-2 router stub; the send card fills this in).
+//! The Send screen view model (P5-A3-1): the form state and validation.
 //!
-//! Stub: the screen shows its title only, until then. Formatting and data
-//! live here (PLAN §7 rule 1: no business logic in `ui/screens/send.slint`).
+//! The screen (`ui/screens/send.slint`) is layout + bindings; every rule
+//! lives here with unit tests (PLAN §7 rule 1). The data division:
+//!
+//! - **Address** — validity comes from the same parser rl-cli uses
+//!   (`rl_primitives::address::Address::parse` with the chain's `Params`,
+//!   so mainnet vs regtest prefixes follow `CoreConfig.network`). A pasted
+//!   `raptoreum:` URI fills address, amount and label (decision 1) — the
+//!   parse/build shapes live in [`uri`] (a sibling file, `src/vm/uri.rs`,
+//!   attached via `#[path]` so this card does not touch `vm/mod.rs`).
+//! - **Amount** — RTM (plain decimal, up to 8 places, the same rules the
+//!   CLI's `parse_asset_amount` enforces) or fiat (toggle; fiat only when a
+//!   price exists — decision 2). Fiat → sats rounds **half up** at the
+//!   price shown, and the RTM result is displayed under the fiat field.
+//!   **Max** sends `SendAmount::Max`: Core sizes it, the GUI never does
+//!   coin or fee math.
+//! - **Fee** — presets from `rl_core::FEE_PRESETS_SAT_PER_VB` (economy 1,
+//!   normal 2, priority 5 sat/vB); **Normal sends `None`** so the wallet
+//!   default applies; custom is 1..=1000 sat/vB (decision 3).
+//! - **Next** — enabled only with a valid address AND a valid amount
+//!   (decision 4); `SendVm::build_request` produces the frozen
+//!   `SendRequest` P5-A3-2's sheet confirms via `Core::draft_send`.
+//!
+//! The balance and the price are pushed in by the caller
+//! (`set_spendable` / `apply_price` — P5-A3-2 wires the `Core` calls);
+//! this VM holds no handles, so every rule is unit-testable node-less.
 
-use crate::vm::router::Screen;
+use crate::App;
+use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
+use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
+use crate::core_handle::CoreHandle;
+use rl_core::api::{
+    CoreError, Draft, DraftId, FiatPrice, FutureParams, LongLockOverride, SecretString, SendAmount,
+    SendRequest,
+};
+use rl_core::{Address, Chain, Params, Txid};
+use slint::ComponentHandle;
+use slint::SharedString;
+use slint::{ModelRc, VecModel};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The Send screen view model (stub).
-#[derive(Default)]
-pub struct SendVm;
+/// `raptoreum:` URI parse and build (the card owns `src/vm/uri.rs`; it is
+/// attached here as a child module via `#[path]` so `vm/mod.rs` — owned by
+/// the shell card — stays untouched).
+#[path = "uri.rs"]
+pub mod uri;
+
+/// The fee preset the form shows (decision 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum FeePreset {
+    /// 1 sat/vB (`FEE_PRESETS_SAT_PER_VB[0]`).
+    Economy,
+    /// 2 sat/vB (`FEE_PRESETS_SAT_PER_VB[1]`); sends `None` — the wallet
+    /// default fee applies.
+    #[default]
+    Normal,
+    /// 5 sat/vB (`FEE_PRESETS_SAT_PER_VB[2]`).
+    Priority,
+    /// A user-typed rate, 1..=1000 sat/vB.
+    Custom,
+}
+
+impl FeePreset {
+    /// The preset's sat/vB rate (`Custom` carries its own, validated in the VM).
+    #[must_use]
+    pub const fn rate(self) -> Option<u32> {
+        match self {
+            FeePreset::Economy => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[0]),
+            FeePreset::Normal => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[1]),
+            FeePreset::Priority => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[2]),
+            FeePreset::Custom => None,
+        }
+    }
+
+    /// The line shown under the preset row.
+    #[must_use]
+    pub fn rate_text(self, custom_rate: u32) -> String {
+        match self {
+            FeePreset::Normal => "Wallet default".to_owned(),
+            p => format!("{} sat/vB", p.rate().unwrap_or(custom_rate)),
+        }
+    }
+}
+
+/// The amount field's mode (decision 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AmountMode {
+    /// Plain RTM decimal (the default).
+    #[default]
+    Rtm,
+    /// Fiat at the shown price; only reachable while a price exists.
+    Fiat,
+}
+
+/// The send form (P5-A3-1). All validation is synchronous and pure — the
+/// screen pushes raw text through the `set_*` methods and reads back the
+/// error lines, the `next` flag and (when valid) the request.
+#[derive(Debug)]
+pub struct SendVm {
+    /// The chain the wallet runs on (mainnet vs regtest address prefixes).
+    params: Params,
+    /// The accepted address text ("" = unfilled or invalid).
+    address: String,
+    /// The error line under the address field ("" = none).
+    address_error: String,
+    /// The raw amount text (RTM in `Rtm` mode, fiat in `Fiat` mode).
+    amount: String,
+    /// The error line under the amount field ("" = none).
+    amount_error: String,
+    /// The mode toggle (fiat only while a price exists).
+    mode: AmountMode,
+    /// The RTM price in the wallet's fiat currency (fiat gate + rounding).
+    price: Option<FiatPrice>,
+    /// Max spend everything (`SendAmount::Max`; the amount field goes idle).
+    max: bool,
+    /// The chosen fee preset.
+    preset: FeePreset,
+    /// The custom rate (meaningful only while `preset == Custom`; 1..=1000).
+    custom_rate: u32,
+    /// The error line under the custom fee field ("" = ok).
+    custom_error: String,
+    /// The label for the destination (the URI's `label` param, or typed).
+    label: String,
+    /// Spendable sats (`Balances.confirmed_sats`); `None` = not fetched yet.
+    spendable: Option<u64>,
+    /// A `draft_send` is in flight (the Next button's double-send guard).
+    in_flight: bool,
+    /// A pasted `raptoreum:` URI just filled address/amount/label — [`sync`]
+    /// pushes those values into the fields once (the field text diverged: it
+    /// still holds the URI the user pasted).
+    uri_filled: bool,
+}
 
 impl SendVm {
-    /// The route this screen occupies.
-    pub const SCREEN: Screen = Screen::Send;
-
-    /// The title the stub screen shows.
+    /// A fresh form on `chain` (the address prefixes follow `CoreConfig.network`).
     #[must_use]
-    pub const fn title() -> &'static str {
-        Self::SCREEN.title()
+    pub fn new(chain: Chain) -> Self {
+        Self {
+            params: match chain {
+                Chain::Mainnet => Params::MAINNET,
+                Chain::Regtest => Params::REGTEST,
+            },
+            address: String::new(),
+            address_error: String::new(),
+            amount: String::new(),
+            amount_error: String::new(),
+            mode: AmountMode::default(),
+            price: None,
+            max: false,
+            preset: FeePreset::default(),
+            custom_rate: 1,
+            custom_error: String::new(),
+            label: String::new(),
+            spendable: None,
+            in_flight: false,
+            uri_filled: false,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // address (decision 1)
+
+    /// Set the address field. A `raptoreum:` URI fills address, amount and
+    /// label; anything else is parsed as a plain address. Returns the error
+    /// line ("" = accepted).
+    pub fn set_address(&mut self, text: &str) -> &str {
+        let text = text.trim();
+        if let Some(_tail) = text.strip_prefix("raptoreum:") {
+            self.apply_uri(text);
+        } else if text.is_empty() {
+            self.address.clear();
+            self.address_error.clear();
+        } else if let Err(e) = Address::parse(text, &self.params) {
+            self.address = String::new();
+            self.address_error = format!("Invalid address: {e}");
+        } else {
+            self.address = text.to_owned();
+            self.address_error.clear();
+        }
+        &self.address_error
+    }
+
+    /// Apply a pasted `raptoreum:` URI (decision 1): the URI's address is
+    /// validated, its `amount` fills the amount field (switching to RTM
+    /// mode — a URI's amount is RTM) and its `label` fills the label.
+    fn apply_uri(&mut self, uri_text: &str) {
+        match uri::parse(uri_text, &self.params) {
+            Ok(p) => {
+                self.address = p.address.clone();
+                self.address_error.clear();
+                if let Some(a) = p.amount {
+                    self.mode = AmountMode::Rtm;
+                    self.amount = a;
+                    self.revalidate_amount();
+                }
+                if let Some(l) = p.label {
+                    self.label = l;
+                }
+                // The field held the pasted URI — the parsed values must be
+                // pushed in by the next `sync`.
+                self.uri_filled = true;
+            }
+            Err(e) => {
+                self.address = String::new();
+                self.address_error = e;
+            }
+        }
+    }
+
+    /// The accepted address text ("" = unfilled or invalid).
+    #[must_use]
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// The address error line ("" = none).
+    #[must_use]
+    pub fn address_error(&self) -> &str {
+        &self.address_error
+    }
+
+    // ------------------------------------------------------------------
+    // amount (decision 2)
+
+    /// Set the amount field per the current mode and revalidate.
+    pub fn set_amount(&mut self, text: &str) {
+        self.amount = text.to_owned();
+        self.revalidate_amount();
+    }
+
+    /// Revalidate the amount text against the mode, price and balance.
+    fn revalidate_amount(&mut self) {
+        self.amount_error.clear();
+        if self.max || self.amount.trim().is_empty() {
+            return; // empty = unfilled (neutral); max ignores the text
+        }
+        if let Err(e) = self.amount_sats_result() {
+            self.amount_error = e;
+        }
+    }
+
+    /// The amount as sats for the current text and mode.
+    fn amount_sats_result(&self) -> Result<u64, String> {
+        let text = self.amount.trim();
+        if self.max {
+            return Ok(0);
+        }
+        if text.is_empty() {
+            return Err("Enter an amount".into());
+        }
+        let sats = match self.mode {
+            AmountMode::Fiat => {
+                let Some(p) = &self.price else {
+                    return Err("No price available".into());
+                };
+                fiat_to_sats(text, p.price)
+                    .ok_or_else(|| format!("'{text}' is not a valid amount"))?
+            }
+            AmountMode::Rtm => parse_rtm_to_sats(text)?,
+        };
+        if sats == 0 {
+            return Err("Amount must be more than zero".into());
+        }
+        if let Some(spent) = self.spendable.filter(|&s| sats > s) {
+            return Err(format!("More than your balance ({})", format_rtm(spent)));
+        }
+        Ok(sats)
+    }
+
+    /// The amount field's text ("" = unfilled).
+    #[must_use]
+    pub fn amount(&self) -> &str {
+        &self.amount
+    }
+
+    /// The amount error line ("" = none).
+    #[must_use]
+    pub fn amount_error(&self) -> &str {
+        &self.amount_error
+    }
+
+    /// The mode (fiat is only settable while a price exists).
+    #[must_use]
+    pub fn mode(&self) -> AmountMode {
+        self.mode
+    }
+
+    /// Toggle the amount mode. Fiat engages only while a price exists;
+    /// without one the mode stays (or returns) RTM and the field says why.
+    /// Returns the mode after the attempt.
+    #[must_use]
+    pub fn set_mode(&mut self, mode: AmountMode) -> AmountMode {
+        if mode == AmountMode::Fiat && self.price.is_none() {
+            self.mode = AmountMode::Rtm;
+            self.amount_error = "No price available".into();
+        } else {
+            self.mode = mode;
+            self.revalidate_amount();
+        }
+        self.mode
+    }
+
+    /// The RTM equivalent of the current fiat text, shown under the field
+    /// ("" = nothing to show).
+    #[must_use]
+    pub fn fiat_rtm_text(&self) -> String {
+        if self.mode != AmountMode::Fiat || self.max {
+            return String::new();
+        }
+        match self.amount_sats_result() {
+            Ok(0) => String::new(),
+            Ok(sats) => format!("{sats} sats · {}", format_rtm(sats)),
+            Err(_) => String::new(),
+        }
+    }
+
+    /// Switch to Max (decision 2): the amount field goes idle and Core
+    /// sizes the sweep; the error line clears either way.
+    pub fn set_max(&mut self, on: bool) {
+        self.max = on;
+        self.revalidate_amount();
+    }
+
+    /// Max is on (the request sends `SendAmount::Max`).
+    #[must_use]
+    pub fn is_max(&self) -> bool {
+        self.max
+    }
+
+    // ------------------------------------------------------------------
+    // price and balance (pushed in by the caller — P5-A3-2)
+
+    /// A fresh price (from `Core::fiat_price`); `None` disengages fiat.
+    pub fn apply_price(&mut self, price: Option<FiatPrice>) {
+        let none = price.is_none();
+        self.price = price;
+        if none && self.mode == AmountMode::Fiat {
+            self.mode = AmountMode::Rtm;
+            self.amount_error = "No price available".into();
+        } else {
+            self.revalidate_amount();
+        }
+    }
+
+    /// The current price (`None` = the toggle is off or unfetched).
+    #[must_use]
+    pub fn price(&self) -> Option<&FiatPrice> {
+        self.price.as_ref()
+    }
+
+    /// The spendable balance (`Balances.confirmed_sats`).
+    pub fn set_spendable(&mut self, sats: u64) {
+        self.spendable = Some(sats);
+        self.revalidate_amount();
+    }
+
+    /// The spendable balance as RTM text ("" until fetched).
+    #[must_use]
+    pub fn spendable_text(&self) -> String {
+        self.spendable.map(format_rtm).unwrap_or_default()
+    }
+
+    // ------------------------------------------------------------------
+    // fee (decision 3)
+
+    /// The chosen preset.
+    #[must_use]
+    pub fn preset(&self) -> FeePreset {
+        self.preset
+    }
+
+    /// Choose a preset (custom keeps its last rate; the custom error only
+    /// reports while custom is active).
+    pub fn set_preset(&mut self, preset: FeePreset) {
+        self.preset = preset;
+        if preset != FeePreset::Custom {
+            self.custom_error.clear();
+        }
+    }
+
+    /// Set the custom rate text (parsed 1..=1000). Returns the error line.
+    pub fn set_custom_rate(&mut self, text: &str) -> &str {
+        match text.trim().parse::<u32>() {
+            Ok(n) if (1..=1000).contains(&n) => {
+                self.custom_rate = n;
+                self.custom_error.clear();
+            }
+            _ => {
+                self.custom_error = "Fee must be 1–1000 sat/vB".into();
+            }
+        }
+        &self.custom_error
+    }
+
+    /// The custom rate's error line ("" = ok).
+    #[must_use]
+    pub fn custom_error(&self) -> &str {
+        &self.custom_error
+    }
+
+    /// The line under the preset row (the rate, or "Wallet default").
+    #[must_use]
+    pub fn rate_text(&self) -> String {
+        self.preset.rate_text(self.custom_rate)
+    }
+
+    /// The `fee_rate_sats_per_vb` for [`Self::build_request`]: **Normal
+    /// sends `None`** (the wallet default applies), the named presets their
+    /// exact rates; custom only when its rate is valid (decision 3).
+    #[must_use]
+    pub fn request_fee_rate(&self) -> Option<u32> {
+        match self.preset {
+            FeePreset::Normal => None,
+            FeePreset::Custom => (self.custom_error.is_empty()).then_some(self.custom_rate),
+            other => other.rate(),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // label + next (decision 4)
+
+    /// The label field (the URI's `label` param lands here too).
+    pub fn set_label(&mut self, text: &str) {
+        self.label = text.to_owned();
+    }
+
+    /// The label text.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Next is enabled only with a valid address AND a valid amount (max
+    /// counts as a valid amount), while nothing is in flight.
+    #[must_use]
+    pub fn can_next(&self) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        if self.address.is_empty() || !self.address_error.is_empty() {
+            return false;
+        }
+        if !self.max && (self.amount.trim().is_empty() || !self.amount_error.is_empty()) {
+            return false;
+        }
+        true
+    }
+
+    /// The `SendRequest` when the form is complete (`None` = not yet).
+    ///
+    /// Max sends `SendAmount::Max` (Core sizes it — the GUI does no coin or
+    /// fee math); the fee is the preset's exact rate, or `None` for Normal
+    /// (decision 3).
+    #[must_use]
+    pub fn build_request(&self) -> Option<SendRequest> {
+        if !self.can_next() {
+            return None;
+        }
+        let to = Address::parse(&self.address, &self.params).ok()?;
+        let amount = if self.max {
+            SendAmount::Max
+        } else {
+            SendAmount::Sats(self.amount_sats_result().ok()?)
+        };
+        let label = self.label.trim();
+        Some(SendRequest {
+            to,
+            amount,
+            label: (!label.is_empty()).then(|| label.to_owned()),
+            fee_rate_sats_per_vb: self.request_fee_rate(),
+            future: None,
+        })
+    }
+
+    /// A `draft_send` was fired (Next stays disabled — the double-send
+    /// guard, cookbook pattern 24).
+    pub fn begin_draft(&mut self) {
+        self.in_flight = true;
+    }
+
+    /// The `draft_send` result landed; the form keeps its values so the
+    /// sheet (P5-A3-2) can confirm or the user can retry.
+    pub fn end_draft(&mut self) {
+        self.in_flight = false;
+    }
+
+    /// A draft is in flight (Next disabled).
+    #[must_use]
+    pub fn draft_in_flight(&self) -> bool {
+        self.in_flight
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slint wiring (the lock screen's pattern — src/vm/mod.rs's `wire`)
+
+/// The fee preset's index on the form (0 economy · 1 normal · 2 priority ·
+/// 3 custom — the order of `SendForm.preset-index` in ui/screens/send.slint).
+fn preset_index(preset: FeePreset) -> i32 {
+    match preset {
+        FeePreset::Economy => 0,
+        FeePreset::Normal => 1,
+        FeePreset::Priority => 2,
+        FeePreset::Custom => 3,
+    }
+}
+
+/// The preset a preset-row click selected (out of range = ignore).
+fn preset_from_index(index: i32) -> Option<FeePreset> {
+    match index {
+        0 => Some(FeePreset::Economy),
+        1 => Some(FeePreset::Normal),
+        2 => Some(FeePreset::Priority),
+        3 => Some(FeePreset::Custom),
+        _ => None,
+    }
+}
+
+/// Push every VM state the screen renders onto the `SendForm` global
+/// (errors, fiat state, preset row, rate line, spendable line, the Next
+/// gate).
+///
+/// Field values are pushed only right after a URI fill: otherwise the
+/// two-way bindings already hold the same text, and an invalid address must
+/// not clear what the user typed (the VM keeps `""` for it, the field keeps
+/// the raw text — the error line does the talking). Out-of-band VM changes
+/// (`apply_price`, `set_spendable`) don't push themselves — the caller syncs
+/// once after they land (production: when the `Core` snapshot arrives;
+/// tests: directly).
+pub fn sync(app: &App, vm: &mut SendVm) {
+    let g = app.global::<SendForm>();
+    if vm.uri_filled {
+        g.set_address_value(vm.address().into());
+        g.set_amount_value(vm.amount().into());
+        g.set_label_value(vm.label().into());
+        vm.uri_filled = false;
+    }
+    // A refused fiat toggle snaps back (`set_mode` returns Rtm without a
+    // price — the global was already flipped by the two-way binding).
+    g.set_fiat_mode(vm.mode() == AmountMode::Fiat);
+    g.set_address_error(vm.address_error().into());
+    g.set_amount_error(vm.amount_error().into());
+    g.set_fiat_available(vm.price().is_some());
+    g.set_fiat_result(vm.fiat_rtm_text().into());
+    g.set_preset_index(preset_index(vm.preset()));
+    g.set_rate_text(vm.rate_text().into());
+    g.set_custom_error(vm.custom_error().into());
+    g.set_spendable_text(vm.spendable_text().into());
+    g.set_next_enabled(vm.can_next());
+}
+
+/// Hook the `SendForm` global's callbacks to the VM: every user edit reaches
+/// the VM and `sync` pushes the result state back. The closures capture only
+/// the shared VM — never the window — so the callback table does not pin the
+/// app (cookbook pattern 3/4 wiring; poison recovery like vm/mod.rs's
+/// `with_vm`).
+///
+/// `next-pressed` builds the request and arms the form's in-flight
+/// guard (the double-send guard — Next stays disabled while
+/// `in_flight`). The app bootstrap additionally calls
+/// [`wire_next_review`] (P5-A3-2), whose registration replaces this
+/// handler with the real `Core::draft_send` + sheet.
+///
+/// Concrete over the app root: `ComponentHandle::global` is bound to its
+/// component (`T: Global<'a, Self>`), so it cannot be generic — the test
+/// window drives the same `App` at route 9 (the send screen), and P5-A3-2
+/// calls this from the app bootstrap.
+pub fn wire(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_address_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_address(text.as_str());
+            sync(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_amount_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_amount(text.as_str());
+            sync(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_label_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_label(text.as_str());
+            sync(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_custom_rate_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_custom_rate(text.as_str());
+            sync(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_fiat_toggled(move |on: bool| {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = guard.set_mode(if on {
+            AmountMode::Fiat
+        } else {
+            AmountMode::Rtm
+        }); // the resulting mode is synced below
+        sync(&a, &mut guard);
+    });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_max_toggled(move |on: bool| {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        guard.set_max(on);
+        sync(&a, &mut guard);
+    });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_preset_changed(move |index: i32| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(p) = preset_from_index(index) {
+                guard.set_preset(p);
+            }
+            sync(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_next_pressed(move || {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.build_request().is_some() {
+            guard.begin_draft();
+        }
+        sync(&a, &mut guard);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// amount parsing (the CLI's `parse_asset_amount` rules, RTM scale ×10^8)
+
+/// Parse a plain RTM decimal (`1.5`, `3`, `0.00000001`) into sats
+/// (value × 10^8). Same rules as the CLI's `parse_asset_amount`: up to 8
+/// decimal places, digits only, overflow refused.
+pub fn parse_rtm_to_sats(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (s, ""),
+    };
+    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err("amount is empty".into());
+    }
+    if !digits(int_part) || !digits(frac_part) {
+        return Err(format!("'{s}' is not a plain decimal number"));
+    }
+    if frac_part.len() > 8 {
+        return Err(format!("'{s}' has more than 8 decimal places"));
+    }
+    let int: u128 = int_part
+        .parse()
+        .map_err(|_| format!("'{s}' is too large"))?;
+    let frac: u128 = if frac_part.is_empty() {
+        0
+    } else {
+        let padded = format!("{frac_part:0<8}");
+        padded.parse().unwrap_or(0)
+    };
+    let base = int
+        .checked_mul(10u128.pow(8))
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| format!("'{s}' is too large"))?;
+    u64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+}
+
+/// Parse a fiat amount (same decimal shape, ≤ 8 places) into integer units
+/// at 10^-8 scale — the fixed-point input for [`fiat_to_sats`].
+pub fn parse_fiat_units(s: &str) -> Result<u128, String> {
+    let s = s.trim();
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (s, ""),
+    };
+    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err("amount is empty".into());
+    }
+    if !digits(int_part) || !digits(frac_part) {
+        return Err(format!("'{s}' is not a plain decimal number"));
+    }
+    if frac_part.len() > 8 {
+        return Err(format!("'{s}' has more than 8 decimal places"));
+    }
+    let int: u128 = int_part
+        .parse()
+        .map_err(|_| format!("'{s}' is too large"))?;
+    let frac: u128 = if frac_part.is_empty() {
+        0
+    } else {
+        let padded = format!("{frac_part:0<8}");
+        padded.parse().unwrap_or(0)
+    };
+    int.checked_mul(10u128.pow(8))
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| format!("'{s}' is too large"))
+}
+
+/// Fiat → sats at `price` (RTM per unit of currency), **rounded half up**
+/// (decision 2): `sats = round_half_up(fiat / price × 10^8)`. The fiat text
+/// is first reduced to exact 10^-8 integer units, so the float step is one
+/// division: `units / price` (units = fiat × 10^8, so units/price =
+/// fiat/price × 10^8 exactly in real arithmetic). `None` on bad input, a
+/// non-positive price, or a result beyond u64.
+#[must_use]
+pub fn fiat_to_sats(fiat: &str, price: f64) -> Option<u64> {
+    let units = parse_fiat_units(fiat).ok()?;
+    if !price.is_finite() || price <= 0.0 {
+        return None;
+    }
+    let value = units as f64 / price;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    // Half up (x ≥ 0): Rust's `round` is half away from zero.
+    let rounded = value.round();
+    if rounded > u64::MAX as f64 {
+        return None;
+    }
+    Some(rounded as u64)
+}
+
+/// Format sats as RTM, trimming trailing zeros (`123456789` →
+/// `1.23456789`, `200000000` → `2`) — the display form for balances and the
+/// fiat result.
+#[must_use]
+pub fn format_rtm(sats: u64) -> String {
+    let int = sats / 100_000_000;
+    let frac = sats % 100_000_000;
+    if frac == 0 {
+        int.to_string()
+    } else {
+        let mut f = format!("{frac:08}");
+        while f.ends_with('0') {
+            f.pop();
+        }
+        format!("{int}.{f}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Review sheet (P5-A3-2): what Core drafted, "Make this a Future", confirm
+
+/// The long-lock thresholds (P4F-1) — the same values as rl-core's
+/// `send.rs` `long_lock_needed`: strictly GREATER than one year
+/// (31 536 000 s / 262 800 blocks at the 2-minute target) needs at least
+/// `OverOneYear`, strictly greater than ten years (315 360 000 s /
+/// 2 628 000 blocks) `OverTenYears`. Exactly-at values stay in the lower
+/// tier (Core's `draft_send` enforces the same rule).
+const YEAR_SECONDS: i64 = 31_536_000;
+const TEN_YEAR_SECONDS: i64 = 315_360_000;
+const YEAR_BLOCKS: i32 = 262_800;
+const TEN_YEAR_BLOCKS: i32 = 2_628_000;
+
+/// Seconds per block at the 2-minute target — the "about `<date>`" estimate.
+const SECONDS_PER_BLOCK: i64 = 120;
+
+/// Parse one expander field (blocks / days / hours / minutes).
+///
+/// Empty means the trigger is unset (`Ok(None)`). Digits only: `0`, signs
+/// (negative) and i32 overflow are refused (decision 2).
+pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Digits only".into());
+    }
+    // More than 10 digits cannot fit i32; the parse also catches the
+    // 10-digit values above i32::MAX.
+    let v: i64 = t.parse().map_err(|_| format!("'{t}' is too large"))?;
+    if v == 0 {
+        return Err("Must be more than zero".into());
+    }
+    if v > i32::MAX as i64 {
+        return Err(format!("'{t}' is too large"));
+    }
+    Ok(Some(v as i32))
+}
+
+/// Total seconds for D days H hours M minutes (i64-checked; must fit i32).
+/// All-zero inputs produce no duration.
+pub fn dhd_to_seconds(days: i32, hours: i32, minutes: i32) -> Result<i64, String> {
+    let s = i64::from(days) * 86_400 + i64::from(hours) * 3_600 + i64::from(minutes) * 60;
+    if s <= 0 {
+        return Err("Enter a duration".into());
+    }
+    if s > i32::MAX as i64 {
+        return Err("Duration is too large".into());
+    }
+    Ok(s)
+}
+
+/// The smallest long-lock tier covering these triggers — the same rule as
+/// rl-core's `send.rs` `long_lock_needed` (P4F-1): a trigger STRICTLY
+/// greater than one year needs at least `OverOneYear`, strictly greater
+/// than ten years `OverTenYears`. `None` = unset (treated as -1, which
+/// never exceeds a threshold).
+#[must_use]
+pub fn long_lock_tier(blocks: Option<i32>, seconds: Option<i64>) -> LongLockOverride {
+    let b = blocks.unwrap_or(-1);
+    let s = seconds.unwrap_or(-1);
+    if s > TEN_YEAR_SECONDS || b > TEN_YEAR_BLOCKS {
+        return LongLockOverride::OverTenYears;
+    }
+    if s > YEAR_SECONDS || b > YEAR_BLOCKS {
+        return LongLockOverride::OverOneYear;
+    }
+    LongLockOverride::None
+}
+
+/// Days-from-civil → (year, month, day) — Howard Hinnant's algorithm
+/// (dependency-free calendar math).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    ((if m <= 2 { y + 1 } else { y }), m as u32, d as u32)
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// The "about `<date>`" estimate (decision 2): `now_secs + duration_secs`
+/// formatted as `Dec 15, 2026`. Pre-epoch totals clamp to 1970-01-01.
+#[must_use]
+pub fn about_date(now_secs: i64, duration_secs: i64) -> String {
+    let total = now_secs.saturating_add(duration_secs);
+    let days = if total < 0 { 0 } else { total / 86_400 };
+    let (y, m, d) = civil_from_days(days);
+    format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
+}
+
+/// Human text for a D/H/M duration ("2 days", "4 hours 15 minutes").
+#[must_use]
+pub fn duration_text(days: Option<i32>, hours: Option<i32>, minutes: Option<i32>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(d) = days {
+        parts.push(if d == 1 {
+            "1 day".into()
+        } else {
+            format!("{d} days")
+        });
+    }
+    if let Some(h) = hours {
+        parts.push(if h == 1 {
+            "1 hour".into()
+        } else {
+            format!("{h} hours")
+        });
+    }
+    if let Some(m) = minutes {
+        parts.push(if m == 1 {
+            "1 minute".into()
+        } else {
+            format!("{m} minutes")
+        });
+    }
+    parts.join(" ")
+}
+
+/// Split a seconds duration into (days, hours, minutes) for display.
+#[must_use]
+pub fn seconds_to_dhd(secs: i64) -> (i32, i32, i32) {
+    let s = secs.max(0);
+    let days = (s / 86_400).try_into().unwrap_or(i32::MAX);
+    let hours = ((s % 86_400) / 3_600) as i32;
+    let minutes = ((s % 3_600) / 60) as i32;
+    (days, hours, minutes)
+}
+
+/// The decision-2 sentence: "Locked until N blocks / D days after the
+/// transaction confirms (about `<date>` if confirmed now). Can't be spent
+/// before." With BOTH triggers: "N blocks or D days" — the date estimate
+/// comes from the EARLIER trigger (either one unlocks). `""` when neither
+/// trigger is set.
+#[must_use]
+pub fn lock_line(
+    blocks: Option<i32>,
+    days: Option<i32>,
+    hours: Option<i32>,
+    minutes: Option<i32>,
+    now_secs: i64,
+) -> String {
+    let block_text = blocks.map(|b| {
+        if b == 1 {
+            "1 block".into()
+        } else {
+            format!("{b} blocks")
+        }
+    });
+    let time_secs = if days.is_none() && hours.is_none() && minutes.is_none() {
+        None
+    } else {
+        dhd_to_seconds(days.unwrap_or(0), hours.unwrap_or(0), minutes.unwrap_or(0)).ok()
+    };
+    let time_text = time_secs
+        .map(|_| duration_text(days, hours, minutes))
+        .filter(|t| !t.is_empty());
+    let (when, est) = match (blocks.map(|b| i64::from(b) * SECONDS_PER_BLOCK), time_secs) {
+        (Some(b), Some(t)) => (
+            match (block_text, time_text.as_deref()) {
+                (Some(b), Some(t)) => format!("{b} or {t}"),
+                other => other
+                    .0
+                    .clone()
+                    .or_else(|| other.1.map(|s| s.to_string()))
+                    .unwrap_or_default(),
+            },
+            Some(b.min(t)),
+        ),
+        (Some(b), None) => (block_text.clone().unwrap_or_default(), Some(b)),
+        (None, Some(t)) => (time_text.clone().unwrap_or_default(), Some(t)),
+        (None, None) => return String::new(),
+    };
+    let about = est
+        .map(|s| format!(" (about {} if confirmed now)", about_date(now_secs, s)))
+        .unwrap_or_default();
+    format!("Locked until {when} after the transaction confirms{about}. Can't be spent before.")
+}
+
+/// The [`FutureParams`] the expander builds: both triggers optional (Core
+/// requires at least one — `FutureTriggerTooLong`'s sibling check), the
+/// required tier, and `updatable_by_destination: false` (the v0 builder
+/// hardcodes it — rl-core `send.rs`).
+#[must_use]
+pub fn future_params(
+    blocks: Option<i32>,
+    seconds: Option<i64>,
+    tier: LongLockOverride,
+) -> FutureParams {
+    FutureParams {
+        maturity: blocks,
+        lock_time: seconds.and_then(|s| i32::try_from(s).ok()),
+        long_lock: tier,
+        updatable_by_destination: false,
+    }
+}
+
+/// The user-facing message for a failed `Core::confirm` (closed lane: the
+/// password itself never appears — PLAN §8).
+#[must_use]
+pub fn confirm_error_message(e: &CoreError) -> String {
+    match e {
+        CoreError::WrongPassword => "Wrong password".to_owned(),
+        CoreError::UnknownDraft => "The draft expired — go back and send again".to_owned(),
+        CoreError::FutureTriggerTooLong { needed } => match needed {
+            LongLockOverride::OverOneYear => {
+                "Locked over a year — the \"I understand\" confirmation is missing".to_owned()
+            }
+            LongLockOverride::OverTenYears => {
+                "Locked over ten years — the \"I understand\" confirmations are missing".to_owned()
+            }
+            LongLockOverride::None => "The future lock is too long".to_owned(),
+        },
+        CoreError::InsufficientFunds {
+            required_sats,
+            available_sats,
+        } => format!(
+            "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
+            format_rtm(*required_sats),
+            format_rtm(*available_sats)
+        ),
+        CoreError::BroadcastRejected(d) => format!("The network rejected the send: {d}"),
+        CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
+        CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
+        CoreError::NotStarted => "The wallet runtime is not available".to_owned(),
+        other => format!("Send failed: {other}"),
+    }
+}
+
+/// One output row of the draft (display strings — the VM formats, the
+/// screen renders).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRow {
+    /// The address in the chain's string form (decoded, or "(unknown)").
+    pub address: String,
+    /// The amount in RTM (`format_rtm`).
+    pub amount: String,
+    /// Whether the payee/script belongs to this wallet (the change row).
+    pub is_ours: bool,
+}
+
+/// The parsed expander state ("" fields are unset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DurationValues {
+    /// "Unlock after N blocks" ("" = unset).
+    pub blocks: Option<i32>,
+    /// "Unlock after D days …" ("" = unset).
+    pub days: Option<i32>,
+    /// "… H hours" ("" = unset).
+    pub hours: Option<i32>,
+    /// "… M minutes" ("" = unset).
+    pub minutes: Option<i32>,
+    /// The time trigger as total seconds (unset parts count as zero).
+    pub seconds: Option<i64>,
+    /// The smallest tier these triggers need (P4F-1 thresholds).
+    pub tier: LongLockOverride,
+}
+
+impl DurationValues {
+    /// At least one trigger is set.
+    #[must_use]
+    pub fn has_trigger(&self) -> bool {
+        self.blocks.is_some() || self.seconds.is_some()
+    }
+}
+
+/// The review sheet (P5-A3-2): what Core drafted (decision 1), the
+/// "Make this a Future" expander (decision 2) and the confirm outcome
+/// (decisions 3 + 4).
+///
+/// Like [`SendVm`] this is a PURE state machine — the `Core` calls
+/// (`draft_send` with the future params, `confirm`) are issued through a
+/// [`ReviewDoor`] by the caller (`wire_review` / the app bootstrap); the
+/// VM owns the draft content, the duration validation, the long-lock ack
+/// tiers and the confirm outcome, so every rule is unit-testable node-less.
+///
+/// The password DATA lives in the `SendReview` Slint global (the field
+/// two-way binds it, the lock screen's pattern — `vm/lock.rs`); the wiring
+/// builds a [`SecretString`] from it at the confirm call (closed lane: it
+/// never appears in an error, log or snapshot; on a wrong password the
+/// wiring clears the field and the sheet stays open — decision 3).
+#[derive(Debug)]
+pub struct ReviewVm {
+    /// The request the current draft was built from (the base for the
+    /// future rebuild). `None` while the sheet was opened before a Next
+    /// draft (the bootstrap [`Self::pending`] shape) — `start_review`
+    /// records the form's request when the draft fires.
+    request: Option<SendRequest>,
+    /// The chain (address display form for the draft's outputs).
+    params: Params,
+    /// What Core drafted (`None` = the sheet is closed / cancelled).
+    draft: Option<Draft>,
+    /// The future params of the CURRENT draft (`Some` = it is a future).
+    future: Option<FutureParams>,
+    /// Pending future params for a rebuild that hasn't landed yet.
+    pending_future: Option<FutureParams>,
+    // ── "Make this a Future" expander (decision 2: durations only) ──
+    /// The expander is open.
+    future_open: bool,
+    /// Raw field texts ("" = trigger unset).
+    blocks: String,
+    days: String,
+    hours: String,
+    minutes: String,
+    /// The error line under the expander ("" = none).
+    future_error: String,
+    /// The "I understand" acks (over one year / over ten years).
+    ack_one_year: bool,
+    ack_ten_years: bool,
+    /// A future rebuild `draft_send` is in flight (Build stays busy).
+    building: bool,
+    // ── Confirm (decision 3) ──
+    /// A `Core::confirm` is in flight (decision 4: the button is busy —
+    /// double-submit impossible).
+    confirming: bool,
+    /// The error line under the password field ("" = none).
+    confirm_error: String,
+    /// The confirmed txid (the success line shows it in display form).
+    txid: Option<Txid>,
+    /// Wall-clock unix seconds for the "about `<date>`" estimate (tests pin
+    /// a fixed value with [`Self::set_now`]).
+    now_secs: i64,
+}
+
+impl ReviewVm {
+    /// A fresh sheet for `request` (the form's `build_request` result) on
+    /// `chain`.
+    #[must_use]
+    pub fn new(request: SendRequest, chain: Chain) -> Self {
+        Self::from_parts(Some(request), chain)
+    }
+
+    /// A fresh sheet with no base request yet (the app bootstrap — the
+    /// request is unknown until the first Next; `start_review` records the
+    /// form's request through [`Self::set_request`] when the draft fires).
+    #[must_use]
+    pub fn pending(chain: Chain) -> Self {
+        Self::from_parts(None, chain)
+    }
+
+    /// The shared constructor body.
+    fn from_parts(request: Option<SendRequest>, chain: Chain) -> Self {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        Self {
+            request,
+            params: match chain {
+                Chain::Mainnet => Params::MAINNET,
+                Chain::Regtest => Params::REGTEST,
+            },
+            draft: None,
+            future: None,
+            pending_future: None,
+            future_open: false,
+            blocks: String::new(),
+            days: String::new(),
+            hours: String::new(),
+            minutes: String::new(),
+            future_error: String::new(),
+            ack_one_year: false,
+            ack_ten_years: false,
+            building: false,
+            confirming: false,
+            confirm_error: String::new(),
+            txid: None,
+            now_secs,
+        }
+    }
+
+    /// Record the base request for a future rebuild (the form's
+    /// `build_request` result — `start_review` does this when the draft
+    /// fires).
+    pub fn set_request(&mut self, request: SendRequest) {
+        self.request = Some(request);
+    }
+
+    /// Pin the wall clock (tests; production uses the startup time).
+    pub fn set_now(&mut self, secs: i64) {
+        self.now_secs = secs;
+    }
+
+    // ── sheet state ──
+
+    /// The sheet is open (a draft exists).
+    #[must_use]
+    pub fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// The current draft is a future (its params went with it).
+    #[must_use]
+    pub fn is_future(&self) -> bool {
+        self.future.is_some()
+    }
+
+    /// The draft's opaque id (for `Core::confirm`), when open.
+    #[must_use]
+    pub fn draft_id(&self) -> Option<DraftId> {
+        self.draft.as_ref().map(|d| d.id)
+    }
+
+    /// The request behind the current draft (the base for the rebuild),
+    /// when one is recorded (`None` = the bootstrap sheet before a Next).
+    #[must_use]
+    pub fn request(&self) -> Option<&SendRequest> {
+        self.request.as_ref()
+    }
+
+    /// The chain the wallet runs on.
+    #[must_use]
+    pub fn chain(&self) -> Chain {
+        if self.params == Params::MAINNET {
+            Chain::Mainnet
+        } else {
+            Chain::Regtest
+        }
+    }
+
+    // ── draft content (decision 1: exactly what Core drafted) ──
+
+    /// The outputs as rows — in the draft's order (destination first, then
+    /// change; `is_ours` marks the change row). Nothing is recomputed: the
+    /// amounts are the draft's own numbers.
+    #[must_use]
+    pub fn outputs(&self) -> Vec<OutputRow> {
+        let Some(d) = &self.draft else {
+            return Vec::new();
+        };
+        d.outputs
+            .iter()
+            .map(|o| {
+                let address = o
+                    .address
+                    .as_ref()
+                    .map(|a| a.display(&self.params))
+                    .unwrap_or_else(|| "(unknown)".to_owned());
+                OutputRow {
+                    address,
+                    amount: format_rtm(o.value_sats.unwrap_or(0)),
+                    is_ours: o.is_ours,
+                }
+            })
+            .collect()
+    }
+
+    /// The miner fee in RTM ("" = no draft).
+    #[must_use]
+    pub fn miner_fee_text(&self) -> String {
+        self.draft
+            .as_ref()
+            .map(|d| format_rtm(d.miner_fee_sats))
+            .unwrap_or_default()
+    }
+
+    /// The special (future) fee in RTM — `None` when the draft carries
+    /// none (the row stays hidden).
+    #[must_use]
+    pub fn special_fee_text(&self) -> Option<String> {
+        self.draft
+            .as_ref()
+            .and_then(|d| d.special_fee_sats.map(format_rtm))
+    }
+
+    /// The total leaving the wallet: the sum of the outputs + miner fee +
+    /// the special fee when present (display math over the draft's own
+    /// numbers — no coin selection, no fee sizing).
+    #[must_use]
+    pub fn total_text(&self) -> String {
+        let Some(d) = &self.draft else {
+            return String::new();
+        };
+        let out: u64 = d.outputs.iter().map(|o| o.value_sats.unwrap_or(0)).sum();
+        let total = out
+            .saturating_add(d.miner_fee_sats)
+            .saturating_add(d.special_fee_sats.unwrap_or(0));
+        format_rtm(total)
+    }
+
+    /// Every `Draft.warnings` line, verbatim (Core decides the wording).
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        match &self.draft {
+            Some(d) => &d.warnings,
+            None => &[],
+        }
+    }
+
+    /// A `draft_send` result landed (plain on Next, future on rebuild).
+    /// Replaces the draft, resets the confirm state and folds in any
+    /// pending future params (the rebuild we fired).
+    pub fn set_draft(&mut self, draft: Draft) {
+        self.draft = Some(draft);
+        if let Some(p) = self.pending_future.take() {
+            self.future = Some(p);
+            self.fill_expander_from(&p);
+            self.future_open = true;
+        } else {
+            self.future = None;
+            self.reset_expander();
+        }
+        self.building = false;
+        self.confirming = false;
+        self.confirm_error.clear();
+        self.txid = None;
+    }
+
+    // ── "Make this a Future" (decision 2) ──
+
+    /// Open/close the expander (the sheet's "Make this a Future" toggle).
+    pub fn set_future_open(&mut self, open: bool) {
+        self.future_open = open;
+        if !open {
+            self.future_error.clear();
+        }
+    }
+
+    /// The expander is open.
+    #[must_use]
+    pub fn future_open(&self) -> bool {
+        self.future_open
+    }
+
+    /// Set the "Unlock after N blocks" field and revalidate.
+    pub fn set_blocks(&mut self, text: &str) {
+        self.blocks = text.to_owned();
+        self.revalidate_future();
+    }
+
+    /// Set the "D days" field and revalidate.
+    pub fn set_days(&mut self, text: &str) {
+        self.days = text.to_owned();
+        self.revalidate_future();
+    }
+
+    /// Set the "H hours" field and revalidate.
+    pub fn set_hours(&mut self, text: &str) {
+        self.hours = text.to_owned();
+        self.revalidate_future();
+    }
+
+    /// Set the "M minutes" field and revalidate.
+    pub fn set_minutes(&mut self, text: &str) {
+        self.minutes = text.to_owned();
+        self.revalidate_future();
+    }
+
+    /// The parsed expander state (invalid fields parse to `None`).
+    #[must_use]
+    pub fn duration_values(&self) -> DurationValues {
+        self.parse_expander()
+    }
+
+    /// The raw "Unlock after N blocks" field text ("" = unset).
+    #[must_use]
+    pub fn blocks_text(&self) -> &str {
+        &self.blocks
+    }
+
+    /// The raw "D days" field text ("" = unset).
+    #[must_use]
+    pub fn days_text(&self) -> &str {
+        &self.days
+    }
+
+    /// The raw "H hours" field text ("" = unset).
+    #[must_use]
+    pub fn hours_text(&self) -> &str {
+        &self.hours
+    }
+
+    /// The raw "M minutes" field text ("" = unset).
+    #[must_use]
+    pub fn minutes_text(&self) -> &str {
+        &self.minutes
+    }
+
+    /// The error line under the expander ("" = none).
+    #[must_use]
+    pub fn future_error(&self) -> &str {
+        &self.future_error
+    }
+
+    /// The smallest tier the current triggers need (which acks show).
+    #[must_use]
+    pub fn required_tier(&self) -> LongLockOverride {
+        self.parse_expander().tier
+    }
+
+    /// The "I understand" (over one year) is checked.
+    #[must_use]
+    pub fn ack_one_year(&self) -> bool {
+        self.ack_one_year
+    }
+
+    /// The "I understand" (over ten years) is checked.
+    #[must_use]
+    pub fn ack_ten_years(&self) -> bool {
+        self.ack_ten_years
+    }
+
+    /// Check/uncheck the one-year ack and revalidate.
+    pub fn set_ack_one_year(&mut self, on: bool) {
+        self.ack_one_year = on;
+        self.revalidate_future();
+    }
+
+    /// Check/uncheck the ten-year ack and revalidate.
+    pub fn set_ack_ten_years(&mut self, on: bool) {
+        self.ack_ten_years = on;
+        self.revalidate_future();
+    }
+
+    /// The expander is ready: a trigger set, no field error and every
+    /// needed ack given.
+    #[must_use]
+    pub fn future_ready(&self) -> bool {
+        self.future_error.is_empty() && self.parse_expander().has_trigger()
+    }
+
+    /// A future rebuild `draft_send` is in flight (Build stays busy).
+    #[must_use]
+    pub fn building(&self) -> bool {
+        self.building
+    }
+
+    /// The decision-2 sentence for the CURRENT state: the draft's future
+    /// params when the draft is a future, else the expander's values (while
+    /// open). `""` when neither applies.
+    #[must_use]
+    pub fn lock_line_text(&self) -> String {
+        if let Some(p) = &self.future {
+            let (d, h, m) = match p.lock_time.filter(|&s| s > 0) {
+                Some(s) => {
+                    let (dd, hh, mm) = seconds_to_dhd(i64::from(s));
+                    (
+                        (dd > 0).then_some(dd),
+                        (hh > 0).then_some(hh),
+                        (mm > 0).then_some(mm),
+                    )
+                }
+                None => (None, None, None),
+            };
+            return lock_line(p.maturity, d, h, m, self.now_secs);
+        }
+        if !self.future_open {
+            return String::new();
+        }
+        let v = self.parse_expander();
+        if !v.has_trigger() {
+            return String::new();
+        }
+        lock_line(v.blocks, v.days, v.hours, v.minutes, self.now_secs)
+    }
+
+    /// Fire the future rebuild: returns the [`FutureParams`] the caller
+    /// sends with `Core::draft_send` (via [`Self::request_with_future`]);
+    /// the result lands through [`Self::set_draft`]. `None` = not ready —
+    /// the error line says why.
+    pub fn begin_future_build(&mut self) -> Option<FutureParams> {
+        let p = self.build_future()?;
+        self.building = true;
+        self.pending_future = Some(p);
+        Some(p)
+    }
+
+    /// The request rebuilt with `params` (the future wrapper added).
+    /// `None` while no base request is recorded — unreachable in the app
+    /// flow (the sheet opens only after a Next draft, which records it).
+    #[must_use]
+    pub fn request_with_future(&self, params: FutureParams) -> Option<SendRequest> {
+        let mut r = self.request.clone()?;
+        r.future = Some(params);
+        Some(r)
+    }
+
+    /// The future rebuild failed (the sheet stays open on the draft; the
+    /// Build button un-busies and the error line explains).
+    pub fn future_build_error(&mut self, e: &CoreError) {
+        self.building = false;
+        self.pending_future = None;
+        self.future_error = confirm_error_message(e);
+    }
+
+    /// The [`FutureParams`] when ready (`None` = not ready).
+    #[must_use]
+    pub fn build_future(&self) -> Option<FutureParams> {
+        if !self.future_ready() {
+            return None;
+        }
+        let v = self.parse_expander();
+        Some(future_params(v.blocks, v.seconds, v.tier))
+    }
+
+    // ── confirm (decisions 3 + 4) ──
+
+    /// Push the field texts from the `SendReview` global into the VM (the
+    /// screen's "Build future" does this before validating — KitField
+    /// reports on Enter and button presses, not per keystroke, the
+    /// P5-A3-1 custom-fee pattern) and revalidate.
+    pub fn sync_expander_texts(&mut self, blocks: &str, days: &str, hours: &str, minutes: &str) {
+        self.blocks = blocks.to_owned();
+        self.days = days.to_owned();
+        self.hours = hours.to_owned();
+        self.minutes = minutes.to_owned();
+        self.revalidate_future();
+    }
+
+    /// A `Core::confirm` is starting (the button goes busy — decision 4).
+    pub fn begin_confirm(&mut self) {
+        self.confirm_error.clear();
+        self.confirming = true;
+    }
+
+    /// A `Core::confirm` is in flight (the busy state).
+    #[must_use]
+    pub fn confirming(&self) -> bool {
+        self.confirming
+    }
+
+    /// The `confirm` succeeded: the txid shows on the sheet (the toast and
+    /// the back navigation are the caller's).
+    pub fn finish_confirm_ok(&mut self, txid: Txid) {
+        self.confirming = false;
+        self.txid = Some(txid);
+    }
+
+    /// The `confirm` failed: the sheet STAYS open and the error line shows
+    /// (the wiring clears the password field — decision 3; the user
+    /// re-enters it, the old secret is never echoed).
+    pub fn finish_confirm_err(&mut self, e: &CoreError) {
+        self.confirming = false;
+        self.confirm_error = confirm_error_message(e);
+    }
+
+    /// The error line under the password field ("" = none).
+    #[must_use]
+    pub fn confirm_error(&self) -> &str {
+        &self.confirm_error
+    }
+
+    /// The confirmed txid in display form ("" = not yet).
+    #[must_use]
+    pub fn txid_text(&self) -> String {
+        self.txid.map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    /// Confirm is enabled: a draft, nothing in flight and no result yet
+    /// (decisions 3 + 4; the non-empty password gate is the screen's —
+    /// the field's text lives in the `SendReview` global, not here).
+    #[must_use]
+    pub fn can_confirm(&self) -> bool {
+        self.draft.is_some() && !self.confirming && self.txid.is_none()
+    }
+
+    /// Cancel (decision 3): the draft is dropped — everything resets
+    /// (the caller navigates back to the form).
+    pub fn cancel(&mut self) {
+        self.draft = None;
+        self.future = None;
+        self.pending_future = None;
+        self.reset_expander();
+        self.confirming = false;
+        self.confirm_error.clear();
+        self.txid = None;
+    }
+
+    // ── internals ──
+
+    /// Parse the expander fields (empty = trigger unset).
+    fn parse_expander(&self) -> DurationValues {
+        let blocks = parse_duration_field(&self.blocks).ok().flatten();
+        let days = parse_duration_field(&self.days).ok().flatten();
+        let hours = parse_duration_field(&self.hours).ok().flatten();
+        let minutes = parse_duration_field(&self.minutes).ok().flatten();
+        let seconds = if days.is_none() && hours.is_none() && minutes.is_none() {
+            None
+        } else {
+            dhd_to_seconds(days.unwrap_or(0), hours.unwrap_or(0), minutes.unwrap_or(0)).ok()
+        };
+        DurationValues {
+            blocks,
+            days,
+            hours,
+            minutes,
+            seconds,
+            tier: long_lock_tier(blocks, seconds),
+        }
+    }
+
+    /// Revalidate after an edit / an ack change: the error line follows
+    /// (1) a field parse error (0 / signs / overflow), else (2) the long-
+    /// lock acks (decision 2: over a year needs the "I understand" box,
+    /// over ten years BOTH — the tiers stack, P4F-1).
+    fn revalidate_future(&mut self) {
+        let field_err = [
+            ("Blocks", self.blocks.as_str()),
+            ("Days", self.days.as_str()),
+            ("Hours", self.hours.as_str()),
+            ("Minutes", self.minutes.as_str()),
+        ]
+        .into_iter()
+        .find_map(|(name, text)| {
+            let t = text.trim();
+            if t.is_empty() {
+                return None;
+            }
+            match parse_duration_field(t) {
+                Ok(_) => None,
+                Err(msg) => Some(format!("{name}: {msg}")),
+            }
+        });
+        if let Some(e) = field_err {
+            self.future_error = e;
+            return;
+        }
+        let v = self.parse_expander();
+        if !v.has_trigger() {
+            // No trigger typed yet — neutral until the first edit.
+            self.future_error.clear();
+            return;
+        }
+        match v.tier {
+            LongLockOverride::None => self.future_error.clear(),
+            LongLockOverride::OverOneYear => {
+                if self.ack_one_year {
+                    self.future_error.clear();
+                } else {
+                    self.future_error =
+                        "Over one year — tick \"I understand\" to continue".to_owned();
+                }
+            }
+            LongLockOverride::OverTenYears => {
+                if self.ack_one_year && self.ack_ten_years {
+                    self.future_error.clear();
+                } else {
+                    self.future_error =
+                        "Over ten years — tick both \"I understand\" boxes to continue".to_owned();
+                }
+            }
+        }
+    }
+
+    /// Pre-fill the expander fields from a future's params (the blocks
+    /// count verbatim; the seconds decomposed to days/hours/minutes — zero
+    /// parts stay empty, since `0` is a refused value).
+    fn fill_expander_from(&mut self, p: &FutureParams) {
+        self.blocks = p.maturity.map(|n| n.to_string()).unwrap_or_default();
+        match p.lock_time.filter(|&s| s > 0) {
+            Some(s) => {
+                let (d, h, m) = seconds_to_dhd(i64::from(s));
+                self.days = if d > 0 { d.to_string() } else { String::new() };
+                self.hours = if h > 0 { h.to_string() } else { String::new() };
+                self.minutes = if m > 0 { m.to_string() } else { String::new() };
+            }
+            None => {
+                self.days.clear();
+                self.hours.clear();
+                self.minutes.clear();
+            }
+        }
+        self.ack_one_year = false;
+        self.ack_ten_years = false;
+        self.revalidate_future();
+    }
+
+    /// Reset the expander to its closed, empty state.
+    fn reset_expander(&mut self) {
+        self.future_open = false;
+        self.blocks.clear();
+        self.days.clear();
+        self.hours.clear();
+        self.minutes.clear();
+        self.future_error.clear();
+        self.ack_one_year = false;
+        self.ack_ten_years = false;
+        self.building = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The Core door + Slint wiring (the lock screen's pattern, pattern 19)
+
+/// The `Core` door the review sheet uses: `draft_send` (the future
+/// rebuild) and `confirm` (the password). Production is [`CoreDoor`]
+/// (the process `CoreHandle`); the UI tests inject a fake (the card's
+/// "fake Core").
+pub trait ReviewDoor: Send + Sync {
+    /// Draft a spend; the result arrives through `on_done` (the GUI wraps
+    /// it in `invoke_from_event_loop`).
+    fn draft_send(
+        &self,
+        req: SendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    );
+    /// Confirm (broadcast) a draft with the password.
+    fn confirm(
+        &self,
+        id: DraftId,
+        password: SecretString,
+        on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    );
+}
+
+/// The production door: the process [`CoreHandle`] (PLAN §7.4 — the only
+/// path the UI has into `Core`).
+#[derive(Clone)]
+pub struct CoreDoor {
+    handle: CoreHandle,
+}
+
+impl CoreDoor {
+    /// Wrap a started handle.
+    #[must_use]
+    pub fn new(handle: CoreHandle) -> Self {
+        Self { handle }
+    }
+}
+
+/// Flatten [`CoreHandle::call`]'s transport result into the Core API's own
+/// (mod.rs's `flatten_result` pattern — the inner error is the real one).
+fn flatten_core_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, CoreError> {
+    match res {
+        Ok(inner) => inner,
+        Err(e) => Err(e),
+    }
+}
+
+impl ReviewDoor for CoreDoor {
+    fn draft_send(
+        &self,
+        req: SendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.draft_send(req)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
+    fn confirm(
+        &self,
+        id: DraftId,
+        password: SecretString,
+        on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.confirm(id, password)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+}
+
+/// Push every sheet state the screen renders onto the `SendReview` global
+/// (the rows, the fees, the warnings, the expander, the confirm state).
+pub fn sync_review(app: &App, vm: &mut ReviewVm) {
+    let g = app.global::<SendReview>();
+    g.set_sheet_open(vm.has_draft());
+    g.set_has_future(vm.is_future());
+    let rows: Vec<crate::OutputRow> = vm
+        .outputs()
+        .into_iter()
+        .map(|r| crate::OutputRow {
+            address: SharedString::from(r.address),
+            amount: SharedString::from(r.amount),
+        })
+        .collect();
+    g.set_output_rows(ModelRc::new(VecModel::from(rows)));
+    g.set_miner_fee(SharedString::from(vm.miner_fee_text()));
+    g.set_special_fee(
+        vm.special_fee_text()
+            .map(SharedString::from)
+            .unwrap_or_default(),
+    );
+    g.set_total(SharedString::from(vm.total_text()));
+    let warns: Vec<SharedString> = vm
+        .warnings()
+        .iter()
+        .map(|w| SharedString::from(w.as_str()))
+        .collect();
+    g.set_warnings(ModelRc::new(VecModel::from(warns)));
+    // The expander.
+    g.set_future_open(vm.future_open());
+    g.set_blocks_text(SharedString::from(vm.blocks_text()));
+    g.set_days_text(SharedString::from(vm.days_text()));
+    g.set_hours_text(SharedString::from(vm.hours_text()));
+    g.set_minutes_text(SharedString::from(vm.minutes_text()));
+    g.set_future_error(SharedString::from(vm.future_error()));
+    g.set_future_ready(vm.future_ready());
+    g.set_need_one_year(vm.required_tier() >= LongLockOverride::OverOneYear);
+    g.set_need_ten_years(vm.required_tier() >= LongLockOverride::OverTenYears);
+    g.set_ack_one_year(vm.ack_one_year());
+    g.set_ack_ten_years(vm.ack_ten_years());
+    g.set_building(vm.building());
+    g.set_lock_line(SharedString::from(vm.lock_line_text()));
+    // The confirm (the password itself stays in the global — the field
+    // two-way binds it; here only the outcome state).
+    g.set_confirming(vm.confirming());
+    g.set_confirm_enabled(vm.can_confirm());
+    g.set_confirm_error(SharedString::from(vm.confirm_error()));
+    g.set_txid(SharedString::from(vm.txid_text()));
+}
+
+/// Apply a future-rebuild `Core::draft_send` result on the UI thread —
+/// the body of [`wire_review`]'s `invoke_from_event_loop` (the door
+/// callback fires on the command thread, so the UI work hops there; the
+/// headless tests call this directly with the door's result). Success
+/// opens the sheet on route 11 (the future review — the expander is
+/// pre-filled from the draft's params by [`ReviewVm::set_draft`]);
+/// failure keeps the sheet on the current draft and shows the error line
+/// (Build un-busies).
+pub fn apply_draft_result(app: &App, vm: &mut ReviewVm, res: Result<Draft, CoreError>) {
+    match res {
+        Ok(draft) => {
+            vm.set_draft(draft);
+            app.global::<crate::Router>().set_route(11); // Screen::SendReviewFuture
+        }
+        Err(e) => vm.future_build_error(&e),
+    }
+    sync_review(app, vm);
+}
+
+/// Apply a `Core::confirm` result on the UI thread — the body of
+/// [`wire_review`]'s `invoke_from_event_loop` (the headless tests call
+/// this directly with the door's result). Success shows the txid, fires
+/// the "Sent" toast (4 s dwell, like AppVm's) and navigates home; a
+/// failure (a wrong password) keeps the sheet open with the error line
+/// (decision 3). The password field is cleared on BOTH outcomes (closed
+/// lane: the secret is wiped after the call either way).
+pub fn finish_confirm(app: &App, vm: &mut ReviewVm, res: Result<Txid, CoreError>) {
+    match res {
+        Ok(txid) => {
+            vm.finish_confirm_ok(txid);
+            app.set_toast_ticks(20);
+            app.invoke_toast_show(format!("Sent {}", vm.txid_text()).into());
+            app.global::<crate::Router>().set_route(5); // Screen::Home
+        }
+        Err(e) => vm.finish_confirm_err(&e), // sheet stays open
+    }
+    app.global::<SendReview>().set_password(SharedString::new());
+    sync_review(app, vm);
+}
+
+/// Hook the `SendReview` global's callbacks to the VM (plus the `Core`
+/// calls through `door` — the "real `Core::draft_send` + sheet" this card
+/// replaces the P5-A3-1 stub with; the app bootstrap calls this beside
+/// [`wire`]):
+///
+/// - every expander edit / ack / toggle reaches the VM and `sync_review`
+///   pushes the result state back (the error line, the readiness, the
+///   lock line);
+/// - `build-future-pressed` fires `Core::draft_send` with the rebuilt
+///   request (the future wrapper added) and — when it lands — opens the
+///   sheet on route 11 (the future review);
+/// - `confirm-pressed` takes the held password (it is wiped from the VM
+///   immediately) and fires `Core::confirm`; a wrong password keeps the
+///   sheet open with the error and a cleared field (decision 3), success
+///   shows the txid plus the "Sent" toast and navigates home (route 5);
+/// - `cancel-pressed` drops the draft and navigates back to the form
+///   (route 9).
+///
+/// The closures capture only the shared state — never the window — so the
+/// callback table does not pin the app (cookbook pattern 3/4 wiring).
+pub fn wire_review(
+    app: &Rc<App>,
+    review: &Arc<Mutex<ReviewVm>>,
+    send_vm: &Arc<Mutex<SendVm>>,
+    door: &Arc<dyn ReviewDoor>,
+) {
+    // `invoke_from_event_loop` closures are `Send` (command thread -> UI
+    // thread), so they upgrade a `Weak<App>` and lock `Arc` VMs; the direct
+    // callbacks run on the UI thread and may keep the `Rc` handles. Each
+    // async callback gets its own `Weak` (a `Weak` is not `Copy`, so the
+    // first `move` closure would own the shared one).
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_future_toggled(move |open: bool| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_future_open(open);
+            sync_review(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_blocks_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_blocks(text.as_str());
+            sync_review(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_days_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_days(text.as_str());
+            sync_review(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_hours_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_hours(text.as_str());
+            sync_review(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_minutes_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_minutes(text.as_str());
+            sync_review(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_ack_one_year_changed(move |on: bool| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_ack_one_year(on);
+            sync_review(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = review.clone();
+    app.global::<SendReview>()
+        .on_ack_ten_years_changed(move |on: bool| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_ack_ten_years(on);
+            sync_review(&a, &mut guard);
+        });
+    // The "Make this a Future" build: the VM validates (the error line says
+    // why not), then the door drafts the future; the result opens the sheet
+    // on route 11 (the future review screen).
+    let s = send_vm.clone();
+    let a = app.clone();
+    let v = review.clone();
+    let d = Arc::clone(door);
+    app.global::<SendReview>().on_build_future_pressed(move || {
+        let params = {
+            let g = a.global::<SendReview>();
+            // KitField reports on Enter and button presses (not per
+            // keystroke) — pull the field texts from the global into the
+            // VM so the validation sees what the user actually typed.
+            let (b, d_, h, m) = (
+                g.get_blocks_text().to_string(),
+                g.get_days_text().to_string(),
+                g.get_hours_text().to_string(),
+                g.get_minutes_text().to_string(),
+            );
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.sync_expander_texts(&b, &d_, &h, &m);
+            let p = guard.begin_future_build();
+            sync_review(&a, &mut guard);
+            p
+        };
+        let Some(p) = params else {
+            return; // not ready — the error line explains
+        };
+        let req_opt = {
+            let guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.request_with_future(p)
+        };
+        let Some(req) = req_opt else {
+            // No base request recorded (unreachable in the app flow — the
+            // sheet opens only after a Next draft).
+            return;
+        };
+        let weak2 = a.as_weak();
+        let v2 = v.clone();
+        d.draft_send(
+            req,
+            Box::new(move |res| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(a2) = weak2.upgrade() else {
+                        return;
+                    };
+                    let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
+                    apply_draft_result(&a2, &mut guard, res);
+                });
+            }),
+        );
+    });
+    // Confirm (decisions 3 + 4): the button is gated on `can_confirm`
+    // (a draft, nothing in flight, no result yet) plus the non-empty
+    // password gate (the field two-way binds the global's `password`).
+    // The busy state makes double-submit impossible. The password is read
+    // from the global at press, wrapped in a `SecretString`, and the
+    // global's field is cleared on BOTH outcomes (decision 3: a wrong
+    // password keeps the sheet open with the error and a cleared field;
+    // a success navigates home).
+    let a = app.clone();
+    let v = review.clone();
+    let d = Arc::clone(door);
+    app.global::<SendReview>().on_confirm_pressed(move || {
+        let (id, pw) = {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            if !guard.can_confirm() {
+                sync_review(&a, &mut guard);
+                return;
+            }
+            // The password DATA lives in the global (the field two-way
+            // binds it); read it, build the SecretString, and clear the
+            // field immediately (the secret is never held twice).
+            let pw_text = a.global::<SendReview>().get_password().to_string();
+            if pw_text.is_empty() {
+                // No password yet — leave the sheet alone (the Confirm
+                // button is disabled, so this is defensive).
+                sync_review(&a, &mut guard);
+                return;
+            }
+            guard.begin_confirm();
+            let id = guard.draft_id().unwrap_or(DraftId(0));
+            let pw = SecretString::new(pw_text);
+            a.global::<SendReview>().set_password(SharedString::new());
+            sync_review(&a, &mut guard);
+            (id, pw)
+        };
+        let weak2 = a.as_weak();
+        let v2 = v.clone();
+        let s2 = s.clone(); // per-press: the inner FnOnce owns its own Arc
+        d.confirm(
+            id,
+            pw,
+            Box::new(move |res| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(a2) = weak2.upgrade() else {
+                        return;
+                    };
+                    let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
+                    finish_confirm(&a2, &mut guard, res);
+                    drop(guard);
+                    // The draft lifecycle is over (broadcast, or the sheet is
+                    // done with it): the form un-busies so Next works again
+                    // when the user returns to it (cancel and success both
+                    // navigate away through the same spot).
+                    let mut sg = s2.lock().unwrap_or_else(|p| p.into_inner());
+                    sg.end_draft();
+                });
+            }),
+        );
+    });
+    // Cancel (decision 3): drop the draft, back to the form — which
+    // un-busies (the draft lifecycle ended; Next is usable again).
+    let a = app.clone();
+    let v = review.clone();
+    let s = send_vm.clone();
+    app.global::<SendReview>().on_cancel_pressed(move || {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        guard.cancel();
+        sync_review(&a, &mut guard);
+        drop(guard);
+        let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
+        sg.end_draft();
+        a.global::<crate::Router>().set_route(9); // Screen::Send
+    });
+}
+
+/// The review-side of the form's `next-pressed` (the P5-A3-2 replacement
+/// for [`wire`]'s placeholder handler): Next builds the request, arms the
+/// form's in-flight guard and fires the real `Core::draft_send`; the
+/// result opens the sheet on route 10 (or rides the toast on failure).
+/// Registered AFTER [`wire`] at app bootstrap — the callbacks replace
+/// (last registration wins), so the app runs the real flow while
+/// `wire`'s form-field handlers stay intact.
+pub fn wire_next_review(
+    app: &Rc<App>,
+    send_vm: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    door: &Arc<dyn ReviewDoor>,
+) {
+    let a = app.clone();
+    let s = send_vm.clone();
+    let v = review.clone();
+    let d = Arc::clone(door);
+    app.global::<SendForm>().on_next_pressed(move || {
+        // `start_review` returns false while the form isn't complete —
+        // the double-send guard (Next is disabled anyway).
+        let _ = start_review(&a, &s, &v, &d);
+    });
+}
+
+/// Start the review flow for a completed form (the app bootstrap's
+/// `next-pressed` listener calls this): builds the request, arms the
+/// form's in-flight guard, fires `Core::draft_send` through `door` and —
+/// when the draft lands — opens the sheet on route 10 (the review) with
+/// the form kept intact behind it. Returns `false` while the form isn't
+/// complete (Next is disabled anyway — this is the double-send guard).
+pub fn start_review(
+    app: &Rc<App>,
+    send_vm: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    door: &Arc<dyn ReviewDoor>,
+) -> bool {
+    let req = {
+        let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.build_request() {
+            Some(r) => {
+                guard.begin_draft();
+                r
+            }
+            None => return false,
+        }
+    };
+    // The sheet's base request for a future rebuild: the form's request as
+    // sent to Core, recorded synchronously (the headless tests see it
+    // without an event loop).
+    review
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .set_request(req.clone());
+    let weak = app.as_weak();
+    let v = review.clone();
+    let s = send_vm.clone();
+    door.draft_send(
+        req,
+        Box::new(move |res| {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(a) = weak.upgrade() else {
+                    return;
+                };
+                let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
+                let mut rg = v.lock().unwrap_or_else(|p| p.into_inner());
+                apply_plain_draft(&a, &mut sg, &mut rg, res);
+            });
+        }),
+    );
+    true
+}
+
+/// Apply a plain (Next) `Core::draft_send` result on the UI thread —
+/// the body of [`start_review`]'s `invoke_from_event_loop` (the door
+/// callback fires on the command thread; the headless tests call this
+/// directly with the door's result). Success opens the sheet on route 10
+/// (the review) with the form kept intact behind it; failure un-busies
+/// the form and the error rides the toast — the sheet stays closed.
+pub fn apply_plain_draft(
+    app: &App,
+    send_vm: &mut SendVm,
+    review: &mut ReviewVm,
+    res: Result<Draft, CoreError>,
+) {
+    match res {
+        Ok(draft) => {
+            review.set_draft(draft);
+            sync_review(app, review);
+            app.global::<crate::Router>().set_route(10); // Screen::SendReview
+        }
+        Err(e) => {
+            // The form un-busies (retry possible); the error rides the
+            // toast — the sheet stays closed.
+            send_vm.end_draft();
+            app.set_toast_ticks(20);
+            app.invoke_toast_show(confirm_error_message(&e).into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A fixed 20-byte key hash (all 0x07) — mainnet prefix 60 / regtest
+    // prefix 140 (base58Check, verified by Address::parse in the tests).
+    const MAINNET_ADDR: &str = "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu";
+    const REGTEST_ADDR: &str = "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns";
+
+    /// A valid address for `chain` (same key hash, per-chain prefixes).
+    fn valid_addr(chain: Chain) -> &'static str {
+        match chain {
+            Chain::Mainnet => MAINNET_ADDR,
+            Chain::Regtest => REGTEST_ADDR,
+        }
+    }
+
+    #[test]
+    fn address_validation_follows_the_network() {
+        let m = valid_addr(Chain::Mainnet);
+        let r = valid_addr(Chain::Regtest);
+        assert_ne!(m, r, "different prefixes, different strings");
+
+        let mut vm = SendVm::new(Chain::Mainnet);
+        assert_eq!(vm.set_address(m), "");
+        assert_eq!(vm.address(), m);
+        // The same key hash on the wrong chain: invalid prefix.
+        assert!(!vm.set_address(r).is_empty());
+        assert_eq!(vm.address(), "", "an invalid address is not kept");
+
+        let mut vmt = SendVm::new(Chain::Regtest);
+        assert_eq!(vmt.set_address(r), "");
+        assert!(!vmt.set_address(m).is_empty());
+    }
+
+    #[test]
+    fn uri_paste_fills_address_amount_and_label() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        let uri = format!("raptoreum:{r}?amount=1.5&label=rent&message=hi");
+        assert_eq!(vm.set_address(&uri), "");
+        assert_eq!(vm.address(), r);
+        assert_eq!(vm.amount(), "1.5");
+        assert_eq!(vm.label(), "rent");
+        assert_eq!(vm.mode(), AmountMode::Rtm, "a URI amount is RTM");
+        // The unknown `message` param is ignored (no error, no field).
+        assert_eq!(vm.amount_error(), "");
+    }
+
+    #[test]
+    fn uri_bad_scheme_or_bad_amount_rejected() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(!vm.set_address("bitcoin:abc").is_empty(), "wrong scheme");
+        assert!(!vm.set_address("raptoreum:").is_empty(), "no address");
+        assert!(
+            !vm.set_address("raptoreum:xyz?amount=-1").is_empty(),
+            "bad amount"
+        );
+        assert!(
+            !vm.set_address("raptoreum:xyz?amount=1.2.3").is_empty(),
+            "not a decimal"
+        );
+        assert_eq!(vm.address(), "");
+    }
+
+    #[test]
+    fn rtm_amount_round_trips_like_the_cli() {
+        assert_eq!(parse_rtm_to_sats("1").expect("ok"), 100_000_000);
+        assert_eq!(parse_rtm_to_sats("1.5").expect("ok"), 150_000_000);
+        assert_eq!(parse_rtm_to_sats("0.00000001").expect("ok"), 1);
+        assert_eq!(parse_rtm_to_sats(" 3 ").expect("ok"), 300_000_000);
+        for bad in ["", "-1", "1.2.3", "abc", "0.000000001", "999999999999"] {
+            assert!(parse_rtm_to_sats(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn amount_zero_and_empty_differ() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_amount("");
+        assert_eq!(vm.amount_error(), "", "empty = unfilled, neutral");
+        assert!(!vm.can_next());
+        vm.set_amount("0");
+        assert_eq!(vm.amount_error(), "Amount must be more than zero");
+        assert!(!vm.can_next());
+        vm.set_amount("1");
+        assert_eq!(vm.amount_error(), "");
+        assert!(vm.can_next());
+    }
+
+    #[test]
+    fn too_much_is_rejected_against_the_balance() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(150_000_000);
+        vm.set_amount("1.5");
+        assert_eq!(vm.amount_error(), "");
+        vm.set_amount("1.6");
+        assert_eq!(vm.amount_error(), "More than your balance (1.5)");
+        assert!(!vm.can_next());
+        vm.set_amount("1.5");
+        assert_eq!(vm.amount_error(), "");
+        assert!(vm.can_next());
+    }
+
+    #[test]
+    fn max_sends_sendamount_max_and_ignores_text() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(1);
+        vm.set_amount("999999");
+        assert!(!vm.can_next(), "without Max, the huge amount is invalid");
+        vm.set_max(true);
+        assert_eq!(vm.amount_error(), "", "Max clears the error");
+        assert!(vm.can_next());
+        let req = vm.build_request().expect("request");
+        assert_eq!(req.amount, SendAmount::Max);
+    }
+
+    #[test]
+    fn fiat_requires_a_price_and_rounds_half_up() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        // No price: fiat is refused, the mode stays RTM.
+        assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Rtm);
+        assert_eq!(vm.amount_error(), "No price available");
+
+        vm.apply_price(Some(FiatPrice {
+            price: 0.25,
+            currency: "usd".into(),
+        }));
+        assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
+        vm.set_amount("1"); // $1 at 0.25 → exactly 4 RTM
+        assert_eq!(vm.amount_error(), "");
+        assert_eq!(vm.fiat_rtm_text(), "400000000 sats · 4");
+        let req = vm.build_request().expect("request");
+        assert_eq!(req.amount, SendAmount::Sats(400_000_000));
+
+        // Many-decimal price: $1 at 0.00001234 → 81037.27714748… RTM →
+        // 8 103 727 714 748.78… sats → half-up 8 103 727 714 749.
+        vm.apply_price(Some(FiatPrice {
+            price: 0.00001234,
+            currency: "usd".into(),
+        }));
+        vm.set_amount("1");
+        assert_eq!(fiat_to_sats("1", 0.00001234), Some(8_103_727_714_749));
+        assert_eq!(
+            vm.build_request().expect("request").amount,
+            SendAmount::Sats(8_103_727_714_749)
+        );
+
+        // A price vanishing mid-form disengages fiat.
+        vm.apply_price(None);
+        assert_eq!(vm.mode(), AmountMode::Rtm);
+        assert_eq!(vm.amount_error(), "No price available");
+    }
+
+    #[test]
+    fn fiat_half_up_at_true_half_sats() {
+        // units/price landing exactly on x.5 (x.5 is exact in binary):
+        assert_eq!(fiat_to_sats("0.00000025", 10.0), Some(3), "2.5 → 3");
+        assert_eq!(fiat_to_sats("0.00000015", 10.0), Some(2), "1.5 → 2");
+        assert_eq!(fiat_to_sats("0.00000014", 10.0), Some(1), "1.4 → 1");
+        assert_eq!(fiat_to_sats("0.00000004", 10.0), Some(0), "0.4 → 0");
+    }
+
+    #[test]
+    fn fiat_bad_input_refused() {
+        assert_eq!(fiat_to_sats("abc", 0.25), None);
+        assert_eq!(fiat_to_sats("-1", 0.25), None);
+        assert_eq!(
+            fiat_to_sats("0", 0.25),
+            Some(0),
+            "the VM rejects zero, not this"
+        );
+        assert_eq!(fiat_to_sats("1", 0.0), None);
+        assert_eq!(fiat_to_sats("1", f64::NAN), None);
+        assert_eq!(fiat_to_sats("99999999999999999999", 0.25), None, "overflow");
+    }
+
+    #[test]
+    fn fee_presets_carry_the_exact_rates() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert_eq!(vm.request_fee_rate(), None, "Normal → wallet default");
+        assert_eq!(vm.rate_text(), "Wallet default");
+
+        vm.set_preset(FeePreset::Economy);
+        assert_eq!(vm.request_fee_rate(), Some(1));
+        assert_eq!(vm.rate_text(), "1 sat/vB");
+
+        vm.set_preset(FeePreset::Priority);
+        assert_eq!(vm.request_fee_rate(), Some(5));
+        assert_eq!(vm.rate_text(), "5 sat/vB");
+
+        vm.set_preset(FeePreset::Custom);
+        vm.set_custom_rate("7");
+        assert_eq!(vm.request_fee_rate(), Some(7));
+        assert_eq!(vm.rate_text(), "7 sat/vB");
+        assert_eq!(vm.set_custom_rate("0"), "Fee must be 1–1000 sat/vB");
+        assert_eq!(vm.set_custom_rate("1001"), "Fee must be 1–1000 sat/vB");
+        assert_eq!(vm.set_custom_rate("abc"), "Fee must be 1–1000 sat/vB");
+        assert_eq!(
+            vm.request_fee_rate(),
+            None,
+            "invalid custom = no custom fee"
+        );
+        vm.set_custom_rate("1000");
+        assert_eq!(vm.request_fee_rate(), Some(1000));
+    }
+
+    #[test]
+    fn next_gates_on_address_and_amount_and_flight() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(!vm.can_next(), "empty form");
+        vm.set_address(r);
+        assert!(!vm.can_next(), "no amount yet");
+        vm.set_amount("1");
+        assert!(vm.can_next());
+        vm.begin_draft();
+        assert!(!vm.can_next(), "in flight");
+        vm.end_draft();
+        assert!(vm.can_next());
+    }
+
+    #[test]
+    fn request_covers_every_decision() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_amount("2.25");
+        vm.set_label("  alice ");
+        vm.set_preset(FeePreset::Economy);
+        let req = vm.build_request().expect("request");
+        assert_eq!(req.to, Address::parse(r, &Params::REGTEST).expect("addr"));
+        assert_eq!(req.amount, SendAmount::Sats(225_000_000));
+        assert_eq!(req.label.as_deref(), Some("alice"));
+        assert_eq!(req.fee_rate_sats_per_vb, Some(1));
+        assert!(req.future.is_none());
+
+        // Normal → None (wallet default); blank label → None.
+        vm.set_preset(FeePreset::Normal);
+        vm.set_label("   ");
+        let req = vm.build_request().expect("request");
+        assert_eq!(req.fee_rate_sats_per_vb, None);
+        assert_eq!(req.label, None);
+    }
+
+    #[test]
+    fn format_rtm_trims_trailing_zeros() {
+        assert_eq!(format_rtm(123_456_789), "1.23456789");
+        assert_eq!(format_rtm(200_000_000), "2");
+        assert_eq!(format_rtm(1), "0.00000001");
+        assert_eq!(format_rtm(100_000_000), "1");
+        assert_eq!(format_rtm(150_000_000), "1.5");
+    }
+
+    // ── ReviewVm (P5-A3-2): what Core drafted, "Make this a Future", confirm ──
+
+    /// A form request the sheet reviews: 2 RTM to the regtest address.
+    fn review_vm() -> ReviewVm {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        let req = form.build_request().expect("request");
+        ReviewVm::new(req, Chain::Regtest)
+    }
+
+    /// A draft the fake Core hands back: one output to `addr` (plus the
+    /// optional special fee and warnings), a fixed 0.0002 RTM miner fee.
+    fn fake_draft(
+        addr: &str,
+        value_sats: u64,
+        special: Option<u64>,
+        warnings: Vec<String>,
+    ) -> Draft {
+        let address = Address::parse(addr, &Params::REGTEST).expect("address");
+        Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![rl_core::api::ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(address),
+                value_sats: Some(value_sats),
+                is_ours: false,
+                asset: None,
+            }],
+            miner_fee_sats: 20_000,
+            special_fee_sats: special,
+            size_bytes: 226,
+            warnings,
+        }
+    }
+
+    /// The sheet shows EXACTLY what Core drafted (decision 1): the output
+    /// rows, the miner fee, the special fee when present, the total and
+    /// every warning line — nothing recomputed.
+    #[test]
+    fn sheet_texts_show_exactly_the_draft() {
+        let mut vm = review_vm();
+        assert!(!vm.has_draft());
+        assert_eq!(vm.miner_fee_text(), "");
+        assert_eq!(vm.total_text(), "");
+
+        let warns = vec!["dust output".to_owned()];
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, Some(30_000), warns));
+        assert!(vm.has_draft());
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].address, REGTEST_ADDR);
+        assert_eq!(rows[0].amount, "2");
+        assert!(!rows[0].is_ours);
+        assert_eq!(vm.miner_fee_text(), "0.0002");
+        assert_eq!(vm.special_fee_text().as_deref(), Some("0.0003"));
+        assert_eq!(vm.total_text(), "2.0005", "outputs + miner + special");
+        assert_eq!(vm.warnings(), &["dust output".to_string()]);
+
+        // A plain draft: no special fee row, total without it.
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        assert_eq!(vm.special_fee_text(), None);
+        assert_eq!(vm.total_text(), "2.0002");
+        assert!(vm.warnings().is_empty());
+    }
+
+    /// Two days = 172,800 s — the card's exact number: the d/h/m trigger
+    /// converts to seconds, and the built params carry `lock_time 172800`.
+    #[test]
+    fn two_days_gives_lock_time_172800() {
+        assert_eq!(dhd_to_seconds(2, 0, 0), Ok(172_800));
+
+        let mut vm = review_vm();
+        vm.set_future_open(true);
+        vm.set_days("2");
+        assert_eq!(vm.duration_values().seconds, Some(172_800));
+        assert_eq!(vm.required_tier(), LongLockOverride::None);
+        assert!(vm.future_ready());
+        let p = vm.build_future().expect("ready");
+        assert_eq!(p.lock_time, Some(172_800));
+        assert_eq!(p.maturity, None);
+    }
+
+    /// 0, signs and i32 overflow are refused in the form (decision 2):
+    /// the field error line says why and the expander is not ready.
+    #[test]
+    fn zero_negative_and_overflow_are_refused_in_the_form() {
+        assert_eq!(parse_duration_field(""), Ok(None), "empty = unset");
+        assert_eq!(parse_duration_field("7"), Ok(Some(7)));
+        assert!(parse_duration_field("0").is_err(), "zero");
+        assert!(parse_duration_field("-5").is_err(), "negative");
+        assert!(parse_duration_field("+5").is_err(), "signed");
+        assert!(parse_duration_field("99999999999").is_err(), "overflow");
+        assert_eq!(dhd_to_seconds(0, 0, 0), Err("Enter a duration".into()));
+
+        let mut vm = review_vm();
+        vm.set_future_open(true);
+        vm.set_blocks("0");
+        assert_eq!(vm.future_error(), "Blocks: Must be more than zero");
+        assert!(!vm.future_ready());
+        assert_eq!(vm.build_future(), None);
+
+        vm.set_blocks("abc");
+        assert_eq!(vm.future_error(), "Blocks: Digits only");
+        // Field errors report first in block→minute order: clear blocks
+        // before the Days overflow can be reported.
+        vm.set_blocks("");
+        vm.set_days("99999999999");
+        assert!(
+            vm.future_error().starts_with("Days"),
+            "overflow field: {}",
+            vm.future_error()
+        );
+    }
+
+    /// Over one year needs the "I understand" ack (P4F-1 `OverOneYear`);
+    /// exactly-at stays in the lower tier (Core's `long_lock_needed`).
+    #[test]
+    fn over_a_year_needs_the_ack() {
+        let mut vm = review_vm();
+        vm.set_future_open(true);
+        vm.set_blocks("262800"); // exactly one year → no ack
+        assert_eq!(vm.required_tier(), LongLockOverride::None);
+        assert!(vm.future_ready());
+
+        vm.set_blocks("262801"); // strictly over → ack required
+        assert_eq!(vm.required_tier(), LongLockOverride::OverOneYear);
+        assert!(!vm.future_ready());
+        assert!(vm.future_error().contains("Over one year"));
+        assert_eq!(vm.build_future(), None, "not ready → nothing built");
+
+        vm.set_ack_one_year(true);
+        assert_eq!(vm.future_error(), "");
+        assert!(vm.future_ready());
+        let p = vm.build_future().expect("ready");
+        assert_eq!(p.maturity, Some(262_801));
+        assert_eq!(p.long_lock, LongLockOverride::OverOneYear);
+        assert!(!p.updatable_by_destination);
+    }
+
+    /// Over ten years needs BOTH acks (the tiers stack, P4F-1).
+    #[test]
+    fn over_ten_years_needs_both_acks() {
+        let mut vm = review_vm();
+        vm.set_future_open(true);
+        vm.set_blocks("2628001");
+        assert_eq!(vm.required_tier(), LongLockOverride::OverTenYears);
+        assert!(!vm.future_ready());
+        vm.set_ack_one_year(true); // one ack alone is not enough
+        assert!(!vm.future_ready());
+        assert!(vm.future_error().contains("Over ten years"));
+        vm.set_ack_ten_years(true);
+        assert!(vm.future_ready());
+        assert_eq!(
+            vm.build_future().expect("ready").long_lock,
+            LongLockOverride::OverTenYears
+        );
+    }
+
+    /// The decision-2 sentence: "Locked until N blocks / D days after the
+    /// transaction confirms (about `<date>` if confirmed now). Can't be
+    /// spent before." — with both triggers, the EARLIER one dates it.
+    #[test]
+    fn lock_line_states_the_decision_sentence() {
+        let now = 1_700_000_000i64; // 2023-11-14 22:13:20 UTC
+        let mut vm = review_vm();
+        vm.set_now(now);
+        vm.set_future_open(true);
+        vm.set_days("2");
+        let line = vm.lock_line_text();
+        assert!(
+            line.starts_with("Locked until 2 days after the transaction confirms"),
+            "{line}"
+        );
+        assert!(
+            line.contains("(about Nov 16, 2023 if confirmed now)"),
+            "{line}"
+        );
+        assert!(line.ends_with("Can't be spent before."), "{line}");
+
+        // Both triggers: "N blocks or D days", dated by the earlier one.
+        vm.set_blocks("5"); // 5 blocks = 600 s < 2 days
+        let line = vm.lock_line_text();
+        assert!(
+            line.starts_with("Locked until 5 blocks or 2 days after the transaction confirms"),
+            "{line}"
+        );
+        assert!(
+            line.contains("(about Nov 14, 2023 if confirmed now)"),
+            "{line}"
+        );
+
+        // No trigger → no line.
+        let mut v2 = review_vm();
+        v2.set_now(now);
+        v2.set_future_open(true);
+        assert_eq!(v2.lock_line_text(), "");
+    }
+
+    /// A future draft pre-fills the expander (maturity verbatim, seconds
+    /// decomposed to d/h/m) and shows the lock line from the DRAFT's
+    /// params, not the expander's.
+    #[test]
+    fn future_draft_prefills_the_expander() {
+        let mut vm = review_vm();
+        // Fire the rebuild: 100 blocks + 2 days = the pending params.
+        vm.set_blocks("100");
+        vm.set_days("2");
+        vm.begin_future_build();
+        // The rebuild result lands: the expander pre-fills from the
+        // pending params and the sheet opens on the future review.
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            Some(30_000),
+            Vec::new(),
+        ));
+        assert!(vm.is_future());
+        assert!(vm.future_open());
+        assert_eq!(vm.blocks_text(), "100");
+        assert_eq!(vm.days_text(), "2");
+        assert_eq!(vm.hours_text(), "");
+        assert_eq!(vm.minutes_text(), "");
+        assert!(
+            vm.lock_line_text()
+                .starts_with("Locked until 100 blocks or 2 days after")
+        );
+
+        // A plain draft: the expander resets and the lock line is gone.
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        assert!(!vm.is_future());
+        assert_eq!(vm.blocks_text(), "");
+        assert_eq!(vm.lock_line_text(), "");
+        assert!(!vm.future_open());
+    }
+
+    /// Confirm lifecycle (decisions 3 + 4): the busy state is the
+    /// double-submit gate; a wrong password keeps the sheet open with the
+    /// error; success records the txid.
+    #[test]
+    fn confirm_lifecycle_is_the_double_submit_guard() {
+        let mut vm = review_vm();
+        assert!(!vm.can_confirm(), "no draft yet");
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        assert!(vm.can_confirm());
+
+        vm.begin_confirm();
+        assert!(vm.confirming());
+        assert!(!vm.can_confirm(), "in flight → no second confirm");
+        vm.finish_confirm_err(&CoreError::WrongPassword);
+        assert!(!vm.confirming());
+        assert_eq!(vm.confirm_error(), "Wrong password");
+        assert!(vm.has_draft(), "the sheet stays open");
+        assert!(vm.can_confirm(), "retry possible");
+
+        vm.begin_confirm();
+        let txid = Txid::of(&[7]);
+        vm.finish_confirm_ok(txid);
+        assert_eq!(vm.txid_text(), txid.to_string());
+        assert!(!vm.can_confirm(), "a result is in — confirm stays off");
+    }
+
+    /// A failed future rebuild un-busies Build and shows the error; the
+    /// sheet keeps the current draft.
+    #[test]
+    fn future_build_failure_keeps_the_draft() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+        vm.set_blocks("1000");
+        assert!(vm.begin_future_build().is_some());
+        assert!(vm.building());
+        vm.future_build_error(&CoreError::WalletLocked);
+        assert!(!vm.building());
+        assert_eq!(vm.future_error(), "The wallet is locked — unlock it first");
+        assert!(vm.has_draft());
+        // The error line stays until the next edit; re-typing a valid
+        // value clears it and revalidates — the retry builds the same
+        // params.
+        vm.set_blocks("1000");
+        assert_eq!(vm.future_error(), "");
+        assert_eq!(
+            vm.build_future(),
+            Some(future_params(Some(1000), None, LongLockOverride::None)),
+            "the retry builds the same params"
+        );
+    }
+
+    /// Cancel drops the draft: everything resets (decision 3).
+    #[test]
+    fn cancel_drops_the_draft_and_resets() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            Some(1),
+            vec!["w".into()],
+        ));
+        vm.set_future_open(true);
+        vm.set_blocks("10");
+        vm.begin_confirm();
+        vm.cancel();
+        assert!(!vm.has_draft());
+        assert!(!vm.can_confirm());
+        assert!(!vm.future_open());
+        assert_eq!(vm.blocks_text(), "");
+        assert!(!vm.confirming());
+        assert_eq!(vm.confirm_error(), "");
+        assert_eq!(vm.txid_text(), "");
     }
 }
