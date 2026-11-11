@@ -1,0 +1,11 @@
+# P5-A0-F2 — Core restart: every new Core in the same process syncs and scans
+crates/rl-core/src/core.rs
+crates/rl-core/src/driver.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-core/tests/restart_regtest.rs
+.cards/P5-A0-F2.*
+RETRY-NOTES-p5-core-restart.md
