@@ -11,7 +11,6 @@
 pub mod about;
 pub mod activity;
 pub mod address_book;
-pub mod asset_detail;
 pub mod assets;
 pub mod format;
 pub mod futures;
@@ -41,7 +40,7 @@ use rl_core::api::{
     AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings, TxDetail,
     TxSummary, WalletInfo, WordError,
 };
-use rl_core::{Chain, Txid};
+use rl_core::{Chain, MetaSource, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
@@ -49,10 +48,11 @@ use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
-    Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
-    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
-    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Activity as ActivityGlobal, App, Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal,
+    Home as HomeGlobal, Lock as LockGlobal, Onboarding as OnboardingGlobal,
+    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
+    OnboardingServices as OnboardingServicesGlobal, Router as RouterGlobal, Toasts,
+    TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -244,6 +244,18 @@ pub enum VmResult {
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
+    /// The assets fetch landed (P5-A4-1, PLAN §7.2): the held balances and
+    /// each asset's cached metadata source (the verified / unverified split
+    /// — PLAN §6.8).
+    Assets {
+        /// The held assets (`Core::assets`).
+        balances: Vec<AssetBalance>,
+        /// Each asset's cached metadata source (`Core::asset_meta_source`);
+        /// absent = no resolved row.
+        sources: std::collections::HashMap<String, MetaSource>,
+    },
+    /// An assets `Core` call died on the command thread (one toast).
+    AssetsError,
 }
 
 impl fmt::Debug for VmResult {
@@ -284,6 +296,13 @@ impl fmt::Debug for VmResult {
                 nets.len()
             ),
             Self::FuturesError => f.write_str("FuturesError"),
+            Self::Assets { balances, sources } => write!(
+                f,
+                "Assets {{ balances: {}, sources: {} }}",
+                balances.len(),
+                sources.len()
+            ),
+            Self::AssetsError => f.write_str("AssetsError"),
         }
     }
 }
@@ -327,6 +346,9 @@ pub struct AppVm {
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
     futures: futures::FuturesVm,
+    /// The assets screen state (P5-A4-1): the held balances, each asset's
+    /// metadata source and the selected asset (the detail screen).
+    assets: assets::AssetsVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -376,6 +398,7 @@ impl AppVm {
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
+            assets: assets::AssetsVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -401,6 +424,11 @@ impl AppVm {
         if s == Screen::Futures {
             // Entering the futures screen: fetch its locks (P5-B1-4).
             self.enter_futures();
+        }
+        if s == Screen::Assets {
+            // Entering the assets screen: fetch the held balances plus each
+            // asset's metadata source (P5-A4-1).
+            self.enter_assets();
         }
         self.sync_all();
     }
@@ -1093,6 +1121,12 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::Assets { balances, sources } => {
+                    self.apply_assets(balances, sources);
+                }
+                VmResult::AssetsError => {
+                    self.apply_assets_error();
+                }
             }
         }
         if any {
@@ -1506,6 +1540,89 @@ impl AppVm {
         futures::sync_to_global(&self.app, &mut self.futures);
     }
 
+    // ── Assets screen (P5-A4-1, PLAN §7.2/§6.8) ─────────────────────────────
+
+    /// The screen was entered: fetch the held balances plus each asset's
+    /// metadata source and sync. Idempotent — a re-entry refetches (local
+    /// wallet queries, never network).
+    pub fn enter_assets(&mut self) {
+        self.issue_assets();
+        self.sync_assets();
+    }
+
+    /// Apply the assets result (the `VmResult::Assets` path; the node-less
+    /// UI tests call this directly as their seed): the held balances plus
+    /// each asset's cached metadata source.
+    pub fn apply_assets(
+        &mut self,
+        balances: Vec<AssetBalance>,
+        sources: std::collections::HashMap<String, MetaSource>,
+    ) {
+        self.assets.set_assets(balances, sources);
+        if self.route() == Screen::Assets {
+            self.sync_assets();
+        }
+    }
+
+    /// An assets `Core` call died on the command thread (the
+    /// `VmResult::AssetsError` path; the node-less UI tests call this
+    /// directly): the screen keeps its last rows; one toast.
+    pub fn apply_assets_error(&mut self) {
+        self.push_toast(Toast {
+            kind: ToastKind::Error,
+            message: "Failed to load assets".into(),
+            sticky: false,
+        });
+    }
+
+    /// An asset row was tapped: select the asset and open the detail screen
+    /// (the data is already in the VM — no fetch; an id the held list does
+    /// not know renders the detail's empty state).
+    pub fn open_asset_detail(&mut self, asset_id: String) {
+        self.note_activity();
+        self.assets.open_detail(&asset_id);
+        self.router.navigate(Screen::AssetDetail);
+        self.sync_all();
+    }
+
+    /// Issue the assets fetch on the command thread; the result lands
+    /// through [`VmResult::Assets`]. A `None` handle (node-less UI tests)
+    /// issues nothing — those tests seed rows through [`Self::apply_assets`].
+    fn issue_assets(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                let balances = rt.block_on(core.assets());
+                // Each asset's cached metadata source (P4-A3): absent = no
+                // resolved row → the row shows the short id and raw units.
+                let mut sources = std::collections::HashMap::new();
+                for b in &balances {
+                    if let Some(s) = rt.block_on(core.asset_meta_source(&b.asset_id)) {
+                        sources.insert(b.asset_id.clone(), s);
+                    }
+                }
+                (balances, sources)
+            },
+            move |res| match res {
+                Ok((balances, sources)) => {
+                    let _ = tx.send(VmResult::Assets { balances, sources });
+                }
+                Err(_) => {
+                    let _ = tx.send(VmResult::AssetsError);
+                }
+            },
+        );
+    }
+
+    /// Write the `Assets` global from the assets VM (P5-A4-1): the rows
+    /// model and the first-sight note (only while its screen is shown).
+    fn sync_assets(&mut self) {
+        assets::sync_to_global(&self.app, &mut self.assets);
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
     /// home — and activity, but only while its screen is shown: formatting
     /// every visible row on an unrelated navigation would stall large
@@ -1619,6 +1736,12 @@ impl AppVm {
         }
         if self.router.current() == Screen::Futures {
             self.sync_futures();
+        }
+        if self.router.current() == Screen::Assets {
+            self.sync_assets();
+        }
+        if self.router.current() == Screen::AssetDetail {
+            assets::sync_detail_to_global(&self.app, &mut self.assets);
         }
     }
 
@@ -1885,6 +2008,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // Assets (P5-A4-1): a row tap opens the asset detail (the data is
+    // already in the VM — no fetch). The detail's send-requested callback
+    // stays unwired until P5-A4-1b (the asset send → the review sheet).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>()
+        .on_row_clicked(move |asset_id| {
+            with_vm(&v, |vm| vm.open_asset_detail(asset_id.to_string()));
+        });
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state

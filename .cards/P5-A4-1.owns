@@ -1,0 +1,21 @@
+# P5-A4-1 — Assets: balances, NFT detail (asset send → the review sheet moves to P5-A4-1b)
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/shots/assets.rs
+crates/rl-gui/src/shots/asset_detail.rs
+crates/rl-gui/tests/ui_assets.rs
+.cards/P5-A4-1.owns
+# Disclosed wiring edits outside the card's list (same pattern as P5-B1-4):
+# vm/mod.rs carries the AppVm state (the AssetsVm field, the enter/apply/
+# error paths, open_asset_detail, the VmResult::Assets/AssetsError variants,
+# the sync_all guards and the row-clicked callback in wire()) and
+# hosts.slint re-exports the Assets global + AssetRow struct and the
+# AssetDetail global to Rust (build.rs compiles hosts.slint last — one
+# generated module). app.slint is untouched: it already imports
+# AssetsScreen and AssetDetailScreen (no export line needed there).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+# The P5-A1-2 router stub module is folded into AssetsVm (the card lists one
+# src/vm/assets.rs VM serving both screens): the stub file is deleted.
+crates/rl-gui/src/vm/asset_detail.rs

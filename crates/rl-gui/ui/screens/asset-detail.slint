@@ -1,34 +1,148 @@
-// Asset detail screen (P5-A1-2 router stub; the assets card fills this in).
-//
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/asset_detail.rs.
-
+// Asset detail (P5-A4-1, PLAN §7.2/§6.8): one held asset — its name (a
+// sub-asset arrives ROOT|sub), the amount in its decimals (for unique
+// assets the count + the ID ranges), the metadata status badge and the
+// Send button, which stays DISABLED until the decimals come from a verified
+// source (PLAN §6.8, Fable 041). The send itself (→ the review sheet) is
+// P5-A4-1b; until then the callback is wired to nothing (the scope note).
+// All formatting happens in src/vm/assets.rs (PLAN §7 rule 1: binds only).
 import { Theme } from "../theme.slint";
+import { KitBadge, KitButton, BadgeStatus } from "../components/kit.slint";
 
+// The view-model global (P5-A4-1): the VM writes the selected asset's view
+// (src/vm/assets.rs, sync_detail_to_global).
+export global AssetDetail {
+    in property<bool> has-asset: false;
+    in property<string> name: "";
+    in property<string> asset-id: "";
+    in property<string> status: "";
+    in property<bool> send-enabled: false;
+    in property<string> amount: "";
+    in property<string> unit: "";
+    in property<string> decimals: "";
+    in property<string> ranges: "";
+
+    // The Send button (P5-A4-1b wires this to the asset send → the review
+    // sheet; until then it fires into nothing — the button's enabled state
+    // is the deliverable of P5-A4-1, PLAN §6.8).
+    callback send-requested;
+}
+
+// The screen root (app.slint imports it; the AppVm owns the VM): the
+// selected asset's details, or the empty state when nothing is selected.
 export component AssetDetailScreen inherits Rectangle {
     background: Theme.bg;
-
-    VerticalLayout {
+    Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
+        column := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
 
-        title-t := Text {
-            text: "Asset detail";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Asset detail";
-        }
+            title-t := Text {
+                text: "Asset detail";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Asset detail";
+            }
 
-        hint-t := Text {
-            text: "Asset details · IPFS preview";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+            if !AssetDetail.has-asset:
+            empty-t := Text {
+                text: "No asset selected";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No asset selected";
+            }
+
+            if AssetDetail.has-asset:
+            name-t := Text {
+                text: AssetDetail.name;
+                wrap: word-wrap;
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Asset name";
+            }
+
+            if AssetDetail.has-asset:
+            status-badge := KitBadge {
+                badge-status: AssetDetail.send-enabled ? BadgeStatus.confirmed : BadgeStatus.unverified;
+                label: AssetDetail.status;
+            }
+
+            if AssetDetail.has-asset:
+            id-t := Text {
+                text: AssetDetail.asset-id;
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset ID";
+            }
+
+            if AssetDetail.has-asset:
+            amount-t := Text {
+                text: AssetDetail.amount;
+                color: Theme.text;
+                font-size: Theme.t-amount;
+                font-weight: 700;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset amount";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.unit != "":
+            unit-t := Text {
+                text: AssetDetail.unit;
+                color: Theme.accent-text;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset unit";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.decimals != "":
+            decimals-t := Text {
+                text: "Decimals: " + AssetDetail.decimals;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset decimals";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.ranges != "":
+            ranges-t := Text {
+                text: "Unique IDs: " + AssetDetail.ranges;
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset unique IDs";
+            }
+
+            if AssetDetail.has-asset && !AssetDetail.send-enabled:
+            warn-t := Text {
+                text: "Metadata unverified — sending disabled.";
+                color: Theme.warning;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Sending disabled";
+            }
+
+            if AssetDetail.has-asset:
+            send-b := KitButton {
+                text: "Send";
+                disabled: !AssetDetail.send-enabled;
+                clicked => {
+                    AssetDetail.send-requested();
+                }
+            }
         }
     }
 }
