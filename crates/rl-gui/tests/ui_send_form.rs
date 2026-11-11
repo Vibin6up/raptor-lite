@@ -1,0 +1,600 @@
+//! Send form UI tests (P5-A3-1, PLAN §7): headless, driven through the real
+//! app window (`rl_gui::App`) with the router at route 9 — the send screen —
+//! and the real view model (`SendVm`) wired onto the `SendForm` global by
+//! the same `wire` production uses (src/vm/send.rs). The VM owns
+//! validation (address parsing per network, RTM/fiat rules, Max, fee
+//! presets, the Next gate); the screen renders what the VM pushes and
+//! reports raw text back through the global's callbacks.
+//!
+//! Input is headless: typing goes through `set_accessible_value` (the
+//! input's `accessible-action-set-value` action), clicks through
+//! `mock_single_click`; presentation is asserted through
+//! `accessible_enabled`/`accessible_checked`, element presence (the custom
+//! fee field exists only while custom is selected) and the Text mirrors'
+//! accessible labels (rate line, fiat result, balance line).
+//!
+//! One `init_no_event_loop()` per test (the platform is thread-local, so
+//! the suite is parallel-safe). The window is given room for the whole
+//! form — the testing backend reports below-the-fold elements as clipped
+//! (P5-A2-3) — mirroring the onboarding UI tests' 1024x900 + flush loop.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::api::{
+    CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount, SendRequest,
+};
+use rl_core::{Address, Chain, Params, Txid};
+use rl_gui::vm::{
+    self,
+    send::{self, FeePreset, ReviewDoor, SendVm},
+};
+use rl_gui::{App, SendForm};
+use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+/// A valid regtest address (key hash 0x09×20, prefix 140 — verified by
+/// `Address::parse` in vm/send.rs's unit tests).
+const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+/// A valid mainnet address (key hash 0x07×20, prefix 60) — the wrong
+/// network for a regtest wallet.
+const MAINNET_ADDR: &str = "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu";
+
+/// One layout pass (the onboarding UI tests' flush).
+fn flush() {
+    slint::platform::update_timers_and_animations();
+}
+
+/// The app on the send screen (route 9), wired to a fresh VM on `chain`.
+fn setup(chain: Chain) -> (Rc<App>, Arc<Mutex<SendVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    // The form is ~650 logical px tall — give the window room so every
+    // element stays above the fold (default test window: 480x693).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let vm = Arc::new(Mutex::new(SendVm::new(chain)));
+    send::wire(&app, &vm);
+    (app, vm)
+}
+
+/// `sync` against the app (the deref the concrete `&App` parameter needs).
+fn push(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
+    let mut guard = vm.lock().unwrap();
+    send::sync(app, &mut guard);
+}
+
+fn find(app: &App, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
+}
+
+/// Absent: an element no longer findable (the testing backend only yields
+/// visible elements — the custom fee field's `visible` binding).
+fn absent(app: &App, label: &str) {
+    assert!(
+        ElementHandle::find_by_accessible_label(app, label)
+            .next()
+            .is_none(),
+        "element with accessible label {label:?} should not be reachable"
+    );
+}
+
+/// The VM's spendable balance arrives out of band (P5-A3-2 wires the
+/// `Core` call); push it through the same `sync` the production path uses.
+fn set_spendable(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>, sats: u64) {
+    vm.lock().unwrap().set_spendable(sats);
+    push(app, vm);
+}
+
+/// Fill the form the VM accepts: a valid address + a 1 RTM amount (the VM
+/// is reached through the wired callbacks).
+fn fill_valid(app: &App) {
+    find(app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(app, "Amount (RTM)").set_accessible_value("1");
+}
+
+/// A bad address: the error line shows and Next blocks; the
+/// right-network address clears it again and the typed text survives.
+#[test]
+fn bad_address_shows_the_error_and_blocks_next() {
+    let (app, vm) = setup(Chain::Regtest);
+
+    let addr = find(&app, "Address");
+    addr.set_accessible_value("not-an-address");
+    assert!(!app.global::<SendForm>().get_address_error().is_empty());
+    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
+    assert!(!vm.lock().unwrap().can_next());
+
+    // The right-network address clears it again — the error line does the
+    // talking, the field keeps what the user typed.
+    addr.set_accessible_value(REGTEST_ADDR);
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_error().as_str(), "");
+    assert_eq!(g.get_address_value().as_str(), REGTEST_ADDR);
+}
+
+/// Mainnet address on a regtest wallet: the parser rejects the prefix
+/// (decision 1 — validity comes from the same parser rl-cli uses).
+#[test]
+fn wrong_network_address_is_invalid() {
+    let (app, vm) = setup(Chain::Regtest);
+
+    let addr = find(&app, "Address");
+    addr.set_accessible_value(MAINNET_ADDR);
+    assert!(!app.global::<SendForm>().get_address_error().is_empty());
+    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
+
+    addr.set_accessible_value(REGTEST_ADDR);
+    assert_eq!(app.global::<SendForm>().get_address_error().as_str(), "");
+    assert!(
+        !vm.lock().unwrap().can_next(),
+        "a valid address alone is not a complete form"
+    );
+}
+
+/// Too much: the amount exceeds the spendable balance → error + Next off;
+/// back inside the balance → valid again.
+#[test]
+fn too_much_amount_shows_the_error_and_blocks_next() {
+    let (app, vm) = setup(Chain::Regtest);
+
+    // No balance yet: the line says so.
+    assert!(find(&app, "no balance yet").is_valid());
+    set_spendable(&app, &vm, 100_000_000); // 1 RTM
+    assert_eq!(app.global::<SendForm>().get_spendable_text().as_str(), "1");
+    assert!(find(&app, "available 1 RTM").is_valid(), "the balance line");
+
+    fill_valid(&app);
+    assert!(
+        find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "1 RTM ≤ 1 RTM balance → Next on"
+    );
+
+    let amt = find(&app, "Amount (RTM)");
+    amt.set_accessible_value("2");
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_amount_error().as_str(), "More than your balance (1)");
+    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
+
+    // Back inside the balance: valid again.
+    amt.set_accessible_value("1");
+    assert_eq!(app.global::<SendForm>().get_amount_error().as_str(), "");
+    assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
+}
+
+/// Max: the amount field goes idle, the over-balance error clears, and the
+/// request is `SendAmount::Max` (Core sizes it — the GUI does no coin math,
+/// decision 2).
+#[test]
+fn max_disables_the_field_and_sends_sendamount_max() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 100_000_000);
+
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Amount (RTM)").set_accessible_value("2"); // over the balance
+    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
+
+    find(&app, "Max").mock_single_click(PointerEventButton::Left);
+    let g = app.global::<SendForm>();
+    assert!(g.get_max());
+    assert!(
+        !find(&app, "Amount (RTM)")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "the field goes idle"
+    );
+    assert_eq!(g.get_amount_error().as_str(), "", "the error clears");
+    assert!(
+        find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "Max counts as a valid amount"
+    );
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Max
+    );
+}
+
+/// Each preset's exact rate lands in the request (decision 3): economy 1,
+/// normal `None` (the wallet default), priority 5; custom is 1..=1000.
+#[test]
+fn each_preset_carries_its_exact_rate() {
+    let (app, vm) = setup(Chain::Regtest);
+    fill_valid(&app);
+
+    let cases: [(&str, FeePreset, Option<u32>, &str, i32); 3] = [
+        ("Economy", FeePreset::Economy, Some(1), "1 sat/vB", 0),
+        ("Normal", FeePreset::Normal, None, "Wallet default", 1),
+        ("Priority", FeePreset::Priority, Some(5), "5 sat/vB", 2),
+    ];
+    for (label, preset, rate, text, index) in cases {
+        // A chip's `clicked` callback IS `invoke_preset_changed(index)`.
+        // Unselected chips render disabled, and the test backend ignores
+        // clicks on disabled items, so call the callback directly.
+        app.global::<SendForm>().invoke_preset_changed(index);
+        assert!(
+            find(&app, label).accessible_enabled().unwrap_or(false),
+            "selected chip {label} is accent-styled"
+        );
+        let g = app.global::<SendForm>();
+        assert_eq!(g.get_preset_index(), index);
+        // The rate line is the Text's accessible label.
+        assert!(find(&app, text).is_valid(), "rate line {text:?}");
+        let v = vm.lock().unwrap();
+        assert_eq!(v.preset(), preset);
+        assert_eq!(v.request_fee_rate(), rate);
+    }
+    assert!(
+        !find(&app, "Economy").accessible_enabled().unwrap_or(false),
+        "unselected Economy is surface-styled"
+    );
+
+    // Custom: the field appears; a valid rate goes into the request, an
+    // out-of-range one does not. KitField reports on Enter (`submitted`)
+    // rather than every keystroke, so the headless equivalent sets the
+    // value (the two-way binding) and fires the callback the key press
+    // would.
+    absent(&app, "Custom fee (sat/vB)");
+    app.global::<SendForm>().invoke_preset_changed(3);
+    assert_eq!(app.global::<SendForm>().get_preset_index(), 3);
+    let custom = find(&app, "Custom fee (sat/vB)");
+    custom.set_accessible_value("7");
+    app.global::<SendForm>()
+        .invoke_custom_rate_edited("7".into());
+    // Scoped guards: the `set_accessible_value`/`invoke_*` below fire the
+    // wired callbacks on this thread, which lock the VM (non-reentrant).
+    {
+        let v = vm.lock().unwrap();
+        assert_eq!(v.custom_error(), "");
+        assert_eq!(v.request_fee_rate(), Some(7));
+    }
+    assert!(find(&app, "7 sat/vB").is_valid(), "the custom rate line");
+
+    custom.set_accessible_value("1001");
+    app.global::<SendForm>()
+        .invoke_custom_rate_edited("1001".into());
+    {
+        let v = vm.lock().unwrap();
+        assert_eq!(v.custom_error(), "Fee must be 1–1000 sat/vB");
+        assert_eq!(v.request_fee_rate(), None, "invalid custom = no custom fee");
+    }
+}
+
+/// Fiat: the toggle is disabled without a price (and a refused toggle
+/// snaps back); with one, the RTM result shows under the field and the
+/// request carries the half-up sats (decision 2) — including at a price
+/// with many decimals.
+#[test]
+fn fiat_needs_a_price_and_shows_the_rtm_result() {
+    let (app, vm) = setup(Chain::Regtest);
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+
+    assert!(
+        !find(&app, "Fiat").accessible_enabled().unwrap_or(false),
+        "no price yet"
+    );
+    find(&app, "Fiat").mock_single_click(PointerEventButton::Left);
+    // A disabled toggle ignores the click — and even if it did fire, the
+    // VM refuses without a price and the sync snaps the toggle back.
+    assert!(!app.global::<SendForm>().get_fiat_mode());
+    assert!(!find(&app, "Fiat").accessible_checked().unwrap_or(false));
+
+    vm.lock().unwrap().apply_price(Some(FiatPrice {
+        price: 0.25,
+        currency: "usd".into(),
+    }));
+    push(&app, &vm);
+    assert!(find(&app, "Fiat").accessible_enabled().unwrap_or(false));
+
+    find(&app, "Fiat").mock_single_click(PointerEventButton::Left);
+    assert!(app.global::<SendForm>().get_fiat_mode());
+    // The field relabels to fiat; the RTM result shows under it.
+    let amt = find(&app, "Amount (fiat)");
+    amt.set_accessible_value("1");
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_amount_error().as_str(), "");
+    assert!(
+        find(&app, "400000000 sats · 4").is_valid(),
+        "fiat result line"
+    );
+    let req = vm.lock().unwrap().build_request().expect("request");
+    assert_eq!(req.amount, SendAmount::Sats(400_000_000));
+
+    // A price with many decimals: sats = round_half_up(1.0 / 0.12345678 ×
+    // 10^8) = 810_000_066 (f64 division — the float step is one division).
+    vm.lock().unwrap().apply_price(Some(FiatPrice {
+        price: 0.12345678,
+        currency: "usd".into(),
+    }));
+    push(&app, &vm);
+    amt.set_accessible_value("1");
+    assert!(
+        find(&app, "810000066 sats · 8.10000066").is_valid(),
+        "fiat result line at the many-decimal price"
+    );
+    let req = vm.lock().unwrap().build_request().expect("request");
+    assert_eq!(req.amount, SendAmount::Sats(810_000_066));
+}
+
+/// A pasted `raptoreum:` URI fills address, amount and label (decision 1)
+/// and the form becomes complete (Next on).
+#[test]
+fn uri_paste_fills_address_amount_and_label() {
+    let (app, vm) = setup(Chain::Regtest);
+
+    let uri = format!("raptoreum:{REGTEST_ADDR}?amount=1.5&label=rent&message=ignored");
+    find(&app, "Address").set_accessible_value(&uri);
+
+    // The sync pushed the PARSED values into the fields (the field held
+    // the pasted URI); the unknown `message` param is ignored.
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_value().as_str(), REGTEST_ADDR);
+    assert_eq!(g.get_amount_value().as_str(), "1.5");
+    assert_eq!(g.get_label_value().as_str(), "rent");
+    assert_eq!(g.get_address_error().as_str(), "");
+    assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
+    let v = vm.lock().unwrap();
+    assert_eq!(v.address(), REGTEST_ADDR);
+    assert_eq!(v.amount(), "1.5");
+    assert_eq!(v.label(), "rent");
+}
+
+/// Happy path: a blocked Next ignores the click (the double-send guard);
+/// a complete form's Next builds the request and starts a draft (Next
+/// stays disabled while in flight).
+#[test]
+fn next_fires_only_when_enabled() {
+    let (app, vm) = setup(Chain::Regtest);
+
+    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    assert!(
+        !vm.lock().unwrap().draft_in_flight(),
+        "a disabled Next ignores the click"
+    );
+
+    fill_valid(&app);
+    assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
+    // The request P5-A3-2's sheet will confirm.
+    let req = vm.lock().unwrap().build_request().expect("request");
+    assert_eq!(
+        req.to,
+        Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("addr")
+    );
+    assert_eq!(req.amount, SendAmount::Sats(100_000_000));
+    assert_eq!(
+        req.fee_rate_sats_per_vb, None,
+        "Normal preset → wallet default"
+    );
+
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    // Each `vm.lock()` guard is scoped to its own statement: a later click
+    // fires the wired callback on THIS thread, which locks the VM (non-
+    // reentrant) — a still-live guard would deadlock the test on itself.
+    assert!(vm.lock().unwrap().draft_in_flight(), "the draft started");
+    assert!(
+        !find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "in flight → Next off (double-send guard)"
+    );
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    assert!(
+        vm.lock().unwrap().draft_in_flight(),
+        "the second click adds no second draft"
+    );
+}
+
+/// Fake `Core` door for the production-wiring test: records the draft
+/// requests. `on_done` is never run headless (the result is applied
+/// through the same public `apply_plain_draft` the UI thread runs); the
+/// confirm path is covered by tests/ui_send_review.rs (closed lane: no
+/// password state in this file).
+#[derive(Default)]
+struct FakeDoor {
+    draft_reqs: Mutex<Vec<SendRequest>>,
+}
+
+impl FakeDoor {
+    fn requests(&self) -> Vec<SendRequest> {
+        self.draft_reqs.lock().unwrap().clone()
+    }
+}
+
+impl ReviewDoor for FakeDoor {
+    fn draft_send(
+        &self,
+        req: SendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.draft_reqs.lock().unwrap().push(req);
+    }
+
+    fn confirm(
+        &self,
+        _id: DraftId,
+        _password: SecretString,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+    }
+}
+
+/// A draft the fake Core hands back: one output to the form's address,
+/// fee deducted (the same shape ui_send_review.rs feeds its sheet).
+fn fake_plain_draft() -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+            address: Some(address),
+            value_sats: Some(100_000_000 - 20_000), // the fee goes to the miner
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+    }
+}
+
+/// The minimum window (480x360 — Theme.min, a SUPPORTED size): the form
+/// overflows, so the screen scrolls (P5-A3-R F1 — before the Flickable,
+/// "Next" at y 588-620 was out of reach and the send flow dead-ended).
+/// Scroll the Flickable and "Next" ends up inside the window, found by
+/// its label.
+#[test]
+fn form_scrolls_at_the_minimum_window() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+
+    // Below the fold before scrolling: the testing backend reports
+    // clipped elements as absent (P5-A2-3).
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Next")
+            .next()
+            .is_none(),
+        "Next sits below the fold before scrolling"
+    );
+
+    // Scroll down through the Flickable until Next is inside the window.
+    // Slint's wheel convention: a NEGATIVE delta_y scrolls toward the end
+    // of the content (positive scrolls up — the no-op direction from the
+    // top). Each wheel event drives a WHEEL_SCROLL_DURATION (180 ms)
+    // physics animation on the wall clock (the test backend's clock is
+    // real time), so each round gives it room to run before checking.
+    let flick = ElementHandle::find_by_element_id(app.as_ref(), "SendScreen::flick")
+        .next()
+        .unwrap_or_else(|| panic!("the send screen's Flickable"));
+    for round in 0..20 {
+        flick.scroll(0.0, -400.0);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        for _ in 0..10 {
+            flush();
+        }
+        if let Some(next) = ElementHandle::find_by_accessible_label(app.as_ref(), "Next").next() {
+            let p = next.absolute_position();
+            let s = next.size();
+            assert!(
+                p.y >= 0.0 && p.y + s.height <= 360.0,
+                "Next at y={:.0}-{:.0} is inside the 360px window (round {round})",
+                p.y,
+                p.y + s.height
+            );
+            return;
+        }
+    }
+    panic!("Next never scrolled into view at 480x360");
+}
+
+/// An app built through the production wiring (P5-A3-F2 — P5-A3-R N1):
+/// `vm::wire_send` with a fake Core door is the only send-flow wiring
+/// `main.rs` makes. Field edits reach the VM through the wired callbacks
+/// (not direct VM calls), a valid form enables Next, a Next press fires
+/// the door with the form's request, and the draft opens the review sheet
+/// on route 10.
+#[test]
+fn production_wiring_reaches_the_review_sheet() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+
+    // The production bootstrap (src/main.rs): the real door stand-in and
+    // one wire_send call — the same calls the running app makes.
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door);
+
+    // The spendable balance arrives out of band (the Core snapshot):
+    // pushed through the same `sync` the UI thread runs.
+    {
+        let mut g = send_vm.lock().unwrap();
+        g.set_spendable(100_000_000);
+        send::sync(&app, &mut g);
+    }
+
+    // The form is filled through the UI — the field edits reach the VM
+    // through wire_send's field callbacks (the production path).
+    fill_valid(&app);
+    assert!(
+        find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "a valid form enables Next through the wiring"
+    );
+
+    // The Next press: the real handler (wire_next_review) fires the door
+    // with the form's request — the placeholder handler would only build
+    // it locally.
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(
+        reqs[0].to,
+        Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("addr")
+    );
+    assert_eq!(reqs[0].amount, SendAmount::Sats(100_000_000));
+
+    // The sheet's base request is recorded when the draft fires (the
+    // future rebuild's base — start_review's synchronous set_request).
+    {
+        let g = review.lock().unwrap();
+        assert_eq!(
+            g.request().map(|r| r.amount),
+            Some(SendAmount::Sats(100_000_000))
+        );
+    }
+
+    // The draft lands: the headless equivalent of the event-loop closure
+    // main.rs installs — the same public `apply_plain_draft`.
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()));
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(
+        app.global::<rl_gui::Router>().get_route(),
+        10,
+        "the draft opened the review sheet"
+    );
+    assert!(find(&app, "Review send").is_valid(), "the sheet title");
+}

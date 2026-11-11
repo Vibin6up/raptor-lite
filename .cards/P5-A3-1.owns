@@ -1,0 +1,21 @@
+# P5-A3-1 — Send form: address (paste, raptoreum: URI), amount (RTM/fiat, Max), fee preset
+crates/rl-gui/ui/screens/send.slint
+# Scope extension granted by Claude 11-10 (comment thread): the VM reaches the
+# SendForm global only if the slint-build root re-exports it. One export line
+# only, directly after the Theme export (NOT after Lock — the unmerged
+# swarm/p5-onboard branch inserts its Onboarding line there).
+crates/rl-gui/ui/app.slint
+# The slint-build root (build.rs compiles hosts.slint LAST — include_modules!
+# takes that unit), so the public `rl_gui::*` surface needs the same one-line
+# re-export of SendForm here; app.slint's export alone leaves it invisible to
+# Rust. Same one-line scope pattern as app.slint above; P5-A2-3 precedent
+# (6109cee7) touched both files. Disclosed in a kanban_comment 11-10.
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/send.rs
+# URI parse/build: the card owns src/vm/uri.rs; it is a child module of
+# send.rs via #[path] so vm/mod.rs (owned by the shell card) stays untouched
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/src/shots/send.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/uri.rs
+.cards/P5-A3-1.owns

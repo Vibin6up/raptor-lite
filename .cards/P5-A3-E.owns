@@ -1,0 +1,31 @@
+# P5-A3-E — send live: a plain and a future send from the UI on regtest
+#
+# This card's own delta: crates/rl-gui/tests/ui_send_live.rs and this file.
+#
+# The rest ride along because changed_files() diffs against merge-base(main,
+# HEAD): P5-A3-1, P5-A3-2 and P5-A3-2-F2 sit on this branch (swarm/p5-send),
+# not on main. This is the branch's last card, so its owns is the union of
+# .cards/P5-A3-2-F2.owns (already the P5-A3-2 ∪ P5-A3-1 ∪ F2 superset) plus
+# this card's own files — the group gate (P3-H5-F1 / P5-A3-2 precedent).
+crates/rl-gui/tests/ui_send_live.rs
+.cards/P5-A3-E.*
+# ── riding along: .cards/P5-A3-2-F2.owns (the P5-A3-2 ∪ P5-A3-1 ∪ F2 superset) ──
+# P5-A3-2-F2's own delta
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/tests/ui_send_review.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-A3-2-F2.owns
+# P5-A3-2's own delta
+.cards/P5-A3-2.owns
+# P5-A3-1's files
+.cards/P5-A3-1.owns
+crates/rl-gui/src/shots/send.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/uri.rs
+crates/rl-gui/ui/screens/send.slint
