@@ -1,0 +1,17 @@
+# P5-B2-1 — Receive: current unused address + QR, New address, Copy (pattern 25).
+# Decision 3 (amount request → raptoreum: URI) moved to P5-B2-1b (Claude 11-11 scope change).
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/shots/receive.rs
+crates/rl-gui/tests/ui_receive.rs
+# Two wiring edits outside the card's list, disclosed like P5-B1-1..4: vm/mod.rs
+# carries the AppVm state (the receive field, enter_receive, request_copy /
+# request_new_address, the VmResult::Receive/ReceiveCopy variants, the sync_all
+# guard and the wire() callbacks), and hosts.slint re-exports the Receive global
+# to Rust (build.rs compiles hosts.slint last — one generated module). app.slint
+# is untouched: it already instantiates ReceiveScreen, and the global reaches
+# Rust through hosts.slint (no export line needed there — P5-B1-4 precedent).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-B2-1.owns
+RETRY-NOTES-p5-receive.md

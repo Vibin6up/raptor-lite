@@ -1,10 +1,44 @@
-// Receive screen (P5-A1-2 router stub; the receive card fills this in).
+// Receive screen (P5-B2-1, PLAN §7.2 decisions 1–2): the current unused
+// address and its QR symbol, Copy (cookbook pattern 25) and "New address".
+// All formatting lives in the view-model (PLAN §7 rule 1): src/vm/receive.rs
+// feeds the `Receive` global below — the address display form (the wallet
+// chain's Params), the hint line and the busy flag.
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/receive.rs.
+// Kit components only (Claude 11-10), Theme tokens only. The QR payload is
+// the address string itself (P5-B2-1b switches it to the `raptoreum:` URI);
+// the symbol carries its own white quiet zone (src/qr.rs), so it stays
+// scannable in both themes.
+//
+// Layout: one centred column — `cross-axis-alignment: center` centres each
+// row (cookbook-verified), no child stretches (the alignment/stretch quirk,
+// P5-B1-2: `alignment` suppresses stretch distribution, which no child here
+// needs), so the column keeps its natural height at every window size
+// (≈351 px < the 360 px minimum).
 
 import { Theme } from "../theme.slint";
+import { KitButton, KitQrView } from "../components/kit.slint";
+
+/// The receive screen's view state (the VM writes; Copy / New address fire
+/// the callbacks — src/vm/mod.rs wires them to the app VM).
+export global Receive {
+    // The address, pre-formatted for the wallet chain (empty = none yet; the
+    // screen renders its placeholder line instead).
+    in property<string> address-text: "";
+    // The QR symbol (an empty image until the first address lands).
+    in property<image> qr;
+    // The hint line under the address ("" = the normal state;
+    // "Requesting address…" while a call is in flight).
+    in property<string> hint: "";
+    // True while a `receive_address` call is in flight (the "New address"
+    // button stays disabled — cookbook pattern 24).
+    in property<bool> busy: false;
+    // Fired by the Copy button (pattern 25: the VM writes through the
+    // Clipboard trait on the command thread; the outcome lands as a toast).
+    callback copy-requested;
+    // Fired by "New address" (decision 1: ask Core for the next unused
+    // address — the gap window already watches it, P4F-13/P4F-21).
+    callback new-address-requested;
+}
 
 export component ReceiveScreen inherits Rectangle {
     background: Theme.bg;
@@ -12,10 +46,12 @@ export component ReceiveScreen inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
+        alignment: center;
+        cross-axis-alignment: center;
+        padding: Theme.s3;
         spacing: Theme.s2;
 
+        // Header: the screen title.
         title-t := Text {
             text: "Receive";
             color: Theme.text;
@@ -25,10 +61,53 @@ export component ReceiveScreen inherits Rectangle {
             accessible-label: "Receive";
         }
 
-        hint-t := Text {
-            text: "QR · address · copy · new address · label · amount request";
-            color: Theme.muted;
+        // The QR symbol (192 px, fixed — the kit view never stretches).
+        qr := KitQrView {
+            code: Receive.qr;
+        }
+
+        // The address line: the display string, or the muted placeholder.
+        address-t := Text {
+            text: Receive.address-text != "" ? Receive.address-text : "No address yet";
+            color: Receive.address-text != "" ? Theme.text : Theme.muted;
             font-size: Theme.t-body;
+            font-weight: 500;
+            accessible-role: AccessibleRole.text;
+            accessible-label: Receive.address-text != "" ? "address" : "No address yet";
+        }
+
+        // The hint line (kept in the layout even when hidden so the column
+        // height stays stable while a request is in flight).
+        hint-t := Text {
+            text: Receive.hint;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            visible: Receive.hint != "";
+            accessible-role: AccessibleRole.text;
+            accessible-label: "hint";
+        }
+
+        // The actions: Copy (disabled until an address exists) and
+        // "New address" (disabled while a request is in flight).
+        actions := HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: center;
+
+            copy-b := KitButton {
+                text: "Copy";
+                disabled: Receive.address-text == "";
+                clicked => {
+                    Receive.copy-requested();
+                }
+            }
+
+            new-address-b := KitButton {
+                text: "New address";
+                disabled: Receive.busy;
+                clicked => {
+                    Receive.new-address-requested();
+                }
+            }
         }
     }
 }

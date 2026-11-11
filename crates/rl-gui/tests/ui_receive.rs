@@ -1,0 +1,242 @@
+//! Receive screen UI tests (P5-B2-1, PLAN §7.2 decisions 1, 2 and 4): the
+//! current unused address + its QR render, "New address" changes both, Copy
+//! fires through the VM (a toast on the outcome), and the error path (a
+//! failed fetch keeps the previous state; a copy without a handle toasts).
+//!
+//! Node-less: no `Core` (a `None` handle), so `receive_address` is never
+//! issued — the tests seed the state through [`AppVm::apply_receive`] (exactly
+//! what the command thread would deliver) and drive Copy through the VM. No
+//! network, no wallet, no real clipboard.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::{Address, Params};
+use rl_gui::qr::qr_to_pixels;
+use rl_gui::vm::receive::ReceiveData;
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+
+/// A mainnet bech32 address (the frozen HRP placeholder `rtm` — ADR-0004).
+fn sample_address(program: &[u8]) -> Address {
+    Address::Bech32 {
+        hrp: "rtm".to_string(),
+        program: program.to_vec(),
+    }
+}
+
+/// The VM shape for one `receive_address` result: the address + its QR symbol
+/// (encoded off the UI thread, as the command thread does).
+fn data_for(program: &[u8]) -> ReceiveData {
+    let address = sample_address(program);
+    let text = address.display(&Params::MAINNET);
+    let qr = qr_to_pixels(&text).expect("the sample address encodes a QR symbol");
+    ReceiveData { address, qr }
+}
+
+/// The app rooted at Home with the VM wired (the same shape as ui_home /
+/// ui_router, without a `Core`).
+fn setup() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600), // auto-lock never trips in these tests
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    (app, vm)
+}
+
+/// Navigate to the receive screen (Home → Receive, like the shell's action).
+fn enter_receive(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>) {
+    vm.lock().expect("vm lock").navigate(Screen::Receive);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Receive.discriminant(),
+        "the route is the receive screen"
+    );
+}
+
+#[test]
+fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+
+    // No address yet: the placeholder line renders, the QR is empty and the
+    // hint is clear.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No address yet")
+            .next()
+            .is_some(),
+        "the placeholder line renders before any address"
+    );
+    assert_eq!(receive().get_address_text().as_str(), "");
+    assert!(
+        receive().get_qr().to_rgba8().is_none(),
+        "no QR until an address lands"
+    );
+    assert!(!receive().get_busy());
+    assert_eq!(receive().get_hint().as_str(), "");
+
+    // A `receive_address` result lands (decision 1): the display string and
+    // its QR symbol (the buffer's own size — the symbol carries the quiet
+    // zone).
+    let program = [0u8; 20];
+    let data = data_for(&program);
+    let expected = sample_address(&program).display(&Params::MAINNET);
+    let qr_bytes = data.qr.as_slice().to_vec();
+
+    vm.lock().expect("vm lock").apply_receive(Ok(data));
+
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        expected.as_str(),
+        "the address renders in its display form"
+    );
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(qr_bytes),
+        "the QR symbol renders exactly the encoded pixels"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No address yet")
+            .next()
+            .is_none(),
+        "the placeholder is gone once the address lands"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "address")
+            .next()
+            .is_some(),
+        "the address line is announced"
+    );
+}
+
+#[test]
+fn new_address_changes_the_address_and_the_qr() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    // First address: a 20-byte program.
+    let first = data_for(&[0u8; 20]);
+    let first_text = first.address.display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(first));
+    assert_eq!(receive().get_address_text().as_str(), first_text.as_str());
+
+    // "New address" (decision 1): the button stays disabled while the fetch
+    // is in flight (the hint line says so), then the next address lands.
+    vm.lock().expect("vm lock").new_address();
+    assert!(receive().get_busy(), "the new-address request is in flight");
+    assert_eq!(
+        receive().get_hint().as_str(),
+        "Requesting address…",
+        "the hint line is visible while fetching"
+    );
+
+    // Second address: a 1-byte program — a shorter display string, so the QR
+    // symbol lands in a different (smaller) version: both halves change.
+    let second = data_for(&[9u8]);
+    let second_text = second.address.display(&Params::MAINNET);
+    let second_qr_bytes = second.qr.as_slice().to_vec();
+    assert_ne!(second_text, first_text, "the two addresses differ");
+    vm.lock().expect("vm lock").apply_receive(Ok(second));
+
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        second_text.as_str(),
+        "the new address replaces the old one"
+    );
+    assert!(!receive().get_busy(), "the fetch settled");
+    assert_eq!(receive().get_hint().as_str(), "");
+    // The QR changed: the new payload's exact pixels replaced the old ones.
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(second_qr_bytes),
+        "the QR re-renders for the new address"
+    );
+}
+
+#[test]
+fn copy_without_a_handle_toasts_a_typed_error() {
+    let (app, vm) = setup();
+
+    enter_receive(&app, &vm);
+    // Seed an address first: Copy has something to copy.
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Ok(data_for(&[0u8; 20])));
+
+    // Copy with no `Core` handle: the clipboard write cannot run — the typed
+    // error lands as a toast (decision 2 / pattern 25: nothing is written
+    // without a working clipboard; the outcome is announced).
+    vm.lock().expect("vm lock").copy_address();
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the copy result is pending"
+    );
+    assert!(
+        app.get_toast_visible(),
+        "a toast appears for the failed copy"
+    );
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Copy failed",
+        "the toast announces the failure"
+    );
+}
+
+#[test]
+fn a_failed_fetch_keeps_the_previous_address_and_toasts() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    let program = [0u8; 20];
+    let data = data_for(&program);
+    let expected = sample_address(&program).display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(data));
+    assert_eq!(receive().get_address_text().as_str(), expected.as_str());
+
+    // A later fetch fails (the frozen `receive_address` signature has no
+    // error channel — a violated precondition is delivered as a typed
+    // CoreError): the previous address and QR stay, and a toast explains.
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Err(rl_core::api::CoreError::Other(
+            "the core is not started".into(),
+        )));
+
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        expected.as_str(),
+        "the previous address survives the failed fetch"
+    );
+    assert!(
+        receive().get_qr().to_rgba8().is_some(),
+        "the previous QR survives"
+    );
+    assert!(!receive().get_busy(), "the in-flight flag clears");
+    assert!(
+        app.get_toast_visible(),
+        "a toast appears for the failed fetch"
+    );
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to get a receive address"
+    );
+}

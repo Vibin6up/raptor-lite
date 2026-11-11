@@ -43,12 +43,15 @@ use rl_core::{Chain, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
+use crate::clipboard::{ArboardClipboard, Clipboard, ClipboardError};
 use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
+use crate::vm::tx_detail::params_for;
 use crate::{
     Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Lock as LockGlobal, Receive as ReceiveGlobal, Router as RouterGlobal, Toasts,
+    TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -223,6 +226,13 @@ pub enum VmResult {
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
+    /// A `receive_address` result landed (P5-B2-1): the fresh unused address
+    /// plus its QR symbol (encoded off the UI thread in the same command
+    /// pass — P5-B0-5); `Err` keeps the previous state and toasts.
+    Receive(Result<receive::ReceiveData, CoreError>),
+    /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
+    /// clipboard write ran on the command thread.
+    ReceiveCopy(Result<(), ClipboardError>),
 }
 
 /// The app view model (P5-A1-2 decisions 1–3): the router stack, the toast
@@ -246,6 +256,9 @@ pub struct AppVm {
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
     futures: futures::FuturesVm,
+    /// The receive screen state (P5-B2-1): the current unused address, its
+    /// QR symbol and the in-flight `receive_address` flag.
+    receive: receive::ReceiveVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -258,7 +271,7 @@ pub struct AppVm {
 
 /// Flatten [`CoreHandle::call`]'s double result: outer = command-thread
 /// transport (panic → `CoreError::Other`), inner = the Core API result.
-fn flatten_result(res: Result<Result<(), CoreError>, CoreError>) -> Result<(), CoreError> {
+fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, CoreError> {
     match res {
         Ok(inner) => inner,
         Err(e) => Err(e),
@@ -288,6 +301,7 @@ impl AppVm {
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
+            receive: receive::ReceiveVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -313,6 +327,11 @@ impl AppVm {
         if s == Screen::Futures {
             // Entering the futures screen: fetch its locks (P5-B1-4).
             self.enter_futures();
+        }
+        if s == Screen::Receive {
+            // Entering the receive screen: ask Core for the current unused
+            // address + its QR (P5-B2-1 decision 1).
+            self.enter_receive();
         }
         self.sync_all();
     }
@@ -513,6 +532,26 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::Receive(res) => {
+                    self.apply_receive(res);
+                }
+                VmResult::ReceiveCopy(res) => match res {
+                    Ok(()) => {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Address copied".into(),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!("receive copy failed: {e}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: "Copy failed".into(),
+                            sticky: false,
+                        });
+                    }
+                },
             }
         }
         if any {
@@ -589,8 +628,13 @@ impl AppVm {
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
+        // Receive (P5-B2-1): the address display form follows the wallet chain.
+        self.receive.set_network(network);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
+        }
+        if self.route() == Screen::Receive {
+            self.sync_receive();
         }
     }
 
@@ -874,6 +918,123 @@ impl AppVm {
         futures::sync_to_global(&self.app, &mut self.futures);
     }
 
+    /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
+    /// current unused address and encode its QR in the SAME command pass
+    /// (P5-B0-5: the symbol never reaches the UI thread as an `Image`).
+    pub fn enter_receive(&mut self) {
+        self.issue_receive();
+        self.sync_receive();
+    }
+
+    /// A "New address" press (decision 1): fetch the next unused address.
+    /// Re-entrant while one is in flight — the button stays disabled in
+    /// between (the screen binds `busy`), so this is only reachable with a
+    /// fresh request.
+    pub fn new_address(&mut self) {
+        if self.route() == Screen::Receive {
+            self.receive.begin_fetch();
+            self.sync_receive();
+        }
+        self.issue_receive();
+    }
+
+    /// A "Copy" press (decision 2): the address goes to the clipboard
+    /// THROUGH the Clipboard trait (pattern 25 — production is
+    /// `ArboardClipboard`) on the command thread; the outcome lands as
+    /// [`VmResult::ReceiveCopy`] (a toast). With no handle (node-less UI
+    /// tests) the copy cannot run — a typed error toasts.
+    pub fn copy_address(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            let _ = self
+                .results_tx
+                .send(VmResult::ReceiveCopy(Err(ClipboardError::new(
+                    "clipboard unavailable",
+                ))));
+            return;
+        };
+        // The display string is computed HERE (UI thread, cheap — the
+        // clipboard write itself still runs on the command thread).
+        let text = self.receive.address_text();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |_core, _rt| {
+                // The clipboard object is created HERE, on the command
+                // thread (headless: a typed error → a toast, never a panic).
+                let mut cb = ArboardClipboard::new()?;
+                cb.copy_text(&text)
+            },
+            move |res| {
+                // Flatten the transport error into the clipboard error: the
+                // screen only needs one typed outcome (a toast either way).
+                let res: Result<(), ClipboardError> = match res {
+                    Ok(inner) => inner,
+                    Err(e) => Err(ClipboardError::new(e.to_string())),
+                };
+                let _ = tx.send(VmResult::ReceiveCopy(res));
+            },
+        );
+    }
+
+    /// Issue the `receive_address` fetch on the command thread; the result
+    /// lands through [`VmResult::Receive`]. A `None` handle (node-less UI
+    /// tests) issues nothing — those tests seed the state through
+    /// [`Self::apply_receive`] directly.
+    fn issue_receive(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let network = self.receive.network();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                // The frozen signature has no error channel: a violated
+                // precondition panics here, and `run_call`'s catch_unwind
+                // turns it into a typed error → the screen keeps its
+                // previous state and toasts.
+                let address = rt.block_on(core.receive_address(None));
+                // The symbol in the SAME pass (P5-B0-5): the buffer — not an
+                // `Image` — is what crosses to the UI thread.
+                let payload = address.display(params_for(network));
+                let qr = crate::qr::qr_to_pixels(&payload)
+                    .map_err(|e| CoreError::Other(format!("QR encode: {e}")))?;
+                Ok(receive::ReceiveData { address, qr })
+            },
+            move |res| {
+                let _ = tx.send(VmResult::Receive(flatten_result(res)));
+            },
+        );
+    }
+
+    /// Apply the `receive_address` result (`VmResult::Receive`; node-less UI
+    /// tests call this directly as their seed): the fresh address and its
+    /// symbol, or the error (previous state stays — one toast).
+    pub fn apply_receive(&mut self, res: Result<receive::ReceiveData, CoreError>) {
+        let res = match res {
+            Ok(data) => data,
+            Err(e) => {
+                tracing::error!("receive_address failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Failed to get a receive address".into(),
+                    sticky: false,
+                });
+                self.sync_receive();
+                return;
+            }
+        };
+        self.receive.apply_receive(Ok(res));
+        self.sync_receive();
+    }
+
+    /// Write the `Receive` global from the receive VM (P5-B2-1): the address
+    /// line, the QR symbol, the hint and the busy flag — only while its
+    /// screen is shown (like activity).
+    fn sync_receive(&mut self) {
+        if self.route() == Screen::Receive {
+            receive::sync_to_global(&self.app, &self.receive);
+        }
+    }
+
     /// Write every global from the VM state (route, can-go-back, lock, toast,
     /// home — and activity, but only while its screen is shown: formatting
     /// every visible row on an unrelated navigation would stall large
@@ -898,6 +1059,9 @@ impl AppVm {
         }
         if self.router.current() == Screen::Futures {
             self.sync_futures();
+        }
+        if self.router.current() == Screen::Receive {
+            self.sync_receive();
         }
     }
 
@@ -1003,6 +1167,18 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
+    // (pattern 25, outcome → toast) and "New address" asks Core for the next
+    // unused one.
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_copy_requested(move || {
+        with_vm(&v, |vm| vm.copy_address());
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_new_address_requested(move || {
+            with_vm(&v, |vm| vm.new_address());
+        });
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state
