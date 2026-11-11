@@ -168,7 +168,7 @@ fn explorer_links_round_trip_in_guiconfig() {
 }
 
 #[test]
-fn peers_line_shows_count_and_subnets() {
+fn peers_line_shows_count_and_groups() {
     let dir = temp_dir("peers");
     let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
     let network = || app.global::<rl_gui::SettingsNetwork>();
@@ -187,7 +187,7 @@ fn peers_line_shows_count_and_subnets() {
     });
     assert_eq!(
         network().get_peers_text().as_str(),
-        "5/8 peers · 4 /16 subnets"
+        "5/8 peers · 4 network groups"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -363,10 +363,10 @@ fn services_toggles_round_trip_and_match_onboarding() {
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
     // The settings form is taller than the default test window once the
-    // services section lands (~1.2k px: three cards, the IPFS rows, the
-    // loading/error lines, the Save button) — give the window room so the
-    // whole form stays reachable without scrolling (the test backend skips
-    // clipped elements when searching).
+    // services section lands (~1.2k px: the two toggle cards, the IPFS
+    // chip row, the loading/error lines, the Save button) — give the
+    // window room so the whole form stays reachable without scrolling
+    // (the test backend skips clipped elements when searching).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
@@ -399,6 +399,14 @@ fn services_toggles_round_trip_and_match_onboarding() {
     assert!(settings().get_services_fiat_price(), "the default lands");
     assert!(settings().get_services_update_check());
     assert_eq!(settings().get_services_ipfs_sel(), 0, "ask is the default");
+    // The IPFS option renders as a chip row (one style for one-of-N,
+    // finding 5) with the selected option's caption under the row —
+    // 'Ask first' is selected, so its caption shows.
+    by_label(
+        app.as_ref(),
+        "a consent sheet on the first preview",
+        AccessibleRole::Text,
+    );
 
     // Flip "Show RTM prices" (a real click on the KitToggle — addressed by
     // label + Switch role so the card's title Text never shadows it).
@@ -407,11 +415,18 @@ fn services_toggles_round_trip_and_match_onboarding() {
     pump(); // the `changed` handler is queued, not immediate
     assert!(!settings().get_services_fiat_price(), "the flip reflects");
 
-    // Pick "Off" for IPFS previews (a real click on the row).
-    by_label(app.as_ref(), "Off", AccessibleRole::ListItem)
-        .mock_single_click(PointerEventButton::Left);
+    // Pick "Off" for IPFS previews: the chip row shares the
+    // style-inversion pattern with Currency and Theme — the non-selected
+    // chips are `disabled`, and the test backend ignores clicks on
+    // disabled items (see kit_button_render_click_keyboard_disabled), so
+    // the selection is driven through the public test-driver function,
+    // which fires the same callback a click would.
+    app.global::<rl_gui::Settings>()
+        .invoke_select_services_ipfs(2);
     pump();
     assert_eq!(settings().get_services_ipfs_sel(), 2, "off selected");
+    // The caption under the row follows the selection.
+    by_label(app.as_ref(), "never fetch previews", AccessibleRole::Text);
 
     // Save: the button is enabled once loaded; the save goes in flight,
     // the shared VM resets on success and a fresh base reloads.

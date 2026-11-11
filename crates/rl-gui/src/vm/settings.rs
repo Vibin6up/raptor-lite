@@ -115,11 +115,11 @@ pub fn auto_lock_range_error(m: u32) -> Option<&'static str> {
 }
 
 /// The read-only peers line (decision 1: count + /16 groups):
-/// `"{connected}/{limit} peers · {distinct_subnets} /16 subnets"`.
+/// `"{connected}/{limit} peers · {distinct_subnets} network groups"`.
 #[must_use]
 pub fn peers_line(p: PeerSummary) -> String {
     format!(
-        "{}/{} peers · {} /16 subnets",
+        "{}/{} peers · {} network groups",
         p.connected, p.limit, p.distinct_subnets
     )
 }
@@ -806,7 +806,7 @@ mod tests {
                 limit: 8,
                 distinct_subnets: 2,
             }),
-            "3/8 peers · 2 /16 subnets"
+            "3/8 peers · 2 network groups"
         );
     }
 
@@ -995,7 +995,7 @@ mod tests {
         });
         assert_eq!(
             peers_line(vm.peers().expect("peers")),
-            "5/8 peers · 4 /16 subnets"
+            "5/8 peers · 4 network groups"
         );
     }
 

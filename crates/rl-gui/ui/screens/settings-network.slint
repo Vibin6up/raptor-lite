@@ -15,7 +15,7 @@ import { KitButton } from "../components/kit.slint";
 /// The network & peers screen's view state (the VM writes; the callbacks
 /// fire).
 export global SettingsNetwork {
-    // The read-only peers line: "{connected}/{limit} peers · {n} /16 subnets".
+    // The read-only peers line: "{connected}/{limit} peers · {n} network groups".
     in-out property<string> peers-text: "no peers reported yet";
     // SOCKS5 proxy URL field ("" = direct connection).
     in-out property<string> socks5-value: "";
@@ -65,7 +65,7 @@ export component SettingsNetworkScreen inherits Rectangle {
         title-t := Text {
             text: "Network";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Network";

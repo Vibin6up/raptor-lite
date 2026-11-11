@@ -63,7 +63,7 @@ export component SettingsSecurityScreen inherits Rectangle {
         title-t := Text {
             text: "Security";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Security";
@@ -101,6 +101,14 @@ export component SettingsSecurityScreen inherits Rectangle {
                     label: "Idle minutes";
                     placeholder: "1–60";
                     value <=> Security.auto-lock;
+                    // Content-fitted height (P5-B3-F1 finding 7): the kit's
+                    // own formula reserves 33 px below the box for an error
+                    // line the screen renders as its own row — that dead
+                    // space made every field→next gap ~50 px against the
+                    // screen's s3 rhythm. The label + gap + box sum fits
+                    // the real content; the error rows stay below the
+                    // field in the layout.
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
                     // Live validation: the error shows under the field as the
                     // user types (the SOCKS5 pattern); a VALID value persists
                     // at once and feeds the lock limit (the VM does both).
@@ -129,6 +137,9 @@ export component SettingsSecurityScreen inherits Rectangle {
                     label: "Current password";
                     password: true;
                     value <=> Security.old-password;
+                    // Content-fitted height — one s3 rhythm for the screen
+                    // (finding 7, the auto-lock field's note).
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
                     changed value => {
                         Security.old-password-edited();
                     }
@@ -139,6 +150,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                     password: true;
                     value <=> Security.new-password;
                     placeholder: "Choose a strong password";
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
                     // Live strength hint (the VM computes it on every edit,
                     // P5-A2-1's rule).
                     changed value => {
@@ -159,6 +171,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                     password: true;
                     value <=> Security.confirm-password;
                     placeholder: "Type it again";
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
                     // Clears a stale mismatch line as the user types.
                     changed value => {
                         Security.confirm-password-edited();
@@ -202,6 +215,7 @@ export component SettingsSecurityScreen inherits Rectangle {
                     label: "Your password";
                     password: true;
                     value <=> Security.words-password;
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
                     changed value => {
                         Security.words-password-edited(self.value);
                     }

@@ -1,0 +1,35 @@
+# P5-B3-F1 — Settings: P5-B3-R's seven visual and wording fixes.
+# Union of the P5-B3-1 / P5-B3-1b / P5-B3-2 owns and this card's own files
+# (the gate's owned-check diffs against merge-base(main, HEAD), so the
+# whole settings branch rides along). Every path is written out: a line
+# is a literal glob and can't include another card's .owns.
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/shots/settings.rs
+crates/rl-gui/src/shots/settings_network.rs
+crates/rl-gui/tests/ui_settings.rs
+# The B3 cards' own files (verbatim from their .owns — the screen's VM
+# fill-ins, the security/about shot files, the security UI test):
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/about.rs
+crates/rl-gui/src/shots/settings_security.rs
+crates/rl-gui/src/shots/about.rs
+crates/rl-gui/tests/ui_security.rs
+README.md
+# Disclosed additions from the B3 cards (the one-line wirings; same
+# grants as their .owns comments — every screen card touches the module
+# root the same way, hosts.slint re-exports, app.slint export lines,
+# config.rs + main.rs wiring):
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/main.rs
+.cards/P5-B3-1.*
+.cards/P5-B3-1b.*
+.cards/P5-B3-2.*
+.cards/P5-B3-F1.*

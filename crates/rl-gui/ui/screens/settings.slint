@@ -10,7 +10,6 @@
 // headless tests drive the same actions the clicks would fire.
 import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
-import { KitListRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 
 /// The settings screen's view state (the VM writes; the callbacks fire).
@@ -69,6 +68,16 @@ export global Settings {
         Settings.theme-choice = i;
         Settings.theme-selected();
     }
+    // A services IPFS chip fired — the test driver (the chip row shares
+    // the style-inversion pattern with Currency and Theme: the
+    // non-selected chips are `disabled`, and the test backend ignores
+    // clicks on disabled items, so the test fires this instead of
+    // clicking — same shape as select-currency / select-theme). The VM
+    // is authoritative for `services-ipfs-sel`; this fires the same
+    // callback a click would.
+    public function select-services-ipfs(n: int) {
+        Settings.services-ipfs-selected(n);
+    }
 }
 
 export component SettingsScreen inherits Rectangle {
@@ -85,7 +94,7 @@ export component SettingsScreen inherits Rectangle {
         title-t := Text {
             text: "Settings";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Settings";
@@ -120,31 +129,34 @@ export component SettingsScreen inherits Rectangle {
 
                 // Ten chips in two rows; the selected one is the enabled
                 // (accent) chip — the style-inversion pattern (KitButton
-                // has no `selected` variant).
+                // has no `selected` variant). The chips DISPLAY uppercase
+                // (P5-B3-F1 finding 4); the persisted value stays
+                // lowercase — the VM's list + `^[a-z]{3}$` check are
+                // untouched.
                 chips-row-1 := HorizontalLayout {
                     spacing: Theme.s3;
                     KitButton {
-                        text: "usd";
+                        text: "USD";
                         disabled: Settings.currency-choice != 0;
                         clicked => { Settings.currency-choice = 0; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "eur";
+                        text: "EUR";
                         disabled: Settings.currency-choice != 1;
                         clicked => { Settings.currency-choice = 1; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "gbp";
+                        text: "GBP";
                         disabled: Settings.currency-choice != 2;
                         clicked => { Settings.currency-choice = 2; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "jpy";
+                        text: "JPY";
                         disabled: Settings.currency-choice != 3;
                         clicked => { Settings.currency-choice = 3; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "cad";
+                        text: "CAD";
                         disabled: Settings.currency-choice != 4;
                         clicked => { Settings.currency-choice = 4; Settings.currency-selected(); }
                     }
@@ -153,27 +165,27 @@ export component SettingsScreen inherits Rectangle {
                 chips-row-2 := HorizontalLayout {
                     spacing: Theme.s3;
                     KitButton {
-                        text: "aud";
+                        text: "AUD";
                         disabled: Settings.currency-choice != 5;
                         clicked => { Settings.currency-choice = 5; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "chf";
+                        text: "CHF";
                         disabled: Settings.currency-choice != 6;
                         clicked => { Settings.currency-choice = 6; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "cny";
+                        text: "CNY";
                         disabled: Settings.currency-choice != 7;
                         clicked => { Settings.currency-choice = 7; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "inr";
+                        text: "INR";
                         disabled: Settings.currency-choice != 8;
                         clicked => { Settings.currency-choice = 8; Settings.currency-selected(); }
                     }
                     KitButton {
-                        text: "brl";
+                        text: "BRL";
                         disabled: Settings.currency-choice != 9;
                         clicked => { Settings.currency-choice = 9; Settings.currency-selected(); }
                     }
@@ -308,65 +320,61 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 // ── IPFS asset previews ──────────────────────────────────────────
-                ipfs-card := Rectangle {
-                    horizontal-stretch: 1;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-color: Theme.border;
-                    border-width: 1px;
+                // One style for one-of-N on this screen (P5-B3-F1 finding
+                // 5): the chip row, like Currency and Theme above — each
+                // option's caption is preserved as the line under the row
+                // (the SELECTED option's caption).
+                section-ipfs := Text {
+                    text: "IPFS asset previews";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "IPFS asset previews";
+                }
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        height: self.preferred-height;
-                        spacing: Theme.s2;
-                        padding: Theme.s3;
+                ipfs-note-t := Text {
+                    text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                }
 
-                        ipfs-title-t := Text {
-                            text: "IPFS asset previews";
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            horizontal-stretch: 1;
-                        }
-
-                        ipfs-note-t := Text {
-                            text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            horizontal-stretch: 1;
-                        }
-
-                        ipfs-ask := KitListRow {
-                            title: "Ask first";
-                            subtitle: "a consent sheet on the first preview";
-                            selected: Settings.services-ipfs-sel == 0;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                Settings.services-ipfs-selected(0);
-                            }
-                        }
-
-                        ipfs-on := KitListRow {
-                            title: "Always on";
-                            subtitle: "fetch previews without asking";
-                            selected: Settings.services-ipfs-sel == 1;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                Settings.services-ipfs-selected(1);
-                            }
-                        }
-
-                        ipfs-off := KitListRow {
-                            title: "Off";
-                            subtitle: "never fetch previews";
-                            selected: Settings.services-ipfs-sel == 2;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                Settings.services-ipfs-selected(2);
-                            }
+                ipfs-chips := HorizontalLayout {
+                    spacing: Theme.s3;
+                    KitButton {
+                        text: "Ask first";
+                        disabled: Settings.services-ipfs-sel != 0;
+                        clicked => {
+                            Settings.services-ipfs-selected(0);
                         }
                     }
+                    KitButton {
+                        text: "Always on";
+                        disabled: Settings.services-ipfs-sel != 1;
+                        clicked => {
+                            Settings.services-ipfs-selected(1);
+                        }
+                    }
+                    KitButton {
+                        text: "Off";
+                        disabled: Settings.services-ipfs-sel != 2;
+                        clicked => {
+                            Settings.services-ipfs-selected(2);
+                        }
+                    }
+                }
+
+                ipfs-caption-t := Text {
+                    text: Settings.services-ipfs-sel == 0
+                        ? "a consent sheet on the first preview"
+                        : Settings.services-ipfs-sel == 1
+                            ? "fetch previews without asking"
+                            : "never fetch previews";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: ipfs-caption-t.text;
                 }
 
                 if Settings.services-load-state == 0 : services-loading-t := Text {

@@ -35,13 +35,14 @@ export component AboutScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: stretch;
         padding: Theme.s4;
         spacing: Theme.s3;
 
         title-t := Text {
             text: "About";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "About";
@@ -70,7 +71,10 @@ export component AboutScreen inherits Rectangle {
         // a bare Rectangle's preferred-height is 0).
         if About.update-tag != "":
             update-card := Rectangle {
-                width: parent.width;
+                // No explicit width: the layout's cross-axis stretch gives
+                // the card the padded content width (P5-B3-F1 finding 1 —
+                // the old `parent.width` binding ran the card to the
+                // window's right edge, its corners cut off).
                 height: Theme.t-body // tag line
                     + (About.release-notes-url != ""
                         ? Theme.t-caption + Theme.s2 // notes line

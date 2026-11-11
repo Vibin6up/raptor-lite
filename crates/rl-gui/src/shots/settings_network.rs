@@ -28,7 +28,7 @@ pub fn render(
     // Seed the screen state (the app VM would write these from the core;
     // a shot shows a representative mid-session state).
     app.global::<rl_gui::SettingsNetwork>()
-        .set_peers_text(SharedString::from("4/8 peers · 3 /16 subnets"));
+        .set_peers_text(SharedString::from("4/8 peers · 3 network groups"));
     app.global::<rl_gui::SettingsNetwork>()
         .set_socks5_value(SharedString::from("socks5://127.0.0.1:9050"));
     app.global::<rl_gui::SettingsNetwork>()

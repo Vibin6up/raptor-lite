@@ -19,6 +19,11 @@ pub fn render(
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
     let app = rl_gui::App::new()?;
     app.global::<rl_gui::Theme>().set_dark(dark);
+    // Each shot shows the theme it renders (P5-B3-F1 finding 2 — the dark
+    // variant rendered dark while the Theme chip still read 'Light',
+    // `theme-choice` defaulting to 0): the chip mirrors the dark flag.
+    app.global::<rl_gui::Settings>()
+        .set_theme_choice(if dark { 1 } else { 0 });
     // The router global (ui/app.slint): `route` 16 = Screen::Settings.
     app.global::<rl_gui::Router>().set_route(16);
     app.show()?;
