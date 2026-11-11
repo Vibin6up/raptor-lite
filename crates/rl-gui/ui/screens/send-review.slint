@@ -31,6 +31,9 @@ import { KitButton, KitField, KitToggle } from "../components/kit.slint";
 export struct OutputRow {
     address: string,
     amount: string,
+    // The amount's unit ("RTM"; the asset name, or "NFT" for a unique run —
+    // P5-A4-1b).
+    unit: string,
 }
 
 export global SendReview {
@@ -38,6 +41,10 @@ export global SendReview {
     in property<bool> sheet-open: false;
     // The current draft is a future (its params went with it).
     in property<bool> has-future: false;
+    // The current draft is an ASSET spend (P5-A4-1b): the title says so and
+    // the "Make this a Future" expander hides (an asset spend can't be a
+    // future).
+    in property<bool> is-asset: false;
 
     // ── the draft (decision 1: exactly what Core drafted) ──
     in property<[OutputRow]> output-rows;
@@ -152,8 +159,11 @@ export component SendReviewSheet inherits Rectangle {
 
                 title-t := Text {
                     accessible-role: AccessibleRole.text;
-                    accessible-label: root.screen-title;
-                    text: root.screen-title;
+                    // P5-A4-1b: an ASSET draft says so in the title (the
+                    // expander hides below — an asset spend can't be a
+                    // future).
+                    accessible-label: SendReview.is-asset ? "Review asset send" : root.screen-title;
+                    text: SendReview.is-asset ? "Review asset send" : root.screen-title;
                     color: Theme.text;
                     font-size: Theme.t-title;
                     font-weight: 600;
@@ -164,7 +174,7 @@ export component SendReviewSheet inherits Rectangle {
                 // ── the outputs (decision 1: in the draft's order) ──
                 for row in SendReview.output-rows: Rectangle {
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: row.address + " " + row.amount + " RTM";
+                    accessible-label: row.address + " " + row.amount + " " + row.unit;
                     height: Theme.s7;
                     border-radius: Theme.r-md;
                     background: Theme.bg;
@@ -193,7 +203,11 @@ export component SendReviewSheet inherits Rectangle {
 
                         amount-t := Text {
                             accessible-role: none;
-                            text: row.amount + " RTM";
+                            // The unit is "RTM" for RTM outputs; the asset
+                            // name (a fungible amount in its decimals) or
+                            // "NFT" (the unique run as #start–#end) for
+                            // asset outputs (P5-A4-1b).
+                            text: row.amount + " " + row.unit;
                             color: Theme.accent-text;
                             font-size: Theme.t-body;
                             font-weight: 600;
@@ -234,7 +248,7 @@ export component SendReviewSheet inherits Rectangle {
                 if SendReview.special-fee != "": Rectangle {
                     height: Theme.s5;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Special (future) fee " + SendReview.special-fee;
+                    accessible-label: (SendReview.is-asset ? "Special (asset) fee " : "Special (future) fee ") + SendReview.special-fee;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -245,7 +259,7 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: "Special (future) fee";
+                            text: SendReview.is-asset ? "Special (asset) fee" : "Special (future) fee";
                             color: Theme.muted;
                             font-size: Theme.t-body;
                         }
@@ -336,8 +350,10 @@ export component SendReviewSheet inherits Rectangle {
                     font-size: Theme.t-body;
                 }
 
-                // ── "Make this a Future" (decision 2) ──
-                future-toggle := KitToggle {
+                // ── "Make this a Future" (decision 2) — hidden for an ASSET
+                // draft (P5-A4-1b): an asset spend can't be wrapped in a
+                // future (the rebuild path is RTM-only). ──
+                if !SendReview.is-asset: KitToggle {
                     label: "Make this a Future";
                     checked <=> SendReview.future-open;
                     changed => {
@@ -345,7 +361,7 @@ export component SendReviewSheet inherits Rectangle {
                     }
                 }
 
-                if SendReview.future-open: Rectangle {
+                if SendReview.future-open && !SendReview.is-asset: Rectangle {
                     accessible-role: none;
                     background: transparent;
 

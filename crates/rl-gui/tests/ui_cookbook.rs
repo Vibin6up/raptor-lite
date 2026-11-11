@@ -1,4 +1,4 @@
-//! Headless UI tests for the twenty-five cookbook patterns (part 1: P5-B0-2; part 2: P5-B0-3).
+//! Headless UI tests for the twenty-six cookbook patterns (part 1: P5-B0-2; part 2: P5-B0-3; pattern 26: P5-A4-1b).
 //!
 //! Each scenario is its own `#[test]` on its own thread and initializes
 //! `i-slint-backend-testing` per thread via `init_no_event_loop`: the platform is
@@ -16,9 +16,9 @@ use rl_gui::clipboard::Clipboard;
 use rl_gui::{
     AccessibleExample, AnimationExample, CallbackExample, ConditionalExample, CopyClipboardExample,
     Direction, ForModelExample, GlobalExample, KeyNavExample, LayoutExample, ListViewExample,
-    ModelFilterSortExample, PixelBufferExample, Player, PropsExample, SheetExample,
-    SkeletonExample, StatesExample, Status, StructEnumExample, Theme, ThemeSwitchExample,
-    TwoWayExample, ValidationExample, WeakExample,
+    LongTextExample, ModelFilterSortExample, PixelBufferExample, Player, PropsExample,
+    SheetExample, SkeletonExample, StatesExample, Status, StructEnumExample, Theme,
+    ThemeSwitchExample, TwoWayExample, ValidationExample, WeakExample,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, FilterModel, Model, ModelRc, SharedString, SortModel, VecModel};
@@ -611,4 +611,57 @@ fn p25_clipboard_copy() {
         .expect("copy address");
     button2.mock_single_click(PointerEventButton::Left);
     assert!(app2.get_copy_status().starts_with("copy failed"));
+}
+
+/// Pattern 26: an unbreakable 64-char id at the minimum window (480x360) — `char-wrap`
+/// wraps it to a second line (the full id stays readable); `word-wrap` keeps it on one
+/// line, where it clips mid-glyph at the window edge (the asset-detail shot caught this).
+#[test]
+fn p26_long_text_wrap() {
+    init_no_event_loop();
+    let id = "e5f6a7b8c9d01234e5f6a7b8c9d01234e5f6a7b8c9d01234e5f6a7b8c9d01234";
+    assert_eq!(id.len(), 64);
+
+    let app = LongTextExample::new().expect("new");
+    app.show().expect("show");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    app.set_short_line(SharedString::from("Decimals: 8"));
+    app.set_long_id(SharedString::from(id));
+
+    // Baseline: a short line at the same font size takes one line of height.
+    let one_line = ElementHandle::find_by_accessible_label(&app, "short line")
+        .next()
+        .expect("short line")
+        .size()
+        .height;
+    assert!(one_line > 0.0, "baseline line height measured");
+
+    // word-wrap: the id is one unbreakable word, so it stays on a single
+    // line — the mode that clipped the asset id in the shot.
+    app.set_wrap_mode(SharedString::from("word"));
+    let id_word = ElementHandle::find_by_accessible_label(&app, "long id")
+        .next()
+        .expect("long id");
+    assert!(
+        id_word.size().height <= one_line * 1.01,
+        "word-wrap keeps the id on one line (it clips): {:.1}px vs one line {:.1}px",
+        id_word.size().height,
+        one_line
+    );
+
+    // char-wrap: the id wraps to a second line — the full string stays visible.
+    app.set_wrap_mode(SharedString::from("char"));
+    let id_char = ElementHandle::find_by_accessible_label(&app, "long id")
+        .next()
+        .expect("long id");
+    assert!(
+        id_char.size().height >= one_line * 1.9,
+        "char-wrap wraps the id to a second line: {:.1}px vs one line {:.1}px",
+        id_char.size().height,
+        one_line
+    );
 }

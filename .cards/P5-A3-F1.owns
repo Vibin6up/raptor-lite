@@ -1,0 +1,29 @@
+# P5-A3-F1 — Final reaches the screens: a TxChanged when a tip makes a row Final
+#
+# Own delta per the card body: spv.rs (apply_ledger's Tip path + one unit test),
+# queries.rs (the small confirmed_txids query), activity.rs (apply_page),
+# ui_send_live.rs (the Final assertion), this file.
+#
+# Extended by the claude comment (decisions 5+6 on the card thread): format.rs and
+# futures.rs (the plural-block helper) and the test files whose expectations it
+# updates (tests/format.rs, ui_futures.rs "in 1 blocks" → "in 1 block"; the
+# fixed-duration poll_sync_phase line in ui_onboarding_live.rs, explicitly allowed).
+crates/rl-core/src/spv.rs
+crates/rl-core/src/queries.rs
+# SCOPE ADDITION (disclosed in card thread 11-11): the card's new behaviour
+# (a tip flipping a row Final emits TxChanged) breaks ONE pre-existing
+# assertion in spv_startup.rs — same_tip_with_a_newer_chainlock_updates_the_lock_without_reorging
+# treated ANY TxChanged after a tip as a rollback. Refined to count only a
+# rolled-back row (status Unconfirmed), which is what P4-A4-F1 actually
+# guarded; no guard weakened (the status_of-not-Pending + scanned_height
+# checks remain).
+crates/rl-core/tests/spv_startup.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
+crates/rl-gui/tests/format.rs
+crates/rl-gui/tests/ui_futures.rs
+.cards/P5-A3-F1.*
+RETRY-NOTES-p5-final-event.md

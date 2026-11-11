@@ -37,6 +37,7 @@ pub fn render(
     let rows = vec![rl_gui::OutputRow {
         address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
         amount: "2".into(),
+        unit: "RTM".into(),
     }];
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
     g.set_miner_fee("0.0002".into());

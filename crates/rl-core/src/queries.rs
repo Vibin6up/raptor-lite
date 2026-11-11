@@ -1046,6 +1046,31 @@ pub(crate) fn rolled_back_txids(ledger: &Ledger, fork_height: u64) -> Result<Vec
     rows.into_iter().map(|b| txid_from_bytes(&b)).collect()
 }
 
+/// The txids whose row is `Confirmed` but not yet `Final` — the rows a
+/// [`LedgerEvent::Tip`] apply may flip (ledger `on_tip`: depth ≥ 6 with the
+/// PoW frontier covering the 6th confirmation, or a ChainLock). Enumerated
+/// *before* the apply: afterwards a flipped row reads `Final` and the flip
+/// is invisible (the Tip twin of [`rolled_back_txids`], P5-A3-F1). The
+/// stored status text is matched through the public [`LedgerStatus::parse`]
+/// (the `db` strings are crate-private to rl-wallet).
+pub(crate) fn confirmed_txids(ledger: &Ledger) -> Result<Vec<Txid>, CoreError> {
+    let conn = ledger.db().conn();
+    let mut stmt = conn
+        .prepare("SELECT txid, status FROM transactions ORDER BY txid")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    rows.into_iter()
+        .filter(|(_, status)| LedgerStatus::parse(status) == Some(LedgerStatus::Confirmed))
+        .map(|(b, _)| txid_from_bytes(&b))
+        .collect::<Result<Vec<_>, _>>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -313,34 +313,38 @@ impl ActivityVm {
         self.outstanding += 1;
     }
 
-    /// Apply one history page (decision 3): drop rows already shown — same
+    /// Apply one history page (decision 3): a row already shown — same
     /// timestamp AND same txid within the same asset context (the `to`
-    /// boundary is inclusive, so the overlap is expected) — and insert the
-    /// rest. A full page that adds nothing makes no progress, so that view
-    /// stops paging.
+    /// boundary is inclusive, so the overlap is expected) — gets the page's
+    /// FRESHER summary (P5-A3-F1: a Confirmed → Final flip arrives with the
+    /// page too; the first-seen state was stale), and still does not count
+    /// as added (paging progress unchanged); the rest are inserted. A full
+    /// page that adds nothing makes no progress, so that view stops paging.
     pub fn apply_page(&mut self, ctx: Option<AssetRef>, page: &[TxSummary]) {
         if self.outstanding > 0 {
             self.outstanding -= 1;
         }
         let key = ctx.as_ref().map(|a| a.asset_id.clone()).unwrap_or_default();
-        let existing: HashSet<(i64, Txid)> = self
-            .rows
-            .iter()
-            .filter(|r| r.asset == ctx)
-            .map(|r| (r.summary.timestamp, r.summary.txid))
-            .collect();
         let mut added = 0usize;
+        let mut touched = false;
         for t in page {
-            if existing.contains(&(t.timestamp, t.txid)) {
-                continue;
+            if let Some(slot) = self
+                .rows
+                .iter_mut()
+                .filter(|r| r.asset == ctx)
+                .find(|r| r.summary.timestamp == t.timestamp && r.summary.txid == t.txid)
+            {
+                slot.summary = t.clone();
+                touched = true;
+            } else {
+                self.rows.push(LoadedRow {
+                    summary: t.clone(),
+                    asset: ctx.clone(),
+                });
+                added += 1;
             }
-            self.rows.push(LoadedRow {
-                summary: t.clone(),
-                asset: ctx.clone(),
-            });
-            added += 1;
         }
-        if added > 0 {
+        if added > 0 || touched {
             self.sort_rows();
         }
         let full = (page.len() as u32) >= PAGE_SIZE && added > 0;
@@ -783,6 +787,63 @@ mod tests {
             vm.next_page_plan().is_empty(),
             "no progress means no more paging"
         );
+    }
+
+    /// P5-A3-F1: a page re-returns a row already held (same timestamp AND
+    /// txid — the inclusive `to` boundary) carrying a FRESHER summary — the
+    /// tip flipped it Confirmed → Final after the page was read. The held
+    /// row must be REPLACED (not kept stale, not duplicated), and it still
+    /// does not count as added (paging progress unchanged).
+    #[test]
+    fn apply_page_replaces_a_held_row_with_the_fresher_summary() {
+        let mut vm = ActivityVm::new();
+        // Page 1: the sent row while it was still Confirmed.
+        vm.apply_page(None, &[tx(1, 100, TxStatus::Confirmed, -10)]);
+        assert_eq!(vm.loaded().len(), 1);
+        assert_eq!(vm.visible(1_700_000_000)[0].badge, BadgeStatus::Confirmed);
+        // Page 2 re-returns the same row (ts 100, txid 1) with the fresher
+        // summary: it is Final now.
+        vm.apply_page(None, &[tx(1, 100, TxStatus::Final, -10)]);
+        let rows = vm.loaded();
+        assert_eq!(
+            rows.len(),
+            1,
+            "a re-returned row replaces, it does not duplicate"
+        );
+        assert_eq!(rows[0].summary.status, TxStatus::Final);
+        assert_eq!(vm.visible(1_700_000_000)[0].badge, BadgeStatus::Final);
+        // Paging progress: a full page whose every row is already held (and
+        // now only replaced) adds nothing → the view stops paging, exactly
+        // as before the fix.
+        let full: Vec<TxSummary> = (0..PAGE_SIZE)
+            .map(|i| tx(1000 + i, 500 - i as i64, TxStatus::Confirmed, 1))
+            .collect();
+        vm.apply_page(None, &full);
+        assert!(
+            !vm.next_page_plan().is_empty(),
+            "a full page may page again"
+        );
+        let stale: Vec<TxSummary> = full
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                t.status = TxStatus::Final;
+                t
+            })
+            .collect();
+        vm.apply_page(None, &stale);
+        assert_eq!(
+            vm.loaded().len(),
+            1 + PAGE_SIZE as usize,
+            "replaced rows are not re-added"
+        );
+        assert!(
+            vm.next_page_plan().is_empty(),
+            "no added rows means no paging progress"
+        );
+        // The replacement is visible in the view, not just in the store.
+        let finals = vm.visible(1_700_000_000);
+        assert!(finals.iter().all(|r| r.badge == BadgeStatus::Final));
     }
 
     #[test]

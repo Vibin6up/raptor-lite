@@ -15,7 +15,7 @@
 //!    (blocks)` = N: the sheet's "Make this a Future" expander rebuilds the
 //!    draft, confirm broadcasts; Home then shows the locked balance and the
 //!    Futures screen walks the countdown: `in N blocks` → `in N−1 blocks` →
-//!    `in 1 blocks` (one block left — the card's wording) → `Spendable`
+//!    `in 1 block` (one block left — the card's wording) → `Spendable`
 //!    (maturity: `future_mature` fires at depth N, i.e. N−1 blocks past the
 //!    confirming block; the flag flips when the wallet re-fetches the locks
 //!    — re-entering the screen does that).
@@ -42,7 +42,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
-use rl_core::api::{CoreConfig, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest};
+use rl_core::api::{
+    AssetSendRequest, CoreConfig, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest,
+};
 use rl_core::driver::LiveDriver;
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::core_handle::CoreHandle;
@@ -378,22 +380,6 @@ fn wait_steady_before_ui(handle: &CoreHandle, label: &str) {
         "{label}: no steady state within 60s (snapshot: {})",
         snapshot_line(handle)
     );
-}
-
-/// Poll the sync phase every 2 s for `secs` and print each change (the
-/// ui_onboarding_live shape: shows which startup phases a fresh Core runs).
-fn poll_sync_phase(handle: &CoreHandle, label: &str, secs: u64) {
-    let end = Instant::now() + Duration::from_secs(secs);
-    let mut last = String::new();
-    while Instant::now() < end {
-        let line = snapshot_line(handle);
-        if line != last {
-            mark(&format!("{label}: {line}"));
-            last = line;
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    mark(&format!("{label}: poll done ({secs}s)"));
 }
 
 /// Pump until Home shows at least `rtm` RTM available AND the Core reports
@@ -761,6 +747,21 @@ impl send::ReviewDoor for LiveDoor {
         );
     }
 
+    fn draft_asset_send(
+        &self,
+        req: AssetSendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        let tx = self.drafts.clone();
+        self.inner.draft_asset_send(
+            req,
+            Box::new(move |res| {
+                let _ = tx.send(res.clone());
+                on_done(res);
+            }),
+        );
+    }
+
     fn confirm(
         &self,
         id: DraftId,
@@ -996,7 +997,7 @@ fn send_phase(dir: &Path) {
 
     // ── core#2: a clean startup scan of the created wallet ──
     let handle = start_core(dir.to_path_buf(), connect);
-    poll_sync_phase(&handle, "send core#2", 45);
+    wait_steady_before_ui(&handle, "send core#2");
     let (app, appvm) = fresh_app(&handle, Screen::Home);
     let pump = Pumped::start(&handle);
     note_snapshot(&handle);
@@ -1059,7 +1060,7 @@ fn send_phase(dir: &Path) {
     // handler.
     let door_dyn: Arc<dyn send::ReviewDoor> = door.clone();
     send::wire_next_review(&app, &send_vm, &review, &door_dyn);
-    send::wire_review(&app, &review, &send_vm, &door_dyn);
+    send::wire_review(&app, &review, &send_vm, &door_dyn, Some(&appvm));
 
     // ── PLAIN send: form → sheet → confirm ──
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Send);
@@ -1170,39 +1171,21 @@ fn send_phase(dir: &Path) {
     // the tip). Six blocks past the confirmation reach it through the
     // confirmed chain.
     mine_blocks(6);
-    // The tip events carry the frontier; let a few steady rounds land them
-    // before the badge read below (the ledger row itself goes Final at
-    // depth 6 — verified against the wallet db — but see the note after
-    // this wait for why the badge stays Confirmed).
-    for _ in 0..20 {
-        pump.pass(&app, &appvm, Some(&*send_vm));
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    // The badge catches up to seven confirmations. It does NOT show Final
-    // here, and that is the product's behaviour: a finality transition
-    // emits no `TxChanged` (the `Tip` event carries no txid) and
-    // `apply_page`'s dedupe keeps the first-seen row, so a loaded row's
-    // badge refreshes only on a `TxChanged` upsert or a cold start —
-    // flagged in the card completion as a follow-up (non-blocking).
-    let end = Instant::now() + Duration::from_secs(60);
-    let mut last = String::new();
-    loop {
-        if Instant::now() >= end {
-            panic!("badge never caught up to seven confirmations within 60 s (last: {last})");
-        }
-        pump.pass(&app, &appvm, Some(&*send_vm));
-        match activity_row(&app, &txid1) {
-            Some((status, label, title)) => {
-                last = format!("{status:?} {label:?} {title:?}");
-                if status == rl_gui::BadgeStatus::Confirmed && label == "7" {
-                    mark(&format!("activity {txid1}: {last}"));
-                    break;
-                }
-            }
-            None => last = "<row not loaded yet>".to_string(),
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    // P5-A3-F1: the tip events carry the PoW frontier; the ledger flips the
+    // row Confirmed → Final at depth 6, and that flip now emits a
+    // `TxChanged`, so the badge reaches Final with no filter toggle — the
+    // documented gap this card closes (pre-fix the badge stayed Confirmed:
+    // the `Tip` event carried no txid and `apply_page`'s dedupe kept the
+    // first-seen summary).
+    wait_activity_badge(
+        &app,
+        &appvm,
+        &pump,
+        Some(&*send_vm),
+        &txid1,
+        rl_gui::BadgeStatus::Final,
+        Duration::from_secs(120),
+    );
 
     // ── FUTURE send: the expander rebuild, then confirm ──
     // A NEW sheet VM with this flow's request as its base (the sheet keeps
@@ -1218,7 +1201,7 @@ fn send_phase(dir: &Path) {
     };
     let review: Arc<Mutex<send::ReviewVm>> =
         Arc::new(Mutex::new(send::ReviewVm::new(future_req, Chain::Regtest)));
-    send::wire_review(&app, &review, &send_vm, &door_dyn);
+    send::wire_review(&app, &review, &send_vm, &door_dyn, Some(&appvm));
     send::wire_next_review(&app, &send_vm, &review, &door_dyn);
 
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Send);
@@ -1392,7 +1375,7 @@ fn send_phase(dir: &Path) {
     // the mine + settle):
     //   tip H     → "in 3 blocks"
     //   tip H+1   → "in 2 blocks"
-    //   tip H+2   → "in 1 blocks" — one block left (the card's "1 block
+    //   tip H+2   → "in 1 block" — one block left (the card's "1 block
     //               left": maturity needs depth 3, i.e. N−1 = 2 blocks past
     //               confirmation; `future_mature` fires at exactly this tip)
     //   re-fetch  → the `spendable` flag surfaces → "Spendable"
@@ -1425,9 +1408,9 @@ fn send_phase(dir: &Path) {
         "1 block left",
         Duration::from_secs(120),
         // At tip H+2 the ledger is ALREADY mature (depth 3 ≥ 3); the cached
-        // lock row still says "in 1 blocks" until a fresh fetch flips the
+        // lock row still says "in 1 block" until a fresh fetch flips the
         // flag — either text proves the tip reached the maturity boundary.
-        |t| t == "in 1 blocks" || t == "Spendable",
+        |t| t == "in 1 block" || t == "Spendable",
     );
     // Re-enter the screen: `enter_futures` re-fetches the locks and the
     // mature flag lands.

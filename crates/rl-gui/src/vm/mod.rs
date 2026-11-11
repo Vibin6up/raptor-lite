@@ -11,7 +11,6 @@
 pub mod about;
 pub mod activity;
 pub mod address_book;
-pub mod asset_detail;
 pub mod assets;
 pub mod format;
 pub mod futures;
@@ -37,10 +36,10 @@ use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
-    AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, Settings, TxDetail,
-    TxSummary, WalletInfo, WordError,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, SecretString, Settings,
+    TxDetail, TxSummary, WalletInfo, WordError,
 };
-use rl_core::{Address, Chain, Txid};
+use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
@@ -51,11 +50,13 @@ use crate::vm::address_book::BookWrite;
 use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
 use crate::{
-    Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App, AutoLock,
-    Futures as FuturesGlobal, Home as HomeGlobal, Lock as LockGlobal,
-    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
-    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
-    Receive as ReceiveGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
+    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal,
+    Home as HomeGlobal, Lock as LockGlobal, Onboarding as OnboardingGlobal,
+    OnboardingImport as OnboardingImportGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal,
+    OnboardingServices as OnboardingServicesGlobal, Receive as ReceiveGlobal,
+    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -273,6 +274,39 @@ pub enum VmResult {
         /// The write's outcome (`Err` keeps the edit open for a retry).
         result: Result<(), CoreError>,
     },
+    /// The assets fetch landed (P5-A4-1, PLAN §7.2): the held balances and
+    /// each asset's cached metadata source (the verified / unverified split
+    /// — PLAN §6.8).
+    Assets {
+        /// The held assets (`Core::assets`).
+        balances: Vec<AssetBalance>,
+        /// Each asset's cached metadata source (`Core::asset_meta_source`);
+        /// absent = no resolved row.
+        sources: std::collections::HashMap<String, MetaSource>,
+    },
+    /// An assets `Core` call died on the command thread (one toast).
+    AssetsError,
+    /// A `Core::draft_asset_send` result landed (P5-A4-1b): success opens
+    /// the shared review sheet (route 10), a failure toasts and unfreezes
+    /// the form.
+    AssetDraft(Result<Draft, CoreError>),
+    /// An asset preview pipeline result landed (P5-A4-2, Fable 042): the
+    /// selected asset's preview state (a stale result for a non-selected
+    /// asset is dropped). The outcome is display-ready — no `CoreError`
+    /// (the pipeline maps every expected error; only a command-thread
+    /// panic escapes as `Failed`).
+    AssetPreview {
+        /// The asset id the result is for (a stale fetch is dropped).
+        asset_id: String,
+        /// The pipeline outcome (off, consent, image, no CID, failed).
+        outcome: assets::PreviewOutcome,
+    },
+    /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
+    /// went Home (`finish_confirm` on the event-loop thread); this marker
+    /// (the confirm closure is `Send`-constrained and cannot touch the
+    /// `AppVm`) brings the router top back in line so a later result pump
+    /// doesn't write the sheet route (10) again.
+    ReviewSheetClosed,
 }
 
 /// A book contact picked for Send (P5-B2-2 decision 2): the display
@@ -339,6 +373,22 @@ impl fmt::Debug for VmResult {
                 f,
                 "TxLabel {{ address: {address:?}, label: {label:?}, result: {result:?} }}"
             ),
+            Self::Assets { balances, sources } => write!(
+                f,
+                "Assets {{ balances: {}, sources: {} }}",
+                balances.len(),
+                sources.len()
+            ),
+            Self::AssetsError => f.write_str("AssetsError"),
+            Self::AssetDraft(Ok(_draft)) => f.write_str("AssetDraft(Ok(Draft{redacted}))"),
+            Self::AssetDraft(Err(e)) => write!(f, "AssetDraft(Err({e:?}))"),
+            Self::AssetPreview { asset_id, outcome } => {
+                write!(
+                    f,
+                    "AssetPreview {{ asset_id: {asset_id}, outcome: {outcome:?} }}"
+                )
+            }
+            Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
         }
     }
 }
@@ -393,6 +443,18 @@ pub struct AppVm {
     /// book row's Send (`use_book_contact`), consumed by the Send screen
     /// (the send card pre-fills its address field from it).
     send_recipient: Option<SendRecipient>,
+    /// The assets screen state (P5-A4-1): the held balances, each asset's
+    /// metadata source and the selected asset (the detail screen).
+    assets: assets::AssetsVm,
+    /// The shared review VM the asset send opens (P5-A4-1b): `main` binds
+    /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
+    /// the draft to it.
+    asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
+    /// The asset-preview door (P5-A4-2, Fable 042): production is the
+    /// process `CoreHandle` (`assets::AssetCoreDoor`); the headless UI and
+    /// live tests inject a fake. `None` = node-less test: row opens keep
+    /// the detail, no preview fetch is issued.
+    preview_door: Option<Arc<dyn assets::PreviewDoor>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -445,6 +507,9 @@ impl AppVm {
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
+            assets: assets::AssetsVm::new(),
+            asset_review: None,
+            preview_door: None,
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -480,6 +545,11 @@ impl AppVm {
             // Entering the address book: load the saved contacts (P5-B2-2
             // decision 2).
             self.enter_address_book();
+        }
+        if s == Screen::Assets {
+            // Entering the assets screen: fetch the held balances plus each
+            // asset's metadata source (P5-A4-1).
+            self.enter_assets();
         }
         self.sync_all();
     }
@@ -1205,6 +1275,26 @@ impl AppVm {
                 } => {
                     self.apply_tx_label(&address, label, result);
                 }
+                VmResult::Assets { balances, sources } => {
+                    self.apply_assets(balances, sources);
+                }
+                VmResult::AssetsError => {
+                    self.apply_assets_error();
+                }
+                VmResult::AssetDraft(res) => {
+                    self.apply_asset_draft(res);
+                }
+                VmResult::AssetPreview { asset_id, outcome } => {
+                    self.apply_asset_preview(asset_id, outcome);
+                }
+                VmResult::ReviewSheetClosed => {
+                    // The asset sheet's confirm landed (posted through the
+                    // channel by the event-loop closure — an `Rc<AppVm>` is
+                    // not `Send`): the route is already Home; bring the
+                    // router top in line (a no-op for the plain sheet — it
+                    // never pushes SendReview).
+                    self.review_sheet_closed();
+                }
             }
         }
         if any {
@@ -1285,6 +1375,9 @@ impl AppVm {
         self.receive.set_network(network);
         // Address book (P5-B2-2): its rows and form use the same display form.
         self.address_book.set_network(network);
+        // The assets send form (P5-A4-1b): address validation runs against
+        // the chain's params.
+        self.assets.set_chain(network);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -1989,6 +2082,193 @@ impl AppVm {
         );
     }
 
+    // ── Assets screen (P5-A4-1, PLAN §7.2/§6.8) ─────────────────────────────
+
+    /// The screen was entered: fetch the held balances plus each asset's
+    /// metadata source and sync. Idempotent — a re-entry refetches (local
+    /// wallet queries, never network).
+    pub fn enter_assets(&mut self) {
+        self.issue_assets();
+        self.sync_assets();
+    }
+
+    /// Apply the assets result (the `VmResult::Assets` path; the node-less
+    /// UI tests call this directly as their seed): the held balances plus
+    /// each asset's cached metadata source.
+    pub fn apply_assets(
+        &mut self,
+        balances: Vec<AssetBalance>,
+        sources: std::collections::HashMap<String, MetaSource>,
+    ) {
+        self.assets.set_assets(balances, sources);
+        if self.route() == Screen::Assets {
+            self.sync_assets();
+        }
+    }
+
+    /// An assets `Core` call died on the command thread (the
+    /// `VmResult::AssetsError` path; the node-less UI tests call this
+    /// directly): the screen keeps its last rows; one toast.
+    pub fn apply_assets_error(&mut self) {
+        self.push_toast(Toast {
+            kind: ToastKind::Error,
+            message: "Failed to load assets".into(),
+            sticky: false,
+        });
+    }
+
+    /// An asset row was tapped: select the asset and open the detail screen
+    /// (the data is already in the VM — no fetch; an id the held list does
+    /// not know renders the detail's empty state). The IPFS preview starts
+    /// at the same time (P5-A4-2, Fable 042): when a fetch is due (first
+    /// open / repeat open not yet settled) and a door is bound, it goes out
+    /// on the command thread — the result lands through
+    /// [`VmResult::AssetPreview`]. A node-less test (no door) keeps the
+    /// detail; its rows stay seeded through [`Self::apply_assets`].
+    pub fn open_asset_detail(&mut self, asset_id: String) {
+        self.note_activity();
+        self.assets.open_detail(&asset_id);
+        self.router.navigate(Screen::AssetDetail);
+        let due = self.assets.begin_preview(&asset_id);
+        if due && let Some(door) = self.preview_door.clone() {
+            let tx = self.results_tx.clone();
+            let id = asset_id.clone();
+            door.asset_preview(
+                id.clone(),
+                Box::new(move |outcome| {
+                    let _ = tx.send(VmResult::AssetPreview {
+                        asset_id: id,
+                        outcome,
+                    });
+                }),
+            );
+        }
+        self.sync_all();
+    }
+
+    /// Bind the shared review VM for the asset send flow (P5-A4-1b):
+    /// `main` calls this after `wire_send` (the same review VM the send
+    /// flow uses) so the `VmResult::AssetDraft` pump path can open the
+    /// sheet on its arrival.
+    pub fn set_asset_review(&mut self, review: Arc<Mutex<send::ReviewVm>>) {
+        self.asset_review = Some(review);
+    }
+
+    /// Bind the asset-preview door (P5-A4-2): `main` calls this with the
+    /// process `CoreHandle` door (`assets::AssetCoreDoor`) so a row open
+    /// issues the preview fetch (the settings gate, the consent and the
+    /// decode run on the Core runtime thread); the headless UI and live
+    /// tests inject a fake door and drive its callbacks by hand.
+    pub fn set_preview_door(&mut self, door: Arc<dyn assets::PreviewDoor>) {
+        self.preview_door = Some(door);
+    }
+
+    /// A clone of the result channel's sender (P5-A4-1b): the asset send's
+    /// door callback fires on the command thread and posts its result here
+    /// — the same path every other `Core` call result takes.
+    #[must_use]
+    pub fn results_sender(&self) -> mpsc::Sender<VmResult> {
+        self.results_tx.clone()
+    }
+
+    /// Apply a `Core::draft_asset_send` result (P5-A4-1b, the
+    /// `VmResult::AssetDraft` path; the headless UI tests call this
+    /// directly): success opens the shared review sheet (route 10, the
+    /// same sheet + confirm path as the send flow); a failure toasts and
+    /// unfreezes the form.
+    ///
+    /// The success also pushes `SendReview` onto the ROUTER stack: this
+    /// result arrives through the pump (the door's command-thread closure
+    /// posts it on the result channel — an `Rc<AppVm>` is not `Send`), and
+    /// the `sync_all` that follows every pump writes the route from
+    /// `router.current()` — without the push, it would write the asset
+    /// detail (13) straight over the sheet. The sheet's close paths keep
+    /// the stack in line (`review_sheet_cancelled` / `review_sheet_closed`).
+    pub fn apply_asset_draft(&mut self, res: Result<Draft, CoreError>) {
+        let Some(r) = &self.asset_review else {
+            // No review VM bound (bootstrap order): unfreeze the form and
+            // surface the result as a toast.
+            self.assets.end_send();
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Send wiring missing".into(),
+                sticky: false,
+            });
+            return;
+        };
+        if res.is_ok() {
+            self.router.navigate(Screen::SendReview);
+        }
+        let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+        assets::apply_asset_draft(&self.app, &mut self.assets, &mut rg, res);
+    }
+
+    /// Apply an asset preview pipeline result (P5-A4-2, Fable 042; the
+    /// `VmResult::AssetPreview` path; the headless UI tests call this
+    /// directly): the selected asset's preview state — a result for a
+    /// non-selected asset is dropped (a stale fetch). The detail screen
+    /// re-syncs while it is shown.
+    pub fn apply_asset_preview(&mut self, asset_id: String, outcome: assets::PreviewOutcome) {
+        self.assets.apply_preview(asset_id, outcome);
+        if self.route() == Screen::AssetDetail {
+            self.sync_asset_detail();
+        }
+    }
+
+    /// A shared review sheet was CANCELLED (P5-A4-1b): the route already
+    /// went back (the send form — 9 — or the asset detail — 13 —); if the
+    /// asset sheet owns the router top, pop it so a later result pump
+    /// doesn't write the sheet route (10) back. The plain-flow sheet never
+    /// touches the router (it opens outside the pump): the guard no-ops.
+    pub fn review_sheet_cancelled(&mut self) {
+        if self.router.current() == Screen::SendReview {
+            let _ = self.router.go_back();
+        }
+    }
+
+    /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
+    /// went Home (the "Sent" toast fired on the event-loop thread); bring
+    /// the router top in line so a later result pump doesn't write the
+    /// sheet route (10) back. The plain-flow sheet never pushes
+    /// SendReview: the guard no-ops there.
+    pub fn review_sheet_closed(&mut self) {
+        if self.router.current() == Screen::SendReview {
+            self.router.navigate(Screen::Home);
+        }
+    }
+
+    /// Issue the assets fetch on the command thread; the result lands
+    /// through [`VmResult::Assets`]. A `None` handle (node-less UI tests)
+    /// issues nothing — those tests seed rows through [`Self::apply_assets`].
+    fn issue_assets(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                let balances = rt.block_on(core.assets());
+                // Each asset's cached metadata source (P4-A3): absent = no
+                // resolved row → the row shows the short id and raw units.
+                let mut sources = std::collections::HashMap::new();
+                for b in &balances {
+                    if let Some(s) = rt.block_on(core.asset_meta_source(&b.asset_id)) {
+                        sources.insert(b.asset_id.clone(), s);
+                    }
+                }
+                (balances, sources)
+            },
+            move |res| match res {
+                Ok((balances, sources)) => {
+                    let _ = tx.send(VmResult::Assets { balances, sources });
+                }
+                Err(_) => {
+                    let _ = tx.send(VmResult::AssetsError);
+                }
+            },
+        );
+    }
+
     /// The label edit's Cancel: close without writing (the read-only line
     /// returns with the unchanged label).
     pub fn on_tx_label_cancel(&mut self) {
@@ -2059,6 +2339,12 @@ impl AppVm {
         if self.route() == Screen::AddressBook {
             address_book::sync_to_global(&self.app, &self.address_book);
         }
+    }
+
+    /// Write the `Assets` global from the assets VM (P5-A4-1): the rows
+    /// model and the first-sight note (only while its screen is shown).
+    fn sync_assets(&mut self) {
+        assets::sync_to_global(&self.app, &mut self.assets);
     }
 
     /// Write every global from the VM state (route, can-go-back, lock, toast,
@@ -2181,6 +2467,19 @@ impl AppVm {
         if self.router.current() == Screen::AddressBook {
             self.sync_address_book();
         }
+        if self.router.current() == Screen::Assets {
+            self.sync_assets();
+        }
+        if self.router.current() == Screen::AssetDetail {
+            self.sync_asset_detail();
+        }
+    }
+
+    /// Write the `AssetDetail` global from the assets VM (P5-A4-1/P5-A4-1b):
+    /// the selected asset's detail plus the send form's state (only while
+    /// its screen is shown).
+    fn sync_asset_detail(&mut self) {
+        assets::sync_detail_to_global(&self.app, &mut self.assets);
     }
 
     /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
@@ -2529,6 +2828,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_cancel_label_clicked(move || {
             with_vm(&v, |vm| vm.on_tx_label_cancel());
         });
+    // Assets (P5-A4-1): a row tap opens the asset detail (the data is
+    // already in the VM — no fetch). The detail's send form + send-requested
+    // flow is wired by `vm::assets::wire_asset_send` (P5-A4-1b), which main
+    // calls beside `wire_send` with the shared review VM + door.
+    let v = vm.clone();
+    app.global::<AssetsGlobal>()
+        .on_row_clicked(move |asset_id| {
+            with_vm(&v, |vm| vm.open_asset_detail(asset_id.to_string()));
+        });
 }
 
 /// Bootstrap the send flow in the running app (P5-A3-F2 — P5-A3-R N1):
@@ -2538,10 +2846,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
 /// passes the process Core handle door (`send::CoreDoor`); the tests inject
 /// a fake `send::ReviewDoor` (the live test drives the same calls with its
 /// teed door). Returns the shared VMs (the app holds them for the run).
+///
+/// `app_vm` (P5-A4-1b): the app VM, when available — the ASSET sheet opens
+/// and closes THROUGH the result channel (the door closures are
+/// `Send`-constrained), so the sheet's close handlers need the router back
+/// in line. `None` (tests without an app VM) keeps the plain-flow
+/// behaviour exactly.
 pub fn wire_send(
     app: &Rc<App>,
     chain: Chain,
     door: Arc<dyn send::ReviewDoor>,
+    app_vm: Option<&Rc<Mutex<AppVm>>>,
 ) -> (Arc<Mutex<send::SendVm>>, Arc<Mutex<send::ReviewVm>>) {
     let send_vm = Arc::new(Mutex::new(send::SendVm::new(chain)));
     // The sheet's base request is unknown until the first Next — the
@@ -2550,7 +2865,7 @@ pub fn wire_send(
     let review = Arc::new(Mutex::new(send::ReviewVm::pending(chain)));
     send::wire(app, &send_vm);
     send::wire_next_review(app, &send_vm, &review, &door);
-    send::wire_review(app, &review, &send_vm, &door);
+    send::wire_review(app, &review, &send_vm, &door, app_vm);
     (send_vm, review)
 }
 

@@ -1,0 +1,1022 @@
+//! Assets screen UI tests (P5-A4-1, PLAN §7.2/§6.8): a fungible and a unique
+//! asset render (the card's UI spec); the unverified state shows the short id,
+//! raw base units and the badge AND disables the Send button (PLAN §6.8,
+//! Fable 041); `[0, 100, 150, 151]` shows "#0–#99, #150"; a row tap opens the
+//! asset detail; and a failed fetch lands one toast (the error path).
+//!
+//! P5-A4-1b: the asset send goes through the SAME review sheet + confirm path
+//! as the send flow — an app built through the production wiring (the same
+//! calls `main` makes) reaches the sheet for a fungible AND a unique send
+//! with the right `AssetSendRequest`, and an unverified asset can't start one.
+//!
+//! P5-A4-2: the IPFS preview (Fable 042) — a row open shows loading, then the
+//! five states render in the detail screen: the consent sheet (the default
+//! `ask` mode, with the gateway), the decoded image (GIF = first frame),
+//! "previews are off" + the settings link, "no preview" (not a CID) and the
+//! failed text. "Allow previews" persists `ipfs_previews = on` through the
+//! door and re-fetches; "Not now" keeps the sheet down for the session; a
+//! stale result for another asset is dropped.
+//!
+//! Node-less: the screen never talks to a `Core` itself — the fetch arrives
+//! through the pump's `VmResult`s, so the tests feed it straight into the
+//! app VM via [`AppVm::apply_assets`] (exactly what the command thread
+//! delivers). No network, no wallet.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::api::{
+    AssetBalance, AssetSendRequest, CoreError, Draft, DraftId, ScriptView, SecretString,
+    SendRequest,
+};
+use rl_core::{Address, AssetMeta, AssetTransfer, Chain, MetaSource, Params, Txid};
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::Model;
+use slint::platform::PointerEventButton;
+use std::sync::Arc;
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+/// A display-hex asset id (the creating NewAsset txid) with a distinct
+/// 8-char head, padded to 64 chars.
+fn aid(prefix: &str) -> String {
+    format!("{prefix:0<64}")
+}
+
+fn meta(name: &str, decimals: u8, unique: bool) -> AssetMeta {
+    AssetMeta {
+        name: name.to_owned(),
+        decimals,
+        unique,
+    }
+}
+
+fn bal(id: &str, meta: Option<AssetMeta>, balance: i64, unique_ids: Vec<u64>) -> AssetBalance {
+    AssetBalance {
+        asset_id: id.to_owned(),
+        meta,
+        balance,
+        unique_ids,
+    }
+}
+
+/// The app on Assets with the VM wired (node-less: no `Core`).
+fn app_on_assets() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::Assets,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Assets.discriminant(),
+        "the route mirror shows Assets"
+    );
+    (app, vm)
+}
+
+/// The rows as displayed: `(name, amount, ranges, unverified)`.
+fn rows(app: &rl_gui::App) -> Vec<(String, String, String, bool)> {
+    let g = app.global::<rl_gui::Assets>();
+    let model = g.get_rows();
+    let mut out = Vec::new();
+    for i in 0..model.row_count() {
+        let r = model.row_data(i).expect("the row exists");
+        out.push((
+            r.name.as_str().to_owned(),
+            r.amount.as_str().to_owned(),
+            r.ranges.as_str().to_owned(),
+            r.unverified,
+        ));
+    }
+    out
+}
+
+/// The first-sight note ("" = not showing).
+fn note(app: &rl_gui::App) -> String {
+    app.global::<rl_gui::Assets>()
+        .get_note()
+        .as_str()
+        .to_owned()
+}
+
+/// The detail screen's global as displayed:
+/// `(has_asset, name, status, send_enabled, amount, unit, decimals, ranges)`.
+fn detail(app: &rl_gui::App) -> (bool, String, String, bool, String, String, String, String) {
+    let g = app.global::<rl_gui::AssetDetail>();
+    (
+        g.get_has_asset(),
+        g.get_name().as_str().to_owned(),
+        g.get_status().as_str().to_owned(),
+        g.get_send_enabled(),
+        g.get_amount().as_str().to_owned(),
+        g.get_unit().as_str().to_owned(),
+        g.get_decimals().as_str().to_owned(),
+        g.get_ranges().as_str().to_owned(),
+    )
+}
+
+// ── 1. a fungible and a unique asset render (the card's UI spec) ───────────
+
+#[test]
+fn fungible_and_unique_assets_render() {
+    let (app, vm) = app_on_assets();
+    vm.lock().expect("vm lock").apply_assets(
+        vec![
+            bal(
+                &aid("gam"),
+                Some(meta("GAMMA", 2, false)),
+                1_250_000_000,
+                Vec::new(),
+            ),
+            bal(
+                &aid("pfp"),
+                Some(meta("PFP", 0, true)),
+                10_100_000_000,
+                vec![0, 100, 150, 151],
+            ),
+        ],
+        HashMap::from([
+            (aid("gam"), MetaSource::Verified),
+            (aid("pfp"), MetaSource::Verified),
+        ]),
+    );
+
+    let r = rows(&app);
+    assert_eq!(r.len(), 2, "one row per held asset");
+    // The fungible: the metadata name + the amount in its decimals.
+    assert_eq!(r[0].0, "GAMMA");
+    assert_eq!(r[0].1, "12.5", "the amount in the asset's decimals");
+    assert_eq!(r[0].2, "", "no ranges for a fungible");
+    assert!(!r[0].3);
+    // The unique: the count (its "amount") + the ID ranges.
+    assert_eq!(r[1].0, "PFP");
+    assert_eq!(r[1].1, "101", "the unique count");
+    assert!(!r[1].3);
+    assert_eq!(
+        r[1].2, "#0–#99, #150",
+        "[0, 100, 150, 151] shows \"#0–#99, #150\""
+    );
+}
+
+// ── 2. the first-sight note (PLAN §7.1) ────────────────────────────────────
+
+#[test]
+fn first_visit_note_explains_and_is_sticky() {
+    let (app, vm) = app_on_assets();
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &aid("gam"),
+            Some(meta("GAMMA", 2, false)),
+            1_000_000,
+            Vec::new(),
+        )],
+        HashMap::from([(aid("gam"), MetaSource::Verified)]),
+    );
+    let n = note(&app);
+    assert!(
+        n.contains("token on Raptoreum"),
+        "the note explains assets: {n}"
+    );
+
+    // A data refresh does not flash the note away (sticky until the user
+    // acts).
+    vm.lock().expect("vm lock").apply_assets(
+        vec![
+            bal(
+                &aid("gam"),
+                Some(meta("GAMMA", 2, false)),
+                1_000_000,
+                Vec::new(),
+            ),
+            bal(
+                &aid("bet"),
+                Some(meta("BETA", 0, false)),
+                1_000_000_000,
+                Vec::new(),
+            ),
+        ],
+        HashMap::from([
+            (aid("gam"), MetaSource::Verified),
+            (aid("bet"), MetaSource::Verified),
+        ]),
+    );
+    assert!(
+        note(&app).contains("token on Raptoreum"),
+        "sticky across a data refresh"
+    );
+
+    // Once the user acts (a row tap) and returns to the list, it is gone.
+    vm.lock().expect("vm lock").open_asset_detail(aid("gam"));
+    vm.lock().expect("vm lock").navigate(Screen::Assets);
+    assert_eq!(note(&app), "", "retired after the tap");
+}
+
+// ── 3. the unverified state: short id, raw units, badge, Send disabled ─────
+
+#[test]
+fn unverified_asset_disables_send() {
+    let (app, vm) = app_on_assets();
+    let id = aid("a1b2");
+    vm.lock()
+        .expect("vm lock")
+        .apply_assets(vec![bal(&id, None, 12_000_000, Vec::new())], HashMap::new());
+
+    let r = rows(&app);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].0, "a1b20000…", "the short id, not a name");
+    assert_eq!(r[0].1, "12,000,000", "raw base units, not decimals");
+    assert!(r[0].3, "the badge marks it unverified");
+
+    // The detail: the Send button is disabled (PLAN §6.8, Fable 041).
+    vm.lock().expect("vm lock").open_asset_detail(id);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "the row tap opened the detail screen"
+    );
+    let d = detail(&app);
+    assert!(d.0, "the asset is selected");
+    assert_eq!(d.1, "a1b20000…");
+    assert_eq!(d.2, "No metadata");
+    assert!(!d.3, "PLAN §6.8: sending stays disabled until verified");
+    assert_eq!(d.4, "12,000,000", "raw base units on the detail");
+}
+
+/// Metadata from an UNVERIFIED source is equally unusable (PLAN §6.8).
+#[test]
+fn unverified_source_also_disables_send() {
+    let (app, vm) = app_on_assets();
+    let id = aid("unv");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &id,
+            Some(meta("EXPLORER-NOT-PROVEN", 4, false)),
+            12_000_000,
+            Vec::new(),
+        )],
+        HashMap::from([(id.clone(), MetaSource::Unverified)]),
+    );
+
+    let r = rows(&app);
+    assert!(r[0].3, "an unverified source still badges the row");
+    assert_eq!(r[0].0, "unv00000…", "the short id — the name is not shown");
+
+    vm.lock().expect("vm lock").open_asset_detail(id);
+    let d = detail(&app);
+    assert!(!d.3, "sending stays disabled for an unverified source");
+    assert_eq!(d.2, "Unverified");
+}
+
+// ── 4. a verified asset enables the Send button ────────────────────────────
+
+#[test]
+fn verified_asset_enables_send() {
+    let (app, vm) = app_on_assets();
+    let id = aid("pfp");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &id,
+            Some(meta("PFP", 0, true)),
+            10_100_000_000,
+            vec![0, 100, 150, 151],
+        )],
+        HashMap::from([(id.clone(), MetaSource::Verified)]),
+    );
+
+    vm.lock().expect("vm lock").open_asset_detail(id);
+    let d = detail(&app);
+    assert!(d.0);
+    assert_eq!(d.1, "PFP");
+    assert_eq!(d.2, "Verified");
+    assert!(d.3, "a verified source enables the Send button");
+    assert_eq!(d.4, "101", "the count as the amount");
+    assert_eq!(d.5, "PFP · 101 NFT", "the unit line names the NFT count");
+    assert_eq!(d.6, "0");
+    assert_eq!(d.7, "#0–#99, #150");
+}
+
+// ── 4b. the 64-char id wraps at the minimum window (the shot caught a clip) ──
+
+/// The minimum window (480x360 — Theme.min, a SUPPORTED size): the asset id
+/// is one unbreakable 64-char word, so `char-wrap` must wrap it to a second
+/// line (`word-wrap` clips mid-glyph — the 480x360 shot showed it).
+#[test]
+fn id_line_wraps_at_the_minimum_window() {
+    let (app, vm) = app_on_assets();
+    let id = aid("pfp");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &id,
+            Some(meta("PFP", 0, true)),
+            10_100_000_000,
+            vec![0, 100, 150, 151],
+        )],
+        HashMap::from([(id.clone(), MetaSource::Verified)]),
+    );
+    vm.lock().expect("vm lock").open_asset_detail(id);
+
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    for _ in 0..3 {
+        flush();
+    }
+
+    // Baseline: one caption-size line (the decimals row).
+    let one_line = find(&app, "Asset decimals").size().height;
+    assert!(one_line > 0.0, "baseline line height measured");
+    // The id wrapped to a second line: all 64 chars stay readable.
+    let id_h = find(&app, "Asset ID").size().height;
+    assert!(
+        id_h >= one_line * 1.9,
+        "the id wraps at 480x360: {:.1}px vs one line {:.1}px",
+        id_h,
+        one_line
+    );
+}
+
+// ── 5. the detail empty state (no selection / unknown id) ──────────────────
+
+#[test]
+fn detail_without_selection_shows_empty_state() {
+    let (app, vm) = app_on_assets();
+    vm.lock().expect("vm lock").navigate(Screen::AssetDetail);
+    let d = detail(&app);
+    assert!(!d.0, "nothing selected → the empty state");
+
+    vm.lock().expect("vm lock").open_asset_detail(aid("ghost"));
+    let d = detail(&app);
+    assert!(!d.0, "an id the held list does not know → the empty state");
+}
+
+// ── 6. the error path: a failed fetch lands one toast ──────────────────────
+
+#[test]
+fn assets_error_lands_a_toast() {
+    let (app, vm) = app_on_assets();
+    vm.lock().expect("vm lock").apply_assets_error();
+    assert!(app.get_toast_visible(), "the error toast is on screen");
+    assert_eq!(app.get_toast_message().as_str(), "Failed to load assets");
+}
+
+// ── 7. P5-A4-1b: the asset send goes through the shared review sheet ───────
+//
+// Claude 11-11 (card comment): wire asset send through the SAME place the
+// send flow is wired (main's production bootstrap) and check that an app
+// built through the production wiring reaches the review sheet for an asset
+// send. The fake door captures `on_done`; the tests invoke it (as the
+// command thread does in production — the callback posts
+// `VmResult::AssetDraft` on the result channel) and then `pump_results()`,
+// so the FULL production result path (channel → pump → sheet) runs headless.
+
+/// A valid regtest destination (the send form tests' address).
+const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+
+/// One layout pass (the send-form UI tests' flush).
+fn flush() {
+    slint::platform::update_timers_and_animations();
+}
+
+fn find(app: &rl_gui::App, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
+}
+
+/// An element no longer findable (the testing backend only yields visible
+/// elements — the hidden future expander's toggle).
+fn absent(app: &rl_gui::App, label: &str) {
+    assert!(
+        ElementHandle::find_by_accessible_label(app, label)
+            .next()
+            .is_none(),
+        "{label:?} should not be findable"
+    );
+}
+
+/// The door's `draft_asset_send` completion closure (the VM result channel
+/// is posted from inside it — see `wire_asset_send`).
+type DraftDone = Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>;
+
+/// Fake `Core` door for the asset flow: records the `AssetSendRequest` and
+/// captures `on_done`; the tests invoke it with the draft (as the command
+/// thread does in production — the closure posts `VmResult::AssetDraft` on
+/// the VM's result channel) and then `pump_results()`.
+#[derive(Default)]
+struct AssetFakeDoor {
+    reqs: Mutex<Vec<AssetSendRequest>>,
+    done: Mutex<Option<DraftDone>>,
+}
+
+impl rl_gui::vm::send::ReviewDoor for AssetFakeDoor {
+    fn draft_send(
+        &self,
+        _req: SendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+    }
+
+    fn draft_asset_send(
+        &self,
+        req: AssetSendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.reqs.lock().unwrap().push(req);
+        *self.done.lock().unwrap() = Some(on_done);
+    }
+
+    fn confirm(
+        &self,
+        _id: DraftId,
+        _password: SecretString,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+    }
+}
+
+/// A draft `Core::draft_asset_send` would hand back: one output to the
+/// destination carrying the asset transfer (the asset output pays 0 RTM;
+/// the miner fee is on the draft).
+fn asset_draft(asset_id: &str, is_unique: bool, unique_id: Option<u64>, amount: i64) -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+            address: Some(address),
+            value_sats: Some(0),
+            is_ours: false,
+            asset: Some(AssetTransfer {
+                asset_id: asset_id.to_owned(),
+                is_unique,
+                unique_id,
+                amount,
+            }),
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: Some(30_000),
+        size_bytes: 150,
+        warnings: Vec::new(),
+    }
+}
+
+/// The CORE shape of a unique-asset draft (`crates/rl-core/src/send.rs`:
+/// one output per contiguous RUN of the sent ids — `unique_id` is the
+/// run's start, `amount` is the run length × `ASSET_UNIT`; a non-contiguous
+/// selection like `0-1, 150` is two runs).
+fn asset_draft_runs(asset_id: &str, runs: &[(u64, u64)]) -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: runs
+            .iter()
+            .map(|(start, len)| ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(address.clone()),
+                value_sats: Some(0),
+                is_ours: false,
+                asset: Some(AssetTransfer {
+                    asset_id: asset_id.to_owned(),
+                    is_unique: true,
+                    unique_id: Some(*start),
+                    amount: *len as i64 * rl_gui::vm::assets::ASSET_UNIT,
+                }),
+            })
+            .collect(),
+        miner_fee_sats: 20_000,
+        special_fee_sats: Some(30_000),
+        size_bytes: 150,
+        warnings: Vec::new(),
+    }
+}
+
+/// The `setup_asset_send` parts (app, VM, the fake door, the shared review
+/// VM — the `Setup` pattern of the send-form/review tests).
+type AssetSendSetup = (
+    Rc<rl_gui::App>,
+    Rc<Mutex<AppVm>>,
+    Arc<AssetFakeDoor>,
+    Arc<Mutex<rl_gui::vm::send::ReviewVm>>,
+);
+
+/// Seed the app with both card assets (a fungible + a unique) and open the
+/// detail of `id`, through the production wiring (the same two calls
+/// `main` makes beside the row tap).
+fn setup_asset_send(id: &str) -> AssetSendSetup {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    let pfp = aid("pfp");
+    let mut v = vm.lock().expect("vm lock");
+    // gui.toml's chain lands the same way in the app (address validation).
+    v.set_gui_settings(Chain::Regtest, false);
+    v.apply_assets(
+        vec![
+            bal(
+                &gam,
+                Some(meta("GAMMA", 2, false)),
+                1_250_000_000,
+                Vec::new(),
+            ),
+            bal(
+                &pfp,
+                Some(meta("PFP", 0, true)),
+                10_100_000_000,
+                vec![0, 100, 150, 151],
+            ),
+        ],
+        HashMap::from([
+            (gam.clone(), MetaSource::Verified),
+            (pfp.clone(), MetaSource::Verified),
+        ]),
+    );
+    drop(v);
+
+    // The production bootstrap (src/main.rs): the real door stand-in and
+    // the same wiring calls the running app makes, in main's order.
+    let fake = Arc::new(AssetFakeDoor::default());
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    let (_send_vm, review) = vm::wire_send(&app, Chain::Regtest, door.clone(), Some(&vm));
+    vm.lock().expect("vm lock").set_asset_review(review.clone());
+    vm::assets::wire_asset_send(&app, &vm, &review, &door);
+
+    vm.lock().expect("vm lock").open_asset_detail(id.to_owned());
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "the row tap opened the detail screen"
+    );
+    flush();
+    (app, vm, fake, review)
+}
+
+/// An app built through the PRODUCTION wiring reaches the review sheet for
+/// a fungible asset send (decision 2): address + amount in the asset's
+/// decimals → the door fires with the right `AssetSendRequest` → the SAME
+/// review sheet (route 10) with the asset output + the hidden future
+/// expander (an asset spend can't be a future).
+#[test]
+fn production_wiring_reaches_the_review_sheet_for_an_asset_send() {
+    let gam = aid("gam");
+    let (app, vm, fake, review) = setup_asset_send(&gam);
+
+    // The form is filled through the UI — the field edits reach the VM
+    // through wire_asset_send's callbacks (the production path).
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Amount (GAMMA)").set_accessible_value("2");
+    flush();
+    assert!(
+        find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "a complete valid form enables Send (verified asset)"
+    );
+
+    // The Send press: the real handler fires the door with the form's
+    // request (2 GAMMA = 2 × 10^8 base units on Core's COIN grid; no
+    // unique ids).
+    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    flush();
+    let reqs = fake.reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(
+        reqs[0].to,
+        Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("addr")
+    );
+    assert_eq!(reqs[0].asset_id, gam, "the selected asset's id");
+    assert_eq!(reqs[0].amount, 200_000_000, "2 GAMMA = 2 × 10^8 base units");
+    assert!(reqs[0].unique_ids.is_empty(), "fungible: no unique ids");
+
+    // The review VM holds the asset request (the plain-flow mutual
+    // exclusivity: `set_asset_request` clears a plain request).
+    {
+        let r = review.lock().unwrap();
+        assert!(r.is_asset(), "the sheet context is an asset draft");
+        assert_eq!(r.asset_request().map(|q| q.amount), Some(200_000_000));
+        assert!(r.request().is_none());
+    }
+
+    // The command-thread result lands on the result channel (the closure
+    // the door captured), and the UI thread's pump opens the sheet — the
+    // FULL production path: route 10, the SAME sheet + confirm path as the
+    // send flow.
+    fake.done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door captured on_done")(Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the draft result was applied"
+    );
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        10,
+        "the shared review sheet is open (route 10)"
+    );
+    let g = app.global::<rl_gui::SendReview>();
+    assert!(g.get_sheet_open(), "the sheet is open");
+    assert!(g.get_is_asset(), "the sheet knows it is an asset draft");
+    assert!(!g.get_has_future(), "an asset draft is not a future");
+    // The output: the address + the amount in the asset's decimals, the
+    // asset NAME as unit (not "RTM").
+    let model = g.get_output_rows();
+    assert_eq!(model.row_count(), 1);
+    let row = model.row_data(0).expect("the output row");
+    assert_eq!(row.address.as_str(), REGTEST_ADDR);
+    assert_eq!(
+        row.amount.as_str(),
+        "2",
+        "the amount in the asset's decimals"
+    );
+    assert_eq!(row.unit.as_str(), "GAMMA", "the asset name as unit");
+    // The "Make this a Future" expander hides (the rebuild path is
+    // RTM-only).
+    absent(&app, "Make this a Future");
+}
+
+/// A UNIQUE asset send (decision 2): the chosen ids are expanded from the
+/// held `[start, end)` ranges into `AssetSendRequest.unique_ids` (each held
+/// exactly once), `amount` = N × ASSET_UNIT; the sheet shows the run
+/// (`#0–#1`) with unit "NFT".
+#[test]
+fn unique_asset_expands_the_chosen_ids_for_the_request() {
+    let pfp = aid("pfp");
+    let (app, vm, fake, _review) = setup_asset_send(&pfp);
+
+    // Held: [0, 100, 150, 151] → the ranges #0–#99, #150. "0-1, 150" picks
+    // #0, #1 and #150.
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Unique IDs").set_accessible_value("0-1, 150");
+    flush();
+    assert!(
+        find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "a complete valid form enables Send (verified unique asset)"
+    );
+
+    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    flush();
+    let reqs = fake.reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(reqs[0].asset_id, pfp);
+    assert_eq!(
+        reqs[0].unique_ids,
+        vec![0, 1, 150],
+        "the selection expands to the held ids (sorted, each once)"
+    );
+    assert_eq!(
+        reqs[0].amount,
+        3 * rl_gui::vm::assets::ASSET_UNIT,
+        "3 ids × ASSET_UNIT"
+    );
+
+    fake.done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door captured on_done")(Ok(asset_draft_runs(&pfp, &[(0, 2), (150, 1)])));
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the draft result was applied"
+    );
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        10,
+        "the shared review sheet is open"
+    );
+    let g = app.global::<rl_gui::SendReview>();
+    assert!(g.get_is_asset());
+    let model = g.get_output_rows();
+    assert_eq!(
+        model.row_count(),
+        2,
+        "one row per contiguous run (Core's shape)"
+    );
+    let row = model.row_data(0).expect("the first run");
+    assert_eq!(row.amount.as_str(), "#0–#1", "the run as #start–#end");
+    assert_eq!(row.unit.as_str(), "NFT");
+    let row = model.row_data(1).expect("the second run");
+    assert_eq!(row.amount.as_str(), "#150", "a lone id as #id");
+    absent(&app, "Make this a Future");
+}
+
+/// An id NOT held (or listed twice) is a form error: Send stays disabled,
+/// the error line does the talking (the error path of the send form).
+#[test]
+fn unique_selection_that_is_not_held_blocks_send() {
+    let pfp = aid("pfp");
+    let (app, _vm, fake, _review) = setup_asset_send(&pfp);
+
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Unique IDs").set_accessible_value("999");
+    flush();
+    let g = app.global::<rl_gui::AssetDetail>();
+    assert_eq!(
+        g.get_unique_error().as_str(),
+        "#999 is not held",
+        "the held-range check errors"
+    );
+    assert!(
+        !find(&app, "Send").accessible_enabled().unwrap_or(true),
+        "Send stays disabled on a form error"
+    );
+    assert!(
+        fake.reqs.lock().unwrap().is_empty(),
+        "no draft request leaves the app on a form error"
+    );
+}
+
+/// PLAN §6.8 (Fable 041): an UNVERIFIED asset can't start an asset send —
+/// the form does not render at all and the Send button stays disabled
+/// (the P5-A4-1 badge state, carried into the send flow).
+#[test]
+fn unverified_asset_cannot_start_an_asset_send() {
+    let (app, vm) = app_on_assets();
+    let id = aid("a1b2");
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_gui_settings(Chain::Regtest, false);
+        v.apply_assets(vec![bal(&id, None, 12_000_000, Vec::new())], HashMap::new());
+        v.open_asset_detail(id.clone());
+    }
+    flush();
+    assert_eq!(app.get_route_mirror(), Screen::AssetDetail.discriminant());
+    let d = detail(&app);
+    assert!(d.0, "the asset is selected");
+    assert!(!d.3, "sending stays disabled until verified (PLAN §6.8)");
+    // No form, no Send press: the door never sees a request.
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "Address")
+            .next()
+            .is_none(),
+        "no address field for an unverified asset"
+    );
+    assert!(
+        !find(&app, "Send").accessible_enabled().unwrap_or(true),
+        "the Send button is disabled"
+    );
+}
+
+// ── the IPFS preview (P5-A4-2, Fable 042) ─────────────────────────────────
+
+/// The detail screen's preview state word as displayed.
+fn pstate(app: &rl_gui::App) -> String {
+    app.global::<rl_gui::AssetDetail>()
+        .get_preview_state()
+        .as_str()
+        .to_owned()
+}
+
+/// The fake `Core` preview door (the card's "fake Core" pattern): records
+/// each `asset_preview` fetch and captures its `on_done` (the test invokes
+/// it with a chosen [`rl_gui::vm::assets::PreviewOutcome`], exactly what the
+/// command thread does in production) and the consent `enable_previews` call.
+type PreviewDone =
+    Mutex<Option<Box<dyn FnOnce(rl_gui::vm::assets::PreviewOutcome) + Send + 'static>>>;
+type EnableDone = Mutex<Option<Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>>>;
+
+#[derive(Default)]
+struct PreviewFakeDoor {
+    /// Each `asset_preview` fetch's asset id, in order.
+    ids: Mutex<Vec<String>>,
+    /// Whether the consent "Allow previews" persisted `ipfs_previews = on`.
+    enabled: std::sync::atomic::AtomicBool,
+    /// The captured `asset_preview` completion (one in flight at a time).
+    preview_done: PreviewDone,
+    /// The captured `enable_previews` completion.
+    enable_done: EnableDone,
+}
+
+impl rl_gui::vm::assets::PreviewDoor for PreviewFakeDoor {
+    fn enable_previews(&self, on_done: Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>) {
+        self.enabled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.enable_done.lock().unwrap() = Some(on_done);
+    }
+
+    fn asset_preview(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(rl_gui::vm::assets::PreviewOutcome) + Send + 'static>,
+    ) {
+        self.ids.lock().unwrap().push(asset_id);
+        *self.preview_done.lock().unwrap() = Some(on_done);
+    }
+}
+
+/// A solid `w`×`h` RGBA8 buffer (all pixels `px`) — a preview image the VM
+/// would hand back decoded.
+fn rgba(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..(w * h) {
+        out.extend_from_slice(&px);
+    }
+    out
+}
+
+/// The app on an asset's detail with the PRODUCTION preview wiring: the fake
+/// door is bound and `wire_asset_preview` runs (the same two calls `main`
+/// makes), and the row tap opens the detail (which fires the first fetch).
+type PreviewSetup = (Rc<rl_gui::App>, Rc<Mutex<AppVm>>, Arc<PreviewFakeDoor>);
+
+fn setup_preview(id: &str) -> PreviewSetup {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_gui_settings(Chain::Regtest, false);
+        v.apply_assets(
+            vec![bal(
+                &gam,
+                Some(meta("GAMMA", 2, false)),
+                1_250_000_000,
+                Vec::new(),
+            )],
+            HashMap::from([(gam.clone(), MetaSource::Verified)]),
+        );
+    }
+    let fake = Arc::new(PreviewFakeDoor::default());
+    let door: Arc<dyn rl_gui::vm::assets::PreviewDoor> = fake.clone();
+    vm.lock().expect("vm lock").set_preview_door(door.clone());
+    vm::assets::wire_asset_preview(&app, &vm, &door);
+    vm.lock().expect("vm lock").open_asset_detail(id.to_owned());
+    flush();
+    (app, vm, fake)
+}
+
+/// Drive the in-flight fetch to the consent sheet (`ask`, the default).
+fn to_consent(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, fake: &Arc<PreviewFakeDoor>) {
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the row tap fired the first fetch")(
+        rl_gui::vm::assets::PreviewOutcome::NeedsConsent {
+            gateway: "https://ipfs.io".into(),
+        },
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(app), "consent", "the consent sheet is up");
+}
+
+/// The default (`ask`) mode: opening the detail loads, then shows the consent
+/// sheet naming the gateway; "Not now" dismisses it and it does not re-pop.
+#[test]
+fn preview_ask_shows_the_consent_sheet_and_not_now_dismisses() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    assert_eq!(pstate(&app), "loading", "a fetch is in flight");
+    find(&app, "Loading preview");
+    to_consent(&app, &vm, &fake);
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_preview_gateway()
+            .as_str(),
+        "https://ipfs.io",
+        "the consent names the configured gateway"
+    );
+    find(&app, "Load preview");
+    find(&app, "Allow previews");
+    find(&app, "Not now");
+
+    find(&app, "Not now").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(pstate(&app), "", "Not now dismisses the sheet");
+    absent(&app, "Load preview");
+    // Re-tapping the row does NOT re-pop the first-open sheet this session.
+    let before = fake.ids.lock().unwrap().len();
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert_eq!(
+        fake.ids.lock().unwrap().len(),
+        before,
+        "no re-fetch after Not now"
+    );
+    assert_eq!(pstate(&app), "", "the sheet stays down");
+}
+
+/// "Allow previews" persists `ipfs_previews = on` (through the door) and
+/// re-fetches; the decoded image (RGBA8, off-thread — pattern 18) renders.
+#[test]
+fn preview_allow_persists_on_and_shows_the_image() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    to_consent(&app, &vm, &fake);
+
+    find(&app, "Allow previews").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(
+        fake.enabled.load(std::sync::atomic::Ordering::SeqCst),
+        "the consent flipped ipfs_previews to on"
+    );
+    // The setting persisted; the fetch went out again.
+    fake.enable_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the allow fired enable_previews")(Ok(()));
+    assert_eq!(fake.ids.lock().unwrap().len(), 2, "a re-fetch went out");
+    assert_eq!(pstate(&app), "loading");
+
+    // The decoded preview lands (4×2 solid red).
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the re-fetch captured on_done")(rl_gui::vm::assets::PreviewOutcome::Image {
+        width: 4,
+        height: 2,
+        bytes: rgba(4, 2, [255, 0, 0, 255]),
+    });
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "image", "the decoded preview renders");
+    find(&app, "Asset preview");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>().get_preview_width(),
+        4.0,
+        "the preview width is the decoded width"
+    );
+}
+
+/// Previews switched OFF: "Previews are off" + a settings link that
+/// navigates to Settings (the recovery path).
+#[test]
+fn preview_off_shows_the_settings_link_that_navigates() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    fake.preview_done.lock().unwrap().take().expect("the fetch")(
+        rl_gui::vm::assets::PreviewOutcome::Disabled,
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "off");
+    find(&app, "Previews are off");
+    let settings = find(&app, "Open settings");
+    settings.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "the link navigates to Settings"
+    );
+}
+
+/// The creating tx's `referenceHash` is not a CID: "No preview." (no
+/// consent, no network).
+#[test]
+fn preview_not_a_cid_shows_no_preview() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    fake.preview_done.lock().unwrap().take().expect("the fetch")(
+        rl_gui::vm::assets::PreviewOutcome::NotACid,
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "no-preview");
+    find(&app, "No preview");
+}
+
+/// A failed fetch/decode: the "Preview failed" card with the `Service` text.
+#[test]
+fn preview_failed_shows_the_service_text() {
+    let gam = aid("gam");
+    let (app, vm, fake) = setup_preview(&gam);
+    fake.preview_done.lock().unwrap().take().expect("the fetch")(
+        rl_gui::vm::assets::PreviewOutcome::Failed {
+            message: "preview too large (3.2 MiB > 2 MiB)".into(),
+        },
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(pstate(&app), "failed");
+    find(&app, "Preview failed");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_preview_error()
+            .as_str(),
+        "preview too large (3.2 MiB > 2 MiB)",
+        "the failed card shows the Service text"
+    );
+}

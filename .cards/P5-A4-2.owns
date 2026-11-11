@@ -1,0 +1,49 @@
+# P5-A4-2 — IPFS preview + asset live e2e (gated lane: p5-assets).
+# Shared-branch group gate (P5-A4-1 + P5-A4-1b + P5-A4-2 on one branch):
+# the gate diffs the whole branch vs the merge-base with main, so this
+# file is the UNION of the three cards' owns — the later card's gate is
+# the group gate (P3-B1-1/2 precedent).
+# NOTE: one path per line, no trailing comments (the parser does not
+# strip them — the first version of this file reded the gate that way).
+#
+# --- P5-A4-2 (this card's literal list) ---
+# the preview part of src/vm/assets.rs (states, door, pipeline, decode);
+# the preview area of asset-detail.slint (all five Fable-042 states);
+# five headless preview tests in tests/ui_assets.rs; the live e2e.
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/tests/ui_assets.rs
+crates/rl-gui/tests/ui_assets_live.rs
+.cards/P5-A4-2.owns
+# Disclosed wiring edits outside the card's literal list (same pattern as
+# P5-A4-1b): mod.rs carries the AppVm side (VmResult::AssetPreview,
+# preview_door + set_preview_door, open_asset_detail firing the fetch,
+# apply_asset_preview, the pump arm); main.rs wires the AssetCoreDoor
+# beside wire_send (P5-A3-F2's pattern).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/main.rs
+#
+# --- P5-A4-1 (verbatim, in ancestry) ---
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/src/shots/assets.rs
+crates/rl-gui/src/shots/asset_detail.rs
+# the router stub module, deleted by P5-A4-1
+crates/rl-gui/src/vm/asset_detail.rs
+.cards/P5-A4-1.owns
+crates/rl-gui/ui/components/hosts.slint
+#
+# --- P5-A4-1b (verbatim, in ancestry) ---
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/ui_send_review.rs
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/tests/ui_send_live.rs
+# P5-A4-1b's one append-only entry in the shared tracking doc
+docs/spec/ERRATA.md
+crates/rl-gui/ui/cookbook/26-long-text-wrap.slint
+crates/rl-gui/ui/cookbook/all.slint
+crates/rl-gui/tests/ui_cookbook.rs
+docs/slint-cookbook.md
+.cards/P5-A4-1b.owns
