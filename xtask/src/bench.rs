@@ -259,7 +259,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
             dump.display()
         ));
     }
-    build_cli(root, &cli)?;
+    build(root, &cli, &["-p", "rl-cli"])?;
     // Leftover from an earlier run: wipe (build-output area, safe to delete).
     let _ = fs::remove_dir_all(work);
     fs::create_dir_all(work)
@@ -419,7 +419,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
     //    data dir is built in a SEPARATE process so the bench process's t0 is
     //    the true process start; the restore peak is informational only.
     let gui = root.join("target").join("release").join("gui_bench");
-    build_gui(root, &gui)?;
+    build(root, &gui, &["-p", "rl-gui"])?;
     // The warm dir is seeded by rl-core's `seed_warm_wallet` example (ledger
     // writes sit one layer below rl-core; `gui_bench` stays rl-core-only,
     // P5-A0). The seeder is idempotent — a present dir is reused.
@@ -428,7 +428,11 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         .join("release")
         .join("examples")
         .join("seed_warm_wallet");
-    build_seed(root, &seed)?;
+    build(
+        root,
+        &seed,
+        &["-p", "rl-core", "--example", "seed_warm_wallet"],
+    )?;
     let warm = dir_arg(&work.join("gui-warm"))?;
     let _ = run_captured(&seed, &[warm.as_str()])?;
     let out = run_captured(&gui, &["--data-dir", warm.as_str()])?;
@@ -466,65 +470,23 @@ fn dir_arg(dir: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("non-UTF-8 path: {}", dir.display()))
 }
 
-/// `cargo build --release -p rl-cli` (idempotent; fail closed on error).
-fn build_cli(root: &Path, bin: &Path) -> Result<(), String> {
+/// One release build (idempotent; fail closed on error) plus the
+/// built-binary check. `args` is the cargo tail after `build --release`
+/// (P5-X1: folded `build_cli` / `build_gui` / `build_seed`, whose only
+/// difference was that tail — the error message carries the full command
+/// it ran).
+fn build(root: &Path, bin: &Path, args: &[&str]) -> Result<(), String> {
+    let cmd = format!("cargo build --release {}", args.join(" "));
     let out = Command::new("cargo")
         .current_dir(root)
-        .args(["build", "--release", "-p", "rl-cli"])
+        .args(["build", "--release"])
+        .args(args)
         .output()
         .map_err(|e| format!("bench: failed to run cargo: {e}"))?;
     if !out.status.success() {
         let tail = tail_lines(&String::from_utf8_lossy(&out.stderr), 400);
         return Err(format!(
-            "bench: cargo build --release -p rl-cli exited {}:\n{tail}",
-            out.status.code().unwrap_or(-1)
-        ));
-    }
-    if !bin.is_file() {
-        return Err(format!("bench: built binary missing: {}", bin.display()));
-    }
-    Ok(())
-}
-
-/// `cargo build --release -p rl-gui` (idempotent; fail closed on error).
-fn build_gui(root: &Path, bin: &Path) -> Result<(), String> {
-    let out = Command::new("cargo")
-        .current_dir(root)
-        .args(["build", "--release", "-p", "rl-gui"])
-        .output()
-        .map_err(|e| format!("bench: failed to run cargo: {e}"))?;
-    if !out.status.success() {
-        let tail = tail_lines(&String::from_utf8_lossy(&out.stderr), 400);
-        return Err(format!(
-            "bench: cargo build --release -p rl-gui exited {}:\n{tail}",
-            out.status.code().unwrap_or(-1)
-        ));
-    }
-    if !bin.is_file() {
-        return Err(format!("bench: built binary missing: {}", bin.display()));
-    }
-    Ok(())
-}
-
-/// `cargo build --release -p rl-core --example seed_warm_wallet` (idempotent;
-/// fail closed on error). The GUI bench's warm-dir seeder (P5-T3 decision 3).
-fn build_seed(root: &Path, bin: &Path) -> Result<(), String> {
-    let out = Command::new("cargo")
-        .current_dir(root)
-        .args([
-            "build",
-            "--release",
-            "-p",
-            "rl-core",
-            "--example",
-            "seed_warm_wallet",
-        ])
-        .output()
-        .map_err(|e| format!("bench: failed to run cargo: {e}"))?;
-    if !out.status.success() {
-        let tail = tail_lines(&String::from_utf8_lossy(&out.stderr), 400);
-        return Err(format!(
-            "bench: cargo build --release -p rl-core --example seed_warm_wallet exited {}:\n{tail}",
+            "bench: {cmd} exited {}:\n{tail}",
             out.status.code().unwrap_or(-1)
         ));
     }
