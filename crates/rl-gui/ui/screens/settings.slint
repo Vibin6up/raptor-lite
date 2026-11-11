@@ -1,10 +1,55 @@
-// Settings screen (P5-A1-2 router stub; the settings card fills this in).
+// Settings screen (P5-B3-1, PLAN §7.2): the fixed-list currency picker,
+// explorer links, the light/dark/system theme — plus the placeholder spot
+// where the services toggles land in P5-B3-1b (onboarding's services VM is
+// not on main yet, Claude 11-11 scope note).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/settings.rs.
-
+// Layout + bindings only (PLAN §7): state lives in the `Settings` global,
+// written by `vm::settings::sync_to_global`; the callbacks hand user
+// actions to the app VM (`vm::wire`), and the public functions let the
+// headless tests drive the same actions the clicks would fire.
 import { Theme } from "../theme.slint";
+import { KitButton } from "../components/kit.slint";
+import { KitToggle } from "../components/kit.slint";
+
+/// The settings screen's view state (the VM writes; the callbacks fire).
+export global Settings {
+    // The selected currency, as an index into the fixed list (decision 2).
+    in-out property<int> currency-choice: 0;
+    // The last rejected currency ("" = none) — shown under the chips.
+    in-out property<string> currency-error: "";
+    // Explorer links on/off (persisted to gui.toml at once).
+    in-out property<bool> explorer-links: false;
+    // The theme picker: 0 = light, 1 = dark, 2 = system (applied at once).
+    in-out property<int> theme-choice: 0;
+    // A chip fired (the app VM validates list membership + shape, then
+    // persists through Core::set_settings). The choice ALREADY sits in
+    // `currency-choice` (the chip sets it before firing) — 1.18.1 has no
+    // impure param callbacks (not even in components), so the callback
+    // carries no argument and the VM reads the property.
+    callback currency-selected;
+    // The toggle changed (the app VM persists to gui.toml; the in-out
+    // binding already moved the new value into `explorer-links`).
+    callback explorer-links-changed;
+    changed explorer-links => { Settings.explorer-links-changed(); }
+    // A theme row fired (the app VM persists + applies at once; the row
+    // sets `theme-choice` before firing).
+    callback theme-selected;
+    // Public functions: the headless test drivers — each sets the same
+    // property a click would and fires the SAME callback (on the global so
+    // the test reaches them through the app instance: invoke_select_currency
+    // (..)).
+    public function select-currency(i: int) {
+        Settings.currency-choice = i;
+        Settings.currency-selected();
+    }
+    public function set-explorer(on: bool) {
+        Settings.explorer-links = on;
+    }
+    public function select-theme(i: int) {
+        Settings.theme-choice = i;
+        Settings.theme-selected();
+    }
+}
 
 export component SettingsScreen inherits Rectangle {
     background: Theme.bg;
@@ -13,8 +58,9 @@ export component SettingsScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: stretch;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "Settings";
@@ -25,10 +71,151 @@ export component SettingsScreen inherits Rectangle {
             accessible-label: "Settings";
         }
 
-        hint-t := Text {
-            text: "Network · Electrum · services · currency · theme · security · About";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+        // The form scrolls (home.slint's rows pattern): the column carries
+        // an explicit content height, so the Flickable scrolls instead of
+        // compressing the sections at the minimum window.
+        form-flick := Flickable {
+            vertical-stretch: 1;
+
+            form-col := VerticalLayout {
+                width: parent.width;
+                cross-axis-alignment: stretch;
+                spacing: Theme.s3;
+                height: Theme.t-title // Currency header
+                    + 2 * Theme.s6 // the two currency chip rows
+                    + (Settings.currency-error != "" ? Theme.t-caption : 0)
+                    + Theme.t-title // General header
+                    + Theme.s7 // the explorer toggle
+                    + Theme.t-title // Theme header
+                    + Theme.s6 // the theme chip row
+                    + 2 * Theme.t-body // the services placeholder
+                    + 8 * Theme.s3; // the gaps
+
+                // ── Currency (decision 2: the fixed list) ──────────────────
+                section-currency := Text {
+                    text: "Currency";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                // Ten chips in two rows; the selected one is the enabled
+                // (accent) chip — the style-inversion pattern (KitButton
+                // has no `selected` variant).
+                chips-row-1 := HorizontalLayout {
+                    spacing: Theme.s3;
+                    KitButton {
+                        text: "usd";
+                        disabled: Settings.currency-choice != 0;
+                        clicked => { Settings.currency-choice = 0; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "eur";
+                        disabled: Settings.currency-choice != 1;
+                        clicked => { Settings.currency-choice = 1; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "gbp";
+                        disabled: Settings.currency-choice != 2;
+                        clicked => { Settings.currency-choice = 2; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "jpy";
+                        disabled: Settings.currency-choice != 3;
+                        clicked => { Settings.currency-choice = 3; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "cad";
+                        disabled: Settings.currency-choice != 4;
+                        clicked => { Settings.currency-choice = 4; Settings.currency-selected(); }
+                    }
+                }
+
+                chips-row-2 := HorizontalLayout {
+                    spacing: Theme.s3;
+                    KitButton {
+                        text: "aud";
+                        disabled: Settings.currency-choice != 5;
+                        clicked => { Settings.currency-choice = 5; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "chf";
+                        disabled: Settings.currency-choice != 6;
+                        clicked => { Settings.currency-choice = 6; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "cny";
+                        disabled: Settings.currency-choice != 7;
+                        clicked => { Settings.currency-choice = 7; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "inr";
+                        disabled: Settings.currency-choice != 8;
+                        clicked => { Settings.currency-choice = 8; Settings.currency-selected(); }
+                    }
+                    KitButton {
+                        text: "brl";
+                        disabled: Settings.currency-choice != 9;
+                        clicked => { Settings.currency-choice = 9; Settings.currency-selected(); }
+                    }
+                }
+
+                if Settings.currency-error != "": Text {
+                    text: Settings.currency-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                }
+
+                // ── General ─────────────────────────────────────────────────
+                section-general := Text {
+                    text: "General";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                explorer-toggle := KitToggle {
+                    label: "Explorer links";
+                    checked <=> Settings.explorer-links;
+                }
+
+                // ── Theme (decision 2: applied at once) ─────────────────────
+                section-theme := Text {
+                    text: "Theme";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                theme-row := HorizontalLayout {
+                    spacing: Theme.s3;
+                    KitButton {
+                        text: "Light";
+                        disabled: Settings.theme-choice != 0;
+                        clicked => { Settings.theme-choice = 0; Settings.theme-selected(); }
+                    }
+                    KitButton {
+                        text: "Dark";
+                        disabled: Settings.theme-choice != 1;
+                        clicked => { Settings.theme-choice = 1; Settings.theme-selected(); }
+                    }
+                    KitButton {
+                        text: "System";
+                        disabled: Settings.theme-choice != 2;
+                        clicked => { Settings.theme-choice = 2; Settings.theme-selected(); }
+                    }
+                }
+
+                // ── Services: the placeholder spot (P5-B3-1b reuses
+                // onboarding's services VM; it is not on main yet).
+                services-placeholder := Text {
+                    text: "Services — coming in the next build";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Services placeholder";
+                }
+            }
         }
     }
 }

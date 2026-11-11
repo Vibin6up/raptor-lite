@@ -37,18 +37,20 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
-    AssetBalance, CoreError, CoreWarning, FutureLock, SecretString, TxDetail, TxSummary,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, FutureLock, SecretString, TxDetail, TxSummary,
 };
 use rl_core::{Chain, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
+use crate::config::GuiConfig;
 use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{
     Activity as ActivityGlobal, App, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Lock as LockGlobal, Router as RouterGlobal, Settings as SettingsGlobal,
+    SettingsNetwork as SettingsNetworkGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -223,6 +225,15 @@ pub enum VmResult {
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
+    /// The settings currency persist landed (P5-B3-1 decision 2: the
+    /// read-modify-write `Core::set_settings` of
+    /// `ServicesSettings::fiat_currency`; a failure reverts the previous
+    /// value and toasts).
+    Currency(Result<(), CoreError>),
+    /// The settings network save ran `CoreHandle::restart` (P5-B3-1
+    /// decision 1): the new core comes up with the saved `CoreConfig`; the
+    /// "Reconnecting…" line clears on the first `Sync` event (Fable 043).
+    NetworkRestart(Result<(), CoreError>),
 }
 
 /// The app view model (P5-A1-2 decisions 1–3): the router stack, the toast
@@ -246,6 +257,10 @@ pub struct AppVm {
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
     futures: futures::FuturesVm,
+    /// The settings screens' state (P5-B3-1): the currency picker, explorer
+    /// links, the theme (the settings root) and the network & peers screen
+    /// (peers line, SOCKS5, Electrum, the restart in flight).
+    settings: settings::SettingsVm,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
@@ -288,6 +303,7 @@ impl AppVm {
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
+            settings: settings::SettingsVm::new(),
             handle,
             auto_lock,
             last_activity: Instant::now(),
@@ -394,6 +410,16 @@ impl AppVm {
             }
             if self.route() == Screen::Futures {
                 self.sync_futures();
+            }
+            // The settings screens (P5-B3-1): the peers line refreshes on
+            // every `PeersChanged`, and the first `Sync` event after a
+            // restart clears "Reconnecting…" (decision 1, Fable 043).
+            self.settings.apply_flush(flush);
+            if self.route() == Screen::Settings {
+                self.sync_settings();
+            }
+            if self.route() == Screen::SettingsNetwork {
+                self.sync_network();
             }
         }
     }
@@ -512,6 +538,36 @@ impl AppVm {
                         message: "Failed to load futures locks".into(),
                         sticky: false,
                     });
+                }
+                VmResult::Currency(res) => {
+                    // The currency persist landed (P5-B3-1 decision 2): a
+                    // failure reverts the previous value (the VM does it)
+                    // and toasts. (The sender already flattened the
+                    // double result.)
+                    if let Some(msg) = self.settings.settle_currency(&res) {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: msg,
+                            sticky: false,
+                        });
+                    }
+                    self.sync_settings();
+                }
+                VmResult::NetworkRestart(res) => {
+                    // The network save's restart landed (P5-B3-1 decision 1):
+                    // `Ok` keeps "Reconnecting…" up (the next `Sync` flush
+                    // clears it); `Err` drops it and toasts.
+                    self.settings.apply_restart_result(&res);
+                    if let Err(e) = &res {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: format!("reconnect failed: {e}"),
+                            sticky: false,
+                        });
+                    }
+                    if self.route() == Screen::SettingsNetwork {
+                        self.sync_network();
+                    }
                 }
             }
         }
@@ -868,10 +924,191 @@ impl AppVm {
         );
     }
 
+    // ── Settings screens (P5-B3-1, PLAN §7.2) ───────────────────────────────
+
+    /// The loaded `gui.toml` handed over by `main` (the screens seed their
+    /// fields from it; the settings saves write it back).
+    pub fn apply_gui_config(&mut self, cfg: GuiConfig) {
+        self.settings.apply_gui_config(cfg);
+        if self.route() == Screen::Settings {
+            self.sync_settings();
+        }
+        if self.route() == Screen::SettingsNetwork {
+            self.sync_network();
+        }
+    }
+
+    /// A currency chip fired (decision 2): the chip index is by definition
+    /// in the fixed list; the persist is a read-modify-write of
+    /// `Core::set_settings` on `ServicesSettings::fiat_currency`, and the
+    /// result lands through [`VmResult::Currency`] (a failure reverts).
+    /// An out-of-range choice changes nothing (the UI never sends one —
+    /// the callback carries no argument, so the index comes from the
+    /// `Settings` global the chip set before firing).
+    pub fn on_currency_selected(&mut self) {
+        self.note_activity();
+        let i = self.app.global::<SettingsGlobal>().get_currency_choice();
+        let Some(code) = settings::CURRENCIES.get(usize::try_from(i).unwrap_or(usize::MAX)) else {
+            self.sync_settings();
+            return;
+        };
+        let prev = match self.settings.propose_currency(code) {
+            Some(prev) => prev,
+            None => {
+                // The VM refused it (the error shows under the chips).
+                self.sync_settings();
+                return;
+            }
+        };
+        if let Some(h) = self.handle.clone() {
+            self.settings.mark_currency_pending(prev);
+            let tx = self.results_tx.clone();
+            h.call(
+                move |core, rt| match rt.block_on(core.settings()) {
+                    Ok(mut s) => {
+                        s.services.fiat_currency = code.to_string();
+                        rt.block_on(core.set_settings(s))
+                    }
+                    Err(e) => Err(e),
+                },
+                move |res| {
+                    let _ = tx.send(VmResult::Currency(flatten_result(res)));
+                },
+            );
+        }
+        self.sync_settings();
+    }
+
+    /// The explorer-links toggle changed (decision 2: persists to
+    /// `gui.toml` at once; a write failure toasts and the toggle reverts —
+    /// the VM keeps its last saved value on an `Err`).
+    pub fn on_explorer_links(&mut self) {
+        self.note_activity();
+        let on = self.app.global::<SettingsGlobal>().get_explorer_links();
+        if let Err(e) = self.settings.set_explorer_links(on) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sync_settings();
+    }
+
+    /// A theme row fired (decision 2: applied at once — the `Theme` global's
+    /// `dark` flag follows `theme.is_dark()` on the sync; `gui.toml`
+    /// persists the choice). An out-of-range index means light (the default
+    /// — the UI never sends one; the choice comes from the `Settings`
+    /// global the row set before firing).
+    pub fn on_theme_selected(&mut self) {
+        self.note_activity();
+        let i = self.app.global::<SettingsGlobal>().get_theme_choice();
+        let theme = settings::theme_from_choice(i);
+        if let Err(e) = self.settings.set_theme(theme) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sync_settings();
+    }
+
+    /// The SOCKS5 field edited (live validation; the error shows under the
+    /// field as the user types).
+    pub fn on_socks5_edited(&mut self) {
+        self.note_activity();
+        let v = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_socks5_value();
+        self.settings.set_socks5(&v);
+        self.sync_network();
+    }
+
+    /// The Electrum server field edited (live validation: comma-separated
+    /// `host:port` entries).
+    pub fn on_electrum_edited(&mut self) {
+        self.note_activity();
+        let v = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_electrum_value();
+        self.settings.set_electrum_servers(&v);
+        self.sync_network();
+    }
+
+    /// The Electrum toggle changed (mirrored; the save writes it).
+    pub fn on_electrum_changed(&mut self) {
+        self.note_activity();
+        let on = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_electrum_enabled();
+        self.settings.set_electrum_enabled(on);
+        self.sync_network();
+    }
+
+    /// Save pressed on the network screen (decision 1): validate → write
+    /// `gui.toml` → `CoreHandle::restart` with the new `CoreConfig`;
+    /// "Reconnecting…" shows until the first `Sync` event after the restart
+    /// (Fable 043). A validation refusal toasts and changes nothing; a
+    /// `None` handle (node-less UI tests) records the config without
+    /// restarting — the tests assert on `SettingsVm::restart_config`.
+    pub fn on_save_network(&mut self) {
+        self.note_activity();
+        let cfg = match self.settings.save_network() {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: e.to_string(),
+                    sticky: false,
+                });
+                self.sync_network();
+                return;
+            }
+        };
+        self.sync_network();
+        let Some(h) = self.handle.clone() else {
+            // Node-less UI tests: there is no core to restart — the VM keeps
+            // the config recorded (the test seam asserts on it) and
+            // "Reconnecting…" up; the first `Sync` flush clears it, exactly
+            // as the real restart does (Fable 043).
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.restart(cfg, move |res| {
+            let _ = tx.send(VmResult::NetworkRestart(res));
+        });
+    }
+
+    /// The `CoreConfig` the last network save handed to `CoreHandle::restart`
+    /// (P5-B3-1 decision 1; `None` = no save yet — the node-less UI test
+    /// seam, the real app asserts nothing against it).
+    #[must_use]
+    pub fn restart_config(&self) -> Option<&CoreConfig> {
+        self.settings.restart_config()
+    }
+
     /// Write the `Futures` global from the futures VM (P5-B1-4): the rows of
     /// both sections (only while its screen is shown, like activity).
     fn sync_futures(&mut self) {
         futures::sync_to_global(&self.app, &mut self.futures);
+    }
+
+    /// Write the `Settings` global from the settings VM (P5-B3-1): the
+    /// currency picker choice + error, explorer links, the theme choice and
+    /// the `Theme` global's `dark` flag (decision 2: applied at once).
+    fn sync_settings(&self) {
+        settings::sync_to_global(&self.app, &self.settings);
+    }
+
+    /// Write the `SettingsNetwork` global from the settings VM (P5-B3-1):
+    /// the read-only peers line, the SOCKS5 field (+ error), Electrum
+    /// (+ error) and the "Reconnecting…" state (decision 1).
+    fn sync_network(&self) {
+        settings::sync_network_to_global(&self.app, &self.settings);
     }
 
     /// Write every global from the VM state (route, can-go-back, lock, toast,
@@ -898,6 +1135,12 @@ impl AppVm {
         }
         if self.router.current() == Screen::Futures {
             self.sync_futures();
+        }
+        if self.router.current() == Screen::Settings {
+            self.sync_settings();
+        }
+        if self.router.current() == Screen::SettingsNetwork {
+            self.sync_network();
         }
     }
 
@@ -1003,6 +1246,45 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // Settings (P5-B3-1): the currency chips (persist through
+    // `Core::set_settings`), the explorer-links toggle and the theme rows
+    // (both persist to gui.toml at once).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_currency_selected(move || {
+            with_vm(&v, |vm| vm.on_currency_selected());
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_explorer_links_changed(move || {
+            with_vm(&v, |vm| vm.on_explorer_links());
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>().on_theme_selected(move || {
+        with_vm(&v, |vm| vm.on_theme_selected());
+    });
+    // Network & peers (P5-B3-1): the live field edits, the Electrum toggle
+    // and save (validate → gui.toml → `CoreHandle::restart`).
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_socks5_edited(move || {
+            with_vm(&v, |vm| vm.on_socks5_edited());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_electrum_edited(move || {
+            with_vm(&v, |vm| vm.on_electrum_edited());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_electrum_changed(move || {
+            with_vm(&v, |vm| vm.on_electrum_changed());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_save_network(move || {
+            with_vm(&v, |vm| vm.on_save_network());
+        });
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state

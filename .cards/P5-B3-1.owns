@@ -1,0 +1,25 @@
+# P5-B3-1 — Settings: network & peers, SOCKS5, Electrum, currency, theme
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/shots/settings.rs
+crates/rl-gui/src/shots/settings_network.rs
+crates/rl-gui/tests/ui_settings.rs
+.cards/P5-B3-1.*
+# Disclosed additions (the P5-B1-1 precedent: one-line exports + VM wiring;
+# the app.slint line is pre-approved in Claude's 11-10 comment thread):
+# - src/vm/mod.rs: the SettingsVm field + VmResult arms + wire() hooks + sync path
+#   (every screen card touches the module root the same way).
+# - ui/components/hosts.slint: the Settings/SettingsNetwork globals must be
+#   re-exported here (the generated module is hosts.slint's — build.rs
+#   compiles it last), or Rust cannot see them.
+# - ui/app.slint: export lines only (pre-approved; nothing else touched) —
+#   one line per screen: Settings + SettingsNetwork.
+# - src/config.rs: Theme::System variant + `save()` (gui.toml persistence is
+#   the card's decision 1; the file had a load-only surface before).
+# - src/main.rs: one line handing the loaded GuiConfig to the app VM.
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/main.rs
