@@ -320,12 +320,6 @@ impl AddressBookVm {
         self.pending_write.clone()
     }
 
-    /// A row's Send pressed: the picked recipient (out of range → `None`).
-    #[must_use]
-    pub fn pick_at(&self, i: usize) -> Option<Address> {
-        self.entries.get(i).map(|(a, _)| a.clone())
-    }
-
     // ---- write results ----
 
     /// A `set_label` write starts (the buttons stay disabled until it
@@ -399,18 +393,24 @@ mod tests {
     use super::*;
     use rl_core::Params;
 
-    /// A mainnet bech32 address (the frozen HRP placeholder `rtm` — ADR-0004).
-    fn addr(program: &[u8]) -> Address {
-        Address::Bech32 {
-            hrp: "rtm".to_string(),
-            program: program.to_vec(),
-        }
+    /// The mainnet vector addresses (test-vectors/addresses/mainnet.json,
+    /// node-captured — base58 only, ADR-0004): `0` = the P2PKH entry
+    /// (Alice's row), `1` = the P2SH entry (Bob's row), anything else =
+    /// `R9NVxTj2…` (the same mainnet vector the tx-detail tests use — the
+    /// third distinct contact the add flow types).
+    fn addr(which: u8) -> Address {
+        let s = match which {
+            0 => "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh", // p2pkh
+            1 => "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx", // p2sh
+            _ => "R9NVxTj2ewfiTUzAfn7FSsq9kxNt6fjaaZ", // the tx-detail vector
+        };
+        Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
     }
 
     /// Two sample rows in book order (address display string).
     fn sample_book() -> Vec<(Address, String)> {
-        let alice = addr(&[1u8; 20]);
-        let bob = addr(&[2u8; 20]);
+        let alice = addr(0);
+        let bob = addr(1);
         let mut rows = vec![(alice, "Alice".to_string()), (bob, "Bob".to_string())];
         rows.sort_by_key(|x| x.0.display(&Params::MAINNET));
         rows
@@ -450,7 +450,7 @@ mod tests {
         vm.set_form_address("hello world");
         assert_eq!(vm.form_address_error(), "Not a valid address");
         assert!(vm.confirm_form().is_none(), "bad address: no write");
-        let good = addr(&[9u8; 20]).display(&Params::MAINNET);
+        let good = addr(2).display(&Params::MAINNET);
         vm.set_form_address(&good);
         assert_eq!(vm.form_address_error(), "");
 
@@ -458,7 +458,7 @@ mod tests {
         vm.set_form_name("  Carol  ");
         let write = vm.confirm_form().expect("the write is ready");
         assert_eq!(write.label.as_deref(), Some("Carol"));
-        assert_eq!(write.address, addr(&[9u8; 20]));
+        assert_eq!(write.address, addr(2));
 
         // The write lands: the row is added, the form closes.
         vm.begin_write();
@@ -520,16 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn pick_returns_the_rows_address() {
-        let mut vm = AddressBookVm::new();
-        let book = sample_book();
-        vm.apply_book(book.clone());
-        assert_eq!(vm.pick_at(0), Some(book[0].0.clone()));
-        assert_eq!(vm.pick_at(1), Some(book[1].0.clone()));
-        assert_eq!(vm.pick_at(2), None, "out of range: no pick");
-    }
-
-    #[test]
     fn a_failed_write_keeps_the_rows_and_the_form() {
         let mut vm = AddressBookVm::new();
         let before = sample_book();
@@ -561,7 +551,7 @@ mod tests {
             .expect("Alice is in the sample book");
         vm.begin_add();
         vm.set_form_name("Alice 2");
-        let good = addr(&[1u8; 20]).display(&Params::MAINNET);
+        let good = addr(0).display(&Params::MAINNET);
         vm.set_form_address(&good);
         let _ = vm.confirm_form().expect("the write is ready");
         vm.begin_write();

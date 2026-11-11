@@ -26,25 +26,33 @@ use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::Model;
 
-/// The label of the row for `program`'s address (book order = address
-/// display string — bech32 order does NOT follow program-byte order, so
-/// rows are addressed by address, not index).
-fn label_of(rows: slint::ModelRc<rl_gui::BookEntry>, program: &[u8]) -> String {
-    let expected = sample_address(program).display(&Params::MAINNET);
+/// The label of the row whose address displays as `display` (book order =
+/// address display string, so rows are addressed by address, not index).
+fn label_of(rows: slint::ModelRc<rl_gui::BookEntry>, display: &str) -> String {
     (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
-        .find(|e| e.address.as_str() == expected)
+        .find(|e| e.address.as_str() == display)
         .expect("the row is in the book")
         .label
         .to_string()
 }
 
-/// A mainnet bech32 address (the frozen HRP placeholder `rtm` — ADR-0004).
-fn sample_address(program: &[u8]) -> Address {
-    Address::Bech32 {
-        hrp: "rtm".to_string(),
-        program: program.to_vec(),
-    }
+/// A node-captured mainnet vector address (test-vectors/addresses/mainnet.json
+/// — base58 only, ADR-0004; the wallet emits no bech32): `0` = the P2PKH
+/// entry (Alice's row), `1` = the P2SH entry (Bob's row), anything else = the
+/// same mainnet vector the tx-detail tests use (the third distinct contact).
+fn sample_address(which: u8) -> Address {
+    let s = match which {
+        0 => "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh", // p2pkh
+        1 => "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx", // p2sh
+        _ => "R9NVxTj2ewfiTUzAfn7FSsq9kxNt6fjaaZ", // the tx-detail vector
+    };
+    Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
+}
+
+/// `sample_address(which)` in its display form.
+fn display(which: u8) -> String {
+    sample_address(which).display(&Params::MAINNET)
 }
 
 /// One history row (the activity fixture shape — ui_activity.rs).
@@ -138,8 +146,8 @@ fn opening_the_book_shows_the_rows_with_their_actions() {
     // The `Core::address_book` result lands (book order — the VM keeps it):
     // two contacts.
     let rows = vec![
-        (sample_address(&[1u8; 20]), "Alice".to_string()),
-        (sample_address(&[2u8; 20]), "Bob".to_string()),
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
     ];
     vm.lock().expect("vm lock").apply_address_book(Ok(rows));
 
@@ -186,7 +194,7 @@ fn add_flow_through_the_form_saves_a_contact() {
         "Not a valid address",
         "a bad address is flagged before Save"
     );
-    let good = sample_address(&[9u8; 20]).display(&Params::MAINNET);
+    let good = display(2);
     book().invoke_address_edited(good.into());
     assert_eq!(book().get_form_address_error().as_str(), "");
 
@@ -199,7 +207,7 @@ fn add_flow_through_the_form_saves_a_contact() {
     assert!(!book().get_form_open(), "the form closes on success");
     assert_eq!(book().get_rows().row_count(), 1, "the row was added");
     assert_eq!(
-        label_of(book().get_rows(), &[9u8; 20]),
+        label_of(book().get_rows(), &display(2)),
         "Carol",
         "the row carries the trimmed name"
     );
@@ -212,8 +220,8 @@ fn edit_prefills_and_relabels_the_row_in_place() {
 
     enter_book(&vm, &app);
     let rows = vec![
-        (sample_address(&[1u8; 20]), "Alice".to_string()),
-        (sample_address(&[2u8; 20]), "Bob".to_string()),
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
     ];
     vm.lock().expect("vm lock").apply_address_book(Ok(rows));
 
@@ -236,7 +244,7 @@ fn edit_prefills_and_relabels_the_row_in_place() {
     assert!(!book().get_form_open());
     assert_eq!(book().get_rows().row_count(), 2, "no duplicate row");
     assert_eq!(
-        label_of(book().get_rows(), &[1u8; 20]),
+        label_of(book().get_rows(), &display(0)),
         "Alicia",
         "the row is relabelled in place"
     );
@@ -249,8 +257,8 @@ fn delete_removes_the_row_and_a_failed_write_keeps_it() {
 
     enter_book(&vm, &app);
     let rows = vec![
-        (sample_address(&[1u8; 20]), "Alice".to_string()),
-        (sample_address(&[2u8; 20]), "Bob".to_string()),
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
     ];
     vm.lock().expect("vm lock").apply_address_book(Ok(rows));
 
@@ -286,14 +294,51 @@ fn delete_removes_the_row_and_a_failed_write_keeps_it() {
 }
 
 #[test]
+fn a_negative_row_index_is_a_noop() {
+    // P5-B2-F1 F5: a negative index (a stale / synthetic row callback) is a
+    // no-op — it maps past the end, never to row 0.
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // Negative delete: nothing is removed, no write goes in flight, no toast.
+    book().invoke_delete_clicked(-1);
+    assert!(!book().get_busy(), "no write was issued");
+    assert_eq!(book().get_rows().row_count(), 2, "nothing was removed");
+    assert!(!app.get_toast_visible(), "a no-op does not toast");
+
+    // Negative edit: the form does not open (row 0 is never implied).
+    book().invoke_edit_clicked(-1);
+    assert!(!book().get_form_open(), "the form stays closed");
+
+    // Negative pick: no recipient is recorded and the route does not move.
+    book().invoke_use_clicked(-1);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AddressBook.discriminant(),
+        "the route stays on the address book"
+    );
+    assert!(
+        vm.lock().expect("vm lock").send_recipient().is_none(),
+        "no recipient was recorded"
+    );
+}
+
+#[test]
 fn picking_a_row_fills_send_and_navigates() {
     let (app, vm) = setup();
     let book = || app.global::<rl_gui::AddressBook>();
 
     enter_book(&vm, &app);
     let rows = vec![
-        (sample_address(&[1u8; 20]), "Alice".to_string()),
-        (sample_address(&[2u8; 20]), "Bob".to_string()),
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
     ];
     vm.lock().expect("vm lock").apply_address_book(Ok(rows));
 
@@ -308,7 +353,7 @@ fn picking_a_row_fills_send_and_navigates() {
         "the route is the send screen"
     );
     let recipient = v.send_recipient().expect("the recipient was recorded");
-    let expected = sample_address(&[2u8; 20]).display(&Params::MAINNET);
+    let expected = display(1);
     assert_eq!(
         recipient.address, expected,
         "the picked address in display form"
@@ -323,7 +368,7 @@ fn a_tx_label_edit_shows_in_activity() {
     let activity = || app.global::<rl_gui::Activity>();
     let detail = || app.global::<rl_gui::TxDetail>();
 
-    let address = sample_address(&[3u8; 20]);
+    let address = sample_address(2);
 
     // Seed the history: one confirmed tx of our address (no label yet).
     let row = tx(7, 1_700_000_000, -10_000);

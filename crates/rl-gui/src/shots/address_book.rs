@@ -16,27 +16,33 @@ use std::rc::Rc;
 
 /// Populate the `AddressBook` global with two sample contacts (the VM
 /// shape — `sync_to_global` writes exactly these properties from the book
-/// rows; the addresses are mainnet bech32, the frozen HRP `rtm`, ADR-0004).
-fn sample_book(app: &rl_gui::App) {
-    let items: Vec<rl_gui::BookEntry> = [("Alice", 1u8), ("Bob", 2u8)]
+/// rows; the addresses are node-captured mainnet vectors, base58 only —
+/// ADR-0004).
+fn sample_book(app: &rl_gui::App) -> Result<(), super::ShotError> {
+    // The P2PKH and P2SH entries of test-vectors/addresses/mainnet.json
+    // (node-captured, base58 only — ADR-0004).
+    let alice = rl_core::Address::parse(
+        "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+        &rl_core::Params::MAINNET,
+    )?;
+    let bob = rl_core::Address::parse(
+        "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx",
+        &rl_core::Params::MAINNET,
+    )?;
+    let items: Vec<rl_gui::BookEntry> = [(alice, "Alice"), (bob, "Bob")]
         .into_iter()
         .enumerate()
-        .map(|(i, (label, program))| {
-            let addr = rl_core::Address::Bech32 {
-                hrp: "rtm".to_string(),
-                program: vec![program; 20],
-            };
-            rl_gui::BookEntry {
-                index: i as i32,
-                label: SharedString::from(label),
-                address: SharedString::from(addr.display(&rl_core::Params::MAINNET)),
-            }
+        .map(|(i, (addr, label))| rl_gui::BookEntry {
+            index: i as i32,
+            label: SharedString::from(label),
+            address: SharedString::from(addr.display(&rl_core::Params::MAINNET)),
         })
         .collect();
     let g = app.global::<rl_gui::AddressBook>();
     g.set_rows(ModelRc::new(VecModel::from(items)));
     g.set_form_open(false);
     g.set_busy(false);
+    Ok(())
 }
 
 /// Render the address-book screen at `(width, height)` in `dark` mode.
@@ -51,7 +57,7 @@ pub fn render(
     // The router global (ui/app.slint): route 15 = Screen::AddressBook.
     app.global::<rl_gui::Router>()
         .set_route(rl_gui::vm::router::Screen::AddressBook.discriminant());
-    sample_book(&app);
+    sample_book(&app)?;
     app.show()?;
     window.set_size(slint::PhysicalSize::new(width, height));
     app.window().request_redraw();

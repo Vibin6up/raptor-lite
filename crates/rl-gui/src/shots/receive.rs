@@ -18,13 +18,12 @@ use std::rc::Rc;
 /// amount request (the VM shape: `sync_to_global` writes the same properties
 /// from a `Core::receive_address` result + the field texts).
 fn sample_receive(app: &rl_gui::App) -> Result<(), super::ShotError> {
-    // A mainnet bech32 address (the frozen HRP placeholder `rtm` — ADR-0004;
-    // No-SegWit keeps it dormant on Core, but it is the frozen display form
-    // and a valid QR payload for the shot).
-    let addr = rl_core::Address::Bech32 {
-        hrp: "rtm".to_string(),
-        program: [0u8; 20].to_vec(),
-    };
+    // The node-captured mainnet vector address (test-vectors/addresses/
+    // mainnet.json — base58 only, ADR-0004; the wallet emits no bech32).
+    let addr = rl_core::Address::parse(
+        "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+        &rl_core::Params::MAINNET,
+    )?;
     let text = addr.display(&rl_core::Params::MAINNET);
     // Decision 4: the shot shows an amount request — the QR encodes the URI
     // the VM builds (a longer payload → a denser symbol at the same fixed
@@ -36,6 +35,9 @@ fn sample_receive(app: &rl_gui::App) -> Result<(), super::ShotError> {
     let g = app.global::<rl_gui::Receive>();
     g.set_address_text(SharedString::from(text));
     g.set_qr(slint::Image::from_rgba8(qr));
+    // P5-B2-F1 F2: the line under the address says what the QR holds (the
+    // same string the view-model's `hint()` writes for this state).
+    g.set_hint(SharedString::from("Requests 2.5 RTM for Coffee"));
     g.set_amount_value(SharedString::from(amount));
     g.set_label_value(SharedString::from(label));
     Ok(())

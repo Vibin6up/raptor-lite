@@ -22,18 +22,24 @@ use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 
-/// A mainnet bech32 address (the frozen HRP placeholder `rtm` — ADR-0004).
-fn sample_address(program: &[u8]) -> Address {
-    Address::Bech32 {
-        hrp: "rtm".to_string(),
-        program: program.to_vec(),
-    }
+/// A node-captured mainnet vector address (test-vectors/addresses/mainnet.json
+/// — base58 only, ADR-0004; the wallet emits no bech32): `0` = the P2PKH
+/// entry, anything else = the P2SH entry (the new-address test needs two
+/// distinct addresses — the shorter display string also drops the QR to a
+/// smaller symbol version).
+fn sample_address(which: u8) -> Address {
+    let s = if which == 0 {
+        "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh" // p2pkh
+    } else {
+        "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx" // p2sh
+    };
+    Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
 }
 
 /// The VM shape for one `receive_address` result: the address + its QR symbol
 /// (encoded off the UI thread, as the command thread does).
-fn data_for(program: &[u8]) -> ReceiveData {
-    let address = sample_address(program);
+fn data_for(which: u8) -> ReceiveData {
+    let address = sample_address(which);
     let text = address.display(&Params::MAINNET);
     let qr = qr_to_pixels(&text).expect("the sample address encodes a QR symbol");
     ReceiveData { address, qr }
@@ -95,9 +101,8 @@ fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
     // A `receive_address` result lands (decision 1): the display string and
     // its QR symbol (the buffer's own size — the symbol carries the quiet
     // zone).
-    let program = [0u8; 20];
-    let data = data_for(&program);
-    let expected = sample_address(&program).display(&Params::MAINNET);
+    let data = data_for(0);
+    let expected = sample_address(0).display(&Params::MAINNET);
     let qr_bytes = data.qr.as_slice().to_vec();
 
     vm.lock().expect("vm lock").apply_receive(Ok(data));
@@ -133,7 +138,7 @@ fn new_address_changes_the_address_and_the_qr() {
 
     enter_receive(&app, &vm);
     // First address: a 20-byte program.
-    let first = data_for(&[0u8; 20]);
+    let first = data_for(0);
     let first_text = first.address.display(&Params::MAINNET);
     vm.lock().expect("vm lock").apply_receive(Ok(first));
     assert_eq!(receive().get_address_text().as_str(), first_text.as_str());
@@ -148,9 +153,10 @@ fn new_address_changes_the_address_and_the_qr() {
         "the hint line is visible while fetching"
     );
 
-    // Second address: a 1-byte program — a shorter display string, so the QR
-    // symbol lands in a different (smaller) version: both halves change.
-    let second = data_for(&[9u8]);
+    // Second address: the P2SH vector — a shorter display string (33 vs
+    // 34 chars), so the QR symbol lands in a different (smaller) version:
+    // both halves change.
+    let second = data_for(1);
     let second_text = second.address.display(&Params::MAINNET);
     let second_qr_bytes = second.qr.as_slice().to_vec();
     assert_ne!(second_text, first_text, "the two addresses differ");
@@ -177,9 +183,7 @@ fn copy_without_a_handle_toasts_a_typed_error() {
 
     enter_receive(&app, &vm);
     // Seed an address first: Copy has something to copy.
-    vm.lock()
-        .expect("vm lock")
-        .apply_receive(Ok(data_for(&[0u8; 20])));
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
 
     // Copy with no `Core` handle: the clipboard write cannot run — the typed
     // error lands as a toast (decision 2 / pattern 25: nothing is written
@@ -206,9 +210,8 @@ fn a_failed_fetch_keeps_the_previous_address_and_toasts() {
     let receive = || app.global::<rl_gui::Receive>();
 
     enter_receive(&app, &vm);
-    let program = [0u8; 20];
-    let data = data_for(&program);
-    let expected = sample_address(&program).display(&Params::MAINNET);
+    let data = data_for(0);
+    let expected = sample_address(0).display(&Params::MAINNET);
     vm.lock().expect("vm lock").apply_receive(Ok(data));
     assert_eq!(receive().get_address_text().as_str(), expected.as_str());
 
@@ -247,8 +250,7 @@ fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_addres
     let receive = || app.global::<rl_gui::Receive>();
 
     enter_receive(&app, &vm);
-    let program = [0u8; 20];
-    let data = data_for(&program);
+    let data = data_for(0);
     let address_text = data.address.display(&Params::MAINNET);
     vm.lock().expect("vm lock").apply_receive(Ok(data));
 
@@ -283,6 +285,14 @@ fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_addres
         "the QR now encodes the URI"
     );
 
+    // P5-B2-F1 F2: with an amount set, the line under the address says what
+    // the QR holds (the copy stays on the address itself).
+    assert_eq!(
+        receive().get_hint().as_str(),
+        "Requests 5 RTM",
+        "the request line names the amount"
+    );
+
     // The optional label joins the URI (committed on Enter — KitField's
     // contract, driven here the way the screen's wiring would).
     vm.lock()
@@ -300,6 +310,11 @@ fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_addres
         ),
         "the label joins the URI"
     );
+    assert_eq!(
+        receive().get_hint().as_str(),
+        "Requests 5 RTM for Acme",
+        "the label joins the request line too"
+    );
 
     // Clearing the amount restores the bare-address QR (the label stays in
     // the field, but a URI needs an amount).
@@ -316,6 +331,11 @@ fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_addres
         Some(bare_qr.as_slice().to_vec()),
         "the QR is back on the bare address"
     );
+    assert_eq!(
+        receive().get_hint().as_str(),
+        "",
+        "no request stands: the line clears"
+    );
 }
 
 #[test]
@@ -324,8 +344,7 @@ fn an_invalid_amount_keeps_the_bare_address_qr_with_an_error_line_and_no_toast()
     let receive = || app.global::<rl_gui::Receive>();
 
     enter_receive(&app, &vm);
-    let program = [0u8; 20];
-    let data = data_for(&program);
+    let data = data_for(0);
     let address_text = data.address.display(&Params::MAINNET);
     vm.lock().expect("vm lock").apply_receive(Ok(data));
     let bare_qr = qr_to_pixels(&address_text).expect("the address encodes a QR symbol");

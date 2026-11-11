@@ -50,13 +50,11 @@ use crate::vm::address_book::BookWrite;
 use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
 use crate::{
-    Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
-    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal,
-    Home as HomeGlobal, Lock as LockGlobal, Onboarding as OnboardingGlobal,
-    OnboardingImport as OnboardingImportGlobal,
-    OnboardingRestore as OnboardingRestoreGlobal,
-    OnboardingServices as OnboardingServicesGlobal, Receive as ReceiveGlobal,
-    Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App, Assets as AssetsGlobal,
+    AutoLock, Futures as FuturesGlobal, Home as HomeGlobal, Lock as LockGlobal,
+    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -1902,19 +1900,25 @@ impl AppVm {
     }
 
     /// A row's Edit: open the form for it (the address is fixed — only the
-    /// name changes).
+    /// name changes). A negative index (a stale / synthetic row callback)
+    /// maps past the end and is a no-op, like `use_book_contact` — never
+    /// row 0 (P5-B2-F1 F5).
     pub fn on_book_edit(&mut self, i: i32) {
         self.note_activity();
         self.address_book
-            .begin_edit(usize::try_from(i).unwrap_or(0));
+            .begin_edit(usize::try_from(i).unwrap_or(usize::MAX));
         self.sync_address_book();
     }
 
     /// A row's Delete: issue the write that removes it (busy flag until it
-    /// lands; a failed write keeps the row — one toast).
+    /// lands; a failed write keeps the row — one toast). A negative index
+    /// maps past the end and removes nothing (P5-B2-F1 F5).
     pub fn on_book_delete(&mut self, i: i32) {
         self.note_activity();
-        let Some(write) = self.address_book.delete_at(usize::try_from(i).unwrap_or(0)) else {
+        let Some(write) = self
+            .address_book
+            .delete_at(usize::try_from(i).unwrap_or(usize::MAX))
+        else {
             return; // out of range: nothing to delete
         };
         self.address_book.begin_write();

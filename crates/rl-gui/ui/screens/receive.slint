@@ -19,9 +19,17 @@
 // viewport (the Flickable otherwise CENTRES a child it computes narrower,
 // slicing the fields), the Theme padding rides on the column, and the stretch
 // spacer keeps the content top-aligned at larger sizes while collapsing to
-// zero when the form overflows, so it scrolls. Fixed-width rows (the QR, the
-// address) centre themselves with `alignment: center` on their own row
-// (cookbook-verified) because the stretch column would left-align them.
+// zero when the form overflows, so it scrolls.
+//
+// ONE column width for the whole screen (P5-B2-F1 F3): the QR, the address,
+// the fields and the buttons all take `column-width` — capped at 480 px so
+// the screen reads as a single centred form column at wide windows (the
+// rows centre themselves with `alignment: center` on their own row,
+// cookbook-verified), and exactly the padded content width at the minimum
+// window, where the cap never binds (the old minimum-window layout, byte for
+// byte). The hint line under the address (F2) collapses to 0 height when
+// empty: `visible: false` alone keeps a hidden item's footprint in 1.18.1
+// (the send.slint pattern), leaving an empty band in the form.
 
 import { Theme } from "../theme.slint";
 import { KitButton, KitQrView } from "../components/kit.slint";
@@ -68,6 +76,13 @@ export global Receive {
 export component ReceiveScreen inherits Rectangle {
     background: Theme.bg;
 
+    // ONE column width for the whole screen (P5-B2-F1 F3): capped at 480 px
+    // so the QR, the address, the fields and the buttons share one centred
+    // column at wide windows; at the minimum window the content is exactly
+    // window width minus the column's own padding (s8), so the cap never
+    // binds and the minimum-window layout is unchanged.
+    private property<length> column-width: Math.min(self.width - Theme.s8, 480px);
+
     flick := Flickable {
         width: parent.width;
         height: parent.height;
@@ -80,9 +95,16 @@ export component ReceiveScreen inherits Rectangle {
             width: parent.width;
             padding: Theme.s4;
             spacing: Theme.s3;
-            cross-axis-alignment: stretch;
+            // Centre each fixed-width row (column-width) in the full-width
+            // column at wide windows (cookbook line 692 — the layout's
+            // default cross-axis alignment pins them to the left edge).
+            // The stretch spacer below is a main-axis child, so it still
+            // top-aligns the form.
+            cross-axis-alignment: center;
 
-            // Header: the screen title.
+            // Header: the screen title (natural width, centred on the
+            // column like every other row by the layout's cross-axis
+            // alignment; no stretch, or the fixed rows would not centre).
             title-t := Text {
                 text: "Receive";
                 color: Theme.text;
@@ -93,8 +115,9 @@ export component ReceiveScreen inherits Rectangle {
             }
 
             // The QR symbol row: a fixed 192 px symbol (the kit view never
-            // stretches) centred in the stretched column.
+            // stretches) centred in the shared column.
             qr-row := HorizontalLayout {
+                width: column-width;
                 alignment: center;
                 qr := KitQrView {
                     code: Receive.qr;
@@ -104,6 +127,7 @@ export component ReceiveScreen inherits Rectangle {
             // The address line row: the display string, or the muted
             // placeholder, centred like the QR.
             addr-row := HorizontalLayout {
+                width: column-width;
                 alignment: center;
                 address-t := Text {
                     text: Receive.address-text != "" ? Receive.address-text : "No address yet";
@@ -115,11 +139,32 @@ export component ReceiveScreen inherits Rectangle {
                 }
             }
 
+            // The line under the address (P5-B2-F1 F2): what the QR holds
+            // while an amount request stands ("Requests 2.5 RTM", plus the
+            // label if any — the VM's `hint`; the copy stays on the address
+            // itself), or "Requesting address…" in flight. Collapsed to 0
+            // height when empty (a hidden item keeps its footprint in
+            // 1.18.1 — the send.slint pattern), so no empty band.
+            hint-row := HorizontalLayout {
+                width: column-width;
+                height: Receive.hint != "" ? hint-t.preferred-height : 0;
+                alignment: center;
+                hint-t := Text {
+                    text: Receive.hint;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    visible: Receive.hint != "";
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "hint";
+                }
+            }
+
             // The amount request (P5-B2-1b decision 2): a valid amount
             // switches the QR payload to the raptoreum: URI; clearing it (or
             // an invalid amount, whose error line explains why) keeps the
             // bare address. The error line comes from the VM.
             amount := KitAmountInput {
+                width: column-width;
                 label: "Amount (RTM)";
                 value <=> Receive.amount-value;
                 error: Receive.amount-error;
@@ -132,6 +177,7 @@ export component ReceiveScreen inherits Rectangle {
             // The optional label for the URI (KitField reports on Enter —
             // the send screen's Label pattern).
             label := KitField {
+                width: column-width;
                 label: "Label";
                 value <=> Receive.label-value;
                 placeholder: "Optional";
@@ -140,20 +186,11 @@ export component ReceiveScreen inherits Rectangle {
                 }
             }
 
-            // The hint line (kept in the layout even when hidden so the
-            // column height stays stable while a request is in flight).
-            hint-t := Text {
-                text: Receive.hint;
-                color: Theme.muted;
-                font-size: Theme.t-caption;
-                visible: Receive.hint != "";
-                accessible-role: AccessibleRole.text;
-                accessible-label: "hint";
-            }
-
             // The actions: Copy (disabled until an address exists) and
-            // "New address" (disabled while a request is in flight).
+            // "New address" (disabled while a request is in flight) —
+            // centred in the shared column.
             actions := HorizontalLayout {
+                width: column-width;
                 spacing: Theme.s3;
                 alignment: center;
 

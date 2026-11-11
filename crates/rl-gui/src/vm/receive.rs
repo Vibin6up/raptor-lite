@@ -147,15 +147,27 @@ impl ReceiveVm {
             .unwrap_or_default()
     }
 
-    /// The hint line: "Requesting address…" while a call is in flight, ""
-    /// otherwise (the no-address placeholder is the screen's own business).
+    /// The line under the address (P5-B2-F1 F2): "Requesting address…" while
+    /// a call is in flight; "Requests 2.5 RTM" (+ " for `<label>`") while a
+    /// VALID amount request stands — it says what the QR holds (the copy
+    /// stays on the address itself); "" otherwise (the no-address
+    /// placeholder is the screen's own business).
     #[must_use]
-    pub fn hint(&self) -> &'static str {
+    pub fn hint(&self) -> String {
         if self.in_flight {
-            "Requesting address…"
-        } else {
-            ""
+            return "Requesting address…".to_owned();
         }
+        let amt = self.amount.trim();
+        if amt.is_empty() || !Self::amount_ok(amt) {
+            return String::new();
+        }
+        let mut note = format!("Requests {amt} RTM");
+        let lab = self.label.trim();
+        if !lab.is_empty() {
+            note.push_str(" for ");
+            note.push_str(lab);
+        }
+        note
     }
 
     /// Whether a `receive_address` call is in flight (the "New address"
@@ -303,6 +315,7 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_core::Params;
 
     /// A fake clipboard (pattern 25): records what it was asked to copy.
     #[derive(Default)]
@@ -317,13 +330,38 @@ mod tests {
         }
     }
 
-    /// A regtest bech32 address with a known display form (a 20-byte program,
-    /// BIP-173 v0 — the same shape the wallet would hand back on regtest).
+    /// A mainnet vector address (test-vectors/addresses/mainnet.json,
+    /// node-captured — base58 only, ADR-0004; the wallet emits no bech32):
+    /// the P2PKH entry for odd tags, the P2SH entry for even ones (the
+    /// new-address test needs two distinct addresses). Displayed with the
+    /// VM's default chain (`Chain::Mainnet`) — the tests must use the same
+    /// params or the base58 version byte differs (the old bech32 fixtures
+    /// were chain-blind, which hid this).
     fn sample_address(tag: u8) -> Address {
-        Address::Bech32 {
-            hrp: "bcrt".to_string(),
-            program: (0..20u8).map(|b| b.wrapping_add(tag)).collect(),
-        }
+        let s = if tag.is_multiple_of(2) {
+            "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx" // p2sh
+        } else {
+            "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh" // p2pkh
+        };
+        Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
+    }
+
+    #[test]
+    fn the_dormant_bech32_arm_round_trips_through_display_and_parse() {
+        // ADR-0004: Core's chainparams define no bech32 HRP — the wallet
+        // emits base58 only, and every fixture above is a node-captured
+        // base58 vector. The bech32 arm stays for API completeness: ONE
+        // round-trip pins its codec (the only Bech32 construction left in
+        // the crate).
+        let addr = Address::Bech32 {
+            hrp: "rtm".to_string(),
+            program: vec![0u8; 20],
+        };
+        let text = addr.display(&Params::MAINNET);
+        assert!(text.starts_with("rtm1"), "BIP-173 v0 display form: {text}");
+        let back = Address::parse(&text, &Params::MAINNET).expect("bech32 parses");
+        assert_eq!(back, addr, "the arm survives a display → parse round-trip");
+        assert_eq!(back.display(&Params::MAINNET), text, "and the string does");
     }
 
     #[test]
@@ -332,10 +370,10 @@ mod tests {
         let addr = sample_address(1);
         vm.apply_receive(Ok(ReceiveData {
             address: addr.clone(),
-            qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Regtest)))
+            qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Mainnet)))
                 .expect("qr encodes"),
         }));
-        let expected = addr.display(params_for(Chain::Regtest));
+        let expected = addr.display(params_for(Chain::Mainnet));
         assert!(!vm.address_text().is_empty(), "an address landed");
 
         let mut fake = FakeClipboard::default();
@@ -374,13 +412,13 @@ mod tests {
         let addr = sample_address(7);
         vm.apply_receive(Ok(ReceiveData {
             address: addr.clone(),
-            qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Regtest)))
+            qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Mainnet)))
                 .expect("qr encodes"),
         }));
-        assert_eq!(vm.address_text(), addr.display(params_for(Chain::Regtest)));
+        assert_eq!(vm.address_text(), addr.display(params_for(Chain::Mainnet)));
         assert!(vm.qr_buffer().is_some());
         vm.apply_receive(Err(CoreError::NotStarted));
-        assert_eq!(vm.address_text(), addr.display(params_for(Chain::Regtest)));
+        assert_eq!(vm.address_text(), addr.display(params_for(Chain::Mainnet)));
         assert!(
             vm.qr_buffer().is_some(),
             "the old symbol survives a failed fetch"
@@ -388,10 +426,50 @@ mod tests {
     }
 
     #[test]
+    fn a_valid_amount_hints_what_the_qr_holds() {
+        // P5-B2-F1 F2: while an amount request stands, the line under the
+        // address says what the QR encodes (the copy stays on the address).
+        let mut vm = ReceiveVm::new();
+        let addr = sample_address(1);
+        vm.apply_receive(Ok(ReceiveData {
+            address: addr,
+            qr: crate::qr::qr_to_pixels("a placeholder payload").expect("qr encodes"),
+        }));
+        assert_eq!(vm.hint(), "", "no request yet");
+
+        vm.set_amount("2.5");
+        assert_eq!(vm.hint(), "Requests 2.5 RTM", "the line names the request");
+
+        vm.set_label("Coffee");
+        assert_eq!(
+            vm.hint(),
+            "Requests 2.5 RTM for Coffee",
+            "the label joins the note"
+        );
+
+        // An invalid amount never claims a request (the error line says why
+        // the QR stays on the bare address).
+        vm.set_amount("1.2.3");
+        assert_eq!(vm.hint(), "");
+
+        vm.set_amount("2.5");
+        vm.set_label("");
+        assert_eq!(vm.hint(), "Requests 2.5 RTM");
+
+        // Clearing the amount ends the request.
+        vm.set_amount("");
+        assert_eq!(vm.hint(), "");
+
+        // An in-flight fetch takes over the line.
+        vm.begin_fetch();
+        assert_eq!(vm.hint(), "Requesting address…");
+    }
+
+    #[test]
     fn an_amount_switches_the_qr_payload_to_the_uri_and_clearing_restores() {
         let mut vm = ReceiveVm::new();
         let addr = sample_address(3);
-        let text = addr.display(params_for(Chain::Regtest));
+        let text = addr.display(params_for(Chain::Mainnet));
         vm.apply_receive(Ok(ReceiveData {
             address: addr,
             qr: crate::qr::qr_to_pixels(&text).expect("qr encodes"),
@@ -428,7 +506,7 @@ mod tests {
     fn an_invalid_amount_keeps_the_qr_on_the_address_and_sets_the_error_line() {
         let mut vm = ReceiveVm::new();
         let addr = sample_address(4);
-        let text = addr.display(params_for(Chain::Regtest));
+        let text = addr.display(params_for(Chain::Mainnet));
         vm.apply_receive(Ok(ReceiveData {
             address: addr,
             qr: crate::qr::qr_to_pixels(&text).expect("qr encodes"),
@@ -461,7 +539,7 @@ mod tests {
     fn a_new_address_keeps_the_amount_request() {
         let mut vm = ReceiveVm::new();
         let first = sample_address(5);
-        let first_text = first.display(params_for(Chain::Regtest));
+        let first_text = first.display(params_for(Chain::Mainnet));
         vm.apply_receive(Ok(ReceiveData {
             address: first,
             qr: crate::qr::qr_to_pixels(&first_text).expect("qr encodes"),
@@ -475,7 +553,7 @@ mod tests {
         // The next address lands with the request still standing: the URI
         // moves to the new address (a fresh encode replaces the symbol).
         let second = sample_address(6);
-        let second_text = second.display(params_for(Chain::Regtest));
+        let second_text = second.display(params_for(Chain::Mainnet));
         vm.apply_receive(Ok(ReceiveData {
             address: second,
             qr: crate::qr::qr_to_pixels(&second_text).expect("qr encodes"),
