@@ -1,34 +1,528 @@
-// Send review screen (P5-A1-2 router stub; the send card fills this in).
+// Send review sheet (P5-A3-2): the bottom-sheet panel where money leaves
+// the wallet. Decision 1: it shows EXACTLY what Core drafted — each
+// output (address, amount in RTM), the miner fee, the special (future)
+// fee when present, the total and every `Draft.warnings` line; fiat shows
+// in grey only and nothing is recomputed in the GUI. Decision 2: the
+// "Make this a Future" expander (durations only — no date picker; the VM
+// never passes a Unix timestamp). Decision 3: the password confirm
+// (`input-type: password`); a wrong password keeps the sheet open with
+// the error and a cleared field. Decision 4: double-submit impossible
+// (the button stays busy while confirming).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/send_review.rs.
+// The sheet is an IN-SCREEN panel (not KitSheet's PopupWindow — the
+// software renderer captures one window per shot, so a popup would be
+// invisible in every shot): a Rectangle pinned to the bottom edge of the
+// screen, the kit's sheet chrome (surface background, rounded corners,
+// title), a Flickable carrying the content (home.slint's pattern — the
+// column carries the explicit content height so the minimum window
+// scrolls instead of clipping).
+//
+// No business logic here (PLAN §7): the screen binds the `SendReview`
+// global; validation, the long-lock tiers and the formatting live in
+// src/vm/send.rs (`ReviewVm`). Theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { KitButton, KitField, KitToggle } from "../components/kit.slint";
 
+/// The review sheet's view state: the VM writes (through
+/// `send::sync_review`), the fields write back (the expander texts and
+/// the password two-way bind — the lock screen's pattern).
+/// One output row (decision 1: in the draft order).
+export struct OutputRow {
+    address: string,
+    amount: string,
+}
+
+export global SendReview {
+    // ── sheet state ──
+    in property<bool> sheet-open: false;
+    // The current draft is a future (its params went with it).
+    in property<bool> has-future: false;
+
+    // ── the draft (decision 1: exactly what Core drafted) ──
+    in property<[OutputRow]> output-rows;
+    in property<string> miner-fee: "";
+    // "" = the draft carries no special fee (the row stays hidden).
+    in property<string> special-fee: "";
+    in property<string> total: "";
+    in property<[string]> warnings;
+
+    // ── "Make this a Future" (decision 2: durations only) ──
+    in property<bool> future-open: false;
+    // The field texts ("" = trigger unset); the fields two-way bind them.
+    in-out property<string> blocks-text: "";
+    in-out property<string> days-text: "";
+    in-out property<string> hours-text: "";
+    in-out property<string> minutes-text: "";
+    // The error line under the expander ("" = none).
+    in property<string> future-error: "";
+    // The expander is ready: a trigger set, no field error, every needed
+    // ack given (Build is enabled while this).
+    in property<bool> future-ready: false;
+    // Which "I understand" acks the current triggers need (P4F-1 tiers).
+    in property<bool> need-one-year: false;
+    in property<bool> need-ten-years: false;
+    in property<bool> ack-one-year: false;
+    in property<bool> ack-ten-years: false;
+    // A future rebuild `draft_send` is in flight (Build stays busy).
+    in property<bool> building: false;
+    // The decision-2 sentence ("Locked until … Can't be spent before.").
+    in property<string> lock-line: "";
+
+    // ── confirm (decisions 3 + 4) ──
+    // The password DATA lives here (the field two-way binds it — the lock
+    // screen's pattern); the wiring wraps it in a SecretString at the
+    // confirm call and clears it after the call (closed lane).
+    in-out property<string> password: "";
+    // A `Core::confirm` is in flight (the button stays disabled — the
+    // double-submit guard, decision 4).
+    in property<bool> confirming: false;
+    // The VM's `can_confirm` (a draft, nothing in flight, no result yet;
+    // the non-empty password gate is this screen's).
+    in property<bool> confirm-enabled: false;
+    // The error line under the password field ("" = none).
+    in property<string> confirm-error: "";
+    // The confirmed txid (display form; "" = not yet).
+    in property<string> txid: "";
+
+    // The screen reports raw input back through these (KitField reports on
+    // Enter and button presses, not per keystroke — the P5-A3-1 pattern).
+    callback future-toggled(open: bool);
+    callback blocks-edited(text: string);
+    callback days-edited(text: string);
+    callback hours-edited(text: string);
+    callback minutes-edited(text: string);
+    callback ack-one-year-changed(on: bool);
+    callback ack-ten-years-changed(on: bool);
+    callback build-future-pressed;
+    callback confirm-pressed;
+    callback cancel-pressed;
+}
+
+/// The sheet panel: a bottom-pinned surface rectangle (the kit sheet
+/// chrome without the popup) carrying the draft content, the future
+/// expander and the confirm. Exported so `SendReviewFutureScreen`
+/// (send-review-future.slint, route 11) renders the same panel with its
+/// own title.
+export component SendReviewSheet inherits Rectangle {
+    in property<string> screen-title: "Review send";
+    background: Theme.bg;
+
+    // The panel: pinned to the bottom edge of the area it occupies,
+    // capped at 85 % of that area (and 820 px) — full-screen on the
+    // minimum window, a rising sheet on taller windows.
+    panel := Rectangle {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: Math.min(parent.height * 0.85, 820px);
+        // Absolute-positioned (x/y), so `visible: false` hides it without
+        // layout side effects (the P5-A3-1 collapse trick is for layout
+        // children only).
+        visible: SendReview.sheet-open;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+
+        flick := Flickable {
+            x: Theme.s4;
+            y: Theme.s4;
+            width: parent.width - Theme.s8;
+            height: parent.height - Theme.s8;
+            
+            content-col := VerticalLayout {
+                width: parent.width;
+                spacing: Theme.s2;
+                cross-axis-alignment: stretch;
+                // home.slint's rule: an explicit content height (the sum
+                // of the children below, an `if` child counted only while
+                // its condition holds) — the Flickable scrolls instead of
+                // the layout compressing at the minimum window.
+                height:
+                    Theme.s7 // title
+                    + SendReview.output-rows.length * (Theme.s7 + Theme.s2)
+                    + Theme.s5 // miner fee
+                    + (SendReview.special-fee != "" ? Theme.s5 + Theme.s2 : 0) // special fee
+                    + Theme.s1 // divider
+                    + Theme.s6 // total
+                    + SendReview.warnings.length * (Theme.s6 + Theme.s2)
+                    + (SendReview.lock-line != "" ? Theme.s7 + Theme.s2 : 0) // lock line
+                    + Theme.s7 // future toggle
+                    + (SendReview.future-open
+                        ? (Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2 + Theme.s2) // blocks field
+                          + (Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2 + Theme.s2) // d/h/m row
+                          + (SendReview.future-error != "" ? Theme.s4 + Theme.s2 : 0)
+                          + (SendReview.need-one-year ? Theme.s7 + Theme.s2 : 0)
+                          + (SendReview.need-ten-years ? Theme.s7 + Theme.s2 : 0)
+                          + (Theme.s6 + Theme.s2) // build button
+                        : 0)
+                    + (Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2) // password field
+                    + (SendReview.confirm-error != "" ? Theme.s4 + Theme.s2 : 0)
+                    + (SendReview.txid != "" ? Theme.s7 + Theme.s2 : 0)
+                    + Theme.s6; // button row
+
+                title-t := Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.screen-title;
+                    text: root.screen-title;
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    height: Theme.s7;
+                    vertical-alignment: center;
+                }
+
+                // ── the outputs (decision 1: in the draft's order) ──
+                for row in SendReview.output-rows: Rectangle {
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: row.address + " " + row.amount + " RTM";
+                    height: Theme.s7;
+                    border-radius: Theme.r-md;
+                    background: Theme.bg;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s3;
+                        spacing: Theme.s3;
+
+                        addr-t := Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: row.address;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+
+                        amount-t := Text {
+                            accessible-role: none;
+                            text: row.amount + " RTM";
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                        }
+                    }
+                }
+
+                // ── the fee breakdown (nothing recomputed) ──
+                fee-miner := Rectangle {
+                    height: Theme.s5;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Miner fee " + SendReview.miner-fee;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        spacing: Theme.s3;
+
+                        Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: "Miner fee";
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: SendReview.miner-fee + " RTM";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+                    }
+                }
+
+                if SendReview.special-fee != "": Rectangle {
+                    height: Theme.s5;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Special (future) fee " + SendReview.special-fee;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        spacing: Theme.s3;
+
+                        Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: "Special (future) fee";
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: SendReview.special-fee + " RTM";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+                    }
+                }
+
+                divider := Rectangle {
+                    height: Theme.s1;
+                    background: Theme.muted;
+                    opacity: 0.4;
+                }
+
+                fee-total := Rectangle {
+                    height: Theme.s6;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Total " + SendReview.total;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        spacing: Theme.s3;
+
+                        Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: "Total";
+                            color: Theme.text;
+                            font-size: Theme.t-title;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: SendReview.total + " RTM";
+                            color: Theme.accent-text;
+                            font-size: Theme.t-title;
+                            font-weight: 600;
+                        }
+                    }
+                }
+
+                // ── every Core warning, verbatim ──
+                for w in SendReview.warnings: Rectangle {
+                    height: Theme.s6;
+                    background: Theme.accent;
+                    border-radius: Theme.r-md;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Warning: " + w;
+
+                    warn-t := Text {
+                        accessible-role: none;
+                        x: Theme.s3;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width - Theme.s6;
+                        // The wrap keeps the row's implicit width small, so
+                        // the column fits the viewport and the Flickable
+                        // stops centring it (the futures.slint pattern).
+                        wrap: word-wrap;
+                        text: "Warning: " + w;
+                        color: Theme.on-accent;
+                        font-size: Theme.t-caption;
+                    }
+                }
+
+                // The decision-2 sentence (the draft's future params when
+                // the draft is a future; the expander's values otherwise).
+                if SendReview.lock-line != "": Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: SendReview.lock-line;
+                    height: Theme.s7;
+                    // Wraps like the warning banner (same 480 px overflow):
+                    // the layout's cross-axis stretch sizes it — an explicit
+                    // width is a binding loop in 1.18.1 (activity.slint).
+                    wrap: word-wrap;
+                    text: SendReview.lock-line;
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                }
+
+                // ── "Make this a Future" (decision 2) ──
+                future-toggle := KitToggle {
+                    label: "Make this a Future";
+                    checked <=> SendReview.future-open;
+                    changed => {
+                        SendReview.future-toggled(SendReview.future-open);
+                    }
+                }
+
+                if SendReview.future-open: Rectangle {
+                    accessible-role: none;
+                    background: transparent;
+
+                    VerticalLayout {
+                        spacing: Theme.s2;
+
+                        blocks-field := KitField {
+                            label: "Unlock after (blocks)";
+                            value <=> SendReview.blocks-text;
+                            placeholder: "N";
+                            submitted => {
+                                SendReview.blocks-edited(SendReview.blocks-text);
+                            }
+                        }
+
+                        dhd-row := HorizontalLayout {
+                            spacing: Theme.s3;
+                            cross-axis-alignment: end;
+
+                            days-field := KitField {
+                                horizontal-stretch: 1;
+                                label: "Days";
+                                value <=> SendReview.days-text;
+                                placeholder: "D";
+                                submitted => {
+                                    SendReview.days-edited(SendReview.days-text);
+                                }
+                            }
+
+                            hours-field := KitField {
+                                horizontal-stretch: 1;
+                                label: "Hours";
+                                value <=> SendReview.hours-text;
+                                placeholder: "H";
+                                submitted => {
+                                    SendReview.hours-edited(SendReview.hours-text);
+                                }
+                            }
+
+                            minutes-field := KitField {
+                                horizontal-stretch: 1;
+                                label: "Minutes";
+                                value <=> SendReview.minutes-text;
+                                placeholder: "M";
+                                submitted => {
+                                    SendReview.minutes-edited(SendReview.minutes-text);
+                                }
+                            }
+                        }
+
+                        if SendReview.future-error != "": Text {
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: SendReview.future-error;
+                            text: SendReview.future-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                        }
+
+                        if SendReview.need-one-year: KitToggle {
+                            label: "I understand — locked over one year";
+                            checked <=> SendReview.ack-one-year;
+                            changed => {
+                                SendReview.ack-one-year-changed(SendReview.ack-one-year);
+                            }
+                        }
+
+                        if SendReview.need-ten-years: KitToggle {
+                            label: "I understand — locked over ten years";
+                            checked <=> SendReview.ack-ten-years;
+                            changed => {
+                                SendReview.ack-ten-years-changed(SendReview.ack-ten-years);
+                            }
+                        }
+
+                        build-btn := KitButton {
+                            text: SendReview.building ? "Building…" : "Build future send";
+                            disabled: !SendReview.future-ready || SendReview.building;
+                            clicked => {
+                                SendReview.build-future-pressed();
+                            }
+                        }
+                    }
+                }
+
+                // ── the confirm (decision 3) ──
+                password-field := KitField {
+                    label: "Password";
+                    password: true;
+                    value <=> SendReview.password;
+                    error: SendReview.confirm-error;
+                }
+
+                if SendReview.confirm-error != "": Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: SendReview.confirm-error;
+                    text: SendReview.confirm-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                }
+
+                if SendReview.txid != "": Text {
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Sent " + SendReview.txid;
+                    height: Theme.s7;
+                    text: "Sent " + SendReview.txid;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                }
+
+                actions := HorizontalLayout {
+                    height: Theme.s6;
+                    cross-axis-alignment: center;
+                    spacing: Theme.s3;
+
+                    // Cancel (a ghost chip — the kit's dismiss-chip pattern:
+                    // a Rectangle + a TouchArea on top; KitButton is accent
+                    // only, so the "no" stays un-accented).
+                    cancel-chip := Rectangle {
+                        width: cancel-label.width + Theme.s6;
+                        height: Theme.s6;
+                        border-radius: Theme.r-md;
+                        background: Theme.bg;
+                        border-color: Theme.muted;
+                        border-width: Theme.s1 / 2;
+
+                        cancel-label := Text {
+                            accessible-role: none;
+                            x: Theme.s3;
+                            y: (parent.height - self.height) / 2;
+                            text: "Cancel";
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+
+                        cancel := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            accessible-role: button;
+                            accessible-label: "Cancel";
+                            enabled: !SendReview.confirming && SendReview.txid == "";
+                            clicked => {
+                                SendReview.cancel-pressed();
+                            }
+                        }
+                    }
+
+                    confirm-btn := KitButton {
+                        text: SendReview.confirming ? "Sending…" : "Confirm and send";
+                        // The double-submit guard (decision 4): disabled
+                        // while confirming, after a result, when the VM
+                        // says not-armed or the password is empty.
+                        disabled: !SendReview.confirm-enabled
+                            || SendReview.password == ""
+                            || SendReview.confirming;
+                        clicked => {
+                            SendReview.confirm-pressed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Route 10 (the plain-send review): the sheet fills the whole window —
+/// its bottom-pinned panel carries the title, so there is no outer layout
+/// (a `VerticalLayout` with `alignment: start` would suppress the panel's
+/// stretch, P5-B1-2).
 export component SendReviewScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    sheet := SendReviewSheet {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
-
-        title-t := Text {
-            text: "Review send";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Review send";
-        }
-
-        hint-t := Text {
-            text: "Full fee breakdown · password confirm";
-            color: Theme.muted;
-            font-size: Theme.t-body;
-        }
     }
 }
