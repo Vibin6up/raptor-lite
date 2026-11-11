@@ -1,0 +1,6 @@
+# P5-X1 — two review cleanups: the restart TOCTOU (one-lock stale check +
+# slot write) and xtask's folded build helper
+crates/rl-core/src/core.rs
+crates/rl-core/src/spv.rs
+xtask/src/bench.rs
+.cards/P5-X1.*
