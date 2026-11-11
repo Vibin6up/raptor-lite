@@ -1,0 +1,21 @@
+# P5-A3-2-F2 — send review sheet: fits at 480 px
+# Union of .cards/P5-A3-2.owns and this card's own files (per the card body).
+# This card's own delta: send-review.slint, tests/ui_send_review.rs and this
+# file; the rest ride along because changed_files() diffs against
+# merge-base(main, HEAD) (P5-A3-1/P5-A3-2 sit on this branch, not on main).
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/tests/ui_send_review.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-A3-2.owns
+.cards/P5-A3-1.owns
+crates/rl-gui/src/shots/send.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/uri.rs
+crates/rl-gui/ui/screens/send.slint
+.cards/P5-A3-2-F2.owns

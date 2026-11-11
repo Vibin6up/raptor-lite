@@ -87,6 +87,15 @@ fn run() -> Result<(), String> {
     }
     vm::wire(&app, &app_vm);
 
+    // The send flow (P5-A3-F2 — P5-A3-R N1): the form and the review sheet
+    // wired with the real Core door (`CoreDoor`), so a valid form enables
+    // Next and a Next press reaches Core (the live test drives the same
+    // calls with its teed door). The VMs are bound into the callbacks; this
+    // binding keeps them alive for the run too.
+    let send_door: Arc<dyn vm::send::ReviewDoor> =
+        Arc::new(vm::send::CoreDoor::new(handle.clone()));
+    let _send_vms = vm::wire_send(&app, cfg.network, send_door);
+
     // The latest flush, read by screen cards; updated on the UI thread by
     // the 200 ms drain timer below (the handoff point stays visible here).
     let latest: Arc<Mutex<Option<UiFlush>>> = Arc::new(Mutex::new(None));
