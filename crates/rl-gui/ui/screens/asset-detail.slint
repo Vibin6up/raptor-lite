@@ -1,34 +1,391 @@
-// Asset detail screen (P5-A1-2 router stub; the assets card fills this in).
-//
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/asset_detail.rs.
-
+// Asset detail (P5-A4-1, PLAN §7.2/§6.8): one held asset — its name (a
+// sub-asset arrives ROOT|sub), the amount in its decimals (for unique
+// assets the count + the ID ranges), the metadata status badge and the
+// Send button, which stays DISABLED until the decimals come from a verified
+// source (PLAN §6.8, Fable 041). P5-A4-1b wires the send itself: below the
+// details the form (address + amount in the asset's decimals — or the
+// chosen unique IDs for a unique asset) feeds `Core::draft_asset_send`,
+// which opens the SAME review sheet + confirm path as the send flow.
+// All formatting happens in src/vm/assets.rs (PLAN §7 rule 1: binds only).
 import { Theme } from "../theme.slint";
+import { KitBadge, KitButton, BadgeStatus } from "../components/kit.slint";
+import { KitAddressInput } from "../components/address-input.slint";
+import { KitAmountInput } from "../components/amount-input.slint";
 
+// The view-model global (P5-A4-1): the VM writes the selected asset's view
+// (src/vm/assets.rs, sync_detail_to_global).
+export global AssetDetail {
+    in property<bool> has-asset: false;
+    in property<string> name: "";
+    in property<string> asset-id: "";
+    in property<string> status: "";
+    in property<bool> send-enabled: false;
+    in property<string> amount: "";
+    in property<string> unit: "";
+    in property<string> decimals: "";
+    in property<string> ranges: "";
+
+    // ── the send form (P5-A4-1b): the asset send → the review sheet ──────
+    // User side (two-way with the fields — the VM never writes values back).
+    in-out property<string> address-value: "";
+    in-out property<string> amount-value: "";
+    in-out property<string> unique-value: "";
+    // VM side (pushed by src/vm/assets.rs after every edit / draft outcome).
+    in property<string> address-error: "";
+    in property<string> amount-error: "";
+    in property<string> unique-error: "";
+    // The selected asset is unique: the amount field is replaced by the
+    // unique-ID field.
+    in property<bool> is-unique: false;
+    // The form is complete and valid (the Send button enables on top of the
+    // verified-only `send-enabled`).
+    in property<bool> send-ready: false;
+    // A `draft_asset_send` is in flight (the double-send guard).
+    in property<bool> send-busy: false;
+    // Raw text up to the VM (it owns all validation).
+    callback address-edited(text: string);
+    callback amount-edited(text: string);
+    callback unique-edited(text: string);
+
+    // The Send button (P5-A4-1b): builds the `AssetSendRequest` and fires
+    // `Core::draft_asset_send` (src/vm/assets.rs, wire_asset_send) — the
+    // draft opens the shared review sheet (route 10).
+    callback send-requested;
+
+    // ── the IPFS preview (P5-A4-2, Fable 042) ──────────────────────────
+    // VM-side preview state: "" (hidden), "loading", "off", "consent",
+    // "image", "no-preview" or "failed".
+    in property<string> preview-state: "";
+    // The consent panel's gateway (the configured `ipfs_gateway`).
+    in property<string> preview-gateway: "";
+    // The failed state's text (the `Service` message — too large, not an
+    // image, network errors).
+    in property<string> preview-error: "";
+    // The decoded preview's size in px (0 outside the image state): the
+    // Image caps to the column width, aspect preserved.
+    in property<length> preview-width: 0px;
+    in property<length> preview-height: 0px;
+    // The decoded preview (RGBA8 `SharedPixelBuffer`, cookbook pattern 18 —
+    // a GIF shows its first frame; the decode ran off the Slint thread).
+    in property<image> preview-image;
+    // The consent panel's buttons (src/vm/assets.rs, wire_asset_preview):
+    // "Allow previews" persists `ipfs_previews = on` and fetches; "Not now"
+    // dismisses (no re-pop this session).
+    callback preview-allow;
+    callback preview-not-now;
+    // The "off" state's settings link (navigates to Settings).
+    callback preview-open-settings;
+}
+
+// The screen root (app.slint imports it; the AppVm owns the VM): the
+// selected asset's details, or the empty state when nothing is selected.
 export component AssetDetailScreen inherits Rectangle {
     background: Theme.bg;
-
-    VerticalLayout {
+    Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
+        column := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
 
-        title-t := Text {
-            text: "Asset detail";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Asset detail";
-        }
+            title-t := Text {
+                text: "Asset detail";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Asset detail";
+            }
 
-        hint-t := Text {
-            text: "Asset details · IPFS preview";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+            if !AssetDetail.has-asset:
+            empty-t := Text {
+                text: "No asset selected";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No asset selected";
+            }
+
+            if AssetDetail.has-asset:
+            name-t := Text {
+                text: AssetDetail.name;
+                wrap: word-wrap;
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Asset name";
+            }
+
+            if AssetDetail.has-asset:
+            status-badge := KitBadge {
+                badge-status: AssetDetail.send-enabled ? BadgeStatus.confirmed : BadgeStatus.unverified;
+                label: AssetDetail.status;
+            }
+
+            if AssetDetail.has-asset:
+            id-t := Text {
+                text: AssetDetail.asset-id;
+                // The id is one unbreakable 64-char word: `word-wrap` cannot
+                // break it (it clips mid-glyph at the minimum width) —
+                // char-wrap wraps it instead (the full id stays readable).
+                wrap: char-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset ID";
+            }
+
+            if AssetDetail.has-asset:
+            amount-t := Text {
+                text: AssetDetail.amount;
+                color: Theme.text;
+                font-size: Theme.t-amount;
+                font-weight: 700;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset amount";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.unit != "":
+            unit-t := Text {
+                text: AssetDetail.unit;
+                color: Theme.accent-text;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset unit";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.decimals != "":
+            decimals-t := Text {
+                text: "Decimals: " + AssetDetail.decimals;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset decimals";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.ranges != "":
+            ranges-t := Text {
+                text: "Unique IDs: " + AssetDetail.ranges;
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset unique IDs";
+            }
+
+            if AssetDetail.has-asset && !AssetDetail.send-enabled:
+            warn-t := Text {
+                text: "Metadata unverified — sending disabled.";
+                color: Theme.warning;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Sending disabled";
+            }
+
+            // The IPFS preview (P5-A4-2, Fable 042): below the details, the
+            // selected asset's preview — its five states render here (the
+            // copy is VM-side, the screen binds only). The consent is an
+            // IN-SCREEN panel (the send-review.slint pattern — the software
+            // renderer captures one window per shot, so a PopupWindow would
+            // be invisible in every shot).
+            if AssetDetail.has-asset && AssetDetail.preview-state == "loading":
+            preview-loading-t := Text {
+                text: "Loading preview…";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Loading preview";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "off":
+            preview-off-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                HorizontalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+                    cross-axis-alignment: center;
+
+                    preview-off-t := Text {
+                        text: "Previews are off.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Previews are off";
+                    }
+
+                    preview-settings-b := KitButton {
+                        text: "Open settings";
+                        clicked => {
+                            AssetDetail.preview-open-settings();
+                        }
+                    }
+                }
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "consent":
+            preview-consent-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    preview-consent-title-t := Text {
+                        text: "Load preview?";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Load preview";
+                    }
+
+                    preview-consent-body-t := Text {
+                        text: "Load the preview from " + AssetDetail.preview-gateway
+                            + "? The gateway learns your IP address and which asset you opened.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Preview consent";
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+
+                        preview-allow-b := KitButton {
+                            text: "Allow previews";
+                            clicked => {
+                                AssetDetail.preview-allow();
+                            }
+                        }
+
+                        preview-notnow-b := KitButton {
+                            text: "Not now";
+                            clicked => {
+                                AssetDetail.preview-not-now();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "image":
+            preview-img := Image {
+                source: AssetDetail.preview-image;
+                // Capped to the column width (a decoded buffer can be up to
+                // 2048 px wide); the height follows the aspect ratio.
+                width: AssetDetail.preview-width < parent.width
+                    ? AssetDetail.preview-width
+                    : parent.width;
+                height: AssetDetail.preview-width > 0px
+                    ? AssetDetail.preview-height * (self.width / AssetDetail.preview-width)
+                    : 0px;
+                image-fit: contain;
+                accessible-role: AccessibleRole.image;
+                accessible-label: "Asset preview";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "no-preview":
+            preview-none-t := Text {
+                text: "No preview.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No preview";
+            }
+
+            if AssetDetail.has-asset && AssetDetail.preview-state == "failed":
+            preview-failed-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    preview-failed-t := Text {
+                        text: "Preview failed.";
+                        color: Theme.warning;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Preview failed";
+                    }
+
+                    preview-failed-detail-t := Text {
+                        text: AssetDetail.preview-error;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Preview error";
+                    }
+                }
+            }
+
+            // The send form (P5-A4-1b): only for a VERIFIED asset (the
+            // unverified state shows the warning above, no form).
+            if AssetDetail.has-asset && AssetDetail.send-enabled:
+            addr-f := KitAddressInput {
+                label: "Address";
+                value <=> AssetDetail.address-value;
+                error: AssetDetail.address-error;
+                placeholder: "raptoreum:… or paste";
+                text-edited(t) => {
+                    AssetDetail.address-edited(t);
+                }
+            }
+
+            // Fungible: the amount in the asset's decimals (the unit line
+            // above already names the asset — the label repeats it so the
+            // field stands alone when read by a screen reader).
+            if AssetDetail.has-asset && AssetDetail.send-enabled && !AssetDetail.is-unique:
+            amt-f := KitAmountInput {
+                label: "Amount" + (AssetDetail.unit != "" ? " (" + AssetDetail.unit + ")" : "");
+                value <=> AssetDetail.amount-value;
+                error: AssetDetail.amount-error;
+                placeholder: "0";
+                text-edited(t) => {
+                    AssetDetail.amount-edited(t);
+                }
+            }
+
+            // Unique: the chosen IDs (a single id or `start-end` runs; the
+            // VM expands the ranges for the request, decision 2).
+            if AssetDetail.has-asset && AssetDetail.send-enabled && AssetDetail.is-unique:
+            unique-f := KitAmountInput {
+                label: "Unique IDs";
+                value <=> AssetDetail.unique-value;
+                error: AssetDetail.unique-error;
+                placeholder: "e.g. 5, 7-9";
+                text-edited(t) => {
+                    AssetDetail.unique-edited(t);
+                }
+            }
+
+            if AssetDetail.has-asset:
+            send-b := KitButton {
+                text: "Send";
+                // Verified (PLAN §6.8) AND the form is complete/valid, and
+                // nothing is in flight (the double-send guard, P5-A4-1b).
+                disabled: !AssetDetail.send-enabled || !AssetDetail.send-ready || AssetDetail.send-busy;
+                clicked => {
+                    AssetDetail.send-requested();
+                }
+            }
         }
     }
 }

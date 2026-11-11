@@ -1,0 +1,64 @@
+# P5-A4-1b — Assets: asset send through the review sheet (split from P5-A4-1).
+# Union of P5-A4-1's .owns and P5-A4-1b's (the card body says so).
+#
+# --- P5-A4-1 (verbatim) ---
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/shots/assets.rs
+crates/rl-gui/src/shots/asset_detail.rs
+crates/rl-gui/tests/ui_assets.rs
+.cards/P5-A4-1.owns
+# Disclosed wiring edits outside the card's list (same pattern as P5-B1-4):
+# vm/mod.rs carries the AppVm state (the AssetsVm field, the enter/apply/
+# error paths, open_asset_detail, the VmResult::Assets/AssetsError variants,
+# the sync_all guards and the row-clicked callback in wire()) and
+# hosts.slint re-exports the Assets global + AssetRow struct and the
+# AssetDetail global to Rust (build.rs compiles hosts.slint last — one
+# generated module). app.slint is untouched: it already imports
+# AssetsScreen and AssetDetailScreen (no export line needed there).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+# The P5-A1-2 router stub module is folded into AssetsVm (the card lists one
+# src/vm/assets.rs VM serving both screens): the stub file is deleted.
+crates/rl-gui/src/vm/asset_detail.rs
+#
+# --- P5-A4-1b: disclosed wiring edits outside the card's literal list ---
+# The shared review sheet (P5-A3-2) is REUSED, not copied: the door gains
+# `draft_asset_send`, `ReviewVm` gains the asset context (header title, the
+# asset output rows' unit, the future expander hidden — an asset send can't
+# be a future), `OutputRow` gains its unit cell and cancel returns to the
+# asset detail (route 13) instead of the send form (route 9).
+crates/rl-gui/src/vm/send.rs
+# main.rs calls the asset bootstrap beside wire_send (P5-A3-F2's pattern —
+# Claude 11-11: wire the asset send through the same place).
+crates/rl-gui/src/main.rs
+# The sheet screen renders the unit cell, the asset title and hides the
+# expander for asset drafts.
+crates/rl-gui/ui/screens/send-review.slint
+# The two existing FakeDoor impls gain the new trait method; the OutputRow
+# constructions gain the unit field.
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/ui_send_review.rs
+# The shot fixtures construct OutputRow (the unit field).
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+# Retry notes (deleted before the final commit).
+RETRY-NOTES-P5-A4-1b.md
+# The live-test door implements the trait too (the new method delegates to
+# the wrapped CoreDoor, teed to the drafts channel like draft_send).
+crates/rl-gui/tests/ui_send_live.rs
+# Append-only shared tracking doc: ONE entry added by this card (asset
+# amounts sit on the 10^8 COIN grid; `decimalPoint` bounds input precision)
+# — my rows only.
+docs/spec/ERRATA.md
+# The 480x360 shot caught the asset id clipping mid-glyph at the window
+# edge: `word-wrap` cannot break one unbreakable 64-char word, so the id
+# line uses `char-wrap`. New cookbook pattern 26 (the common-section rule:
+# a pattern the cookbook lacks goes in with its example and test in the
+# same card) — the example component, the barrel, its headless test and
+# the doc section. hosts.slint (above, line 21) re-exports the example.
+crates/rl-gui/ui/cookbook/26-long-text-wrap.slint
+crates/rl-gui/ui/cookbook/all.slint
+crates/rl-gui/tests/ui_cookbook.rs
+docs/slint-cookbook.md

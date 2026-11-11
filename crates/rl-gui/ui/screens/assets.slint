@@ -1,34 +1,191 @@
-// Assets screen (P5-A1-2 router stub; the assets card fills this in).
-//
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/assets.rs.
-
+// Assets (P5-A4-1, PLAN §7.2): the held-asset list — the metadata name
+// (a sub-asset arrives ROOT|sub), the amount in the asset's decimals,
+// the unique-ID ranges ("#0–#99, #150") and the metadata-unverified badge
+// (PLAN §6.8 / Fable 041: sending stays disabled until the decimals come
+// from a verified source). All formatting happens in src/vm/assets.rs
+// (PLAN §7 rule 1: this screen binds only); a row tap selects the asset
+// for the detail screen (route Screen::AssetDetail).
 import { Theme } from "../theme.slint";
+import { KitBadge, BadgeStatus } from "../components/kit.slint";
 
-export component AssetsScreen inherits Rectangle {
-    background: Theme.bg;
+// One held-asset row (the VM formats everything: src/vm/assets.rs) — the
+// metadata name (a sub-asset arrives ROOT|sub) or the short id when
+// unverified, the amount in the asset's decimals (for unique assets the
+// unique count), the ID ranges and the unverified flag (PLAN §6.8).
+export struct AssetRow {
+    asset-id: string,
+    name: string,
+    amount: string,
+    ranges: string,
+    unverified: bool,
+}
 
-    VerticalLayout {
+// The view-model globals (P5-A4-1): the rows the VM writes and the
+// first-sight note (PLAN §7.1).
+export global Assets {
+    in property<[AssetRow]> rows;
+    in property<string> note: "";
+
+    // A row tap (the VM opens the asset detail for this id; the data is
+    // already in the VM — no fetch).
+    callback row-clicked(string);
+}
+
+// One row of the list, rendering an `AssetRow` (futures.slint's LockRow
+// pattern: narrow = title over amount, wide = name + trailing amount on one
+// line).
+component AssetListRow inherits Rectangle {
+    in property<string> asset-id;
+    in property<string> name;
+    in property<string> amount;
+    in property<string> ranges;
+    in property<bool> unverified;
+    in property<length> screen-width: 0px;
+    in property<bool> narrow: screen-width < Theme.s8 * 15 || root.unverified;
+
+    min-width: Theme.s8 * 4;
+    min-height: Theme.s8;
+    horizontal-stretch: 1;
+
+    content := VerticalLayout {
         width: parent.width;
-        height: parent.height;
+        padding: Theme.s3;
+        spacing: Theme.s1;
         alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
+        cross-axis-alignment: stretch;
 
-        title-t := Text {
-            text: "Assets";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Assets";
+        if !root.narrow:
+        // Wide, VERIFIED rows only: name (stretch) + amount on one line.
+        // Unverified rows take the stacked layout below: a KitBadge among
+        // this layout's children kills the title's horizontal-stretch in
+        // 1.18.1 (the P5-B1-2 quirk — the amount would sit mid-row), and
+        // the stack needs no stretch at all.
+        head := HorizontalLayout {
+            spacing: Theme.s3;
+            cross-axis-alignment: center;
+            title-w := Text {
+                text: root.name;
+                wrap: word-wrap;
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                horizontal-stretch: 1;
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.name;
+            }
+            amount-w := Text {
+                text: root.amount;
+                color: Theme.accent-text;
+                font-size: Theme.t-body;
+                font-weight: 600;
+                horizontal-alignment: right;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Asset amount";
+            }
         }
 
-        hint-t := Text {
-            text: "Balances · NFT IDs · IPFS preview · Send asset";
-            color: Theme.muted;
+        if root.narrow:
+        title-n := Text {
+            text: root.name;
+            wrap: word-wrap;
+            color: Theme.text;
             font-size: Theme.t-body;
+            font-weight: 500;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.name;
+        }
+
+        if root.ranges != "":
+        ranges-t := Text {
+            text: root.ranges;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "Unique IDs";
+        }
+
+        // Narrow: the badge stacks under the name (a plain stack needs no
+        // stretch, so the quirk above does not apply here).
+        if root.unverified:
+        verified-badge-n := KitBadge {
+            badge-status: BadgeStatus.unverified;
+            label: "metadata unverified — sending disabled";
+        }
+
+        if root.narrow:
+        amount-n := Text {
+            text: root.amount;
+            color: Theme.accent-text;
+            font-size: Theme.t-body;
+            font-weight: 600;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "Asset amount";
+        }
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Open asset details";
+        clicked => {
+            Assets.row-clicked(root.asset-id);
+        }
+    }
+}
+
+// The screen root (app.slint imports it; the AppVm owns the VM): a title,
+// the first-sight note, the empty state, and one row per held asset.
+export component AssetsScreen inherits Rectangle {
+    background: Theme.bg;
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        column := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+
+            title-t := Text {
+                text: "Assets";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Assets";
+            }
+
+            if Assets.note != "":
+            note-t := Text {
+                text: Assets.note;
+                wrap: word-wrap;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "What an asset is";
+            }
+
+            if Assets.rows.length == 0:
+            empty-t := Text {
+                text: "No assets yet";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No assets yet";
+            }
+
+            for row in Assets.rows:
+            AssetListRow {
+                asset-id: row.asset-id;
+                name: row.name;
+                amount: row.amount;
+                ranges: row.ranges;
+                unverified: row.unverified;
+                screen-width: root.width;
+            }
         }
     }
 }

@@ -355,25 +355,8 @@ fn mark(msg: &str) {
     eprintln!("[{t:.1}] {msg}");
 }
 
-/// Poll the sync phase every 2 s for `secs` and print each change — shows
-/// which startup phases a fresh Core actually runs (and whether it ever
-/// reaches Scanning). Diagnostic for the mid-run wallet gap.
-fn poll_sync_phase(handle: &CoreHandle, label: &str, secs: u64) {
-    let end = Instant::now() + Duration::from_secs(secs);
-    let mut last = String::new();
-    while Instant::now() < end {
-        let line = blocking_snapshot(handle);
-        if line != last {
-            mark(&format!("{label}: {line}"));
-            last = line;
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    mark(&format!("{label}: poll done ({secs}s)"));
-}
-
-/// Wait until the Core's SPV side is steady while the wallet is still empty,
-/// BEFORE the UI onboarding runs. Core's startup sequence reads
+/// Wait until the Core's SPV side is steady (before the UI runs, or — for a
+/// restart core — before funding/watching). Core's startup sequence reads
 /// `wallet.watch()` exactly once; if the wallet file appears while (or just
 /// before) that scan runs, the startup scan scans the fresh wallet — but the
 /// runtime's ledger handle is built before the wallet file exists, so it is
@@ -390,7 +373,7 @@ fn wait_steady_before_ui(handle: &CoreHandle, label: &str) {
     let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
         if blocking_snapshot(handle).contains("sync=SteadyState") {
-            mark(&format!("{label}: steady before UI (wallet still empty)"));
+            mark(&format!("{label}: steady before UI"));
             return;
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -962,7 +945,7 @@ fn phase1(dir: &Path, words_file: Option<&Path>) -> bool {
     handle.stop();
     mark("phase1: core#1 stopped; starting core#2");
     let handle = start_core(dir.to_path_buf(), connect.clone());
-    poll_sync_phase(&handle, "phase1 core#2", 45);
+    wait_steady_before_ui(&handle, "phase1 core#2");
     fund_and_watch(&handle, FUND_CREATE_RTM);
     handle.stop();
     if let Some(f) = words_file {
@@ -1003,7 +986,10 @@ fn phase2(dir: &Path, words_file: Option<&Path>) -> bool {
     mark("phase2: core#1 stopped; starting core#2");
     let handle = start_core(dir.to_path_buf(), connect.clone());
     probe_settings(dir, "phase2 post-core2-start");
-    poll_sync_phase(&handle, "phase2 core#2", 60);
+    // The restart-core startup scan resumes from the persisted
+    // `scanned_height`: a short catch-up sync. Wait for the real condition
+    // (steady state) instead of a fixed-duration poll — P5-A3-F1 decision 6.
+    wait_steady_before_ui(&handle, "phase2 core#2");
     probe_settings(dir, "phase2 post-steady");
     watch_balance(&handle, FUND_CREATE_RTM);
     handle.stop();

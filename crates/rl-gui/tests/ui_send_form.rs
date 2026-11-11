@@ -21,7 +21,8 @@
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::api::{
-    CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount, SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount,
+    SendRequest,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::{
@@ -404,6 +405,7 @@ fn next_fires_only_when_enabled() {
 #[derive(Default)]
 struct FakeDoor {
     draft_reqs: Mutex<Vec<SendRequest>>,
+    asset_reqs: Mutex<Vec<AssetSendRequest>>,
 }
 
 impl FakeDoor {
@@ -419,6 +421,14 @@ impl ReviewDoor for FakeDoor {
         _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     ) {
         self.draft_reqs.lock().unwrap().push(req);
+    }
+
+    fn draft_asset_send(
+        &self,
+        _req: AssetSendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.asset_reqs.lock().unwrap().push(_req);
     }
 
     fn confirm(
@@ -541,7 +551,7 @@ fn production_wiring_reaches_the_review_sheet() {
     // one wire_send call — the same calls the running app makes.
     let fake = Arc::new(FakeDoor::default());
     let door: Arc<dyn ReviewDoor> = fake.clone();
-    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door);
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door, None);
 
     // The spendable balance arrives out of band (the Core snapshot):
     // pushed through the same `sync` the UI thread runs.

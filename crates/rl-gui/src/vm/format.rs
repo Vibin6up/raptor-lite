@@ -282,22 +282,26 @@ pub fn countdown(lock: &FutureLock, tip_height: Option<u32>, now: i64) -> String
         (Some(b), Some(s)) => {
             if s.div_euclid(120) < b {
                 humanize_secs(s)
-            } else if b == 0 {
-                "in 0 blocks".to_owned()
             } else {
-                format!("in {b} blocks")
+                format!("in {}", blocks_word(b))
             }
         }
-        (Some(b), None) => {
-            if b == 0 {
-                "in 0 blocks".to_owned()
-            } else {
-                format!("in {b} blocks")
-            }
-        }
+        (Some(b), None) => format!("in {}", blocks_word(b)),
         (None, Some(s)) => humanize_secs(s),
         (None, None) if time_waiting => "waiting for confirmation time".to_owned(),
         (None, None) => "Locked".to_owned(),
+    }
+}
+
+/// The plural block unit (P5-A3-F1 decision 5): `"1 block"` / `"N blocks"` —
+/// the one helper the countdown and the unlock rule share (both used to
+/// format their own count and say `"1 blocks"`).
+#[must_use]
+pub fn blocks_word(n: i64) -> String {
+    if n == 1 {
+        "1 block".to_owned()
+    } else {
+        format!("{n} blocks")
     }
 }
 
