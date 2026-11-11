@@ -325,6 +325,20 @@ impl fmt::Debug for VmResult {
                 nets.len()
             ),
             Self::FuturesError => f.write_str("FuturesError"),
+            Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
+            Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
+            Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
+            Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
+            Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
+            Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
+            Self::TxLabel {
+                address,
+                label,
+                result,
+            } => write!(
+                f,
+                "TxLabel {{ address: {address:?}, label: {label:?}, result: {result:?} }}"
+            ),
         }
     }
 }
@@ -1671,6 +1685,23 @@ impl AppVm {
         );
     }
 
+    /// An amount field change (P5-B2-1b decision 2): the VM stores the raw
+    /// text, re-validates it against the send form's RTM rules and re-encodes
+    /// the QR — the `raptoreum:` URI while a valid amount stands, the bare
+    /// address when the field clears (or the amount is invalid; the error
+    /// line explains why).
+    pub fn on_receive_amount_edited(&mut self, text: String) {
+        self.receive.set_amount(&text);
+        self.sync_receive();
+    }
+
+    /// A label field commit (KitField reports on Enter — the send screen's
+    /// pattern): the VM folds it into the URI the same way the amount is.
+    pub fn on_receive_label_edited(&mut self, text: String) {
+        self.receive.set_label(&text);
+        self.sync_receive();
+    }
+
     /// Issue the `receive_address` fetch on the command thread; the result
     /// lands through [`VmResult::Receive`]. A `None` handle (node-less UI
     /// tests) issues nothing — those tests seed the state through
@@ -2417,7 +2448,8 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     });
     // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
     // (pattern 25, outcome → toast) and "New address" asks Core for the next
-    // unused one.
+    // unused one. The amount / label fields (P5-B2-1b) report their text —
+    // the VM builds the `raptoreum:` URI and re-encodes the QR.
     let v = vm.clone();
     app.global::<ReceiveGlobal>().on_copy_requested(move || {
         with_vm(&v, |vm| vm.copy_address());
@@ -2427,6 +2459,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_new_address_requested(move || {
             with_vm(&v, |vm| vm.new_address());
         });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_amount_edited(move |t| {
+        with_vm(&v, |vm| vm.on_receive_amount_edited(t.to_string()));
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_label_edited(move |t| {
+        with_vm(&v, |vm| vm.on_receive_label_edited(t.to_string()));
+    });
     // Address book (P5-B2-2): the Add button, the form fields (typed text
     // is mirrored into the VM — it never reaches Core until Save), Save /
     // Cancel and the per-row Edit / Delete / Send (pick-for-Send) all land

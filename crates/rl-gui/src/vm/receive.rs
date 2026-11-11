@@ -5,9 +5,10 @@
 //! Pure state — no Slint platform: the screen binds the `Receive` global
 //! (`ui/screens/receive.slint`) and [`sync_to_global`] writes it. The address
 //! display form uses the wallet chain's Params ([`super::tx_detail::params_for`]
-//! — the same helper the tx detail screen uses); the QR payload is the address
-//! string itself (P5-B2-1b switches it to the `raptoreum:` URI from
-//! `src/vm/uri.rs`).
+//! — the same helper the tx detail screen uses). The QR payload is the address
+//! string itself; an amount request (P5-B2-1b) switches it to a `raptoreum:`
+//! URI built by `src/vm/send::uri` (the label joins when it stands — see
+//! [`ReceiveVm::qr_payload`]).
 //!
 //! Data flow (PLAN §4.5): `Core::receive_address` runs on the command thread
 //! through [`crate::core_handle::CoreHandle`]; the QR symbol is encoded in the
@@ -30,6 +31,7 @@ use crate::clipboard::{Clipboard, ClipboardError};
 use crate::{App, Receive as ReceiveGlobal};
 
 use super::router::Screen;
+use super::send::parse_rtm_to_sats;
 use super::tx_detail::params_for;
 
 /// One `receive_address` result plus its QR symbol (P5-B0-5: encoded off the
@@ -52,12 +54,22 @@ pub struct ReceiveVm {
     /// The current unused address (None until the first `receive_address`
     /// lands; an error keeps the previous one).
     address: Option<Address>,
-    /// The QR symbol of the current address string (None until the first one
+    /// The QR symbol of the current payload (None until the first one
     /// encodes; a QR failure keeps the previous symbol).
     qr: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    /// The payload the current QR symbol encodes ("" = none) — a re-encode
+    /// only happens when it changes (P5-B2-1b).
+    qr_payload: String,
     /// True while a `receive_address` call is in flight (the "New address"
     /// button stays disabled — cookbook pattern 24).
     in_flight: bool,
+    /// The amount field text (raw, as typed; "" = no request).
+    amount: String,
+    /// The label field text (raw, as typed; "" = none).
+    label: String,
+    /// The amount validation line ("" = the text is empty or a valid
+    /// non-zero RTM decimal — the field's error line, the send form's rules).
+    amount_error: String,
 }
 
 impl Default for ReceiveVm {
@@ -67,7 +79,11 @@ impl Default for ReceiveVm {
             network: Chain::Mainnet,
             address: None,
             qr: None,
+            qr_payload: String::new(),
             in_flight: false,
+            amount: String::new(),
+            label: String::new(),
+            amount_error: String::new(),
         }
     }
 }
@@ -107,14 +123,17 @@ impl ReceiveVm {
 
     /// Apply one `receive_address` outcome — exactly what the command thread
     /// delivers (Ok: the address + its symbol; Err: the previous state stays,
-    /// the app VM toasts).
+    /// the app VM toasts). The symbol follows the CURRENT payload (P5-B2-1b):
+    /// the command-thread buffer when an amount/label does not stand (it is
+    /// the bare-address encode, P5-B0-5), a fresh encode otherwise.
     pub fn apply_receive(&mut self, res: Result<ReceiveData, CoreError>) {
         self.in_flight = false;
         if let Ok(data) = res {
-            // The symbol first, then the address: a QR failure keeps BOTH
-            // previous values (they always belong to one address).
-            self.qr = Some(data.qr);
+            // The address first, then the symbol: a failed re-encode keeps
+            // the previous symbol (the P5-B2-1 rule).
+            let bare = data.address.display(params_for(self.network));
             self.address = Some(data.address);
+            self.rebuild_qr(Some((data.qr, bare)));
         }
     }
 
@@ -146,6 +165,102 @@ impl ReceiveVm {
         self.in_flight
     }
 
+    /// The amount field text (raw, as typed — the field mirrors it back).
+    #[must_use]
+    pub fn amount_text(&self) -> &str {
+        &self.amount
+    }
+
+    /// The label field text (raw, as typed — the field mirrors it back).
+    #[must_use]
+    pub fn label_text(&self) -> &str {
+        &self.label
+    }
+
+    /// The amount validation line ("" = the text is empty or a valid
+    /// non-zero RTM decimal — the field's error line).
+    #[must_use]
+    pub fn amount_error(&self) -> &str {
+        &self.amount_error
+    }
+
+    /// An amount field change (P5-B2-1b decision 2): the raw text is stored
+    /// and re-validated against the send form's RTM rules; the QR follows —
+    /// a valid amount switches the payload to the `raptoreum:` URI, an empty
+    /// or invalid one keeps the bare address (the QR never encodes a
+    /// malformed URI; the error line explains why).
+    pub fn set_amount(&mut self, text: &str) {
+        self.amount = text.to_owned();
+        let t = text.trim();
+        self.amount_error = match parse_rtm_to_sats(t) {
+            Ok(0) => "The amount must be more than zero".to_owned(),
+            Ok(_) => String::new(),
+            Err(e) => e,
+        };
+        self.rebuild_qr(None);
+    }
+
+    /// A label field commit (KitField reports on Enter — the send screen's
+    /// pattern): the raw text is stored and folded into the URI the same way
+    /// the amount is.
+    pub fn set_label(&mut self, text: &str) {
+        self.label = text.to_owned();
+        self.rebuild_qr(None);
+    }
+
+    /// The QR payload for the current state (decision 2): the bare address
+    /// string, or — while a VALID amount stands — the `raptoreum:` URI built
+    /// by `send::uri::build` with the optional label ("" = no address).
+    #[must_use]
+    pub fn qr_payload(&self) -> String {
+        let addr = self.address_text();
+        let amt = self.amount.trim();
+        if addr.is_empty() || amt.is_empty() {
+            return addr;
+        }
+        // An invalid amount never reaches the QR (the error line says why) —
+        // the symbol stays on the bare address.
+        if !Self::amount_ok(amt) {
+            return addr;
+        }
+        let lab = self.label.trim();
+        super::send::uri::build(&addr, Some(amt), (!lab.is_empty()).then_some(lab)).unwrap_or(addr)
+    }
+
+    /// The form's RTM amount rule (the CLI's `parse_asset_amount`, via
+    /// `send::parse_rtm_to_sats`) plus > 0 (a zero request is meaningless —
+    /// the same rule `send::uri::parse` enforces on an incoming URI).
+    fn amount_ok(amt: &str) -> bool {
+        matches!(parse_rtm_to_sats(amt), Ok(s) if s > 0)
+    }
+
+    /// Re-encode the QR symbol when its payload changed (P5-B2-1b): the
+    /// command-thread buffer is reused when it already encodes the new
+    /// payload (`apply_receive` hands it over with its payload — the P5-B0-5
+    /// off-thread encode); otherwise the symbol is encoded HERE (a small,
+    /// cheap encode — the URI only changes while the user types). A failed
+    /// encode keeps the previous symbol (the P5-B2-1 rule).
+    fn rebuild_qr(&mut self, fresh: Option<(SharedPixelBuffer<Rgba8Pixel>, String)>) {
+        let payload = self.qr_payload();
+        if payload.is_empty() {
+            self.qr = None;
+            self.qr_payload.clear();
+            return;
+        }
+        if payload == self.qr_payload {
+            return; // the symbol already encodes this payload
+        }
+        let buf = match fresh {
+            Some((b, encodes)) if encodes == payload => b,
+            _ => match crate::qr::qr_to_pixels(&payload) {
+                Ok(b) => b,
+                Err(_) => return, // a failed encode keeps the previous symbol
+            },
+        };
+        self.qr = Some(buf);
+        self.qr_payload = payload;
+    }
+
     /// The current QR symbol (None until the first address encodes one).
     #[must_use]
     pub fn qr_buffer(&self) -> Option<&SharedPixelBuffer<Rgba8Pixel>> {
@@ -165,11 +280,12 @@ impl ReceiveVm {
     }
 }
 
-/// Write the `Receive` global from the view model (P5-B2-1): the address
-/// line, the QR symbol (the Slint `Image` is built HERE on the UI thread —
-/// 1.18.1's `Image` is !Send, so only the buffer crosses the command thread;
-/// the buffer is Arc-backed, so the clone is cheap), the hint and the busy
-/// flag.
+/// Write the `Receive` global from the view model (P5-B2-1 + P5-B2-1b):
+/// the address line, the QR symbol (the Slint `Image` is built HERE on the
+/// UI thread — 1.18.1's `Image` is !Send, so only the buffer crosses the
+/// command thread; the buffer is Arc-backed, so the clone is cheap), the
+/// amount-request fields (the texts two-way bind to the screen's fields;
+/// the validation line is the VM's), the hint and the busy flag.
 pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     let g = app.global::<ReceiveGlobal>();
     g.set_address_text(vm.address_text().into());
@@ -177,6 +293,9 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
         Some(buf) => slint::Image::from_rgba8(buf.clone()),
         None => slint::Image::default(),
     });
+    g.set_amount_value(vm.amount_text().into());
+    g.set_amount_error(vm.amount_error().into());
+    g.set_label_value(vm.label_text().into());
     g.set_hint(vm.hint().into());
     g.set_busy(vm.in_flight);
 }
@@ -266,5 +385,122 @@ mod tests {
             vm.qr_buffer().is_some(),
             "the old symbol survives a failed fetch"
         );
+    }
+
+    #[test]
+    fn an_amount_switches_the_qr_payload_to_the_uri_and_clearing_restores() {
+        let mut vm = ReceiveVm::new();
+        let addr = sample_address(3);
+        let text = addr.display(params_for(Chain::Regtest));
+        vm.apply_receive(Ok(ReceiveData {
+            address: addr,
+            qr: crate::qr::qr_to_pixels(&text).expect("qr encodes"),
+        }));
+        assert_eq!(vm.qr_payload(), text, "no amount: the bare address");
+
+        // An amount request: the payload becomes the raptoreum: URI (the
+        // P5-B2-1b decision 2 — built by src/vm/send::uri).
+        vm.set_amount("2.5");
+        assert_eq!(vm.amount_error(), "", "2.5 is a valid RTM decimal");
+        assert_eq!(
+            vm.qr_payload(),
+            crate::vm::send::uri::build(&text, Some("2.5"), None).expect("uri builds")
+        );
+
+        // The optional label joins the URI (build percent-encodes it).
+        vm.set_label("Acme <Co>");
+        assert_eq!(
+            vm.qr_payload(),
+            crate::vm::send::uri::build(&text, Some("2.5"), Some("Acme <Co>")).expect("uri builds")
+        );
+
+        // Clearing the amount restores the bare address (the label stays in
+        // the field, but a URI needs an amount).
+        vm.set_amount("");
+        assert_eq!(vm.qr_payload(), text, "no amount: back to the address");
+
+        // A label alone never makes a URI.
+        vm.set_label("");
+        assert_eq!(vm.qr_payload(), text);
+    }
+
+    #[test]
+    fn an_invalid_amount_keeps_the_qr_on_the_address_and_sets_the_error_line() {
+        let mut vm = ReceiveVm::new();
+        let addr = sample_address(4);
+        let text = addr.display(params_for(Chain::Regtest));
+        vm.apply_receive(Ok(ReceiveData {
+            address: addr,
+            qr: crate::qr::qr_to_pixels(&text).expect("qr encodes"),
+        }));
+
+        for bad in ["abc", "1.2.3", "0", "1.000000001"] {
+            vm.set_amount(bad);
+            assert!(
+                !vm.amount_error().is_empty(),
+                "{bad} is rejected: {}",
+                vm.amount_error()
+            );
+            assert_eq!(
+                vm.qr_payload(),
+                text,
+                "{bad}: the QR never encodes a malformed URI"
+            );
+        }
+
+        // Back to a valid amount clears the error and restores the URI.
+        vm.set_amount("1");
+        assert_eq!(vm.amount_error(), "");
+        assert_eq!(
+            vm.qr_payload(),
+            crate::vm::send::uri::build(&text, Some("1"), None).expect("uri builds")
+        );
+    }
+
+    #[test]
+    fn a_new_address_keeps_the_amount_request() {
+        let mut vm = ReceiveVm::new();
+        let first = sample_address(5);
+        let first_text = first.display(params_for(Chain::Regtest));
+        vm.apply_receive(Ok(ReceiveData {
+            address: first,
+            qr: crate::qr::qr_to_pixels(&first_text).expect("qr encodes"),
+        }));
+        vm.set_amount("5");
+        assert_eq!(
+            vm.qr_payload(),
+            crate::vm::send::uri::build(&first_text, Some("5"), None).expect("uri builds")
+        );
+
+        // The next address lands with the request still standing: the URI
+        // moves to the new address (a fresh encode replaces the symbol).
+        let second = sample_address(6);
+        let second_text = second.display(params_for(Chain::Regtest));
+        vm.apply_receive(Ok(ReceiveData {
+            address: second,
+            qr: crate::qr::qr_to_pixels(&second_text).expect("qr encodes"),
+        }));
+        assert_eq!(vm.address_text(), second_text);
+        assert_eq!(
+            vm.qr_payload(),
+            crate::vm::send::uri::build(&second_text, Some("5"), None).expect("uri builds")
+        );
+        assert!(vm.qr_buffer().is_some(), "the symbol re-encoded");
+    }
+
+    #[test]
+    fn without_an_address_the_payload_is_empty_and_the_qr_never_encodes() {
+        let vm = ReceiveVm::new();
+        assert_eq!(vm.qr_payload(), "");
+        assert!(vm.qr_buffer().is_none());
+        // Typing before an address lands: still no payload (no URI can be
+        // built for an address that does not exist).
+        let mut vm = vm;
+        vm.set_amount("3");
+        assert_eq!(vm.qr_payload(), "");
+        assert!(vm.qr_buffer().is_none());
+        vm.set_label("x");
+        assert_eq!(vm.qr_payload(), "");
+        assert!(vm.qr_buffer().is_none());
     }
 }

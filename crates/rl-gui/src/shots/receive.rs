@@ -2,19 +2,21 @@
 //!
 //! Renders the real receive screen through the app shell: a fresh `App`, the
 //! theme applied, the router global forced to `Screen::Receive` with the
-//! `Receive` global populated (a sample address and its QR symbol, in the VM
-//! shape — `src/vm/receive.rs`'s `sync_to_global` writes the same properties
-//! from a `Core::receive_address` result), then the same draw procedure as
-//! the other screen shots. The registry (`mod.rs`) and the tool
-//! (`ui_shots.rs`) stay stable; the screen card edits only this file.
+//! `Receive` global populated in the VM shape — a sample address, its QR
+//! symbol, and (P5-B2-1b decision 4) an AMOUNT REQUEST: the QR encodes the
+//! `raptoreum:` URI the view-model builds (`src/vm/send::uri` — amount +
+//! optional label), so the shot shows the symbol at its URI density while
+//! the fields show the request. Then the same draw procedure as the other
+//! screen shots. The registry (`mod.rs`) and the tool (`ui_shots.rs`) stay
+//! stable; the screen card edits only this file.
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::{ComponentHandle, SharedString};
 use std::rc::Rc;
 
-/// Populate the `Receive` global with a sample address and its QR symbol
-/// (the VM shape: the display string + a `SharedPixelBuffer` encoded off the
-/// UI thread by `src/qr.rs`).
+/// Populate the `Receive` global with a sample address, its QR symbol and an
+/// amount request (the VM shape: `sync_to_global` writes the same properties
+/// from a `Core::receive_address` result + the field texts).
 fn sample_receive(app: &rl_gui::App) -> Result<(), super::ShotError> {
     // A mainnet bech32 address (the frozen HRP placeholder `rtm` — ADR-0004;
     // No-SegWit keeps it dormant on Core, but it is the frozen display form
@@ -24,10 +26,18 @@ fn sample_receive(app: &rl_gui::App) -> Result<(), super::ShotError> {
         program: [0u8; 20].to_vec(),
     };
     let text = addr.display(&rl_core::Params::MAINNET);
-    let qr = rl_gui::qr::qr_to_pixels(&text)?;
+    // Decision 4: the shot shows an amount request — the QR encodes the URI
+    // the VM builds (a longer payload → a denser symbol at the same fixed
+    // size; the quiet zone keeps it scannable in both themes).
+    let amount = "2.5";
+    let label = "Coffee";
+    let uri = rl_gui::vm::send::uri::build(&text, Some(amount), Some(label))?;
+    let qr = rl_gui::qr::qr_to_pixels(&uri)?;
     let g = app.global::<rl_gui::Receive>();
     g.set_address_text(SharedString::from(text));
     g.set_qr(slint::Image::from_rgba8(qr));
+    g.set_amount_value(SharedString::from(amount));
+    g.set_label_value(SharedString::from(label));
     Ok(())
 }
 

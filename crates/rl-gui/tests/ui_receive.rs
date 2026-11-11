@@ -240,3 +240,129 @@ fn a_failed_fetch_keeps_the_previous_address_and_toasts() {
         "Failed to get a receive address"
     );
 }
+
+#[test]
+fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_address() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    let program = [0u8; 20];
+    let data = data_for(&program);
+    let address_text = data.address.display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(data));
+
+    // Baseline: the QR encodes the bare address (the P5-B2-1 behaviour).
+    let bare_qr = qr_to_pixels(&address_text).expect("the address encodes a QR symbol");
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(bare_qr.as_slice().to_vec()),
+        "before any request the QR is the bare address"
+    );
+
+    // An amount request (P5-B2-1b decision 3): the QR payload becomes the
+    // raptoreum: URI — built by src/vm/send::uri, validated by the VM.
+    vm.lock()
+        .expect("vm lock")
+        .on_receive_amount_edited("5".to_string());
+    let uri = rl_gui::vm::send::uri::build(&address_text, Some("5"), None).expect("the uri builds");
+    let uri_qr = qr_to_pixels(&uri).expect("the uri encodes a QR symbol");
+    assert_eq!(
+        receive().get_amount_value().as_str(),
+        "5",
+        "the field mirrors the typed text"
+    );
+    assert_eq!(
+        receive().get_amount_error().as_str(),
+        "",
+        "5 is a valid RTM decimal"
+    );
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(uri_qr.as_slice().to_vec()),
+        "the QR now encodes the URI"
+    );
+
+    // The optional label joins the URI (committed on Enter — KitField's
+    // contract, driven here the way the screen's wiring would).
+    vm.lock()
+        .expect("vm lock")
+        .on_receive_label_edited("Acme".to_string());
+    let uri_labeled = rl_gui::vm::send::uri::build(&address_text, Some("5"), Some("Acme"))
+        .expect("the uri builds");
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(
+            qr_to_pixels(&uri_labeled)
+                .expect("the uri encodes")
+                .as_slice()
+                .to_vec()
+        ),
+        "the label joins the URI"
+    );
+
+    // Clearing the amount restores the bare-address QR (the label stays in
+    // the field, but a URI needs an amount).
+    vm.lock()
+        .expect("vm lock")
+        .on_receive_amount_edited(String::new());
+    assert_eq!(
+        receive().get_label_value().as_str(),
+        "Acme",
+        "the label field keeps its text"
+    );
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(bare_qr.as_slice().to_vec()),
+        "the QR is back on the bare address"
+    );
+}
+
+#[test]
+fn an_invalid_amount_keeps_the_bare_address_qr_with_an_error_line_and_no_toast() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    let program = [0u8; 20];
+    let data = data_for(&program);
+    let address_text = data.address.display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(data));
+    let bare_qr = qr_to_pixels(&address_text).expect("the address encodes a QR symbol");
+
+    // A malformed amount (the send form's RTM rules, owned by the VM): the
+    // error line shows, the QR NEVER switches to a URI, and a field error is
+    // not a toast.
+    vm.lock()
+        .expect("vm lock")
+        .on_receive_amount_edited("1.2.3".to_string());
+    assert_eq!(
+        receive().get_amount_error().as_str(),
+        "'1.2.3' is not a plain decimal number",
+        "the validation line comes from the VM"
+    );
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(bare_qr.as_slice().to_vec()),
+        "the QR stays on the bare address"
+    );
+    assert!(
+        !app.get_toast_visible(),
+        "a field-level error is not a toast"
+    );
+
+    // A zero amount is rejected too (the same rule the URI parser enforces).
+    vm.lock()
+        .expect("vm lock")
+        .on_receive_amount_edited("0".to_string());
+    assert_eq!(
+        receive().get_amount_error().as_str(),
+        "The amount must be more than zero",
+        "zero is rejected"
+    );
+    assert_eq!(
+        receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(bare_qr.as_slice().to_vec()),
+        "still the bare address"
+    );
+}
