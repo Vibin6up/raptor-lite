@@ -1208,11 +1208,12 @@ impl Core {
     /// for every held asset, so an asset this wallet RECEIVED gets a
     /// preview too (per spec 06 the ledger holds the creating tx only for
     /// assets this wallet created, which made the old ledger decode fail
-    /// for any received asset). Only a `Verified` row counts — a CID from
-    /// unverified (or missing) metadata is never fetched. A verified row
-    /// whose hash is empty (regtest NewAssets carry none) returns `""`:
-    /// the existing `NotACid` path in [`Core::asset_preview`], no new
-    /// error.
+    /// for any received asset). Only a `Verified` row yields a hash: an
+    /// unverified (or missing) row returns `""` — the SAME no-preview route
+    /// as a verified row whose hash is empty (regtest NewAssets carry
+    /// none), i.e. the existing `NotACid` path in [`Core::asset_preview`],
+    /// no new error (P5-A4-F2: the earlier `Other` error mapped to the GUI
+    /// "Preview failed." card instead of the calm "No preview.").
     fn asset_reference_hash(&self, asset_id: &str) -> Result<String, CoreError> {
         let _ = Txid::from_display_hex(asset_id)
             .map_err(|e| CoreError::Other(format!("not a txid: {e}")))?;
@@ -1224,11 +1225,12 @@ impl Core {
                 Some(meta) if meta.source == crate::asset_meta::MetaSource::Verified => {
                     Ok(meta.reference_hash.unwrap_or_default())
                 }
-                // No row at all, or a rung weaker than proven: the
-                // existing no-preview path (no new CoreError variant).
-                _ => Err(CoreError::Other(format!(
-                    "no verified asset metadata for {asset_id}"
-                ))),
+                // No row at all, or a rung weaker than proven: `""` takes
+                // the same `NotACid` → no-preview route as a verified row
+                // without a hash (P5-A4-F2: the old `Other` error mapped
+                // to "Preview failed." for a freshly received asset; no
+                // new CoreError variant).
+                _ => Ok(String::new()),
             }
         })
     }
@@ -1852,8 +1854,10 @@ mod tests {
         #[tokio::test]
         async fn preview_unverified_metadata_gives_no_preview_and_fetches_nothing() {
             // Previews ON + gateway pointed at the mock: a CID carried by
-            // an UNVERIFIED row must not be fetched — the existing
-            // no-preview path, no new error variant.
+            // an UNVERIFIED row must not be fetched — the row yields `""`,
+            // the same `NotACid` → no-preview route as the empty-hash
+            // verified row (P5-A4-F2: the old `Other` error mapped to the
+            // GUI "Preview failed." card).
             let mock = mock_server(vec![(
                 format!("/{CARD_CID}"),
                 200,
@@ -1867,11 +1871,33 @@ mod tests {
                 .asset_preview(&asset_id)
                 .await
                 .expect_err("an unverified row must give no preview");
-            assert!(matches!(&e, CoreError::Other(_)), "unexpected error: {e:?}");
+            assert!(
+                matches!(&e, CoreError::NotACid(h) if h.is_empty()),
+                "an unverified row yields the empty hash, never a fetch: {e:?}"
+            );
             assert_eq!(
                 mock.hits(&format!("/{CARD_CID}")),
                 0,
                 "a CID from unverified metadata is never fetched"
+            );
+            core.shutdown().await;
+        }
+
+        /// P5-A4-F2: NO row at all (a freshly received asset whose resolver
+        /// has cached nothing): the same `""` → `NotACid` route.
+        #[tokio::test]
+        async fn preview_missing_metadata_gives_no_preview() {
+            let mock = mock_server(Vec::new());
+            let dir = fresh_dir("metamissing");
+            let (core, _addr) = test_core(&dir, endpoints(&mock)).await;
+            let id = format!("dead{}", "0".repeat(60));
+            let e = core
+                .asset_preview(&id)
+                .await
+                .expect_err("a missing row must give no preview");
+            assert!(
+                matches!(&e, CoreError::NotACid(h) if h.is_empty()),
+                "a missing row yields the empty hash: {e:?}"
             );
             core.shutdown().await;
         }
