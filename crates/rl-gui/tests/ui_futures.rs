@@ -223,9 +223,9 @@ fn countdown_changes_when_tip_advances() {
     vm.lock().expect("vm lock").handle_flush(&tip_flush(106));
     assert_eq!(section(&app, false)[0].2, "in 4 blocks");
 
-    // …and again.
+    // …and again (the singular form — P5-A3-F1 decision 5).
     vm.lock().expect("vm lock").handle_flush(&tip_flush(109));
-    assert_eq!(section(&app, false)[0].2, "in 1 blocks");
+    assert_eq!(section(&app, false)[0].2, "in 1 block");
 }
 
 // ── 5. the incoming/outgoing split (creating-tx net decides) ───────────────

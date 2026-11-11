@@ -3371,7 +3371,7 @@ impl SpvRuntime {
                 if reorg {
                     self.reorg_fork = Some(fork_height);
                     self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
-                    self.emit_rolled(&rolled);
+                    self.emit_rolled(&rolled, &|_| true);
                 }
                 // Fable F18: snapshot the (possibly new) stored chain's
                 // tip ancestry for the next tip's ancestry walk.
@@ -3398,7 +3398,7 @@ impl SpvRuntime {
                     self.tip.height = fork_height;
                 }
                 self.apply_ledger(&LedgerEvent::Reorg { fork_height })?;
-                self.emit_rolled(&rolled);
+                self.emit_rolled(&rolled, &|_| true);
             }
             SpvEvent::ScanTx {
                 tx,
@@ -3606,7 +3606,11 @@ impl SpvRuntime {
     /// plus `TxChanged` for the single-txid events — read *after* the
     /// apply so the payload carries the new state. `Tip`/`Reorg` carry no
     /// per-tx summary (the reorg path emits one per rolled-back tx in
-    /// `on_event`).
+    /// `on_event`). P5-A3-F1: a `Tip` apply FLIPS Confirmed rows to Final
+    /// (depth 6 + PoW coverage), so — mirroring the reorg path — the rows
+    /// are enumerated *before* the apply and a `TxChanged` is emitted after
+    /// it, only for the rows whose status actually changed (no per-block
+    /// event per unchanged row, none at all when nothing flips).
     fn apply_ledger(&mut self, ev: &LedgerEvent) -> Result<(), CoreError> {
         let txid = match ev {
             LedgerEvent::SeenUnconfirmed { tx, .. }
@@ -3619,6 +3623,14 @@ impl SpvRuntime {
         };
         let Some(l) = &mut self.ledger else {
             return Ok(());
+        };
+        // P5-A3-F1: the rows this Tip may flip, read BEFORE the apply —
+        // afterwards a flipped row reads Final and the flip is invisible
+        // (same reason the reorg captures `rolled_back_txids` pre-apply).
+        let tip_flips = if matches!(ev, LedgerEvent::Tip { .. }) {
+            Some(crate::queries::confirmed_txids(l)?)
+        } else {
+            None
         };
         l.apply(ev).map_err(map_ledger)?;
         // The mutable borrow above ends at `l.apply` (NLL), so the reads below
@@ -3651,6 +3663,13 @@ impl SpvRuntime {
                     Event::Warning(CoreWarning::Message(format!("event summary read: {e}"))),
                 ),
             }
+        }
+        // P5-A3-F1: the rows this tip flipped — read *after* the apply (the
+        // summary carries the new state), emitted only for rows whose status
+        // actually changed; `emit_rolled`'s loop, filtered. No event when
+        // nothing flips.
+        if let Some(ids) = tip_flips {
+            self.emit_rolled(&ids, &|s| s.status != crate::api::TxStatus::Confirmed);
         }
         Ok(())
     }
@@ -3711,19 +3730,26 @@ impl SpvRuntime {
         crate::queries::rolled_back_txids(l, fork_height)
     }
 
-    /// Emit a [`crate::api::TxSummary`] per rolled-back txid, read *after* the ledger
-    /// apply rewrote the rows (height cleared, status Pending →
-    /// `Unconfirmed`). A summary read failure is surfaced as a
-    /// `Warning`, never dropped.
-    fn emit_rolled(&self, ids: &[Txid]) {
+    /// Emit a [`crate::api::TxSummary`] per txid, read *after* the ledger
+    /// apply rewrote the rows. `keep` selects which summaries are emitted:
+    /// the reorg path keeps every rolled-back row (height cleared, status
+    /// Pending → `Unconfirmed`); the Tip path (P5-A3-F1) keeps only rows
+    /// whose status actually changed (e.g. Confirmed → Final), so a tip that
+    /// flips nothing emits no `TxChanged`. A summary read failure is
+    /// surfaced as a `Warning`, never dropped.
+    fn emit_rolled(&self, ids: &[Txid], keep: &dyn Fn(&crate::api::TxSummary) -> bool) {
         let Some(l) = self.ledger.as_ref() else {
             return;
         };
         for id in ids {
             match crate::queries::summary_for(l, id) {
-                Ok(s) => self.emit(Event::TxChanged(s)),
+                Ok(s) => {
+                    if keep(&s) {
+                        self.emit(Event::TxChanged(s));
+                    }
+                }
                 Err(e) => self.emit(Event::Warning(CoreWarning::Message(format!(
-                    "reorg summary read: {e}"
+                    "event summary read: {e}"
                 )))),
             }
         }
@@ -4875,6 +4901,159 @@ pub(crate) mod tests {
                 .status_of(&paying.txid())
                 .expect("status read"),
             Some(TxStatus::Unverified)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P5-A3-F1: a `Tip` carries no txid, but its ledger apply flips Confirmed
+    /// rows to Final (depth 6 + PoW coverage). Those flips must surface as
+    /// `TxChanged` — one per row that actually changed, none when nothing
+    /// flips — or the screens keep showing "Confirmed" forever (P5-A3-E found
+    /// this in the live test). Mirrors the reorg path's pre-apply enumeration
+    /// (`rolled_back_txids` → `emit_rolled`).
+    #[test]
+    fn tip_flip_emits_txchanged_only_for_changed_rows() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-tipflip-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        // One watched address so the mined tx is relevant (a row is created).
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        let script = {
+            let mut s = vec![0x76, 0xa9, 0x14];
+            s.extend_from_slice(&h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            s
+        };
+        let paying = RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![TxOut {
+                script,
+                value: 5000,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+
+        let (sender, mut receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+
+        fn drain(rx: &mut broadcast::Receiver<Event>) -> Vec<Event> {
+            let mut out = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                out.push(ev);
+            }
+            out
+        }
+
+        // The tx is mined at height 10 → Confirmed (one TxChanged for the Mined).
+        rt.on_event(SpvEvent::ScanTx {
+            tx: paying.clone(),
+            height: 10,
+            block_hash: Hash256::of(&[0xAAu8; 32]),
+        })
+        .expect("mined applies");
+        let evs = drain(&mut receiver);
+        let changed: Vec<_> = evs
+            .iter()
+            .filter_map(|ev| match ev {
+                Event::TxChanged(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changed.len(),
+            1,
+            "the Mined emits one TxChanged; got {evs:?}"
+        );
+        assert_eq!(changed[0].status, crate::api::TxStatus::Confirmed);
+
+        // A tip six deep with the PoW frontier covering the 6th confirmation
+        // (height 15 ≥ 10 + 5): the row flips Confirmed → Final, so EXACTLY ONE
+        // TxChanged carries the new state.
+        rt.on_event(SpvEvent::Tip {
+            height: 15,
+            hash: Hash256::of(&[1u8; 32]),
+            pow_verified_through: 15,
+            chainlocked_height: None,
+        })
+        .expect("tip applies");
+        let evs = drain(&mut receiver);
+        let changed: Vec<_> = evs
+            .iter()
+            .filter_map(|ev| match ev {
+                Event::TxChanged(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changed.len(),
+            1,
+            "a tip that flips the row emits exactly one TxChanged; got {evs:?}"
+        );
+        assert_eq!(changed[0].txid, paying.txid());
+        assert_eq!(changed[0].status, crate::api::TxStatus::Final);
+        assert!(
+            !evs.iter().any(|ev| matches!(ev, Event::Warning(_))),
+            "the flip must not warn; got {evs:?}"
+        );
+
+        // One more tip (height 16): the row is already Final, nothing flips —
+        // NO TxChanged (no per-block event per row).
+        rt.on_event(SpvEvent::Tip {
+            height: 16,
+            hash: Hash256::of(&[2u8; 32]),
+            pow_verified_through: 16,
+            chainlocked_height: None,
+        })
+        .expect("second tip applies");
+        let evs = drain(&mut receiver);
+        assert!(
+            !evs.iter().any(|ev| matches!(ev, Event::TxChanged(_))),
+            "a tip that flips nothing must emit no TxChanged; got {evs:?}"
+        );
+        assert!(
+            !evs.iter().any(|ev| matches!(ev, Event::Warning(_))),
+            "the no-flip tip must not warn; got {evs:?}"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&paying.txid())
+                .expect("status read"),
+            Some(TxStatus::Final)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

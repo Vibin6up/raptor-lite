@@ -965,9 +965,13 @@ fn same_tip_with_a_newer_chainlock_updates_the_lock_without_reorging() {
         "the ledger context advanced with it"
     );
     drop(l);
+    // P5-A3-F1: a tip may now emit `TxChanged` for a row it flips
+    // Confirmed → Final — this catch-up lock does exactly that (the test
+    // below says so too). Only a ROLL-BACK — a row back at
+    // `Unconfirmed`, the reorg's signature — fails this test.
     let mut rolled = false;
     while let Ok(ev) = ev_rx.try_recv() {
-        if matches!(ev, Event::TxChanged(_)) {
+        if matches!(&ev, Event::TxChanged(s) if s.status == rl_core::api::TxStatus::Unconfirmed) {
             rolled = true;
         }
     }

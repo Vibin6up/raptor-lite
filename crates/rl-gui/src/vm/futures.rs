@@ -150,10 +150,14 @@ pub fn rule_text(lock: &FutureLock) -> String {
     let lock_time = lock.lock_time.filter(|t| *t >= 0);
     match (maturity, lock_time) {
         (Some(m), Some(t)) => format!(
-            "Unlocks {m} blocks or {} after confirmation (whichever comes first)",
+            "Unlocks {} or {} after confirmation (whichever comes first)",
+            format::blocks_word(i64::from(m)),
             duration_word(i64::from(t))
         ),
-        (Some(m), None) => format!("Unlocks {m} blocks after confirmation"),
+        (Some(m), None) => format!(
+            "Unlocks {} after confirmation",
+            format::blocks_word(i64::from(m))
+        ),
         (None, Some(t)) => format!("Unlocks {} after confirmation", duration_word(i64::from(t))),
         (None, None) => "Locked (no unlock rule)".to_owned(),
     }
@@ -268,6 +272,35 @@ mod tests {
             false,
         );
         assert_eq!(rule_text(&l), "Unlocks 10 blocks after confirmation");
+    }
+
+    /// P5-A3-F1 decision 5: the singular form (the old code said
+    /// "Unlocks 1 blocks …").
+    #[test]
+    fn rule_text_singular_block() {
+        let l = lock(
+            1,
+            100_000_000,
+            Some(1),
+            None,
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        assert_eq!(rule_text(&l), "Unlocks 1 block after confirmation");
+        let l = lock(
+            1,
+            100_000_000,
+            Some(1),
+            Some(7200),
+            Some(100),
+            Some(1_700_000_000),
+            false,
+        );
+        assert_eq!(
+            rule_text(&l),
+            "Unlocks 1 block or 2 h after confirmation (whichever comes first)"
+        );
     }
 
     #[test]

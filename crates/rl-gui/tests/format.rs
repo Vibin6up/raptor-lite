@@ -191,8 +191,9 @@ fn countdown_both_triggers_whichever_first() {
     // countdown wins (the time trigger is far away).
     let l = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), false);
     assert_eq!(countdown(&l, Some(105), 1_700_001_800), "in 5 blocks");
-    // At tip 109: 1 block vs 5400 s → the block countdown.
-    assert_eq!(countdown(&l, Some(109), 1_700_001_800), "in 1 blocks");
+    // At tip 109: 1 block vs 5400 s → the block countdown (singular form,
+    // P5-A3-F1 decision 5).
+    assert_eq!(countdown(&l, Some(109), 1_700_001_800), "in 1 block");
     // Time first: 5 blocks left vs 70 s left (70/120 < 5) → the seconds
     // countdown (70 s humanises to minutes).
     let l2 = lock(Some(10), Some(90), Some(100), Some(1_700_000_000), false);
