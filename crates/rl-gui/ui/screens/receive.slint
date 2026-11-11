@@ -1,34 +1,225 @@
-// Receive screen (P5-A1-2 router stub; the receive card fills this in).
+// Receive screen (P5-B2-1, PLAN §7.2 decisions 1–2 + P5-B2-1b decision 2):
+// the current unused address and its QR symbol, Copy (cookbook pattern 25)
+// and "New address"; an amount request (with an optional label) switches the
+// QR payload to a `raptoreum:` URI — built by the view-model from
+// `src/vm/send::uri`, this screen only binds and reports the fields.
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/receive.rs.
+// Kit components only (Claude 11-10), Theme tokens only. All formatting lives
+// in the view-model (PLAN §7 rule 1): src/vm/receive.rs feeds the `Receive`
+// global below — the address display form (the wallet chain's Params), the
+// amount validation line, the hint line and the busy flag. The QR symbol
+// carries its own white quiet zone (src/qr.rs), so it stays scannable in both
+// themes at every QR version (a URI payload is longer than the address — the
+// symbol grows in density, never in size).
+//
+// Layout: the form SCROLLS at the minimum window (480x360 — the send.slint
+// pattern, P5-A3-R F1): the title, the QR and the address fit the fold, the
+// amount / label fields and the actions scroll below it (measured: the
+// column is ≈590 px tall vs 360 px). The content width is pinned to the
+// viewport (the Flickable otherwise CENTRES a child it computes narrower,
+// slicing the fields), the Theme padding rides on the column, and the stretch
+// spacer keeps the content top-aligned at larger sizes while collapsing to
+// zero when the form overflows, so it scrolls.
+//
+// ONE column width for the whole screen (P5-B2-F1 F3): the QR, the address,
+// the fields and the buttons all take `column-width` — capped at 480 px so
+// the screen reads as a single centred form column at wide windows (the
+// rows centre themselves with `alignment: center` on their own row,
+// cookbook-verified), and exactly the padded content width at the minimum
+// window, where the cap never binds (the old minimum-window layout, byte for
+// byte). The hint line under the address (F2) collapses to 0 height when
+// empty: `visible: false` alone keeps a hidden item's footprint in 1.18.1
+// (the send.slint pattern), leaving an empty band in the form.
 
 import { Theme } from "../theme.slint";
+import { KitButton, KitQrView } from "../components/kit.slint";
+import { KitAmountInput } from "../components/amount-input.slint";
+import { KitField } from "../components/field.slint";
+
+/// The receive screen's view state (the VM writes; Copy / New address / the
+/// amount and label fields fire the callbacks — src/vm/mod.rs wires them to
+/// the app VM).
+export global Receive {
+    // The address, pre-formatted for the wallet chain (empty = none yet; the
+    // screen renders its placeholder line instead).
+    in property<string> address-text: "";
+    // The QR symbol (an empty image until the first address lands; encodes
+    // the bare address, or the raptoreum: URI while an amount request stands).
+    in property<image> qr;
+    // The hint line under the address ("" = the normal state;
+    // "Requesting address…" while a call is in flight).
+    in property<string> hint: "";
+    // True while a `receive_address` call is in flight (the "New address"
+    // button stays disabled — cookbook pattern 24).
+    in property<bool> busy: false;
+    // The amount request (P5-B2-1b): the field text (two-way bound to the
+    // field) and its validation line ("" = valid/empty — the VM owns the
+    // rule, the send form's RTM decimal + > 0).
+    in-out property<string> amount-value: "";
+    in property<string> amount-error: "";
+    // The optional label for the URI (two-way bound; committed on Enter —
+    // KitField reports on submit, the send screen's Label pattern).
+    in-out property<string> label-value: "";
+    // Fired by the Copy button (pattern 25: the VM writes through the
+    // Clipboard trait on the command thread; the outcome lands as a toast).
+    callback copy-requested;
+    // Fired by "New address" (decision 1: ask Core for the next unused
+    // address — the gap window already watches it, P4F-13/P4F-21).
+    callback new-address-requested;
+    // The amount field reports every change (typing AND paste —
+    // KitAmountInput's contract); the VM re-validates and re-encodes the QR.
+    callback amount-edited(text: string);
+    // The label field reports on Enter (KitField's contract).
+    callback label-edited(text: string);
+}
 
 export component ReceiveScreen inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
+    // ONE column width for the whole screen (P5-B2-F1 F3): capped at 480 px
+    // so the QR, the address, the fields and the buttons share one centred
+    // column at wide windows; at the minimum window the content is exactly
+    // window width minus the column's own padding (s8), so the cap never
+    // binds and the minimum-window layout is unchanged.
+    private property<length> column-width: Math.min(self.width - Theme.s8, 480px);
+
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        padding: Theme.s4;
-        spacing: Theme.s2;
+        // Pin the scrollable content to the viewport width (there is no
+        // horizontal scroll, so the viewport width IS the content width at
+        // every size).
+        content-width: self.width;
 
-        title-t := Text {
-            text: "Receive";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Receive";
-        }
+        content-col := VerticalLayout {
+            width: parent.width;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            // Centre each fixed-width row (column-width) in the full-width
+            // column at wide windows (cookbook line 692 — the layout's
+            // default cross-axis alignment pins them to the left edge).
+            // The stretch spacer below is a main-axis child, so it still
+            // top-aligns the form.
+            cross-axis-alignment: center;
 
-        hint-t := Text {
-            text: "QR · address · copy · new address · label · amount request";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+            // Header: the screen title (natural width, centred on the
+            // column like every other row by the layout's cross-axis
+            // alignment; no stretch, or the fixed rows would not centre).
+            title-t := Text {
+                text: "Receive";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Receive";
+            }
+
+            // The QR symbol row: a fixed 192 px symbol (the kit view never
+            // stretches) centred in the shared column.
+            qr-row := HorizontalLayout {
+                width: column-width;
+                alignment: center;
+                qr := KitQrView {
+                    code: Receive.qr;
+                }
+            }
+
+            // The address line row: the display string, or the muted
+            // placeholder, centred like the QR.
+            addr-row := HorizontalLayout {
+                width: column-width;
+                alignment: center;
+                address-t := Text {
+                    text: Receive.address-text != "" ? Receive.address-text : "No address yet";
+                    color: Receive.address-text != "" ? Theme.text : Theme.muted;
+                    font-size: Theme.t-body;
+                    font-weight: 500;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: Receive.address-text != "" ? "address" : "No address yet";
+                }
+            }
+
+            // The line under the address (P5-B2-F1 F2): what the QR holds
+            // while an amount request stands ("Requests 2.5 RTM", plus the
+            // label if any — the VM's `hint`; the copy stays on the address
+            // itself), or "Requesting address…" in flight. Collapsed to 0
+            // height when empty (a hidden item keeps its footprint in
+            // 1.18.1 — the send.slint pattern), so no empty band.
+            hint-row := HorizontalLayout {
+                width: column-width;
+                height: Receive.hint != "" ? hint-t.preferred-height : 0;
+                alignment: center;
+                hint-t := Text {
+                    text: Receive.hint;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    visible: Receive.hint != "";
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "hint";
+                }
+            }
+
+            // The amount request (P5-B2-1b decision 2): a valid amount
+            // switches the QR payload to the raptoreum: URI; clearing it (or
+            // an invalid amount, whose error line explains why) keeps the
+            // bare address. The error line comes from the VM.
+            amount := KitAmountInput {
+                width: column-width;
+                label: "Amount (RTM)";
+                value <=> Receive.amount-value;
+                error: Receive.amount-error;
+                placeholder: "0.00";
+                text-edited(t) => {
+                    Receive.amount-edited(t);
+                }
+            }
+
+            // The optional label for the URI (KitField reports on Enter —
+            // the send screen's Label pattern).
+            label := KitField {
+                width: column-width;
+                label: "Label";
+                value <=> Receive.label-value;
+                placeholder: "Optional";
+                submitted => {
+                    Receive.label-edited(Receive.label-value);
+                }
+            }
+
+            // The actions: Copy (disabled until an address exists) and
+            // "New address" (disabled while a request is in flight) —
+            // centred in the shared column.
+            actions := HorizontalLayout {
+                width: column-width;
+                spacing: Theme.s3;
+                alignment: center;
+
+                copy-b := KitButton {
+                    text: "Copy";
+                    disabled: Receive.address-text == "";
+                    clicked => {
+                        Receive.copy-requested();
+                    }
+                }
+
+                new-address-b := KitButton {
+                    text: "New address";
+                    disabled: Receive.busy;
+                    clicked => {
+                        Receive.new-address-requested();
+                    }
+                }
+            }
+
+            // The stretch spacer (the send.slint pattern): absorbs the
+            // Flickable's slack at large sizes (content stays top-aligned —
+            // the old `alignment: center` look, now top-anchored like Send)
+            // and collapses to zero when the form overflows (the minimum
+            // window — the scroll case).
+            spacer := Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
+            }
         }
     }
 }

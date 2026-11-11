@@ -39,19 +39,22 @@ use rl_core::api::{
     AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, SecretString, Settings,
     TxDetail, TxSummary, WalletInfo, WordError,
 };
-use rl_core::{Chain, MetaSource, Txid};
+use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
+use crate::clipboard::{ArboardClipboard, Clipboard, ClipboardError};
 use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
+use crate::vm::address_book::BookWrite;
 use crate::vm::router::Screen;
+use crate::vm::tx_detail::params_for;
 use crate::{
-    Activity as ActivityGlobal, App, Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal,
-    Home as HomeGlobal, Lock as LockGlobal, Onboarding as OnboardingGlobal,
-    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
-    OnboardingServices as OnboardingServicesGlobal, Router as RouterGlobal, Toasts,
-    TxDetail as TxDetailGlobal,
+    Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App, Assets as AssetsGlobal,
+    AutoLock, Futures as FuturesGlobal, Home as HomeGlobal, Lock as LockGlobal,
+    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
 };
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
@@ -243,6 +246,32 @@ pub enum VmResult {
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
+    /// A `receive_address` result landed (P5-B2-1): the fresh unused address
+    /// plus its QR symbol (encoded off the UI thread in the same command
+    /// pass — P5-B0-5); `Err` keeps the previous state and toasts.
+    Receive(Result<receive::ReceiveData, CoreError>),
+    /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
+    /// clipboard write ran on the command thread.
+    ReceiveCopy(Result<(), ClipboardError>),
+    /// The `Core::address_book` load landed (P5-B2-2 decision 2): the saved
+    /// name + address pairs (book order). A corrupt book panics on the
+    /// command thread — `flatten_result` turns that into a typed error here.
+    AddressBook(Result<Vec<(Address, String)>, CoreError>),
+    /// A book `Core::set_label` write finished (P5-B2-2): the pending
+    /// write's outcome (`Err` keeps everything — one toast).
+    BookWrite(Result<(), CoreError>),
+    /// A `Core::set_label` result for the tx detail's label edit (P5-B2-2
+    /// decision 1): the write's target + label (`None` = cleared) and its
+    /// outcome — the detail updates its label in place, and on success the
+    /// activity row for the tx follows (a label write emits no event).
+    TxLabel {
+        /// The write's target (the tx's own address).
+        address: Address,
+        /// The new label — `None` clears it.
+        label: Option<String>,
+        /// The write's outcome (`Err` keeps the edit open for a retry).
+        result: Result<(), CoreError>,
+    },
     /// The assets fetch landed (P5-A4-1, PLAN §7.2): the held balances and
     /// each asset's cached metadata source (the verified / unverified split
     /// — PLAN §6.8).
@@ -276,6 +305,18 @@ pub enum VmResult {
     /// `AppVm`) brings the router top back in line so a later result pump
     /// doesn't write the sheet route (10) again.
     ReviewSheetClosed,
+}
+
+/// A book contact picked for Send (P5-B2-2 decision 2): the display
+/// address and the contact name. Recorded by [`AppVm::use_book_contact`]
+/// when a book row's Send fires; the Send screen pre-fills its address
+/// field from it (the send card reads it off the app VM).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendRecipient {
+    /// The address in its display form (the wallet chain's params).
+    pub address: String,
+    /// The contact's name (the book's label for the address).
+    pub name: String,
 }
 
 impl fmt::Debug for VmResult {
@@ -316,6 +357,20 @@ impl fmt::Debug for VmResult {
                 nets.len()
             ),
             Self::FuturesError => f.write_str("FuturesError"),
+            Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
+            Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
+            Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
+            Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
+            Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
+            Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
+            Self::TxLabel {
+                address,
+                label,
+                result,
+            } => write!(
+                f,
+                "TxLabel {{ address: {address:?}, label: {label:?}, result: {result:?} }}"
+            ),
             Self::Assets { balances, sources } => write!(
                 f,
                 "Assets {{ balances: {}, sources: {} }}",
@@ -375,6 +430,17 @@ pub struct AppVm {
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
     futures: futures::FuturesVm,
+    /// The receive screen state (P5-B2-1): the current unused address, its
+    /// QR symbol and the in-flight `receive_address` flag.
+    receive: receive::ReceiveVm,
+    /// The address book screen state (P5-B2-2 decision 2): the saved
+    /// name + address rows through `Core::address_book`, the add/edit form
+    /// and the pending `set_label` write.
+    address_book: address_book::AddressBookVm,
+    /// The Send screen's picked recipient (P5-B2-2 decision 2): set by a
+    /// book row's Send (`use_book_contact`), consumed by the Send screen
+    /// (the send card pre-fills its address field from it).
+    send_recipient: Option<SendRecipient>,
     /// The assets screen state (P5-A4-1): the held balances, each asset's
     /// metadata source and the selected asset (the detail screen).
     assets: assets::AssetsVm,
@@ -436,6 +502,9 @@ impl AppVm {
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
+            receive: receive::ReceiveVm::new(),
+            address_book: address_book::AddressBookVm::new(),
+            send_recipient: None,
             assets: assets::AssetsVm::new(),
             asset_review: None,
             preview_door: None,
@@ -464,6 +533,16 @@ impl AppVm {
         if s == Screen::Futures {
             // Entering the futures screen: fetch its locks (P5-B1-4).
             self.enter_futures();
+        }
+        if s == Screen::Receive {
+            // Entering the receive screen: ask Core for the current unused
+            // address + its QR (P5-B2-1 decision 1).
+            self.enter_receive();
+        }
+        if s == Screen::AddressBook {
+            // Entering the address book: load the saved contacts (P5-B2-2
+            // decision 2).
+            self.enter_address_book();
         }
         if s == Screen::Assets {
             // Entering the assets screen: fetch the held balances plus each
@@ -1161,6 +1240,39 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::Receive(res) => {
+                    self.apply_receive(res);
+                }
+                VmResult::ReceiveCopy(res) => match res {
+                    Ok(()) => {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Address copied".into(),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!("receive copy failed: {e}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: "Copy failed".into(),
+                            sticky: false,
+                        });
+                    }
+                },
+                VmResult::AddressBook(res) => {
+                    self.apply_address_book(res);
+                }
+                VmResult::BookWrite(res) => {
+                    self.apply_book_write(res);
+                }
+                VmResult::TxLabel {
+                    address,
+                    label,
+                    result,
+                } => {
+                    self.apply_tx_label(&address, label, result);
+                }
                 VmResult::Assets { balances, sources } => {
                     self.apply_assets(balances, sources);
                 }
@@ -1257,11 +1369,21 @@ impl AppVm {
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
+        // Receive (P5-B2-1): the address display form follows the wallet chain.
+        self.receive.set_network(network);
+        // Address book (P5-B2-2): its rows and form use the same display form.
+        self.address_book.set_network(network);
         // The assets send form (P5-A4-1b): address validation runs against
         // the chain's params.
         self.assets.set_chain(network);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
+        }
+        if self.route() == Screen::Receive {
+            self.sync_receive();
+        }
+        if self.route() == Screen::AddressBook {
+            self.sync_address_book();
         }
     }
 
@@ -1597,6 +1719,373 @@ impl AppVm {
         futures::sync_to_global(&self.app, &mut self.futures);
     }
 
+    /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
+    /// current unused address and encode its QR in the SAME command pass
+    /// (P5-B0-5: the symbol never reaches the UI thread as an `Image`).
+    pub fn enter_receive(&mut self) {
+        self.issue_receive();
+        self.sync_receive();
+    }
+
+    /// A "New address" press (decision 1): fetch the next unused address.
+    /// Re-entrant while one is in flight — the button stays disabled in
+    /// between (the screen binds `busy`), so this is only reachable with a
+    /// fresh request.
+    pub fn new_address(&mut self) {
+        if self.route() == Screen::Receive {
+            self.receive.begin_fetch();
+            self.sync_receive();
+        }
+        self.issue_receive();
+    }
+
+    /// A "Copy" press (decision 2): the address goes to the clipboard
+    /// THROUGH the Clipboard trait (pattern 25 — production is
+    /// `ArboardClipboard`) on the command thread; the outcome lands as
+    /// [`VmResult::ReceiveCopy`] (a toast). With no handle (node-less UI
+    /// tests) the copy cannot run — a typed error toasts.
+    pub fn copy_address(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            let _ = self
+                .results_tx
+                .send(VmResult::ReceiveCopy(Err(ClipboardError::new(
+                    "clipboard unavailable",
+                ))));
+            return;
+        };
+        // The display string is computed HERE (UI thread, cheap — the
+        // clipboard write itself still runs on the command thread).
+        let text = self.receive.address_text();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |_core, _rt| {
+                // The clipboard object is created HERE, on the command
+                // thread (headless: a typed error → a toast, never a panic).
+                let mut cb = ArboardClipboard::new()?;
+                cb.copy_text(&text)
+            },
+            move |res| {
+                // Flatten the transport error into the clipboard error: the
+                // screen only needs one typed outcome (a toast either way).
+                let res: Result<(), ClipboardError> = match res {
+                    Ok(inner) => inner,
+                    Err(e) => Err(ClipboardError::new(e.to_string())),
+                };
+                let _ = tx.send(VmResult::ReceiveCopy(res));
+            },
+        );
+    }
+
+    /// An amount field change (P5-B2-1b decision 2): the VM stores the raw
+    /// text, re-validates it against the send form's RTM rules and re-encodes
+    /// the QR — the `raptoreum:` URI while a valid amount stands, the bare
+    /// address when the field clears (or the amount is invalid; the error
+    /// line explains why).
+    pub fn on_receive_amount_edited(&mut self, text: String) {
+        self.receive.set_amount(&text);
+        self.sync_receive();
+    }
+
+    /// A label field commit (KitField reports on Enter — the send screen's
+    /// pattern): the VM folds it into the URI the same way the amount is.
+    pub fn on_receive_label_edited(&mut self, text: String) {
+        self.receive.set_label(&text);
+        self.sync_receive();
+    }
+
+    /// Issue the `receive_address` fetch on the command thread; the result
+    /// lands through [`VmResult::Receive`]. A `None` handle (node-less UI
+    /// tests) issues nothing — those tests seed the state through
+    /// [`Self::apply_receive`] directly.
+    fn issue_receive(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let network = self.receive.network();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                // The frozen signature has no error channel: a violated
+                // precondition panics here, and `run_call`'s catch_unwind
+                // turns it into a typed error → the screen keeps its
+                // previous state and toasts.
+                let address = rt.block_on(core.receive_address(None));
+                // The symbol in the SAME pass (P5-B0-5): the buffer — not an
+                // `Image` — is what crosses to the UI thread.
+                let payload = address.display(params_for(network));
+                let qr = crate::qr::qr_to_pixels(&payload)
+                    .map_err(|e| CoreError::Other(format!("QR encode: {e}")))?;
+                Ok(receive::ReceiveData { address, qr })
+            },
+            move |res| {
+                let _ = tx.send(VmResult::Receive(flatten_result(res)));
+            },
+        );
+    }
+
+    /// Apply the `receive_address` result (`VmResult::Receive`; node-less UI
+    /// tests call this directly as their seed): the fresh address and its
+    /// symbol, or the error (previous state stays — one toast).
+    pub fn apply_receive(&mut self, res: Result<receive::ReceiveData, CoreError>) {
+        let res = match res {
+            Ok(data) => data,
+            Err(e) => {
+                tracing::error!("receive_address failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Failed to get a receive address".into(),
+                    sticky: false,
+                });
+                self.sync_receive();
+                return;
+            }
+        };
+        self.receive.apply_receive(Ok(res));
+        self.sync_receive();
+    }
+
+    // ── Address book screen (P5-B2-2, PLAN §7.2 decision 2) ──────────────────
+
+    /// The screen was entered: load the saved contacts through
+    /// `Core::address_book` (a local DB read — never network) and sync.
+    /// Idempotent — a re-entry refetches (the book may have changed under a
+    /// label edit from the detail screen).
+    pub fn enter_address_book(&mut self) {
+        self.issue_address_book();
+        self.sync_address_book();
+    }
+
+    /// The "Add" button: open the add form (empty fields, errors clear).
+    pub fn on_book_add(&mut self) {
+        self.note_activity();
+        self.address_book.begin_add();
+        self.sync_address_book();
+    }
+
+    /// The name field changed: mirror it into the VM (its error clears as
+    /// soon as a name exists).
+    pub fn on_book_name_edited(&mut self, t: String) {
+        self.note_activity();
+        self.address_book.set_form_name(t);
+        self.sync_address_book();
+    }
+
+    /// The address field changed: mirror it into the VM and validate it
+    /// live against the wallet chain's params (the same check Send uses).
+    pub fn on_book_address_edited(&mut self, t: String) {
+        self.note_activity();
+        self.address_book.set_form_address(t);
+        self.sync_address_book();
+    }
+
+    /// The form's Save: validate name + address; a valid form issues the
+    /// `set_label` write (the busy flag holds the buttons until it lands),
+    /// an invalid one stays open with its error line(s) set.
+    pub fn on_book_save(&mut self) {
+        self.note_activity();
+        let Some(write) = self.address_book.confirm_form() else {
+            self.sync_address_book();
+            return;
+        };
+        self.address_book.begin_write();
+        self.sync_address_book();
+        self.issue_book_write(write);
+    }
+
+    /// The form's Cancel: close without writing.
+    pub fn on_book_cancel(&mut self) {
+        self.note_activity();
+        self.address_book.cancel_form();
+        self.sync_address_book();
+    }
+
+    /// A row's Edit: open the form for it (the address is fixed — only the
+    /// name changes). A negative index (a stale / synthetic row callback)
+    /// maps past the end and is a no-op, like `use_book_contact` — never
+    /// row 0 (P5-B2-F1 F5).
+    pub fn on_book_edit(&mut self, i: i32) {
+        self.note_activity();
+        self.address_book
+            .begin_edit(usize::try_from(i).unwrap_or(usize::MAX));
+        self.sync_address_book();
+    }
+
+    /// A row's Delete: issue the write that removes it (busy flag until it
+    /// lands; a failed write keeps the row — one toast). A negative index
+    /// maps past the end and removes nothing (P5-B2-F1 F5).
+    pub fn on_book_delete(&mut self, i: i32) {
+        self.note_activity();
+        let Some(write) = self
+            .address_book
+            .delete_at(usize::try_from(i).unwrap_or(usize::MAX))
+        else {
+            return; // out of range: nothing to delete
+        };
+        self.address_book.begin_write();
+        self.sync_address_book();
+        self.issue_book_write(write);
+    }
+
+    /// A row's Send — pick-for-Send (decision 2): record the contact as the
+    /// Send screen's recipient and push the Send route (the send card reads
+    /// [`Self::send_recipient`] to pre-fill its address field). Out of range
+    /// (a stale row index) is a no-op.
+    pub fn use_book_contact(&mut self, i: i32) {
+        self.note_activity();
+        let idx = usize::try_from(i).unwrap_or(usize::MAX);
+        let entries = self.address_book.entries();
+        let Some(entry) = entries.get(idx) else {
+            return;
+        };
+        self.send_recipient = Some(SendRecipient {
+            address: entry.address.clone(),
+            name: entry.label.clone(),
+        });
+        self.router.navigate(Screen::Send);
+        self.sync_all();
+    }
+
+    /// The picked Send recipient (a copy out; the send card pre-fills its
+    /// address field from it — P5-B2-2 decision 2).
+    #[must_use]
+    pub fn send_recipient(&self) -> Option<SendRecipient> {
+        self.send_recipient.clone()
+    }
+
+    /// Issue the `Core::address_book` load on the command thread; the rows
+    /// land through [`VmResult::AddressBook`]. A `None` handle (node-less UI
+    /// tests) issues nothing — those tests seed the book through
+    /// [`Self::apply_address_book`] directly.
+    fn issue_address_book(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.address_book()),
+            move |res| {
+                // A corrupt book panics on the command thread — the
+                // transport error lands here as a typed failure.
+                let _ = tx.send(VmResult::AddressBook(res));
+            },
+        );
+    }
+
+    /// The `Core::address_book` result landed (`VmResult::AddressBook`;
+    /// node-less UI tests call this directly as their seed): the rows (book
+    /// order), or one toast when the load failed (previous state stays).
+    pub fn apply_address_book(&mut self, res: Result<Vec<(Address, String)>, CoreError>) {
+        match res {
+            Ok(rows) => self.address_book.apply_book(rows),
+            Err(e) => {
+                tracing::error!("address_book failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Failed to load the address book".into(),
+                    sticky: false,
+                });
+            }
+        }
+        self.sync_address_book();
+    }
+
+    /// Issue a book `set_label` write on the command thread (the pending
+    /// write's target + label — upsert or delete); the outcome lands
+    /// through [`VmResult::BookWrite`]. A `None` handle (node-less UI
+    /// tests) cannot run the write — a typed failure lands instead (the
+    /// screen keeps its state and toasts).
+    fn issue_book_write(&mut self, write: BookWrite) {
+        let Some(h) = self.handle.clone() else {
+            let _ = self
+                .results_tx
+                .send(VmResult::BookWrite(Err(CoreError::NotStarted)));
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.set_label(write.address.clone(), write.label.clone())),
+            move |res| {
+                let _ = tx.send(VmResult::BookWrite(flatten_result(res)));
+            },
+        );
+    }
+
+    /// A book `set_label` result landed (`VmResult::BookWrite`; node-less UI
+    /// tests call this directly): apply it to the VM — `Ok` updates the
+    /// rows (a book write is a local DB change and Core emits no event for
+    /// it, so the VM updates them itself), `Err` keeps everything and
+    /// toasts.
+    pub fn apply_book_write(&mut self, res: Result<(), CoreError>) {
+        if res.is_err() {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Could not save the contact".into(),
+                sticky: false,
+            });
+        }
+        self.address_book.apply_write_result(res);
+        self.sync_address_book();
+    }
+
+    // ── Tx detail label edit (P5-B2-2 decision 1) ────────────────────────────
+
+    /// The detail's "Edit label" button (P5-B1-3 left the line read-only):
+    /// open the edit prefilled with the current label, targeting the tx's
+    /// own address. No-op without one (the button is hidden then).
+    pub fn on_tx_label_edit_requested(&mut self) {
+        self.note_activity();
+        self.tx_detail.begin_label_edit();
+        self.sync_tx_detail();
+    }
+
+    /// The label edit field changed: mirror the text into the draft (Save
+    /// reads it back through `label_draft`).
+    pub fn on_tx_label_text(&mut self, t: String) {
+        self.note_activity();
+        self.tx_detail.set_label_text(t);
+        self.sync_tx_detail();
+    }
+
+    /// The label edit's Save: issue `Core::set_label` for the draft — an
+    /// empty name clears the label (`None`). No pending edit is a no-op;
+    /// a `None` handle (node-less UI tests) reports a typed failure (the
+    /// edit stays open for a retry and toasts).
+    pub fn on_tx_label_save(&mut self) {
+        self.note_activity();
+        let Some(draft) = self.tx_detail.label_draft() else {
+            return;
+        };
+        let label = if draft.name.trim().is_empty() {
+            None
+        } else {
+            Some(draft.name.trim().to_string())
+        };
+        let address = draft.address.clone();
+        let Some(h) = self.handle.clone() else {
+            let _ = self.results_tx.send(VmResult::TxLabel {
+                address: address.clone(),
+                label: label.clone(),
+                result: Err(CoreError::NotStarted),
+            });
+            return;
+        };
+        // Two `move` closures share the write: the Core call gets its own
+        // copies, the result callback keeps the original pair.
+        let w_address = address.clone();
+        let w_label = label.clone();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.set_label(w_address, w_label)),
+            move |res| {
+                let _ = tx.send(VmResult::TxLabel {
+                    address,
+                    label,
+                    result: flatten_result(res),
+                });
+            },
+        );
+    }
+
     // ── Assets screen (P5-A4-1, PLAN §7.2/§6.8) ─────────────────────────────
 
     /// The screen was entered: fetch the held balances plus each asset's
@@ -1784,6 +2273,78 @@ impl AppVm {
         );
     }
 
+    /// The label edit's Cancel: close without writing (the read-only line
+    /// returns with the unchanged label).
+    pub fn on_tx_label_cancel(&mut self) {
+        self.note_activity();
+        self.tx_detail.cancel_label_edit();
+        self.sync_tx_detail();
+    }
+
+    /// A `set_label` result for the detail's label edit landed
+    /// (`VmResult::TxLabel`; node-less UI tests call this directly):
+    /// `Ok` updates the detail's label IN PLACE (so the detail — and the
+    /// activity row for the tx, whose label follows without a refetch,
+    /// since a label write emits no event) shows the new name without a
+    /// refetch) and closes the edit; `Err` keeps the edit open for a retry
+    /// and toasts.
+    pub fn apply_tx_label(
+        &mut self,
+        address: &Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    ) {
+        let label = label
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty());
+        if result.is_err() {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Could not save the label".into(),
+                sticky: false,
+            });
+        }
+        // The activity row for the LABELLED tx follows the write (a label
+        // write emits no event — the row updates in place; unknown txids
+        // are a no-op there).
+        if result.is_ok() {
+            self.activity
+                .set_row_label(self.shown_txid(), label.clone());
+            if self.route() == Screen::Activity {
+                self.sync_activity();
+            }
+        }
+        self.tx_detail
+            .apply_label_result(address, label.as_deref(), result.is_ok());
+        if self.route() == Screen::TxDetail {
+            self.sync_tx_detail();
+        }
+    }
+
+    /// The txid currently shown on the detail screen (the label write's
+    /// activity-row target; `None` = nothing loaded).
+    fn shown_txid(&self) -> Option<Txid> {
+        self.tx_detail.txid()
+    }
+
+    /// Write the `Receive` global from the receive VM (P5-B2-1): the address
+    /// line, the QR symbol, the hint and the busy flag — only while its
+    /// screen is shown (like activity).
+    fn sync_receive(&mut self) {
+        if self.route() == Screen::Receive {
+            receive::sync_to_global(&self.app, &self.receive);
+        }
+    }
+
+    /// Write the `AddressBook` global from the book VM (P5-B2-2): the rows,
+    /// the form mirrors and the busy flag — only while its screen is shown
+    /// (like activity).
+    fn sync_address_book(&mut self) {
+        if self.route() == Screen::AddressBook {
+            address_book::sync_to_global(&self.app, &self.address_book);
+        }
+    }
+
     /// Write the `Assets` global from the assets VM (P5-A4-1): the rows
     /// model and the first-sight note (only while its screen is shown).
     fn sync_assets(&mut self) {
@@ -1903,6 +2464,12 @@ impl AppVm {
         }
         if self.router.current() == Screen::Futures {
             self.sync_futures();
+        }
+        if self.router.current() == Screen::Receive {
+            self.sync_receive();
+        }
+        if self.router.current() == Screen::AddressBook {
+            self.sync_address_book();
         }
         if self.router.current() == Screen::Assets {
             self.sync_assets();
@@ -2182,6 +2749,89 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
+    // (pattern 25, outcome → toast) and "New address" asks Core for the next
+    // unused one. The amount / label fields (P5-B2-1b) report their text —
+    // the VM builds the `raptoreum:` URI and re-encodes the QR.
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_copy_requested(move || {
+        with_vm(&v, |vm| vm.copy_address());
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_new_address_requested(move || {
+            with_vm(&v, |vm| vm.new_address());
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_amount_edited(move |t| {
+        with_vm(&v, |vm| vm.on_receive_amount_edited(t.to_string()));
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_label_edited(move |t| {
+        with_vm(&v, |vm| vm.on_receive_label_edited(t.to_string()));
+    });
+    // Address book (P5-B2-2): the Add button, the form fields (typed text
+    // is mirrored into the VM — it never reaches Core until Save), Save /
+    // Cancel and the per-row Edit / Delete / Send (pick-for-Send) all land
+    // here; writes go through `Core::set_label` on the command thread.
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_add_requested(move || {
+        with_vm(&v, |vm| vm.on_book_add());
+    });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_name_edited(move |t| {
+        with_vm(&v, |vm| vm.on_book_name_edited(t.to_string()));
+    });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_address_edited(move |t| {
+            with_vm(&v, |vm| vm.on_book_address_edited(t.to_string()));
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_save_clicked(move || {
+        with_vm(&v, |vm| vm.on_book_save());
+    });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_cancel_clicked(move || {
+            with_vm(&v, |vm| vm.on_book_cancel());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_edit_clicked(move |i| {
+        with_vm(&v, |vm| vm.on_book_edit(i));
+    });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_delete_clicked(move |i| {
+            with_vm(&v, |vm| vm.on_book_delete(i));
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>().on_use_clicked(move |i| {
+        with_vm(&v, |vm| vm.use_book_contact(i));
+    });
+    // Tx detail label edit (P5-B2-2 decision 1): "Edit label" opens the
+    // field (prefilled with the current label), the field mirrors its text
+    // into the draft, Save issues `Core::set_label` for the tx's own
+    // address ("" clears it) and Cancel closes without writing.
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_edit_label_requested(move || {
+            with_vm(&v, |vm| vm.on_tx_label_edit_requested());
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>().on_set_label_text(move |t| {
+        with_vm(&v, |vm| vm.on_tx_label_text(t.to_string()));
+    });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_save_label_clicked(move || {
+            with_vm(&v, |vm| vm.on_tx_label_save());
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_cancel_label_clicked(move || {
+            with_vm(&v, |vm| vm.on_tx_label_cancel());
+        });
     // Assets (P5-A4-1): a row tap opens the asset detail (the data is
     // already in the VM — no fetch). The detail's send form + send-requested
     // flow is wired by `vm::assets::wire_asset_send` (P5-A4-1b), which main
