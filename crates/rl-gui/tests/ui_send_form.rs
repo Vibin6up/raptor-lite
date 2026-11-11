@@ -34,6 +34,7 @@ use slint::ComponentHandle;
 use slint::platform::PointerEventButton;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A valid regtest address (key hash 0x09×20, prefix 140 — verified by
 /// `Address::parse` in vm/send.rs's unit tests).
@@ -607,4 +608,96 @@ fn production_wiring_reaches_the_review_sheet() {
         "the draft opened the review sheet"
     );
     assert!(find(&app, "Review send").is_valid(), "the sheet title");
+}
+
+/// A contact picked from the address book pre-fills the send form
+/// (P5-B2-F2, PLAN §7.2): through the production wiring (`vm::wire` +
+/// `vm::wire_send` with a fake Core door and the app VM bound), a row's
+/// pick records the recipient, entering Send pre-fills the address field
+/// through the same validation as typing it, and the pick is used once —
+/// the next visit to Send starts empty.
+#[test]
+fn picked_contact_prefills_the_send_form() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+
+    // The app VM without a Core (node-less: the book is seeded through
+    // `apply_address_book` — exactly what the command thread delivers),
+    // with the gui.toml settings `main` sets them (regtest display
+    // params — the book rows use the same display form the form
+    // validates against).
+    let app_vm = Rc::new(Mutex::new(vm::AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600),
+        vm::router::Screen::Home,
+    )));
+    {
+        let mut v = app_vm.lock().unwrap();
+        v.start();
+        v.set_gui_settings(Chain::Regtest, false);
+    }
+    vm::wire(&app, &app_vm);
+
+    // The production bootstrap (src/main.rs): one wire_send call with the
+    // fake door stand-in and the app VM bound (it also binds the form VM
+    // onto the app VM — the prefill's hand-off).
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, Some(&app_vm));
+
+    // The user opens the address book…
+    app_vm
+        .lock()
+        .unwrap()
+        .navigate(vm::router::Screen::AddressBook);
+    // …and the `Core::address_book` result lands: one contact at a
+    // regtest address.
+    let addr = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    app_vm
+        .lock()
+        .unwrap()
+        .apply_address_book(Ok(vec![(addr, "Alice".to_string())]));
+
+    // A row's Send — pick-for-Send (through the wired callback): it
+    // records the recipient and enters the send screen.
+    app.global::<rl_gui::AddressBook>().invoke_use_clicked(0);
+    assert_eq!(
+        app.get_route_mirror(),
+        vm::router::Screen::Send.discriminant(),
+        "the route is the send screen"
+    );
+
+    // Entering Send pre-filled the address field — validated (no error
+    // line, the VM keeps the address) — and the pick was used once.
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_value().as_str(), REGTEST_ADDR);
+    assert_eq!(g.get_address_error().as_str(), "");
+    {
+        let v = send_vm.lock().unwrap();
+        assert_eq!(v.address(), REGTEST_ADDR);
+        assert_eq!(v.address_error(), "");
+    }
+    assert!(
+        app_vm.lock().unwrap().send_recipient().is_none(),
+        "the pick is used once"
+    );
+
+    // The next visit to Send starts empty: the prefilled address is gone
+    // from both the field and the VM.
+    app_vm.lock().unwrap().navigate(vm::router::Screen::Home);
+    app_vm.lock().unwrap().navigate(vm::router::Screen::Send);
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_value().as_str(), "");
+    assert_eq!(g.get_address_error().as_str(), "");
+    assert_eq!(send_vm.lock().unwrap().address(), "");
 }

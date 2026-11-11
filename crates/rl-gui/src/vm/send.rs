@@ -129,9 +129,11 @@ pub struct SendVm {
     spendable: Option<u64>,
     /// A `draft_send` is in flight (the Next button's double-send guard).
     in_flight: bool,
-    /// A pasted `raptoreum:` URI just filled address/amount/label — [`sync`]
-    /// pushes those values into the fields once (the field text diverged: it
-    /// still holds the URI the user pasted).
+    /// The fields' text diverged from the VM's values and [`sync`] must
+    /// push them into the fields once: a pasted `raptoreum:` URI (the
+    /// field still holds the URI the user pasted) or a fresh visit
+    /// ([`SendVm::start_form`] — the field still holds the previous
+    /// visit's text).
     uri_filled: bool,
 }
 
@@ -221,6 +223,33 @@ impl SendVm {
     #[must_use]
     pub fn address_error(&self) -> &str {
         &self.address_error
+    }
+
+    /// Start a fresh visit to the send screen (P5-B2-F2): every visit
+    /// begins with an empty form, unless a book contact was picked — then
+    /// its display address pre-fills the address field through the SAME
+    /// validation as typing it (`set_address` — parsed against the wallet
+    /// chain's params, so a wrong-network contact shows its error line
+    /// like a typed one). Clears only what the user entered; the
+    /// out-of-band Core data (the spendable balance, the fiat price) and
+    /// the in-flight draft guard survive. The fresh/prefilled values reach
+    /// the fields through the next [`sync`] (`uri_filled` pass — the field
+    /// text is the user's source, only a push overwrites it).
+    pub fn start_form(&mut self, recipient: Option<&str>) {
+        self.address.clear();
+        self.address_error.clear();
+        self.amount.clear();
+        self.amount_error.clear();
+        self.mode = AmountMode::default();
+        self.max = false;
+        self.preset = FeePreset::default();
+        self.custom_rate = 1;
+        self.custom_error.clear();
+        self.label.clear();
+        if let Some(addr) = recipient {
+            self.set_address(addr);
+        }
+        self.uri_filled = true;
     }
 
     // ------------------------------------------------------------------
@@ -2299,6 +2328,49 @@ mod tests {
         let mut vmt = SendVm::new(Chain::Regtest);
         assert_eq!(vmt.set_address(r), "");
         assert!(!vmt.set_address(m).is_empty());
+    }
+
+    #[test]
+    fn start_form_prefills_a_picked_contact_through_validation() {
+        let m = valid_addr(Chain::Mainnet);
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+
+        // A picked contact's address fills the form (P5-B2-F2) — the same
+        // validation as typing it: the right-network address is kept.
+        vm.start_form(Some(r));
+        assert_eq!(vm.address(), r);
+        assert_eq!(vm.address_error(), "");
+        // The same key hash on the wrong chain is rejected exactly like a
+        // typed one (the error line does the talking).
+        vm.start_form(Some(m));
+        assert_eq!(vm.address(), "", "an invalid prefill is not kept");
+        assert!(!vm.address_error().is_empty());
+    }
+
+    #[test]
+    fn start_form_without_a_recipient_starts_empty_and_clears_a_stale_form() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+
+        // A filled form from the previous visit…
+        vm.set_address(r);
+        vm.set_amount("2");
+        vm.set_label("old");
+        vm.set_max(true);
+        // …is gone on the next visit (the form begins empty).
+        vm.start_form(None);
+        assert_eq!(vm.address(), "");
+        assert_eq!(vm.address_error(), "");
+        assert_eq!(vm.amount(), "");
+        assert_eq!(vm.label(), "");
+        assert!(!vm.is_max());
+        assert_eq!(vm.preset(), FeePreset::default());
+        // The out-of-band Core data survives the reset (it is the
+        // wallet's, not the form's).
+        vm.set_spendable(100_000_000);
+        vm.start_form(None);
+        assert_eq!(vm.spendable_text(), "1");
     }
 
     #[test]
