@@ -1,20 +1,80 @@
-// Onboarding — Restore a wallet (P5-A1-2 router stub; the onboarding card fills this in).
+// Onboarding — Restore a wallet (P5-A2-2, closed lane):
 //
-// Thin placeholder: the themed title and the flow's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/onboarding_restore.rs.
-
+//   step 0  name + vault password (twice) + the 12/24 words (checked as
+//           typed through Core::check_words) + optional passphrase +
+//           birthday month + Private/Fast mode
+//   step 1  restoring: "Restoring… <phase>" from Sync events + Cancel
+//   done    Home
+//
+// The words never leave the SecretString lane: they are read from this
+// global only inside Rust (onboarding_restore.rs) and are cleared from the
+// form on submit — same handling as the create screen (P5-A2-1). The only
+// word oracle is Core::check_words; rl-gui never parses BIP39 itself.
 import { Theme } from "../theme.slint";
+import { KitButton, KitField, KitListRow, KitToggle } from "../components/kit.slint";
+import { ListView } from "std-widgets.slint";
 
-export component OnboardingRestoreScreen inherits Rectangle {
-    background: Theme.bg;
+/// The restore screen's view state (the VM writes; the form reads).
+export global OnboardingRestore {
+    in property<int> step: 0; // 0 = form, 1 = restoring
+    in-out property<string> name: "";
+    in-out property<string> password: "";
+    in-out property<string> confirm-password: "";
+    in-out property<string> words: "";
+    in-out property<string> passphrase: "";
+    in property<string> name-error: "";
+    in property<string> password-error: "";
+    in property<string> confirm-error: "";
+    in property<string> word-error: "";
+    in property<string> word-counter: "";
+    in property<int> word-count-sel: 12;
+    in property<int> birthday-sel: 0; // 0 = "I don't know", 1.. = a month (newest first, P5-A2-2-F1)
+    in property<[string]> months: []; // ["I don't know", "<current month>", ..., "<genesis month>"]
+    in property<int> mode-sel: 0; // 0 = Private, 1 = Fast
+    in property<bool> restore-in-flight: false;
+    in property<string> error: "";
+    in property<string> progress: "";
+    in property<bool> created: false;
+    callback words-edited(t: string);
+    callback count-selected(n: int);
+    callback birthday-selected(sel: int);
+    callback mode-selected(m: int);
+    callback restore-requested;
+    callback cancel-requested;
+}
 
-    VerticalLayout {
+export component OnboardingRestoreScreen inherits FocusScope {
+    // Window focus lands here while this screen is shown; it forwards to the
+    // name field. Both step groups are always DECLARED (visibility is bound),
+    // so the forward-focus target always exists (P5-A2-1 pattern).
+    forward-focus: name-field;
+
+    // Test mirror (PLAN §7): did focus land in the name field.
+    out property<bool> name-focused: name-field.has-focus;
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    // Return acts on the CURRENT step (pattern 15).
+    KeyBinding {
+        keys: @keys(Return);
+        activated => {
+            if OnboardingRestore.step == 0 {
+                OnboardingRestore.restore-requested();
+            }
+        }
+    }
+
+    content := VerticalLayout {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: center;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "Restore a wallet";
@@ -25,10 +85,284 @@ export component OnboardingRestoreScreen inherits Rectangle {
             accessible-label: "Restore a wallet";
         }
 
-        hint-t := Text {
-            text: "Restore — words/passphrase, birthday month, Private vs Fast";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+        // The steps scroll in a small window (min 480×360): the Flickable's
+        // viewport is the space left below the title, and its content follows
+        // the inner layout's minimum size (the std-widget ScrollView docs
+        // describe the same rule: "If the ScrollView contains a layout, the
+        // default value for the content-width and content-height is the
+        // minimum size of that layout"). In a normal window everything fits
+        // and the content sits at the top, as before.
+        steps-scroll := Flickable {
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                // Explicit width (the viewport): without it the layout's
+                // width round-trips through the Flickable's content-width
+                // (children sized `parent.width - s8`) and the compiler
+                // rejects the cycle as a binding loop.
+                width: parent.width;
+                alignment: start;
+                spacing: Theme.s3;
+                cross-axis-alignment: center;
+
+
+                // ── Step 0: the form ───────────────────────────────────────────────
+                // Collapses to 0 height when inactive but stays DECLARED, so
+                // `name-field` below always exists for the forward-focus binding.
+                form := Rectangle {
+                    // Inset by s8 (the content layout's padding does not apply to
+                    // explicitly-sized children in 1.18.1): one margin for the whole
+                    // step, inherited by its full-width children.
+                    width: parent.width - Theme.s8;
+                    visible: OnboardingRestore.step == 0;
+                    height: OnboardingRestore.step == 0 ? self.preferred-height : 0;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        spacing: Theme.s2;
+                        cross-axis-alignment: center;
+
+                        name-field := KitField {
+                            label: "Wallet name";
+                            value <=> OnboardingRestore.name;
+                            error: OnboardingRestore.name-error;
+                            placeholder: "e.g. main";
+                            width: parent.width;
+                        }
+
+                        // Password + confirm as a side-by-side pair (P5-A2-1).
+                        pw-cf-row := HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            pw-field := KitField {
+                                label: "Vault password";
+                                password: true;
+                                value <=> OnboardingRestore.password;
+                                error: OnboardingRestore.password-error;
+                                placeholder: "Choose a strong password";
+                                width: (parent.width - Theme.s2) / 2;
+                            }
+
+                            cf-field := KitField {
+                                label: "Repeat the password";
+                                password: true;
+                                value <=> OnboardingRestore.confirm-password;
+                                error: OnboardingRestore.confirm-error;
+                                placeholder: "Type it again";
+                                width: (parent.width - Theme.s2) / 2;
+                            }
+                        }
+
+                        words-field := KitField {
+                            label: "Your 12 or 24 words";
+                            value <=> OnboardingRestore.words;
+                            placeholder: "abandon ability able abscond ...";
+                            width: parent.width;
+                            changed value => {
+                                OnboardingRestore.words-edited(self.value);
+                            }
+                        }
+
+                        // Live counter line + the word-count choice. The error wins
+                        // over the counter (the VM clears the counter on an error).
+                        counter-row := HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s3;
+                            cross-axis-alignment: center;
+
+                            counter-t := Text {
+                                text: OnboardingRestore.word-error != ""
+                                      ? OnboardingRestore.word-error
+                                      : OnboardingRestore.word-counter;
+                                color: OnboardingRestore.word-error != "" ? Theme.danger : Theme.muted;
+                                font-size: Theme.t-caption;
+                                horizontal-stretch: 1;
+                            }
+
+                            count-12 := KitToggle {
+                                label: "12 words";
+                                checked: OnboardingRestore.word-count-sel == 12;
+                                changed => {
+                                    OnboardingRestore.count-selected(12);
+                                }
+                            }
+
+                            count-24 := KitToggle {
+                                label: "24 words";
+                                checked: OnboardingRestore.word-count-sel == 24;
+                                changed => {
+                                    OnboardingRestore.count-selected(24);
+                                }
+                            }
+                        }
+
+                        // Passphrase (optional) beside the birthday picker.
+                        pass-bday-row := HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: start;
+
+                            passphrase-field := KitField {
+                                label: "Passphrase (optional)";
+                                password: true;
+                                value <=> OnboardingRestore.passphrase;
+                                placeholder: "empty if none";
+                                width: (parent.width - Theme.s2) / 2;
+                            }
+
+                            bday-col := VerticalLayout {
+                                width: (parent.width - Theme.s2) / 2;
+                                spacing: Theme.s2;
+
+                                bday-label-t := Text {
+                                    text: "When was it created?";
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                    width: parent.width;
+                                }
+
+                                // Bounded card around the scrollable month list
+                                // (P5-B1-2: explicit size, list fills it — without
+                                // one the card collapses to ~0 px and clips rows).
+                                bday-card := Rectangle {
+                                    width: parent.width;
+                                    // Exactly three full rows (3 × s6) — a shorter
+                            // card leaves a half-clipped glyph row at the
+                            // bottom edge and reads as broken; the list
+                            // still scrolls past the third (P5-B1-2 shape:
+                            // explicit size, the list fills it).
+                            height: Theme.s6 * 3;
+                                    background: Theme.surface;
+                                    border-radius: Theme.r-md;
+
+                                    bday-list := ListView {
+                                        width: parent.width;
+                                        height: parent.height;
+
+                                        for m[i] in OnboardingRestore.months : bday-row := Rectangle {
+                                            height: Theme.s6;
+                                            accessible-role: AccessibleRole.radio-button;
+                                            accessible-checkable: true;
+                                            accessible-checked: i == OnboardingRestore.birthday-sel;
+                                            accessible-label: m;
+
+                                            HorizontalLayout {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                spacing: Theme.s2;
+                                                padding-left: Theme.s3;
+                                                cross-axis-alignment: center;
+
+                                                sel-dot := Rectangle {
+                                                    visible: i == OnboardingRestore.birthday-sel;
+                                                    width: Theme.s2;
+                                                    height: Theme.s2;
+                                                    border-radius: Theme.s2 / 2;
+                                                    background: Theme.accent-text;
+                                                }
+
+                                                month-t := Text {
+                                                    text: m;
+                                                    color: i == OnboardingRestore.birthday-sel
+                                                          ? Theme.text : Theme.muted;
+                                                    font-size: Theme.t-body;
+                                                    font-weight: i == OnboardingRestore.birthday-sel ? 600 : 400;
+                                                }
+                                            }
+
+                                            bday-click := TouchArea {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                clicked => {
+                                                    OnboardingRestore.birthday-selected(i);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Private / Fast (PLAN §7.2), one line of explanation each.
+                        mode-row := HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            private-row := KitListRow {
+                                title: "Private";
+                                subtitle: "P2P only, slower";
+                                selected: OnboardingRestore.mode-sel == 0;
+                                width: (parent.width - Theme.s2) / 2;
+                                clicked => {
+                                    OnboardingRestore.mode-selected(0);
+                                }
+                            }
+
+                            fast-row := KitListRow {
+                                title: "Fast";
+                                subtitle: "Electrum, verified";
+                                selected: OnboardingRestore.mode-sel == 1;
+                                width: (parent.width - Theme.s2) / 2;
+                                clicked => {
+                                    OnboardingRestore.mode-selected(1);
+                                }
+                            }
+                        }
+
+                        // Only present with an error — `if`, not `visible:`, so the
+                        // clean form keeps its compact height (no phantom row).
+                        if OnboardingRestore.error != "" : err-t := Text {
+                            text: OnboardingRestore.error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                        }
+
+                        restore-btn := KitButton {
+                            text: "Restore wallet";
+                            disabled: OnboardingRestore.restore-in-flight;
+                            clicked => {
+                                OnboardingRestore.restore-requested();
+                            }
+                        }
+                    }
+                }
+
+                // ── Step 1: restoring ──────────────────────────────────────────────
+                restoring := Rectangle {
+                    width: parent.width - Theme.s8;
+                    visible: OnboardingRestore.step == 1;
+                    height: OnboardingRestore.step == 1 ? self.preferred-height : 0;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        spacing: Theme.s4;
+                        cross-axis-alignment: center;
+
+                        progress-t := Text {
+                            text: OnboardingRestore.progress;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                            width: parent.width;
+                            accessible-label: "Restore progress";
+                        }
+
+                        cancel-btn := KitButton {
+                            text: "Cancel";
+                            clicked => {
+                                OnboardingRestore.cancel-requested();
+                            }
+                        }
+                    }
+                }
+            }
+
         }
     }
 }

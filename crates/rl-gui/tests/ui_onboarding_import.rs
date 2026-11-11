@@ -1,0 +1,501 @@
+//! Onboarding import + services screen UI test (P5-A2-3 decisions 1–3) —
+//! the full flow against a real `Core` on fresh regtest data dirs,
+//! node-less (both `restore_wallet` and `settings` are vault-side
+//! operations, same shape as tests/ui_onboarding_restore.rs):
+//!
+//!   (a) the services screen BEFORE a wallet exists  → `Core::settings`
+//!       fails with `NoWallet` (Fable 046), the error line shows, and a
+//!       pre-wallet "Done" does nothing (nothing to save)
+//!   (b) the source mapping                       → each of the three
+//!       sources builds the right `RestoreSource` (dump file / WIF / xpub)
+//!   (c) a malformed WIF                           → the error reaches the
+//!       form ("import failed: WIF at line …")
+//!   (d) a malformed xpub                          → the error reaches the
+//!       form (not a parseable extended public key)
+//!   (e) a valid dumpwallet file                   → the wallet is created
+//!       in Core, the route goes to the SERVICES screen (decision 2), and
+//!       every typed field (incl. the password) clears
+//!   (f) the services screen WITH a wallet         → the auto-load lands
+//!       (the retries from (a) light it up), a toggle round-trips through
+//!       `Core::set_settings` and `Done` routes Home
+//!
+//! ONE test: a process handles one `Core` (the runtime slot is global) and
+//! v0 holds one wallet per data dir — the malformed attempts therefore run
+//! before the one successful import.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::Chain;
+use rl_core::api::{CoreConfig, RestoreSource};
+use rl_core::driver::LiveDriver;
+use rl_gui::core_handle::CoreHandle;
+use rl_gui::vm::onboarding_import::OnboardingImportVm;
+use rl_gui::vm::onboarding_services::LoadState;
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+
+/// The vault password for this test's wallet (a test constant, never
+/// printed — closed lane: the assertion messages below never repeat it
+/// either).
+const PASSWORD: &str = "import-test-9";
+
+/// Not base58check-valid → Core rejects it on the WIF path.
+const BAD_WIF: &str = "definitely-not-a-wif";
+
+/// Not base58check-valid → Core rejects it on the xpub path.
+const BAD_XPUB: &str = "tpub-not-base58!!";
+
+// ── Published regtest test vectors (test-vectors/keys/regtest_derivation.
+//    json) — the only key material this test uses (closed lane). ────────
+const MNEMONIC_RT24: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice \
+                             cage absurd amount doctor acoustic avoid letter advice cage absurd \
+                             amount doctor acoustic bless";
+const HD_SEED: &str = "848bbe19cad445e46f35fd3d1a89463583ac2b60b5eb4cfcf955731775a5d9e17a81a71613fed83f1ae27b408478fdec2bbc75b5161d1937aa7cdf4ad686ef5f";
+const XPRV_MASTER: &str = "tprv8ZgxMBicQKsPeXXuG5CcUJUZVh5Job2CUhj4N2ymjPfJtMEQcC1nLmWuSnz1f6NGosH9wMa2o7Uocw1Wdmhnv4VQdW5N2u7zqbJvkWjJYmP";
+const XPUB_MASTER: &str = "tpubD6NzVbkrYhZ4XzZh9isCsi8g4ibExvD741KqeZ259fThiqVBEaqNXG8mctMKZ2iGSDi8c5KamcAogBkbKi9JQxLjjjbFrBJDXfVuzYhQDiu";
+/// A regtest WIF line from the same vectors (WIF + timestamp + label + the
+/// line's `# addr=` — the parser cross-checks the address against the key).
+const WIF_LINE: &str = "cR3XHCh9BeyBZdqNKr6E8MGxfCMNxsWt77nQ7G2caCx8BEbcjZvo 2026-10-29T03:05:27Z label=OldKey # addr=yLMQFeatLD6TbHJW7v7yvsHigPwMLvx6Gc";
+
+/// Build a minimal dumpwallet file in `dir` (the shape Core's own importer
+/// fixture uses: header, HD section, counters, one WIF line, end marker).
+fn dump_file(dir: &Path) -> PathBuf {
+    let p = dir.join("dumpwallet.txt");
+    let content = format!(
+        "# Wallet dump created by Raptoreum Core v2.0.04.01-unk\n\
+         # * Created on 2026-10-29T16:15:19Z\n\
+         # * Best block at time of backup was 0 (b79e5df07278b9567ada8fc655ffbfa9d3f586dc38da3dd93053686f41caeea0),\n\
+         #   mined on 2021-02-26T20:00:00Z\n\
+         \n\
+         # mnemonic: {m}\n\
+         # mnemonic passphrase: \n\
+         \n\
+         # HD seed: {seed}\n\
+         \n\
+         # extended private masterkey: {xprv}\n\
+         # extended public masterkey: {xpub}\n\
+         \n\
+         # external chain counter: 1005\n\
+         # internal chain counter: 1004\n\
+         \n\
+         {wifline}\n\
+         \n\
+         # End of dump\n",
+        m = MNEMONIC_RT24,
+        seed = HD_SEED,
+        xprv = XPRV_MASTER,
+        xpub = XPUB_MASTER,
+        wifline = WIF_LINE,
+    );
+    std::fs::write(&p, content).expect("the dump file writes");
+    p
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let p = std::env::temp_dir().join(format!("rl-gui-{tag}-{}-{nanos}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&p) {
+        panic!("test temp dir: {e}");
+    }
+    p
+}
+
+fn cfg(data_dir: PathBuf) -> CoreConfig {
+    CoreConfig {
+        data_dir,
+        network: Chain::Regtest,
+        peer_limit: 4,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: Vec::new(),
+        paranoid: false,
+    }
+}
+
+/// Drain the VM's pending `Core` results until `pred` holds (or the
+/// deadline).
+fn pump_until(vm: &Rc<Mutex<AppVm>>, pred: impl Fn(&AppVm) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut v = vm.lock().expect("vm lock");
+        let done = pred(&v);
+        let _ = v.pump_results();
+        drop(v);
+        if done {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("pump_until: the expected state was not reached within 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Flush one pending Slint evaluation pass: `set_accessible_value` updates
+/// the bound value synchronously, but a `changed value` handler runs on the
+/// next evaluation (P5-A2-1).
+fn flush() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+}
+
+#[test]
+fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
+    init_no_event_loop();
+
+    // 1. A real Core on a fresh regtest dir, node-less (fake endpoint:
+    //    regtest has no embedded seeds — nothing dials it).
+    let dir = temp_dir("ui-import1");
+    let dumpdir = temp_dir("ui-import-dump");
+    let dump = dump_file(&dumpdir);
+    let (core, driver) = LiveDriver::start(
+        cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // 2. The app + VM start ON the services screen (decision 2: the screen
+    //    comes after create/restore/import — and can be reached before a
+    //    wallet exists, which is exactly Fable 046's case). Auto-lock
+    //    effectively off for the test.
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    // The import form is ~768 logical px tall; in the default test window
+    // (480x693) the "Import wallet" button sits below the Flickable's fold,
+    // where the testing backend reports it as clipped. Give the window room
+    // for the whole form so every element in the flow stays reachable
+    // without scrolling (the 480x360 shot verifies the scrolled layout).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingServices,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingServices.discriminant()
+    );
+    let gs = || app.global::<rl_gui::OnboardingServices>();
+    let gi = || app.global::<rl_gui::OnboardingImport>();
+
+    // 3. (a) No wallet yet: the auto-load fires from every pump and fails
+    //    with `NoWallet` (Fable 046) — the error line points back at the
+    //    onboarding flows and the retry continues.
+    pump_until(&vm, |v| {
+        v.onboarding_services().load_state() == LoadState::Error
+    });
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_services().error(),
+            "no wallet yet — create, restore or import one first"
+        );
+    }
+    assert_eq!(gs().get_load_state(), 2, "the error state shows");
+    // A pre-wallet "Done" has nothing to save: the error line stays and
+    // the route does not move.
+    let done = ElementHandle::find_by_accessible_label(app.as_ref(), "Done")
+        .next()
+        .expect("the Done button");
+    done.mock_single_click(PointerEventButton::Left);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.onboarding_services().saved());
+        assert!(!v.onboarding_services().save_in_flight());
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingServices.discriminant(),
+        "a pre-wallet Done does not route Home"
+    );
+
+    // 4. (b) The source mapping: each of the three picks builds the right
+    //    `RestoreSource` (fresh VM per kind — a submit moves to Importing).
+    {
+        let mut ivm = OnboardingImportVm::new();
+        ivm.source_selected(0);
+        let req = ivm
+            .begin_import("n", "pw", "pw", "/tmp/dump.txt", "", "")
+            .expect("the dump form is ready");
+        assert!(
+            matches!(&req.source, RestoreSource::DumpFile(p) if p == Path::new("/tmp/dump.txt")),
+            "dump file → RestoreSource::DumpFile"
+        );
+        let mut ivm = OnboardingImportVm::new();
+        ivm.source_selected(1);
+        let req = ivm
+            .begin_import("n", "pw", "pw", "", "k-some-wif", "")
+            .expect("the WIF form is ready");
+        assert!(
+            matches!(&req.source, RestoreSource::Wif(w) if w == "k-some-wif"),
+            "WIF → RestoreSource::Wif"
+        );
+        let mut ivm = OnboardingImportVm::new();
+        ivm.source_selected(2);
+        let req = ivm
+            .begin_import("n", "pw", "pw", "", "", "tpub-some-xpub")
+            .expect("the xpub form is ready");
+        assert!(
+            matches!(&req.source, RestoreSource::Xpub(x) if x == "tpub-some-xpub"),
+            "xpub → RestoreSource::Xpub"
+        );
+    }
+
+    // 5. On to the import screen (the route the wallet-less install offers
+    //    next to create/restore).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.navigate(Screen::OnboardingImport);
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant()
+    );
+    assert_eq!(gi().get_step(), 0, "the form shows first");
+
+    let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
+        .next()
+        .expect("the name field");
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field");
+    let cf = ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the confirm field");
+    let import_btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
+        .next()
+        .expect("the Import button");
+
+    // The three source fields are only visible for the picked row — each
+    // is looked up right after its row is chosen.
+    let pick_row = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .expect("the source row")
+            .mock_single_click(PointerEventButton::Left);
+        flush();
+    };
+
+    fn fill_import_form(name: &ElementHandle, pw: &ElementHandle, cf: &ElementHandle) {
+        name.set_accessible_value("import-test");
+        pw.set_accessible_value(PASSWORD);
+        cf.set_accessible_value(PASSWORD);
+    }
+
+    // 6. (c) A malformed WIF reaches Core and its typed error comes back to
+    //    the form (the password clears when the call is in flight).
+    pick_row("WIF");
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_import().source_sel().discriminant(), 1);
+    }
+    let wif_field = ElementHandle::find_by_accessible_label(app.as_ref(), "WIF private key")
+        .next()
+        .expect("the WIF field shows for the picked row");
+    wif_field.set_accessible_value(BAD_WIF);
+    fill_import_form(&name, &pw, &cf);
+    flush();
+    import_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(gi().get_step(), 1, "submit moves to the importing step");
+    assert_eq!(
+        gi().get_password().as_str(),
+        "",
+        "the typed password clears when the call is in flight"
+    );
+    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.onboarding_import().created());
+        assert!(
+            v.onboarding_import()
+                .error()
+                .starts_with("import failed: WIF"),
+            "the malformed WIF surfaces Core's typed error — got {:?}",
+            v.onboarding_import().error()
+        );
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "a failed import does not route on"
+    );
+
+    // 7. (d) A malformed xpub: same shape, the extended-key error comes back.
+    pick_row("xpub");
+    let xpub_field =
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Account xpub (watch-only)")
+            .next()
+            .expect("the xpub field shows for the picked row");
+    xpub_field.set_accessible_value(BAD_XPUB);
+    pw.set_accessible_value(PASSWORD);
+    cf.set_accessible_value(PASSWORD);
+    flush();
+    import_btn.mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| !v.onboarding_import().import_in_flight());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.onboarding_import().created());
+        assert!(
+            v.onboarding_import()
+                .error()
+                .contains("not a parseable extended public key"),
+            "the malformed xpub surfaces Core's typed error — got {:?}",
+            v.onboarding_import().error()
+        );
+    }
+
+    // 8. (e) The valid dumpwallet file: the wallet is created in Core and
+    //    the route goes to the SERVICES screen (decision 2).
+    pick_row("Dump file");
+    let path_field = ElementHandle::find_by_accessible_label(app.as_ref(), "dumpwallet file path")
+        .next()
+        .expect("the path field shows for the picked row");
+    path_field.set_accessible_value(dump.to_str().expect("utf8 path"));
+    pw.set_accessible_value(PASSWORD);
+    cf.set_accessible_value(PASSWORD);
+    flush();
+    import_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        gi().get_step(),
+        1,
+        "the dump submit moves to the importing step"
+    );
+    pump_until(&vm, |v| v.onboarding_import().created());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(v.onboarding_import().created());
+        assert!(!v.onboarding_import().import_in_flight());
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingServices.discriminant(),
+        "the import lands on the services screen"
+    );
+    assert!(
+        dir.join("regtest")
+            .join("wallets")
+            .join("import-test.sqlite")
+            .exists(),
+        "Core created the wallet file"
+    );
+    assert_eq!(
+        gi().get_password().as_str(),
+        "",
+        "no password left in the fields"
+    );
+    assert_eq!(
+        gi().get_confirm_password().as_str(),
+        "",
+        "the confirm field clears too"
+    );
+    assert_eq!(
+        gi().get_dump_path().as_str(),
+        "",
+        "the dump path clears on success"
+    );
+    assert_eq!(
+        gi().get_wif().as_str(),
+        "",
+        "the WIF field clears on success (it is a private key)"
+    );
+    assert_eq!(
+        gi().get_xpub().as_str(),
+        "",
+        "the xpub field clears on success"
+    );
+
+    // 9. (f) The services screen with a wallet: the retrying auto-load
+    //    lands now (the wallet exists), and a toggle round-trips through
+    //    `Core::set_settings` — Done routes Home once the save lands.
+    pump_until(&vm, |v| {
+        v.onboarding_services().load_state() == LoadState::Loaded
+    });
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(v.onboarding_services().error().is_empty());
+        assert!(v.onboarding_services().fiat_price(), "the default lands");
+    }
+    assert_eq!(gs().get_load_state(), 1, "the loaded state shows");
+    // The row's title Text carries the same "Show RTM prices" accessible
+    // label as the toggle's TouchArea, so a label match lands on the inert
+    // Text first — address the toggle by its element id.
+    ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::price-toggle")
+        .next()
+        .expect("the price toggle")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+    pump_until(&vm, |v| !v.onboarding_services().fiat_price());
+    assert!(!gs().get_fiat_price(), "the toggle state reflects the flip");
+    let done2 = ElementHandle::find_by_accessible_label(app.as_ref(), "Done")
+        .next()
+        .expect("the Done button");
+    done2.mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| v.onboarding_services().saved());
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the save lands and Done routes Home"
+    );
+
+    // The round-trip: read the persisted settings back through Core — the
+    // flip survived the save (a direct call with its own result channel;
+    // the auto-load stopped once the route left the services screen).
+    let (rtx, rrx) =
+        std::sync::mpsc::channel::<Result<rl_core::api::Settings, rl_core::api::CoreError>>();
+    {
+        let h = handle.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.settings()),
+            move |res| {
+                // The call callback carries a nested result (transport,
+                // then API) — flatten like the VM does.
+                let inner = match res {
+                    Ok(inner) => inner,
+                    Err(e) => Err(e),
+                };
+                let _ = rtx.send(inner);
+            },
+        );
+    }
+    let persisted = rrx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the settings read returns")
+        .expect("settings load succeeds");
+    assert!(
+        !persisted.services.fiat_price,
+        "the save round-tripped through settings"
+    );
+    assert!(
+        persisted.services.update_check,
+        "the untouched toggle keeps its default"
+    );
+
+    pump_until(&vm, |_| true); // drain any remaining results
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dumpdir);
+}

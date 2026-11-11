@@ -23,6 +23,7 @@
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -36,6 +37,12 @@ use tokio::sync::broadcast;
 /// The join bound for the command thread on [`CoreHandle::stop`] (PLAN §4.5:
 /// the closing window shuts down within 5 s, else exits with a warning).
 const JOIN_BOUND: Duration = Duration::from_secs(5);
+
+/// The steady-round cadence [`CoreHandle::restart`] respawns the
+/// driver's pump thread at (P5-A0-F2) — the same value `src/main.rs`
+/// uses when it spawns the first Core's threads (PLAN §5.9 CLI
+/// `--follow` form).
+const PUMP_EVERY: Duration = Duration::from_secs(5);
 
 /// One queued unit of work on the command thread.
 enum Cmd {
@@ -202,6 +209,19 @@ impl CoreHandle {
                         let core = core_slot.take().ok_or(CoreError::NotStarted)?;
                         let driver = driver_slot.take().ok_or(CoreError::NotStarted)?;
                         let (core, driver) = LiveDriver::restart(driver, core, cfg)?;
+                        // P5-A0-F2: a restarted Core must be a RUNNING
+                        // driver. `src/main.rs` spawns the first Core's
+                        // startup + steady-round threads once, at startup;
+                        // the swap above yields a FRESH driver with none,
+                        // so every later Core (Fast restore, a network
+                        // change in Settings) would sit at the last seen
+                        // tip with no P2P activity and never scan a
+                        // wallet (P5-A2-E's live test saw exactly this).
+                        // Respawn them here, at the CLI's steady cadence.
+                        // (Spawn BEFORE the slot takes ownership: the
+                        // spawners borrow the driver.)
+                        driver.spawn_startup();
+                        driver.spawn_pump(PUMP_EVERY);
                         *core_slot = Some(core);
                         *driver_slot = Some(driver);
                         Ok(())
@@ -229,6 +249,18 @@ impl CoreHandle {
                 "failed to spawn the core-restart thread: {e}"
             ))));
         }
+    }
+
+    /// The driver's cancel flag (P5-A0-3): setting it makes the startup and
+    /// scan loops abort a running restore scan (the onboarding Cancel
+    /// button, PLAN §7.2). `None` once the driver is stopped.
+    pub fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.inner
+            .driver
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|d| d.stop_flag())
     }
 
     /// Stop (PLAN §4.5): take the `Core` and the driver, drain the command

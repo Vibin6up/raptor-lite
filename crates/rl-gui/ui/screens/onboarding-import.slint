@@ -1,20 +1,75 @@
-// Onboarding — Import a wallet (P5-A1-2 router stub; the onboarding card fills this in).
+// Onboarding — Import a wallet (P5-A2-3, closed lane):
 //
-// Thin placeholder: the themed title and the flow's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/onboarding_import.rs.
-
+//   step 0  name + vault password (twice) + one of three sources:
+//           a dumpwallet file path (a plain path field — Slint 1.18.1 has
+//           no file dialog, decision 1), a WIF private key, or an account
+//           xpub (watch-only: the UI says it can't send)
+//   step 1  importing: "Importing… <phase>" from Sync events + Cancel
+//   done    the services screen (P5-A2-3 decision 2)
+//
+// The WIF / passphrase / vault password never leave the SecretString lane:
+// they are read from this global only inside Rust (onboarding_import.rs)
+// and are cleared from the form on submit. rl-gui never parses any of the
+// three formats — the typed Core error is the oracle (malformed input →
+// the error line, the form comes back with everything kept).
 import { Theme } from "../theme.slint";
+import { KitButton, KitField, KitListRow } from "../components/kit.slint";
 
-export component OnboardingImportScreen inherits Rectangle {
-    background: Theme.bg;
+/// The import screen's view state (the VM writes; the form reads).
+export global OnboardingImport {
+    in property<int> step: 0; // 0 = form, 1 = importing
+    in-out property<string> name: "";
+    in-out property<string> password: "";
+    in-out property<string> confirm-password: "";
+    in property<string> name-error: "";
+    in property<string> password-error: "";
+    in property<string> confirm-error: "";
+    in property<int> source-sel: 0; // 0 = dump file, 1 = WIF, 2 = xpub
+    in-out property<string> dump-path: "";
+    in-out property<string> wif: "";
+    in-out property<string> xpub: "";
+    in property<string> source-error: ""; // the SELECTED source's field error
+    in property<bool> import-in-flight: false;
+    in property<string> error: "";
+    in property<string> progress: "";
+    in property<bool> created: false;
+    callback source-selected(n: int);
+    callback import-requested;
+    callback cancel-requested;
+}
 
-    VerticalLayout {
+export component OnboardingImportScreen inherits FocusScope {
+    // Window focus lands here while this screen is shown; it forwards to the
+    // name field. Both step groups are always DECLARED (visibility is bound),
+    // so the forward-focus target always exists (P5-A2-1 pattern).
+    forward-focus: name-field;
+
+    // Test mirror (PLAN §7): did focus land in the name field.
+    out property<bool> name-focused: name-field.has-focus;
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    // Return acts on the CURRENT step (pattern 15).
+    KeyBinding {
+        keys: @keys(Return);
+        activated => {
+            if OnboardingImport.step == 0 {
+                OnboardingImport.import-requested();
+            }
+        }
+    }
+
+    content := VerticalLayout {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: center;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "Import a wallet";
@@ -25,10 +80,189 @@ export component OnboardingImportScreen inherits Rectangle {
             accessible-label: "Import a wallet";
         }
 
-        hint-t := Text {
-            text: "Import — dumpwallet, WIF, watch-only xpub";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+        // The steps scroll in a small window (min 480×360): the Flickable's
+        // viewport is the space left below the title (P5-A2-2 shape).
+        steps-scroll := Flickable {
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                // Explicit width (the viewport): without it the layout's
+                // width round-trips through the Flickable's content-width
+                // (children sized `parent.width - s8`) and the compiler
+                // rejects the cycle as a binding loop.
+                width: parent.width;
+                alignment: start;
+                spacing: Theme.s3;
+                cross-axis-alignment: center;
+
+                // ── Step 0: the form ───────────────────────────────────────────────
+                // Collapses to 0 height when inactive but stays DECLARED, so
+                // `name-field` below always exists for the forward-focus binding.
+                form := Rectangle {
+                    width: parent.width - Theme.s8;
+                    visible: OnboardingImport.step == 0;
+                    height: OnboardingImport.step == 0 ? self.preferred-height : 0;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        spacing: Theme.s2;
+                        cross-axis-alignment: center;
+
+                        name-field := KitField {
+                            label: "Wallet name";
+                            value <=> OnboardingImport.name;
+                            error: OnboardingImport.name-error;
+                            placeholder: "e.g. main";
+                            width: parent.width;
+                        }
+
+                        // Password + confirm as a side-by-side pair (P5-A2-1).
+                        pw-cf-row := HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            pw-field := KitField {
+                                label: "Vault password";
+                                password: true;
+                                value <=> OnboardingImport.password;
+                                error: OnboardingImport.password-error;
+                                placeholder: "Choose a strong password";
+                                width: (parent.width - Theme.s2) / 2;
+                            }
+
+                            cf-field := KitField {
+                                label: "Repeat the password";
+                                password: true;
+                                value <=> OnboardingImport.confirm-password;
+                                error: OnboardingImport.confirm-error;
+                                placeholder: "Type it again";
+                                width: (parent.width - Theme.s2) / 2;
+                            }
+                        }
+
+                        // Which source the keys come from (decision 1): three
+                        // rows, the matching field below shows for the picked one.
+                        source-dump := KitListRow {
+                            title: "Dump file";
+                            subtitle: "Raptoreum Core dumpwallet output";
+                            selected: OnboardingImport.source-sel == 0;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingImport.source-selected(0);
+                            }
+                        }
+
+                        source-wif := KitListRow {
+                            title: "WIF";
+                            subtitle: "a private key from another wallet";
+                            selected: OnboardingImport.source-sel == 1;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingImport.source-selected(1);
+                            }
+                        }
+
+                        source-xpub := KitListRow {
+                            title: "xpub";
+                            subtitle: "watch-only — can see balances, cannot send";
+                            selected: OnboardingImport.source-sel == 2;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingImport.source-selected(2);
+                            }
+                        }
+
+                        // Only the picked source's field is in play. A plain
+                        // PATH field for the dump (Slint 1.18.1 has no file
+                        // dialog — decision 1 fallback); Core reads it.
+                        dump-field := KitField {
+                            label: "dumpwallet file path";
+                            value <=> OnboardingImport.dump-path;
+                            error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
+                            placeholder: "/path/to/dump.txt";
+                            width: parent.width;
+                            visible: OnboardingImport.source-sel == 0;
+                        }
+
+                        wif-field := KitField {
+                            label: "WIF private key";
+                            value <=> OnboardingImport.wif;
+                            error: OnboardingImport.source-sel == 1 ? OnboardingImport.source-error : "";
+                            placeholder: "K… (compressed)";
+                            width: parent.width;
+                            visible: OnboardingImport.source-sel == 1;
+                        }
+
+                        xpub-field := KitField {
+                            label: "Account xpub (watch-only)";
+                            value <=> OnboardingImport.xpub;
+                            error: OnboardingImport.source-sel == 2 ? OnboardingImport.source-error : "";
+                            placeholder: "xpub… / tpub… (depth m/44'/1'/{account})";
+                            width: parent.width;
+                            visible: OnboardingImport.source-sel == 2;
+                        }
+
+                        // The watch-only caveat, once it matters.
+                        if OnboardingImport.source-sel == 2 : watch-only-t := Text {
+                            text: "Watch-only: this wallet can receive and follow balances, but it cannot spend — the private keys stay where they are.";
+                            color: Theme.warning;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                            accessible-label: "Watch-only notice";
+                        }
+
+                        // Only present with an error — `if`, not `visible:`, so the
+                        // clean form keeps its compact height (no phantom row).
+                        if OnboardingImport.error != "" : err-t := Text {
+                            text: OnboardingImport.error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                        }
+
+                        import-btn := KitButton {
+                            text: "Import wallet";
+                            disabled: OnboardingImport.import-in-flight;
+                            clicked => {
+                                OnboardingImport.import-requested();
+                            }
+                        }
+                    }
+                }
+
+                // ── Step 1: importing ──────────────────────────────────────────────
+                importing := Rectangle {
+                    width: parent.width - Theme.s8;
+                    visible: OnboardingImport.step == 1;
+                    height: OnboardingImport.step == 1 ? self.preferred-height : 0;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        spacing: Theme.s4;
+                        cross-axis-alignment: center;
+
+                        progress-t := Text {
+                            text: OnboardingImport.progress;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                            width: parent.width;
+                            accessible-label: "Import progress";
+                        }
+
+                        cancel-btn := KitButton {
+                            text: "Cancel";
+                            clicked => {
+                                OnboardingImport.cancel-requested();
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

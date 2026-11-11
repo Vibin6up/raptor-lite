@@ -1259,9 +1259,20 @@ impl SpvRuntime {
                                     .map_err(Self::map_side)?;
                                 scanned = sc.scanned;
                                 batch.extend(sc.withheld.iter().cloned());
-                                for ev in &sc.events {
-                                    self.on_event(ev.clone())?;
-                                }
+                                // P5-A0-F3: persist the batch's paid-address
+                                // rows BEFORE `on_event` books its ScanTx
+                                // events. A restored wallet has no `addresses`
+                                // row for a gap-window payee until
+                                // `mark_paid` writes one, and `relevant_on`
+                                // drops a coin that pays a row-less address —
+                                // and every later scan starts at
+                                // `scanned_height + 1`, so a row persisted
+                                // after the batch's booking is never
+                                // re-covered (the side dedups re-delivered
+                                // txs). Marking first makes the first scan
+                                // book pre-mined coins; `mark_paid` is
+                                // idempotent, so the order changes nothing
+                                // for a created wallet.
                                 for ev in &sc.events {
                                     if let SpvEvent::ScanTx { tx, .. } = ev {
                                         let mut seen: Vec<Hash160> = Vec::new();
@@ -1278,6 +1289,9 @@ impl SpvRuntime {
                                             wallet.mark_paid(&h).map_err(Self::map_side)?;
                                         }
                                     }
+                                }
+                                for ev in &sc.events {
+                                    self.on_event(ev.clone())?;
                                 }
                                 // Persist the batch's resume point: the
                                 // batch's highest fully-scanned height,
@@ -1565,6 +1579,43 @@ impl SpvRuntime {
         {
             eprintln!("spv: persisting scanned_height failed: {e} (older resume = safe rescan)");
         }
+    }
+
+    /// P5-A0-F2: attach the wallet's ledger + settings db when a wallet
+    /// APPEARED after this runtime's `ensure_spv` — created mid-run, or
+    /// restored after an in-process restart onto a dir that held no
+    /// wallet yet. `ensure_spv` captures both from the Core runtime
+    /// exactly once (while `rt.spv` is still `None`); a runtime built
+    /// while no wallet existed keeps `ledger` and `wallet_db` `None`
+    /// forever, and while they are `None` the appeared wallet is blind:
+    /// `apply_ledger` drops every delivered scan event, and the resume
+    /// point never persists (`LiveSide::pump`'s step 2 reads
+    /// `scanned_height` from that same db and would never scan a later
+    /// block). Re-resolve the wallet db the way `ensure_spv` does —
+    /// from the live Core runtime: `create_wallet` sets `rt.db`, so the
+    /// first pump round after creation attaches the real files. A
+    /// round where the runtime still shows `None` (creation in flight)
+    /// simply retries next round.
+    fn attach_appeared_wallet(&mut self) -> Result<(), CoreError> {
+        if self.ledger.is_some() && self.wallet_db.is_some() {
+            return Ok(());
+        }
+        let Some((path, params)) = crate::core::with_runtime(|rt| {
+            Ok(rt.db.as_ref().map(|d| (d.path().to_path_buf(), rt.params)))
+        })?
+        else {
+            return Ok(());
+        };
+        if self.wallet_db.is_none() {
+            self.wallet_db = Some(path.clone());
+        }
+        if self.ledger.is_none() {
+            let ledger = Ledger::open(&path, params).map_err(|e| {
+                CoreError::Other(format!("spv: attach appeared-wallet ledger: {e}"))
+            })?;
+            self.ledger = Some(ledger);
+        }
+        Ok(())
     }
 
     /// P4-B1-F11 decision 2: the wallet database path for the catch-up
@@ -2562,7 +2613,18 @@ impl SpvRuntime {
             if let SpvEvent::Reorg { fork_height } = &ev {
                 fork_at = Some(*fork_height);
             }
+            // P5-A0-F3: persist this event's payee rows BEFORE `on_event`
+            // books it — a restored wallet's gap-window payee has no
+            // `addresses` row until `mark_paid` writes one, and the round's
+            // resume point passes the paid block before the growth block
+            // below would mark it (the side dedups re-delivered txs, so the
+            // too-late row is never re-covered). `paid` keeps accumulating
+            // for the growth block (a re-mark there is idempotent).
+            let before = paid.len();
             self.collect_paid(&ev, &mut paid);
+            for h in &paid[before..] {
+                wallet.mark_paid(h).map_err(Self::map_side)?;
+            }
             self.on_event(ev)?;
         }
         // Fable F18: the walk's detection fires inside `on_event`, after
@@ -2576,6 +2638,28 @@ impl SpvRuntime {
             (Some(f), Some(r)) => Some(r.min(f.saturating_add(1))),
             (Some(f), None) => Some(f.saturating_add(1)),
             (None, r) => r,
+        };
+        // P5-A0-F2: a wallet that APPEARED since this runtime's startup
+        // scan (created mid-run, or restored after a restart onto this
+        // dir) was never handed to the scan side — step 2/3 run on the
+        // side's last watch, still empty, so nothing would ever scan it.
+        // Feed the growth path below a floor to rescan from (the startup
+        // scan's own floor) so the appeared set gets the same one-shot
+        // multi-pass treatment as a paying growth. `paid` is necessarily
+        // empty here: a delivered payment is collected against the
+        // current watch, and a wallet that never extended the side has an
+        // empty one. The appeared wallet's ledger + settings db are
+        // attached first (the runtime's copies date from `ensure_spv`,
+        // when no wallet existed yet).
+        let appeared =
+            self.watch().is_empty() && !wallet.watch().map_err(Self::map_side)?.is_empty();
+        if appeared {
+            self.attach_appeared_wallet()?;
+        }
+        let appear_start = appeared.then(|| self.scan_start());
+        let rescan_start = match (rescan_start, appear_start) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (x, y) => x.or(y),
         };
         if let Some(f) = fork_at {
             self.cap_scanned_height(f);
@@ -2597,8 +2681,15 @@ impl SpvRuntime {
                             None => ph.scanned,
                         };
                         self.persist_scanned_height(resume);
+                        // P5-A0-F3: same mark-before-book order as the
+                        // round's step-1 loop — a fork-rescan delivery is
+                        // the first sight of its payee row, not a re-cover.
+                        let before = paid.len();
                         for ev in &ph.events {
                             self.collect_paid(ev, &mut paid);
+                        }
+                        for h in &paid[before..] {
+                            wallet.mark_paid(h).map_err(Self::map_side)?;
                         }
                         for ev in ph.events {
                             self.on_event(ev)?;
@@ -2616,8 +2707,10 @@ impl SpvRuntime {
         // P4F-13 (Fable F017): the round's payments mark the paid own
         // addresses used; while the gap window keeps growing, the grown
         // set goes to the side and the round's range is re-scanned with
-        // it (the startup loop's pass shape, one-shot per pass).
-        if let Some(start) = rescan_start.filter(|_| !paid.is_empty()) {
+        // it (the startup loop's pass shape, one-shot per pass). The
+        // appear case (P5-A0-F2) re-enters the same block with an empty
+        // `paid`: the appeared set is itself the growth (0 → N).
+        if let Some(start) = rescan_start.filter(|_| !paid.is_empty() || appear_start.is_some()) {
             for h in &paid {
                 wallet.mark_paid(h).map_err(Self::map_side)?;
             }
@@ -2652,14 +2745,22 @@ impl SpvRuntime {
                     for ev in &ph.events {
                         self.collect_paid(ev, &mut more);
                     }
+                    // P5-A0-F3: mark this pass's payees BEFORE booking its
+                    // events. For a wallet that appeared mid-run (P5-A0-F2)
+                    // this pass is the first sight of its gap-window coins:
+                    // without the row `relevant_on` drops them, and the
+                    // resume point has already passed the paid block — the
+                    // side dedups re-delivered txs, so nothing re-covers it.
+                    // `mark_paid` is idempotent, so marking the empty set
+                    // (the `break` case) is a no-op.
+                    for h in &more {
+                        wallet.mark_paid(h).map_err(Self::map_side)?;
+                    }
                     for ev in ph.events {
                         self.on_event(ev)?;
                     }
                     if more.is_empty() {
                         break; // fixed point: nothing new paid this pass
-                    }
-                    for h in &more {
-                        wallet.mark_paid(h).map_err(Self::map_side)?;
                     }
                     let wider = wallet.watch().map_err(Self::map_side)?;
                     if wider.len() <= grown.len() {
@@ -3888,6 +3989,29 @@ pub enum SpvStartupResult {
     Failed(CoreError),
 }
 
+// P5-A0-F2: the Core generation the current DRIVER thread recorded at
+// thread start — `None` on every other thread (CLI, tests, the GUI's
+// command thread), where the stale check is skipped.
+thread_local! {
+    static THREAD_GEN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Record the current Core generation as this thread's (the driver's
+/// `spv-startup` / `spv-pump` threads call it as their first act).
+pub(crate) fn set_thread_generation() {
+    THREAD_GEN.with(|g| g.set(Some(crate::core::generation())));
+}
+
+/// Whether this thread belongs to a driver whose Core has since been
+/// replaced (a restart landed while it was running). Non-driver threads
+/// are never stale.
+pub(crate) fn stale_driver_thread() -> bool {
+    THREAD_GEN.with(|g| {
+        g.get()
+            .is_some_and(|recorded| recorded != crate::core::generation())
+    })
+}
+
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
 /// ChainLock → scan → mempool → steady) against the running core.
 ///
@@ -3930,6 +4054,13 @@ pub fn spv_startup() -> Result<(), CoreError> {
 /// (`rl-spv`'s `LiveNet`) blocks a runtime of its own (P3-B4-9: the CLI
 /// runs it on a plain `std::thread`).
 pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
+    // P5-A0-F2: this thread's driver was restarted away while it sat in
+    // its retry backoff — the slot holds another Core's runtime; exit
+    // cleanly (the stop-request shape) instead of starting a second
+    // startup for the new Core.
+    if stale_driver_thread() {
+        return SpvStartupResult::Cancelled;
+    }
     // Publish the flag to the side; the guard clears it on every exit
     // path, including the early ones below.
     rl_spv::scan::scanner::set_stop_flag(Some(Arc::clone(stop)));
@@ -3955,15 +4086,28 @@ pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
     // call, and `Core::snapshot` (the CLI poll) may interleave freely
     // while the sequence runs.
     let res = spv.startup(&RuntimeWatch);
-    if let Err(e) = crate::core::with_runtime(|rt| {
-        rt.spv = Some(spv);
-        Ok(())
-    }) {
-        return SpvStartupResult::Failed(e);
-    }
-    match res {
-        Ok(()) => SpvStartupResult::Steady,
-        Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
+    // P5-A0-F2 + P5-X1 (P5-A0-F2-R note b): the scan can outlive the
+    // driver's join deadline — a restart may have swapped the slot to the
+    // NEXT Core while we were away. The stale check and the slot write
+    // run under ONE lock acquisition (`core::store_spv`; the entry check
+    // above covers the backoff case, this covers the mid-sequence case),
+    // so a restart — generation bump and runtime swap under that same
+    // lock — is atomic with respect to the check: a stale thread can
+    // never write the old runtime into the next Core's slot. On `Stale`
+    // `spv` is dropped there (its `Drop` stops the side) and we exit
+    // cleanly instead.
+    match crate::core::store_spv(spv) {
+        Ok(crate::core::SpvStoreOutcome::Stale) => {
+            eprintln!(
+                "spv: startup finished on a stale thread — discarding the result (the Core restarted mid-sequence)"
+            );
+            SpvStartupResult::Cancelled
+        }
+        Ok(crate::core::SpvStoreOutcome::Stored) => match res {
+            Ok(()) => SpvStartupResult::Steady,
+            Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
+            Err(e) => SpvStartupResult::Failed(e),
+        },
         Err(e) => SpvStartupResult::Failed(e),
     }
 }
@@ -4078,6 +4222,13 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
 
 /// One steady-state pump (phase 7).
 pub fn spv_pump() -> Result<(), CoreError> {
+    // P5-A0-F2: a pump round running on a thread whose driver was
+    // restarted away must not take the NEXT Core's runtime (an
+    // incomplete `ensure_spv` would race the new startup thread) — skip
+    // the round; the stale thread exits at its next stop check.
+    if stale_driver_thread() {
+        return Ok(());
+    }
     // P4F-13 (Fable F017): a round can grow the wallet's gap window, so
     // the wallet comes in like `startup` does — the spv is taken out of
     // the slot (RuntimeWatch re-locks it per call), pumped, then put
@@ -4489,7 +4640,7 @@ impl Broadcaster for RecordingBroadcaster {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -4553,7 +4704,9 @@ mod tests {
     }
 
     /// A side whose phases are all no-ops — `on_event` never touches it.
-    struct NullSide;
+    /// `pub(crate)`: the P5-X1 `gen_guard_tests` (core.rs) build a
+    /// standalone runtime with it for the post-sequence store test.
+    pub(crate) struct NullSide;
 
     impl SpvSide for NullSide {
         fn headers(&self) -> Result<HeaderPhase, SpvError> {

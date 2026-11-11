@@ -18,6 +18,10 @@ import { Palette } from "std-widgets.slint";
 import { LockScreen } from "screens/lock.slint";
 export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
 import { OnboardingCreateScreen } from "screens/onboarding-create.slint";
+export { Onboarding } from "screens/onboarding-create.slint"; // same (P5-A2-1)
+export { OnboardingRestore } from "screens/onboarding-restore.slint"; // same (P5-A2-2)
+export { OnboardingImport } from "screens/onboarding-import.slint"; // same (P5-A2-3)
+export { OnboardingServices } from "screens/onboarding-services.slint"; // same (P5-A2-3)
 import { OnboardingRestoreScreen } from "screens/onboarding-restore.slint";
 import { OnboardingImportScreen } from "screens/onboarding-import.slint";
 import { OnboardingServicesScreen } from "screens/onboarding-services.slint";
@@ -88,6 +92,7 @@ export component App inherits Window {
     out property<bool> toast-visible: toast.shown;
     out property<string> toast-message: toast.current-message;
     out property<bool> lock-field-focused: lock-screen.field-focused;
+    out property<bool> onboarding-name-focused: onboarding-create-screen.name-focused;
 
     // Non-sticky toasts dwell 20 ticks × Theme.m-normal (200 ms) = 4 s
     // (decision 2); a sticky toast runs on i32::MAX ticks (never self-dismisses

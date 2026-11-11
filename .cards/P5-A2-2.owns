@@ -1,0 +1,29 @@
+# P5-A2-2 — onboarding: restore (words/passphrase, birthday, Private vs Fast, cancel)
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/shots/onboarding_restore.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+# Wiring edits disclosed like P5-A2-1's: vm/mod.rs owns the AppVm variant, screen
+# switch, sync_all arm, fire_check/fire_restore + pump arms, wire(),
+# fast_restore_config, set_base_config; hosts.slint re-exports the
+# OnboardingRestore global; app.slint gets ONE export line (pre-approved in
+# card comment 11-10 10:56).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+# Support edits named by the card's "Start here": core_handle.rs carries the
+# stop flag for Cancel (P5-A0-3 LiveDriver stop); main.rs moves CoreConfig into
+# AppVm so the Fast-mode restart can rebuild it; onboarding_create.rs makes
+# name_error_for pub for the shared name-field error binding.
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/onboarding_create.rs
+# Inherited from P5-A2-1 (predecessor on this same branch; the owned-check
+# baselines at merge-base(main) so the whole branch counts — P3-H5-F1 pattern):
+.cards/P5-A2-1.owns
+Cargo.lock
+crates/rl-gui/Cargo.toml
+crates/rl-gui/src/shots/onboarding_create.rs
+crates/rl-gui/tests/ui_onboarding_create.rs
+crates/rl-gui/ui/screens/onboarding-create.slint
+.cards/P5-A2-2.owns

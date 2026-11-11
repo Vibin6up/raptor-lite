@@ -1,0 +1,6 @@
+# P5-A0-F3 — a restored wallet books coins mined before its first scan
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/restore_regtest.rs
+.cards/P5-A0-F3.*
+RETRY-NOTES-p5-restore-scan.md

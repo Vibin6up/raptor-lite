@@ -1,0 +1,16 @@
+# P5-T3 — phase-5 gate profile: UI suite, screenshots in the report, GUI budgets
+xtask/src/gate.rs
+xtask/src/bench.rs
+crates/rl-gui/src/bin/gui_bench.rs
+crates/rl-gui/Cargo.toml
+# Warm-dir seeder (decision 3; scope grant 11-11): an rl-core example —
+# ledger writes sit one layer below rl-core (PLAN §4.3), so seeding lives
+# there and the rl-gui bench bin stays rl-core-only (P5-A0). No rl-core
+# Cargo.toml change: examples use rl-core's existing deps.
+crates/rl-core/examples/seed_warm_wallet.rs
+# The lock records the rl-wallet/rl-primitives deps leaving rl-gui's list.
+Cargo.lock
+# Retry handoff notes: listed so the gate's owned-check stays green while the
+# notes exist; deleted before the final commit.
+RETRY-NOTES-p5-gate-profile.md
+.cards/P5-T3.owns

@@ -1,0 +1,489 @@
+//! Onboarding restore screen UI test (P5-A2-2 decisions 1–4) — the full
+//! flow against a real `Core` on fresh regtest data dirs, node-less (both
+//! `check_words` and `restore_wallet` are vault-side operations, same
+//! shape as tests/ui_onboarding_create.rs):
+//!
+//!   (a) an unknown word     → `Core::check_words` names its position
+//!   (b) a bad checksum      → the checksum lands at the end of the phrase
+//!   (c) the valid vector    → "all 12 words valid"
+//!   (d) the birthday        → the picker covers the chain's genesis month
+//!                              through the current month (newest first,
+//!                              P5-A2-2-F1), and the month pick sends the
+//!                              Unix time of the day before that month's
+//!                              first day ("I don't know" → `None` = full
+//!                              history)
+//!   (e) Fast                → the mode pick, and `fast_restore_config`
+//!                              flips Electrum on with the gui.toml servers
+//!   (f) cancel during scan  → the scan stops through the driver's stop
+//!                              flag (P5-A0-3), the form comes back with
+//!                              everything typed kept, and the stale result
+//!                              (the vault work may have finished in Core)
+//!                              is dropped by the in-flight guard
+//!   (g) the Fast success    → the Core restarts with Electrum on + the
+//!                              servers, the restore lands, route goes Home
+//!
+//! (f) runs BEFORE (g): v0 holds one wallet per data dir, and (f)'s
+//! Core-side vault work creates the first one — so the base config the
+//! Fast restart lands on points at the fresh dir. ONE test: a process
+//! handles one `Core` (the runtime slot is global).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::Chain;
+use rl_core::api::CoreConfig;
+use rl_core::driver::LiveDriver;
+use rl_gui::core_handle::CoreHandle;
+use rl_gui::vm::onboarding_restore::Mode;
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+
+/// The vault password for this test's wallets (a test constant, never
+/// printed — closed lane: the assertion messages below never repeat it
+/// either).
+const PASSWORD: &str = "restore-test-9";
+
+/// A valid 12-word BIP39 test vector — the only word oracle is
+/// `Core::check_words`; rl-gui never parses BIP39 itself (decision 1).
+const GOOD_WORDS: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// Twelve list-valid words with a broken checksum (last word swapped:
+/// `about` → `ability`) → `WordError::Checksum`.
+const BAD_CHECKSUM: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon ability";
+
+/// Twelve words with an unknown word at 0-indexed position 1 →
+/// `WordError::Unknown { position: 1 }`, shown 1-indexed as "word 2".
+const UNKNOWN_WORD: &str =
+    "abandon quux abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// Twelve month names, index 0 = January (the label parser's table).
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Parse a picker label ("November 2026") into (year, month 1..=12).
+fn parse_month_label(label: &str) -> (i32, i32) {
+    let mut parts = label.rsplitn(2, ' ');
+    let year = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or_else(|| panic!("label {label:?} has no year"));
+    let name = parts
+        .next()
+        .unwrap_or_else(|| panic!("label {label:?} has no month name"));
+    let month = MONTH_NAMES
+        .iter()
+        .position(|m| *m == name)
+        .map(|p| p as i32 + 1)
+        .unwrap_or_else(|| panic!("label {label:?} has an unknown month"));
+    (year, month)
+}
+
+/// Test oracle: the Unix seconds of the midnight BEFORE (year, month)'s
+/// first day — a plain days loop, independent of the VM's civil math
+/// (decision 3's mapping, verified against a separate implementation).
+fn birthday_oracle(year: i32, month: i32) -> i64 {
+    let month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let leap = |y: i32| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mut days: i64 = 0;
+    for y in 1970..year {
+        days += if leap(y) { 366 } else { 365 };
+    }
+    for m in 1..month {
+        days += if m == 2 && leap(year) {
+            29
+        } else {
+            month_days[(m - 1) as usize] as i64
+        };
+    }
+    days * 86_400 - 86_400 // the day before the month's first day
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let p = std::env::temp_dir().join(format!("rl-gui-{tag}-{}-{nanos}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&p) {
+        panic!("test temp dir: {e}");
+    }
+    p
+}
+
+fn cfg(data_dir: PathBuf, servers: Vec<String>, electrum: bool) -> CoreConfig {
+    CoreConfig {
+        data_dir,
+        network: Chain::Regtest,
+        peer_limit: 4,
+        socks5: None,
+        electrum_enabled: electrum,
+        electrum_servers: servers,
+        paranoid: false,
+    }
+}
+
+/// Drain the VM's pending `Core` results until `pred` holds (or the
+/// deadline).
+fn pump_until(vm: &Rc<Mutex<AppVm>>, pred: impl Fn(&AppVm) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut v = vm.lock().expect("vm lock");
+        let done = pred(&v);
+        let _ = v.pump_results();
+        drop(v);
+        if done {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("pump_until: the expected state was not reached within 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Flush one pending Slint evaluation pass: `set_accessible_value` updates
+/// the bound value synchronously, but a `changed value` handler runs on the
+/// next evaluation — `mock_elapsed_time`'s synchronous step (P5-A2-1).
+fn flush() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+}
+
+/// Wait for the cancelled restore's Core-side wallet file (the vault work
+/// finishes regardless — Cancel stops the SCAN, not the vault), then pump
+/// a further second so the stale result reaches the channel and is dropped
+/// by the in-flight guard.
+fn drain_stale(vm: &Rc<Mutex<AppVm>>, wallet_file: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut v = vm.lock().expect("vm lock");
+        let _ = v.pump_results();
+        let landed = wallet_file.exists();
+        drop(v);
+        if landed {
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                let mut v = vm.lock().expect("vm lock");
+                let _ = v.pump_results();
+                drop(v);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "drain_stale: {} did not appear within 30 s",
+                wallet_file.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn restore_flow_check_words_birthday_fast_cancel() {
+    init_no_event_loop();
+
+    // 1. A real Core on a fresh regtest dir, node-less (fake endpoint:
+    //    regtest has no embedded seeds — nothing dials it). The startup
+    //    config and the Fast-restart base carry SEPARATE data dirs: the
+    //    cancel phase (8) creates the first wallet in `dir1` inside Core,
+    //    and the success phase (9) must land in the fresh `dir2` (v0: one
+    //    wallet per data dir).
+    let dir1 = temp_dir("ui-restore1");
+    let dir2 = temp_dir("ui-restore2");
+    let servers = vec!["127.0.0.1:50001".to_string(), "127.0.0.1:50002".to_string()];
+    let (core, driver) = LiveDriver::start(
+        cfg(dir1.clone(), servers.clone(), false),
+        Some(vec![("127.0.0.1".to_string(), 18446)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // 2. The app + VM start ON the restore screen (the route a wallet-less
+    //    install picks). Auto-lock effectively off for the test.
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::OnboardingRestore,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        // The startup config is the Fast-restart base (decision 2): the
+        // Electrum fast path is OFF here, like main's startup config.
+        v.set_base_config(cfg(dir2.clone(), servers.clone(), false));
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant()
+    );
+    let g = || app.global::<rl_gui::OnboardingRestore>();
+    assert_eq!(g().get_step(), 0, "the form shows first");
+
+    // 3. (a) A bad word names its position: the phrase is checked as typed
+    //    through `Core::check_words` — a complete 12-word phrase fires one
+    //    check, and Core's 0-indexed position is shown 1-indexed.
+    let words_field = ElementHandle::find_by_accessible_label(app.as_ref(), "Your 12 or 24 words")
+        .next()
+        .expect("the words field");
+    words_field.set_accessible_value(UNKNOWN_WORD);
+    flush();
+    pump_until(&vm, |v| {
+        v.onboarding_restore().word_error() == "word 2 isn't in the list"
+    });
+    assert_eq!(g().get_word_error().as_str(), "word 2 isn't in the list");
+
+    // 4. (b) List-valid words with a broken checksum: the checksum lands at
+    //    the end of the phrase (decision 1).
+    words_field.set_accessible_value(BAD_CHECKSUM);
+    flush();
+    pump_until(&vm, |v| {
+        v.onboarding_restore().word_error() == "the checksum doesn't match — re-check the words"
+    });
+    assert_eq!(
+        g().get_word_error().as_str(),
+        "the checksum doesn't match — re-check the words"
+    );
+
+    // 5. (c) The valid vector: the counter lands on "all 12 words valid".
+    words_field.set_accessible_value(GOOD_WORDS);
+    flush();
+    pump_until(&vm, |v| v.onboarding_restore().words_ok());
+    assert_eq!(g().get_word_error().as_str(), "");
+    assert_eq!(g().get_word_counter().as_str(), "all 12 words valid");
+
+    // 6. (d) The birthday: "I don't know" (sel 0) sends `None` = full
+    //    history; the FIRST month row is the current month (newest first,
+    //    P5-A2-2-F1) and picking it sends the midnight UTC of the day
+    //    before its first day. The range itself — genesis month through
+    //    the current month — is asserted on the VM's label list (the
+    //    ListView only instantiates its visible rows).
+    let first_month;
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_restore().birthday_unix(),
+            None,
+            "\"I don't know\" = full history"
+        );
+        let labels = v.onboarding_restore().month_labels();
+        assert_eq!(labels[0], "I don't know");
+        assert_eq!(
+            *labels.last().unwrap(),
+            "February 2021",
+            "the range reaches the chain's genesis month"
+        );
+        first_month = labels[1].clone();
+    }
+    let month_row = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
+        .next()
+        .expect("the current-month row (visible in the bounded list)");
+    month_row.mock_single_click(PointerEventButton::Left);
+    let (year, month) = parse_month_label(&first_month);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_restore().birthday_sel(), 1);
+        assert_eq!(
+            v.onboarding_restore().birthday_unix(),
+            Some(birthday_oracle(year, month)),
+            "the midnight of the day before that month's first day"
+        );
+    }
+    assert_eq!(g().get_birthday_sel(), 1);
+
+    // 7. (e) Fast: the mode row selects it, and the restart config flips
+    //    Electrum on with the base (gui.toml) servers riding along.
+    let fast = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast")
+        .next()
+        .expect("the Fast row");
+    fast.mock_single_click(PointerEventButton::Left);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
+    }
+    assert_eq!(g().get_mode_sel(), 1);
+    let fast_cfg = AppVm::fast_restore_config(&cfg(dir2.clone(), servers.clone(), false));
+    assert!(
+        fast_cfg.electrum_enabled,
+        "the restart turns the Electrum fast path on"
+    );
+    assert_eq!(
+        fast_cfg.electrum_servers, servers,
+        "the gui.toml servers ride along"
+    );
+    assert_eq!(fast_cfg.data_dir, dir2, "the restart lands on the base dir");
+
+    // 8. (f) Cancel during the scan: Private (no restart delay), submit,
+    //    cancel IMMEDIATELY. The scan stops through the driver's stop flag
+    //    (P5-A0-3), the form comes back with everything typed kept, and the
+    //    stale result — the vault work may have finished in Core — is
+    //    dropped by the in-flight guard: the route never reaches Home.
+    let private = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
+        .next()
+        .expect("the Private row");
+    private.mock_single_click(PointerEventButton::Left);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_restore().mode(), Mode::Private);
+    }
+    let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
+        .next()
+        .expect("the name field");
+    name.set_accessible_value("cancel-test");
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field");
+    pw.set_accessible_value(PASSWORD);
+    let cf = ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
+        .next()
+        .expect("the confirm field");
+    cf.set_accessible_value(PASSWORD);
+    flush();
+    let restore_btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Restore wallet")
+        .next()
+        .expect("the Restore button");
+    restore_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(g().get_step(), 1, "submit moves to the restoring step");
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(v.onboarding_restore().restore_in_flight());
+        assert!(
+            v.onboarding_restore().progress().starts_with("Restoring…"),
+            "the progress line shows the phase"
+        );
+    }
+    assert_eq!(
+        g().get_password().as_str(),
+        "",
+        "the typed password clears when the call is in flight"
+    );
+
+    // Cancel immediately (no pump between the two clicks).
+    let cancel = ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .next()
+        .expect("the Cancel button");
+    cancel.mock_single_click(PointerEventButton::Left);
+    assert_eq!(g().get_step(), 0, "the form comes back");
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.onboarding_restore().restore_in_flight());
+        assert_eq!(
+            v.onboarding_restore().error(),
+            "restore cancelled — your words are still here"
+        );
+        assert!(!v.onboarding_restore().created());
+        assert_eq!(
+            v.onboarding_restore().words_snapshot(),
+            GOOD_WORDS,
+            "everything typed stays"
+        );
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "cancel does not route Home"
+    );
+
+    // The Core may have finished the vault work meanwhile (Cancel stops the
+    // scan, not the vault): wait for its wallet file, then drain — the
+    // stale Ok must be dropped by the guard, not applied.
+    drain_stale(
+        &vm,
+        &dir1
+            .join("regtest")
+            .join("wallets")
+            .join("cancel-test.sqlite"),
+    );
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(
+            !v.onboarding_restore().created(),
+            "the stale result did not count as created"
+        );
+        assert_eq!(
+            v.onboarding_restore().words_snapshot(),
+            GOOD_WORDS,
+            "the words survive the stale result"
+        );
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "the stale result never routed Home"
+    );
+
+    // 9. (g) The Fast success: the Core restarts (Electrum on + the servers)
+    //    and the restore lands in the fresh dir — decision 2's full E2E.
+    fast.mock_single_click(PointerEventButton::Left);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
+    }
+    name.set_accessible_value("ui-restore");
+    pw.set_accessible_value(PASSWORD);
+    cf.set_accessible_value(PASSWORD);
+    flush();
+    restore_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        g().get_step(),
+        1,
+        "the Fast submit moves to the restoring step"
+    );
+    pump_until(&vm, |v| v.onboarding_restore().created());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(v.onboarding_restore().created());
+        assert!(!v.onboarding_restore().restore_in_flight());
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the restore lands on Home"
+    );
+    assert!(
+        dir2.join("regtest")
+            .join("wallets")
+            .join("ui-restore.sqlite")
+            .exists(),
+        "the restarted Core (Electrum on) created the wallet in the fresh dir"
+    );
+    assert_eq!(
+        g().get_password().as_str(),
+        "",
+        "no password left in the fields"
+    );
+    assert_eq!(
+        g().get_words().as_str(),
+        "",
+        "the words field clears on success"
+    );
+
+    pump_until(&vm, |_| true); // drain any remaining results
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir1);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
