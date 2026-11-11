@@ -31,8 +31,8 @@ use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
 use rl_core::api::{
-    CoreError, Draft, DraftId, FiatPrice, FutureParams, LongLockOverride, SecretString, SendAmount,
-    SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams, LongLockOverride,
+    SecretString, SendAmount, SendRequest,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
@@ -998,8 +998,12 @@ pub fn confirm_error_message(e: &CoreError) -> String {
 pub struct OutputRow {
     /// The address in the chain's string form (decoded, or "(unknown)").
     pub address: String,
-    /// The amount in RTM (`format_rtm`).
+    /// The amount (`format_rtm` for RTM outputs; the asset amount in its
+    /// decimals, or the unique range, for asset outputs — P5-A4-1b).
     pub amount: String,
+    /// The amount's unit ("RTM"; the asset name, or "NFT" for a unique run —
+    /// P5-A4-1b).
+    pub unit: String,
     /// Whether the payee/script belongs to this wallet (the change row).
     pub is_ours: bool,
 }
@@ -1051,6 +1055,13 @@ pub struct ReviewVm {
     /// draft (the bootstrap [`Self::pending`] shape) — `start_review`
     /// records the form's request when the draft fires.
     request: Option<SendRequest>,
+    /// The ASSET send this sheet reviews (P5-A4-1b, decision 2): the request
+    /// (the `AssetSendRequest` the draft was built from) plus the verified
+    /// display context — the asset's name + decimals — the output rows' unit
+    /// is rendered from. `None` = a plain / future send.
+    asset_request: Option<AssetSendRequest>,
+    /// The display context for [`Self::asset_request`] (name, decimals).
+    asset_display: Option<(String, u8)>,
     /// The chain (address display form for the draft's outputs).
     params: Params,
     /// What Core drafted (`None` = the sheet is closed / cancelled).
@@ -1111,6 +1122,8 @@ impl ReviewVm {
             .unwrap_or(0);
         Self {
             request,
+            asset_request: None,
+            asset_display: None,
             params: match chain {
                 Chain::Mainnet => Params::MAINNET,
                 Chain::Regtest => Params::REGTEST,
@@ -1136,9 +1149,13 @@ impl ReviewVm {
 
     /// Record the base request for a future rebuild (the form's
     /// `build_request` result — `start_review` does this when the draft
-    /// fires).
+    /// fires). This is the PLAIN flow's sheet entry: it clears the asset
+    /// context so the two flows never mix on one sheet visit (P5-A4-1b —
+    /// an asset send can't rebuild into a future).
     pub fn set_request(&mut self, request: SendRequest) {
         self.request = Some(request);
+        self.asset_request = None;
+        self.asset_display = None;
     }
 
     /// Pin the wall clock (tests; production uses the startup time).
@@ -1173,6 +1190,32 @@ impl ReviewVm {
         self.request.as_ref()
     }
 
+    /// Record the ASSET send this sheet reviews (P5-A4-1b): the request plus
+    /// the verified display context (the asset's name + decimals — the
+    /// output rows' unit). This is the ASSET flow's sheet entry: it clears
+    /// the plain request so the two flows never mix on one sheet visit (an
+    /// asset send has no future-rebuild base; the expander is hidden while
+    /// it is reviewed).
+    pub fn set_asset_request(&mut self, request: AssetSendRequest, name: String, decimals: u8) {
+        self.asset_request = Some(request);
+        self.asset_display = Some((name, decimals));
+        self.request = None;
+    }
+
+    /// The asset request the sheet reviews, when this is an asset send.
+    #[must_use]
+    pub fn asset_request(&self) -> Option<&AssetSendRequest> {
+        self.asset_request.as_ref()
+    }
+
+    /// The sheet reviews an ASSET send (P5-A4-1b): the screen hides the
+    /// "Make this a Future" expander then — an asset spend can't be wrapped
+    /// in a future (the `draft_send` rebuild path is RTM-only).
+    #[must_use]
+    pub fn is_asset(&self) -> bool {
+        self.asset_request.is_some()
+    }
+
     /// The chain the wallet runs on.
     #[must_use]
     pub fn chain(&self) -> Chain {
@@ -1187,7 +1230,9 @@ impl ReviewVm {
 
     /// The outputs as rows — in the draft's order (destination first, then
     /// change; `is_ours` marks the change row). Nothing is recomputed: the
-    /// amounts are the draft's own numbers.
+    /// amounts are the draft's own numbers. Asset outputs (P5-A4-1b) carry
+    /// the asset's unit: a fungible amount in the asset's decimals, or the
+    /// unique run as `#start–#end` (`NFT`).
     #[must_use]
     pub fn outputs(&self) -> Vec<OutputRow> {
         let Some(d) = &self.draft else {
@@ -1201,13 +1246,44 @@ impl ReviewVm {
                     .as_ref()
                     .map(|a| a.display(&self.params))
                     .unwrap_or_else(|| "(unknown)".to_owned());
+                let (amount, unit) = match o.asset.as_ref() {
+                    Some(t) => self.format_asset_amount(t),
+                    None => (format_rtm(o.value_sats.unwrap_or(0)), "RTM".to_owned()),
+                };
                 OutputRow {
                     address,
-                    amount: format_rtm(o.value_sats.unwrap_or(0)),
+                    amount,
+                    unit,
                     is_ours: o.is_ours,
                 }
             })
             .collect()
+    }
+
+    /// Format one asset output (P5-A4-1b): a UNIQUE run (the `unique_id` is
+    /// set) as `#start–#end` with the `NFT` unit — `N * ASSET_UNIT` base
+    /// units decode to the `N` ids of the run; a FUNGIBLE amount in the
+    /// asset's decimals with the asset's name as unit. Without display
+    /// context (unreachable in the app flow — the sheet opens with context
+    /// from [`Self::set_asset_request`]) the raw base units stand in.
+    fn format_asset_amount(&self, t: &rl_core::AssetTransfer) -> (String, String) {
+        if t.is_unique {
+            let count = ((t.amount / crate::vm::assets::ASSET_UNIT).max(1)) as u64;
+            let start = t.unique_id.unwrap_or(0);
+            let amount = if count <= 1 {
+                format!("#{start}")
+            } else {
+                format!("#{start}–#{}", start + count - 1)
+            };
+            return (amount, "NFT".to_owned());
+        }
+        match &self.asset_display {
+            Some((name, decimals)) => (
+                crate::vm::assets::decimal_amount(t.amount, *decimals),
+                name.clone(),
+            ),
+            None => (t.amount.to_string(), "base units".to_owned()),
+        }
     }
 
     /// The miner fee in RTM ("" = no draft).
@@ -1520,7 +1596,8 @@ impl ReviewVm {
     }
 
     /// Cancel (decision 3): the draft is dropped — everything resets
-    /// (the caller navigates back to the form).
+    /// (the caller navigates back to the form; for an asset sheet the
+    /// caller goes to the asset detail instead — P5-A4-1b).
     pub fn cancel(&mut self) {
         self.draft = None;
         self.future = None;
@@ -1529,6 +1606,8 @@ impl ReviewVm {
         self.confirming = false;
         self.confirm_error.clear();
         self.txid = None;
+        self.asset_request = None;
+        self.asset_display = None;
     }
 
     // ── internals ──
@@ -1648,15 +1727,23 @@ impl ReviewVm {
 // The Core door + Slint wiring (the lock screen's pattern, pattern 19)
 
 /// The `Core` door the review sheet uses: `draft_send` (the future
-/// rebuild) and `confirm` (the password). Production is [`CoreDoor`]
-/// (the process `CoreHandle`); the UI tests inject a fake (the card's
-/// "fake Core").
+/// rebuild), `draft_asset_send` (P5-A4-1b: the asset spend) and `confirm`
+/// (the password). Production is [`CoreDoor`] (the process `CoreHandle`);
+/// the UI tests inject a fake (the card's "fake Core").
 pub trait ReviewDoor: Send + Sync {
     /// Draft a spend; the result arrives through `on_done` (the GUI wraps
     /// it in `invoke_from_event_loop`).
     fn draft_send(
         &self,
         req: SendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    );
+    /// Draft an ASSET spend (P5-A4-1b); the result arrives through
+    /// `on_done` (the GUI wraps it in `invoke_from_event_loop`) and the
+    /// sheet opens through the SAME confirm path as a plain draft.
+    fn draft_asset_send(
+        &self,
+        req: AssetSendRequest,
         on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     );
     /// Confirm (broadcast) a draft with the password.
@@ -1704,6 +1791,17 @@ impl ReviewDoor for CoreDoor {
         );
     }
 
+    fn draft_asset_send(
+        &self,
+        req: AssetSendRequest,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.draft_asset_send(req)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
     fn confirm(
         &self,
         id: DraftId,
@@ -1723,12 +1821,16 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     let g = app.global::<SendReview>();
     g.set_sheet_open(vm.has_draft());
     g.set_has_future(vm.is_future());
+    // P5-A4-1b: the sheet reviews an ASSET send (the title changes and the
+    // future expander hides — an asset spend can't be a future).
+    g.set_is_asset(vm.is_asset());
     let rows: Vec<crate::OutputRow> = vm
         .outputs()
         .into_iter()
         .map(|r| crate::OutputRow {
             address: SharedString::from(r.address),
             amount: SharedString::from(r.amount),
+            unit: SharedString::from(r.unit),
         })
         .collect();
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
@@ -1827,12 +1929,28 @@ pub fn finish_confirm(app: &App, vm: &mut ReviewVm, res: Result<Txid, CoreError>
 ///
 /// The closures capture only the shared state — never the window — so the
 /// callback table does not pin the app (cookbook pattern 3/4 wiring).
+///
+/// `app_vm` (P5-A4-1b): the app VM, when available — the ASSET sheet opens
+/// through the result channel (the door closures are `Send`-constrained),
+/// so its close paths must bring the ROUTER back in line: cancel pops
+/// `SendReview` back to the asset detail, a sent confirm lands the top on
+/// Home (posted as `VmResult::ReviewSheetClosed` through the VM's result
+/// channel — the confirm closure may not hold the `Rc`). `None` (tests
+/// without an app VM) keeps the plain-flow behaviour exactly (the plain
+/// sheet never touches the router — it opens outside the pump).
 pub fn wire_review(
     app: &Rc<App>,
     review: &Arc<Mutex<ReviewVm>>,
     send_vm: &Arc<Mutex<SendVm>>,
     door: &Arc<dyn ReviewDoor>,
+    app_vm: Option<&Rc<Mutex<super::AppVm>>>,
 ) {
+    // The ASSET sheet's close paths reach the app VM (P5-A4-1b): the
+    // cancel handler is a direct UI-thread callback (it may keep the `Rc`);
+    // the confirm closure is `Send` (command thread → event loop), so it
+    // posts a marker through the VM's result channel instead.
+    let av = app_vm.cloned();
+    let sheet_tx = app_vm.map(|a| a.lock().unwrap_or_else(|p| p.into_inner()).results_sender());
     // `invoke_from_event_loop` closures are `Send` (command thread -> UI
     // thread), so they upgrade a `Weak<App>` and lock `Arc` VMs; the direct
     // callbacks run on the UI thread and may keep the `Rc` handles. Each
@@ -1984,6 +2102,7 @@ pub fn wire_review(
         let weak2 = a.as_weak();
         let v2 = v.clone();
         let s2 = s.clone(); // per-press: the inner FnOnce owns its own Arc
+        let tx2 = sheet_tx.clone(); // per-press: the inner FnOnce owns its clone
         d.confirm(
             id,
             pw,
@@ -1993,8 +2112,19 @@ pub fn wire_review(
                         return;
                     };
                     let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
+                    // The sheet's kind BEFORE the result: an ASSET sheet
+                    // (P5-A4-1b) closed by a sent confirm must bring the
+                    // router top back to Home through the result channel
+                    // (this closure may not hold the `Rc<AppVm>`).
+                    let asset_sheet = guard.is_asset();
                     finish_confirm(&a2, &mut guard, res);
                     drop(guard);
+                    // An ASSET sheet closed by a sent confirm: bring the
+                    // router top back to Home through the result channel
+                    // (this closure may not hold the `Rc<AppVm>`).
+                    if asset_sheet && let Some(tx) = &tx2 {
+                        let _ = tx.send(super::VmResult::ReviewSheetClosed);
+                    }
                     // The draft lifecycle is over (broadcast, or the sheet is
                     // done with it): the form un-busies so Next works again
                     // when the user returns to it (cancel and success both
@@ -2006,18 +2136,33 @@ pub fn wire_review(
         );
     });
     // Cancel (decision 3): drop the draft, back to the form — which
-    // un-busies (the draft lifecycle ended; Next is usable again).
+    // un-busies (the draft lifecycle ended; Next is usable again). For an
+    // ASSET sheet (P5-A4-1b) there is no send form behind it: back goes to
+    // the asset detail (route 13), where the form stays as the user left it
+    // — and the router top (the pump path pushed SendReview) pops back so a
+    // later result pump doesn't write the sheet route (10) again.
     let a = app.clone();
     let v = review.clone();
     let s = send_vm.clone();
+    let av = av.clone();
     app.global::<SendReview>().on_cancel_pressed(move || {
         let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        // The return target is the ASSET sheet's own: captured BEFORE
+        // `cancel` clears the asset context.
+        let back_to_assets = guard.is_asset();
         guard.cancel();
         sync_review(&a, &mut guard);
         drop(guard);
         let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
-        sg.end_draft();
-        a.global::<crate::Router>().set_route(9); // Screen::Send
+        sg.end_draft(); // a no-op for an asset sheet (its form never armed)
+        a.global::<crate::Router>()
+            .set_route(if back_to_assets { 13 } else { 9 }); // AssetDetail / Send
+        // The ASSET sheet's router top is the sheet itself (it opened
+        // through the pump): pop it back to the asset detail. A plain-flow
+        // sheet never touched the router — the guard inside no-ops.
+        if back_to_assets && let Some(av) = &av {
+            super::with_vm(av, |vm| vm.review_sheet_cancelled());
+        }
     });
 }
 
