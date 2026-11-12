@@ -156,7 +156,7 @@ export component FuturesScreen inherits Rectangle {
             title-t := Text {
                 text: "Futures";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Futures";
@@ -164,10 +164,12 @@ export component FuturesScreen inherits Rectangle {
 
             // Decision 2: the one-line first-sight explanation (PLAN §7.1 —
             // every RTM concept gets one line on first sight; this screen is
-            // where Futures are explained). It wraps: an unwrapped line was
+            // where Futures are explained). P5-V-F2 decision F6: the copy now
+            // says what a Future IS (RTM sent now, spendable later), in the
+            // Assets caption style. It wraps: an unwrapped line was
             // ~590 px wide and pushed the whole column past 480.
             note-t := Text {
-                text: "A Future locks coins until a rule is met: a number of blocks, or a time, after the transaction confirms.";
+                text: "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation.";
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;

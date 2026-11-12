@@ -1,0 +1,50 @@
+# P5-V-F2 owns (union with P5-V-F1's — the card rides its commit on
+# swarm/p5-vfix, so the owned-check diffs the whole branch vs the merge
+# base; P5-A4-F2 precedent: include the predecessor's files AND its
+# .cards/<ID>.owns).
+
+# F2's four screens
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/screens/futures.slint
+
+# Their shot files and UI tests
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/src/shots/activity.rs
+crates/rl-gui/src/shots/tx_detail.rs
+crates/rl-gui/src/shots/futures.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/ui_activity.rs
+crates/rl-gui/tests/ui_tx_detail.rs
+crates/rl-gui/tests/ui_futures.rs
+
+# P5-V-F1's owns (union — its commit is on this branch)
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_security.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/src/shots/lock.rs
+crates/rl-gui/src/shots/onboarding_create.rs
+crates/rl-gui/src/shots/onboarding_restore.rs
+crates/rl-gui/src/shots/onboarding_import.rs
+crates/rl-gui/src/shots/onboarding_services.rs
+crates/rl-gui/src/shots/settings_network.rs
+crates/rl-gui/src/shots/settings_security.rs
+crates/rl-gui/src/shots/kit_1.rs
+# F1's disclosed addition (the hosts mirrors)
+crates/rl-gui/ui/components/hosts.slint
+# Predecessor tracking files
+RETRY-NOTES-p5-vfix.md
+.cards/P5-V-F1.owns
+.cards/P5-V-F2.owns

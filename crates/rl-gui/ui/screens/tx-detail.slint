@@ -93,10 +93,12 @@ export component TxDetailScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
+            // P5-V-F2 (F1): the page-title token (22 px), distinct from the
+            // section headings.
             title-t := Text {
                 text: "Transaction detail";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Transaction detail";
@@ -211,9 +213,15 @@ export component TxDetailScreen inherits Rectangle {
             // The label (P5-B1-3 read-only; P5-B2-2: editable — the tx's OWN
             // address is labelled through `Core::set_label`; the edit swaps
             // the line for a field + Save/Cancel while it is open).
+            // P5-V-F2 (F8): the block binds to the column's CONTENT box.
+            // `parent.width` inside a Flickable column in 1.18.1 is the
+            // Flickable's full viewport width, so the row overflowed the
+            // column's right padding by exactly one padding and the
+            // right-aligned value landed on the window edge (the address-book
+            // pattern, form-card — its card sits at 16..1008 at 1024).
             if !TxDetail.label-editing:
             label-block := VerticalLayout {
-                width: parent.width;
+                width: parent.width - 2 * Theme.s4;
                 alignment: start;
                 spacing: Theme.s2;
 
@@ -257,7 +265,9 @@ export component TxDetailScreen inherits Rectangle {
             // Save/Cancel while the edit is open).
             if TxDetail.label-editing:
             label-edit-card := Rectangle {
-                width: parent.width;
+                // Same F8 overflow as the read-only block above: the card
+                // binds to the content box, not the Flickable viewport.
+                width: parent.width - 2 * Theme.s4;
                 background: Theme.surface;
                 border-radius: Theme.r-md;
                 border-width: 1px;
@@ -297,8 +307,12 @@ export component TxDetailScreen inherits Rectangle {
                             }
                         }
 
+                        // P5-V-F2 (F3): Cancel is the secondary action next
+                        // to the Save primary — surface fill + border, so it
+                        // does not read as a second accent call-to-action.
                         cancel-label-b := KitButton {
                             text: "Cancel";
+                            secondary: true;
                             clicked => {
                                 TxDetail.cancel-label-clicked();
                             }
@@ -441,9 +455,12 @@ export component TxDetailScreen inherits Rectangle {
                             }
                         }
 
+                        // P5-V-F2 (F5): an output delivers value (incoming) —
+                        // success green; the input rows above consume it
+                        // (outgoing) and stay the rust accent.
                         out-val-t := Text {
                             text: out.value;
-                            color: Theme.accent-text;
+                            color: Theme.success;
                             font-size: Theme.t-body;
                             font-weight: 600;
                         }
@@ -472,7 +489,7 @@ export component TxDetailScreen inherits Rectangle {
             Text {
                 text: "Transaction detail";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Transaction detail";
@@ -496,7 +513,7 @@ export component TxDetailScreen inherits Rectangle {
             Text {
                 text: "Transaction detail";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Transaction detail";

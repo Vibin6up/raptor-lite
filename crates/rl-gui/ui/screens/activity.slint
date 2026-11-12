@@ -69,32 +69,40 @@ export component ActivityScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         padding: Theme.s4;
-        spacing: Theme.s3;
+        // P5-V-F2 decision F10: the gap above the filter chips (and every
+        // column gap) follows the Theme s4 rhythm — before, the header's dead
+        // space left ~80 px between it and the chips.
+        spacing: Theme.s4;
 
-        // Header: the screen title and the label search (HistoryQuery.label —
-        // exact match in Core queries::history).
+        // Header: the screen title at the padding and the label search to
+        // its right on the SAME row (P5-V-F2 decision F2 — the centred pair
+        // read as one floating group). P5-V-F2 decision F10: a fixed row
+        // height (the search field's own, unlabelled) with bottom-aligned
+        // children, so the title and the placeholder text share a baseline —
+        // before, the 96 px default field (reserved error line) left the
+        // title floating at mid-row and ~80 px of dead space above the chips.
+        // The search shows no inline error line (the VM surfaces search
+        // results, never a field error), so it drops the reserved slot.
         HorizontalLayout {
             spacing: Theme.s3;
-            alignment: center;
+            height: Theme.s4 + Theme.s6 + Theme.s2;
+            // LayoutAlignment on the (vertical) cross axis: end = bottom,
+            // so the title's line bottoms out with the search box.
+            cross-axis-alignment: end;
 
             title-t := Text {
                 text: "Activity";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Activity";
             }
 
-            spacer := Rectangle {
-                horizontal-stretch: 1;
-                height: Theme.s1;
-            }
-
             search := KitField {
                 placeholder: "Search label…";
                 value <=> Activity.label-query;
-                horizontal-stretch: 1;
+                show-error-line: false;
                 // The search text changed (1.18.1 grammar: `changed <prop> =>`
                 // — parser_test PropertyChangedCallback; there is no
                 // `on <prop>-changed`): the VM re-plans from here.
@@ -102,6 +110,19 @@ export component ActivityScreen inherits Rectangle {
                     Activity.label-changed(self.value);
                 }
             }
+        }
+
+        // The Instant / Final legend (P5-V-F2 decision F6 — the Assets
+        // caption style): what the badges mean, always present under the
+        // title. The dynamic first-sight note below stays for the per-status
+        // one-liner the VM emits.
+        legend-t := Text {
+            text: "Instant: locked by the network (InstantSend) before it's mined. Final: settled for good — six blocks deep, with proof of work checked.";
+            wrap: word-wrap;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "What Instant and Final mean";
         }
 
         // The filter chips (decision 1): received/sent by net_sats sign,
@@ -267,9 +288,16 @@ export component ActivityScreen inherits Rectangle {
                         accessible-label: "unlock countdown";
                     }
 
+                    // P5-V-F2 (F5): incoming (+) renders success green,
+                    // outgoing (−) stays the rust accent — they no longer
+                    // read alike; a zero net is neutral (the VM's signed
+                    // string carries the sign).
                     Text {
                         text: item.trailing;
-                        color: Theme.accent-text;
+                        color: item.trailing.starts-with("-") ? Theme.accent-text
+                            : (item.trailing.starts-with("+")
+                                ? Theme.success
+                                : Theme.text);
                         font-size: Theme.t-body;
                         font-weight: 600;
                     }
