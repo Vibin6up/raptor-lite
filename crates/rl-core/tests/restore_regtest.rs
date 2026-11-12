@@ -652,3 +652,116 @@ fn restore_books_two_indices_one_block() {
     // Clean shutdown (bounded joins + WAL flush).
     cs.stop();
 }
+
+/// The card's third case (P5-X2): a coin in a block that **IS the tip** —
+/// nothing mined after it. P5-A0-F3-R ran this as a temporary probe and
+/// deleted it afterwards; this is its permanent form (the Fable-list
+/// guard). It covers two shapes at once:
+///
+/// 1. The earlier **tip-block getdata loop**: on a fresh env a scanner
+///    looped getdata on the tip's unsettled merkle block and never
+///    advanced past the tip — the restore release blocker P5-A0-F3's
+///    shape fixes removed (tests 1 and 2 sidestep it by mining one
+///    block OVER the coin, tip−1). Here the coin's block stays the tip,
+///    so a regressed loop stalls `wait_steady` and the coin is never
+///    booked.
+/// 2. The P5-A0-F3 booking fix itself: a coin in the NEWEST block must
+///    be booked by a restored wallet's FIRST scan.
+///
+/// Fund an index-7 address (inside the default gap window of a
+/// pristine restore; M12 never derived — the mnemonic has never been
+/// used), mine ONE block over it and nothing after, then restore M12
+/// into a fresh Core and assert the first scan books the coin
+/// (confirmed balance and the utxo row at that address).
+#[test]
+fn restore_books_coin_in_tip_block() {
+    let _lock = lock();
+
+    // A FRESH harness (test 1's cross-run-residue note applies here too).
+    let _ = xtask_regtest("down", &[]);
+    let up = xtask_regtest("up", &[]);
+    assert!(
+        up.status.success(),
+        "regtest up failed:\n{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let _env_down_on_exit = HarnessDown;
+    let env = regtest_env();
+    // Every harness node's p2p port (the mempool phase sees only
+    // supplied endpoints — tests 1 and 2's note applies here too).
+    let endpoints: Vec<(String, u16)> = env["nodes"]
+        .as_array()
+        .expect("env has no nodes")
+        .iter()
+        .map(|n| {
+            (
+                "127.0.0.1".to_string(),
+                n["p2p_port"].as_u64().expect("p2p_port") as u16,
+            )
+        })
+        .collect();
+    assert!(
+        endpoints.len() >= 2,
+        "the regtest mempool phase needs >=2 supplied endpoints: {env}"
+    );
+    let connect = Some(endpoints);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // ---- The coin in a block that IS the tip: nothing mined after. ----
+    // Index 7: inside the gap window, distinct from tests 1 (index 0)
+    // and 2 (indices 3 and 5) — the tip-block shape is orthogonal to
+    // the index-0 permanent-loss shape test 1 pins.
+    let addr7 = m12_addr(7);
+    warm_env(connect.clone());
+    faucet_fund(&addr7);
+    mine_one();
+    // NO second block: the coin's block stays the tip — the shape that
+    // looped getdata before the P5-A0-F3 release fix.
+    let tip = chain_tip();
+    eprintln!("restore tip: coin at h{tip} = the tip (index-7 address, no wallet exists yet)");
+
+    // ---- Fresh Core; restore BEFORE the first scan. ----
+    let dir = fresh_dir("tip");
+    let cs = CoreStop::start(cfg(&dir), connect.clone());
+    let bday = block_time(tip - 1);
+    restore_before_scan(&rt, cs.core(), bday, "restore tip");
+    cs.drv().spawn_startup();
+    cs.drv().spawn_pump(Duration::from_secs(5));
+
+    wait_steady(cs.core(), tip, "restore tip", Duration::from_secs(180));
+    // 1 RTM funded; fee headroom below the full 100_000_000.
+    wait_balance(
+        cs.core(),
+        90_000_000,
+        "restore tip",
+        Duration::from_secs(180),
+    );
+
+    // And the utxo row exists at the derived address — the booking, not
+    // just a balance, is what the fix guarantees.
+    let utxos = unspent_utxos(&dir, "restore tip");
+    assert_eq!(
+        utxos.len(),
+        1,
+        "exactly one unspent utxo after the first scan, got {utxos:?}"
+    );
+    let u = &utxos[0];
+    assert_eq!(u.address, addr7, "utxo is at the index-7 address");
+    assert!(
+        (ONE_RTM_SATS - 10_000_000..=ONE_RTM_SATS).contains(&u.amount_sat),
+        "utxo amount {} sats is not ~1 RTM",
+        u.amount_sat
+    );
+    eprintln!(
+        "restore tip: utxo booked at h{:?} ({} sats)",
+        u.height, u.amount_sat
+    );
+
+    // Clean shutdown (bounded joins + WAL flush).
+    cs.stop();
+}
