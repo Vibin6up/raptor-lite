@@ -94,7 +94,8 @@ export component AssetDetailScreen inherits Rectangle {
             title-t := Text {
                 text: "Asset detail";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                // P5-V-F3 F1: page titles use the page size.
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Asset detail";
@@ -133,6 +134,14 @@ export component AssetDetailScreen inherits Rectangle {
                 // break it (it clips mid-glyph at the minimum width) —
                 // char-wrap wraps it instead (the full id stays readable).
                 wrap: char-wrap;
+                // P5-V-F3 (visual pass, 480 shot): the column's
+                // `cross-axis-alignment: stretch` does NOT constrain a
+                // char-wrap Text — in 1.18.1 its min width is the whole
+                // string, so the layout hands it its natural width and the
+                // last glyph clips past the right padding at the minimum
+                // window. An explicit content width (the same formula F9
+                // uses for the preview cards) forces the wrap.
+                width: parent.width - 2 * Theme.s4;
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 accessible-role: AccessibleRole.content-info;
@@ -152,7 +161,9 @@ export component AssetDetailScreen inherits Rectangle {
             if AssetDetail.has-asset && AssetDetail.unit != "":
             unit-t := Text {
                 text: AssetDetail.unit;
-                color: Theme.accent-text;
+                // P5-V-F3 N1: the unit line ("PFP · 101 NFTs") is content —
+                // Theme.text, not the accent.
+                color: Theme.text;
                 font-size: Theme.t-body;
                 font-weight: 500;
                 accessible-role: AccessibleRole.content-info;
@@ -205,7 +216,10 @@ export component AssetDetailScreen inherits Rectangle {
 
             if AssetDetail.has-asset && AssetDetail.preview-state == "off":
             preview-off-card := Rectangle {
-                width: parent.width;
+                // P5-V-F3 F9: sized to the column's CONTENT width —
+                // `parent.width` is the full column width, which would
+                // ignore the s4 padding on both sides.
+                width: parent.width - 2 * Theme.s4;
                 background: Theme.surface;
                 border-radius: Theme.r-md;
 
@@ -235,7 +249,8 @@ export component AssetDetailScreen inherits Rectangle {
 
             if AssetDetail.has-asset && AssetDetail.preview-state == "consent":
             preview-consent-card := Rectangle {
-                width: parent.width;
+                // P5-V-F3 F9: inside the column padding (as preview-off-card).
+                width: parent.width - 2 * Theme.s4;
                 background: Theme.surface;
                 border-radius: Theme.r-md;
 
@@ -273,6 +288,8 @@ export component AssetDetailScreen inherits Rectangle {
                         }
 
                         preview-notnow-b := KitButton {
+                            // P5-V-F3 F3: the dismiss is the secondary action.
+                            secondary: true;
                             text: "Not now";
                             clicked => {
                                 AssetDetail.preview-not-now();
@@ -285,11 +302,12 @@ export component AssetDetailScreen inherits Rectangle {
             if AssetDetail.has-asset && AssetDetail.preview-state == "image":
             preview-img := Image {
                 source: AssetDetail.preview-image;
-                // Capped to the column width (a decoded buffer can be up to
-                // 2048 px wide); the height follows the aspect ratio.
-                width: AssetDetail.preview-width < parent.width
+                // Capped to the column's CONTENT width (a decoded buffer can
+                // be up to 2048 px wide); the height follows the aspect ratio.
+                // P5-V-F3 F9: same cap as the preview cards.
+                width: AssetDetail.preview-width < parent.width - 2 * Theme.s4
                     ? AssetDetail.preview-width
-                    : parent.width;
+                    : parent.width - 2 * Theme.s4;
                 height: AssetDetail.preview-width > 0px
                     ? AssetDetail.preview-height * (self.width / AssetDetail.preview-width)
                     : 0px;
@@ -309,7 +327,8 @@ export component AssetDetailScreen inherits Rectangle {
 
             if AssetDetail.has-asset && AssetDetail.preview-state == "failed":
             preview-failed-card := Rectangle {
-                width: parent.width;
+                // P5-V-F3 F9: inside the column padding (as preview-off-card).
+                width: parent.width - 2 * Theme.s4;
                 background: Theme.surface;
                 border-radius: Theme.r-md;
 

@@ -17,6 +17,7 @@ pub mod activity;
 pub mod address_book;
 pub mod app;
 pub mod asset_detail;
+pub mod asset_review_sheet;
 pub mod assets;
 pub mod futures;
 pub mod home;
@@ -130,6 +131,14 @@ pub const SCREENS: &[Shot] = &[
     Shot {
         name: "asset-detail",
         render: asset_detail::render,
+    },
+    Shot {
+        name: "asset-review-sheet",
+        render: asset_review_sheet::render,
+    },
+    Shot {
+        name: "asset-review-sheet-unique",
+        render: asset_review_sheet::render_unique,
     },
     Shot {
         name: "receive",

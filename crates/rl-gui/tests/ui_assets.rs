@@ -44,6 +44,7 @@ use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::Model;
+use slint::SharedString;
 use slint::platform::PointerEventButton;
 use std::sync::Arc;
 
@@ -312,7 +313,10 @@ fn verified_asset_enables_send() {
     assert_eq!(d.2, "Verified");
     assert!(d.3, "a verified source enables the Send button");
     assert_eq!(d.4, "101", "the count as the amount");
-    assert_eq!(d.5, "PFP · 101 NFT", "the unit line names the NFT count");
+    assert_eq!(
+        d.5, "PFP · 101 NFTs",
+        "the unit line names the NFT count (N4 plural)"
+    );
     assert_eq!(d.6, "0");
     assert_eq!(d.7, "#0–#99, #150");
 }
@@ -1096,4 +1100,69 @@ fn preview_failed_shows_the_service_text() {
         "preview too large (3.2 MiB > 2 MiB)",
         "the failed card shows the Service text"
     );
+}
+
+// ── P5-V-F3 F9: the consent + preview cards stay inside the column padding ─
+
+/// The window's `(x, y, width, height)` of one preview card (by element id;
+/// slint geometry is f32).
+fn card_geometry(app: &rl_gui::App, id: &str) -> (f32, f32, f32, f32) {
+    let el = ElementHandle::find_by_element_id(app, id)
+        .next()
+        .unwrap_or_else(|| panic!("element {id:?} not found (below the fold?)"));
+    let p = el.absolute_position();
+    let s = el.size();
+    (p.x, p.y, s.width, s.height)
+}
+
+#[test]
+fn consent_and_preview_cards_fit_the_column_padding() {
+    // Presentation-only: the detail global is populated directly (no VM, no
+    // form — `send-enabled` off keeps the card near the top, so it stays in
+    // layout at BOTH window sizes).
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    // Route 13 = AssetDetail (the screen renders only while visible — the
+    // testing backend skips the hidden screens' whole element trees).
+    app.global::<rl_gui::Router>()
+        .set_route(rl_gui::vm::router::Screen::AssetDetail.discriminant());
+    let g = app.global::<rl_gui::AssetDetail>();
+    g.set_has_asset(true);
+    g.set_name(SharedString::from("PFP"));
+    g.set_status(SharedString::from("Verified"));
+    g.set_send_enabled(false);
+
+    let cards = [
+        ("consent", "AssetDetailScreen::preview-consent-card"),
+        ("off", "AssetDetailScreen::preview-off-card"),
+        ("failed", "AssetDetailScreen::preview-failed-card"),
+    ];
+    for (width, height) in [(1024.0, 700.0), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width,
+                height,
+            }));
+        for _ in 0..3 {
+            flush();
+        }
+        for (state, id) in cards {
+            g.set_preview_state(SharedString::from(state));
+            g.set_preview_error(SharedString::from("too large (3.2 MiB > 2 MiB)"));
+            for _ in 0..3 {
+                flush();
+            }
+            let (x, y, w, h) = card_geometry(&app, id);
+            assert!(h > 0.0, "{state} card has height (y={y:.1})");
+            // P5-V-F3 F9: the card spans the column's CONTENT width — the
+            // s4 padding (16 px) shows on both sides, at every window size.
+            assert!((x - 16.0).abs() < 1.0, "{state} card x={x:.1} @ {width}");
+            assert!(
+                (w - (width - 32.0)).abs() < 1.0,
+                "{state} card w={w:.1} @ {width} (want {:.0})",
+                width - 32.0
+            );
+        }
+    }
 }

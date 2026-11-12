@@ -96,7 +96,7 @@ pub struct AssetDetailView {
     /// The amount: in the asset's decimals when verified (for unique assets
     /// the unique count), raw base units otherwise.
     pub amount: String,
-    /// The unit line under the amount: the name (plus " · N NFT" for unique
+    /// The unit line under the amount: the name (plus " · N NFTs" for unique
     /// assets), empty when unverified.
     pub unit: String,
     /// The decimals (`"4"`), empty when the metadata is unknown.
@@ -345,11 +345,8 @@ impl AssetsVm {
         let (status, verified) = status_of(b.meta.as_ref(), source);
         if let (true, Some(m)) = (verified, b.meta.as_ref()) {
             let unit = if m.unique {
-                format!(
-                    "{} · {} NFT",
-                    m.name,
-                    format::group_digits(unique_count(&b.unique_ids))
-                )
+                // P5-V-F3 N4: " · 1 NFT" singular / " · N NFTs" plural.
+                format!("{} · {}", m.name, nft_count(unique_count(&b.unique_ids)))
             } else {
                 m.name.clone()
             };
@@ -957,6 +954,18 @@ pub fn unique_count(ids: &[u64]) -> u64 {
         out += end.saturating_sub(start);
     }
     out
+}
+
+/// The unique-count text for a unit line (P5-V-F3 N4): "1 NFT" singular,
+/// "N NFTs" plural, grouped digits ("101 NFTs").
+#[must_use]
+pub fn nft_count(count: u64) -> String {
+    let n = format::group_digits(count);
+    if count == 1 {
+        format!("{n} NFT")
+    } else {
+        format!("{n} NFTs")
+    }
 }
 
 /// The short-id display name (the activity screen's convention): the first 8
@@ -1604,9 +1613,32 @@ mod tests {
         assert_eq!(v.status, "Verified");
         assert!(v.send_enabled);
         assert_eq!(v.amount, "101");
-        assert_eq!(v.unit, "PFP · 101 NFT");
+        assert_eq!(v.unit, "PFP · 101 NFTs");
         assert_eq!(v.decimals, "0");
         assert_eq!(v.ranges, "#0–#99, #150");
+    }
+
+    #[test]
+    fn unit_line_is_singular_for_one_id() {
+        // P5-V-F3 N4: "1 NFT", not "1 NFTs".
+        let mut vm = AssetsVm::new();
+        let id = aid("one");
+        vm.set_assets(
+            vec![bal(&id, Some(meta("ONE", 0, true)), ASSET_UNIT, vec![7, 8])],
+            HashMap::from([(id.clone(), MetaSource::Verified)]),
+        );
+        vm.open_detail(&id);
+        let v = vm.detail_view();
+        assert_eq!(v.amount, "1");
+        assert_eq!(v.unit, "ONE · 1 NFT");
+    }
+
+    #[test]
+    fn nft_count_groups_and_pluralizes() {
+        assert_eq!(nft_count(1), "1 NFT");
+        assert_eq!(nft_count(2), "2 NFTs");
+        assert_eq!(nft_count(101), "101 NFTs");
+        assert_eq!(nft_count(1_010), "1,010 NFTs");
     }
 
     #[test]
