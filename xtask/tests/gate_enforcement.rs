@@ -80,11 +80,25 @@ fn write(path: &Path, contents: &str) {
 }
 
 fn xtask(args: &[&str], cwd: &Path) -> std::process::ExitStatus {
-    Command::new(env!("CARGO_BIN_EXE_xtask"))
+    // Capture the child's streams and re-echo them prefixed (P5-I-F1): with
+    // `.status()` the child's stdout is inherited, so a fixture gate run that
+    // prints an `E2E-SKIP:` marker leaks straight into this suite's own
+    // `--nocapture` output, which G1's tests step scans — the marker then
+    // reds every full G1 (once from the fixture run, once from the step's
+    // FAIL summary). The prefix keeps every echoed line from starting with
+    // the marker, while a failing test still shows its output.
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
         .current_dir(cwd)
-        .status()
-        .unwrap_or_else(|e| panic!("failed to run xtask {args:?}: {e}"))
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run xtask {args:?}: {e}"));
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        println!("[xtask child] {line}");
+    }
+    for line in String::from_utf8_lossy(&output.stderr).lines() {
+        eprintln!("[xtask child] {line}");
+    }
+    output.status
 }
 
 fn git(cwd: &Path, args: &[&str]) {

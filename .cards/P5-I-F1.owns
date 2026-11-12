@@ -1,0 +1,3 @@
+# P5-I-F1 — xtask tests: capture the child gate's output so fixture markers can't reach G1's scan
+xtask/tests/gate_enforcement.rs
+.cards/P5-I-F1.*
