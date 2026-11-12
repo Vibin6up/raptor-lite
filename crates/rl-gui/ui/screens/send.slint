@@ -90,7 +90,8 @@ export component SendScreen inherits Rectangle {
             title-t := Text {
                 text: "Send";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                // P5-V-F4 F1: page titles use the page size.
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Send";

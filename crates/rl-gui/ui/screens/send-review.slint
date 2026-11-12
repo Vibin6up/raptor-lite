@@ -476,36 +476,17 @@ export component SendReviewSheet inherits Rectangle {
                     cross-axis-alignment: center;
                     spacing: Theme.s3;
 
-                    // Cancel (a ghost chip — the kit's dismiss-chip pattern:
-                    // a Rectangle + a TouchArea on top; KitButton is accent
-                    // only, so the "no" stays un-accented).
-                    cancel-chip := Rectangle {
-                        width: cancel-label.width + Theme.s6;
-                        height: Theme.s6;
-                        border-radius: Theme.r-md;
-                        background: Theme.bg;
-                        border-color: Theme.muted;
-                        border-width: Theme.s1 / 2;
-
-                        cancel-label := Text {
-                            accessible-role: none;
-                            x: Theme.s3;
-                            y: (parent.height - self.height) / 2;
-                            text: "Cancel";
-                            color: Theme.muted;
-                            font-size: Theme.t-body;
-                            font-weight: 500;
-                        }
-
-                        cancel := TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            accessible-role: button;
-                            accessible-label: "Cancel";
-                            enabled: !SendReview.confirming && SendReview.txid == "";
-                            clicked => {
-                                SendReview.cancel-pressed();
-                            }
+                    // Cancel (P5-V-F4 F3): the kit's secondary variant —
+                    // surface fill + border outline + Theme.text label, so
+                    // the "no" reads as a non-primary action next to the
+                    // accent Confirm (the old ghost chip predated
+                    // KitButton's `secondary` flag).
+                    cancel := KitButton {
+                        text: "Cancel";
+                        secondary: true;
+                        disabled: SendReview.confirming || SendReview.txid != "";
+                        clicked => {
+                            SendReview.cancel-pressed();
                         }
                     }
 
