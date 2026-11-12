@@ -17,6 +17,11 @@
 //! door and re-fetches; "Not now" keeps the sheet down for the session; a
 //! stale result for another asset is dropped.
 //!
+//! P5-A4-F2: an UNVERIFIED or missing-metadata row (a freshly received
+//! asset) settles on the SAME calm "no preview" state — Core yields the
+//! empty reference hash for both (`NotACid`) — never the "Preview failed."
+//! warning card.
+//!
 //! Node-less: the screen never talks to a `Core` itself — the fetch arrives
 //! through the pump's `VmResult`s, so the tests feed it straight into the
 //! app VM via [`AppVm::apply_assets`] (exactly what the command thread
@@ -996,6 +1001,78 @@ fn preview_not_a_cid_shows_no_preview() {
     flush();
     assert_eq!(pstate(&app), "no-preview");
     find(&app, "No preview");
+}
+
+/// P5-A4-F2: an UNVERIFIED row and a MISSING-metadata row (a freshly
+/// received asset) settle on the same calm "No preview." state — the Core
+/// yields the empty reference hash for both (the door answers `NotACid`
+/// exactly as production's `run_preview_pipeline` now maps it) — so the
+/// detail never shows the "Preview failed." warning card.
+#[test]
+fn preview_unverified_or_missing_row_lands_on_no_preview() {
+    let unv = aid("unv");
+    let miss = aid("miss");
+    let (app, vm) = app_on_assets();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_gui_settings(Chain::Regtest, false);
+        v.apply_assets(
+            vec![
+                bal(&unv, Some(meta("RECEIVED", 0, false)), 100, Vec::new()),
+                bal(&miss, None, 100, Vec::new()),
+            ],
+            HashMap::from([(unv.clone(), MetaSource::Unverified)]),
+        );
+    }
+    let fake = Arc::new(PreviewFakeDoor::default());
+    let door: Arc<dyn rl_gui::vm::assets::PreviewDoor> = fake.clone();
+    vm.lock().expect("vm lock").set_preview_door(door.clone());
+    vm::assets::wire_asset_preview(&app, &vm, &door);
+
+    // The unverified row: the tap fires the fetch; production's Core now
+    // answers `NotACid("")` for it (the empty reference hash).
+    vm.lock().expect("vm lock").open_asset_detail(unv.clone());
+    flush();
+    assert_eq!(
+        pstate(&app),
+        "loading",
+        "the unverified row's fetch is in flight"
+    );
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the row tap fired the first fetch")(
+        rl_gui::vm::assets::PreviewOutcome::NotACid
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        pstate(&app),
+        "no-preview",
+        "the unverified row settles on No preview"
+    );
+    find(&app, "No preview");
+    absent(&app, "Preview failed");
+
+    // The missing row (no metadata at all): the same route.
+    vm.lock().expect("vm lock").open_asset_detail(miss.clone());
+    flush();
+    assert_eq!(pstate(&app), "loading", "re-opening for the missing row");
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the second tap fired its fetch")(rl_gui::vm::assets::PreviewOutcome::NotACid);
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        pstate(&app),
+        "no-preview",
+        "the missing row settles on No preview"
+    );
+    find(&app, "No preview");
+    absent(&app, "Preview failed");
 }
 
 /// A failed fetch/decode: the "Preview failed" card with the `Service` text.
