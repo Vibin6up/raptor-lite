@@ -193,6 +193,35 @@ fn peers_line_shows_count_and_groups() {
 }
 
 #[test]
+fn save_button_keeps_its_declared_height_at_the_compaction_window() {
+    // P5-B3-Rb: the Flickable column hand-summed 66 px per KitField
+    // (a KitField is 96 px), so its declared height was shorter than its
+    // content — the layout compressed the rows and the Save button
+    // rendered 19 px tall at 1024x700 (its declared height is
+    // Theme.s6 = 32 px). `height: self.preferred-height` makes the
+    // column exactly its content (the Flickable scrolls instead of
+    // compressing), so the button keeps its full height.
+    let dir = temp_dir("save-fit");
+    let (app, _vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(
+        by_label(app.as_ref(), "Save", AccessibleRole::Button)
+            .size()
+            .height,
+        32.0,
+        "the Save button must keep its declared height (Theme.s6)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
     let dir = temp_dir("socks5");
     let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));

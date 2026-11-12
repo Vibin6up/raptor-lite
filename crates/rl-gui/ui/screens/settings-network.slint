@@ -78,17 +78,11 @@ export component SettingsNetworkScreen inherits Rectangle {
                 width: parent.width;
                 cross-axis-alignment: stretch;
                 spacing: Theme.s3;
-                height: Theme.t-body // peers line
-                    + Theme.t-caption // peer limit
-                    + (SettingsNetwork.restarting ? Theme.t-body : 0)
-                    + Theme.t-title // Connections header
-                    + (Theme.t-body + Theme.t-caption + Theme.s6 + Theme.s2) // SOCKS5 field
-                    + (SettingsNetwork.socks5-error != "" ? Theme.t-caption : 0)
-                    + Theme.s7 // Electrum toggle
-                    + (Theme.t-body + Theme.t-caption + Theme.s6 + Theme.s2) // Electrum field
-                    + (SettingsNetwork.electrum-error != "" ? Theme.t-caption : 0)
-                    + Theme.s7 // Save button
-                    + 9 * Theme.s3; // the gaps
+                // The column is exactly its content (the Flickable scrolls
+                // it); `preferred-height` tracks the real row/field sizes —
+                // the hand-rolled sum counted a KitField as 66 px (it is 96)
+                // and squashed the Save button to 19 px (P5-B3-Rb).
+                height: self.preferred-height;
 
                 peers-line := Text {
                     text: SettingsNetwork.peers-text;
