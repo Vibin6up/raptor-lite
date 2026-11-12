@@ -244,6 +244,32 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     let g = || app.global::<rl_gui::OnboardingRestore>();
     assert_eq!(g().get_step(), 0, "the form shows first");
 
+    // P5-V N-a: the month list overflows its bounded card (genesis → now), so
+    // its own scrollbar indicator shows — Theme.scrollbar-thumb, 2 px wide,
+    // inside the card's 64 px track (the fluent bar's 8 %-alpha thumb is
+    // unreadable in dark).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    flush();
+    let bday_thumb = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingRestoreScreen::bday-scroll-thumb",
+    )
+    .next()
+    .expect("the month list's scrollbar thumb");
+    let tsz = bday_thumb.size();
+    assert!(
+        tsz.width > 1.0 && tsz.width <= 2.5,
+        "a thin indicator: {tsz:?}"
+    );
+    assert!(
+        tsz.height >= 15.9 && tsz.height <= 64.1,
+        "the thumb in its track: {tsz:?}"
+    );
+
     // 3. (a) A bad word names its position: the phrase is checked as typed
     //    through `Core::check_words` — a complete 12-word phrase fires one
     //    check, and Core's 0-indexed position is shown 1-indexed.

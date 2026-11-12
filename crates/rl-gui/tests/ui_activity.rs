@@ -208,7 +208,11 @@ fn activity_tx_changed_updates_badge() {
     );
 
     // InstantSend fires for that tx: the SAME row flips to the Instant
-    // badge (PLAN §7.2), and the first-sight note explains it.
+    // badge (PLAN §7.2). P5-V-F6 (F2): the VM still computes the per-status
+    // note (this data-level assertion), but the screen no longer renders the
+    // dynamic note line — the legend under the title is the one first-sight
+    // explanation for both Instant and Final (see
+    // activity_title_top_matches_the_page_titles).
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         txs: vec![tx(1, 100, TxStatus::Instant, 10)],
         ..Default::default()
@@ -222,7 +226,7 @@ fn activity_tx_changed_updates_badge() {
     );
     assert!(
         !activity(&app).get_note().as_str().is_empty(),
-        "the InstantSend note explains the new badge"
+        "the VM computes the note (the screen shows the legend instead)"
     );
 
     // Then the block lands (height 2000): Confirmed — no tip yet, so the
@@ -485,4 +489,71 @@ fn activity_label_search() {
     vm.lock().expect("vm lock").on_activity_label(String::new());
     assert_eq!(activity(&app).get_rows().row_count(), 3);
     assert!(!activity(&app).get_label_active(), "the search clears");
+}
+
+// ── P5-V-F6 (F1): the title sits at the same y as every other page ─────────
+
+/// P5-V-F6 (F1): the page-title TOP sits at the same y on Home, Activity,
+/// Assets and Futures (±2 px, at 1024×700 and 480×360) — those three
+/// screens' titles sit at the Theme.s4 padding (y = 16, measured), because
+/// the title is the first element of their columns. Before, Activity's sat
+/// ~29 px lower (y = 45): the unlabelled search KitField reserved a label
+/// slot (Theme.s4) and the fixed 64 px header row bottom-aligned the title.
+/// Now the row is the title's own line (`height: title-t.preferred-height`)
+/// and the search box CENTRES on it — the field takes the box height only
+/// (s6 + s2 = 40 px, no reserved label slot — the measured field height
+/// below pins the field.slint branch).
+#[test]
+fn activity_title_top_matches_the_page_titles() {
+    let (app, _vm) = app_on_activity();
+    for (w, h) in [(1024.0_f32, 700.0), (480.0_f32, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for _ in 0..8 {
+            slint::platform::update_timers_and_animations();
+        }
+        let title = ElementHandle::find_by_accessible_label(app.as_ref(), "Activity")
+            .next()
+            .expect("the Activity title");
+        let ty = title.absolute_position().y;
+        assert!(
+            (ty - 16.0).abs() <= 2.0,
+            "title top {ty:.1} px — Home/Assets/Futures sit at the Theme.s4 padding (16)"
+        );
+        // The search field (KitField root, by element id): the unlabelled
+        // no-error-line box only — s6 + s2 = 40 px (before: 56, the reserved
+        // label slot), and it centres on the title's line.
+        let field = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::search")
+            .next()
+            .expect("the search field");
+        let fy = field.absolute_position().y;
+        let fh = field.size().height;
+        assert!(
+            (fh - 40.0).abs() <= 0.5,
+            "field height {fh:.1} px — the reserved label slot is gone (box only)"
+        );
+        let field_c = fy + fh / 2.0;
+        let title_c = ty + title.size().height / 2.0;
+        assert!(
+            (field_c - title_c).abs() <= 1.0,
+            "search centre {field_c:.1} px vs title centre {title_c:.1} px — centred on the title's line"
+        );
+        // P5-V-F6 (F2): one explanation, not two — the legend renders, the
+        // dynamic per-status note line does not.
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), "What Instant and Final mean")
+                .next()
+                .is_some(),
+            "the legend explains Instant/Final"
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), "status explanation")
+                .next()
+                .is_none(),
+            "the dynamic note line no longer renders"
+        );
+    }
 }

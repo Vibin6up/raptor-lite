@@ -3,9 +3,11 @@
 //! Renders the real activity screen through the app shell: a fresh `App`, the
 //! theme applied, the router global forced to `Screen::Activity` with the
 //! `Activity` global populated (a mix of statuses — incl. the "Confirmed 3"
-//! badge — a future row with its countdown, an asset row, the first-sight
-//! note — Claude 11-10: the shot must show THIS screen, not the default
-//! route), then the same draw procedure as [`super::home::render`].
+//! badge — a future row with its countdown, an asset row — Claude 11-10: the
+//! shot must show THIS screen, not the default route), then the same draw
+//! procedure as [`super::home::render`]. P5-V-F6 (F2): the shot no longer sets
+//! a first-sight note — the per-status note line is gone; the legend under
+//! the title is the first-sight explanation for both Instant and Final.
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -47,11 +49,8 @@ fn row(
 fn sample_activity(app: &rl_gui::App) {
     let g = app.global::<rl_gui::Activity>();
     g.set_selected_filter(0);
-    g.set_note(SharedString::from(
-        "Instant — locked by InstantSend: nearly immediate; only a large-scale attack could reverse it.",
-    ));
     g.set_rows(ModelRc::new(VecModel::from(vec![
-        // Newest: the "just now" Instant row (the note explains it).
+        // Newest: the "just now" Instant row (the legend explains the badge).
         row(
             rl_gui::BadgeStatus::Instant,
             "",

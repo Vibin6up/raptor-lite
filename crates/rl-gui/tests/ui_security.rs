@@ -200,6 +200,26 @@ fn show_words_and_change_password_round_trip() {
     assert!(sec().get_words().row_count() > 0, "the words render");
     assert_eq!(sec().get_words_password().as_str(), "", "the field cleared");
 
+    // P5-V N-a: the revealed words overflow the bounded card (24 rows × s5
+    // vs the s8*3 card), so the list's own scrollbar indicator shows —
+    // Theme.scrollbar-thumb, 2 px wide, inside the card's 112 px track
+    // (the fluent bar's 8 %-alpha thumb is unreadable in dark).
+    let words_thumb = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "SettingsSecurityScreen::words-scroll-thumb",
+    )
+    .next()
+    .expect("the words list's scrollbar thumb");
+    let tsz = words_thumb.size();
+    assert!(
+        tsz.width > 1.0 && tsz.width <= 2.5,
+        "a thin indicator: {tsz:?}"
+    );
+    assert!(
+        tsz.height >= 15.9 && tsz.height <= 112.1,
+        "the thumb in its track: {tsz:?}"
+    );
+
     // Leaving the screen: the words wipe (closed lane — decision 1).
     {
         vm.lock().expect("vm lock").navigate(Screen::Settings);

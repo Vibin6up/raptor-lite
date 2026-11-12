@@ -56,8 +56,26 @@ component LockRow inherits Rectangle {
     in property<bool> narrow: screen-width < Theme.s8 * 15;
 
     min-width: Theme.s8 * 4;
-    min-height: Theme.s8;
     horizontal-stretch: 1;
+    // P5-V-F6 (F3): the row GROWS to its content stack — before, it sat at
+    // the s8 min while the narrow stack (padding + amount + rule + countdown)
+    // was taller, so the Flickable's column (sized to the viewport in
+    // 1.18.1) compressed the rows and the countdown spilled past the row's
+    // bottom into the next row ("in 5 blocks" ran into the next row,
+    // "waiting for confirmation" touched the "Outgoing" heading, at
+    // 480×360). `height: self.preferred-height` pins the row to the stack's
+    // own (wrap-aware, width-dependent) preferred height — the component's
+    // layoutinfo is derived from its inner `content` layout, and that
+    // preferred height is independent of the allocation, so no binding loop
+    // (the Flickable then scrolls instead of compressing: the home.slint
+    // explicit-content-height pattern).
+    height: self.preferred-height;
+    // P5-V-F6 (F4): the card-row look of the Home and Activity lists — the
+    // Theme.surface fill and the same radius; the column's s3 spacing is the
+    // same row gap Home uses (its rows-col), and the heading→first-row gap
+    // is that same s3 (the s2/s3 rhythm).
+    background: Theme.surface;
+    border-radius: Theme.r-md;
 
     content := VerticalLayout {
         width: parent.width;
@@ -89,7 +107,9 @@ component LockRow inherits Rectangle {
             }
             count-w := Text {
                 text: root.countdown;
-                color: Theme.accent-text;
+                // P5-V-F6 (F5): "Spendable" is Theme.success; the countdowns
+                // ("in 5 blocks", "waiting for confirmation") stay the accent.
+                color: root.countdown == "Spendable" ? Theme.success : Theme.accent-text;
                 font-size: Theme.t-body;
                 font-weight: 600;
                 horizontal-alignment: right;
@@ -123,7 +143,8 @@ component LockRow inherits Rectangle {
         if root.narrow:
         count-n := Text {
             text: root.countdown;
-            color: Theme.accent-text;
+            // P5-V-F6 (F5): same colour rule as the wide variant above.
+            color: root.countdown == "Spendable" ? Theme.success : Theme.accent-text;
             font-size: Theme.t-body;
             font-weight: 600;
             visible: root.countdown != "";
@@ -156,7 +177,7 @@ export component FuturesScreen inherits Rectangle {
             title-t := Text {
                 text: "Futures";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Futures";
@@ -164,10 +185,12 @@ export component FuturesScreen inherits Rectangle {
 
             // Decision 2: the one-line first-sight explanation (PLAN §7.1 —
             // every RTM concept gets one line on first sight; this screen is
-            // where Futures are explained). It wraps: an unwrapped line was
+            // where Futures are explained). P5-V-F2 decision F6: the copy now
+            // says what a Future IS (RTM sent now, spendable later), in the
+            // Assets caption style. It wraps: an unwrapped line was
             // ~590 px wide and pushed the whole column past 480.
             note-t := Text {
-                text: "A Future locks coins until a rule is met: a number of blocks, or a time, after the transaction confirms.";
+                text: "A Future is RTM sent now that the receiver can spend only after a set number of blocks (or a set time) past its confirmation.";
                 color: Theme.muted;
                 font-size: Theme.t-caption;
                 wrap: word-wrap;

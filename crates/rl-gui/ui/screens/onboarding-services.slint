@@ -63,7 +63,8 @@ export component OnboardingServicesScreen inherits FocusScope {
         title-t := Text {
             text: "Outbound services";
             color: Theme.text;
-            font-size: Theme.t-title;
+            // Page titles use Theme.t-page (P5-V F1).
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Outbound services";

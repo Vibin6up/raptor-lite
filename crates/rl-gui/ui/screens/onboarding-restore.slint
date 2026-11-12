@@ -79,7 +79,8 @@ export component OnboardingRestoreScreen inherits FocusScope {
         title-t := Text {
             text: "Restore a wallet";
             color: Theme.text;
-            font-size: Theme.t-title;
+            // Page titles use Theme.t-page (P5-V F1).
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Restore a wallet";
@@ -241,6 +242,14 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     bday-list := ListView {
                                         width: parent.width;
                                         height: parent.height;
+                                        // P5-V N-a: the fluent scrollbar's thumb is an
+                                        // 8 %-alpha grey — unreadable on the dark surface —
+                                        // so the list hides it (always-off) and draws its
+                                        // own indicator from Theme.scrollbar-thumb
+                                        // (bday-scroll-thumb, below); scrolling stays
+                                        // possible by wheel and drag-pan.
+                                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                                        mouse-drag-pan-enabled: true;
 
                                         for m[i] in OnboardingRestore.months : bday-row := Rectangle {
                                             height: Theme.s6;
@@ -281,6 +290,31 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                                 }
                                             }
                                         }
+                                    }
+
+                                    // P5-V N-a: the list's scrollbar indicator — a thumb in
+                                    // Theme.scrollbar-thumb, geometry mirroring the fluent bar
+                                    // (16 px track margins, 2 px wide, 16 px minimum thumb),
+                                    // sized by the list's content metrics.
+                                    bday-scroll-thumb := Rectangle {
+                                        accessible-role: none;
+                                        visible: bday-list.content-height > bday-list.visible-height;
+                                        width: Theme.s1 / 2;
+                                        x: parent.width - Theme.s2 - self.width;
+                                        height: min(
+                                            max(
+                                                Theme.s4,
+                                                parent.height * (bday-list.visible-height / bday-list.content-height)
+                                            ),
+                                            parent.height - Theme.s8
+                                        );
+                                        y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
+                                            min(
+                                                max(-bday-list.content-y / (bday-list.content-height - bday-list.visible-height), 0.0),
+                                                1.0
+                                            );
+                                        border-radius: self.width / 2;
+                                        background: Theme.scrollbar-thumb;
                                     }
                                 }
                             }
@@ -355,6 +389,9 @@ export component OnboardingRestoreScreen inherits FocusScope {
 
                         cancel-btn := KitButton {
                             text: "Cancel";
+                            // Non-primary action (P5-V F3): surface fill,
+                            // border outline, text label.
+                            secondary: true;
                             clicked => {
                                 OnboardingRestore.cancel-requested();
                             }

@@ -74,7 +74,8 @@ export component OnboardingImportScreen inherits FocusScope {
         title-t := Text {
             text: "Import a wallet";
             color: Theme.text;
-            font-size: Theme.t-title;
+            // Page titles use Theme.t-page (P5-V F1).
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Import a wallet";
@@ -176,32 +177,36 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         // Only the picked source's field is in play. A plain
                         // PATH field for the dump (Slint 1.18.1 has no file
-                        // dialog — decision 1 fallback); Core reads it.
-                        dump-field := KitField {
+                        // dialog — decision 1 fallback); Core reads it. Each
+                        // is an `if` block, not a `visible:` element: a
+                        // hidden element keeps its layout slot (and its
+                        // spacing), so two phantom KitField rows pushed
+                        // "Import wallet" below the fold at 1024×700 (P5-V
+                        // F7); an absent `if` block takes no space at all —
+                        // the err-t pattern below. The ids stay (the tests
+                        // look the fields up while their row is picked).
+                        if OnboardingImport.source-sel == 0 : dump-field := KitField {
                             label: "dumpwallet file path";
                             value <=> OnboardingImport.dump-path;
                             error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
                             placeholder: "/path/to/dump.txt";
                             width: parent.width;
-                            visible: OnboardingImport.source-sel == 0;
                         }
 
-                        wif-field := KitField {
+                        if OnboardingImport.source-sel == 1 : wif-field := KitField {
                             label: "WIF private key";
                             value <=> OnboardingImport.wif;
                             error: OnboardingImport.source-sel == 1 ? OnboardingImport.source-error : "";
                             placeholder: "K… (compressed)";
                             width: parent.width;
-                            visible: OnboardingImport.source-sel == 1;
                         }
 
-                        xpub-field := KitField {
+                        if OnboardingImport.source-sel == 2 : xpub-field := KitField {
                             label: "Account xpub (watch-only)";
                             value <=> OnboardingImport.xpub;
                             error: OnboardingImport.source-sel == 2 ? OnboardingImport.source-error : "";
                             placeholder: "xpub… / tpub… (depth m/44'/1'/{account})";
                             width: parent.width;
-                            visible: OnboardingImport.source-sel == 2;
                         }
 
                         // The watch-only caveat, once it matters.
@@ -256,6 +261,9 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         cancel-btn := KitButton {
                             text: "Cancel";
+                            // Non-primary action (P5-V F3): surface fill,
+                            // border outline, text label.
+                            secondary: true;
                             clicked => {
                                 OnboardingImport.cancel-requested();
                             }
