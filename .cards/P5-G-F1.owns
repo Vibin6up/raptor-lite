@@ -1,0 +1,6 @@
+# P5-G-F1 — rl-spv SML: an updated smartnode in a diff replaces its stored entry
+crates/rl-spv/src/sml/mod.rs
+crates/rl-spv/tests/sml_update.rs
+docs/spec/ERRATA.md
+RETRY-NOTES-p5-sml-update.md
+.cards/P5-G-F1.*
