@@ -1,0 +1,36 @@
+# P5-B2-1b — Receive: amount request → raptoreum: URI (P5-B2-1 decision 3,
+# split off so the rest of Receive could start; Claude 11-11).
+#
+# OWNERSHIP IS THE UNION of P5-B2-1's, P5-B2-2's and this card's lists: the
+# branch stacks on BOTH unmerged predecessors (P5-B2-1, P5-B2-2), so the
+# owned-check (diff vs merge-base(main, HEAD)) counts their files as changed
+# on this card (P3-H5-F1 / P5-B2-2 precedent).
+#
+# This card's files:
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/shots/receive.rs
+crates/rl-gui/tests/ui_receive.rs
+# Disclosed wiring edit (like P5-B2-1/P5-B2-2): vm/mod.rs gains the two AppVm
+# methods (on_receive_amount_edited / on_receive_label_edited) and the wire()
+# callbacks for the two new `Receive` global callbacks. hosts.slint is in the
+# union but UNCHANGED here (the Receive global export predates this card —
+# P5-B2-1).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+# P5-B2-1 files (unmerged predecessor on this branch; the four receive files
+# above are shared with this card and listed once):
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+.cards/P5-B2-1.owns
+# P5-B2-2 files (unmerged predecessor on this branch):
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/src/vm/address_book.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/shots/address_book.rs
+crates/rl-gui/tests/ui_address_book.rs
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/src/vm/activity.rs
+.cards/P5-B2-2.owns
+# This card's .owns file:
+.cards/P5-B2-1b.owns

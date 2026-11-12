@@ -1,0 +1,27 @@
+# P5-B2-2 — labels and the address book (PLAN §7.2 decisions 1–2).
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/src/vm/address_book.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/shots/address_book.rs
+crates/rl-gui/tests/ui_address_book.rs
+# Wiring edits outside the card's list, disclosed like P5-B2-1: vm/mod.rs
+# carries the AppVm state (the address_book field, the picked recipient for
+# Send, the VmResult::AddressBook/BookWrite/TxLabel arms, the enter/sync
+# guards and the wire() callbacks); tx-detail.slint gains the label edit row
+# (P5-B1-3 left it read-only — "P5-B2-2 adds editing"); hosts.slint
+# re-exports the AddressBook global to Rust (build.rs compiles hosts.slint
+# last — one generated module); activity.rs gains set_row_label (a label
+# write emits no event, so the row's label follows the write in place —
+# decision 1's "a tx label edit shows in Activity").
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/activity.rs
+# P5-B2-1 files (unmerged predecessor on this branch — the owned-check diffs
+# against merge-base(main, HEAD), P3-H5-F1 / P5-B2-1 precedent):
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/shots/receive.rs
+crates/rl-gui/tests/ui_receive.rs
+.cards/P5-B2-1.owns
+.cards/P5-B2-2.owns

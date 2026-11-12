@@ -1,0 +1,436 @@
+//! Address book + tx label edit UI tests (P5-B2-2, PLAN §7.2 decisions 1 and
+//! 2): add / edit / delete a contact through the VM (writes go through
+//! `Core::set_label`; with no handle the typed failure toasts), a row's
+//! Send records the picked recipient for the Send screen and navigates, and
+//! a tx-detail label edit lands on the tx's address and shows in Activity
+//! (a label write emits no event — the row updates in place).
+//!
+//! Node-less: no `Core` (a `None` handle), so `address_book` / `set_label`
+//! are never issued — the tests seed through [`AppVm::apply_address_book`] /
+//! [`AppVm::apply_tx_detail`] / [`AppVm::apply_activity_page`] (exactly what
+//! the command thread delivers) and simulate a write landing through
+//! [`AppVm::apply_book_write`] / [`AppVm::apply_tx_label`]. No network, no
+//! wallet.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use rl_core::api::{TxDetail, TxStatus, TxSummary};
+use rl_core::{Address, Params, Txid};
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::Model;
+
+/// The label of the row whose address displays as `display` (book order =
+/// address display string, so rows are addressed by address, not index).
+fn label_of(rows: slint::ModelRc<rl_gui::BookEntry>, display: &str) -> String {
+    (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|e| e.address.as_str() == display)
+        .expect("the row is in the book")
+        .label
+        .to_string()
+}
+
+/// A node-captured mainnet vector address (test-vectors/addresses/mainnet.json
+/// — base58 only, ADR-0004; the wallet emits no bech32): `0` = the P2PKH
+/// entry (Alice's row), `1` = the P2SH entry (Bob's row), anything else = the
+/// same mainnet vector the tx-detail tests use (the third distinct contact).
+fn sample_address(which: u8) -> Address {
+    let s = match which {
+        0 => "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh", // p2pkh
+        1 => "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx", // p2sh
+        _ => "R9NVxTj2ewfiTUzAfn7FSsq9kxNt6fjaaZ", // the tx-detail vector
+    };
+    Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
+}
+
+/// `sample_address(which)` in its display form.
+fn display(which: u8) -> String {
+    sample_address(which).display(&Params::MAINNET)
+}
+
+/// One history row (the activity fixture shape — ui_activity.rs).
+fn tx(id: u32, timestamp: i64, net: i64) -> TxSummary {
+    TxSummary {
+        txid: Txid::of(&[(id & 0xff) as u8, ((id >> 8) & 0xff) as u8]),
+        height: Some(1_000 + id),
+        timestamp,
+        status: TxStatus::Confirmed,
+        net_sats: net,
+        label: None,
+    }
+}
+
+/// A detail whose first input is ours at `address` (the label edit targets
+/// it — P5-B2-2 decision 1). Its txid matches `tx(7, …)` exactly (both are
+/// `Txid::of(&[7, 0])` — `of` hashes the given bytes, so the fixtures must
+/// use identical input).
+fn detail_for(address: &Address) -> TxDetail {
+    TxDetail {
+        summary: TxSummary {
+            txid: Txid::of(&[7u8, 0]),
+            height: Some(1_007),
+            timestamp: 1_700_000_000,
+            status: TxStatus::Confirmed,
+            net_sats: -10_000,
+            label: None,
+        },
+        inputs: vec![rl_core::api::ScriptView {
+            script: vec![0x76, 0x41],
+            address: Some(address.clone()),
+            value_sats: Some(100_000_000),
+            is_ours: true,
+            asset: None,
+        }],
+        outputs: vec![rl_core::api::ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: Some(99_990_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: Some(10_000),
+        special_fee_sats: None,
+    }
+}
+
+/// The app rooted at Home with the VM wired (the ui_receive shape, without
+/// a `Core`).
+fn setup() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600), // auto-lock never trips in these tests
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    (app, vm)
+}
+
+/// Navigate to the address book (like the shell's action).
+fn enter_book(vm: &Rc<Mutex<AppVm>>, app: &Rc<rl_gui::App>) {
+    vm.lock().expect("vm lock").navigate(Screen::AddressBook);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AddressBook.discriminant(),
+        "the route is the address book"
+    );
+}
+
+#[test]
+fn opening_the_book_shows_the_rows_with_their_actions() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No saved addresses yet")
+            .next()
+            .is_some(),
+        "the placeholder renders for an empty book"
+    );
+
+    // The `Core::address_book` result lands (book order — the VM keeps it):
+    // two contacts.
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    assert_eq!(book().get_rows().row_count(), 2, "the rows render");
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No saved addresses yet")
+            .next()
+            .is_none(),
+        "the placeholder is gone once the rows land"
+    );
+    for label in ["Edit Alice", "Delete Alice", "Edit Bob", "Delete Bob"] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_some(),
+            "the row actions render for {label}"
+        );
+    }
+}
+
+#[test]
+fn add_flow_through_the_form_saves_a_contact() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+
+    // The "Add" button opens the form (through the wired callback).
+    book().invoke_add_requested();
+    assert!(book().get_form_open(), "the form opens");
+    assert_eq!(book().get_form_heading().as_str(), "New contact");
+    assert!(
+        !book().get_form_address_fixed(),
+        "add: the address is editable"
+    );
+
+    // Type the fields (through the wired edited callbacks — the VM mirrors
+    // and validates live, the same check Send uses).
+    book().invoke_name_edited("Carol".into());
+    assert_eq!(book().get_form_name_error().as_str(), "");
+    book().invoke_address_edited("not an address".into());
+    assert_eq!(
+        book().get_form_address_error().as_str(),
+        "Not a valid address",
+        "a bad address is flagged before Save"
+    );
+    let good = display(2);
+    book().invoke_address_edited(good.into());
+    assert_eq!(book().get_form_address_error().as_str(), "");
+
+    // Save (through the wired callback): the write is in flight, then it
+    // lands (simulated — no handle issues the real `set_label`).
+    book().invoke_save_clicked();
+    assert!(book().get_busy(), "the write is in flight");
+    vm.lock().expect("vm lock").apply_book_write(Ok(()));
+    assert!(!book().get_busy(), "the write settled");
+    assert!(!book().get_form_open(), "the form closes on success");
+    assert_eq!(book().get_rows().row_count(), 1, "the row was added");
+    assert_eq!(
+        label_of(book().get_rows(), &display(2)),
+        "Carol",
+        "the row carries the trimmed name"
+    );
+}
+
+#[test]
+fn edit_prefills_and_relabels_the_row_in_place() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // A row's Edit (through the wired callback): the form prefills and
+    // fixes the address (only the name changes).
+    book().invoke_edit_clicked(0);
+    assert!(book().get_form_open());
+    assert_eq!(book().get_form_heading().as_str(), "Edit contact");
+    assert!(
+        book().get_form_address_fixed(),
+        "edit: the address field is disabled"
+    );
+    assert_eq!(book().get_form_name().as_str(), "Alice");
+
+    book().invoke_name_edited("Alicia".into());
+    book().invoke_save_clicked();
+    assert!(book().get_busy());
+    vm.lock().expect("vm lock").apply_book_write(Ok(()));
+
+    assert!(!book().get_form_open());
+    assert_eq!(book().get_rows().row_count(), 2, "no duplicate row");
+    assert_eq!(
+        label_of(book().get_rows(), &display(0)),
+        "Alicia",
+        "the row is relabelled in place"
+    );
+}
+
+#[test]
+fn delete_removes_the_row_and_a_failed_write_keeps_it() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // A row's Delete (through the wired callback): the write is in flight
+    // (the rows stay disabled), then it lands.
+    book().invoke_delete_clicked(0);
+    assert!(book().get_busy());
+    vm.lock().expect("vm lock").apply_book_write(Ok(()));
+    assert_eq!(book().get_rows().row_count(), 1, "the row was removed");
+    assert_eq!(book().get_rows().row_data(0).unwrap().label.as_str(), "Bob");
+
+    // A failed delete (error path): the row stays and a toast explains.
+    book().invoke_delete_clicked(0);
+    assert!(book().get_busy());
+    vm.lock()
+        .expect("vm lock")
+        .apply_book_write(Err(rl_core::api::CoreError::Other(
+            "the core is not started".into(),
+        )));
+    assert_eq!(
+        book().get_rows().row_count(),
+        1,
+        "the failed write changed nothing"
+    );
+    assert!(
+        app.get_toast_visible(),
+        "a toast announces the failed write"
+    );
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Could not save the contact"
+    );
+}
+
+#[test]
+fn a_negative_row_index_is_a_noop() {
+    // P5-B2-F1 F5: a negative index (a stale / synthetic row callback) is a
+    // no-op — it maps past the end, never to row 0.
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // Negative delete: nothing is removed, no write goes in flight, no toast.
+    book().invoke_delete_clicked(-1);
+    assert!(!book().get_busy(), "no write was issued");
+    assert_eq!(book().get_rows().row_count(), 2, "nothing was removed");
+    assert!(!app.get_toast_visible(), "a no-op does not toast");
+
+    // Negative edit: the form does not open (row 0 is never implied).
+    book().invoke_edit_clicked(-1);
+    assert!(!book().get_form_open(), "the form stays closed");
+
+    // Negative pick: no recipient is recorded and the route does not move.
+    book().invoke_use_clicked(-1);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AddressBook.discriminant(),
+        "the route stays on the address book"
+    );
+    assert!(
+        vm.lock().expect("vm lock").send_recipient().is_none(),
+        "no recipient was recorded"
+    );
+}
+
+#[test]
+fn picking_a_row_fills_send_and_navigates() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // A row's Send — pick-for-Send (through the wired callback): the
+    // contact becomes the Send screen's recipient and the route moves.
+    book().invoke_use_clicked(1);
+
+    let v = vm.lock().expect("vm lock");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "the route is the send screen"
+    );
+    let recipient = v.send_recipient().expect("the recipient was recorded");
+    let expected = display(1);
+    assert_eq!(
+        recipient.address, expected,
+        "the picked address in display form"
+    );
+    assert_eq!(recipient.name, "Bob", "the contact's name rides along");
+    drop(v);
+}
+
+#[test]
+fn a_tx_label_edit_shows_in_activity() {
+    let (app, vm) = setup();
+    let activity = || app.global::<rl_gui::Activity>();
+    let detail = || app.global::<rl_gui::TxDetail>();
+
+    let address = sample_address(2);
+
+    // Seed the history: one confirmed tx of our address (no label yet).
+    let row = tx(7, 1_700_000_000, -10_000);
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, std::slice::from_ref(&row));
+    assert_eq!(
+        activity().get_rows().row_count(),
+        1,
+        "the activity row renders"
+    );
+    assert_eq!(
+        activity().get_rows().row_data(0).unwrap().title.as_str(),
+        "Raptoreum",
+        "an unlabelled tx shows its fallback name"
+    );
+
+    // Open the tx detail the way an activity row tap does (this records
+    // the selected txid — the label write's target; without a handle the
+    // fetch issues nothing, so the result is fed directly next).
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(row.txid.to_display_hex());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail_for(&address)));
+    assert!(detail().get_label_editable(), "the edit button renders");
+    assert!(!detail().get_label_editing());
+
+    // "Edit label" (through the wired callback): the field opens prefilled
+    // (empty — no label yet), then typing mirrors into the draft.
+    detail().invoke_edit_label_requested();
+    assert!(detail().get_label_editing(), "the edit opens");
+    detail().invoke_set_label_text("Alice".into());
+    assert_eq!(
+        detail().get_label_edit_value().as_str(),
+        "Alice",
+        "the typed text mirrors into the draft"
+    );
+
+    // Save (through the wired callback): the write is issued (no handle —
+    // the typed failure stays queued; the landing is simulated next), then
+    // `set_label` succeeds for the tx's own address.
+    detail().invoke_save_label_clicked();
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_label(&address, Some("Alice".into()), Ok(()));
+
+    assert_eq!(
+        detail().get_label().as_str(),
+        "Alice",
+        "the detail shows the new label without a refetch"
+    );
+    assert!(!detail().get_label_editing(), "the edit closes on success");
+
+    // Back to Activity: the row's label follows the write in place (a label
+    // write emits no event — decision 1's "shows in Activity").
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    assert_eq!(
+        activity().get_rows().row_data(0).unwrap().title.as_str(),
+        "Alice",
+        "the activity row shows the new label"
+    );
+}

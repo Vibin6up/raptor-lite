@@ -8,7 +8,7 @@
 // src/vm/tx_detail.rs feeds the `TxDetail` global below; the screen binds.
 
 import { Theme } from "../theme.slint";
-import { KitBadge, KitButton, KitCard, BadgeStatus } from "../components/kit.slint";
+import { KitAddressInput, KitBadge, KitButton, KitCard, BadgeStatus } from "../components/kit.slint";
 
 /// One input/output row (the VM formats: the display address, or
 /// "Unknown script"/"Data (OP_RETURN)" when the script has none, the
@@ -40,8 +40,15 @@ export global TxDetail {
     // The fee lines ("" hides the element).
     in property<string> miner-fee: "";
     in property<string> special-fee: "";
-    // The user label ("" = none; read-only here).
+    // The user label ("" = none; the tx's own address is labelled through
+    // `Core::set_label` — P5-B2-2 decision 1).
     in property<string> label: "";
+    // The tx has an ours address to label (the "Edit label" button shows).
+    in property<bool> label-editable: false;
+    // The label edit field is open (the read-only line is swapped for it).
+    in property<bool> label-editing: false;
+    // The edit field's text (the VM mirrors it through the edited callback).
+    in-out property<string> label-edit-value: "";
     // The input / output rows.
     in property<[ScriptRow]> inputs;
     in property<[ScriptRow]> outputs;
@@ -50,6 +57,15 @@ export global TxDetail {
     in property<string> explorer-url: "";
     // Fired by the "Open in explorer" button.
     callback explorer-clicked;
+    // The "Edit label" button (the tx has an ours address — P5-B2-2).
+    callback edit-label-requested;
+    // The edit field's text changed (mirrored into the VM's draft — Save
+    // reads it back through `label_draft`).
+    callback set-label-text(string);
+    // The label edit's Save (the VM validates + issues `set_label`).
+    callback save-label-clicked;
+    // The label edit's Cancel (close without writing).
+    callback cancel-label-clicked;
 }
 
 export component TxDetailScreen inherits Rectangle {
@@ -192,28 +208,102 @@ export component TxDetailScreen inherits Rectangle {
                 }
             }
 
-            // The label (read-only — P5-B2-2 adds editing).
-            if TxDetail.label != "":
-            label-row := HorizontalLayout {
-                spacing: Theme.s3;
+            // The label (P5-B1-3 read-only; P5-B2-2: editable — the tx's OWN
+            // address is labelled through `Core::set_label`; the edit swaps
+            // the line for a field + Save/Cancel while it is open).
+            if !TxDetail.label-editing:
+            label-block := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: Theme.s2;
 
-                Text {
-                    text: "Label";
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
+                if TxDetail.label != "":
+                label-row := HorizontalLayout {
+                    spacing: Theme.s3;
+
+                    Text {
+                        text: "Label";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                    }
+
+                    label-spacer := Rectangle {
+                        horizontal-stretch: 1;
+                        height: Theme.s1;
+                    }
+
+                    label-t := Text {
+                        text: TxDetail.label;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Transaction label";
+                    }
                 }
 
-                label-spacer := Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.s1;
+                // The edit (only when the tx carries an ours address).
+                if TxDetail.label-editable:
+                edit-label-b := KitButton {
+                    text: "Edit label";
+                    clicked => {
+                        TxDetail.edit-label-requested();
+                    }
                 }
+            }
 
-                label-t := Text {
-                    text: TxDetail.label;
-                    color: Theme.text;
-                    font-size: Theme.t-body;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Transaction label";
+            // The edit (Slint 1.18.1 has no `else:` for conditional
+            // elements — the read-only block above disappears while this
+            // one is up: the screen swaps the line for the field +
+            // Save/Cancel while the edit is open).
+            if TxDetail.label-editing:
+            label-edit-card := Rectangle {
+                width: parent.width;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+                border-width: 1px;
+                border-color: Theme.border;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Edit transaction label";
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    Text {
+                        text: "Label";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                    }
+
+                    label-f := KitAddressInput {
+                        label: "Name this address";
+                        value <=> TxDetail.label-edit-value;
+                        text-edited(t) => {
+                            // Mirror the live text into the VM's draft (the
+                            // Save reads it back through label_draft()).
+                            TxDetail.set-label-text(t);
+                        }
+                    }
+
+                    label-edit-actions := HorizontalLayout {
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        save-label-b := KitButton {
+                            text: "Save";
+                            clicked => {
+                                TxDetail.save-label-clicked();
+                            }
+                        }
+
+                        cancel-label-b := KitButton {
+                            text: "Cancel";
+                            clicked => {
+                                TxDetail.cancel-label-clicked();
+                            }
+                        }
+                    }
                 }
             }
 
