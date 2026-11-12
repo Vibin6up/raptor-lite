@@ -1,0 +1,3 @@
+# P5-X2 — restore: a permanent regtest case with the coin in the tip block
+crates/rl-core/tests/restore_regtest.rs
+.cards/P5-X2.*
