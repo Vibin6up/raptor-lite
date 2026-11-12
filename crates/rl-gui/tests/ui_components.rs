@@ -378,6 +378,42 @@ fn kit_field_value_typing_error_disabled() {
     host.invoke_set_dark(true);
 }
 
+/// P5-V-F6 (F1): an UNLABELLED field with `show-error-line: false` (the
+/// Activity search is its only user) takes the box height only — s6 + s2 =
+/// 40 px — with neither the reserved label slot (Theme.s4) nor an error
+/// line. Labelled fields keep the slot (the 64/96 px above). The input
+/// centres in the box: (40 − s4) / 2 = 12 px within the field, i.e.
+/// absolute y = s4 + 12 = 28.
+#[test]
+fn kit_field_unlabelled_no_error_line_takes_box_height_only() {
+    init_no_event_loop();
+    let host = FieldHost::new().expect("new");
+    host.show().expect("show");
+
+    host.set_label(SharedString::from(""));
+    host.set_show_error_line(false);
+    assert_eq!(
+        host.get_field_height(),
+        40.0,
+        "box only — no label slot, no error line"
+    );
+    let input = ElementHandle::find_by_accessible_label(&host, "field")
+        .next()
+        .expect("the input");
+    let y = input.absolute_position().y;
+    assert!(
+        (y - 28.0).abs() <= 0.5,
+        "input y {y:.1} px — centred in the box at the Theme.s4 padding"
+    );
+
+    // A label brings the slot (s4 + s2) back — the settings fields are
+    // unaffected by the Activity-search fix.
+    host.set_label(SharedString::from("Address"));
+    assert_eq!(host.get_field_height(), 64.0, "labelled: slot + gap + box");
+    host.set_show_error_line(true);
+    assert_eq!(host.get_field_height(), 96.0, "labelled + error line");
+}
+
 /// ListRow: transparent by default, `accent` when selected (title AND subtitle flip to
 /// on-accent — the subtitle was the WCAG-AA failure, P5-B0-R3 finding 1); a pointer
 /// click and Return/Space while focused fire `clicked`; a disabled row fires neither.

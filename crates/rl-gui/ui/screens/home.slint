@@ -63,15 +63,17 @@ export component HomeScreen inherits Rectangle {
         padding: Theme.s4;
         spacing: Theme.s3;
 
-            // Header: the screen title and the sync pill.
+            // Header: the screen title at the padding and the sync pill to
+            // its right (P5-V-F2 decision F2: the pair was centred —
+            // `alignment: center` grouped them mid-row). The page-title token
+            // (F1): 22 px t-page, distinct from the section headings.
             HorizontalLayout {
                 spacing: Theme.s3;
-                alignment: center;
 
                 title-t := Text {
                     text: "Home";
                     color: Theme.text;
-                    font-size: Theme.t-title;
+                    font-size: Theme.t-page;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
                     accessible-label: "Home";
@@ -255,9 +257,16 @@ export component HomeScreen inherits Rectangle {
                                 }
                             }
 
+                            // P5-V-F2 (F5): incoming (+) renders success
+                            // green, outgoing (−) stays the rust accent —
+                            // they no longer read alike; a zero net is
+                            // neutral. The VM's signed string carries the sign.
                             Text {
                                 text: row.trailing;
-                                color: Theme.accent-text;
+                                color: row.trailing.starts-with("-") ? Theme.accent-text
+                                    : (row.trailing.starts-with("+")
+                                        ? Theme.success
+                                        : Theme.text);
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                             }

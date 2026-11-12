@@ -69,32 +69,44 @@ export component ActivityScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         padding: Theme.s4;
-        spacing: Theme.s3;
+        // P5-V-F2 decision F10: the gap above the filter chips (and every
+        // column gap) follows the Theme s4 rhythm — before, the header's dead
+        // space left ~80 px between it and the chips.
+        spacing: Theme.s4;
 
-        // Header: the screen title and the label search (HistoryQuery.label —
-        // exact match in Core queries::history).
+        // Header: the screen title at the padding and the label search to
+        // its right on the SAME row (P5-V-F2 decision F2). P5-V-F6 (F1): the
+        // row IS the title's own line (`height: title-t.height`) and the
+        // search box CENTRES on it — before, the unlabelled KitField reserved
+        // a label slot (Theme.s4) and the fixed 64 px row bottom-aligned the
+        // title, sitting it ~29 px below Home/Assets/Futures. Now the title
+        // top is the Theme.s4 padding like on the other screens (measured in
+        // tests/ui_activity.rs); the search shows no inline error line (the
+        // VM surfaces search results, never a field error) and, being
+        // unlabelled, reserves no label slot either.
         HorizontalLayout {
             spacing: Theme.s3;
-            alignment: center;
+            // `preferred-height`, not `height`: a Text's allocated `height`
+            // depends on the layout that allocates it, so `title-t.height`
+            // here is a binding loop (height → layout-cache-ortho →
+            // title-t.height); the single-line text's PREFERRED height is
+            // font-derived and independent of the allocation.
+            height: title-t.preferred-height;
+            cross-axis-alignment: center;
 
             title-t := Text {
                 text: "Activity";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Activity";
             }
 
-            spacer := Rectangle {
-                horizontal-stretch: 1;
-                height: Theme.s1;
-            }
-
             search := KitField {
                 placeholder: "Search label…";
                 value <=> Activity.label-query;
-                horizontal-stretch: 1;
+                show-error-line: false;
                 // The search text changed (1.18.1 grammar: `changed <prop> =>`
                 // — parser_test PropertyChangedCallback; there is no
                 // `on <prop>-changed`): the VM re-plans from here.
@@ -102,6 +114,22 @@ export component ActivityScreen inherits Rectangle {
                     Activity.label-changed(self.value);
                 }
             }
+        }
+
+        // The Instant / Final legend (P5-V-F2 decision F6 — the Assets
+        // caption style): what the badges mean, always present under the
+        // title. P5-V-F6 (F2): this legend IS the first-sight explanation
+        // (PLAN §7.1) for both Instant and Final — the dynamic per-status
+        // note line below the chips is gone (one explanation, not two; the
+        // VM still computes the note for its own tests — see vm/mod.rs's
+        // sync wiring, which this card does not own).
+        legend-t := Text {
+            text: "Instant: locked by the network (InstantSend) before it's mined. Final: settled for good — six blocks deep, with proof of work checked.";
+            wrap: word-wrap;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "What Instant and Final mean";
         }
 
         // The filter chips (decision 1): received/sent by net_sats sign,
@@ -138,22 +166,6 @@ export component ActivityScreen inherits Rectangle {
                     }
                 }
             }
-        }
-
-        // The first-sight explanation (PLAN §7.1): one line, exactly once per
-        // Instant / Final the user has not been explained yet. It wraps at the
-        // content width (P5-B1-F2 finding 2): unwrapped, the ~590 px line
-        // clips at the 480x360 minimum window. No explicit width — the
-        // layout's default cross-axis stretch sizes it to the content box
-        // (an explicit `width: root.width - …` is a binding loop in 1.18.1).
-        if Activity.note != "": note-t := Text {
-            text: Activity.note;
-            wrap: word-wrap;
-            color: Theme.muted;
-            font-size: Theme.t-caption;
-            font-weight: 400;
-            accessible-role: AccessibleRole.content-info;
-            accessible-label: "status explanation";
         }
 
         // Paging indicator (a page in flight — decision 3).
@@ -258,18 +270,27 @@ export component ActivityScreen inherits Rectangle {
                     }
 
                     // The unlock countdown, future rows only (decision 2).
+                    // P5-V-F6 (F5): "Spendable" is Theme.success; the other
+                    // countdowns stay the accent.
                     if item.countdown != "": countdown-t := Text {
                         text: item.countdown;
-                        color: Theme.accent-text;
+                        color: item.countdown == "Spendable" ? Theme.success : Theme.accent-text;
                         font-size: Theme.t-caption;
                         font-weight: 500;
                         accessible-role: AccessibleRole.content-info;
                         accessible-label: "unlock countdown";
                     }
 
+                    // P5-V-F2 (F5): incoming (+) renders success green,
+                    // outgoing (−) stays the rust accent — they no longer
+                    // read alike; a zero net is neutral (the VM's signed
+                    // string carries the sign).
                     Text {
                         text: item.trailing;
-                        color: Theme.accent-text;
+                        color: item.trailing.starts-with("-") ? Theme.accent-text
+                            : (item.trailing.starts-with("+")
+                                ? Theme.success
+                                : Theme.text);
                         font-size: Theme.t-body;
                         font-weight: 600;
                     }

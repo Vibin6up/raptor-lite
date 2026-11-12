@@ -283,3 +283,72 @@ fn activity_row_tap_opens_detail() {
     assert!(tx_detail(&app).get_found());
     assert_eq!(tx_detail(&app).get_progress().as_str(), "3 of 6");
 }
+
+// ── P5-V-F2 F8: the label value is not clipped at the window edge ───────────
+
+/// One layout pass (the send-form UI tests' flush).
+fn flush() {
+    slint::platform::update_timers_and_animations();
+}
+
+/// The app on TxDetail at `(width, height)` with the confirmed detail applied
+/// (the fixture's label "alice" renders the read-only label row).
+fn labelled_at(width: f32, height: f32) -> Rc<rl_gui::App> {
+    let (app, vm) = app_on_tx_detail();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width,
+            height,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&UiFlush::default());
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(102));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+    for _ in 0..10 {
+        flush();
+    }
+    app
+}
+
+/// P5-V-F2 (F8): the label value's right edge stays inside the window minus
+/// one Theme padding (s4 = 16) at BOTH the default and the minimum window —
+/// before, the label block bound to `parent.width` (the Flickable's viewport
+/// in 1.18.1), overflowed the column's right padding by one padding and the
+/// value ran to the window edge (the shot showed only "ali…" of "alice").
+/// Geometry from the testing backend, never a screenshot (the P5-A3-2-F2
+/// pattern). One `#[test]` per size: the testing platform initializes once
+/// per thread (Fable 047).
+fn assert_label_fits(app: &Rc<rl_gui::App>, window_w: f32) {
+    let label = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction label")
+        .next()
+        .unwrap_or_else(|| panic!("the label value element at {window_w}"));
+    let p = label.absolute_position();
+    let s = label.size();
+    let right = p.x + s.width;
+    let limit = window_w - 16.0; // Theme.s4
+    assert!(
+        right <= limit + 0.5,
+        "label value right edge {right:.1} exceeds window − Theme.s4 ({limit:.0}) at {window_w}"
+    );
+    assert!(
+        p.x >= 15.5,
+        "label value left edge {:.1} clipped inside the window padding",
+        p.x
+    );
+}
+
+#[test]
+fn label_value_fits_at_default_size() {
+    assert_label_fits(&labelled_at(1024.0, 700.0), 1024.0);
+}
+
+#[test]
+fn label_value_fits_at_minimum_size() {
+    assert_label_fits(&labelled_at(480.0, 360.0), 480.0);
+}
