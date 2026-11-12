@@ -24,7 +24,7 @@
 //! (100/101) and would reject mainnet commitments; see the ERRATA entry
 //! (P3-A1-1) and `wire_commitment_to_special`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rl_bls::Quorum;
 use rl_p2p::mn::{CbTx, FinalCommitment, MnListDiff, SmlEntry as WireSmlEntry};
@@ -120,7 +120,9 @@ pub enum SmlError {
     #[error("malformed quorum commitment: {0}")]
     MalformedCommitment(String),
 
-    /// `mnList` (re-)inserts an entry already in the state.
+    /// The same `proRegTxHash` appears twice inside one diff's `mnList`.
+    /// (An entry already in the base state is a Core update re-add and
+    /// replaces it — see ERRATA, card P5-G-F1.)
     #[error("duplicate smartnode entry in diff: {0}")]
     DuplicateEntry(String),
 
@@ -526,17 +528,22 @@ pub fn apply_diff_with_root(
     for h in &diff.deleted_mns {
         entries.remove(h);
     }
+    // Core's BuildSimplifiedDiff (src/evo/deterministicmns.cpp:397-422)
+    // puts an entry in mnList when it is new relative to the base OR when
+    // its fields changed: an update arrives as a re-add (DIP-0004: "new or
+    // updated"), so an entry whose proRegTxHash is already in the base
+    // state replaces it. DuplicateEntry stays only for a genuine
+    // duplicate — the same proRegTxHash appearing twice inside this
+    // diff's mnList.
+    let mut seen_in_diff = HashSet::with_capacity(diff.mn_list.len());
     for w in &diff.mn_list {
         let entry = wire_entry_to_special(w);
-        if entries.insert(entry.pro_reg_tx_hash, entry).is_some() {
+        if !seen_in_diff.insert(entry.pro_reg_tx_hash) {
             return Err(SmlError::DuplicateEntry(
-                diff.mn_list
-                    .iter()
-                    .find(|e| e.pro_reg_tx_hash == w.pro_reg_tx_hash)
-                    .map(|e| e.pro_reg_tx_hash.to_display_hex())
-                    .unwrap_or_default(),
+                entry.pro_reg_tx_hash.to_display_hex(),
             ));
         }
+        entries.insert(entry.pro_reg_tx_hash, entry);
     }
     let sml_root = special::sml_merkle_root(&entries.values().cloned().collect::<Vec<_>>());
     if sml_root != payload.merkle_root_mnlist {

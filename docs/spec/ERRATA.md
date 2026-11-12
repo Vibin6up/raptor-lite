@@ -435,3 +435,23 @@ Action: `rl_gui::vm::assets::decimal_amount` now divides by 10^8 and truncates t
         `decimals` digits (trailing-zero-trimmed); `parse_asset_amount_to_base` ("X" → X×10^8)
         was already Core-conformant and is unchanged. P5-A4-1's `decimal_amount` unit tests and
         the GAMMA row fixture are re-pinned to the COIN scale (1_250_000_000 base = "12.5").
+
+### 2026-11-12 — `mnList` re-adds an UPDATED smartnode; apply must replace the stored entry (card: P5-G-F1)
+Spec:  08-smartnode-list.md §3.8 step 2 says "Apply diff to the stored list" but is
+        silent about a `mnList` entry whose `proRegTxHash` is already in the stored state
+        (DIP-0004 describes `mnList` as "new or updated"). Since ea32d6c3 (P3-A1-1),
+        `apply_diff_with_root` treated such a re-add as `DuplicateEntry`, so any wallet
+        whose snapshot predates a smartnode change failed the SML phase forever (P5-G
+        mainnet-spend red: every driver startup `sml: duplicate smartnode entry in
+        diff: 3a383399…`, retrying every 5 s).
+Core:  `CDeterministicMNList::BuildSimplifiedDiff` (src/evo/deterministicmns.cpp:397-422,
+        develop@458a069) puts an entry in `mnList` when it is new relative to the base OR
+        when its fields changed (`sme1 != sme2`) — an update arrives as a re-add, and the
+        resulting list is exactly the `to` list.
+Action: step 2 of `rl_spv::sml::apply_diff_with_root` now replaces the stored entry when
+        the diff's `mnList` carries a hash already in the base state; `DuplicateEntry`
+        (same message) stays only for a `proRegTxHash` appearing twice inside the same
+        diff's `mnList`. The SML merkle-root check after step 2 is untouched (it proves
+        the result). New tests: `crates/rl-spv/tests/sml_update.rs` (re-add replaces the
+        entry; duplicate inside one diff; a wrong root after a re-add still gives
+        `SmlRootMismatch`).
