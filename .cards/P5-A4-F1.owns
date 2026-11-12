@@ -1,0 +1,9 @@
+# P5-A4-F1 — IPFS preview reads the reference hash from verified asset metadata
+#
+# Owns per the card body. asset_meta.rs is listed because the card allows
+# reusing its existing reader (cache_get) — no edits there.
+crates/rl-core/src/api.rs
+crates/rl-core/src/asset_meta.rs
+crates/rl-gui/tests/ui_assets_live.rs
+.cards/P5-A4-F1.*
+RETRY-NOTES-p5-preview-meta.md

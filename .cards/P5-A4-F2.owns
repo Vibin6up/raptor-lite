@@ -1,0 +1,12 @@
+# P5-A4-F2 — IPFS preview: unverified or missing metadata shows "No preview"
+#
+# Owns per the card body: api.rs (asset_reference_hash and its tests) and
+# ui_assets.rs, UNION with P5-A4-F1's owns (its commit rides on this branch,
+# so the owned-check vs the merge base sees its files — including its own
+# .owns file — too).
+crates/rl-core/src/api.rs
+crates/rl-core/src/asset_meta.rs
+crates/rl-gui/tests/ui_assets.rs
+crates/rl-gui/tests/ui_assets_live.rs
+.cards/P5-A4-F1.*
+.cards/P5-A4-F2.*

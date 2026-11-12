@@ -492,8 +492,9 @@ pub struct AppVm {
     /// and the pending `set_label` write.
     address_book: address_book::AddressBookVm,
     /// The Send screen's picked recipient (P5-B2-2 decision 2): set by a
-    /// book row's Send (`use_book_contact`), consumed by the Send screen
-    /// (the send card pre-fills its address field from it).
+    /// book row's Send (`use_book_contact`), consumed when the Send screen
+    /// is entered ([`Self::enter_send`] — the form pre-fills its address
+    /// field from it; the pick is used once).
     send_recipient: Option<SendRecipient>,
     /// The assets screen state (P5-A4-1): the held balances, each asset's
     /// metadata source and the selected asset (the detail screen).
@@ -502,6 +503,10 @@ pub struct AppVm {
     /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
     /// the draft to it.
     asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
+    /// The send form VM (P5-B2-F2): `wire_send` binds it after creating
+    /// it; the enter hook ([`Self::enter_send`]) applies a picked contact
+    /// to it (the rest of the draft stays — P5-B2-F3).
+    send_vm: Option<Arc<Mutex<send::SendVm>>>,
     /// The asset-preview door (P5-A4-2, Fable 042): production is the
     /// process `CoreHandle` (`assets::AssetCoreDoor`); the headless UI and
     /// live tests inject a fake. `None` = node-less test: row opens keep
@@ -564,6 +569,7 @@ impl AppVm {
             send_recipient: None,
             assets: assets::AssetsVm::new(),
             asset_review: None,
+            send_vm: None,
             preview_door: None,
             handle,
             auto_lock,
@@ -631,6 +637,12 @@ impl AppVm {
             // Entering the assets screen: fetch the held balances plus each
             // asset's metadata source (P5-A4-1).
             self.enter_assets();
+        }
+        if s == Screen::Send {
+            // Entering the send screen: a picked contact pre-fills the
+            // address (used once); without a pick the draft stays as it
+            // was — no reset-on-entry (P5-B2-F3).
+            self.enter_send();
         }
         self.sync_all();
     }
@@ -2632,10 +2644,29 @@ impl AppVm {
         self.issue_book_write(write);
     }
 
+    /// The send screen was entered (P5-B2-F3): if a book contact was
+    /// picked, its address pre-fills the form (the same validation as
+    /// typing it) and the pick is used once; the rest of the draft stays
+    /// as it was. No pick: nothing happens — PLAN §7.2 has no
+    /// reset-on-entry, so a half-filled send survives a trip elsewhere.
+    /// Without a bound form VM (tests that wire no send flow) the pick
+    /// stays recorded for the reader.
+    pub fn enter_send(&mut self) {
+        let Some(send_vm) = &self.send_vm else {
+            return;
+        };
+        let Some(recipient) = self.send_recipient.take().map(|r| r.address) else {
+            return; // no pick pending — leave the draft untouched
+        };
+        let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        g.apply_picked(&recipient);
+        send::sync(&self.app, &mut g);
+    }
+
     /// A row's Send — pick-for-Send (decision 2): record the contact as the
-    /// Send screen's recipient and push the Send route (the send card reads
-    /// [`Self::send_recipient`] to pre-fill its address field). Out of range
-    /// (a stale row index) is a no-op.
+    /// Send screen's recipient and push the Send route — entering it
+    /// pre-fills the form's address field from the pick (P5-B2-F2; the
+    /// pick is used once). Out of range (a stale row index) is a no-op.
     pub fn use_book_contact(&mut self, i: i32) {
         self.note_activity();
         let idx = usize::try_from(i).unwrap_or(usize::MAX);
@@ -2647,7 +2678,7 @@ impl AppVm {
             address: entry.address.clone(),
             name: entry.label.clone(),
         });
-        self.router.navigate(Screen::Send);
+        self.navigate(Screen::Send);
         self.sync_all();
     }
 
@@ -2862,6 +2893,13 @@ impl AppVm {
     /// sheet on its arrival.
     pub fn set_asset_review(&mut self, review: Arc<Mutex<send::ReviewVm>>) {
         self.asset_review = Some(review);
+    }
+
+    /// Bind the send form VM (P5-B2-F2): `wire_send` calls this after
+    /// creating the form so the enter hook ([`Self::enter_send`]) can apply
+    /// a picked contact to it (the draft otherwise stays — P5-B2-F3).
+    pub fn set_send_vm(&mut self, vm: Arc<Mutex<send::SendVm>>) {
+        self.send_vm = Some(vm);
     }
 
     /// Bind the asset-preview door (P5-A4-2): `main` calls this with the
@@ -3696,7 +3734,8 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
 /// and closes THROUGH the result channel (the door closures are
 /// `Send`-constrained), so the sheet's close handlers need the router back
 /// in line. `None` (tests without an app VM) keeps the plain-flow
-/// behaviour exactly.
+/// behaviour exactly. (P5-B2-F2: the form VM is also bound onto the app
+/// VM here — the enter hook pre-fills it from a picked contact.)
 pub fn wire_send(
     app: &Rc<App>,
     chain: Chain,
@@ -3708,6 +3747,15 @@ pub fn wire_send(
     // pending review VM gets it from `start_review` (the form's
     // `build_request`) when the draft fires.
     let review = Arc::new(Mutex::new(send::ReviewVm::pending(chain)));
+    // P5-B2-F2: the enter hook needs the form VM to pre-fill it from a
+    // picked contact (the same bootstrap point that wires the sheet's
+    // close paths through `app_vm`).
+    if let Some(app_vm) = app_vm {
+        app_vm
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_send_vm(send_vm.clone());
+    }
     send::wire(app, &send_vm);
     send::wire_next_review(app, &send_vm, &review, &door);
     send::wire_review(app, &review, &send_vm, &door, app_vm);
