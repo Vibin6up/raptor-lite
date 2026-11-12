@@ -19,9 +19,10 @@
 //!       (the retries from (a) light it up), a toggle round-trips through
 //!       `Core::set_settings` and `Done` routes Home
 //!
-//! ONE test: a process handles one `Core` (the runtime slot is global) and
-//! v0 holds one wallet per data dir — the malformed attempts therefore run
-//! before the one successful import.
+//! ONE flow test: a process handles one `Core` (the runtime slot is global)
+//! and v0 holds one wallet per data dir — the malformed attempts therefore
+//! run before the one successful import. The geometry tests below build
+//! their own apps and touch no `Core`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -498,4 +499,150 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dumpdir);
+}
+
+// ── P5-V-F5 (F7): the hidden source fields take no space ───────────────────
+//
+// The three source fields were hidden with `visible:` only; Slint 1.18.1
+// keeps a hidden element's layout slot, so two phantom KitField rows (~96 px
+// each) sat between the picked field and "Import wallet", pushing the button
+// below the fold at 1024×700. They now collapse to 0 height when unpicked,
+// so the gap between the picked field (and, for xpub, the watch-only caveat
+// line) and the button is one layout spacing (s3 = 12 px) — and the default
+// (dump) form fits the button above the fold.
+
+/// The app on OnboardingImport at 1024×700 with `source` picked through the
+/// real row click (node-less: the VM has no `Core` handle).
+fn import_form_at(source: i32) -> Rc<rl_gui::App> {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingImport,
+    )));
+    {
+        vm.lock().expect("vm lock").start();
+    }
+    vm::wire(&app, &vm);
+    for _ in 0..10 {
+        flush();
+    }
+    if source != 0 {
+        // The row's `clicked` fires `source-selected(n)`; the wiring runs the
+        // VM update + sync, exactly the UI path.
+        let row = match source {
+            1 => "WIF",
+            2 => "xpub",
+            _ => unreachable!(),
+        };
+        ElementHandle::find_by_accessible_label(app.as_ref(), row)
+            .next()
+            .expect("the source row")
+            .mock_single_click(PointerEventButton::Left);
+        for _ in 0..10 {
+            flush();
+        }
+    }
+    app
+}
+
+/// The picked source's field label (its accessible label is the label text).
+fn field_label(source: i32) -> &'static str {
+    match source {
+        0 => "dumpwallet file path",
+        1 => "WIF private key",
+        2 => "Account xpub (watch-only)",
+        _ => panic!("bad source {source}"),
+    }
+}
+
+/// P5-V-F5 (F7): at 1024×700 the gap between the picked source field's
+/// bottom and the Import button's top is at most one layout spacing
+/// (Theme.s2 = 8 — the form's layout spacing); for the xpub pick the
+/// watch-only caveat line sits in between and counts. For the default
+/// (dump) source the Import button's bottom is ≤ 700 — above the fold
+/// (before the fix, two phantom rows of ~96 px each pushed the button
+/// ~180 px past the fold).
+fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
+    // The whole field, by element id (the accessible label matches only its
+    // inner TextInput).
+    let field = ElementHandle::find_by_element_id(app.as_ref(), field_id(source))
+        .next()
+        .unwrap_or_else(|| panic!("the {} field shows for the picked row", field_label(source)));
+    let btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
+        .next()
+        .expect("the Import button");
+    let btn_top = btn.absolute_position().y;
+    let s2 = 8.0; // Theme.s2 — the form's layout spacing
+    let field_bottom = field.absolute_position().y + field.size().height;
+    if source == 2 {
+        // The caveat line renders between the xpub field and the button.
+        let note = ElementHandle::find_by_accessible_label(app.as_ref(), "Watch-only notice")
+            .next()
+            .expect("the watch-only caveat shows for the xpub pick");
+        let note_top = note.absolute_position().y;
+        let note_bottom = note_top + note.size().height;
+        assert!(
+            note_top >= field_bottom - 0.5,
+            "the caveat renders above the xpub field (caveat top {:.1}, field bottom {:.1})",
+            note_top,
+            field_bottom
+        );
+        assert!(
+            btn_top - note_bottom <= s2 + 0.5,
+            "gap from the caveat's bottom to the Import button {0:.1} px exceeds one \
+             layout spacing (s2 = {s2:.0}) at 1024×700",
+            btn_top - note_bottom
+        );
+    } else {
+        assert!(
+            btn_top - field_bottom <= s2 + 0.5,
+            "gap from the {} field's bottom to the Import button {1:.1} px exceeds \
+             one layout spacing (s2 = {s2:.0}) at 1024×700 — the unpicked source \
+             fields still hold their layout slots",
+            field_label(source),
+            btn_top - field_bottom
+        );
+    }
+    if source == 0 {
+        let btn_bottom = btn_top + btn.size().height;
+        assert!(
+            btn_bottom <= 700.0,
+            "the Import button's bottom {btn_bottom:.1} px is below the 700 px fold \
+             at 1024×700"
+        );
+    }
+}
+
+/// The picked source's field element id.
+fn field_id(source: i32) -> &'static str {
+    match source {
+        0 => "OnboardingImportScreen::dump-field",
+        1 => "OnboardingImportScreen::wif-field",
+        2 => "OnboardingImportScreen::xpub-field",
+        _ => panic!("bad source {source}"),
+    }
+}
+
+#[test]
+fn import_form_compact_dump_source() {
+    assert_compact(&import_form_at(0), 0);
+}
+
+#[test]
+fn import_form_compact_wif_source() {
+    assert_compact(&import_form_at(1), 1);
+}
+
+#[test]
+fn import_form_compact_xpub_source() {
+    assert_compact(&import_form_at(2), 2);
 }
