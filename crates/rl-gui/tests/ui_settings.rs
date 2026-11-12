@@ -1,0 +1,533 @@
+//! Settings screens UI tests (P5-B3-1, PLAN §7.2): the settings root (the
+//! fixed-list currency picker, explorer links, the light/dark/system theme)
+//! and the network & peers screen (the read-only peers line, SOCKS5 with
+//! validation, Electrum, save → gui.toml + `CoreHandle::restart` with
+//! "Reconnecting…" from the first `Sync` event — Fable 043).
+//!
+//! Node-less: a `None` handle means the currency persist and the restart
+//! have no core behind them — the tests assert the recorded state
+//! (`AppVm::restart_config`) and the file round trips, the same way
+//! tests/ui_home.rs feeds flushes without a `Core`.
+//!
+//! The services section (P5-B3-1b) is different: its toggles round-trip
+//! through `Core::set_settings`, so that one test starts a real node-less
+//! Core (the `ui_onboarding_import` pattern — a fresh regtest dir plus a
+//! fake endpoint that regtest has no seeds to dial) and checks the screen
+//! and the onboarding services screen read the same values.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
+use rl_core::Chain;
+use rl_core::api::{
+    CoreConfig, CoreError, CreateWallet, IpfsPreviews, PeerSummary, SecretString, Settings,
+    SyncPhase, SyncProgress, WalletInfo,
+};
+use rl_core::driver::LiveDriver;
+use rl_gui::config::{GuiConfig, Theme};
+use rl_gui::core_handle::CoreHandle;
+use rl_gui::events::UiFlush;
+use rl_gui::vm::onboarding_services::{IpfsSel, LoadState};
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+
+/// A temp data dir for `gui.toml` round trips (removed best-effort at the
+/// end of each test).
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rl-gui-ui-settings-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// The app on `initial` with the VM wired and `cfg` seeded (node-less:
+/// no `Core` handle). The window is set large so the whole form fits in
+/// one viewport (the default test window clips below the fold, and the
+/// test backend skips clipped elements when searching).
+fn app_on(initial: Screen, cfg: GuiConfig) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        initial,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        v.apply_gui_config(cfg);
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), initial.discriminant());
+    (app, vm)
+}
+
+/// The element labelled `label` with role `role`. The kit components
+/// self-label their gesture items (a KitToggle's TouchArea is labelled by
+/// its `label`, a KitField's TextInput likewise; the kit's label Texts are
+/// `accessible-role: none`, so they never shadow the control) — so the test
+/// addresses the control, not the screen instance.
+fn by_label(app: &rl_gui::App, label: &str, role: AccessibleRole) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(role))
+        .unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
+}
+
+/// Pump one event-loop pass so the queued `changed` handlers run (1.18.1:
+/// change callbacks are NOT invoked immediately — they are queued and run
+/// in a later iteration; `mock_single_click` pumps that pass, but
+/// `set_accessible_value` does not, so a headless type needs this).
+fn pump() {
+    mock_elapsed_time(std::time::Duration::from_millis(10));
+}
+
+#[test]
+fn currency_picker_round_trips_and_theme_switches_at_once() {
+    let dir = temp_dir("currency");
+    let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
+    let settings = || app.global::<rl_gui::Settings>();
+
+    // The default: usd selected (the chip row shows it enabled), no error,
+    // explorer links off, light theme (the `Theme` global is not dark).
+    assert_eq!(settings().get_currency_choice(), 0);
+    assert_eq!(settings().get_currency_error().as_str(), "");
+    assert!(!settings().get_explorer_links());
+    assert_eq!(settings().get_theme_choice(), 0);
+    assert!(!app.global::<rl_gui::Theme>().get_dark());
+
+    // Select cad (index 4): the mirror follows (node-less: applied locally;
+    // the persist would run through Core::set_settings with a handle).
+    app.global::<rl_gui::Settings>().invoke_select_currency(4);
+    assert_eq!(settings().get_currency_choice(), 4, "cad selected");
+    assert_eq!(settings().get_currency_error().as_str(), "");
+    // Out-of-range: nothing changes (the UI never sends one).
+    app.global::<rl_gui::Settings>().invoke_select_currency(99);
+    assert_eq!(settings().get_currency_choice(), 4);
+
+    // The theme switches at once (decision 2): dark flips the `Theme`
+    // global; system resolves to light today (OS detection is post-v1).
+    app.global::<rl_gui::Settings>().invoke_select_theme(1);
+    assert_eq!(settings().get_theme_choice(), 1);
+    assert!(
+        app.global::<rl_gui::Theme>().get_dark(),
+        "dark applies at once"
+    );
+    app.global::<rl_gui::Settings>().invoke_select_theme(2);
+    assert_eq!(settings().get_theme_choice(), 2);
+    assert!(
+        !app.global::<rl_gui::Theme>().get_dark(),
+        "system resolves light today"
+    );
+
+    // The theme round trips through gui.toml (the choice is persisted).
+    app.global::<rl_gui::Settings>().invoke_select_theme(1);
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert_eq!(reloaded.theme, Theme::Dark);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn explorer_links_round_trip_in_guiconfig() {
+    let dir = temp_dir("explorer");
+    let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
+    let settings = || app.global::<rl_gui::Settings>();
+
+    // The toggle fires the changed callback (a real click on the KitToggle).
+    by_label(app.as_ref(), "Explorer links", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    assert!(settings().get_explorer_links(), "the toggle turned it on");
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert!(reloaded.explorer_links, "gui.toml carries the choice");
+
+    // Off again: the file follows.
+    by_label(app.as_ref(), "Explorer links", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    assert!(!settings().get_explorer_links(), "the toggle turned it off");
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert!(!reloaded.explorer_links);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn peers_line_shows_count_and_groups() {
+    let dir = temp_dir("peers");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let network = || app.global::<rl_gui::SettingsNetwork>();
+
+    // No peers reported yet: the placeholder line.
+    assert_eq!(network().get_peers_text().as_str(), "no peers reported yet");
+
+    // A PeersChanged flush renders the read-only line (decision 1).
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        peers: Some(PeerSummary {
+            connected: 5,
+            limit: 8,
+            distinct_subnets: 4,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        network().get_peers_text().as_str(),
+        "5/8 peers · 4 network groups"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_button_keeps_its_declared_height_at_the_compaction_window() {
+    // P5-B3-Rb: the Flickable column hand-summed 66 px per KitField
+    // (a KitField is 96 px), so its declared height was shorter than its
+    // content — the layout compressed the rows and the Save button
+    // rendered 19 px tall at 1024x700 (its declared height is
+    // Theme.s6 = 32 px). `height: self.preferred-height` makes the
+    // column exactly its content (the Flickable scrolls instead of
+    // compressing), so the button keeps its full height.
+    let dir = temp_dir("save-fit");
+    let (app, _vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(
+        by_label(app.as_ref(), "Save", AccessibleRole::Button)
+            .size()
+            .height,
+        32.0,
+        "the Save button must keep its declared height (Theme.s6)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
+    let dir = temp_dir("socks5");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let network = || app.global::<rl_gui::SettingsNetwork>();
+
+    // A bad host:port is refused live: the error shows as the user types
+    // (the in-out binding fires the edited callback → the VM validates).
+    by_label(app.as_ref(), "SOCKS5 proxy", AccessibleRole::TextInput)
+        .set_accessible_value("socks5://host:99999");
+    pump(); // the `changed` handler is queued, not immediate
+    assert!(
+        !network().get_socks5_error().as_str().is_empty(),
+        "the bad port is refused ({})",
+        network().get_socks5_error().as_str()
+    );
+
+    // Save with the bad value: nothing is written, nothing is recorded,
+    // and no restart is issued.
+    app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    assert!(vm.lock().expect("vm lock").restart_config().is_none());
+    assert!(!network().get_restarting(), "no restart → no Reconnecting");
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert_eq!(reloaded.socks5, None, "the file was not touched");
+
+    // A good value: the error clears live, the save writes gui.toml AND
+    // records the CoreConfig for `CoreHandle::restart` (decision 1).
+    by_label(app.as_ref(), "SOCKS5 proxy", AccessibleRole::TextInput)
+        .set_accessible_value("socks5://127.0.0.1:9050");
+    pump();
+    assert_eq!(network().get_socks5_error().as_str(), "", "now valid");
+    app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    let rec = vm
+        .lock()
+        .expect("vm lock")
+        .restart_config()
+        .expect("the save recorded the restart config")
+        .clone();
+    assert_eq!(rec.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert_eq!(reloaded.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+
+    // "Reconnecting…" is up while the restart runs (node-less: it stays up
+    // until the first Sync event clears it — Fable 043).
+    assert!(network().get_restarting(), "Reconnecting is up");
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::Headers,
+            height: 1,
+            target_height: 1,
+            peers: 0,
+            eta_secs: None,
+        }),
+        ..Default::default()
+    });
+    assert!(
+        !network().get_restarting(),
+        "the first Sync event clears it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn electrum_list_round_trips_through_the_save() {
+    let dir = temp_dir("electrum");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let network = || app.global::<rl_gui::SettingsNetwork>();
+
+    // The toggle (a real click on the KitToggle).
+    by_label(app.as_ref(), "Enable Electrum", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    assert!(network().get_electrum_enabled());
+
+    // A bad entry is refused live; a good list passes.
+    by_label(app.as_ref(), "Electrum servers", AccessibleRole::TextInput)
+        .set_accessible_value("127.0.0.1:50001, bad entry");
+    pump(); // the `changed` handler is queued, not immediate
+    assert!(
+        !network().get_electrum_error().as_str().is_empty(),
+        "the bad entry is refused"
+    );
+    by_label(app.as_ref(), "Electrum servers", AccessibleRole::TextInput)
+        .set_accessible_value("tcp://127.0.0.1:50001, 127.0.0.1:50002");
+    pump();
+    assert_eq!(network().get_electrum_error().as_str(), "");
+
+    // Save: gui.toml gets the flag + the trimmed list; the restart config
+    // carries both (the Electrum servers feed the CoreConfig).
+    app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    let rec = vm
+        .lock()
+        .expect("vm lock")
+        .restart_config()
+        .expect("recorded")
+        .clone();
+    assert!(rec.electrum_enabled);
+    assert_eq!(
+        rec.electrum_servers,
+        vec!["tcp://127.0.0.1:50001", "127.0.0.1:50002"]
+    );
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert!(reloaded.electrum_enabled);
+    assert_eq!(reloaded.electrum_servers.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── The services section (P5-B3-1b) ──────────────────────────────────────────
+// One real node-less Core (the `ui_onboarding_import` pattern): the toggles
+// round-trip through `Core::set_settings`, and the settings screen and the
+// onboarding services screen must read the same values (decision 3).
+
+/// Drain the VM's pending `Core` results until `pred` holds (or 60 s).
+fn pump_until(vm: &Rc<Mutex<AppVm>>, pred: impl Fn(&AppVm) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut v = vm.lock().expect("vm lock");
+        let done = pred(&v);
+        let _ = v.pump_results();
+        drop(v);
+        if done {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("pump_until: the expected state was not reached within 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn services_toggles_round_trip_and_match_onboarding() {
+    init_no_event_loop();
+
+    // A real Core on a fresh regtest dir, node-less (fake endpoint:
+    // regtest has no embedded seeds — nothing dials it).
+    let dir = temp_dir("services-core");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 4,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: Vec::new(),
+        paranoid: false,
+    };
+    let (core, driver) = LiveDriver::start(cfg, Some(vec![("127.0.0.1".to_string(), 18446)]))
+        .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // `Core::settings` needs a wallet (Fable 046): create one directly.
+    let (ctx, crx) = std::sync::mpsc::channel::<Result<WalletInfo, CoreError>>();
+    handle.call(
+        move |core, rt| {
+            rt.block_on(core.create_wallet(CreateWallet {
+                name: "services-test".into(),
+                password: SecretString::new("services-test-1".to_owned()),
+                passphrase: None,
+            }))
+        },
+        move |res| {
+            // Flatten the nested (transport, then API) result like the VM does.
+            let _ = ctx.send(res.and_then(|r| r));
+        },
+    );
+    crx.recv_timeout(Duration::from_secs(60))
+        .expect("create_wallet returns")
+        .expect("the wallet is created");
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    // The settings form is taller than the default test window once the
+    // services section lands (~1.2k px: the two toggle cards, the IPFS
+    // chip row, the loading/error lines, the Save button) — give the
+    // window room so the whole form stays reachable without scrolling
+    // (the test backend skips clipped elements when searching).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1400.0,
+        }));
+    for _ in 0..10 {
+        pump();
+    }
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::Settings,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+    let settings = || app.global::<rl_gui::Settings>();
+
+    // The auto-load lands from the first pump (a fresh shared VM on the
+    // navigation): the wallet's current values, defaults included.
+    pump_until(&vm, |v| {
+        v.settings().services().load_state() == LoadState::Loaded
+    });
+    assert_eq!(settings().get_services_load_state(), 1, "loaded shows");
+    assert_eq!(settings().get_services_error().as_str(), "");
+    assert!(settings().get_services_fiat_price(), "the default lands");
+    assert!(settings().get_services_update_check());
+    assert_eq!(settings().get_services_ipfs_sel(), 0, "ask is the default");
+    // The IPFS option renders as a chip row (one style for one-of-N,
+    // finding 5) with the selected option's caption under the row —
+    // 'Ask first' is selected, so its caption shows.
+    by_label(
+        app.as_ref(),
+        "a consent sheet on the first preview",
+        AccessibleRole::Text,
+    );
+
+    // Flip "Show RTM prices" (a real click on the KitToggle — addressed by
+    // label + Switch role so the card's title Text never shadows it).
+    by_label(app.as_ref(), "Show RTM prices", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    pump(); // the `changed` handler is queued, not immediate
+    assert!(!settings().get_services_fiat_price(), "the flip reflects");
+
+    // Pick "Off" for IPFS previews: the chip row shares the
+    // style-inversion pattern with Currency and Theme — the non-selected
+    // chips are `disabled`, and the test backend ignores clicks on
+    // disabled items (see kit_button_render_click_keyboard_disabled), so
+    // the selection is driven through the public test-driver function,
+    // which fires the same callback a click would.
+    app.global::<rl_gui::Settings>()
+        .invoke_select_services_ipfs(2);
+    pump();
+    assert_eq!(settings().get_services_ipfs_sel(), 2, "off selected");
+    // The caption under the row follows the selection.
+    by_label(app.as_ref(), "never fetch previews", AccessibleRole::Text);
+
+    // Save: the button is enabled once loaded; the save goes in flight,
+    // the shared VM resets on success and a fresh base reloads.
+    by_label(app.as_ref(), "Save services", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| v.settings().services().save_in_flight());
+    pump_until(&vm, |v| {
+        let s = v.settings().services();
+        s.load_state() == LoadState::Loaded && !s.save_in_flight() && s.error().is_empty()
+    });
+    assert!(
+        !settings().get_services_fiat_price(),
+        "the fresh base keeps the flip"
+    );
+    assert_eq!(settings().get_services_ipfs_sel(), 2, "and the IPFS choice");
+
+    // Decision 3: the onboarding services screen reads the same values.
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::OnboardingServices);
+    pump_until(&vm, |v| {
+        v.onboarding_services().load_state() == LoadState::Loaded
+    });
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(
+            !v.onboarding_services().fiat_price(),
+            "onboarding reads the same flip"
+        );
+        assert!(v.onboarding_services().update_check());
+        assert_eq!(v.onboarding_services().ipfs_sel(), IpfsSel::Off);
+    }
+
+    // And back to settings: a fresh VM per navigation re-reads the wallet
+    // and shows the same values again.
+    vm.lock().expect("vm lock").navigate(Screen::Settings);
+    pump_until(&vm, |v| {
+        v.settings().services().load_state() == LoadState::Loaded
+    });
+    assert!(
+        !settings().get_services_fiat_price(),
+        "the re-entry re-reads the flip"
+    );
+    assert_eq!(settings().get_services_ipfs_sel(), 2);
+
+    // The round trip read straight through Core: the flips survived
+    // `set_settings` (the untouched toggle keeps its default).
+    let (rtx, rrx) = std::sync::mpsc::channel::<Result<Settings, CoreError>>();
+    {
+        let h = handle.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.settings()),
+            move |res| {
+                let _ = rtx.send(res.and_then(|r| r));
+            },
+        );
+    }
+    let persisted = rrx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the settings read returns")
+        .expect("settings load succeeds");
+    assert!(
+        !persisted.services.fiat_price,
+        "the save round-tripped through settings"
+    );
+    assert!(
+        persisted.services.update_check,
+        "the untouched toggle keeps its default"
+    );
+    assert_eq!(persisted.services.ipfs_previews, IpfsPreviews::Off);
+
+    pump_until(&vm, |_| true); // drain any remaining results
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

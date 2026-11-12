@@ -1,10 +1,55 @@
-// Settings — network and peers (P5-A1-2 router stub; the settings card fills this in).
+// Network & peers settings screen (P5-B3-1, PLAN §7.2): the read-only
+// PeerSummary (count + /16 groups), the SOCKS5 proxy (validated; covers
+// every connection), Electrum on/off + the server list — save writes
+// gui.toml and restarts the core ("Reconnecting…" until the next Sync
+// event, Fable 043).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
-// Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/settings_network.rs.
-
+// Layout + bindings only (PLAN §7): state lives in the `SettingsNetwork`
+// global, written by `vm::settings::sync_network_to_global`; the callbacks
+// hand user actions to the app VM (`vm::wire`).
 import { Theme } from "../theme.slint";
+import { KitField } from "../components/kit.slint";
+import { KitToggle } from "../components/kit.slint";
+import { KitButton } from "../components/kit.slint";
+
+/// The network & peers screen's view state (the VM writes; the callbacks
+/// fire).
+export global SettingsNetwork {
+    // The read-only peers line: "{connected}/{limit} peers · {n} network groups".
+    in-out property<string> peers-text: "no peers reported yet";
+    // SOCKS5 proxy URL field ("" = direct connection).
+    in-out property<string> socks5-value: "";
+    // The SOCKS5 validation error ("" = valid or empty).
+    in-out property<string> socks5-error: "";
+    // Electrum on/off.
+    in-out property<bool> electrum-enabled: false;
+    // The Electrum server list field (comma-separated host:port entries).
+    in-out property<string> electrum-value: "";
+    // The Electrum validation error ("" = valid).
+    in-out property<string> electrum-error: "";
+    // "Reconnecting…" is up while a restart runs (decision 1).
+    in-out property<bool> restarting: false;
+    // A field edited (live validation; the app VM mirrors the text and
+    // publishes the error). 1.18.1 has no impure param callbacks, so the
+    // callbacks carry no argument — the value already sits in the field's
+    // property (the in-out binding moved it) and the VM reads it.
+    callback socks5-edited;
+    callback electrum-edited;
+    // The Electrum toggle changed (the in-out binding already moved the
+    // new value into `electrum-enabled`).
+    callback electrum-changed;
+    // Save pressed: the app VM validates, saves gui.toml and restarts.
+    callback save-network();
+    // Public function: the headless test driver for save (it fires the
+    // same callback the button would — the global so the test reaches it
+    // through the app instance: invoke_save_now(..)).
+    public function save-now() { SettingsNetwork.save-network(); }
+    // Live edit hooks: the fields' in-out bindings update these globals
+    // as the user types; the VM mirrors + validates.
+    changed socks5-value => { SettingsNetwork.socks5-edited(); }
+    changed electrum-value => { SettingsNetwork.electrum-edited(); }
+    changed electrum-enabled => { SettingsNetwork.electrum-changed(); }
+}
 
 export component SettingsNetworkScreen inherits Rectangle {
     background: Theme.bg;
@@ -13,22 +58,93 @@ export component SettingsNetworkScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: stretch;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
-            text: "Network and peers";
+            text: "Network";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Network and peers";
+            accessible-label: "Network";
         }
 
-        hint-t := Text {
-            text: "Network and peers · SOCKS5 · Electrum";
-            color: Theme.muted;
-            font-size: Theme.t-body;
+        flick := Flickable {
+            vertical-stretch: 1;
+
+            col := VerticalLayout {
+                width: parent.width;
+                cross-axis-alignment: stretch;
+                spacing: Theme.s3;
+                // The column is exactly its content (the Flickable scrolls
+                // it); `preferred-height` tracks the real row/field sizes —
+                // the hand-rolled sum counted a KitField as 66 px (it is 96)
+                // and squashed the Save button to 19 px (P5-B3-Rb).
+                height: self.preferred-height;
+
+                peers-line := Text {
+                    text: SettingsNetwork.peers-text;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: SettingsNetwork.peers-text;
+                }
+
+                peers-limit := Text {
+                    text: "peers connect to the Raptoreum P2P network";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "peers connect to the Raptoreum P2P network";
+                }
+
+                if SettingsNetwork.restarting: reconnecting-t := Text {
+                    text: "Reconnecting…";
+                    color: Theme.accent;
+                    font-size: Theme.t-body;
+                }
+
+                section-header := Text {
+                    text: "Connections";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                socks5-field := KitField {
+                    label: "SOCKS5 proxy";
+                    value <=> SettingsNetwork.socks5-value;
+                }
+
+                if SettingsNetwork.socks5-error != "": socks5-err := Text {
+                    text: SettingsNetwork.socks5-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                }
+
+                electrum-toggle := KitToggle {
+                    label: "Enable Electrum";
+                    checked <=> SettingsNetwork.electrum-enabled;
+                }
+
+                electrum-field := KitField {
+                    label: "Electrum servers";
+                    value <=> SettingsNetwork.electrum-value;
+                }
+
+                if SettingsNetwork.electrum-error != "": electrum-err := Text {
+                    text: SettingsNetwork.electrum-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                }
+
+                save-btn := KitButton {
+                    text: "Save";
+                    clicked => { SettingsNetwork.save-network(); }
+                }
+            }
         }
     }
 }

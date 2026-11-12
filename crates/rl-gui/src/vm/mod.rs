@@ -37,25 +37,29 @@ use std::time::{Duration, Instant};
 
 use rl_core::api::{
     AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, SecretString, Settings,
-    TxDetail, TxSummary, WalletInfo, WordError,
+    TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 
 use crate::clipboard::{ArboardClipboard, Clipboard, ClipboardError};
+use crate::config::GuiConfig;
 use crate::core_handle::CoreHandle;
 use crate::events::UiFlush;
 use crate::vm::address_book::BookWrite;
 use crate::vm::router::Screen;
 use crate::vm::tx_detail::params_for;
 use crate::{
-    Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App, Assets as AssetsGlobal,
-    AutoLock, Futures as FuturesGlobal, Home as HomeGlobal, Lock as LockGlobal,
-    Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
+    About as AboutGlobal, Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
+    Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
+    Lock as LockGlobal, Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
     OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
-    Receive as ReceiveGlobal, Router as RouterGlobal, Toasts, TxDetail as TxDetailGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal,
+    Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
+    TxDetail as TxDetailGlobal,
 };
+use zeroize::Zeroizing;
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
 /// and error).
@@ -208,6 +212,22 @@ pub enum VmResult {
     SettingsLoad(Result<Settings, CoreError>),
     /// A `Core::set_settings` save from the services screen (P5-A2-3).
     SettingsSave(Result<(), CoreError>),
+    /// A `Core::settings` load for the SETTINGS screen's services section
+    /// (P5-B3-1b: the shared onboarding VM, re-read on every visit).
+    SettingsServicesLoad(Result<Settings, CoreError>),
+    /// A `Core::set_settings` save from the SETTINGS screen's services
+    /// section (P5-B3-1b: the toggles round-trip through the shared VM).
+    SettingsServicesSave(Result<(), CoreError>),
+    /// A `Core::export_words` result from the security screen (P5-B3-2):
+    /// the words arrive zeroized (closed lane) and move straight into the
+    /// VM's zeroized storage.
+    WordsExport(Result<Zeroizing<Vec<String>>, CoreError>),
+    /// A `Core::change_password` result from the security screen (P5-B3-2).
+    PasswordChange(Result<(), CoreError>),
+    /// An `update_info` result from the About screen (P5-B3-2 decision 4):
+    /// `None` = no info (the check is off or failed — the tag line stays
+    /// hidden; metadata only, nothing is downloaded).
+    UpdateCheck(Option<UpdateInfo>),
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
@@ -246,6 +266,15 @@ pub enum VmResult {
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
+    /// The settings currency persist landed (P5-B3-1 decision 2: the
+    /// read-modify-write `Core::set_settings` of
+    /// `ServicesSettings::fiat_currency`; a failure reverts the previous
+    /// value and toasts).
+    Currency(Result<(), CoreError>),
+    /// The settings network save ran `CoreHandle::restart` (P5-B3-1
+    /// decision 1): the new core comes up with the saved `CoreConfig`; the
+    /// "Reconnecting…" line clears on the first `Sync` event (Fable 043).
+    NetworkRestart(Result<(), CoreError>),
     /// A `receive_address` result landed (P5-B2-1): the fresh unused address
     /// plus its QR symbol (encoded off the UI thread in the same command
     /// pass — P5-B0-5); `Err` keeps the previous state and toasts.
@@ -336,6 +365,21 @@ impl fmt::Debug for VmResult {
             Self::Import(Err(e)) => write!(f, "Import(Err({e:?}))"),
             Self::SettingsLoad(res) => write!(f, "SettingsLoad({res:?})"),
             Self::SettingsSave(res) => write!(f, "SettingsSave({res:?})"),
+            Self::SettingsServicesLoad(res) => {
+                write!(f, "SettingsServicesLoad({res:?})")
+            }
+            Self::SettingsServicesSave(res) => {
+                write!(f, "SettingsServicesSave({res:?})")
+            }
+            Self::WordsExport(res) => match res {
+                // Closed lane: the WORDS NEVER print — only their count.
+                Ok(words) => write!(f, "WordsExport(Ok({} words))", words.len()),
+                Err(e) => write!(f, "WordsExport(Err({e}))"),
+            },
+            Self::PasswordChange(res) => write!(f, "PasswordChange({res:?})"),
+            Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
+            Self::Currency(res) => write!(f, "Currency({res:?})"),
+            Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
             Self::ActivityPage { asset_id, rows } => write!(
                 f,
                 "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
@@ -430,6 +474,16 @@ pub struct AppVm {
     /// creating-tx nets (the incoming/outgoing split), the tip and the wall
     /// clock.
     futures: futures::FuturesVm,
+    /// The settings screens' state (P5-B3-1): the currency picker, explorer
+    /// links, the theme (the settings root) and the network & peers screen
+    /// (peers line, SOCKS5, Electrum, the restart in flight).
+    settings: settings::SettingsVm,
+    /// The security screen state (P5-B3-2): show words (the backup) and the
+    /// password change (decisions 1–2).
+    security: settings_security::SettingsSecurityVm,
+    /// The About screen state (P5-B3-2): the version, the latest-release
+    /// tag and its gated release-notes link (decision 4).
+    about: about::AboutVm,
     /// The receive screen state (P5-B2-1): the current unused address, its
     /// QR symbol and the in-flight `receive_address` flag.
     receive: receive::ReceiveVm,
@@ -507,6 +561,9 @@ impl AppVm {
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
+            settings: settings::SettingsVm::new(),
+            security: settings_security::SettingsSecurityVm::new(),
+            about: about::AboutVm::new(),
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
@@ -529,6 +586,13 @@ impl AppVm {
 
     /// The router (forward navigation is a screen's own action).
     pub fn navigate(&mut self, s: Screen) {
+        // Leaving the security screen: the revealed words wipe (closed lane
+        // — decision 1: "cleared when you leave"), in the VM AND in the
+        // global's model (the one display surface).
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
+        }
         self.router.navigate(s);
         self.note_activity();
         if s == Screen::Activity {
@@ -540,6 +604,25 @@ impl AppVm {
             // Entering the futures screen: fetch its locks (P5-B1-4).
             self.enter_futures();
         }
+        if s == Screen::Settings {
+            // Entering the settings screen: the services section re-reads
+            // the wallet's values (a fresh shared VM — the currency chips'
+            // RMW may have moved `fiat_currency` since the last visit;
+            // P5-B3-1b).
+            self.enter_settings();
+        }
+        if s == Screen::SettingsSecurity {
+            // Entering the security screen (P5-B3-2): a FRESH VM — the
+            // previous visit's words were wiped when the screen was left.
+            self.enter_security();
+        }
+        if s == Screen::About {
+            // Entering the About screen (P5-B3-2): the version and the
+            // update state sync to the global (a failed check or a gated
+            // URL leaves the lines empty until the next result).
+            self.sync_about();
+        }
+
         if s == Screen::Receive {
             // Entering the receive screen: ask Core for the current unused
             // address + its QR (P5-B2-1 decision 1).
@@ -580,6 +663,12 @@ impl AppVm {
         }
         if self.router.current() == Screen::Lock {
             return;
+        }
+        // Leaving the security screen by back: the revealed words wipe
+        // (closed lane — decision 1), before the route changes.
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
         }
         // The onboarding create screen owns its own back behaviour (P5-A2-1
         // decision 1): before the words are shown a back pops normally; after,
@@ -663,6 +752,16 @@ impl AppVm {
             if self.route() == Screen::Futures {
                 self.sync_futures();
             }
+            // The settings screens (P5-B3-1): the peers line refreshes on
+            // every `PeersChanged`, and the first `Sync` event after a
+            // restart clears "Reconnecting…" (decision 1, Fable 043).
+            self.settings.apply_flush(flush);
+            if self.route() == Screen::Settings {
+                self.sync_settings();
+            }
+            if self.route() == Screen::SettingsNetwork {
+                self.sync_network();
+            }
         }
     }
 
@@ -681,6 +780,13 @@ impl AppVm {
     /// password field.
     pub fn show_lock(&mut self) {
         self.note_activity();
+        // The lock screen replaces the whole app: the revealed words wipe
+        // (closed lane — decision 1), even though the route change here
+        // bypasses `navigate`.
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
+        }
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -1099,6 +1205,9 @@ impl AppVm {
         // The services screen auto-loads its settings (Fable 046 — retrying
         // while it is shown, so a wallet that arrives later lights it up).
         self.autoload_services();
+        // The settings screen's services section does the same (P5-B3-1b:
+        // the shared VM re-reads the wallet on every visit).
+        self.autoload_settings_services();
         let mut any = false;
         while let Ok(r) = self.results_rx.try_recv() {
             any = true;
@@ -1221,6 +1330,57 @@ impl AppVm {
                         self.finish_services();
                     }
                 }
+                VmResult::SettingsServicesLoad(res) => {
+                    // The shared VM maps `NoWallet` (Fable 046) to the error
+                    // line; the next pump retries the load while the screen
+                    // stays showing (P5-B3-1b).
+                    self.settings.apply_services_load(res);
+                    self.sync_settings();
+                }
+                VmResult::SettingsServicesSave(res) => {
+                    // A save landed (P5-B3-1b): a success resets the shared
+                    // VM (its one-shot `saved` flag) and re-loads a fresh
+                    // base so the section stays live for the next
+                    // round-trip; a failure keeps the base (retry possible).
+                    let ok = self.settings.apply_services_save(res);
+                    if ok {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Services saved".into(),
+                            sticky: false,
+                        });
+                        self.start_services_load();
+                    }
+                    self.sync_settings();
+                }
+                VmResult::WordsExport(res) => {
+                    // The export landed (P5-B3-2): success moves the words
+                    // into the VM's zeroized storage (the grid shows); a
+                    // refusal shows the error and clears the password field
+                    // once (the sync consumes the latch).
+                    self.security.apply_show_words(res);
+                    self.sync_security();
+                }
+                VmResult::PasswordChange(res) => {
+                    // The change landed (P5-B3-2): success → a toast; either
+                    // way the fields clear once (the sync consumes the
+                    // latch — decision 2).
+                    let ok = self.security.apply_change_password(res);
+                    if ok {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Password changed".into(),
+                            sticky: false,
+                        });
+                    }
+                    self.sync_security();
+                }
+                VmResult::UpdateCheck(info) => {
+                    // The About screen's check landed (P5-B3-2 decision 4):
+                    // the VM re-checks the URL before the link line renders.
+                    self.about.apply_update(info);
+                    self.sync_about();
+                }
                 VmResult::ActivityPage { asset_id, rows } => {
                     self.apply_activity_page(asset_id, &rows);
                 }
@@ -1251,6 +1411,36 @@ impl AppVm {
                         message: "Failed to load futures locks".into(),
                         sticky: false,
                     });
+                }
+                VmResult::Currency(res) => {
+                    // The currency persist landed (P5-B3-1 decision 2): a
+                    // failure reverts the previous value (the VM does it)
+                    // and toasts. (The sender already flattened the
+                    // double result.)
+                    if let Some(msg) = self.settings.settle_currency(&res) {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: msg,
+                            sticky: false,
+                        });
+                    }
+                    self.sync_settings();
+                }
+                VmResult::NetworkRestart(res) => {
+                    // The network save's restart landed (P5-B3-1 decision 1):
+                    // `Ok` keeps "Reconnecting…" up (the next `Sync` flush
+                    // clears it); `Err` drops it and toasts.
+                    self.settings.apply_restart_result(&res);
+                    if let Err(e) = &res {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: format!("reconnect failed: {e}"),
+                            sticky: false,
+                        });
+                    }
+                    if self.route() == Screen::SettingsNetwork {
+                        self.sync_network();
+                    }
                 }
                 VmResult::Receive(res) => {
                     self.apply_receive(res);
@@ -1465,6 +1655,31 @@ impl AppVm {
         &mut self.onboarding_create
     }
 
+    /// The security screen VM (P5-B3-2; the UI test asserts its state — the
+    /// words are redacted from its Debug).
+    #[must_use]
+    pub fn security(&self) -> &settings_security::SettingsSecurityVm {
+        &self.security
+    }
+
+    /// The security screen VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn security_mut(&mut self) -> &mut settings_security::SettingsSecurityVm {
+        &mut self.security
+    }
+
+    /// The About screen VM (P5-B3-2; the UI test asserts its state).
+    #[must_use]
+    pub fn about(&self) -> &about::AboutVm {
+        &self.about
+    }
+
+    /// The About screen VM, mutable (the wire() callbacks mutate it).
+    #[must_use]
+    pub fn about_mut(&mut self) -> &mut about::AboutVm {
+        &mut self.about
+    }
+
     /// The onboarding restore VM (P5-A2-2; the UI test asserts its state and
     /// Debug redaction through this).
     #[must_use]
@@ -1496,6 +1711,13 @@ impl AppVm {
     #[must_use]
     pub fn onboarding_services(&self) -> &onboarding_services::OnboardingServicesVm {
         &self.onboarding_services
+    }
+
+    /// The settings screen's VM (the services-section UI test, P5-B3-1b,
+    /// asserts its shared services VM through this).
+    #[must_use]
+    pub fn settings(&self) -> &settings::SettingsVm {
+        &self.settings
     }
 
     /// The onboarding services VM, mutable (the wire() callbacks mutate it).
@@ -1725,12 +1947,496 @@ impl AppVm {
         );
     }
 
+    // ── Settings screens (P5-B3-1, PLAN §7.2) ───────────────────────────────
+
+    /// The loaded `gui.toml` handed over by `main` (the screens seed their
+    /// fields from it; the settings saves write it back).
+    pub fn apply_gui_config(&mut self, cfg: GuiConfig) {
+        self.settings.apply_gui_config(cfg);
+        if self.route() == Screen::Settings {
+            self.sync_settings();
+        }
+        if self.route() == Screen::SettingsNetwork {
+            self.sync_network();
+        }
+        if self.route() == Screen::SettingsSecurity {
+            self.sync_security();
+        }
+        if self.route() == Screen::About {
+            self.sync_about();
+        }
+    }
+
+    /// The idle limit currently in force (decision 3: gui.toml's
+    /// `auto_lock_minutes`, updated by a valid auto-lock edit).
+    #[must_use]
+    pub fn auto_lock_limit(&self) -> Duration {
+        self.auto_lock
+    }
+
+    /// A navigation entered the settings screen (P5-B3-1b): a FRESH shared
+    /// services VM plus the auto-load — every visit reads the wallet's
+    /// current values (the currency chips' read-modify-write may have moved
+    /// `fiat_currency` out from under a stale base since the last visit).
+    pub fn enter_settings(&mut self) {
+        self.settings.reset_services();
+        self.start_services_load();
+    }
+
+    /// Start the `Core::settings` load for the settings screen's services
+    /// section (P5-B3-1b): a no-op while a load is in flight or after one
+    /// landed (the shared VM's own guard).
+    pub fn start_services_load(&mut self) {
+        if !self.settings.begin_services_load() {
+            return;
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.settings()),
+                    move |res| {
+                        let _ = tx.send(VmResult::SettingsServicesLoad(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::SettingsServicesLoad(Err(CoreError::NotStarted)));
+            }
+        }
+    }
+
+    /// Auto-load the wallet's settings while the SETTINGS screen is shown
+    /// (P5-B3-1b; mirrors `autoload_services` — fired from every pump until
+    /// the load lands, so a wallet that arrives later lights the section up
+    /// without a reload click).
+    pub fn autoload_settings_services(&mut self) {
+        if self.router.current() != Screen::Settings {
+            return;
+        }
+        self.start_services_load();
+    }
+
+    /// The services section's Save fired (P5-B3-1b): the shared VM builds
+    /// the read-modify-write payload (only the three service fields change);
+    /// the result lands through [`VmResult::SettingsServicesSave`] — a
+    /// success reloads a fresh base so the section stays live for the next
+    /// round-trip (the shared VM is one-shot per load — onboarding's
+    /// Done-routes-home shape).
+    pub fn request_services_save(&mut self) {
+        self.note_activity();
+        let Some(payload) = self.settings.begin_services_save() else {
+            // Nothing to save (no wallet loaded yet): the error line shows,
+            // the toggles keep their values.
+            self.sync_settings();
+            return;
+        };
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.set_settings(payload)),
+                    move |res| {
+                        let _ = tx.send(VmResult::SettingsServicesSave(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::SettingsServicesSave(Err(CoreError::NotStarted)));
+            }
+        }
+        self.sync_settings();
+    }
+
+    // ── Security screen (P5-B3-2, PLAN §7.2) ──────────────────────────────
+
+    /// A navigation entered the security screen (P5-B3-2): a FRESH VM — the
+    /// previous visit's words were wiped when the screen was left
+    /// (decision 1); the auto-lock field seeds from the settings VM (the
+    /// `gui.toml` owner, decision 3).
+    pub fn enter_security(&mut self) {
+        self.security = settings_security::SettingsSecurityVm::new();
+        self.sync_security();
+    }
+
+    /// The "Show words" button fired (P5-B3-2 decision 1): the password is
+    /// read ONCE from the global (user input), validated, and
+    /// `Core::export_words` is fired with a `SecretString` (closed lane —
+    /// the VM holds no plaintext). The result lands in
+    /// [`VmResult::WordsExport`].
+    pub fn request_export_words(&mut self) {
+        self.note_activity();
+        let password = self
+            .app
+            .global::<SecurityGlobal>()
+            .get_words_password()
+            .to_string();
+        if !self.security.begin_show_words(&password) {
+            // The validation error shows (empty password).
+            self.sync_security();
+            return;
+        }
+        let secret = SecretString::new(password);
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.export_words(secret)),
+                    move |res| {
+                        let _ = tx.send(VmResult::WordsExport(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::WordsExport(Err(CoreError::NotStarted)));
+            }
+        }
+        // The password field clears once the call has been taken (the
+        // result's sync writes only the outcome back — never the
+        // password); a refusal clears it again through the VM's latch.
+        self.app
+            .global::<SecurityGlobal>()
+            .set_words_password(SharedString::new());
+        self.sync_security();
+    }
+
+    /// The "Change password" button fired (P5-B3-2 decision 2: old, then
+    /// new TWICE): the three fields are read once from the global,
+    /// validated, and `Core::change_password` is fired with `SecretString`s
+    /// (closed lane — the VM stores nothing). The result lands in
+    /// [`VmResult::PasswordChange`]; success toasts, either way the fields
+    /// clear once (the VM's latch).
+    pub fn request_change_password(&mut self) {
+        self.note_activity();
+        let g = self.app.global::<SecurityGlobal>();
+        let old = g.get_old_password().to_string();
+        let new = g.get_new_password().to_string();
+        let confirm = g.get_confirm_password().to_string();
+        if !self.security.begin_change_password(&old, &new, &confirm) {
+            // The validation error shows (an empty field / a mismatch).
+            self.sync_security();
+            return;
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| {
+                        rt.block_on(
+                            core.change_password(SecretString::new(old), SecretString::new(new)),
+                        )
+                    },
+                    move |res| {
+                        let _ = tx.send(VmResult::PasswordChange(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::PasswordChange(Err(CoreError::NotStarted)));
+            }
+        }
+        // The three fields clear once the call has been taken (the result's
+        // sync writes only the outcome back).
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_old_password(SharedString::new());
+        g.set_new_password(SharedString::new());
+        g.set_confirm_password(SharedString::new());
+        self.sync_security();
+    }
+
+    /// The auto-lock field was edited (P5-B3-2 decision 3): LIVE validation
+    /// in the settings VM (the `gui.toml` owner) — the error line shows
+    /// under the field as the user types; a VALID value persists at once
+    /// and the idle limit takes effect immediately (feeds
+    /// [`Self::auto_lock_limit`], which drives `lock.rs`).
+    pub fn on_auto_lock_edited(&mut self, text: &str) {
+        self.settings.set_auto_lock(text);
+        let Some(minutes) = self.settings.auto_lock_value() else {
+            // Invalid (or empty): the error line shows, nothing persists.
+            self.sync_security();
+            return;
+        };
+        if self.settings.gui_is_loaded() {
+            match self.settings.set_auto_lock_minutes(minutes) {
+                Ok(()) => {
+                    // Persisted to `gui.toml`: the limit feeds the lock NOW —
+                    // the next idle tick measures against the new value.
+                    self.auto_lock = Duration::from_secs(u64::from(minutes) * 60);
+                }
+                Err(e) => {
+                    // The write failed: revert the field to the last saved
+                    // value and toast (the field's error line goes — the toast
+                    // carries the failure).
+                    self.settings.revert_auto_lock();
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: format!("Saving the auto-lock failed: {e}"),
+                        sticky: false,
+                    });
+                }
+            }
+        }
+        // No `gui.toml` loaded (a test that skips `apply_gui_config`): the
+        // edit validated and showed; there is nothing to persist and no
+        // failure to report — entering the screen stays toast-free.
+        self.sync_security();
+    }
+
+    /// The "Check for updates" button fired (P5-B3-2 decision 4):
+    /// `Core::update_info` is metadata only (nothing is downloaded or
+    /// installed); the result lands in [`VmResult::UpdateCheck`] and the VM
+    /// re-checks the URL before the link line renders.
+    pub fn request_update_check(&mut self) {
+        self.note_activity();
+        if !self.about.begin_update_check() {
+            return; // one check at a time (the button is disabled anyway)
+        }
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.update_info()),
+                    move |res| {
+                        // `None` = the check is off or the fetch failed —
+                        // the tag line hides (a failure is not an error
+                        // state here: metadata is optional).
+                        let info = res.ok().flatten();
+                        let _ = tx.send(VmResult::UpdateCheck(info));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::UpdateCheck(None));
+            }
+        }
+        self.sync_about();
+    }
+
+    /// Write the `Security` global from the VM (P5-B3-2): the auto-lock
+    /// field + error (the settings VM owns the value), the show-words
+    /// password outcome (the field itself is user input — written only on
+    /// a refusal's one-shot clear), the words model (read-only display) and
+    /// the change-password fields' outcome + strength hint. The one-shot
+    /// clear latches consume here, hence the mutable self.
+    fn sync_security(&mut self) {
+        let s = self.app.global::<SecurityGlobal>();
+        let sec = &mut self.security;
+        // Auto-lock: the settings VM is the source (it owns `gui.toml`).
+        s.set_auto_lock(self.settings.auto_lock_text().into());
+        s.set_auto_lock_error(self.settings.auto_lock_error().into());
+        // Show words (the backup).
+        if sec.take_clear_words_password() {
+            s.set_words_password(SharedString::new());
+        }
+        s.set_words_error(sec.words_error().into());
+        s.set_show_in_flight(sec.words_in_flight());
+        let words: Vec<SharedString> = sec.words().into_iter().map(SharedString::from).collect();
+        s.set_words(slint::ModelRc::from(words.as_slice()));
+        s.set_has_words(sec.has_words());
+        // Change password.
+        if sec.take_clear_change_fields() {
+            s.set_old_password(SharedString::new());
+            s.set_new_password(SharedString::new());
+            s.set_confirm_password(SharedString::new());
+        }
+        s.set_change_error(sec.change_error().into());
+        s.set_strength_hint(sec.new_strength_hint().into());
+        s.set_change_in_flight(sec.change_in_flight());
+    }
+
+    /// Write the `About` global from the VM (P5-B3-2 decision 4): the
+    /// version, the latest-release tag, the GATED release-notes URL (empty
+    /// for anything that is not a verified release page of this repo) and
+    /// the in-flight flag. The update-check's pump arm calls it; tests
+    /// call it after a direct `about_mut()` change (there is no `Core`
+    /// to drive the arm in the node-less About test).
+    pub fn sync_about(&self) {
+        let a = self.app.global::<AboutGlobal>();
+        let about = &self.about;
+        a.set_version(about.version().into());
+        a.set_update_tag(about.update_tag().into());
+        a.set_release_notes_url(about.release_notes_url().into());
+        a.set_update_newer(about.update_newer());
+        a.set_checking(about.checking());
+    }
+
+    /// A currency chip fired (decision 2): the chip index is by definition
+    /// in the fixed list; the persist is a read-modify-write of
+    /// `Core::set_settings` on `ServicesSettings::fiat_currency`, and the
+    /// result lands through [`VmResult::Currency`] (a failure reverts).
+    /// An out-of-range choice changes nothing (the UI never sends one —
+    /// the callback carries no argument, so the index comes from the
+    /// `Settings` global the chip set before firing).
+    pub fn on_currency_selected(&mut self) {
+        self.note_activity();
+        let i = self.app.global::<SettingsGlobal>().get_currency_choice();
+        let Some(code) = settings::CURRENCIES.get(usize::try_from(i).unwrap_or(usize::MAX)) else {
+            self.sync_settings();
+            return;
+        };
+        let prev = match self.settings.propose_currency(code) {
+            Some(prev) => prev,
+            None => {
+                // The VM refused it (the error shows under the chips).
+                self.sync_settings();
+                return;
+            }
+        };
+        if let Some(h) = self.handle.clone() {
+            self.settings.mark_currency_pending(prev);
+            let tx = self.results_tx.clone();
+            h.call(
+                move |core, rt| match rt.block_on(core.settings()) {
+                    Ok(mut s) => {
+                        s.services.fiat_currency = code.to_string();
+                        rt.block_on(core.set_settings(s))
+                    }
+                    Err(e) => Err(e),
+                },
+                move |res| {
+                    let _ = tx.send(VmResult::Currency(flatten_result(res)));
+                },
+            );
+        }
+        self.sync_settings();
+    }
+
+    /// The explorer-links toggle changed (decision 2: persists to
+    /// `gui.toml` at once; a write failure toasts and the toggle reverts —
+    /// the VM keeps its last saved value on an `Err`).
+    pub fn on_explorer_links(&mut self) {
+        self.note_activity();
+        let on = self.app.global::<SettingsGlobal>().get_explorer_links();
+        if let Err(e) = self.settings.set_explorer_links(on) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sync_settings();
+    }
+
+    /// A theme row fired (decision 2: applied at once — the `Theme` global's
+    /// `dark` flag follows `theme.is_dark()` on the sync; `gui.toml`
+    /// persists the choice). An out-of-range index means light (the default
+    /// — the UI never sends one; the choice comes from the `Settings`
+    /// global the row set before firing).
+    pub fn on_theme_selected(&mut self) {
+        self.note_activity();
+        let i = self.app.global::<SettingsGlobal>().get_theme_choice();
+        let theme = settings::theme_from_choice(i);
+        if let Err(e) = self.settings.set_theme(theme) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sync_settings();
+    }
+
+    /// The SOCKS5 field edited (live validation; the error shows under the
+    /// field as the user types).
+    pub fn on_socks5_edited(&mut self) {
+        self.note_activity();
+        let v = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_socks5_value();
+        self.settings.set_socks5(&v);
+        self.sync_network();
+    }
+
+    /// The Electrum server field edited (live validation: comma-separated
+    /// `host:port` entries).
+    pub fn on_electrum_edited(&mut self) {
+        self.note_activity();
+        let v = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_electrum_value();
+        self.settings.set_electrum_servers(&v);
+        self.sync_network();
+    }
+
+    /// The Electrum toggle changed (mirrored; the save writes it).
+    pub fn on_electrum_changed(&mut self) {
+        self.note_activity();
+        let on = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_electrum_enabled();
+        self.settings.set_electrum_enabled(on);
+        self.sync_network();
+    }
+
+    /// Save pressed on the network screen (decision 1): validate → write
+    /// `gui.toml` → `CoreHandle::restart` with the new `CoreConfig`;
+    /// "Reconnecting…" shows until the first `Sync` event after the restart
+    /// (Fable 043). A validation refusal toasts and changes nothing; a
+    /// `None` handle (node-less UI tests) records the config without
+    /// restarting — the tests assert on `SettingsVm::restart_config`.
+    pub fn on_save_network(&mut self) {
+        self.note_activity();
+        let cfg = match self.settings.save_network() {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: e.to_string(),
+                    sticky: false,
+                });
+                self.sync_network();
+                return;
+            }
+        };
+        self.sync_network();
+        let Some(h) = self.handle.clone() else {
+            // Node-less UI tests: there is no core to restart — the VM keeps
+            // the config recorded (the test seam asserts on it) and
+            // "Reconnecting…" up; the first `Sync` flush clears it, exactly
+            // as the real restart does (Fable 043).
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.restart(cfg, move |res| {
+            let _ = tx.send(VmResult::NetworkRestart(res));
+        });
+    }
+
+    /// The `CoreConfig` the last network save handed to `CoreHandle::restart`
+    /// (P5-B3-1 decision 1; `None` = no save yet — the node-less UI test
+    /// seam, the real app asserts nothing against it).
+    #[must_use]
+    pub fn restart_config(&self) -> Option<&CoreConfig> {
+        self.settings.restart_config()
+    }
+
     /// Write the `Futures` global from the futures VM (P5-B1-4): the rows of
     /// both sections (only while its screen is shown, like activity).
     fn sync_futures(&mut self) {
         futures::sync_to_global(&self.app, &mut self.futures);
     }
 
+    /// Write the `Settings` global from the settings VM (P5-B3-1): the
+    /// currency picker choice + error, explorer links, the theme choice and
+    /// the `Theme` global's `dark` flag (decision 2: applied at once).
+    fn sync_settings(&self) {
+        settings::sync_to_global(&self.app, &self.settings);
+    }
+
+    /// Write the `SettingsNetwork` global from the settings VM (P5-B3-1):
+    /// the read-only peers line, the SOCKS5 field (+ error), Electrum
+    /// (+ error) and the "Reconnecting…" state (decision 1).
+    fn sync_network(&self) {
+        settings::sync_network_to_global(&self.app, &self.settings);
+    }
     /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
     /// current unused address and encode its QR in the SAME command pass
     /// (P5-B0-5: the symbol never reaches the UI thread as an `Image`).
@@ -2503,6 +3209,12 @@ impl AppVm {
         if self.router.current() == Screen::Futures {
             self.sync_futures();
         }
+        if self.router.current() == Screen::Settings {
+            self.sync_settings();
+        }
+        if self.router.current() == Screen::SettingsNetwork {
+            self.sync_network();
+        }
         if self.router.current() == Screen::Receive {
             self.sync_receive();
         }
@@ -2787,6 +3499,135 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
     });
+    // Settings (P5-B3-1): the currency chips (persist through
+    // `Core::set_settings`), the explorer-links toggle and the theme rows
+    // (both persist to gui.toml at once).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_currency_selected(move || {
+            with_vm(&v, |vm| vm.on_currency_selected());
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_explorer_links_changed(move || {
+            with_vm(&v, |vm| vm.on_explorer_links());
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>().on_theme_selected(move || {
+        with_vm(&v, |vm| vm.on_theme_selected());
+    });
+    // Services section (P5-B3-1b: the shared onboarding VM): the toggles
+    // and IPFS rows delegate to the settings VM (the global's in-out
+    // binding already moved the new value), Save fires the persist.
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_fiat_changed(move |checked: bool| {
+            with_vm(&v, |vm| {
+                vm.settings.set_services_fiat_price(checked);
+                vm.sync_settings();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_update_changed(move |checked: bool| {
+            with_vm(&v, |vm| {
+                vm.settings.set_services_update_check(checked);
+                vm.sync_settings();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_ipfs_selected(move |n: i32| {
+            with_vm(&v, |vm| {
+                vm.settings.set_services_ipfs(n);
+                vm.sync_settings();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_services_save_requested(move || {
+            with_vm(&v, |vm| vm.request_services_save());
+        });
+    // Network & peers (P5-B3-1): the live field edits, the Electrum toggle
+    // and save (validate → gui.toml → `CoreHandle::restart`).
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_socks5_edited(move || {
+            with_vm(&v, |vm| vm.on_socks5_edited());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_electrum_edited(move || {
+            with_vm(&v, |vm| vm.on_electrum_edited());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_electrum_changed(move || {
+            with_vm(&v, |vm| vm.on_electrum_changed());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_save_network(move || {
+            with_vm(&v, |vm| vm.on_save_network());
+        });
+
+    // Security screen (P5-B3-2): the two closed-lane password actions, the
+    // live auto-lock edit and the field edits (each syncs after the VM
+    // mutates, so the globals follow in the same tick).
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_words_password_edited(move |_t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.security_mut().words_password_edited();
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_old_password_edited(move || {
+            with_vm(&v, |vm| {
+                vm.security_mut().old_password_edited();
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_new_password_edited(move |t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.security_mut().new_password_edited(t.as_str());
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_confirm_password_edited(move || {
+            with_vm(&v, |vm| {
+                vm.security_mut().confirm_password_edited();
+                vm.sync_security();
+            });
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_show_words_requested(move || {
+            with_vm(&v, |vm| vm.request_export_words());
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>().on_change_requested(move || {
+        with_vm(&v, |vm| vm.request_change_password());
+    });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_auto_lock_edited(move |t: SharedString| {
+            with_vm(&v, |vm| vm.on_auto_lock_edited(t.as_str()));
+        });
+
+    // About screen (P5-B3-2): the update check (metadata only — decision 4).
+    let v = vm.clone();
+    app.global::<AboutGlobal>()
+        .on_check_updates_requested(move || {
+            with_vm(&v, |vm| vm.request_update_check());
+        });
+
     // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
     // (pattern 25, outcome → toast) and "New address" asks Core for the next
     // unused one. The amount / label fields (P5-B2-1b) report their text —

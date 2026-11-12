@@ -1,10 +1,32 @@
-// About screen (P5-A1-2 router stub; the settings card fills this in).
+// About screen (P5-B3-2, PLAN §7.2 + §7.6): the version, the latest-release
+// tag with its release-notes link (GATED — a `github.com` releases URL of
+// THIS repo only, decision 4 / Fable 027-046), the licenses note and the
+// `AboutSlint` badge ("Made with Slint"; the README carries the line too).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
 // Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/about.rs. The version string is read once at startup (PLAN §7.2).
+// src/vm/about.rs (the VM re-checks the URL before the link renders).
 
 import { Theme } from "../theme.slint";
+import { KitButton } from "../components/kit.slint";
+import { AboutSlint } from "std-widgets.slint";
+
+/// The About screen's view state (the VM writes; nothing here is input).
+export global About {
+    /// The running build's version (`CARGO_PKG_VERSION`).
+    in property<string> version: "";
+    /// The latest release tag ("" = no `update_info` result yet — hidden).
+    in property<string> update-tag: "";
+    /// The release-notes URL ("" = the link line hides — a non-github or
+    /// non-releases URL never renders, decision 4).
+    in property<string> release-notes-url: "";
+    /// The latest release is newer than this build (the hint line).
+    in property<bool> update-newer: false;
+    /// An update check is in flight (the button stays disabled).
+    in property<bool> checking: false;
+
+    // Fired from the UI (the VM's wire() in src/vm/mod.rs receives it).
+    callback check-updates-requested;
+}
 
 export component AboutScreen inherits Rectangle {
     background: Theme.bg;
@@ -13,22 +35,114 @@ export component AboutScreen inherits Rectangle {
         width: parent.width;
         height: parent.height;
         alignment: start;
+        cross-axis-alignment: stretch;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "About";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "About";
         }
 
-        hint-t := Text {
-            text: "Version · AboutSlint (license)";
+        name-t := Text {
+            text: "Raptor Lite";
+            color: Theme.text;
+            font-size: Theme.t-title;
+            font-weight: 600;
+        }
+
+        version-t := Text {
+            text: "Version \{About.version}";
             color: Theme.muted;
             font-size: Theme.t-body;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "version";
+        }
+
+        // The latest release: the tag (+ "update available" when it is
+        // newer) and the release-notes link — the link line renders ONLY
+        // for a verified github.com releases URL of this repo (decision 4;
+        // the VM gates `release-notes-url` before it gets here). The height
+        // is the content formula (the house pattern from settings-network;
+        // a bare Rectangle's preferred-height is 0).
+        if About.update-tag != "":
+            update-card := Rectangle {
+                // No explicit width: the layout's cross-axis stretch gives
+                // the card the padded content width (P5-B3-F1 finding 1 —
+                // the old `parent.width` binding ran the card to the
+                // window's right edge, its corners cut off).
+                height: Theme.t-body // tag line
+                    + (About.release-notes-url != ""
+                        ? Theme.t-caption + Theme.s2 // notes line
+                        : 0)
+                    + Theme.s6; // inner top+bottom
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                VerticalLayout {
+                    x: Theme.s4;
+                    y: Theme.s3;
+                    width: parent.width - Theme.s8;
+                    spacing: Theme.s2;
+
+                    tag-t := Text {
+                        text: "Latest release: \{About.update-tag}\{About.update-newer ? "  ·  update available" : ""}";
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "latest release";
+                    }
+
+                    if About.release-notes-url != "":
+                        notes-t := Text {
+                            text: About.release-notes-url;
+                            color: Theme.accent-text;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "release notes";
+                        }
+                }
+            }
+
+        // OUTSIDE the card on purpose: the button triggers the check, so it
+        // must exist before any update is known (and after a failed check
+        // hides the card again).
+        check-btn := KitButton {
+            text: "Check for updates";
+            disabled: About.checking;
+            clicked => {
+                About.check-updates-requested();
+            }
+        }
+
+        licenses-t := Text {
+            text: "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            wrap: TextWrap.word-wrap;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "licenses";
+        }
+
+        // The "Made with Slint" badge (PLAN §7.6): the std-widget renders the
+        // logo + link itself (it opens slint.dev on click); the theme's
+        // color scheme is already mirrored into Palette by app.slint.
+        slint-badge := Rectangle {
+            horizontal-stretch: 1;
+            height: self.preferred-height;
+            background: Theme.surface;
+            border-radius: Theme.r-md;
+
+            badge := AboutSlint {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
         }
     }
 }

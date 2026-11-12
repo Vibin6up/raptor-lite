@@ -24,6 +24,31 @@ pub enum Theme {
     Light,
     /// Dark.
     Dark,
+    /// Follow the OS preference (P5-B3-1): the choice round-trips in
+    /// `gui.toml`; the resolution happens at the GUI boundary (the
+    /// `Theme` global's `dark` flag), which currently falls back to
+    /// light until OS-level detection lands post-v1.
+    System,
+}
+
+impl Theme {
+    /// The `gui.toml` value (`theme = "light" | "dark" | "system"`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+            Theme::System => "system",
+        }
+    }
+
+    /// Whether this choice applies the dark palette right now (decision 2:
+    /// the theme is applied at once — `Dark` flips the `Theme` global's
+    /// `dark` flag; `Light` and `System` clear it).
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        matches!(self, Theme::Dark)
+    }
 }
 
 /// Everything `gui.toml` carries, with every key already defaulted.
@@ -65,6 +90,8 @@ pub enum ConfigError {
     UnknownNetwork(String),
     /// A present value is not of its accepted kind/range.
     InvalidValue(String),
+    /// Writing `<data_dir>/gui.toml` failed (P5-B3-1 `save`).
+    Io(String),
 }
 
 impl std::fmt::Display for ConfigError {
@@ -84,6 +111,7 @@ impl std::fmt::Display for ConfigError {
                 )
             }
             ConfigError::InvalidValue(m) => write!(f, "gui.toml: {m}"),
+            ConfigError::Io(m) => write!(f, "gui.toml: cannot write the file: {m}"),
         }
     }
 }
@@ -154,9 +182,10 @@ impl GuiConfig {
             cfg.theme = match theme {
                 "light" => Theme::Light,
                 "dark" => Theme::Dark,
+                "system" => Theme::System,
                 other => {
                     return Err(ConfigError::InvalidValue(format!(
-                        "theme must be \"light\" or \"dark\" (got {other:?})"
+                        "theme must be \"light\", \"dark\" or \"system\" (got {other:?})"
                     )));
                 }
             };
@@ -186,6 +215,54 @@ impl GuiConfig {
     pub fn load_default() -> Result<Self, ConfigError> {
         let dir = resolve_data_dir()?;
         Self::load(&dir)
+    }
+
+    /// Persist every key to `<data_dir>/gui.toml` (P5-B3-1: the settings
+    /// screen's saves). Creates the data dir if needed; a missing file was
+    /// never an error on load, so the write replaces the whole file with
+    /// every key present (no partial-file merging).
+    pub fn save(&self) -> Result<(), ConfigError> {
+        std::fs::create_dir_all(&self.data_dir).map_err(|e| ConfigError::Io(e.to_string()))?;
+        let mut table = toml::map::Map::new();
+        table.insert(
+            "network".into(),
+            toml::Value::String(self.network.name().to_string()),
+        );
+        table.insert(
+            "peer_limit".into(),
+            toml::Value::Integer(self.peer_limit.into()),
+        );
+        if let Some(s) = &self.socks5 {
+            table.insert("socks5".into(), toml::Value::String(s.clone()));
+        }
+        let mut electrum = toml::map::Map::new();
+        electrum.insert(
+            "enabled".into(),
+            toml::Value::Boolean(self.electrum_enabled),
+        );
+        let servers: Vec<toml::Value> = self
+            .electrum_servers
+            .iter()
+            .map(|s| toml::Value::String(s.clone()))
+            .collect();
+        electrum.insert("servers".into(), toml::Value::Array(servers));
+        table.insert("electrum".into(), toml::Value::Table(electrum));
+        table.insert(
+            "theme".into(),
+            toml::Value::String(self.theme.as_str().to_string()),
+        );
+        table.insert(
+            "auto_lock_minutes".into(),
+            toml::Value::Integer(self.auto_lock_minutes.into()),
+        );
+        table.insert(
+            "explorer_links".into(),
+            toml::Value::Boolean(self.explorer_links),
+        );
+        let raw = toml::to_string(&toml::Value::Table(table))
+            .map_err(|e| ConfigError::Parse(e.to_string()))?;
+        std::fs::write(self.data_dir.join("gui.toml"), raw)
+            .map_err(|e| ConfigError::Io(e.to_string()))
     }
 
     /// The [`CoreConfig`] this file describes (`paranoid` stays off —

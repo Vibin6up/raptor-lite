@@ -1,10 +1,54 @@
-// Settings — security (P5-A1-2 router stub; the settings card fills this in).
+// Settings — security (P5-B3-2, PLAN §7.2): auto-lock minutes (decision 3),
+// change password (decision 2) and show words (the backup; decision 1).
 //
-// Thin placeholder: the themed title and the screen's content line (PLAN §7.2).
 // Layout + bindings stay here (PLAN §7); data and formatting live in
-// src/vm/settings_security.rs.
+// src/vm/settings_security.rs (words + password change) and
+// src/vm/settings.rs (the auto-lock field — the `gui.toml` owner).
+//
+// Closed lane (seed words, passwords, signing, confirm): the words model is
+// read-only — no selection, no copy button, no file export (Michael's
+// sign-off 10: the backup is the words only); the VM clears them when you
+// leave the screen. The password fields are masked kit inputs (P5-A2-1's
+// rules): the values are user input, read once at the click.
 
 import { Theme } from "../theme.slint";
+import { KitField, KitButton } from "../components/kit.slint";
+import { ListView } from "std-widgets.slint";
+
+/// The security screen's view state (the VM writes; the fields read and
+/// write the password inputs).
+export global Security {
+    // Show words (the backup) — the password FIRST (decision 1).
+    in-out property<string> words-password: "";
+    in property<string> words-error: "";
+    in property<bool> show-in-flight: false;
+    // The revealed words (read-only: never selectable, no copy — the VM
+    // clears them when the screen is left).
+    in property<[string]> words: [];
+    in property<bool> has-words: false;
+
+    // Change password — old, then new TWICE (decision 2).
+    in-out property<string> old-password: "";
+    in-out property<string> new-password: "";
+    in-out property<string> confirm-password: "";
+    in property<string> change-error: "";
+    // Live strength hint under the NEW field (the VM recomputes on every edit).
+    in property<string> strength-hint: "";
+    in property<bool> change-in-flight: false;
+
+    // Auto-lock minutes, 1–60 (decision 3): a valid edit persists at once.
+    in-out property<string> auto-lock: "";
+    in property<string> auto-lock-error: "";
+
+    // Fired from the UI (the VM's wire() in src/vm/mod.rs receives them).
+    callback words-password-edited(t: string);
+    callback old-password-edited();
+    callback new-password-edited(t: string);
+    callback confirm-password-edited();
+    callback show-words-requested;
+    callback change-requested;
+    callback auto-lock-edited(t: string);
+}
 
 export component SettingsSecurityScreen inherits Rectangle {
     background: Theme.bg;
@@ -14,12 +58,12 @@ export component SettingsSecurityScreen inherits Rectangle {
         height: parent.height;
         alignment: start;
         padding: Theme.s4;
-        spacing: Theme.s2;
+        spacing: Theme.s3;
 
         title-t := Text {
             text: "Security";
             color: Theme.text;
-            font-size: Theme.t-title;
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Security";
@@ -28,7 +72,218 @@ export component SettingsSecurityScreen inherits Rectangle {
         hint-t := Text {
             text: "Password · auto-lock · show words (the backup)";
             color: Theme.muted;
-            font-size: Theme.t-body;
+            font-size: Theme.t-caption;
+        }
+
+        form-flick := Flickable {
+            vertical-stretch: 1;
+
+            form-col := VerticalLayout {
+                width: parent.width;
+                spacing: Theme.s3;
+                height: self.preferred-height;
+
+                // ── Auto-lock (decision 3) ────────────────────────────────
+                auto-lock-section := Text {
+                    text: "Auto-lock";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                auto-lock-note := Text {
+                    text: "The wallet locks itself after this many idle minutes.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                }
+
+                auto-lock-field := KitField {
+                    label: "Idle minutes";
+                    placeholder: "1–60";
+                    value <=> Security.auto-lock;
+                    // Content-fitted height (P5-B3-F1 finding 7): the kit's
+                    // own formula reserves 33 px below the box for an error
+                    // line the screen renders as its own row — that dead
+                    // space made every field→next gap ~50 px against the
+                    // screen's s3 rhythm. The label + gap + box sum fits
+                    // the real content; the error rows stay below the
+                    // field in the layout.
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
+                    // Live validation: the error shows under the field as the
+                    // user types (the SOCKS5 pattern); a VALID value persists
+                    // at once and feeds the lock limit (the VM does both).
+                    changed value => {
+                        Security.auto-lock-edited(self.value);
+                    }
+                }
+
+                if Security.auto-lock-error != "": auto-lock-err := Text {
+                    text: Security.auto-lock-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "auto-lock error";
+                }
+
+                // ── Change password (decision 2) ──────────────────────────
+                change-section := Text {
+                    text: "Change password";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                old-pw-field := KitField {
+                    label: "Current password";
+                    password: true;
+                    value <=> Security.old-password;
+                    // Content-fitted height — one s3 rhythm for the screen
+                    // (finding 7, the auto-lock field's note).
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
+                    changed value => {
+                        Security.old-password-edited();
+                    }
+                }
+
+                new-pw-field := KitField {
+                    label: "New password";
+                    password: true;
+                    value <=> Security.new-password;
+                    placeholder: "Choose a strong password";
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
+                    // Live strength hint (the VM computes it on every edit,
+                    // P5-A2-1's rule).
+                    changed value => {
+                        Security.new-password-edited(self.value);
+                    }
+                }
+
+                if Security.strength-hint != "": strength-t := Text {
+                    text: Security.strength-hint;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "strength hint";
+                }
+
+                confirm-pw-field := KitField {
+                    label: "Repeat the new password";
+                    password: true;
+                    value <=> Security.confirm-password;
+                    placeholder: "Type it again";
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
+                    // Clears a stale mismatch line as the user types.
+                    changed value => {
+                        Security.confirm-password-edited();
+                    }
+                }
+
+                if Security.change-error != "": change-err := Text {
+                    text: Security.change-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "change error";
+                }
+
+                change-btn := KitButton {
+                    text: "Change password";
+                    disabled: Security.change-in-flight;
+                    clicked => {
+                        Security.change-requested();
+                    }
+                }
+
+                // ── Show words — the backup (decision 1) ──────────────────
+                words-section := Text {
+                    text: "Show words (the backup)";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                words-warn := Text {
+                    text: "Your password proves it's you. The words appear on this screen only — keep it private. The words ARE the backup: there is no file export.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "words warning";
+                }
+
+                words-pw-field := KitField {
+                    label: "Your password";
+                    password: true;
+                    value <=> Security.words-password;
+                    height: Theme.s4 + Theme.s2 + (Theme.s6 + Theme.s2);
+                    changed value => {
+                        Security.words-password-edited(self.value);
+                    }
+                }
+
+                if Security.words-error != "": words-err := Text {
+                    text: Security.words-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "words error";
+                }
+
+                show-btn := KitButton {
+                    text: "Show words";
+                    disabled: Security.show-in-flight;
+                    clicked => {
+                        Security.show-words-requested();
+                    }
+                }
+
+                // The revealed words scroll inside their bounded card (the
+                // onboarding grid's pattern — a std-widget ListView over the
+                // global's model; closed lane: read-only rows, no copy).
+                // No `width` binding on the card (a `parent.width` in a
+                // content-sized Flickable loops — P5-B3-1): the layout's
+                // default stretch fills the column, and the ListView binds
+                // to the card's stretched size (P5-B1-2).
+                if Security.has-words:
+                    words-card := Rectangle {
+                        height: Theme.s8 * 3;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+
+                        words-list := ListView {
+                            width: parent.width;
+                            height: parent.height;
+
+                            for w[i] in Security.words : cell := Rectangle {
+                                height: Theme.s5;
+                                accessible-role: AccessibleRole.content-info;
+                                accessible-label: "word \{i + 1}";
+
+                                HorizontalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    spacing: Theme.s2;
+                                    padding-left: Theme.s3;
+                                    cross-axis-alignment: center;
+
+                                    num-t := Text {
+                                        text: "\{i + 1}";
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                        width: Theme.s4;
+                                    }
+
+                                    word-t := Text {
+                                        text: w;
+                                        color: Theme.text;
+                                        font-size: Theme.t-body;
+                                        font-weight: 500;
+                                    }
+                                }
+                            }
+                        }
+                    }
+            }
         }
     }
 }

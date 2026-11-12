@@ -1,0 +1,31 @@
+# P5-B3-2 — Settings: security (password, auto-lock, show words), About.
+# Union of this branch's cards vs main (the gate's owned-check diffs against
+# merge-base(main, HEAD), so P5-B3-1's and P5-B3-1b's files ride along):
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/shots/settings.rs
+crates/rl-gui/src/shots/settings_network.rs
+crates/rl-gui/tests/ui_settings.rs
+# P5-B3-2's own files (the card body names src/vm/security.rs — the screen's
+# existing router-stub VM is src/vm/settings_security.rs, filled in here; the
+# About screen's existing router-stub VM is src/vm/about.rs, same treatment):
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/about.rs
+crates/rl-gui/src/shots/settings_security.rs
+crates/rl-gui/src/shots/about.rs
+crates/rl-gui/tests/ui_security.rs
+README.md
+.cards/P5-B3-1.*
+.cards/P5-B3-1b.*
+.cards/P5-B3-2.*
+# Disclosed additions (the wirings; the P5-B3-1b precedent):
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/main.rs
+# handoff notes (deleted before the final commit)
+RETRY-NOTES-P5-B3-2.md

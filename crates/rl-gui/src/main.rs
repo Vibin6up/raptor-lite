@@ -84,6 +84,9 @@ fn run() -> Result<(), String> {
         // + the explorer base URL) and whether history rows open explorer
         // links (default off).
         v.set_gui_settings(cfg.network, cfg.explorer_links);
+        // The loaded gui.toml itself (P5-B3-1): the settings screens seed
+        // their fields from it and write it back on save.
+        v.apply_gui_config(cfg.clone());
     }
     vm::wire(&app, &app_vm);
 

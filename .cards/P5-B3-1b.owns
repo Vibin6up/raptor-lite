@@ -1,0 +1,18 @@
+# P5-B3-1b — Settings: services toggles, reusing onboarding's services VM
+# (split from P5-B3-1). Union of P5-B3-1's owns and this card's: the gate's
+# owned-check diffs against merge-base(main, HEAD), and P5-B3-1's files
+# ride along on this branch.
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/shots/settings.rs
+crates/rl-gui/src/shots/settings_network.rs
+crates/rl-gui/tests/ui_settings.rs
+.cards/P5-B3-1.*
+.cards/P5-B3-1b.*
+# P5-B3-1's disclosed additions (the one-line wirings; same grants):
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/main.rs
