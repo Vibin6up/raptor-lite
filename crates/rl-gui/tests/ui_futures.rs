@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::init_no_event_loop;
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Txid;
 use rl_core::api::FutureLock;
 use rl_gui::events::{TipInfo, UiFlush};
@@ -290,4 +290,128 @@ fn empty_wallet_shows_empty_sections() {
 
     assert!(section(&app, false).is_empty(), "no incoming rows");
     assert!(section(&app, true).is_empty(), "no outgoing rows");
+}
+
+// ── P5-V-F6 (F3): at 480×360 every row grows to its narrow stack ───────────
+
+/// P5-V-F6 (F3): the narrow layout used to compress the rows (the Flickable
+/// column is sized to the viewport in Slint 1.18.1, and the rows sat at the
+/// s8 min while their narrow stack — padding + amount + rule + countdown —
+/// was taller), so the countdown SPILLED out of its row: "in 5 blocks" ran
+/// into the next row and "waiting for confirmation" touched the "Outgoing"
+/// heading (futures-*-480x360 shots). Now each row takes
+/// `self.preferred-height` (the wrap-aware stack height) and the Flickable
+/// scrolls instead. Measured at 480×360 (the card's minimum window) AND
+/// 1024×700: each row's countdown bottom ≤ the next element's top (the next
+/// row, or the section heading for a section's last row), and the
+/// heading→first-row gap keeps the s3 rhythm (≤ s3; before, ~40 px under
+/// "Incoming").
+#[test]
+fn futures_rows_grow_to_fit_the_narrow_stack() {
+    let (app, vm) = app_on_futures();
+
+    // The shots/futures.rs fixture shape: two incoming rows (confirmed →
+    // "in 5 blocks"; unconfirmed → "waiting for confirmation") and one
+    // outgoing row whose double-trigger rule wraps to two lines at 480 —
+    // the column then overflows the 360 px viewport, so the Flickable must
+    // scroll rather than compress.
+    let now = 1_700_000_000i64;
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    let l3 = lock(
+        3,
+        400_000_000,
+        Some(10),
+        Some(7_200),
+        Some(100),
+        Some(now - 3_600),
+    );
+    let mut nets = HashMap::new();
+    nets.insert(l3.txid, -400_000_000i64);
+    vm.lock().expect("vm lock").apply_futures(
+        vec![
+            lock(1, 150_000_000, Some(10), None, Some(100), Some(now - 3_600)),
+            lock(2, 25_000_000, None, Some(7_200), None, None),
+            l3,
+        ],
+        105,
+        nets,
+    );
+    assert_eq!(section(&app, false).len(), 2, "two incoming rows");
+    assert_eq!(section(&app, true).len(), 1, "one outgoing row");
+
+    let top = |el: &ElementHandle| el.absolute_position().y;
+    let bottom = |el: &ElementHandle| top(el) + el.size().height;
+
+    for (w, h) in [(480.0_f32, 360.0), (1024.0_f32, 700.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for _ in 0..8 {
+            slint::platform::update_timers_and_animations();
+        }
+
+        let incoming_h = ElementHandle::find_by_accessible_label(app.as_ref(), "Incoming locks")
+            .next()
+            .expect("the Incoming heading");
+        let outgoing_h = ElementHandle::find_by_accessible_label(app.as_ref(), "Outgoing locks")
+            .next()
+            .expect("the Outgoing heading");
+        let rows: Vec<_> =
+            ElementHandle::find_by_element_id(app.as_ref(), "FuturesScreen::incoming-row")
+                .chain(ElementHandle::find_by_element_id(
+                    app.as_ref(),
+                    "FuturesScreen::outgoing-row",
+                ))
+                .collect();
+        let counts: Vec<_> =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Lock countdown").collect();
+        assert_eq!(rows.len(), 3, "three rows");
+        // The outgoing row's countdown may sit BELOW the 360 px fold at the
+        // minimum size (the row is at y≈341, its countdown lower still) —
+        // then the accessibility search returns 2; at 1024×700 all three.
+        assert!(
+            (2..=3).contains(&counts.len()),
+            "two or three countdowns found"
+        );
+
+        // Column order: [Incoming heading, row 1, row 2, Outgoing heading,
+        // row 3]. Row i's countdown must sit above the NEXT element's top
+        // (row 1 → row 2's top; row 2 → the Outgoing heading's top).
+        let seq: Vec<ElementHandle> = vec![
+            incoming_h.clone(),
+            rows[0].clone(),
+            rows[1].clone(),
+            outgoing_h.clone(),
+            rows[2].clone(),
+        ];
+        for (i, next_idx) in [2usize, 3].into_iter().enumerate() {
+            let next = &seq[next_idx];
+            assert!(
+                bottom(&counts[i]) <= top(next) + 0.5,
+                "{w}x{h}: countdown {i} bottom {:.1} crosses the next element's top {:.1} (the spill)",
+                bottom(&counts[i]),
+                top(next)
+            );
+        }
+        if counts.len() == 3 {
+            // All three measurable (1024×700): the last countdown fits
+            // INSIDE its row.
+            assert!(
+                bottom(&counts[2]) <= bottom(&rows[2]) + 0.5,
+                "{w}x{h}: the last countdown bottom {:.1} runs past its row's bottom {:.1}",
+                bottom(&counts[2]),
+                bottom(&rows[2])
+            );
+        }
+
+        // Heading → first row: the s2/s3 rhythm (the column's spacing is s3
+        // = 12 px; before, ~40 px under "Incoming" at 480).
+        assert!(
+            top(&rows[0]) - bottom(&incoming_h) <= 12.5,
+            "{w}x{h}: heading-to-first-row gap {:.1} px — the s3 rhythm",
+            top(&rows[0]) - bottom(&incoming_h)
+        );
+    }
 }
