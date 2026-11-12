@@ -1,0 +1,6 @@
+# P5-PF-F1 — secret scan: allowlist the restore UI's broken-checksum fixture
+# One reviewed line in the secret-scan allowlist (the public BIP39 phrase fixture
+# with a broken checksum, crates/rl-gui/tests/ui_onboarding_restore.rs BAD_CHECKSUM):
+crates/rl-wallet/tests/secret_scan_allow.txt
+# This card's ownership file:
+.cards/P5-PF-F1.owns
