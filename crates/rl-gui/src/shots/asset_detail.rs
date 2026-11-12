@@ -4,7 +4,7 @@
 //! `App`, the theme applied, the router global forced to
 //! `Screen::AssetDetail` (13 — src/vm/router.rs) with the `AssetDetail`
 //! global populated (a verified unique asset — the count, the unit line
-//! "PFP · 101 NFT", the decimals and the `#0–#99, #150` ranges, Send
+//! "PFP · 101 NFTs", the decimals and the `#0–#99, #150` ranges, Send
 //! enabled, the IPFS preview in its consent state — the richest preview
 //! card — so the shot shows THIS screen in a rich state, not the default
 //! route), then the same draw procedure as [`super::render_shell`].
@@ -24,7 +24,7 @@ fn sample_detail(app: &rl_gui::App) {
     g.set_status(SharedString::from("Verified"));
     g.set_send_enabled(true);
     g.set_amount(SharedString::from("101"));
-    g.set_unit(SharedString::from("PFP · 101 NFT"));
+    g.set_unit(SharedString::from("PFP · 101 NFTs"));
     g.set_decimals(SharedString::from("0"));
     g.set_ranges(SharedString::from("#0–#99, #150"));
     // The IPFS preview (P5-A4-2): the consent panel — its in-screen card

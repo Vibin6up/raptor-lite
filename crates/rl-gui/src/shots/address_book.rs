@@ -4,7 +4,7 @@
 //! `App`, the theme applied, the router global forced to
 //! `Screen::AddressBook` (15 — src/vm/router.rs) with the `AddressBook`
 //! global populated (two sample contacts — the VM shape: `BookEntry` rows
-//! in book order, form closed, not busy — `src/vm/address_book.rs`'s
+//! in book order, form open on "New contact", not busy — `src/vm/address_book.rs`'s
 //! `sync_to_global` writes the same properties from a `Core::address_book`
 //! result), then the same draw procedure as [`super::render_shell`]. The
 //! registry (`mod.rs`) and the tool (`ui_shots.rs`) stay stable; the screen
@@ -17,7 +17,9 @@ use std::rc::Rc;
 /// Populate the `AddressBook` global with two sample contacts (the VM
 /// shape — `sync_to_global` writes exactly these properties from the book
 /// rows; the addresses are node-captured mainnet vectors, base58 only —
-/// ADR-0004).
+/// ADR-0004). The add form is OPEN on "New contact" (P5-V-F4): the shot
+/// must show the form's Save / Cancel pair so the secondary Cancel
+/// styling is visible.
 fn sample_book(app: &rl_gui::App) -> Result<(), super::ShotError> {
     // The P2PKH and P2SH entries of test-vectors/addresses/mainnet.json
     // (node-captured, base58 only — ADR-0004).
@@ -40,7 +42,8 @@ fn sample_book(app: &rl_gui::App) -> Result<(), super::ShotError> {
         .collect();
     let g = app.global::<rl_gui::AddressBook>();
     g.set_rows(ModelRc::new(VecModel::from(items)));
-    g.set_form_open(false);
+    g.set_form_open(true);
+    g.set_form_heading("New contact".into());
     g.set_busy(false);
     Ok(())
 }

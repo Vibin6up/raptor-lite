@@ -1,0 +1,37 @@
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+# N4 only: the nft_count helper, the unit line, its doc + the two unit-line
+# tests (the rest of the VM file is untouched).
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/shots/assets.rs
+crates/rl-gui/src/shots/asset_detail.rs
+# N6: the new asset review sheet fixtures (fungible + unique)
+crates/rl-gui/src/shots/asset_review_sheet.rs
+crates/rl-gui/tests/ui_assets.rs
+# Disclosed addition (not in the card's Owns): the P5-T2 registry in mod.rs
+# is the ONLY place a screen becomes reachable by `cargo xtask ui-shots
+# --screen <name>` — the new asset-review-sheet entries need their module
+# declaration + two Shot entries there. Two-line addition, no other
+# registry rows touched. Same precedent as P5-V-F1's hosts.slint disclosure.
+crates/rl-gui/src/shots/mod.rs
+.cards/P5-V-F3.owns
+# Predecessor-card files (P3-H5-F1 precedent): this branch stacks on
+# P5-V-F1's card commit (26711cc4, swarm/p5-vfix), which is NOT yet on
+# main — so the owned-check (diff vs merge-base(main, HEAD)) sees F1's
+# files as this card's changes until P5-V-F1's branch is merged.
+.cards/P5-V-F1.owns
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/tests/ui_security.rs
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/theme.slint

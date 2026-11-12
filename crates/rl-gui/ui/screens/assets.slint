@@ -33,7 +33,9 @@ export global Assets {
 
 // One row of the list, rendering an `AssetRow` (futures.slint's LockRow
 // pattern: narrow = title over amount, wide = name + trailing amount on one
-// line).
+// line). An unverified row is NEVER narrow (P5-V-F3 N2): it keeps the
+// name+amount head line and puts its badge on the second line, where the
+// ranges line sits.
 component AssetListRow inherits Rectangle {
     in property<string> asset-id;
     in property<string> name;
@@ -41,7 +43,7 @@ component AssetListRow inherits Rectangle {
     in property<string> ranges;
     in property<bool> unverified;
     in property<length> screen-width: 0px;
-    in property<bool> narrow: screen-width < Theme.s8 * 15 || root.unverified;
+    in property<bool> narrow: screen-width < Theme.s8 * 15;
 
     min-width: Theme.s8 * 4;
     min-height: Theme.s8;
@@ -51,16 +53,22 @@ component AssetListRow inherits Rectangle {
         width: parent.width;
         padding: Theme.s3;
         spacing: Theme.s1;
-        alignment: start;
-        cross-axis-alignment: stretch;
+        // No explicit `alignment`: in 1.18.1 an explicit one suppresses
+        // stretch distribution entirely (the P5-B1-2 quirk) — the default
+        // already stacks from the top, and `head`'s `horizontal-stretch`
+        // needs the solver free to distribute.
 
         if !root.narrow:
-        // Wide, VERIFIED rows only: name (stretch) + amount on one line.
-        // Unverified rows take the stacked layout below: a KitBadge among
-        // this layout's children kills the title's horizontal-stretch in
-        // 1.18.1 (the P5-B1-2 quirk — the amount would sit mid-row), and
-        // the stack needs no stretch at all.
+        // Wide rows (VERIFIED and unverified alike): name (stretch) + amount
+        // on one line. The unverified badge sits on the second line, where
+        // the ranges line sits (P5-V-F3 N2).
+        // `head` takes the full width with its own `horizontal-stretch`
+        // (NOT a `cross-axis-alignment: stretch` on this layout — that
+        // conflicts with the badge's content-derived width and the 1.18.1
+        // solver then drops the title's stretch: the amount would sit
+        // mid-row, the P5-B1-2 quirk pinned by the assets shot).
         head := HorizontalLayout {
+            horizontal-stretch: 1;
             spacing: Theme.s3;
             cross-axis-alignment: center;
             title-w := Text {
@@ -75,7 +83,9 @@ component AssetListRow inherits Rectangle {
             }
             amount-w := Text {
                 text: root.amount;
-                color: Theme.accent-text;
+                // P5-V-F3 N1: the amount is content, not a call-to-action —
+                // Theme.text, not the accent.
+                color: Theme.text;
                 font-size: Theme.t-body;
                 font-weight: 600;
                 horizontal-alignment: right;
@@ -105,18 +115,38 @@ component AssetListRow inherits Rectangle {
             accessible-label: "Unique IDs";
         }
 
-        // Narrow: the badge stacks under the name (a plain stack needs no
-        // stretch, so the quirk above does not apply here).
+        // Second line: the unverified badge takes the ranges line's slot
+        // (an unverified row has no ranges — the decimals are unknown).
+        // The KitBadge sits INSIDE a plain Rectangle that stretches to the
+        // full row width: a bare KitBadge (a content-derived-width component
+        // instance) as a direct child of this layout makes the 1.18.1 solver
+        // drop the title's horizontal-stretch in the head line above — the
+        // amount would sit mid-row (the P5-B1-2 quirk, pinned by the assets
+        // shot). A layout wrapper re-triggers the quirk; a plain Rectangle
+        // does not, so head's stretch survives and the amount stays right.
+        // The badge is pinned to the wrapper's top-left with x/y: 0 — an
+        // unpinned child of a plain Rectangle centres itself horizontally in
+        // 1.18.1 (shot-verified: pill's left edge at the row's left margin,
+        // both 1024 and 480 window widths).
         if root.unverified:
-        verified-badge-n := KitBadge {
-            badge-status: BadgeStatus.unverified;
-            label: "metadata unverified — sending disabled";
+        badge-row := Rectangle {
+            horizontal-stretch: 1;
+            height: verified-badge.height;
+            verified-badge := KitBadge {
+                // Pinned to the wrapper's top-left: a bare child of a plain
+                // Rectangle centres itself horizontally in 1.18.1.
+                x: 0;
+                y: 0;
+                badge-status: BadgeStatus.unverified;
+                label: "metadata unverified — sending disabled";
+            }
         }
 
         if root.narrow:
         amount-n := Text {
             text: root.amount;
-            color: Theme.accent-text;
+            // P5-V-F3 N1: Theme.text, not the accent (as amount-w above).
+            color: Theme.text;
             font-size: Theme.t-body;
             font-weight: 600;
             accessible-role: AccessibleRole.content-info;
@@ -152,7 +182,8 @@ export component AssetsScreen inherits Rectangle {
             title-t := Text {
                 text: "Assets";
                 color: Theme.text;
-                font-size: Theme.t-title;
+                // P5-V-F3 F1: page titles use the page size.
+                font-size: Theme.t-page;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Assets";
