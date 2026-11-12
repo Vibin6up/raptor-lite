@@ -16,6 +16,10 @@ export component KitField inherits FocusScope {
     in property<bool> disabled: false;
     in property<string> error: "";
     in property<string> placeholder: "";
+    // P5-V F4: when false the reserved error line is dropped (the height loses
+    // the label-slot + gap + t-caption line ≈ 32 px): for screens that render
+    // the field's errors as their own row (settings-network, settings-security).
+    in property<bool> show-error-line: true;
     callback submitted;
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
@@ -23,9 +27,16 @@ export component KitField inherits FocusScope {
     out property<color> input-background: input-box.background;
     out property<color> input-text-color: input.color;
     out property<string> input-text: input.text;
+    out property<length> field-height: self.height;
 
     min-width: Theme.s8 * 3;
-    height: Theme.s4 * 3 + input-box.height + Theme.s2;
+    height: {
+        if (!root.show-error-line) {
+            // Label slot (s4) + gap (s2) + the box — no error line below.
+            return (root.label == "" ? Theme.s4 : Theme.s4 + Theme.s2) + input-box.height;
+        }
+        return Theme.s4 * 3 + input-box.height + Theme.s2;
+    }
     horizontal-stretch: 1;
     forward-focus: input;
     enabled: !root.disabled;
@@ -98,6 +109,6 @@ export component KitField inherits FocusScope {
         text: root.error;
         color: Theme.danger;
         font-size: Theme.t-caption;
-        visible: root.error != "";
+        visible: root.error != "" && root.show-error-line;
     }
 }

@@ -36,7 +36,8 @@ fn hex_of(c: slint::Color) -> String {
 
 /// Button: render on the accent in both themes; a pointer click and the keyboard path
 /// (Return, Space) fire `clicked`; a disabled button repaints surface/muted and fires
-/// neither.
+/// neither; a secondary button (P5-V F3) repaints surface + border outline + text
+/// label in both themes, and disabled stays surface/muted.
 #[test]
 fn kit_button_render_click_keyboard_disabled() {
     init_no_event_loop();
@@ -80,6 +81,24 @@ fn kit_button_render_click_keyboard_disabled() {
         text: Key::Return.into(),
     });
     assert_eq!(host.get_clicks(), 3); // unchanged
+
+    // P5-V F3 secondary: surface fill + border outline + text label — not an
+    // accent call-to-action — in both themes.
+    host.set_disabled(false);
+    host.set_secondary(true);
+    assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // surface (light)
+    assert_eq!(hex_of(host.get_outline()), "E9E8E6"); // border (light)
+    assert_eq!(hex_of(host.get_label_color()), "1A1A1A"); // text (light)
+    host.invoke_set_dark(true);
+    assert_eq!(hex_of(host.get_fill()), "1C1C1C"); // surface (dark)
+    assert_eq!(hex_of(host.get_outline()), "353534"); // border (dark)
+    assert_eq!(hex_of(host.get_label_color()), "F2F1EF"); // text (dark)
+    host.invoke_set_dark(false);
+
+    // A disabled secondary keeps the plain disabled look (surface/muted).
+    host.set_disabled(true);
+    assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // surface (light)
+    assert_eq!(hex_of(host.get_label_color()), "69727D"); // muted (light)
 }
 
 /// IconButton: surface fill, glyph in the text colour; a pointer click and Space/Return
@@ -221,6 +240,18 @@ fn kit_badge_variants_and_label() {
         hex_of(host.get_theme_success())
     );
 
+    // P5-V N3: a WORD label for Confirmed replaces the state word — the assets
+    // screen passes "Verified" and it must read "Verified", not
+    // "Confirmed Verified"; the status colour is untouched.
+    host.set_label(SharedString::from("Verified"));
+    assert_eq!(host.get_badge_text(), "Verified");
+    assert_eq!(
+        hex_of(host.get_status_color()),
+        hex_of(host.get_theme_success())
+    );
+    host.set_label(SharedString::from(""));
+    assert_eq!(host.get_badge_text(), "Confirmed");
+
     // The label override still applies to the other statuses (e.g. a custom note).
     host.set_status(BadgeStatus::Pending);
     host.set_label(SharedString::from("62 %"));
@@ -332,6 +363,14 @@ fn kit_field_value_typing_error_disabled() {
     // Error line: the border moves to `danger`.
     host.set_error(SharedString::from("Required"));
     assert_eq!(hex_of(host.get_input_border()), "C2185B"); // danger, light
+
+    // P5-V F4: the reserved error line costs s4 + s2 + the caption line (32 px
+    // with this label); show-error-line: false drops it (96 → 64).
+    assert_eq!(host.get_field_height(), 96.0);
+    host.set_show_error_line(false);
+    assert_eq!(host.get_field_height(), 64.0);
+    host.set_show_error_line(true);
+    assert_eq!(host.get_field_height(), 96.0);
 
     // Disabled: the text mutes.
     host.set_disabled(true);

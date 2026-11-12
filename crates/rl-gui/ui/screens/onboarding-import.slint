@@ -74,7 +74,8 @@ export component OnboardingImportScreen inherits FocusScope {
         title-t := Text {
             text: "Import a wallet";
             color: Theme.text;
-            font-size: Theme.t-title;
+            // Page titles use Theme.t-page (P5-V F1).
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Import a wallet";
@@ -256,6 +257,9 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         cancel-btn := KitButton {
                             text: "Cancel";
+                            // Non-primary action (P5-V F3): surface fill,
+                            // border outline, text label.
+                            secondary: true;
                             clicked => {
                                 OnboardingImport.cancel-requested();
                             }

@@ -32,6 +32,13 @@ export global Theme {
     in property<color> warning: dark ? #FFB74D : #9A5B00;
     // Errors and destructive actions — raspberry, so it never reads as the rust accent.
     in property<color> danger: dark ? #F06292 : #C2185B;
+    // Scrollbar indicator (P5-V N-a): the bounded ListViews on the onboarding
+    // create/restore and the settings-security words screen draw their own
+    // thumb from this token — a neutral grey. Dark is a little brighter than
+    // the fluent palette default (8 % white over #1C1C1C ≈ unreadable); light
+    // matches the fluent default's effective colour on `surface`, so light
+    // renders are unchanged.
+    in property<color> scrollbar-thumb: dark ? #4B4B4B : #BDBDBD;
 
     // ── Spacing (4 px grid) ───────────────────────────────────────────────────────────────────
     in property<length> s1: 4px;

@@ -120,7 +120,8 @@ export component OnboardingCreateScreen inherits FocusScope {
         title-t := Text {
             text: "Create a wallet";
             color: Theme.text;
-            font-size: Theme.t-title;
+            // Page titles use Theme.t-page (P5-V F1).
+            font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
             accessible-label: "Create a wallet";
@@ -257,6 +258,11 @@ export component OnboardingCreateScreen inherits FocusScope {
                     words-list := ListView {
                         width: parent.width;
                         height: parent.height;
+                        // P5-V N-a: the onboarding-restore treatment — the fluent
+                        // bar's thumb is unreadable in dark, so hide it and draw
+                        // words-scroll-thumb (below) from Theme.scrollbar-thumb.
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                        mouse-drag-pan-enabled: true;
 
                         for w[i] in Onboarding.words : cell := Rectangle {
                             height: Theme.s5;
@@ -285,6 +291,31 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 }
                             }
                         }
+                    }
+
+                    // P5-V N-a: the list's scrollbar indicator — a thumb in
+                    // Theme.scrollbar-thumb, geometry mirroring the fluent bar
+                    // (16 px track margins, 2 px wide, 16 px minimum thumb),
+                    // sized by the list's content metrics.
+                    words-scroll-thumb := Rectangle {
+                        accessible-role: none;
+                        visible: words-list.content-height > words-list.visible-height;
+                        width: Theme.s1 / 2;
+                        x: parent.width - Theme.s2 - self.width;
+                        height: min(
+                            max(
+                                Theme.s4,
+                                parent.height * (words-list.visible-height / words-list.content-height)
+                            ),
+                            parent.height - Theme.s8
+                        );
+                        y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
+                            min(
+                                max(-words-list.content-y / (words-list.content-height - words-list.visible-height), 0.0),
+                                1.0
+                            );
+                        border-radius: self.width / 2;
+                        background: Theme.scrollbar-thumb;
                     }
                 }
 

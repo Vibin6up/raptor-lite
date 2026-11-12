@@ -18,9 +18,12 @@ export enum BadgeStatus {
 
 export component KitBadge inherits Rectangle {
     in property<BadgeStatus> badge-status: unverified;
-    // Extra text, e.g. "3" for a tx with 3 confirmations. For `confirmed` it is appended
-    // to the word — "Confirmed 3" (PLAN §7.2: "status badges … Confirmed n"); for the
-    // other statuses it replaces the word; empty → the status word.
+    // Extra text. For `confirmed` a digits-only label is the confirmation count
+    // and appends to the word — "Confirmed 3" (PLAN §7.2: "status badges …
+    // Confirmed n"); any other label for `confirmed` (and every other status)
+    // REPLACES the word — e.g. the assets screen passes "Verified", which must
+    // read "Verified", not "Confirmed Verified" (P5-V N3); empty → the status
+    // word.
     in property<string> label: "";
 
     // Test mirrors.
@@ -54,13 +57,30 @@ export component KitBadge inherits Rectangle {
     }
 
     pure function badge-text-of(s: BadgeStatus) -> string {
-        // Confirmed always keeps its word; the count appends ("Confirmed 3").
+        // Confirmed keeps its word and appends the count ("Confirmed 3"); a
+        // non-numeric label replaces the word instead (P5-V N3: "Verified").
         if s == confirmed {
-            return root.label != "" ? "Confirmed " + root.label : "Confirmed";
+            if root.label == "" {
+                return "Confirmed";
+            }
+            if is-count-label(root.label) {
+                return "Confirmed " + root.label;
+            }
+            return root.label;
         }
         return root.label != "" ? root.label :
             s == instant ? "Instant" : s == final ? "Final" :
             s == conflicted ? "Conflicted" : s == pending ? "Pending" :
             s == dropped ? "Dropped" : "Unverified";
+    }
+
+    // A digits-only label is a confirmation count ("3"), not a word. 1.18.1
+    // strings have no regex match — strip the digits and check what is left.
+    pure function is-count-label(t: string) -> bool {
+        return t != "" &&
+            t.replace-all("0", "").replace-all("1", "").replace-all("2", "")
+             .replace-all("3", "").replace-all("4", "").replace-all("5", "")
+             .replace-all("6", "").replace-all("7", "").replace-all("8", "")
+             .replace-all("9", "") == "";
     }
 }

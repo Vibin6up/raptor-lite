@@ -116,6 +116,9 @@ export component SettingsNetworkScreen inherits Rectangle {
                 socks5-field := KitField {
                     label: "SOCKS5 proxy";
                     value <=> SettingsNetwork.socks5-value;
+                    // P5-V F4: this field's error renders as the socks5-err row
+                    // below — drop the kit's reserved error line.
+                    show-error-line: false;
                 }
 
                 if SettingsNetwork.socks5-error != "": socks5-err := Text {
@@ -132,6 +135,9 @@ export component SettingsNetworkScreen inherits Rectangle {
                 electrum-field := KitField {
                     label: "Electrum servers";
                     value <=> SettingsNetwork.electrum-value;
+                    // P5-V F4: this field's error renders as the electrum-err
+                    // row below — drop the kit's reserved error line.
+                    show-error-line: false;
                 }
 
                 if SettingsNetwork.electrum-error != "": electrum-err := Text {

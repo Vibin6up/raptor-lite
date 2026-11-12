@@ -1,0 +1,28 @@
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/settings-security.slint
+# Kit/component tests and shots for these screens:
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_security.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/src/shots/lock.rs
+crates/rl-gui/src/shots/onboarding_create.rs
+crates/rl-gui/src/shots/onboarding_restore.rs
+crates/rl-gui/src/shots/onboarding_import.rs
+crates/rl-gui/src/shots/onboarding_services.rs
+crates/rl-gui/src/shots/settings_network.rs
+crates/rl-gui/src/shots/settings_security.rs
+crates/rl-gui/src/shots/kit_1.rs
+# Disclosed addition: test-only host windows (wired to tests/ui_components.rs)
+# need mirrors for the new KitButton.secondary / KitField.show-error-line.
+crates/rl-gui/ui/components/hosts.slint
+RETRY-NOTES-p5-vfix.md
+.cards/P5-V-F1.owns

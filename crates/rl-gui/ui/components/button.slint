@@ -12,10 +12,16 @@ import { Theme } from "../theme.slint";
 export component KitButton inherits FocusScope {
     in property<string> text: "Button";
     in property<bool> disabled: false;
+    // Secondary (P5-V F3): a non-primary action (Cancel / Not now / Back) —
+    // surface fill + Theme.border outline + Theme.text label, so it does not
+    // read as an accent call-to-action next to a primary button. The disabled
+    // look is unchanged (surface fill, border, muted label).
+    in property<bool> secondary: false;
     callback clicked;
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
     out property<color> fill: background.background;
+    out property<color> outline: background.border-color;
     out property<color> label-color: label.color;
     out property<bool> pressed-state: touch.pressed;
 
@@ -47,8 +53,9 @@ export component KitButton inherits FocusScope {
         width: parent.width;
         height: parent.height;
         border-radius: Theme.r-md;
-        background: root.disabled ? Theme.surface : Theme.accent;
-        border-color: root.disabled ? Theme.border : transparent;
+        background: root.disabled ? Theme.surface
+            : (root.secondary ? Theme.surface : Theme.accent);
+        border-color: (root.disabled || root.secondary) ? Theme.border : transparent;
         border-width: Theme.s1 / 2;
     }
 
@@ -57,7 +64,8 @@ export component KitButton inherits FocusScope {
         x: Theme.s4;
         y: (root.height - self.height) / 2;
         text: root.text;
-        color: root.disabled ? Theme.muted : Theme.on-accent;
+        color: root.disabled ? Theme.muted
+            : (root.secondary ? Theme.text : Theme.on-accent);
         font-size: Theme.t-body;
         font-weight: 500;
     }

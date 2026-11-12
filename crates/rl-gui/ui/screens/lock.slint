@@ -52,24 +52,23 @@ export component LockScreen inherits FocusScope {
         activated => { Lock.unlock-requested(); }
     }
 
-    // Full-height VerticalLayout with `alignment: start`: the default
+    // Full-height VerticalLayout with `alignment: center`: the lock group
+    // (brand, status line, password field, Unlock) is a short dialog-style
+    // column — centred VERTICALLY as well as horizontally (P5-V F11 / Claude
+    // decision 6: dialog-style flows keep a centred column). The default
     // alignment is `stretch`, which sizes children to fill the extra space
     // (guide: positioning-and-layouts — Stretch algorithm), scattering the
-    // lock group over the whole screen. With `start` the group keeps its
-    // natural size and packs under the top margin (extra space stays at
-    // the bottom).
+    // group over the whole screen; `start` (the P5-A1-2 original) top-anchored
+    // it, leaving the lower half empty at large sizes. The brand title stays
+    // Theme.t-title (the lock screen keeps its display type; the onboarding
+    // pages use Theme.t-page — P5-V F1).
     content := VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
+        alignment: center;
         cross-axis-alignment: center;
         padding: Theme.s4;
         spacing: Theme.s3;
-
-        // Top breathing room (Theme tokens only — no literal sizes).
-        spacer := Rectangle {
-            height: Theme.s8;
-        }
 
         brand-t := Text {
             text: "Raptor Lite";
