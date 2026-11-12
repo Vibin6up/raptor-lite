@@ -131,9 +131,9 @@ pub struct SendVm {
     in_flight: bool,
     /// The fields' text diverged from the VM's values and [`sync`] must
     /// push them into the fields once: a pasted `raptoreum:` URI (the
-    /// field still holds the URI the user pasted) or a fresh visit
-    /// ([`SendVm::start_form`] — the field still holds the previous
-    /// visit's text).
+    /// field still holds the URI the user pasted) or a picked contact
+    /// ([`SendVm::apply_picked`] — the field still holds the previous
+    /// address text).
     uri_filled: bool,
 }
 
@@ -225,30 +225,17 @@ impl SendVm {
         &self.address_error
     }
 
-    /// Start a fresh visit to the send screen (P5-B2-F2): every visit
-    /// begins with an empty form, unless a book contact was picked — then
-    /// its display address pre-fills the address field through the SAME
-    /// validation as typing it (`set_address` — parsed against the wallet
-    /// chain's params, so a wrong-network contact shows its error line
-    /// like a typed one). Clears only what the user entered; the
-    /// out-of-band Core data (the spendable balance, the fiat price) and
-    /// the in-flight draft guard survive. The fresh/prefilled values reach
-    /// the fields through the next [`sync`] (`uri_filled` pass — the field
-    /// text is the user's source, only a push overwrites it).
-    pub fn start_form(&mut self, recipient: Option<&str>) {
-        self.address.clear();
-        self.address_error.clear();
-        self.amount.clear();
-        self.amount_error.clear();
-        self.mode = AmountMode::default();
-        self.max = false;
-        self.preset = FeePreset::default();
-        self.custom_rate = 1;
-        self.custom_error.clear();
-        self.label.clear();
-        if let Some(addr) = recipient {
-            self.set_address(addr);
-        }
+    /// A picked book contact arrived (P5-B2-F3): its display address is
+    /// set through the SAME validation as typing it (`set_address` —
+    /// parsed against the wallet chain's params, so a wrong-network
+    /// contact shows its error line like a typed one) and the new text
+    /// reaches the field through the next [`sync`] (`uri_filled` pass —
+    /// the field text is the user's source, only a push overwrites it).
+    /// Only the address is replaced: the rest of the draft (amount,
+    /// label, Max, preset) stays as it was — PLAN §7.2 has no
+    /// reset-on-entry, so a half-filled send survives a trip elsewhere.
+    pub fn apply_picked(&mut self, recipient: &str) {
+        self.set_address(recipient);
         self.uri_filled = true;
     }
 
@@ -553,10 +540,11 @@ fn preset_from_index(index: i32) -> Option<FeePreset> {
 /// (errors, fiat state, preset row, rate line, spendable line, the Next
 /// gate).
 ///
-/// Field values are pushed only right after a URI fill: otherwise the
-/// two-way bindings already hold the same text, and an invalid address must
-/// not clear what the user typed (the VM keeps `""` for it, the field keeps
-/// the raw text — the error line does the talking). Out-of-band VM changes
+/// Field values are pushed only right after a URI fill or a pick
+/// (`uri_filled`); otherwise the two-way bindings already hold the same
+/// text, and an invalid address must not clear what the user typed (the VM
+/// keeps `""` for it, the field keeps the raw text — the error line does
+/// the talking). Out-of-band VM changes
 /// (`apply_price`, `set_spendable`) don't push themselves — the caller syncs
 /// once after they land (production: when the `Core` snapshot arrives;
 /// tests: directly).
@@ -2330,47 +2318,49 @@ mod tests {
         assert!(!vmt.set_address(m).is_empty());
     }
 
+    /// A second valid regtest address (a different key hash from
+    /// `REGTEST_ADDR`; its display form is verified against
+    /// `Params::REGTEST` in `tests/ui_send_form.rs`).
+    const OTHER_REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+
     #[test]
-    fn start_form_prefills_a_picked_contact_through_validation() {
+    fn apply_picked_validates_like_typing() {
         let m = valid_addr(Chain::Mainnet);
         let r = valid_addr(Chain::Regtest);
         let mut vm = SendVm::new(Chain::Regtest);
 
         // A picked contact's address fills the form (P5-B2-F2) — the same
         // validation as typing it: the right-network address is kept.
-        vm.start_form(Some(r));
+        vm.apply_picked(r);
         assert_eq!(vm.address(), r);
         assert_eq!(vm.address_error(), "");
         // The same key hash on the wrong chain is rejected exactly like a
         // typed one (the error line does the talking).
-        vm.start_form(Some(m));
-        assert_eq!(vm.address(), "", "an invalid prefill is not kept");
+        vm.apply_picked(m);
+        assert_eq!(vm.address(), "", "an invalid pick is not kept");
         assert!(!vm.address_error().is_empty());
     }
 
     #[test]
-    fn start_form_without_a_recipient_starts_empty_and_clears_a_stale_form() {
-        let r = valid_addr(Chain::Regtest);
+    fn apply_picked_over_a_draft_replaces_only_the_address() {
         let mut vm = SendVm::new(Chain::Regtest);
 
-        // A filled form from the previous visit…
-        vm.set_address(r);
+        // A half-filled draft from the current visit…
+        vm.set_address(REGTEST_ADDR);
         vm.set_amount("2");
-        vm.set_label("old");
+        vm.set_label("draft");
         vm.set_max(true);
-        // …is gone on the next visit (the form begins empty).
-        vm.start_form(None);
-        assert_eq!(vm.address(), "");
+        vm.set_preset(FeePreset::Priority);
+
+        // …meets a pick for another contact: only the address changes
+        // (P5-B2-F3 — no reset-on-entry, PLAN §7.2).
+        vm.apply_picked(OTHER_REGTEST_ADDR);
+        assert_eq!(vm.address(), OTHER_REGTEST_ADDR);
         assert_eq!(vm.address_error(), "");
-        assert_eq!(vm.amount(), "");
-        assert_eq!(vm.label(), "");
-        assert!(!vm.is_max());
-        assert_eq!(vm.preset(), FeePreset::default());
-        // The out-of-band Core data survives the reset (it is the
-        // wallet's, not the form's).
-        vm.set_spendable(100_000_000);
-        vm.start_form(None);
-        assert_eq!(vm.spendable_text(), "1");
+        assert_eq!(vm.amount(), "2");
+        assert_eq!(vm.label(), "draft");
+        assert!(vm.is_max());
+        assert_eq!(vm.preset(), FeePreset::Priority);
     }
 
     #[test]

@@ -449,9 +449,9 @@ pub struct AppVm {
     /// it after `wire_send`; the `VmResult::AssetDraft` pump path applies
     /// the draft to it.
     asset_review: Option<Arc<Mutex<send::ReviewVm>>>,
-    /// The send form VM (P5-B2-F2): `wire_send` binds it after creating it;
-    /// the enter hook ([`Self::enter_send`]) pre-fills the form from a
-    /// picked contact or starts it empty.
+    /// The send form VM (P5-B2-F2): `wire_send` binds it after creating
+    /// it; the enter hook ([`Self::enter_send`]) applies a picked contact
+    /// to it (the rest of the draft stays — P5-B2-F3).
     send_vm: Option<Arc<Mutex<send::SendVm>>>,
     /// The asset-preview door (P5-A4-2, Fable 042): production is the
     /// process `CoreHandle` (`assets::AssetCoreDoor`); the headless UI and
@@ -556,8 +556,9 @@ impl AppVm {
             self.enter_assets();
         }
         if s == Screen::Send {
-            // Entering the send screen: a picked contact pre-fills the form
-            // (used once); otherwise the form starts empty (P5-B2-F2).
+            // Entering the send screen: a picked contact pre-fills the
+            // address (used once); without a pick the draft stays as it
+            // was — no reset-on-entry (P5-B2-F3).
             self.enter_send();
         }
         self.sync_all();
@@ -1937,18 +1938,22 @@ impl AppVm {
         self.issue_book_write(write);
     }
 
-    /// The send screen was entered (P5-B2-F2): a picked book contact
-    /// pre-fills the form's address field (the same validation as typing
-    /// it) and is used once; otherwise the form starts empty — every
-    /// visit begins fresh. Without a bound form VM (tests that wire no
-    /// send flow) the pick stays recorded for the reader.
+    /// The send screen was entered (P5-B2-F3): if a book contact was
+    /// picked, its address pre-fills the form (the same validation as
+    /// typing it) and the pick is used once; the rest of the draft stays
+    /// as it was. No pick: nothing happens — PLAN §7.2 has no
+    /// reset-on-entry, so a half-filled send survives a trip elsewhere.
+    /// Without a bound form VM (tests that wire no send flow) the pick
+    /// stays recorded for the reader.
     pub fn enter_send(&mut self) {
         let Some(send_vm) = &self.send_vm else {
             return;
         };
-        let recipient = self.send_recipient.take().map(|r| r.address);
+        let Some(recipient) = self.send_recipient.take().map(|r| r.address) else {
+            return; // no pick pending — leave the draft untouched
+        };
         let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-        g.start_form(recipient.as_deref());
+        g.apply_picked(&recipient);
         send::sync(&self.app, &mut g);
     }
 
@@ -2185,8 +2190,8 @@ impl AppVm {
     }
 
     /// Bind the send form VM (P5-B2-F2): `wire_send` calls this after
-    /// creating the form so the enter hook ([`Self::enter_send`]) can
-    /// pre-fill it from a picked contact or start it empty.
+    /// creating the form so the enter hook ([`Self::enter_send`]) can apply
+    /// a picked contact to it (the draft otherwise stays — P5-B2-F3).
     pub fn set_send_vm(&mut self, vm: Arc<Mutex<send::SendVm>>) {
         self.send_vm = Some(vm);
     }

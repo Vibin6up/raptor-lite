@@ -42,6 +42,9 @@ const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
 /// A valid mainnet address (key hash 0x07×20, prefix 60) — the wrong
 /// network for a regtest wallet.
 const MAINNET_ADDR: &str = "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu";
+/// A second valid regtest address (key hash 0x07×20, prefix 140 — the
+/// other regtest fixture of vm/send.rs's unit tests).
+const OTHER_ADDR: &str = "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns";
 
 /// One layout pass (the onboarding UI tests' flush).
 fn flush() {
@@ -610,12 +613,14 @@ fn production_wiring_reaches_the_review_sheet() {
     assert!(find(&app, "Review send").is_valid(), "the sheet title");
 }
 
-/// A contact picked from the address book pre-fills the send form
-/// (P5-B2-F2, PLAN §7.2): through the production wiring (`vm::wire` +
-/// `vm::wire_send` with a fake Core door and the app VM bound), a row's
-/// pick records the recipient, entering Send pre-fills the address field
-/// through the same validation as typing it, and the pick is used once —
-/// the next visit to Send starts empty.
+/// A contact picked from the address book pre-fills the send form's
+/// address (P5-B2-F2/F3, PLAN §7.2): through the production wiring
+/// (`vm::wire` + `vm::wire_send` with a fake Core door and the app VM
+/// bound), a row's pick records the recipient and entering Send pre-fills
+/// the address field through the same validation as typing it — replacing
+/// only the address (the rest of the draft stays). The pick is used once,
+/// and without a pick the draft survives a round trip (no
+/// reset-on-entry).
 #[test]
 fn picked_contact_prefills_the_send_form() {
     init_no_event_loop();
@@ -660,13 +665,14 @@ fn picked_contact_prefills_the_send_form() {
         .lock()
         .unwrap()
         .navigate(vm::router::Screen::AddressBook);
-    // …and the `Core::address_book` result lands: one contact at a
-    // regtest address.
+    // …and the `Core::address_book` result lands: two contacts at
+    // regtest addresses.
     let addr = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
-    app_vm
-        .lock()
-        .unwrap()
-        .apply_address_book(Ok(vec![(addr, "Alice".to_string())]));
+    let other = Address::parse(OTHER_ADDR, &Params::REGTEST).expect("address");
+    app_vm.lock().unwrap().apply_address_book(Ok(vec![
+        (addr, "Alice".to_string()),
+        (other, "Bob".to_string()),
+    ]));
 
     // A row's Send — pick-for-Send (through the wired callback): it
     // records the recipient and enters the send screen.
@@ -692,12 +698,50 @@ fn picked_contact_prefills_the_send_form() {
         "the pick is used once"
     );
 
-    // The next visit to Send starts empty: the prefilled address is gone
-    // from both the field and the VM.
+    // The user adds an amount: a half-filled draft.
+    find(&app, "Amount (RTM)").set_accessible_value("2");
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(send_vm.lock().unwrap().amount(), "2");
+
+    // …leaves for Home and returns without a pick (P5-B2-F3): the draft
+    // survives — in the fields and in the VM.
     app_vm.lock().unwrap().navigate(vm::router::Screen::Home);
     app_vm.lock().unwrap().navigate(vm::router::Screen::Send);
+    for _ in 0..3 {
+        flush();
+    }
     let g = app.global::<SendForm>();
-    assert_eq!(g.get_address_value().as_str(), "");
+    assert_eq!(g.get_address_value().as_str(), REGTEST_ADDR);
+    assert_eq!(g.get_amount_value().as_str(), "2");
+    {
+        let v = send_vm.lock().unwrap();
+        assert_eq!(v.address(), REGTEST_ADDR);
+        assert_eq!(v.amount(), "2");
+    }
+
+    // A pick over the existing draft replaces only the address
+    // (P5-B2-F3): the book row's Send records Bob and enters Send.
+    app_vm
+        .lock()
+        .unwrap()
+        .navigate(vm::router::Screen::AddressBook);
+    app.global::<rl_gui::AddressBook>().invoke_use_clicked(1);
+    for _ in 0..3 {
+        flush();
+    }
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_value().as_str(), OTHER_ADDR);
     assert_eq!(g.get_address_error().as_str(), "");
-    assert_eq!(send_vm.lock().unwrap().address(), "");
+    assert_eq!(g.get_amount_value().as_str(), "2");
+    {
+        let v = send_vm.lock().unwrap();
+        assert_eq!(v.address(), OTHER_ADDR);
+        assert_eq!(v.amount(), "2");
+    }
+    assert!(
+        app_vm.lock().unwrap().send_recipient().is_none(),
+        "the second pick is used once"
+    );
 }
