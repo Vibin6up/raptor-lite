@@ -1,0 +1,10 @@
+# P5-B2-F3 — Send keeps its draft: a pick sets only the address.
+#
+# This card's files (union with P5-B2-F2.owns — this card stacks on the
+# send-pick branch):
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/ui_send_form.rs
+# Predecessor card's file (on this branch, not on main):
+.cards/P5-B2-F2.owns
+.cards/P5-B2-F3.owns

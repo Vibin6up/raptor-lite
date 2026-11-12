@@ -1,0 +1,8 @@
+# P5-B2-F2 — Send prefills a contact picked from the address book
+# (PLAN §7.2).
+#
+# This card's files:
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/ui_send_form.rs
+.cards/P5-B2-F2.owns

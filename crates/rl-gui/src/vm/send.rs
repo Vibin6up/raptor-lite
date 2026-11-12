@@ -129,9 +129,11 @@ pub struct SendVm {
     spendable: Option<u64>,
     /// A `draft_send` is in flight (the Next button's double-send guard).
     in_flight: bool,
-    /// A pasted `raptoreum:` URI just filled address/amount/label — [`sync`]
-    /// pushes those values into the fields once (the field text diverged: it
-    /// still holds the URI the user pasted).
+    /// The fields' text diverged from the VM's values and [`sync`] must
+    /// push them into the fields once: a pasted `raptoreum:` URI (the
+    /// field still holds the URI the user pasted) or a picked contact
+    /// ([`SendVm::apply_picked`] — the field still holds the previous
+    /// address text).
     uri_filled: bool,
 }
 
@@ -221,6 +223,20 @@ impl SendVm {
     #[must_use]
     pub fn address_error(&self) -> &str {
         &self.address_error
+    }
+
+    /// A picked book contact arrived (P5-B2-F3): its display address is
+    /// set through the SAME validation as typing it (`set_address` —
+    /// parsed against the wallet chain's params, so a wrong-network
+    /// contact shows its error line like a typed one) and the new text
+    /// reaches the field through the next [`sync`] (`uri_filled` pass —
+    /// the field text is the user's source, only a push overwrites it).
+    /// Only the address is replaced: the rest of the draft (amount,
+    /// label, Max, preset) stays as it was — PLAN §7.2 has no
+    /// reset-on-entry, so a half-filled send survives a trip elsewhere.
+    pub fn apply_picked(&mut self, recipient: &str) {
+        self.set_address(recipient);
+        self.uri_filled = true;
     }
 
     // ------------------------------------------------------------------
@@ -524,10 +540,11 @@ fn preset_from_index(index: i32) -> Option<FeePreset> {
 /// (errors, fiat state, preset row, rate line, spendable line, the Next
 /// gate).
 ///
-/// Field values are pushed only right after a URI fill: otherwise the
-/// two-way bindings already hold the same text, and an invalid address must
-/// not clear what the user typed (the VM keeps `""` for it, the field keeps
-/// the raw text — the error line does the talking). Out-of-band VM changes
+/// Field values are pushed only right after a URI fill or a pick
+/// (`uri_filled`); otherwise the two-way bindings already hold the same
+/// text, and an invalid address must not clear what the user typed (the VM
+/// keeps `""` for it, the field keeps the raw text — the error line does
+/// the talking). Out-of-band VM changes
 /// (`apply_price`, `set_spendable`) don't push themselves — the caller syncs
 /// once after they land (production: when the `Core` snapshot arrives;
 /// tests: directly).
@@ -2299,6 +2316,51 @@ mod tests {
         let mut vmt = SendVm::new(Chain::Regtest);
         assert_eq!(vmt.set_address(r), "");
         assert!(!vmt.set_address(m).is_empty());
+    }
+
+    /// A second valid regtest address (a different key hash from
+    /// `REGTEST_ADDR`; its display form is verified against
+    /// `Params::REGTEST` in `tests/ui_send_form.rs`).
+    const OTHER_REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+
+    #[test]
+    fn apply_picked_validates_like_typing() {
+        let m = valid_addr(Chain::Mainnet);
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+
+        // A picked contact's address fills the form (P5-B2-F2) — the same
+        // validation as typing it: the right-network address is kept.
+        vm.apply_picked(r);
+        assert_eq!(vm.address(), r);
+        assert_eq!(vm.address_error(), "");
+        // The same key hash on the wrong chain is rejected exactly like a
+        // typed one (the error line does the talking).
+        vm.apply_picked(m);
+        assert_eq!(vm.address(), "", "an invalid pick is not kept");
+        assert!(!vm.address_error().is_empty());
+    }
+
+    #[test]
+    fn apply_picked_over_a_draft_replaces_only_the_address() {
+        let mut vm = SendVm::new(Chain::Regtest);
+
+        // A half-filled draft from the current visit…
+        vm.set_address(REGTEST_ADDR);
+        vm.set_amount("2");
+        vm.set_label("draft");
+        vm.set_max(true);
+        vm.set_preset(FeePreset::Priority);
+
+        // …meets a pick for another contact: only the address changes
+        // (P5-B2-F3 — no reset-on-entry, PLAN §7.2).
+        vm.apply_picked(OTHER_REGTEST_ADDR);
+        assert_eq!(vm.address(), OTHER_REGTEST_ADDR);
+        assert_eq!(vm.address_error(), "");
+        assert_eq!(vm.amount(), "2");
+        assert_eq!(vm.label(), "draft");
+        assert!(vm.is_max());
+        assert_eq!(vm.preset(), FeePreset::Priority);
     }
 
     #[test]
