@@ -322,21 +322,15 @@ fn skip_marker_in_line(line: &str) -> Option<&str> {
     None
 }
 
-/// `E2E-SKIP: <name>: <reason>` sitting at the start of `s` (Fable 027's
-/// `E2E-SKIP: \S+: `): the marker plus a space, then a non-empty run of
-/// non-whitespace (the test name), then `: ` (colon, space). Returns the
-/// marker substring (starting at `E2E-SKIP:`) or `None`.
+/// `E2E-SKIP: …` sitting at the start of `s`, with or without a `<name>:`
+/// part (P5-FX-027-F1 drops Fable 027's `E2E-SKIP: \S+: ` requirement —
+/// rl-gui's live tests print `E2E-SKIP: regtest harness did not come up`, no
+/// name). Exactly the pre-Fable-027 rule, applied to whatever text the caller
+/// has positioned the marker at (the line start, or right after libtest's
+/// `test <name> ... ` prefix). Returns the marker substring (starting at
+/// `E2E-SKIP:`) or `None`.
 fn marker_after(s: &str) -> Option<&str> {
-    let rest = s.strip_prefix(E2E_SKIP_MARKER)?.strip_prefix(' ')?;
-    let colon = rest.find(':')?;
-    let name = &rest[..colon];
-    if name.is_empty() || name.chars().any(|c| c.is_whitespace()) {
-        return None;
-    }
-    if !rest[colon + 1..].starts_with(' ') {
-        return None;
-    }
-    Some(s)
+    s.strip_prefix(E2E_SKIP_MARKER).map(|_| s)
 }
 
 /// The text after libtest's serial prefix `test <name> ... `, or `None` if
@@ -1267,5 +1261,23 @@ test E2E-SKIP: odd but not a skip ... ok
 [xtask child] E2E-SKIP: e2e_regtest_scenarios: no harness (fixture)\n\
 test e2e_ws_prefix ... [xtask child] E2E-SKIP: e2e_ws_prefix: no harness (fixture)\n";
         assert!(scan_e2e_skips(out).is_empty());
+    }
+
+    // P5-FX-027-F1: a marker WITHOUT the <name>: part — rl-gui's live tests
+    // print `E2E-SKIP: regtest harness did not come up` — counts both at a
+    // line start and right after libtest's serial prefix.
+    #[test]
+    fn e2e_skip_scan_finds_a_marker_without_a_test_name() {
+        let out = "\
+E2E-SKIP: regtest harness did not come up
+test ui_send_live ... E2E-SKIP: regtest harness did not come up
+";
+        assert_eq!(
+            scan_e2e_skips(out),
+            vec![
+                "E2E-SKIP: regtest harness did not come up",
+                "E2E-SKIP: regtest harness did not come up"
+            ]
+        );
     }
 }

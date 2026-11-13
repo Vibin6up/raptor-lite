@@ -662,3 +662,23 @@ fn p5fx027_tests_step_xtask_child_echo_is_not_a_skip() {
          P5-I-F1's `[xtask child] ` echo prefix — an echoed marker must not be a skip"
     );
 }
+
+// P5-FX-027-F1: rl-gui's live tests print a marker WITHOUT the <name>: part
+// (`E2E-SKIP: regtest harness did not come up`). P5-FX-027's regex required
+// `<name>: `, so those markers no longer counted anywhere; they must fail
+// the gate exactly like the named shape.
+#[test]
+fn p5fx027f1_tests_step_marker_without_name_fails_the_gate() {
+    let dir = p5fx027_fixture(
+        "p5fx027f1-noname",
+        "#[test]\nfn e2e_ws_probe_noname() {\n    \
+         eprintln!(\"E2E-SKIP: regtest harness did not come up\");\n}\n",
+    );
+    let st = xtask(&["gate", "ws-tests"], &dir);
+    assert!(
+        !st.success(),
+        "P5-FX-027-F1: `gate ws-tests` passed although a marker without a test name sat on \
+         its own (separately-captured stderr) line — rl-gui's live-test shape must fail the \
+         tests step"
+    );
+}

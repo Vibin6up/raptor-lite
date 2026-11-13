@@ -1,0 +1,11 @@
+# P5-FX-027-F1 — xtask G1: a skip marker without a test name still counts (fix to P5-FX-027)
+# P5-FX-027's regex required `E2E-SKIP: <name>: `; rl-gui's three live tests
+# print markers with no <name> part, so under 628addb1 they no longer counted
+# anywhere. Restore the pre-P5-FX-027 rule: a trimmed line — or the text right
+# after libtest's `test <name> ... ` prefix — starting with `E2E-SKIP:` counts.
+xtask/src/gate.rs
+xtask/tests/gate_enforcement.rs
+.cards/P5-FX-027-F1.*
+# predecessor P5-FX-027 is unmerged on this same branch (628addb1), so its
+# files show up in the owned-check's merge-base diff and must be listed here
+.cards/P5-FX-027.owns
