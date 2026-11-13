@@ -272,6 +272,17 @@ pub enum CoreWarning {
     Rescan(String),
     /// Free-text warning (user-safe; never contains secrets).
     Message(String),
+    /// A finality phase (SML / sporks / ChainLock) is unavailable (Fable
+    /// 017 D2, P5-FX-017b): the required chain — headers → scan → mempool
+    /// — still runs, so payments arrive; Instant and ChainLock checks are
+    /// off until the chain recovers. Emitted once per outage, not per
+    /// retry, and not emitted again after recovery.
+    FinalityUnavailable {
+        /// The failed phase: `sml`, `sporks` or `chainlock`.
+        phase: String,
+        /// User-safe failure description (never secrets, AGENTS rule 8).
+        error: String,
+    },
 }
 
 /// The cheap cached snapshot [`Core::snapshot`] returns.

@@ -310,7 +310,10 @@ pub enum SpvEvent {
         /// Distinct peers that have delivered it so far (2+ ⇒ `Pending`).
         peers: u32,
     },
-    /// A verified deterministic lock arrived for `txid`.
+    /// A verified deterministic lock arrived for `txid`. Honoured only
+    /// while the finality chain is up — while it is down (`finality_down`)
+    /// an unverifiable lock isn't a lock, and the row keeps its current
+    /// status (P5-FX-017b).
     Locked { txid: Txid },
     /// A tracked tx left the mempool: a merkleblock PROVEN against one of
     /// our stored headers matched it (P3-H1).
@@ -701,6 +704,18 @@ pub struct SpvRuntime {
     sml_last: u64,
     /// PLAN §5.7 live mode (phase 4 output).
     cl_live: bool,
+    /// P5-FX-017b (Fable 017 D2): the best-effort finality chain (SML →
+    /// sporks → ChainLock) failed — at startup or a steady round — and
+    /// its retry runs each steady round until it recovers (P5-FX-017c
+    /// adds the backoff). While down: `cl_live` is false, the ChainLock
+    /// height is unknown, and `Locked` events are ignored (an
+    /// unverifiable lock isn't a lock — the row stays Pending or counts
+    /// confirmations); Final comes from proof-of-work depth alone.
+    finality_down: bool,
+    /// One `FinalityUnavailable` warning per outage, not per retry: set
+    /// at the first failed phase, cleared when the chain recovers (a
+    /// later failure warns again).
+    finality_warned: bool,
     /// The current watch set (grows with the wallet, spec 13 + §5.8).
     watch: WatchSet,
     /// Own unmined txs (rebroadcast registry + 48 h drop).
@@ -851,6 +866,8 @@ impl SpvRuntime {
             tip: TipState::empty(),
             sml_last: 0,
             cl_live: false,
+            finality_down: false,
+            finality_warned: false,
             watch: WatchSet::default(),
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
@@ -1017,15 +1034,22 @@ impl SpvRuntime {
 
     // -- startup sequence (PLAN §5.2) ----------------------------------------
 
-    /// Run the remaining startup phases in PLAN §5.2 order:
-    /// headers → SML → sporks → ChainLock → scan → mempool → steady.
+    /// Run the remaining startup phases in PLAN §5.2 order: the required
+    /// chain is headers → scan → mempool → steady; the best-effort
+    /// finality chain — SML → sporks → ChainLock — runs after headers and
+    /// a failure does NOT stop the required chain (Fable 017 D2,
+    /// P5-FX-017b): it skips straight to the scan, warns once with
+    /// `FinalityUnavailable`, and the steady round retries it (P5-FX-017c
+    /// adds the backoff). While it is down, `cl_live` is false, the
+    /// ChainLock height is unknown, and `Locked` events are ignored —
+    /// Final comes from proof-of-work depth alone.
     ///
-    /// Resumable: a failing phase is remembered and the next call retries
-    /// from there (the caller loops until `Ok`). `Event::Sync` transitions
-    /// are emitted as phases change. With an empty watch set the scan and
-    /// mempool phases are skipped (nothing to filter, nothing to observe)
-    /// and a warning is emitted — a wallet without addresses has no
-    /// unconfirmed txs to track.
+    /// Resumable: a failing REQUIRED phase is remembered and the next
+    /// call retries from there (the caller loops until `Ok`).
+    /// `Event::Sync` transitions are emitted as phases change. With an
+    /// empty watch set the scan and mempool phases are skipped (nothing
+    /// to filter, nothing to observe) and a warning is emitted — a
+    /// wallet without addresses has no unconfirmed txs to track.
     pub fn startup(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
         while !self.started {
             match self.next_phase {
@@ -1104,39 +1128,59 @@ impl SpvRuntime {
                     self.next_phase = Phase::Sml;
                 }
                 Phase::Sml => {
-                    self.sml_last = self.side.sml(self.tip.height).map_err(Self::map_side)?;
-                    self.next_phase = Phase::Sporks;
+                    // P5-FX-017b (Fable 017 D2): best effort — a failure
+                    // skips the rest of the finality chain and goes
+                    // straight to the scan; the steady round retries the
+                    // chain (P5-FX-017c adds the backoff).
+                    match self.side.sml(self.tip.height) {
+                        Ok(h) => {
+                            self.sml_last = h;
+                            self.next_phase = Phase::Sporks;
+                        }
+                        Err(e) => {
+                            self.finality_failed("sml", &e);
+                            self.next_phase = Phase::Scan;
+                        }
+                    }
                 }
-                Phase::Sporks => {
-                    self.side.sporks().map_err(Self::map_side)?;
-                    self.next_phase = Phase::Chainlock;
-                }
+                Phase::Sporks => match self.side.sporks() {
+                    Ok(()) => self.next_phase = Phase::Chainlock,
+                    Err(e) => {
+                        self.finality_failed("sporks", &e);
+                        self.next_phase = Phase::Scan;
+                    }
+                },
                 Phase::Chainlock => {
-                    let cl = self
-                        .side
-                        .chainlock(self.tip.height)
-                        .map_err(Self::map_side)?;
-                    self.tip.chainlocked_height = cl.chainlocked_height;
-                    self.cl_live = cl.live;
-                    // Refresh the ledger's chain context with the pin.
-                    self.apply_ledger(&LedgerEvent::Tip {
-                        height: self.tip.height,
-                        pow_verified_through: self.tip.pow_verified_through,
-                        chainlocked_height: cl.chainlocked_height,
-                    })?;
-                    // Publish the established tip to the snapshot cache and
-                    // the stream (P3-B4-9): startup is the only place the
-                    // tip is learned — the production side reports phases,
-                    // not `SpvEvent::Tip` — and `Core::snapshot` /
-                    // `sync --json` must report it. Without this,
-                    // `snap.tip_*` stayed at its zero default for the whole
-                    // run (the CLI printed "steady state at height 0").
-                    self.emit(Event::Tip {
-                        height: self.tip.height as u32,
-                        hash: self.tip.hash,
-                        chainlocked: cl.chainlocked_height == Some(self.tip.height),
-                    });
-                    self.next_phase = Phase::Scan;
+                    let cl = self.side.chainlock(self.tip.height);
+                    match cl {
+                        Ok(cl) => {
+                            self.tip.chainlocked_height = cl.chainlocked_height;
+                            self.cl_live = cl.live;
+                            // Refresh the ledger's chain context with the pin.
+                            self.apply_ledger(&LedgerEvent::Tip {
+                                height: self.tip.height,
+                                pow_verified_through: self.tip.pow_verified_through,
+                                chainlocked_height: cl.chainlocked_height,
+                            })?;
+                            // Publish the established tip to the snapshot cache and
+                            // the stream (P3-B4-9): startup is the only place the
+                            // tip is learned — the production side reports phases,
+                            // not `SpvEvent::Tip` — and `Core::snapshot` /
+                            // `sync --json` must report it. Without this,
+                            // `snap.tip_*` stayed at its zero default for the whole
+                            // run (the CLI printed "steady state at height 0").
+                            self.emit(Event::Tip {
+                                height: self.tip.height as u32,
+                                hash: self.tip.hash,
+                                chainlocked: cl.chainlocked_height == Some(self.tip.height),
+                            });
+                            self.next_phase = Phase::Scan;
+                        }
+                        Err(e) => {
+                            self.finality_failed("chainlock", &e);
+                            self.next_phase = Phase::Scan;
+                        }
+                    }
                 }
                 Phase::Scan => {
                     self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
@@ -1381,6 +1425,77 @@ impl SpvRuntime {
             }
         }
         Ok(())
+    }
+
+    /// P5-FX-017b (Fable 017 D2): one best-effort finality phase
+    /// (SML / sporks / ChainLock) failed. The outage state is set for
+    /// the steady round's retry, and the warning is emitted exactly
+    /// once per outage — never again until the chain recovers.
+    fn finality_failed(&mut self, phase: &'static str, err: &SpvError) {
+        self.finality_down = true;
+        if !self.finality_warned {
+            self.finality_warned = true;
+            self.emit(Event::Warning(CoreWarning::FinalityUnavailable {
+                phase: phase.to_owned(),
+                error: err.to_string(),
+            }));
+        }
+    }
+
+    /// P5-FX-017b: the whole best-effort finality chain succeeded — the
+    /// steady round's retry recovered it. The pin and the live flag come
+    /// back, the ledger's chain context is refreshed with the pin (the
+    /// startup Chainlock phase does the same), the tip is republished,
+    /// and the outage clears so a later failure warns again.
+    fn finality_recovered(&mut self, cl: ClPhase) -> Result<(), CoreError> {
+        self.finality_down = false;
+        self.finality_warned = false;
+        self.tip.chainlocked_height = cl.chainlocked_height;
+        self.cl_live = cl.live;
+        self.apply_ledger(&LedgerEvent::Tip {
+            height: self.tip.height,
+            pow_verified_through: self.tip.pow_verified_through,
+            chainlocked_height: cl.chainlocked_height,
+        })?;
+        self.emit(Event::Tip {
+            height: self.tip.height as u32,
+            hash: self.tip.hash,
+            chainlocked: cl.chainlocked_height == Some(self.tip.height),
+        });
+        Ok(())
+    }
+
+    /// P5-FX-017b (Fable 017 D2): one steady-round retry of the
+    /// best-effort finality chain (SML → sporks → ChainLock) while it is
+    /// down. A failed retry stays silent (the outage already warned); a
+    /// full success recovers the pin. Only a ledger error on the
+    /// recovery path propagates — a phase failure never fails the round.
+    /// P5-FX-017c adds the backoff on top of this retry.
+    fn retry_finality(&mut self) -> Result<(), CoreError> {
+        let tip = self.tip.height;
+        let cl = match self.side.sml(tip) {
+            Ok(h) => {
+                self.sml_last = h;
+                match self.side.sporks() {
+                    Ok(()) => self.side.chainlock(tip),
+                    Err(e) => {
+                        self.finality_failed("sporks", &e);
+                        return Ok(());
+                    }
+                }
+            }
+            Err(e) => {
+                self.finality_failed("sml", &e);
+                return Ok(());
+            }
+        };
+        match cl {
+            Ok(cl) => self.finality_recovered(cl),
+            Err(e) => {
+                self.finality_failed("chainlock", &e);
+                Ok(())
+            }
+        }
     }
 
     /// PLAN §5.4 scan start (P3-B4-7). Priority:
@@ -2608,6 +2723,15 @@ impl SpvRuntime {
     /// P4F-5 decision 1: the steady round re-runs the asset-metadata
     /// resolution step (throttled per asset inside).
     pub fn pump(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
+        // P5-FX-017b (Fable 017 D2): while the best-effort finality chain
+        // is down, this round retries it BEFORE the side's events run — a
+        // recovery in this round applies first, so a lock the side
+        // delivers here is honoured against the resumed ChainLock state.
+        // A failed retry is silent (the outage warned once); only a ledger
+        // error on the recovery path fails the round.
+        if self.finality_down {
+            self.retry_finality()?;
+        }
         let prev_tip = self.tip.height;
         // P4F-13 (Fable F017): the round's scan floor, captured BEFORE
         // the side runs — its scan step persists the resume point as it
@@ -3439,6 +3563,13 @@ impl SpvRuntime {
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
             }
             SpvEvent::Locked { txid } => {
+                // P5-FX-017b (Fable 017 D2): while the finality chain is
+                // down an unverifiable lock isn't a lock — the row stays
+                // Pending (or counts confirmations); the side re-delivers
+                // the lock once the chain recovers.
+                if self.finality_down {
+                    return Ok(());
+                }
                 // An IS lock only advances a live mempool row, and it can
                 // arrive while the row is not yet `Pending`: the quorum
                 // signs as soon as it sees the tx, so the second peer's
@@ -3805,6 +3936,8 @@ impl std::fmt::Debug for SpvRuntime {
             .field("tip_height", &self.tip.height)
             .field("sml_last", &self.sml_last)
             .field("cl_live", &self.cl_live)
+            .field("finality_down", &self.finality_down)
+            .field("finality_warned", &self.finality_warned)
             .field("watch_len", &self.watch.len())
             .field("own_len", &self.own.len())
             .field("mempool_cached", &self.mempool_txs.len())

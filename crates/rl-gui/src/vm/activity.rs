@@ -426,6 +426,9 @@ impl ActivityVm {
             }
             CoreWarning::Rescan(msg) => format!("history re-fetched: {msg}"),
             CoreWarning::Message(msg) => msg.clone(),
+            CoreWarning::FinalityUnavailable { phase, .. } => {
+                format!("instant/chainlock checks unavailable ({phase}); payments still arrive")
+            }
         }
     }
 
