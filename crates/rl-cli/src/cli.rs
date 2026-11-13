@@ -1458,25 +1458,28 @@ fn call_receive(
     label: Option<String>,
     had_password: bool,
 ) -> Result<String, String> {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // The guard cannot be exhausted here (drop runs only after this);
-        // the typed fallback keeps the path panic-free regardless.
-        match guard.run(|c, rt| rt.block_on(c.receive_address(label))) {
-            Ok(a) => a,
-            Err(e) => panic!("{e}"),
-        }
-    }));
-    let addr = match res {
-        Ok(a) => a,
-        Err(payload) => {
-            let msg = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "receive_address precondition violated".to_string());
-            return Err(receive_failure_message(&msg, had_password));
-        }
+    // P5-FX-019a: the explicit "hand me an address" action allocates a
+    // FRESH address via `new_receive_address` — unlike the frozen v0
+    // `receive_address` (no error channel, it panicked on a broken
+    // precondition) it returns a typed `CoreError` on every failure path,
+    // including the 20-unused brake (`TooManyUnused`), so the CLI stays
+    // panic-free without `catch_unwind`.
+    let addr = match guard.run(|c, rt| rt.block_on(c.new_receive_address())) {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => return Err(receive_failure_message(&e.to_string(), had_password)),
+        Err(e) => return Err(receive_failure_message(&e.to_string(), had_password)),
     };
+    // A `--label` still names the fresh address in the address book
+    // (P3-B4-4): written after allocation; a label failure is reported,
+    // not swallowed.
+    if let Some(l) = label.filter(|l| !l.is_empty()) {
+        match guard.run(|c, rt| rt.block_on(c.set_label(addr.clone(), Some(l.clone())))) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) | Err(e) => {
+                return Err(receive_failure_message(&e.to_string(), had_password));
+            }
+        }
+    }
     // Public display via the re-exported boundary types (PLAN §4.3).
     let params = Params::for_chain(network.chain());
     Ok(addr.display(&params))
@@ -4070,6 +4073,8 @@ mod tests {
                 target_height: 100,
                 peers: 3,
                 eta_secs: Some(60),
+                last_error: None,
+                next_retry_secs: None,
             },
             tip_height: 10,
             tip_hash: BlockHash::ZERO,

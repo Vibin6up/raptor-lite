@@ -1,0 +1,7 @@
+# P5-FX-030a — rl-gui: one bootstrap for the binary and the tests (Fable 030, part 1)
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/lib.rs
+crates/rl-gui/tests/bootstrap.rs
+RETRY-NOTES-p5-fx-shell.md
+.cards/P5-FX-030a.*

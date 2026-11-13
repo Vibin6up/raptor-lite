@@ -50,6 +50,13 @@ pub(crate) const IMPORTED_ACCOUNT: u32 = 0x7FFF_FFFF;
 pub(crate) const CHAIN_EXTERNAL: i64 = 0;
 /// `keys.chain` / `addresses.chain` value for the internal (change) chain.
 pub(crate) const CHAIN_INTERNAL: i64 = 1;
+/// The maximum run of consecutive UNUSED external receive addresses a wallet
+/// may hold (P5-FX-019a, Michael's D7): `new_receive_address` refuses beyond
+/// this. It must stay well under the words-restore gap (`GapPolicy`'s
+/// `DEFAULT_GAP`, 50) so every address the GUI can hand out sits inside the
+/// startup watch window (`counter − 1 + 50`) — a session's allocations then
+/// need no extra watch push (card item 3, proven in `tests/api_gui.rs`).
+pub(crate) const MAX_UNUSED_EXTERNAL: u32 = 20;
 
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
@@ -499,27 +506,19 @@ impl CoreRuntime {
     }
 
     // ------------------------------------------------------------------
-    // receive_address (api.rs row 546 — v0 semantics)
+    // receive address (P5-FX-019a: `current` vs `new`)
 
-    /// Next unused external address for the default account, **local only**:
-    /// derive, persist, advance the persisted counter. No network broadcast
-    /// (P3 wires peers). Works while locked for an xpub wallet — derivation
-    /// is public (the xpub row).
-    ///
-    /// WIF-only exception (P4-B5-F1 decision 4): a wallet with no xpub row
-    /// has no derivation. UNLOCKED, every call returns the SAME first
-    /// imported address — the row restore/unlock registered under
-    /// [`IMPORTED_ACCOUNT`] (smallest vault position first). It writes no
-    /// row and advances no counter: the old code INSERTed the same address
-    /// at a fresh index on each call, so its second call broke
-    /// UNIQUE(address). LOCKED, it keeps B5-1's loud-fail — with no vault
-    /// material there is "no address source" (the CLI maps that to exit 3
-    /// with the unlock hint; see `import_wif_vector_succeeds_and_unlock_
-    /// serves_imported_key`).
-    pub(crate) fn receive_address(&mut self, label: Option<&str>) -> Result<Address, CoreError> {
+    /// A WIF-only (no xpub row) wallet's receive address (P4-B5-F1 decision
+    /// 4): UNLOCKED, every call returns the SAME first imported address —
+    /// the row restore/unlock registered under [`IMPORTED_ACCOUNT`]
+    /// (smallest vault position first). It writes no row and advances no
+    /// counter. LOCKED, there is no vault material, so "no address source"
+    /// (B5-1's loud-fail — the CLI turns it into exit 3 plus the unlock
+    /// hint). Shared by [`Self::receive_address`],
+    /// [`Self::current_receive_address`] and [`Self::new_receive_address`].
+    fn wif_receive(&self) -> Result<Address, CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let wif_only = self.watch_only.is_none();
-        let (index, addr) = if wif_only && self.imported.is_some() {
+        if self.imported.is_some() {
             // Unlocked WIF-only: the FIRST imported row, by vault position.
             // No row write, no counter advance.
             let row: Option<String> = db
@@ -531,49 +530,102 @@ impl CoreRuntime {
                 )
                 .map_err(|e| map_store(StoreError::Db(e)))?;
             match row {
-                Some(s) => (
-                    0u32,
-                    Address::parse(&s, &self.params)
-                        .map_err(|e| CoreError::Other(e.to_string()))?,
-                ),
+                Some(s) => {
+                    Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))
+                }
                 // A file restored before P4-B5-F1 whose heal has not run
                 // yet cannot get here (`materialize` writes the rows before
                 // `imported` becomes Some) — the typed fallback stands.
-                None => (0, self.derive_external(0)?),
+                None => self.derive_external(0),
             }
-        } else if wif_only {
+        } else {
             // Locked WIF-only: no address source (B5-1's loud-fail — the
             // CLI turns it into exit 3 plus the --password hint).
-            (0, self.derive_external(0)?)
-        } else {
-            let index = next_external_index(db)?;
-            (index, self.derive_external(index)?)
-        };
-        if !wif_only {
-            db.conn()
-                .execute(
-                    "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![
-                        DEFAULT_ACCOUNT as i64,
-                        CHAIN_EXTERNAL,
-                        index as i64,
-                        addr.display(&self.params)
-                    ],
-                )
-                .map_err(|e| map_store(StoreError::Db(e)))?;
-            db.settings_set(
-                &format!("counter/{DEFAULT_ACCOUNT}/external"),
-                &(index + 1).to_string(),
-            )
-            .map_err(map_store)?;
-            // v0: an allocated address is a known address — extend the gap
-            // scan window so a P3 scanner covers it (P3 refines with tx
-            // data).
-            self.gap.mark_used(false, index);
+            self.derive_external(0)
         }
+    }
+
+    /// Persist one allocated external address: insert the row, advance the
+    /// persisted counter and widen the gap scan window (a v0 allocated
+    /// address is a known address — P3 refines it with tx data). Shared by
+    /// [`Self::receive_address`], [`Self::current_receive_address`] and
+    /// [`Self::new_receive_address`].
+    fn persist_external(&mut self, index: u32, addr: &Address) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        db.conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    DEFAULT_ACCOUNT as i64,
+                    CHAIN_EXTERNAL,
+                    index as i64,
+                    addr.display(&self.params)
+                ],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        db.settings_set(
+            &format!("counter/{DEFAULT_ACCOUNT}/external"),
+            &(index + 1).to_string(),
+        )
+        .map_err(map_store)?;
+        self.gap.mark_used(false, index);
+        Ok(())
+    }
+
+    /// The lowest-index ALLOCATED external address (account 0, chain 0) with
+    /// no `utxos` row — the lowest one never paid. `None` when no allocated
+    /// external address is unpaid (nothing allocated, or every one paid).
+    /// Read-only: it allocates nothing (P5-FX-019a).
+    fn first_unpaid_external(&self) -> Result<Option<Address>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        // `query_row` reports a zero-row result as `QueryReturnedNoRows`
+        // (never `Ok(None)`) — a fresh wallet has no allocated address yet,
+        // which is the NORMAL "none" case here, not a fault.
+        let row: Option<String> = match db
+            .conn()
+            .query_row(
+                "SELECT a.address FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)\n             ORDER BY a.derivation_index ASC\n             LIMIT 1",
+                rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+                |r| r.get(0),
+            ) {
+            Ok(v) => v,
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(map_store(StoreError::Db(e))),
+        };
+        match row {
+            Some(s) => Ok(Some(
+                Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// Next unused external address for the default account, **local only**:
+    /// derive, persist, advance the persisted counter. No network broadcast
+    /// (P3 wires peers). Works while locked for an xpub wallet — derivation
+    /// is public (the xpub row).
+    ///
+    /// P5-FX-019a: the production GUI/CLI now use
+    /// [`Self::current_receive_address`] / [`Self::new_receive_address`];
+    /// this v0 entry point (api.rs row 546) is kept for the frozen-signature
+    /// callers (test helpers) and always allocates a fresh external index —
+    /// with NO unused-run brake (see [`Self::new_receive_address`]).
+    ///
+    /// WIF-only exception (P4-B5-F1 decision 4): see [`Self::wif_receive`].
+    pub(crate) fn receive_address(&mut self, label: Option<&str>) -> Result<Address, CoreError> {
+        let addr = if self.watch_only.is_none() {
+            self.wif_receive()?
+        } else {
+            let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+            let index = next_external_index(db)?;
+            let a = self.derive_external(index)?;
+            self.persist_external(index, &a)?;
+            a
+        };
         if let Some(l) = label
             && !l.is_empty()
         {
+            let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
             db.conn()
                 .execute(
                     "INSERT INTO address_book (address, label)\n             VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
@@ -581,6 +633,57 @@ impl CoreRuntime {
                 )
                 .map_err(|e| map_store(StoreError::Db(e)))?;
         }
+        Ok(addr)
+    }
+
+    /// The lowest ALLOCATED external address that has never been paid
+    /// (P5-FX-019a, Michael's D7): the address the Receive screen shows on
+    /// entry. It allocates **only** when there is none (nothing allocated,
+    /// or every allocated address already paid) — so a plain read neither
+    /// burns an address nor advances the persisted counter (Fable 019).
+    ///
+    /// A WIF-only wallet has no derivation: it returns its single imported
+    /// address (see [`Self::wif_receive`]).
+    pub(crate) fn current_receive_address(&mut self) -> Result<Address, CoreError> {
+        if self.watch_only.is_none() {
+            return self.wif_receive();
+        }
+        if let Some(addr) = self.first_unpaid_external()? {
+            // The lowest allocated, never-paid address: return it as-is —
+            // write nothing, leave the counter alone.
+            return Ok(addr);
+        }
+        // Nothing to show (no allocation, or every one paid): allocate the
+        // next. `first_unpaid_external` found no unpaid address, so the
+        // unused run is empty and this cannot hit the 20-address brake.
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let index = next_external_index(db)?;
+        let addr = self.derive_external(index)?;
+        self.persist_external(index, &addr)?;
+        Ok(addr)
+    }
+
+    /// Allocate a FRESH receive address (P5-FX-019a, Michael's D7): the
+    /// "New address" action. Like [`Self::receive_address`] it derives,
+    /// persists and advances the counter — but it refuses with
+    /// [`CoreError::TooManyUnused`] when [`MAX_UNUSED_EXTERNAL`] consecutive
+    /// external addresses are already unused, so the run of handed-out
+    /// addresses stays inside the words-restore gap (50).
+    ///
+    /// A WIF-only wallet has no derivation or counter: it returns its single
+    /// imported address (the brake does not apply — see [`Self::wif_receive`]).
+    pub(crate) fn new_receive_address(&mut self) -> Result<Address, CoreError> {
+        if self.watch_only.is_none() {
+            return self.wif_receive();
+        }
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let unused = count_unused_external(db)?;
+        if unused >= MAX_UNUSED_EXTERNAL {
+            return Err(CoreError::TooManyUnused { count: unused });
+        }
+        let index = next_external_index(db)?;
+        let addr = self.derive_external(index)?;
+        self.persist_external(index, &addr)?;
         Ok(addr)
     }
 
@@ -1037,18 +1140,118 @@ fn discard_wallet_files(path: &Path) {
     }
 }
 
-/// Validate a wallet name: it becomes a filename under `wallets/`.
-fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
-    if name.is_empty()
-        || name.len() > 64
-        || name.starts_with('.')
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
+/// A failed wallet-name check, naming the rule that was violated. A wallet
+/// name becomes a file name (`<name>.sqlite`) on every supported OS, so the
+/// rules cover path safety on POSIX *and* Windows' reserved device names.
+/// One validator ([`wallet_name_error`]) is shared by Core (create/restore)
+/// and the GUI, so the two can never drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletNameError {
+    /// The name is empty.
+    Empty,
+    /// More than 64 characters (Unicode scalar values).
+    TooManyCharacters,
+    /// More than 200 bytes.
+    TooManyBytes,
+    /// Contains a control character (NUL, tab, …).
+    ControlCharacter,
+    /// Contains one of `< > : " / \ | ? *`.
+    ForbiddenCharacter,
+    /// Starts with `.` (a hidden-file / path-escape risk).
+    LeadingDot,
+    /// Ends with a space.
+    TrailingSpace,
+    /// Ends with `.`.
+    TrailingDot,
+    /// A Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`,
+    /// `COM1`–`COM9`, `LPT1`–`LPT9`), with or without an extension.
+    WindowsDeviceName,
+}
+
+impl WalletNameError {
+    /// The user-facing message naming the failed rule. Static and echo-free:
+    /// the message states only the rule, never the name itself.
+    pub fn message(self) -> &'static str {
+        match self {
+            WalletNameError::Empty => "Choose a wallet name",
+            WalletNameError::TooManyCharacters => "Name is too long (64 characters max)",
+            WalletNameError::TooManyBytes => "Name is too long (200 bytes max)",
+            WalletNameError::ControlCharacter => "The name contains a control character",
+            WalletNameError::ForbiddenCharacter => "The name cannot contain '< > : \" / \\ | ? *'",
+            WalletNameError::LeadingDot => "The name cannot start with '.'",
+            WalletNameError::TrailingSpace => "The name cannot end with a space",
+            WalletNameError::TrailingDot => "The name cannot end with '.'",
+            WalletNameError::WindowsDeviceName => "The name is reserved on Windows",
+        }
+    }
+}
+
+impl std::fmt::Display for WalletNameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for WalletNameError {}
+
+/// The single wallet-name validator, shared by Core and the GUI. A name must
+/// be 1–64 characters and at most 200 bytes; it may not contain a control
+/// character, one of `< > : " / \ | ? *`, start with `.`, end with a space or
+/// `.`, or be a Windows reserved device name. Returns `None` when the name is
+/// a safe file name.
+#[must_use]
+pub fn wallet_name_error(name: &str) -> Option<WalletNameError> {
+    if name.is_empty() {
+        return Some(WalletNameError::Empty);
+    }
+    if name.chars().count() > 64 {
+        return Some(WalletNameError::TooManyCharacters);
+    }
+    if name.len() > 200 {
+        return Some(WalletNameError::TooManyBytes);
+    }
+    if name.bytes().any(|b| b.is_ascii_control()) {
+        return Some(WalletNameError::ControlCharacter);
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
     {
-        return Err(CoreError::Other(
-            "invalid wallet name: 1-64 characters, no '/', '\\', NUL or leading '.'".into(),
-        ));
+        return Some(WalletNameError::ForbiddenCharacter);
+    }
+    if name.starts_with('.') {
+        return Some(WalletNameError::LeadingDot);
+    }
+    if name.ends_with(' ') {
+        return Some(WalletNameError::TrailingSpace);
+    }
+    if name.ends_with('.') {
+        return Some(WalletNameError::TrailingDot);
+    }
+    if is_windows_device_name(name) {
+        return Some(WalletNameError::WindowsDeviceName);
+    }
+    None
+}
+
+/// A Windows reserved device base name, case-insensitive, with or without an
+/// extension: `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`. Only
+/// the base (the part before the first `.`) is matched, so `CON.txt` is
+/// reserved while `CONX` stays a legal file name.
+fn is_windows_device_name(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    let base = upper.split('.').next().unwrap_or("");
+    if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" {
+        return true;
+    }
+    (1..=9).any(|n| base == format!("COM{n}") || base == format!("LPT{n}"))
+}
+
+/// Validate a wallet name: it becomes a filename under `wallets/`. Delegates
+/// to the shared [`wallet_name_error`] so Core and the GUI share one rule set.
+fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
+    if let Some(err) = wallet_name_error(name) {
+        return Err(CoreError::Other(err.message().into()));
     }
     Ok(())
 }
@@ -1103,6 +1306,24 @@ pub(crate) fn next_internal_index(db: &WalletDb) -> Result<u32, CoreError> {
         max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
     );
     Ok(next)
+}
+
+/// The number of ALLOCATED external addresses (account 0, chain 0) that have
+/// no `utxos` row — the wallet's current run of UNUSED receive addresses
+/// (P5-FX-019a). An allocated address always has an `addresses` row
+/// ([`CoreRuntime::persist_external`] inserts one), so this counts exactly
+/// the addresses a words restore would have to reach: `new_receive_address`
+/// refuses to grow this past [`MAX_UNUSED_EXTERNAL`].
+pub(crate) fn count_unused_external(db: &WalletDb) -> Result<u32, CoreError> {
+    let n: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)",
+            rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+            |r| r.get(0),
+        )
+        .map_err(|e| map_store(StoreError::Db(e)))?;
+    Ok(n as u32)
 }
 
 /// Unix seconds now (clock skew → 0; a timestamp, never a secret).
@@ -1168,6 +1389,45 @@ mod tests {
 
     fn new_dir(tag: &str) -> PathBuf {
         temp_dir(tag)
+    }
+
+    #[test]
+    fn wallet_name_error_table() {
+        // Fable 015 table: each name maps to the exact rule that fails, and
+        // the shared validator is the single source of truth (Core + GUI).
+        let table: [(&str, WalletNameError); 8] = [
+            ("a:b", WalletNameError::ForbiddenCharacter),
+            ("a*b", WalletNameError::ForbiddenCharacter),
+            ("con", WalletNameError::WindowsDeviceName),
+            ("CON.txt", WalletNameError::WindowsDeviceName),
+            ("x.", WalletNameError::TrailingDot),
+            ("x ", WalletNameError::TrailingSpace),
+            ("a\tb", WalletNameError::ControlCharacter),
+            (".hidden", WalletNameError::LeadingDot),
+        ];
+        for (name, want) in table {
+            assert_eq!(
+                wallet_name_error(name),
+                Some(want),
+                "name {name:?} should fail with {want:?}"
+            );
+        }
+        // 65 characters → too long (65 bytes would still be fine).
+        assert_eq!(
+            wallet_name_error(&"a".repeat(65)),
+            Some(WalletNameError::TooManyCharacters)
+        );
+        // Empty → the Empty rule.
+        assert_eq!(wallet_name_error(""), Some(WalletNameError::Empty));
+        // 64 four-byte emoji = 256 bytes → too many bytes (char count is fine).
+        assert_eq!(
+            wallet_name_error(&"\u{1F600}".repeat(64)),
+            Some(WalletNameError::TooManyBytes)
+        );
+        // Accepted: an accented name (16 chars / 20 bytes) and 64 CJK chars
+        // (64 chars / 192 bytes — the byte cap still holds).
+        assert_eq!(wallet_name_error("Ünïcödé wallet 1"), None);
+        assert_eq!(wallet_name_error(&"我".repeat(64)), None);
     }
 
     /// The address book as a map (test-only read-back).

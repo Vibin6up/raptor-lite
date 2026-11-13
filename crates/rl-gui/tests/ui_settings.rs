@@ -6,8 +6,11 @@
 //!
 //! Node-less: a `None` handle means the currency persist and the restart
 //! have no core behind them — the tests assert the recorded state
-//! (`AppVm::restart_config`) and the file round trips, the same way
-//! tests/ui_home.rs feeds flushes without a `Core`.
+//! (`AppVm::restart_config`). Fable 005 item 3: the network file round
+//! trips only when the restart SUCCEEDS — the tests drive that through
+//! `AppVm::on_network_restart_result` (a failed result must leave
+//! `gui.toml` untouched), the same way tests/ui_home.rs feeds flushes
+//! without a `Core`.
 //!
 //! The services section (P5-B3-1b) is different: its toggles round-trip
 //! through `Core::set_settings`, so that one test starts a real node-less
@@ -289,6 +292,18 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
         .expect("the save recorded the restart config")
         .clone();
     assert_eq!(rec.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    // Fable 005 item 3: while the restart is pending, gui.toml is NOT
+    // written yet — only a successful restart persists it (the node-less
+    // seam drives the result).
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert_eq!(
+        reloaded.socks5.as_deref(),
+        None,
+        "pending save: file untouched"
+    );
+    vm.lock()
+        .expect("vm lock")
+        .on_network_restart_result(Ok(()));
     let reloaded = GuiConfig::load(&dir).expect("reload");
     assert_eq!(reloaded.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
 
@@ -302,12 +317,65 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
             target_height: 1,
             peers: 0,
             eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
         }),
         ..Default::default()
     });
     assert!(
         !network().get_restarting(),
         "the first Sync event clears it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fable 005 item 3 (the card's test list): a FAILED network save leaves
+/// `gui.toml` unchanged — the file is written only when the restart
+/// SUCCEEDS, so a mistyped value can never block the next start.
+#[test]
+fn a_failed_network_save_leaves_gui_toml_unchanged() {
+    let dir = temp_dir("save-failed");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let network = || app.global::<rl_gui::SettingsNetwork>();
+
+    // Seed the file with a working proxy (the baseline the failure must
+    // preserve).
+    let mut seeded = GuiConfig::load(&dir).expect("seed load");
+    seeded.socks5 = Some("socks5://127.0.0.1:9050".into());
+    seeded.save().expect("seed save");
+    let baseline = std::fs::read_to_string(dir.join("gui.toml")).expect("baseline read");
+
+    // A different (still valid) proxy: the save stages it, but the file
+    // must not move while the restart is pending.
+    by_label(app.as_ref(), "SOCKS5 proxy", AccessibleRole::TextInput)
+        .set_accessible_value("socks5h://10.0.0.5:1080");
+    pump();
+    app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    assert!(
+        vm.lock().expect("vm lock").restart_config().is_some(),
+        "the save staged the restart"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("gui.toml")).expect("read"),
+        baseline,
+        "gui.toml is untouched while the restart is pending"
+    );
+
+    // The restart FAILS (the node-less seam drives the result): the file
+    // stays at the baseline — the old value, never the staged one.
+    vm.lock()
+        .expect("vm lock")
+        .on_network_restart_result(Err(CoreError::Other(
+            "restart failed: socks5 proxy: `socks5://not-a-proxy` is not host:port".into(),
+        )));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("gui.toml")).expect("read"),
+        baseline,
+        "a FAILED restart must leave gui.toml unchanged"
+    );
+    assert!(
+        !network().get_restarting(),
+        "the error dropped Reconnecting…"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -336,9 +404,14 @@ fn electrum_list_round_trips_through_the_save() {
     pump();
     assert_eq!(network().get_electrum_error().as_str(), "");
 
-    // Save: gui.toml gets the flag + the trimmed list; the restart config
-    // carries both (the Electrum servers feed the CoreConfig).
+    // Save: the restart config carries both (the Electrum servers feed
+    // the CoreConfig); gui.toml gets the flag + the trimmed list when the
+    // restart SUCCEEDS (Fable 005 item 3) — the node-less seam drives
+    // that success before the file round trip below.
     app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    vm.lock()
+        .expect("vm lock")
+        .on_network_restart_result(Ok(()));
     let rec = vm
         .lock()
         .expect("vm lock")

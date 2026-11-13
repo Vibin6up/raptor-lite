@@ -131,23 +131,13 @@ pub struct OnboardingCreateVm {
     wrong_slot: Option<usize>,
 }
 
-/// The user-facing name error, mirroring Core's `validate_wallet_name`
-/// (crates/rl-core/src/wallet_runtime.rs:891): 1–64 chars, no leading '.',
-/// no '/', '\\' or NUL. Shared with the restore screen (P5-A2-2).
+/// The user-facing name error. Delegates to Core's single validator
+/// ([`rl_core::wallet_name_error`]) so the GUI and Core share one rule set and
+/// can never drift (Fable 015): 1–64 chars, ≤ 200 bytes, no control char, no
+/// `< > : " / \ | ? *`, no leading `.`, no trailing space/dot, not a Windows
+/// device name. Shared with the restore and import screens.
 pub fn name_error_for(name: &str) -> Option<&'static str> {
-    if name.is_empty() {
-        Some("Choose a wallet name")
-    } else if name.chars().count() > 64 {
-        Some("Name is too long (64 characters max)")
-    } else if name.starts_with('.') {
-        Some("The name cannot start with '.'")
-    } else if name.contains('/') || name.contains('\\') {
-        Some("The name cannot contain '/' or '\\'")
-    } else if name.contains('\0') {
-        Some("The name is not valid")
-    } else {
-        None
-    }
+    rl_core::wallet_name_error(name).map(|e| e.message())
 }
 
 /// The user-facing message for a failed `Core::create_wallet` (the Core
@@ -600,26 +590,43 @@ mod tests {
     }
 
     #[test]
-    fn name_validation_mirrors_core_rules() {
-        // Core: crates/rl-core/src/wallet_runtime.rs:891 — 1-64 chars, no
-        // leading '.', no '/', '\', NUL.
+    fn name_error_agrees_with_core_over_table() {
+        // Fable 015 shared table: the GUI must agree with Core's single
+        // validator (rl_core::wallet_name_error) — a second copy is forbidden,
+        // so we assert both sides on every name, not just the GUI's output.
+        let long65 = "a".repeat(65);
+        let cjk64 = "我".repeat(64);
+        let refused: Vec<&str> = vec![
+            "a:b",           // ':'
+            "a*b",           // '*'
+            "con",           // Windows device name
+            "CON.txt",       // Windows device name with an extension
+            "x.",            // trailing dot
+            "x ",            // trailing space
+            "a\tb",          // control character (tab)
+            long65.as_str(), // 65 characters
+        ];
+        for name in &refused {
+            assert!(name_error_for(name).is_some(), "{name:?} refused by GUI");
+            assert!(
+                rl_core::wallet_name_error(name).is_some(),
+                "{name:?} must also be refused by Core"
+            );
+        }
+        let accepted: Vec<&str> = vec!["Ünïcödé wallet 1", cjk64.as_str()];
+        for name in &accepted {
+            assert!(name_error_for(name).is_none(), "{name:?} accepted by GUI");
+            assert!(
+                rl_core::wallet_name_error(name).is_none(),
+                "{name:?} must also be accepted by Core"
+            );
+        }
+        // A couple of exact user-facing messages (the rule is named).
         assert_eq!(name_error_for(""), Some("Choose a wallet name"));
-        assert!(name_error_for(&"a".repeat(65)).is_some(), "65 chars");
-        assert_eq!(name_error_for("a".repeat(64).as_str()), None, "64 chars ok");
         assert_eq!(
             name_error_for(".hidden"),
             Some("The name cannot start with '.'")
         );
-        assert_eq!(
-            name_error_for("a/b"),
-            Some("The name cannot contain '/' or '\\'")
-        );
-        assert_eq!(
-            name_error_for("a\\b"),
-            Some("The name cannot contain '/' or '\\'")
-        );
-        assert_eq!(name_error_for("nul\0byte"), Some("The name is not valid"));
-        assert_eq!(name_error_for("my-wallet"), None);
     }
 
     #[test]

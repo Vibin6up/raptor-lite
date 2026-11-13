@@ -669,3 +669,128 @@ async fn max_send_refuses_sub_dust_result() {
     }
     core.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------
+// P5-FX-019a — `current_receive_address` vs `new_receive_address` (Michael's
+// D7): a plain read shows the lowest unused address and burns nothing; an
+// explicit "New address" allocates, braked at 20 unused so the run stays
+// inside the words-restore gap (50).
+
+/// A persisted allocation counter for the default account's external chain
+/// (`None` when unset — a fresh wallet before any allocation).
+fn external_counter(data_dir: &Path) -> Option<u32> {
+    wallet_setting(data_dir, "counter/0/external")
+        .map(|s| s.parse::<u32>().expect("counter parses"))
+}
+
+/// Two `current_receive_address()` calls with no payment in between return
+/// the SAME address and the persisted counter does not move (Fable 019: a
+/// plain read must not burn an address).
+#[tokio::test]
+async fn current_receive_is_idempotent_until_paid() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("rx-cur").await;
+
+    // First call on a fresh wallet: nothing allocated yet, so it allocates
+    // the first external (the one time a read may allocate).
+    let a0 = core.current_receive_address().await.expect("current #1");
+    let c0 = external_counter(&dir);
+
+    // Second call, no payment in between: the same address, counter still
+    // where the first call left it.
+    let a1 = core.current_receive_address().await.expect("current #2");
+    assert_eq!(a0, a1, "a plain read must not hand out a fresh address");
+    assert_eq!(
+        external_counter(&dir),
+        c0,
+        "the counter must not advance on a read"
+    );
+
+    core.shutdown().await;
+}
+
+/// After a payment to the current address, the next `current_receive_address`
+/// returns a DIFFERENT one: the paid address drops out of the "lowest unpaid"
+/// read and the next external is allocated.
+#[tokio::test]
+async fn current_receive_advances_after_payment() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("rx-paid").await;
+
+    let a0 = core.current_receive_address().await.expect("current #1");
+    // Pay `a0` (a synthetic funding tx mined → a `utxos` row appears for it;
+    // the address is known because the first call persisted it).
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a0, 100_000),
+        10,
+        Hash256::of(b"block-10"),
+    );
+
+    let a1 = core.current_receive_address().await.expect("current #2");
+    assert_ne!(a0, a1, "after a payment the lowest unpaid must move on");
+
+    core.shutdown().await;
+}
+
+/// 20 `new_receive_address()` calls succeed (the cap allows exactly 20
+/// unused); the 21st refuses with `CoreError::TooManyUnused { count: 20 }`.
+#[tokio::test]
+async fn new_receive_brakes_at_20_unused() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("rx-new").await;
+
+    for i in 0..20u32 {
+        let _ = core
+            .new_receive_address()
+            .await
+            .unwrap_or_else(|e| panic!("new #{i} under the cap must succeed: {e}"));
+    }
+    // The 21st: 20 consecutive unused stand → the brake.
+    match core.new_receive_address().await {
+        Err(CoreError::TooManyUnused { count }) => {
+            assert_eq!(count, 20, "the brake reports the unused run: {count}")
+        }
+        other => panic!("expected TooManyUnused {{ count: 20 }}, got {other:?}"),
+    }
+
+    core.shutdown().await;
+}
+
+/// With the 20 limit, the newest address handed out in-session (the 20th
+/// unused, index 19) sits inside the startup watch window (gap 50): paying
+/// it in-session is booked without a restart (no extra watch push needed).
+#[tokio::test]
+async fn twentieth_unused_paid_in_session_is_booked() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("rx-20paid").await;
+
+    // Allocate the full 20-unused run (the cap allows exactly 20).
+    let mut addrs = Vec::new();
+    for _ in 0..20 {
+        addrs.push(core.new_receive_address().await.expect("new under the cap"));
+    }
+    // The newest handed-out address: index 19 — inside the gap-50 startup
+    // window (19 < 50), so no extra watch push is required.
+    let newest = addrs.last().expect("20 addresses").clone();
+    let counter = external_counter(&dir).expect("counter set after 20 allocations");
+    let newest_index = counter - 1;
+    assert_eq!(newest_index, 19, "20 allocations ⇒ newest index 19");
+    assert!(
+        newest_index < rl_wallet::keys::DEFAULT_GAP,
+        "the newest in-session address must sit inside the restore gap window"
+    );
+
+    // Pay the 20th address in-session (a known address → a `utxos` row).
+    let f = synthetic_funding(&newest, 100_000);
+    feed_ledger(&dir, &f, 10, Hash256::of(b"block-10"));
+
+    // It is booked without a restart: `history` carries the payment.
+    let rows = core.history(HistoryQuery::default()).await;
+    assert!(
+        rows.iter().any(|r| r.txid == f.txid()),
+        "a payment to the 20th unused address must be booked in-session: {rows:?}"
+    );
+
+    core.shutdown().await;
+}

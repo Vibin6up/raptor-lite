@@ -159,9 +159,15 @@ impl Endpoint {
     /// Parse a `socks5://host:port` proxy URL (the shape of
     /// `CoreConfig.socks5`) into a [`ProxyAddr`]. Any other scheme, a
     /// missing port, or a bad port is rejected.
+    ///
+    /// P5-FX-005 (Michael's D4): `socks5h://` is an **alias** of
+    /// `socks5://` — both mean the proxy resolves names (SOCKS5 ATYP 3),
+    /// which the P2P side already does (its targets go to the proxy as
+    /// names), so the alias carries no extra behaviour here.
     pub fn parse_socks5_url(url: &str) -> Result<ProxyAddr, String> {
         let rest = url
             .strip_prefix("socks5://")
+            .or_else(|| url.strip_prefix("socks5h://"))
             .ok_or_else(|| format!("proxy URL `{url}` is not a socks5:// URL"))?;
         let (host, port) = parse_host_port(rest)?;
         Ok(ProxyAddr { host, port })
@@ -176,7 +182,10 @@ impl Endpoint {
     }
 }
 
-/// Parse `host:port`; the host must be non-empty and the port a `u16`.
+/// Parse `host:port`; the host must be non-empty and the port a
+/// non-zero `u16` (the GUI field that used to carry its own copy
+/// rejected port 0; the one validator keeps that strictness —
+/// P5-FX-005).
 fn parse_host_port(input: &str) -> Result<(String, u16), String> {
     let (host, port) = input
         .rsplit_once(':')
@@ -186,6 +195,9 @@ fn parse_host_port(input: &str) -> Result<(String, u16), String> {
         .map_err(|e| format!("port in `{input}`: {e}"))?;
     if host.is_empty() {
         return Err(format!("endpoint `{input}` has an empty host"));
+    }
+    if port == 0 {
+        return Err(format!("port in `{input}` must be 1..=65535"));
     }
     Ok((host.to_string(), port))
 }

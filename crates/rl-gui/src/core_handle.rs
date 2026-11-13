@@ -17,6 +17,14 @@
 //! thread — the bounded joins can take up to 5 s, so `on_done` carries the
 //! outcome back instead of blocking the caller.
 //!
+//! The event pump is a function of the handle (Fable 003, P5-FX-003): the
+//! bus is per-`Core` and does not replay, so a pump subscribed to one bus
+//! dies with it. `CoreHandle::attach_pump` takes the app's pump wiring once
+//! (the closure subscribes the pump to the `Core`'s bus and posts one
+//! snapshot flush) and the handle runs it — immediately, and after EVERY
+//! successful `restart` against the NEW `Core`. No caller can forget to
+//! re-subscribe after a Fast restore or a network save.
+//!
 //! `spv_*` never runs inside this runtime: the live side stays on the
 //! `LiveDriver`'s plain threads (PLAN §4.5); this runtime drives `Core`'s
 //! `async fn`s only.
@@ -24,13 +32,13 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rl_core::Address;
 use rl_core::api::{Core, CoreConfig, CoreError, Event, Snapshot};
-use rl_core::driver::LiveDriver;
+use rl_core::driver::{LiveDriver, RestartError};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::broadcast;
 
@@ -55,6 +63,29 @@ enum Cmd {
 
 type BoxedCmd = Box<dyn FnOnce() + Send>;
 
+/// The app's pump wiring (Fable 003): given the handle (which now wraps
+/// the current `Core`), (re)start the event pump against that `Core`'s bus
+/// and post one snapshot flush through the handle's door.
+type PumpWiring = Arc<dyn Fn(&CoreHandle) + Send + Sync>;
+
+/// Fable 003: the bus is per-`Core` and does not replay — the pump
+/// subscribed to the OLD bus exited with the old `Core` (its sender
+/// dropped), and the NEW one starts empty. After every pair swap (a
+/// successful restart OR a restored fallback) re-run the pump wiring (if
+/// attached) against the NEW `Core`: a fresh receiver, a fresh pump
+/// thread, and one snapshot flush through the handle's door (state booked
+/// before the new Core's first bus round never arrives as an event). Runs
+/// BEFORE `on_done`: the UI sees the snapshot when the restart result
+/// lands.
+fn rewire_pump(inner: &Arc<Inner>) {
+    if let Some(start) = inner.pump_wiring.get() {
+        let h = CoreHandle {
+            inner: Arc::clone(inner),
+        };
+        start(&h);
+    }
+}
+
 struct Inner {
     /// The started `Core` (taken by [`CoreHandle::stop`], swapped by
     /// [`CoreHandle::restart`]).
@@ -65,6 +96,16 @@ struct Inner {
     cmd_tx: std::sync::mpsc::Sender<Cmd>,
     /// The "core-commands" thread (joined by [`CoreHandle::stop`]).
     cmd_thread: Mutex<Option<JoinHandle<()>>>,
+    /// The event pump wiring (Fable 003); `None` until
+    /// [`CoreHandle::attach_pump`]. `restart` re-runs it against the NEW
+    /// `Core` after every pair swap (a success OR a restored fallback).
+    pump_wiring: OnceLock<PumpWiring>,
+    /// The config the running pair was started with (P5-FX-005, Fable 005
+    /// item 1): a `restart` whose new config fails AFTER the teardown
+    /// restarts THIS config (the "Restored" outcome) instead of leaving
+    /// the app with no Core at all. Set by [`CoreHandle::note_config`],
+    /// refreshed after every successful swap.
+    last_config: Mutex<Option<CoreConfig>>,
 }
 
 /// Cloneable handle onto the process `Core` (PLAN §7.4 `src/core_handle.rs`).
@@ -84,6 +125,8 @@ impl CoreHandle {
             driver: Mutex::new(Some(driver)),
             cmd_tx: tx,
             cmd_thread: Mutex::new(None),
+            pump_wiring: OnceLock::new(),
+            last_config: Mutex::new(None),
         });
         let inner_thread = Arc::clone(&inner);
         let spawn = std::thread::Builder::new()
@@ -115,6 +158,18 @@ impl CoreHandle {
         Ok(Self {
             inner: inner_thread,
         })
+    }
+
+    /// Register the config the running pair was started with (P5-FX-005,
+    /// Fable 005 item 1): if a later `restart` fails AFTER tearing the old
+    /// Core down, the handle restarts THIS config (the "Restored" outcome)
+    /// instead of leaving the app with no Core at all.
+    pub fn note_config(&self, cfg: CoreConfig) {
+        *self
+            .inner
+            .last_config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(cfg);
     }
 
     /// Run one operation against the `Core`, on the command thread.
@@ -171,7 +226,9 @@ impl CoreHandle {
     /// A receiver on the `Core` event stream (for [`crate::events::spawn_pump`]).
     /// A handle whose `Core` was already taken out yields a dead receiver
     /// (`recv()` → `Closed`), mirroring `Core::subscribe`'s never-started
-    /// fallback.
+    /// fallback. After a `restart` this returns a receiver on the NEW bus —
+    /// the pump wiring the app attached through [`Self::attach_pump`] does
+    /// exactly this for the app.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         let guard = self.inner.core.lock().unwrap_or_else(|p| p.into_inner());
         match guard.as_ref() {
@@ -180,12 +237,46 @@ impl CoreHandle {
         }
     }
 
-    /// Restart with `cfg` (wraps [`LiveDriver::restart`]: the bounded joins +
-    /// shutdown of the old pair, then a fresh `LiveDriver::start` with the
-    /// original `connect` list). Runs on its own "core-restart" thread — the
-    /// bounded joins can take up to 5 s and `Core::start` does DB work, so
-    /// the outcome comes back through `on_done` instead of blocking the
-    /// caller.
+    /// Attach the app's event pump wiring (Fable 003, P5-FX-003). The
+    /// closure is called with a clone of the handle — against whatever
+    /// `Core` the handle wraps — and it (re)starts the event pump: subscribe
+    /// to the `Core`'s bus, spawn the pump thread, and post one snapshot
+    /// flush through the handle's door (the bus does not replay — state
+    /// booked before this `Core`'s first bus round never arrives as an
+    /// event, so the snapshot is the guaranteed first paint).
+    ///
+    /// The handle owns the wiring from then on: this call runs it once,
+    /// immediately (the initial pump + snapshot), and EVERY successful
+    /// [`Self::restart`] re-runs it against the NEW `Core` — the bus is
+    /// per-`Core` and does not replay, so without the re-run the pump would
+    /// sit on the dropped bus and the UI would freeze (balance, sync pill,
+    /// rows, toasts). No caller can forget to re-subscribe.
+    ///
+    /// Call it once, right after [`Self::new`], before the first `restart`
+    /// (a second attach is refused — the first wiring wins). A handle
+    /// without wiring restarts the `Core` only; its caller manages the pump.
+    pub fn attach_pump(&self, start: impl Fn(&CoreHandle) + Send + Sync + 'static) {
+        let wiring: PumpWiring = Arc::new(start);
+        if self.inner.pump_wiring.set(wiring.clone()).is_err() {
+            tracing::warn!(
+                "core handle: the pump wiring was already attached; the first wiring wins"
+            );
+            return;
+        }
+        wiring(self);
+    }
+
+    /// Restart with `cfg` (wraps [`LiveDriver::restart`] — P5-FX-005,
+    /// Fable 005 item 1: TRANSACTIONAL). A bad value (an unparseable proxy)
+    /// is refused BEFORE the old pair goes down: the `Err` reports it and
+    /// the OLD Core keeps running (the pair is put straight back into the
+    /// slots, still answering). Where a step can only run after the
+    /// teardown, the driver restarts the config registered with
+    /// [`Self::note_config`] (the "Restored" outcome — a fresh pair on the
+    /// previous settings, wired like a success) and reports the original
+    /// failure. Runs on its own "core-restart" thread — the bounded joins
+    /// can take up to 5 s and `Core::start` does DB work, so the outcome
+    /// comes back through `on_done` instead of blocking the caller.
     pub fn restart(
         &self,
         cfg: CoreConfig,
@@ -199,41 +290,127 @@ impl CoreHandle {
         let spawn = std::thread::Builder::new()
             .name("core-restart".into())
             .spawn(move || {
-                let result: Result<Result<(), CoreError>, Box<dyn Any + Send>> =
+                // The flag reports that the pair SWAPPED (a success or a
+                // restored fallback): the caller re-wires the pump only in
+                // that case, and only AFTER this closure returns — the
+                // wiring's `subscribe()` locks the same core slot these
+                // guards hold, so a re-wire inside would self-deadlock
+                // (P5-FX-005 retry 2).
+                let result: Result<(Result<(), CoreError>, bool), Box<dyn Any + Send>> =
                     catch_unwind(AssertUnwindSafe(|| {
                         // Lock order: core, then driver (the only order this
                         // module uses — no deadlock with `stop`).
                         let mut core_slot = inner.core.lock().unwrap_or_else(|p| p.into_inner());
                         let mut driver_slot =
                             inner.driver.lock().unwrap_or_else(|p| p.into_inner());
-                        let core = core_slot.take().ok_or(CoreError::NotStarted)?;
-                        let driver = driver_slot.take().ok_or(CoreError::NotStarted)?;
-                        let (core, driver) = LiveDriver::restart(driver, core, cfg)?;
-                        // P5-A0-F2: a restarted Core must be a RUNNING
-                        // driver. `src/main.rs` spawns the first Core's
-                        // startup + steady-round threads once, at startup;
-                        // the swap above yields a FRESH driver with none,
-                        // so every later Core (Fast restore, a network
-                        // change in Settings) would sit at the last seen
-                        // tip with no P2P activity and never scan a
-                        // wallet (P5-A2-E's live test saw exactly this).
-                        // Respawn them here, at the CLI's steady cadence.
-                        // (Spawn BEFORE the slot takes ownership: the
-                        // spawners borrow the driver.)
-                        driver.spawn_startup();
-                        driver.spawn_pump(PUMP_EVERY);
-                        *core_slot = Some(core);
-                        *driver_slot = Some(driver);
-                        Ok(())
+                        let (core, driver) = match (core_slot.take(), driver_slot.take()) {
+                            (Some(core), Some(driver)) => (core, driver),
+                            (..) => return (Err(CoreError::NotStarted), false),
+                        };
+                        // P5-FX-005 (Fable 005 item 1): the fallback — the
+                        // config this pair was started with — is what the
+                        // driver restarts if the NEW config fails after the
+                        // teardown. A pre-teardown refusal (a bad proxy)
+                        // comes back with the OLD pair still running.
+                        let fallback = inner
+                            .last_config
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
+                        let next_config = cfg.clone();
+                        match LiveDriver::restart(driver, core, cfg, fallback.as_ref()) {
+                            Ok((core, driver)) => {
+                                // P5-A0-F2: a restarted Core must be a
+                                // RUNNING driver. `src/main.rs` spawns the
+                                // first Core's startup + steady-round
+                                // threads once, at startup; the swap above
+                                // yields a FRESH driver with none, so every
+                                // later Core (Fast restore, a network
+                                // change in Settings) would sit at the last
+                                // seen tip with no P2P activity and never
+                                // scan a wallet (P5-A2-E's live test saw
+                                // exactly this). Respawn them here, at the
+                                // CLI's steady cadence. (Spawn BEFORE the
+                                // slot takes ownership: the spawners borrow
+                                // the driver.)
+                                driver.spawn_startup();
+                                driver.spawn_pump(PUMP_EVERY);
+                                *core_slot = Some(core);
+                                *driver_slot = Some(driver);
+                                *inner
+                                    .last_config
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner()) = Some(next_config);
+                                (Ok(()), true)
+                            }
+                            Err(RestartError::Kept { pair: (core, driver), error }) => {
+                                // Pre-teardown refusal (an unparseable
+                                // proxy): the OLD pair still runs — its
+                                // startup and pump threads were never
+                                // stopped — so put it straight back and
+                                // report the cause (the toast shows it).
+                                *core_slot = Some(core);
+                                *driver_slot = Some(driver);
+                                (Err(error), false)
+                            }
+                            Err(RestartError::Restored { pair: (core, driver), error }) => {
+                                // The new config died mid-start; the driver
+                                // restarted the FALLBACK config — the app
+                                // runs on the previous settings. Wire the
+                                // fresh pair like a success (a fresh driver
+                                // has no threads; the flag below makes the
+                                // caller re-wire the pump against the new
+                                // bus — Fable 003) and report the original
+                                // failure.
+                                driver.spawn_startup();
+                                driver.spawn_pump(PUMP_EVERY);
+                                *core_slot = Some(core);
+                                *driver_slot = Some(driver);
+                                (
+                                    Err(CoreError::Other(format!(
+                                        "network change failed ({error}); the wallet restarted on the previous network settings"
+                                    ))),
+                                    true,
+                                )
+                            }
+                            Err(RestartError::Lost { new, old }) => {
+                                // No pair survived (the slots stay empty —
+                                // every later call reports NotStarted; the
+                                // UI quits from here).
+                                let old_part = match old {
+                                    Some(o) => format!(
+                                        ", and the fallback restart failed too ({o})"
+                                    ),
+                                    None => String::new(),
+                                };
+                                (
+                                    Err(CoreError::Other(format!(
+                                        "network change failed ({new}){old_part}: the wallet has no running core"
+                                    ))),
+                                    false,
+                                )
+                            }
+                        }
                     }));
-                let value = match result {
-                    Ok(value) => value,
+                let (value, swapped) = match result {
+                    Ok((value, swapped)) => (value, swapped),
                     Err(payload) => {
                         let msg = panic_message(&payload);
                         tracing::error!("core handle: restart panicked: {msg}");
-                        Err(CoreError::Other(msg))
+                        (Err(CoreError::Other(msg)), false)
                     }
                 };
+                // Fable 003: the pump's wiring subscribes through
+                // `subscribe()`, which locks the core slot — so it runs
+                // HERE, after the slot guards above dropped (a re-wire inside
+                // the closure would self-deadlock, P5-FX-005 retry 2). A
+                // swapped pair (success or restored fallback) needs it
+                // before `on_done`: the UI sees the snapshot when the
+                // restart result lands. `Kept` never swapped (the old pair
+                // keeps its pump); `Lost` leaves no Core to wire to.
+                if swapped {
+                    rewire_pump(&inner);
+                }
                 if let Some(cb) = report_thread
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())

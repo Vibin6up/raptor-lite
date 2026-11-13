@@ -1,0 +1,18 @@
+# P5-FX-017b — rl-core: the scan no longer waits for SML, sporks or ChainLock (Fable 017 item 4, Michael's D2)
+crates/rl-core/src/spv.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/spv_startup.rs
+# rl-gui arm: the toast match arm (vm/mod.rs); vm/activity.rs carries the same
+# exhaustive match over CoreWarning (warning_text) and must gain an arm for the
+# new variant to compile — disclosed in the commit body.
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/activity.rs
+docs/PLAN.md
+.cards/P5-FX-017b.*
+# P5-FX-017a files (same branch, unmerged into main): owned-check diffs against
+# merge-base(main, HEAD), so the predecessor's files show up as this card's
+# changed files — listed here per the P3-H5-F1 precedent.
+.cards/P5-FX-017a.owns
+crates/rl-spv/src/sml/fetch.rs
+crates/rl-spv/src/sml/sync.rs
+crates/rl-spv/tests/sml_robust.rs

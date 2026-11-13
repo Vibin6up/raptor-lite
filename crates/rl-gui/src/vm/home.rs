@@ -74,6 +74,10 @@ pub struct HomeVm {
     tip: Option<u32>,
     /// The recent rows' raw data, sorted (timestamp desc, txid), capped.
     txs: Vec<TxSummary>,
+    /// The minute bucket of the last relative-time re-format (P5-FX-012
+    /// item 4): the 200 ms tick re-formats the rows' subtitles only when
+    /// the minute changes — five rewrites a second would be pure churn.
+    time_minute: i64,
 }
 
 impl HomeVm {
@@ -101,7 +105,7 @@ impl HomeVm {
     /// The latest sync progress (none until the first update).
     #[must_use]
     pub fn sync(&self) -> Option<SyncProgress> {
-        self.sync
+        self.sync.clone()
     }
 
     /// The last known fiat price (`None` = the fiat line is hidden).
@@ -116,8 +120,8 @@ impl HomeVm {
         if let Some(b) = flush.balances {
             self.balances = b;
         }
-        if let Some(s) = flush.sync {
-            self.sync = Some(s);
+        if let Some(ref s) = flush.sync {
+            self.sync = Some(s.clone());
         }
         if let Some(t) = flush.tip {
             self.tip = Some(t.height);
@@ -147,6 +151,23 @@ impl HomeVm {
     /// hidden when no price).
     pub fn set_fiat(&mut self, price: Option<FiatPrice>) {
         self.fiat = price;
+    }
+
+    /// The rows' relative times need a re-format this tick (P5-FX-012 item
+    /// 4): true once per minute. The 200 ms tick (`AppVm::on_auto_lock_tick`)
+    /// calls it with [`unix_now`] and re-syncs the `Home` global when it
+    /// returns true — the same minute never re-formats twice, and a wall
+    /// clock that steps backwards (a time sync) never re-fires either: the
+    /// subtitles were formatted within the last real minute, so a regression
+    /// is churn without new information.
+    #[must_use]
+    pub fn tick_times(&mut self, now: i64) -> bool {
+        let minute = now.div_euclid(60);
+        if minute <= self.time_minute {
+            return false;
+        }
+        self.time_minute = minute;
+        true
     }
 
     /// The recent rows formatted against `now` (Unix seconds — tests pin it;
@@ -351,6 +372,8 @@ mod tests {
                 target_height: 1000,
                 peers: 3,
                 eta_secs: Some(60),
+                last_error: None,
+                next_retry_secs: None,
             }),
             balances: Some(Balances {
                 confirmed_sats: 1_250_000_000,
@@ -387,5 +410,21 @@ mod tests {
         assert!(vm.fiat().is_some());
         vm.set_fiat(None);
         assert!(vm.fiat().is_none(), "a failed price hides the line");
+    }
+
+    #[test]
+    fn tick_times_fires_once_per_minute() {
+        let mut vm = HomeVm::new();
+        // A fresh VM sits in epoch minute 0; any real clock fires it once…
+        assert!(vm.tick_times(1_261)); // minute 21 (60 * 21 = 1260)
+        // …and stays quiet for the rest of that minute (the 200 ms tick
+        // would otherwise re-format the subtitles five times a second).
+        assert!(!vm.tick_times(1_299));
+        // The next minute fires again; back inside it, it is quiet.
+        assert!(vm.tick_times(1_320)); // minute 22
+        assert!(!vm.tick_times(1_350));
+        // A wall clock that steps backwards never re-fires (no reformat
+        // churn on a time sync).
+        assert!(!vm.tick_times(1_300)); // still minute 22
     }
 }

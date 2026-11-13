@@ -153,6 +153,8 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
         target_height: 0,
         peers: 0,
         eta_secs: None,
+        last_error: None,
+        next_retry_secs: None,
     }));
 
     // Read-only processes never wire the live side, so no `Event::Tip`
