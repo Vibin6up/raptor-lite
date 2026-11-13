@@ -729,6 +729,10 @@ pub struct SpvRuntime {
     /// asset id for the sync-side resolver — a failed asset is retried
     /// at most every [`ASSET_RESOLVE_RETRY_SECS`].
     asset_resolve_last: HashMap<String, u64>,
+    /// Fable 024: asset ids whose resolution failure already warned
+    /// during this runtime's life — one plain warning per asset per
+    /// session, never the every-retry toast again.
+    asset_warned_once: BTreeSet<String>,
     /// P4-B1-F5 decision 3: the full-block provider for the hidden-tx
     /// confirmation pass (production: wired by `wire_live_side`; unit
     /// tests: a fake via [`Self::with_hidden_fetcher`]).
@@ -856,6 +860,7 @@ impl SpvRuntime {
             electrum: None,
             assets_resolved: 0,
             asset_resolve_last: HashMap::new(),
+            asset_warned_once: BTreeSet::new(),
             hidden_fetcher: None,
             hidden_start: HashMap::new(),
             hidden_fetched: BTreeSet::new(),
@@ -2431,7 +2436,8 @@ impl SpvRuntime {
     /// exactly as fast restore does), our held headers and the chain's
     /// checkpoint anchor. A tx with no caller-known height derives it
     /// from its own first output; the merkle proof binds it. A failure
-    /// is a `Warning`, never an exit; an asset is retried at most every
+    /// is one plain `Warning` per asset per session (no `Debug` dump —
+    /// Fable 024), never an exit; an asset is retried at most every
     /// [`ASSET_RESOLVE_RETRY_SECS`]. Electrum off → nothing contacts
     /// Electrum, nothing resolves. Returns the ids that gained a
     /// `Verified` row on THIS call.
@@ -2528,23 +2534,16 @@ impl SpvRuntime {
                 return 0;
             }
         };
-        let (resolved, last_err) = runtime.block_on(async {
+        let (resolved, failed) = runtime.block_on(async {
             let mut resolved = 0u32;
-            let mut last_err = String::from("no electrum server was reachable");
+            let mut failed: Vec<String> = Vec::new();
             for server in &cfg.servers {
-                let endpoint = match Self::electrum_endpoint(server, cfg.socks5.as_deref()) {
-                    Some(e) => e,
-                    None => {
-                        last_err = format!("bad electrum server {server:?}");
-                        continue;
-                    }
+                let Some(endpoint) = Self::electrum_endpoint(server, cfg.socks5.as_deref()) else {
+                    continue;
                 };
                 let mut client = match ElectrumClient::connect(&endpoint).await {
                     Ok(c) => c.with_read_timeout(Duration::from_secs(30)),
-                    Err(e) => {
-                        last_err = format!("{server}: {e}");
-                        continue;
-                    }
+                    Err(_) => continue,
                 };
                 // The first reachable server answers every id (the
                 // fast-restore policy); the others are fallbacks.
@@ -2561,19 +2560,28 @@ impl SpvRuntime {
                     .await;
                     match &row {
                         Ok(res) if res.meta.source == MetaSource::Verified => resolved += 1,
-                        _ => last_err = format!("{id}: {row:?}"),
+                        _ => failed.push(id.clone()),
                     }
                 }
                 break;
             }
-            (resolved, last_err)
+            (resolved, failed)
         });
         if resolved > 0 {
             self.assets_resolved = self.assets_resolved.saturating_add(resolved);
-        } else {
-            self.emit(Event::Warning(CoreWarning::Message(format!(
-                "asset metadata: {last_err} (retry in ≤10 min)"
-            ))));
+        }
+        // Fable 024: one plain sentence per asset per session — no
+        // `Debug` dump (the old text carried a `Resolution { meta:
+        // CachedMeta { … } }` dump into every toast). The per-asset
+        // 10-minute throttle above still bounds the retries the
+        // sentence promises.
+        for id in &failed {
+            if self.asset_warned_once.insert(id.clone()) {
+                let short: String = id.chars().take(8).collect();
+                self.emit(Event::Warning(CoreWarning::Message(format!(
+                    "Could not verify metadata for asset {short}… — will retry"
+                ))));
+            }
         }
         resolved
     }
