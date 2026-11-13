@@ -923,6 +923,7 @@ fn plain_sync_keeps_the_started_up_ledger() {
         hash: h43,
         pow_verified_through: 43,
         chainlocked_height: Some(40),
+        agreed: true,
     })
     .expect("the extension tip applies");
     assert_eq!(rt.tip().height, 43, "the tip extended");
@@ -936,6 +937,7 @@ fn plain_sync_keeps_the_started_up_ledger() {
         hash: h43,
         pow_verified_through: 43,
         chainlocked_height: Some(40),
+        agreed: true,
     })
     .expect("the same-tip event applies");
     a4f1_assert_no_reorg(&mut ev_rx, &ledger_path, &db_path, &txid, "42");
@@ -969,6 +971,7 @@ fn same_tip_with_a_newer_chainlock_updates_the_lock_without_reorging() {
         hash: rt.tip().hash,
         pow_verified_through: 42,
         chainlocked_height: Some(42),
+        agreed: true,
     })
     .expect("the tip with the newer chainlock applies");
     assert_eq!(
@@ -1240,6 +1243,7 @@ fn fork_found_mid_round_is_rescanned_in_the_same_round() {
                 hash: n44,
                 pow_verified_through: 44,
                 chainlocked_height: Some(40),
+                agreed: true,
             },
         ],
         branch_txs: vec![(b_tx, 42, n42)],
@@ -1335,6 +1339,7 @@ fn a_round_with_no_fork_scans_exactly_once() {
             hash: h43,
             pow_verified_through: 43,
             chainlocked_height: Some(40),
+            agreed: true,
         }],
         branch_txs: Vec::new(),
         new_tip: 43,
@@ -1923,5 +1928,120 @@ fn finality_recovery_resumes_chainlock_and_clears_the_warning() {
     assert_eq!(
         fin, 1,
         "the warning clears on recovery — no second FinalityUnavailable: {events:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-028a-F1: `Event::Tip` carries the pass/round agreement
+// ---------------------------------------------------------------------------
+
+/// P5-FX-028a-F1 (P5-FX-028a-R finding 1; the reviewer probe, comment
+/// 2065, adapted to the new contract): an unagreed startup run emits the
+/// "tip not confirmed by peer agreement" warning and then a `Tip` whose
+/// `agreed` is `false` — so a drain tracking "the last `Tip`'s
+/// `agreed`" (what `sync --json`'s `tip_agreed` now derives) ends up
+/// `false`. Before the fix the `Tip` carried no agreement at all and
+/// the drain's flag defaulted to `true` regardless.
+#[test]
+fn tip_event_reports_the_unagreed_startup() {
+    let (_ledger_path, events, _txid) = unagreed_run("f1-unagreed-tip", None);
+
+    let mut saw_warning = false;
+    let mut tip_agreed: Option<bool> = None;
+    for ev in &events {
+        match ev {
+            Event::Tip { agreed, .. } => tip_agreed = Some(*agreed),
+            Event::Warning(CoreWarning::Message(m))
+                if m.contains("tip not confirmed by peer agreement") =>
+            {
+                saw_warning = true
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_warning,
+        "the unagreed-tip warning is still emitted: {events:?}"
+    );
+    assert_eq!(
+        tip_agreed,
+        Some(false),
+        "the last Tip of an unagreed startup run must report agreed: false"
+    );
+}
+
+/// P5-FX-028a-F1: an agreed startup run emits a `Tip` whose `agreed` is
+/// `true` — the pass's agreement rides the event, so `tip_agreed`
+/// reports `true` for a run with peers in agreement.
+#[test]
+fn tip_event_reports_the_agreed_startup() {
+    let side = FakeSide::default();
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        None,
+    );
+    rt.startup(&EmptyWallet).unwrap();
+
+    let mut tip_agreed: Option<bool> = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let Event::Tip { agreed, .. } = ev {
+            tip_agreed = Some(agreed);
+        }
+    }
+    assert_eq!(
+        tip_agreed,
+        Some(true),
+        "an agreed startup pass must report agreed: true on the Tip"
+    );
+}
+
+/// P5-FX-028a-F1 (follow path): when the pump's round finds peers
+/// disagreeing on the held tip (no in-force chainlock), the round's
+/// `SpvEvent::Tip` carries that round's agreement, so the emitted
+/// `Event::Tip` says `agreed: false` and `sync --json` reports
+/// `tip_agreed: false` for the round. The stderr line remains for the
+/// operator; the ledger keeps the held frontier (Final by depth stays
+/// paused — P3-H4, unchanged).
+#[test]
+fn unagreed_pump_round_emits_an_unagreed_tip_event() {
+    let side = FakeSide {
+        pump_events: vec![SpvEvent::Tip {
+            height: 42,
+            hash: Hash256::of(&[7u8; 32]),
+            pow_verified_through: 42,
+            chainlocked_height: Some(40),
+            agreed: false,
+        }],
+        ..Default::default()
+    };
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        None,
+    );
+    rt.startup(&EmptyWallet).unwrap();
+    // Drain the startup traffic (the agreed startup Tip among it).
+    while let Ok(_ev) = ev_rx.try_recv() {}
+    rt.pump(&EmptyWallet).unwrap();
+
+    let mut tip_agreed: Option<bool> = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let Event::Tip { agreed, .. } = ev {
+            tip_agreed = Some(agreed);
+        }
+    }
+    assert_eq!(
+        tip_agreed,
+        Some(false),
+        "the pump round's Tip must carry the round's own agreement"
     );
 }

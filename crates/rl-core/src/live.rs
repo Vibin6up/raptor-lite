@@ -315,6 +315,10 @@ impl SpvSide for LiveSide {
                             hash: t.hash,
                             pow_verified_through: pow,
                             chainlocked_height: None,
+                            // P5-FX-028a-F1: the round's own agreement —
+                            // the event (not a stderr line) is how the
+                            // CLI's `tip_agreed` learns it.
+                            agreed: t.agreed,
                         }),
                         // The held frontier is unreadable: skip this
                         // round's tip rather than pass a wrong value —

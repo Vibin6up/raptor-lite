@@ -357,6 +357,7 @@ fn scan_tx_then_tip_records_verified_header_times() {
         hash: hashes[3],
         pow_verified_through: 13,
         chainlocked_height: None,
+        agreed: true,
     })
     .unwrap();
 
@@ -404,6 +405,7 @@ fn a_header_that_does_not_hash_to_the_event_is_not_recorded() {
         hash: Hash256::of(&[0xff; 32]),
         pow_verified_through: 12,
         chainlocked_height: None,
+        agreed: true,
     })
     .unwrap();
     drop(rt);
@@ -423,6 +425,7 @@ fn a_header_that_does_not_hash_to_the_event_is_not_recorded() {
         hash: hashes[2],
         pow_verified_through: 12,
         chainlocked_height: None,
+        agreed: true,
     })
     .unwrap();
     drop(rt);
@@ -505,6 +508,7 @@ fn a_lagging_tip_is_recorded_on_the_next_round() {
         hash: hash12,
         pow_verified_through: 12,
         chainlocked_height: None,
+        agreed: true,
     })
     .unwrap();
     rt.note_tip_time().unwrap();

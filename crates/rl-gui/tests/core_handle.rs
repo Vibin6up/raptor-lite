@@ -160,6 +160,7 @@ fn pump_throttles_and_keeps_latest() {
             height: i,
             hash: BlockHash::ZERO,
             chainlocked: i % 7 == 0,
+            agreed: true,
         })
         .expect("a receiver is subscribed");
     }
