@@ -262,6 +262,14 @@ impl HeadersDat {
         Some(out)
     }
 
+    /// All stored records, exactly as written (record 0 = `base_height`).
+    /// The downward extension finalizer appends these bytes to the temp
+    /// file before renaming it over the dat.
+    #[must_use]
+    pub fn raw_records(&self) -> &[u8] {
+        &self.buf[..(self.count as usize) * (RECORD_SIZE as usize)]
+    }
+
     /// Deliberate truncate (A5-1-ER F3): drop every record at or above
     /// `drop_from` — the lowest height that failed background PoW audit —
     /// so the tip sits just below the failed height. A failed header is
@@ -438,4 +446,169 @@ pub(crate) fn get_meta(conn: &rusqlite::Connection, key: &str) -> Option<String>
         |row| row.get::<_, String>(0),
     )
     .ok()
+}
+
+// ── Downward extension (Fable 016 / PLAN §5.4) ────────────────────────
+//
+// A wallet that needs history below the store's base extends the dat
+// DOWN to an older checkpoint: verified records `[a..b)` are built in a
+// temp file while the live store keeps running at its base `b`, then the
+// temp file is atomically renamed over `headers.dat` and the new base is
+// committed to the meta. A crash at any point leaves a usable store
+// (see [`finish_extension`] for the ordering contract), and the temp
+// file makes the next attempt resume where this one stopped.
+
+/// The temp file name an in-flight downward extension builds in before
+/// replacing `headers.dat`.
+pub const EXTEND_TMP_FILE: &str = "headers.dat.extend-tmp";
+
+/// The temp file's path inside a store directory.
+#[must_use]
+pub fn extend_tmp_path(dir: &Path) -> std::path::PathBuf {
+    dir.join(EXTEND_TMP_FILE)
+}
+
+fn decode_header_bytes(bytes: &[u8]) -> Result<BlockHeader, StoreError> {
+    let mut d = Decoder::new(bytes);
+    BlockHeader::decode(&mut d).map_err(StoreError::Decode)
+}
+
+/// Append already-verified 80-byte header records to the extension temp
+/// file, fsyncing after each batch so a crash never loses a verified
+/// batch.
+pub fn append_extension_records(dir: &Path, records: &[BlockHeader]) -> Result<(), StoreError> {
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(extend_tmp_path(dir))
+        .map_err(StoreError::Io)?;
+    for r in records {
+        f.write_all(&encode_header(r)?).map_err(StoreError::Io)?;
+    }
+    f.sync_data().map_err(StoreError::Io)?;
+    Ok(())
+}
+
+/// Read an in-flight extension's progress from its temp file.
+///
+/// The temp file holds verified records `[a..start)` (`a` the anchor —
+/// the target checkpoint's height). A trailing partial record left by a
+/// crash mid batch-write is truncated back to whole records. Returns
+/// `(start, window, cursor)`:
+/// - `start` — the first height a fresh fetch must request (`a + n`);
+/// - `window` — up to the last 61 records in stored order (oldest first,
+///   the direct parent of `start` last), ready as the difficulty window;
+/// - `cursor` — the hash of the record at `start - 1` (the getheaders
+///   locator for the resumed fetch).
+///
+/// `None` when no temp file exists or it is empty: a fresh extension
+/// starts by fetching the anchor at `a`. `anchor_hash` must be the
+/// checkpoint-row hash at `a` (genesis when `a == 0`); a record-0
+/// mismatch means a stale foreign temp file and is a typed
+/// `CorruptRecord` error.
+pub fn read_extension_progress(
+    dir: &Path,
+    a: u64,
+    anchor_hash: BlockHash,
+) -> Result<Option<(u64, Vec<BlockHeader>, BlockHash)>, StoreError> {
+    let path = extend_tmp_path(dir);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut f = File::open(&path).map_err(StoreError::Io)?;
+    let size = f.metadata().map_err(StoreError::Io)?.len();
+    let whole = size / RECORD_SIZE;
+    if whole * RECORD_SIZE != size {
+        // Crash mid batch-write: truncate the partial record.
+        f.set_len(whole * RECORD_SIZE).map_err(StoreError::Io)?;
+    }
+    if whole == 0 {
+        return Ok(None);
+    }
+    let mut data = vec![0u8; (whole * RECORD_SIZE) as usize];
+    f.read_exact(&mut data).map_err(StoreError::Io)?;
+    let rec = |i: u64| -> Result<BlockHeader, StoreError> {
+        let off = (i as usize) * (RECORD_SIZE as usize);
+        let mut b = [0u8; RECORD_SIZE as usize];
+        b.copy_from_slice(&data[off..off + RECORD_SIZE as usize]);
+        decode_header_bytes(&b)
+    };
+    // Record 0 must be the anchor (its row hash was checked at fetch
+    // time): a mismatch means this temp file belongs to another
+    // extension and must not be resumed.
+    if rec(0)?.hash() != anchor_hash {
+        return Err(StoreError::CorruptRecord {
+            height: a,
+            reason: "extension temp file's anchor record does not match the checkpoint row",
+        });
+    }
+    let from = whole.saturating_sub(61);
+    let mut window = Vec::with_capacity((whole - from) as usize);
+    let mut cursor = BlockHash::ZERO;
+    for i in from..whole {
+        let h = rec(i)?;
+        cursor = h.hash();
+        window.push(h);
+    }
+    Ok(Some((a + whole, window, cursor)))
+}
+
+/// Finalize a completed downward extension: append the store's current
+/// records to the temp file (idempotently — a partial previous attempt's
+/// tail is not re-appended), fsync the temp file and its directory,
+/// commit the new base height to the meta, then atomically rename the
+/// temp file over `headers.dat`.
+///
+/// **Crash contract.** The meta commit happens BEFORE the rename, so
+/// every crash window leaves a usable store:
+/// - before the meta commit: the dat is untouched (base `b`), the temp
+///   file resumes the next attempt;
+/// - between the meta commit and the rename: the dat still opens at its
+///   old base `b` (`HeadersDat::open` keeps a recorded base above the
+///   requested one), so the store is usable at `b` and the next attempt
+///   converges without refetching (the temp file already holds the full
+///   range — see the idempotent tail append).
+///
+/// `current` is the store's exact record bytes (record 0 = the old base
+/// `b`); `prefix_records` is how many records the fetched prefix
+/// `[a..b)` contributed.
+pub fn finish_extension(
+    dir: &Path,
+    conn: &rusqlite::Connection,
+    current: &[u8],
+    prefix_records: u64,
+    new_base: u64,
+) -> Result<(), StoreError> {
+    let path = extend_tmp_path(dir);
+    let have = fs::metadata(&path).map_err(StoreError::Io)?.len() / RECORD_SIZE;
+    let cur = (current.len() / RECORD_SIZE as usize) as u64;
+    if have < prefix_records {
+        return Err(StoreError::CorruptRecord {
+            height: new_base,
+            reason: "extension temp file shorter than its fetched prefix",
+        });
+    }
+    let tail_done = have - prefix_records;
+    if tail_done < cur {
+        let off = (tail_done as usize) * (RECORD_SIZE as usize);
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .map_err(StoreError::Io)?;
+        f.write_all(&current[off..]).map_err(StoreError::Io)?;
+        fsync_file(&f)?;
+    }
+    // Make the temp file's entry durable before renaming it into place,
+    // and the rename itself afterwards.
+    let dirf = File::open(dir).map_err(StoreError::Io)?;
+    fsync_file(&dirf)?;
+    set_meta(conn, "base_height", &new_base.to_string())?;
+    fs::rename(&path, dir.join("headers.dat")).map_err(StoreError::Io)?;
+    let dirf = File::open(dir).map_err(StoreError::Io)?;
+    fsync_file(&dirf)?;
+    Ok(())
+}
+
+fn fsync_file(f: &File) -> Result<(), StoreError> {
+    f.sync_data().map_err(StoreError::Io)
 }
