@@ -1,0 +1,231 @@
+// Left nav rail (P5-FX-002a, Fable 002 D9 items 2–3): the six main
+// destinations — Home, Activity, Assets, Futures, Address book, Settings —
+// as a fixed left column at window widths of 720 px and up, and an overlay
+// panel (opened by the top bar's menu button) below that. The rail is NOT
+// shown on onboarding, the lock screen or the review sheets (app.slint's
+// `rail-screen` list decides — this file only draws what it is told).
+//
+// One `NavRail` instance serves both shapes: app.slint keeps it at x:0 and
+// offsets the screens by its width when it is in-flow, and overlays it (with
+// a scrim) when the menu button opens the panel. The picked route arrives at
+// the VM as the `Screen` discriminant (src/vm/router.rs) through
+// `Nav.item-selected`; the VM resets the stack to `[Home]` or `[Home, X]`
+// (`RouterVm::reset_to_home_then`), so Escape returns Home.
+//
+// Layout + bindings only (PLAN §7): theme tokens, no literals beyond the
+// 1 px edge hairline (the same one every card draws).
+import { Theme } from "../theme.slint";
+
+/// The nav state shared by the rail and the narrow-window menu panel (the
+/// panel's open/close is display state — a pick or a scrim tap closes it
+/// right away). The selection highlight is NOT held here: `NavRail.selected-route`
+/// is a plain input that app.slint binds to `Router.route`, so the lit row
+/// always follows the router (and the shot scenes, which set `Router.route`
+/// but run no view-models, show it too).
+export global Nav {
+    // The narrow-window menu panel is open (the menu button toggles it).
+    in-out property<bool> open: false;
+    // A destination was picked (argument = the `Screen` discriminant).
+    callback item-selected(route: int);
+}
+
+/// One rail row: the accent fill when its destination is shown (KitListRow's
+/// selection look), the label, and the TouchArea carrying the accessible
+/// row. Keyboard: Space/Return fire the pick while the row holds focus
+/// (the button.slint key-pressed pattern).
+component NavRow inherits FocusScope {
+    in property<string> label: "";
+    // The `Screen` discriminant the pick carries (src/vm/router.rs).
+    in property<int> route: 0;
+    in property<bool> selected: false;
+
+    height: Theme.s6 + Theme.s2; // 40 px row
+    enabled: true;
+
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return) {
+            Nav.open = false;
+            Nav.item-selected(root.route);
+            return accept;
+        }
+        return reject;
+    }
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        background: root.selected ? Theme.accent : transparent;
+    }
+
+    label-t := Text {
+        accessible-role: none;
+        x: Theme.s4;
+        y: (root.height - self.height) / 2;
+        text: root.label;
+        color: root.selected ? Theme.on-accent : Theme.text;
+        font-size: Theme.t-body;
+        font-weight: 500;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: list-item;
+        accessible-checkable: true;
+        accessible-checked: root.selected;
+        accessible-label: root.label;
+        clicked => {
+            Nav.open = false;
+            Nav.item-selected(root.route);
+        }
+    }
+}
+
+/// The rail: the brand line + the six destination rows (one per main
+/// screen — PLAN §7.2). `selected-route` mirrors the router (app.slint binds
+/// it to `Router.route`), so the row whose destination is shown carries the
+/// accent fill; the Settings row stays lit on the settings pages too
+/// (discriminants 16..=19 — src/vm/router.rs).
+export component NavRail inherits Rectangle {
+    /// The current `Screen` discriminant (app.slint binds it to
+    /// `Router.route`); -1 = nothing lit (e.g. before first sync).
+    in property<int> selected-route: -1;
+    // The rail width: "Address book" at t-body + s4 margins fits in
+    // Theme.s8 * 3 (144 px); app.slint offsets the screens by it.
+    width: Theme.s8 * 3;
+    background: Theme.surface;
+
+    // The 1 px right edge separates the rail from the screen (every card's
+    // hairline — the kit components draw the same).
+    edge := Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        cross-axis-alignment: stretch;
+        padding: Theme.s3;
+        spacing: Theme.s1;
+
+        brand-t := Text {
+            accessible-role: none;
+            text: "Raptor Lite";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            font-weight: 400;
+        }
+
+        nav-home := NavRow {
+            label: "Home";
+            route: 5; // Screen::Home
+            selected: root.selected-route == 5;
+        }
+
+        nav-activity := NavRow {
+            label: "Activity";
+            route: 6; // Screen::Activity
+            selected: root.selected-route == 6;
+        }
+
+        nav-assets := NavRow {
+            label: "Assets";
+            route: 12; // Screen::Assets
+            selected: root.selected-route == 12;
+        }
+
+        nav-futures := NavRow {
+            label: "Futures";
+            route: 8; // Screen::Futures
+            selected: root.selected-route == 8;
+        }
+
+        nav-address-book := NavRow {
+            label: "Address book";
+            route: 15; // Screen::AddressBook
+            selected: root.selected-route == 15;
+        }
+
+        nav-settings := NavRow {
+            label: "Settings";
+            route: 16; // Screen::Settings
+            // The settings pages (Network 17, Security 18, About 19) keep
+            // the Settings row lit.
+            selected: root.selected-route >= 16 && root.selected-route <= 19;
+        }
+    }
+}
+
+/// The narrow-window top bar's menu button (P5-FX-002a item 2): a hamburger
+/// (three bars — the Inter TTF ships no glyph) that toggles `Nav.open`,
+/// overlaying the same six-row list the rail shows at 720 px and up.
+export component KitMenuButton inherits FocusScope {
+    in property<bool> disabled: false;
+    callback clicked;
+
+    width: Theme.s6;
+    height: Theme.s6;
+    enabled: !root.disabled;
+
+    key-pressed(event) => {
+        if (root.disabled) {
+            return reject;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        background: touch.pressed ? Theme.surface : transparent;
+        border-color: touch.pressed ? transparent : Theme.border;
+        border-width: Theme.s1 / 2;
+    }
+
+    // Three bars centred: total width Theme.s5 (24 px), 2 px thick (s1/2),
+    // Theme.s2 from top and bottom edges.
+    bar-top := Rectangle {
+        x: (root.width - Theme.s5) / 2;
+        y: Theme.s2;
+        width: Theme.s5;
+        height: Theme.s1 / 2;
+        background: root.disabled ? Theme.muted : Theme.text;
+    }
+    bar-mid := Rectangle {
+        x: bar-top.x;
+        y: (root.height - self.height) / 2;
+        width: Theme.s5;
+        height: Theme.s1 / 2;
+        background: root.disabled ? Theme.muted : Theme.text;
+    }
+    bar-bot := Rectangle {
+        x: bar-top.x;
+        y: root.height - Theme.s2 - Theme.s1 / 2;
+        width: Theme.s5;
+        height: Theme.s1 / 2;
+        background: root.disabled ? Theme.muted : Theme.text;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: button;
+        accessible-label: "Menu";
+        accessible-enabled: !root.disabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

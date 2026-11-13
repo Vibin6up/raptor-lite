@@ -1480,4 +1480,43 @@ fee-row := KitChipRow {
 
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029.*
+## Pattern 28 — the nav rail: one component, in-flow column and narrow-window panel
+
+Use for the six main destinations (Home, Activity, Assets, Futures, Address book, Settings and its pages). At window widths of 720 px and up it renders as a fixed left column and the screens are offset by its width; below that, the top bar's menu button opens the same rail as an overlay panel above a scrim. It is NOT shown on onboarding, the lock screen or the review sheets — `app.slint`'s `rail-screen` route list decides (routes 5, 6, 8, 12, 15 and 16..=19); the component file only draws what it is told.
+
+**The parts** (`ui/components/nav-rail.slint`, exported from `kit.slint`; the VM reaches the `Nav` global through `hosts.slint`, which re-exports it — build.rs compiles hosts.slint last, so its exports define the generated module):
+
+- `Nav` global — the shared state: `in-out open` (the narrow panel; display state — a pick or a scrim tap closes it right away), `callback item-selected(route: int)` (the `Screen` discriminant from `src/vm/router.rs`). The selection highlight is NOT a property here: `NavRail.selected-route` is a plain `in` input that app.slint binds to `Router.route`, so the lit row always follows the router with no view-model mirror — and the shot scenes (which set `Router.route` but run no view-models) show it too. The row whose destination is shown carries the accent fill; the settings pages 17..=19 keep the Settings row lit.
+- `NavRow inherits FocusScope` — one destination: a 40 px row (s6+s2), the KitListRow selection look (accent fill + on-accent label) when `selected`, the label `Text` at `accessible-role: none` and the TouchArea carrying `accessible-role: list-item`, `accessible-checkable/checked` and `accessible-label: label`. Space/Return fire the pick while the row holds focus (the button.slint key-pressed pattern); click and key both close the panel first (`Nav.open = false`) then fire.
+- `NavRail inherits Rectangle` — the width s8*3 (144 px — the widest label, "Address book", fits at t-body + s4 margins), surface background, 1 px right hairline, the brand line + the six rows (discriminants Home 5 / Activity 6 / Assets 12 / Futures 8 / Address book 15 / Settings 16).
+- `KitMenuButton` — 32×32, three bars, a TouchArea (role button, label "Menu"); it sits in app.slint's top bar below the breakpoint and toggles `Nav.open`.
+
+```
+// app.slint — owns the breakpoint (theme.slint has no width tokens):
+in property<length> rail-min-width: 720px;
+in property<bool> rail-screen:
+    Router.route == 5 || Router.route == 6 || Router.route == 8 ||
+    Router.route == 12 || Router.route == 15 ||
+    (Router.route >= 16 && Router.route <= 19);
+in property<bool> rail-shown: root.rail-screen && self.width >= root.rail-min-width;
+in property<length> rail-w: root.rail-shown ? Theme.s8 * 3 : 0px;
+in property<length> topbar-h: (root.rail-screen && !root.rail-shown) ? Theme.s8 : 0px;
+
+// Every screen (all 21) gets the same four lines:
+home-screen := HomeScreen { visible: Router.route == 5; x: root.rail-w; y: root.topbar-h;
+                            width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+
+// The top bar renders only below the breakpoint; the scrim and the rail
+// instance are declared LAST in the FocusScope, so the open panel covers it.
+```
+
+**Pitfalls:**
+- A rail pick is a **stack reset, not a push**: the VM's `nav_to` goes through `RouterVm::reset_to_home_then`, so the stack becomes `[Home]` or `[Home, X]` and Escape always returns Home (PLAN §7.2). A rail pick must never call `navigate` (which pushes) — then Escape would pop to whatever deeper screen the user came from.
+- The screens live inside `scope := FocusScope`, so a binding in a screen declaration reads the App's properties with `root.` — `parent.` resolves to the FocusScope, which has no `rail-w` (a "no such property" compile error is usually exactly this mix-up).
+- The panel and the in-flow rail are ONE `NavRail` instance (declared once, drawn last; `visible: rail-screen && (rail-shown || Nav.open)`). Two instances would double the accessible rows.
+
+*Driven by: `crates/rl-gui/tests/ui_nav.rs` — six node-less tests through accessible clicks and window key events only (no `vm.navigate`): from Home every main screen is reachable and Escape returns; a rail pick never leaves a deeper stack; Home's "See all" opens Activity; the welcome screen opens Create/Restore/Import; the Settings root links to Network/Security/About; at 480×360 the menu button opens the same list (a pick closes the panel, the scrim closes it too).*
+
+---
+
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a.*

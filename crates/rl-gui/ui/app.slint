@@ -13,7 +13,11 @@ import { Theme } from "theme.slint"; // bindings reach the tokens by name…
 export { Theme } from "theme.slint"; // …and business logic gets it: app.global::<Theme>()
 export { SendForm } from "screens/send.slint"; // the VM reaches it: app.global::<SendForm>()
 export { SendReview } from "screens/send-review.slint"; // the VM reaches it: app.global::<SendReview>()
-import { KitToast } from "components/kit.slint";
+import { KitToast, NavRail, KitMenuButton } from "components/kit.slint";
+import { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the rail/menu state
+export { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the VM reaches it
+import { OnboardingWelcomeScreen } from "screens/onboarding-welcome.slint"; // P5-FX-002a
+export { OnboardingWelcome } from "screens/onboarding-welcome.slint"; // the VM reaches it (P5-FX-002a)
 import { Palette } from "std-widgets.slint";
 import { LockScreen } from "screens/lock.slint";
 export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
@@ -90,6 +94,28 @@ export component App inherits Window {
     // the VM points (`focus-lock-field()`).
     forward-focus: scope;
 
+    // The desktop rail breakpoint (P5-FX-002a item 2): at 720 px and up the
+    // left rail sits in-flow on the main screens; below, the top bar's menu
+    // button opens the same list as an overlay. theme.slint carries no width
+    // breakpoint tokens, so the breakpoint is declared ONCE here (PLAN §7:
+    // no literal sizes scattered across the screens).
+    in property<length> rail-min-width: 720px;
+    // The rail's six main screens + the settings pages (they are the
+    // Settings root's links, item 4): the lock screen, onboarding, Send /
+    // Receive / Tx / Asset detail and the review sheets keep the chrome off
+    // (task screens — the rail must not be shown there).
+    in property<bool> rail-screen:
+        Router.route == 5 || Router.route == 6 || Router.route == 8 ||
+        Router.route == 12 || Router.route == 15 ||
+        (Router.route >= 16 && Router.route <= 19);
+    // The rail in-flow: a rail screen at/above the breakpoint.
+    in property<bool> rail-shown: root.rail-screen && self.width >= root.rail-min-width;
+    // The screen area's left offset (the in-flow rail) …
+    in property<length> rail-w: root.rail-shown ? Theme.s8 * 3 : 0px;
+    // … and its top offset (the narrow-window top bar with the menu button:
+    // 32 + 2×8 = 48 px = Theme.s8).
+    in property<length> topbar-h: (root.rail-screen && !root.rail-shown) ? Theme.s8 : 0px;
+
     // Test mirrors (PLAN §7): read the app state through out properties.
     out property<int> route-mirror: Router.route;
     out property<bool> can-go-back-mirror: Router.can-go-back;
@@ -126,26 +152,90 @@ export component App inherits Window {
             activated => { Router.escape(); }
         }
 
-        lock-screen := LockScreen { visible: Router.route == 0; width: parent.width; height: parent.height; }
-        onboarding-create-screen := OnboardingCreateScreen { visible: Router.route == 1; width: parent.width; height: parent.height; }
-        onboarding-restore-screen := OnboardingRestoreScreen { visible: Router.route == 2; width: parent.width; height: parent.height; }
-        onboarding-import-screen := OnboardingImportScreen { visible: Router.route == 3; width: parent.width; height: parent.height; }
-        onboarding-services-screen := OnboardingServicesScreen { visible: Router.route == 4; width: parent.width; height: parent.height; }
-        home-screen := HomeScreen { visible: Router.route == 5; width: parent.width; height: parent.height; }
-        activity-screen := ActivityScreen { visible: Router.route == 6; width: parent.width; height: parent.height; }
-        tx-detail-screen := TxDetailScreen { visible: Router.route == 7; width: parent.width; height: parent.height; }
-        futures-screen := FuturesScreen { visible: Router.route == 8; width: parent.width; height: parent.height; }
-        send-screen := SendScreen { visible: Router.route == 9; width: parent.width; height: parent.height; }
-        send-review-screen := SendReviewScreen { visible: Router.route == 10; width: parent.width; height: parent.height; }
-        send-review-future-screen := SendReviewFutureScreen { visible: Router.route == 11; width: parent.width; height: parent.height; }
-        assets-screen := AssetsScreen { visible: Router.route == 12; width: parent.width; height: parent.height; }
-        asset-detail-screen := AssetDetailScreen { visible: Router.route == 13; width: parent.width; height: parent.height; }
-        receive-screen := ReceiveScreen { visible: Router.route == 14; width: parent.width; height: parent.height; }
-        address-book-screen := AddressBookScreen { visible: Router.route == 15; width: parent.width; height: parent.height; }
-        settings-screen := SettingsScreen { visible: Router.route == 16; width: parent.width; height: parent.height; }
-        settings-network-screen := SettingsNetworkScreen { visible: Router.route == 17; width: parent.width; height: parent.height; }
-        settings-security-screen := SettingsSecurityScreen { visible: Router.route == 18; width: parent.width; height: parent.height; }
-        about-screen := AboutScreen { visible: Router.route == 19; width: parent.width; height: parent.height; }
+        lock-screen := LockScreen { visible: Router.route == 0; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        onboarding-create-screen := OnboardingCreateScreen { visible: Router.route == 1; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        onboarding-restore-screen := OnboardingRestoreScreen { visible: Router.route == 2; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        onboarding-import-screen := OnboardingImportScreen { visible: Router.route == 3; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        onboarding-services-screen := OnboardingServicesScreen { visible: Router.route == 4; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        home-screen := HomeScreen { visible: Router.route == 5; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        activity-screen := ActivityScreen { visible: Router.route == 6; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        tx-detail-screen := TxDetailScreen { visible: Router.route == 7; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        futures-screen := FuturesScreen { visible: Router.route == 8; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        send-screen := SendScreen { visible: Router.route == 9; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        send-review-screen := SendReviewScreen { visible: Router.route == 10; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        send-review-future-screen := SendReviewFutureScreen { visible: Router.route == 11; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        assets-screen := AssetsScreen { visible: Router.route == 12; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        asset-detail-screen := AssetDetailScreen { visible: Router.route == 13; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        receive-screen := ReceiveScreen { visible: Router.route == 14; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        address-book-screen := AddressBookScreen { visible: Router.route == 15; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        settings-screen := SettingsScreen { visible: Router.route == 16; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        settings-network-screen := SettingsNetworkScreen { visible: Router.route == 17; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        settings-security-screen := SettingsSecurityScreen { visible: Router.route == 18; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        about-screen := AboutScreen { visible: Router.route == 19; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        onboarding-welcome-screen := OnboardingWelcomeScreen { visible: Router.route == 20; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+
+        // The narrow-window top bar (below the rail breakpoint): the menu
+        // button opens the rail's six-row list as an overlay panel (item 2).
+        topbar := Rectangle {
+            visible: root.rail-screen && !root.rail-shown;
+            x: root.rail-w;
+            y: 0;
+            width: parent.width - root.rail-w;
+            height: root.topbar-h;
+            background: Theme.bg;
+
+            bottom-line := Rectangle {
+                x: 0;
+                y: parent.height - 1px;
+                width: 100%;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            menu-btn := KitMenuButton {
+                x: Theme.s2;
+                y: (parent.height - self.height) / 2;
+                clicked => {
+                    Nav.open = !Nav.open;
+                }
+            }
+        }
+
+        // The overlay scrim: behind the open panel, a tap closes it (the
+        // panel itself is declared after the scrim, so it sits above).
+        scrim := Rectangle {
+            visible: root.rail-screen && !root.rail-shown && Nav.open;
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            background: Theme.bg;
+            opacity: 0.6;
+
+            scrim-touch := TouchArea {
+                width: parent.width;
+                height: parent.height;
+                accessible-role: button;
+                accessible-label: "Close menu";
+                clicked => {
+                    Nav.open = false;
+                }
+            }
+        }
+
+        // The rail: in-flow at/above the breakpoint, an overlay panel below
+        // (opened by the menu button). One instance serves both shapes
+        // (nav-rail.slint); it is drawn last in the scope, so the panel
+        // covers the scrim.
+        rail := NavRail {
+            visible: root.rail-screen && (root.rail-shown || Nav.open);
+            // The lit row follows the router (the settings pages keep the
+            // Settings row lit — nav-rail.slint maps 16..=19 onto it).
+            selected-route: Router.route;
+            x: 0;
+            y: 0;
+            height: parent.height;
+        }
     }
 
     // The toast overlay floats above the screens (the kit chip is centred and
