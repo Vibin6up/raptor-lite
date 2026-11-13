@@ -1,0 +1,11 @@
+# P5-FX-027 — xtask G1: a skipped live test in the tests step fails the gate (Fable 027)
+# Fable 027: with --test-threads=1 --nocapture a println! skip marker lands on
+# the line right after libtest's `test <name> ... ` serial prefix, and an
+# eprintln! marker was caught only when its stderr chunk happened to start a
+# line in the old single merged stdout+stderr buffer. Fix: count a marker at a
+# line start OR right after the serial prefix, and capture stdout/stderr in
+# separate (non-interleaved) buffers and scan both. The marker string, G0's
+# allow-a-skip behaviour, and every other gate step are unchanged.
+xtask/src/gate.rs
+xtask/tests/gate_enforcement.rs
+.cards/P5-FX-027.*
