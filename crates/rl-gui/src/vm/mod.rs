@@ -1561,22 +1561,7 @@ impl AppVm {
                     }
                     self.sync_settings();
                 }
-                VmResult::NetworkRestart(res) => {
-                    // The network save's restart landed (P5-B3-1 decision 1):
-                    // `Ok` keeps "Reconnecting…" up (the next `Sync` flush
-                    // clears it); `Err` drops it and toasts.
-                    self.settings.apply_restart_result(&res);
-                    if let Err(e) = &res {
-                        self.push_toast(Toast {
-                            kind: ToastKind::Error,
-                            message: format!("reconnect failed: {e}"),
-                            sticky: false,
-                        });
-                    }
-                    if self.route() == Screen::SettingsNetwork {
-                        self.sync_network();
-                    }
-                }
+                VmResult::NetworkRestart(res) => self.on_network_restart_result(res),
                 VmResult::Receive(res) => {
                     self.apply_receive(res);
                 }
@@ -2574,17 +2559,48 @@ impl AppVm {
         };
         self.sync_network();
         let Some(h) = self.handle.clone() else {
-            // Node-less UI tests: there is no core to restart — the VM keeps
-            // the config recorded (the test seam asserts on it) and
-            // "Reconnecting…" up; a `Sync`-carrying flush clears it (the
-            // next `Sync` event, or the restart hook's snapshot flush),
-            // exactly as the real restart does (Fable 043/003).
+            // Node-less UI tests: there is no core to restart — the VM
+            // keeps the config recorded (the test seam asserts on it) and
+            // "Reconnecting…" up; the file stays STAGED (Fable 005 item 3:
+            // gui.toml is written only when a restart SUCCEEDS — the tests
+            // model that with `on_network_restart_result(Ok(()))`). A
+            // `Sync`-carrying flush clears "Reconnecting…" (the next `Sync`
+            // event, or the restart hook's snapshot flush), exactly as the
+            // real restart does (Fable 043/003).
             return;
         };
         let tx = self.results_tx.clone();
         h.restart(cfg, move |res| {
             let _ = tx.send(VmResult::NetworkRestart(res));
         });
+    }
+
+    /// The network save's restart landed (P5-B3-1 decision 1 — the
+    /// `NetworkRestart` arm of the result loop): `Ok` keeps "Reconnecting…"
+    /// up — the next `Sync` flush clears it — and persists the staged
+    /// `gui.toml` values (Fable 005 item 3: a FAILED restart leaves the
+    /// file untouched, so a mistyped value can never block the next start);
+    /// `Err` drops it and toasts. Also the node-less test seam
+    /// (tests/ui_settings.rs drives the result directly).
+    pub fn on_network_restart_result(&mut self, res: Result<(), CoreError>) {
+        let persist_err = self.settings.apply_restart_result(&res);
+        if let Err(e) = &res {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: format!("reconnect failed: {e}"),
+                sticky: false,
+            });
+        }
+        if let Some(e) = persist_err {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        if self.route() == Screen::SettingsNetwork {
+            self.sync_network();
+        }
     }
 
     /// The `CoreConfig` the last network save handed to `CoreHandle::restart`

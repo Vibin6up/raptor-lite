@@ -600,7 +600,9 @@ day the network resumes signing.
   (invalid PoW in tip window, invalid PMT, bad signatures, malformed messages).
 - Stall detection: a peer that hasn't advanced a requested range in 10 s loses the range to another peer.
 - SOCKS5: all P2P, Electrum and services traffic goes through the proxy when set; DNS is resolved through
-  the proxy (no local DNS leaks).
+  the proxy (no local DNS leaks). `socks5h://` is an alias of `socks5://` (P2P targets already go as
+  names, so both resolve through the proxy); one validator (`rl_core::validate_socks5_url`) covers the
+  config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4).
 
 ### 5.4 Header sync
 

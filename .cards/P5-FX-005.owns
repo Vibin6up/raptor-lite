@@ -1,0 +1,29 @@
+# P5-FX-005 — rl-gui + rl-core: a failed restart keeps the old Core; one
+# SOCKS5 validator (Fable 005, D4)
+#
+# vm/mod.rs is beyond the body's own list (two lines: the node-less save
+# branch comment + the `on_network_restart_result` seam the `NetworkRestart`
+# arm now delegates to — item 3's "write only after the restart succeeded"
+# needs a result door the tests can drive). hosts.slint gains ONE export
+# line for the new start-failure window (item 4); PLAN §5.3's SOCKS5 line
+# updates with D4.
+.cards/P5-FX-005.*
+crates/rl-core/src/driver.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/live.rs
+crates/rl-core/tests/driver.rs
+crates/rl-core/tests/restart_regtest.rs
+crates/rl-electrum/src/endpoint.rs
+crates/rl-electrum/tests/electrum_client.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/tests/core_handle.rs
+crates/rl-gui/tests/ui_settings.rs
+crates/rl-gui/tests/ui_start_error.rs
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/start-error.slint
+docs/PLAN.md
+RETRY-NOTES-p5-fx-restart.md

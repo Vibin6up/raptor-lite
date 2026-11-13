@@ -67,24 +67,21 @@ pub fn electrum_server_is_valid(entry: &str) -> bool {
 
 /// Validate a SOCKS5 proxy URL (decision 1; covers every connection — the
 /// services traffic honours it from P4F-8, the P2P side from P4F-12):
-/// `socks5://host:port` or `socks5h://host:port`, port in 1..=65535. An
-/// EMPTY string is valid too (it disables the proxy — the field's
-/// "leave empty" placeholder).
+/// Validate a SOCKS5 proxy URL (Fable 005, Michael's D4): ONE validator —
+/// the GUI delegates to `rl_core::validate_socks5_url`, the very check
+/// Core's parser applies before a restart: `socks5://host:port` and
+/// `socks5h://host:port` (an alias of `socks5://`) both mean the proxy
+/// resolves names, port in 1..=65535. An EMPTY string is valid too (it
+/// disables the proxy — the field's "leave empty" placeholder).
 #[must_use]
 pub fn socks5_is_valid(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let rest = trimmed
-        .strip_prefix("socks5://")
-        .or_else(|| trimmed.strip_prefix("socks5h://"));
-    matches!(rest, Some(r) if host_port_is_valid(r))
+    trimmed.is_empty() || rl_core::validate_socks5_url(trimmed).is_ok()
 }
 
 /// `host:port` with a non-empty host (no spaces/colons/slashes) and a
-/// numeric port in 1..=65535 (shared by [`socks5_is_valid`] and
-/// [`electrum_server_is_valid`]).
+/// numeric port in 1..=65535 — the Electrum entry check (the SOCKS5 entry
+/// goes through `rl_core::validate_socks5_url` — Fable 005).
 fn host_port_is_valid(s: &str) -> bool {
     let (host, port) = match s.rsplit_once(':') {
         Some((h, p)) => (h, p),
@@ -500,10 +497,14 @@ impl SettingsVm {
     }
 
     /// Save the network section (decision 1): validate the SOCKS5 entry
-    /// and every Electrum server, write `gui.toml`, build the new
-    /// `CoreConfig` and record it. The caller then runs
-    /// `CoreHandle::restart` with the returned config; "Reconnecting…"
-    /// is set here and cleared by the next `Sync` flush.
+    /// and every Electrum server, stage the new values on the `GuiConfig`
+    /// and build the new `CoreConfig`. Fable 005 (item 3): `gui.toml` is
+    /// NOT written here — it is persisted only when the restart SUCCEEDS
+    /// ([`Self::apply_restart_result`]), so a failed restart leaves the
+    /// file untouched and a mistyped value can never block the next start.
+    /// The caller then runs `CoreHandle::restart` with the returned
+    /// config; "Reconnecting…" is set here and cleared by the next `Sync`
+    /// flush.
     pub fn save_network(&mut self) -> Result<CoreConfig, SettingsSaveError> {
         if !socks5_is_valid(&self.socks5_input) {
             return Err(SettingsSaveError::Invalid(format!(
@@ -532,20 +533,43 @@ impl SettingsVm {
         gui.socks5 = socks5;
         gui.electrum_enabled = self.electrum_enabled;
         gui.electrum_servers = servers;
-        gui.save()?;
+        // Fable 005: staged only — `apply_restart_result` persists these
+        // once the restart lands (a failed restart leaves gui.toml
+        // untouched).
         let cfg = gui.to_core_config();
         self.restart_config = Some(cfg.clone());
         self.restarting = true;
         Ok(cfg)
     }
 
-    /// The `CoreHandle::restart` result landed (decision 1): `Ok` keeps
-    /// "Reconnecting…" up (the next `Sync` event clears it); `Err` drops
-    /// it (the toast carries the message).
-    pub fn apply_restart_result(&mut self, res: &Result<(), CoreError>) {
-        if res.is_err() {
-            self.restarting = false;
+    /// The `CoreHandle::restart` result landed (decision 1): `Ok`
+    /// PERSISTS the network values staged by [`Self::save_network`] to
+    /// `gui.toml` NOW (Fable 005 item 3 — a failed restart leaves the file
+    /// untouched) and keeps "Reconnecting…" up (the next `Sync` event
+    /// clears it); `Err` drops it (the toast carries the message). A
+    /// persist failure comes back so the caller can toast it.
+    pub fn apply_restart_result(
+        &mut self,
+        res: &Result<(), CoreError>,
+    ) -> Option<SettingsSaveError> {
+        match res {
+            Ok(()) => self.commit_network_save().err(),
+            Err(_) => {
+                self.restarting = false;
+                None
+            }
         }
+    }
+
+    /// Persist the network values staged by [`Self::save_network`] to
+    /// `gui.toml` (Fable 005 item 3): the real app calls it only from
+    /// [`Self::apply_restart_result`] on a successful restart; a save that
+    /// never restarts (validation refusal) never reaches it.
+    pub fn commit_network_save(&mut self) -> Result<(), SettingsSaveError> {
+        let Some(gui) = self.gui.as_ref() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        gui.save().map_err(Into::into)
     }
 
     /// No wallet to restart (node-less): drop "Reconnecting…" without a
@@ -783,7 +807,16 @@ mod tests {
         assert!(!socks5_is_valid("socks5://host:99999"), "port > 65535");
         assert!(!socks5_is_valid("socks5://host:abc"), "non-numeric port");
         assert!(!socks5_is_valid("http://host:9050"), "wrong scheme");
-        assert!(!socks5_is_valid("socks5://ho st:9050"), "space in host");
+        // P5-FX-005 (D4): the field delegates to `rl_core::validate_socks5_url`
+        // — the SAME parser Core applies at start — so a host with a SPACE
+        // passes the field (the parser checks non-empty host + port only) and
+        // is refused later, at name resolution (fail-closed; a failed restart
+        // keeps the running session, Fable 005 item 1). The pre-D4 field-level
+        // copy refused spaces here; that copy no longer exists.
+        assert!(
+            socks5_is_valid("socks5://ho st:9050"),
+            "space in host: parses here, fails at resolution"
+        );
     }
 
     #[test]
@@ -902,11 +935,13 @@ mod tests {
         );
         assert_eq!(cfg.peer_limit, 8, "the rest of the config is untouched");
         assert!(!cfg.paranoid, "paranoid stays off (not a GUI setting)");
-        // The file round trips.
-        let reloaded = GuiConfig::load(&dir).expect("reload");
-        assert_eq!(reloaded.socks5.as_deref(), Some("socks5://proxy:1080"));
-        assert!(reloaded.electrum_enabled);
-        assert_eq!(reloaded.electrum_servers.len(), 2);
+        // Fable 005 (item 3): while the restart is pending `gui.toml` is
+        // UNTOUCHED — the staged values are persisted only when the result
+        // is `Ok` (below), so a failed restart can never leave a file that
+        // blocks the next start.
+        let held = GuiConfig::load(&dir).expect("held read");
+        assert_eq!(held.socks5.as_deref(), None, "no write while pending");
+        assert!(!held.electrum_enabled, "no write while pending");
         // The recorded config is the same one (CoreConfig has no
         // PartialEq — compare field by field).
         let rec = vm.restart_config().expect("recorded");
@@ -918,9 +953,14 @@ mod tests {
         assert_eq!(rec.electrum_servers, cfg.electrum_servers);
         assert_eq!(rec.paranoid, cfg.paranoid);
         // An error result drops "Reconnecting…"; an Ok keeps it (the Sync
-        // event clears it).
+        // event clears it) AND persists the staged values (Fable 005, item
+        // 3) — the file round trips only NOW.
         vm.apply_restart_result(&Ok(()));
         assert!(vm.restarting());
+        let reloaded = GuiConfig::load(&dir).expect("reload");
+        assert_eq!(reloaded.socks5.as_deref(), Some("socks5://proxy:1080"));
+        assert!(reloaded.electrum_enabled);
+        assert_eq!(reloaded.electrum_servers.len(), 2);
         vm.apply_flush(&UiFlush {
             sync: Some(rl_core::api::SyncProgress {
                 phase: rl_core::api::SyncPhase::Headers,
@@ -1218,5 +1258,36 @@ mod tests {
         assert_eq!(vm.auto_lock_text(), "15", "the field reverts");
         assert_eq!(vm.auto_lock_error(), "");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fable 005 (D4): one validator — every string the GUI accepts,
+    /// Core's parser accepts too (one table, both schemes), and the shared
+    /// refusals line up (the GUI must never accept what Core would refuse
+    /// at the restart pre-check).
+    #[test]
+    fn gui_and_core_socks5_validation_agree() {
+        let accepted = [
+            "socks5://127.0.0.1:9050",
+            "socks5://tor:9050",
+            "socks5h://127.0.0.1:9050",
+            "socks5h://proxy.example:1080",
+            "socks5://127.0.0.1:1",
+            "socks5://127.0.0.1:65535",
+        ];
+        for s in accepted {
+            assert!(super::socks5_is_valid(s), "the GUI accepts {s}");
+            assert!(rl_core::validate_socks5_url(s).is_ok(), "Core accepts {s}");
+        }
+        let refused = [
+            "socks5://127.0.0.1",
+            "socks5://127.0.0.1:0",
+            "socks5://127.0.0.1:99999",
+            "socks5://:9050",
+            "socks://127.0.0.1:9050",
+        ];
+        for s in refused {
+            assert!(!super::socks5_is_valid(s), "the GUI refuses {s}");
+            assert!(rl_core::validate_socks5_url(s).is_err(), "Core refuses {s}");
+        }
     }
 }
