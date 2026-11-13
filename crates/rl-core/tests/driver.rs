@@ -26,7 +26,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rl_core::driver::{LiveDriver, PEER_LIMIT, broadcaster_endpoints, load_address_book};
+use rl_core::driver::{
+    LiveDriver, PEER_LIMIT, RestartError, broadcaster_endpoints, load_address_book,
+};
 use rl_core::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
 use rl_core::{
     Chain, Endpoint, PeerRecord,
@@ -361,7 +363,7 @@ fn live_driver_scripted_lifecycle() {
     // ---- 3) restart: stop (bounded joins + shutdown) + fresh start
     // with the ORIGINAL connect list.
     let (core2, driver2) = driver
-        .restart(core, cfg(&dir))
+        .restart(core, cfg(&dir), None)
         .expect("restart re-opens the core");
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
@@ -1142,4 +1144,50 @@ fn a_wall_clock_jump_resets_the_steady_finality_backoff() {
         "stop took {:?} (the 5 s bound holds mid backoff wait)",
         t0.elapsed()
     );
+}
+
+/// P5-FX-005 (contract change): a restart whose new config the parser
+/// refuses (the `socks5` URL has no host:port — refused BEFORE any
+/// teardown, no DNS involved) must NOT cost the running Core: it
+/// returns [`RestartError::Kept`] with the still-running old pair, the
+/// old `Core` still answers `snapshot()`, and the pair restarts again
+/// with a good config — the session never died.
+#[test]
+fn restart_with_unparseable_proxy_keeps_the_running_core() {
+    let dir = data_dir();
+    // A running Core (fake side + fake broadcaster; nothing is dialed).
+    let (core, driver) =
+        LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    let side = FakeSide::new(0, Duration::from_millis(100));
+    set_spv_side(Arc::new(side)).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+    let snap0 = core.snapshot();
+
+    // The unparseable proxy: `socks5://not-a-proxy` has no `host:port`.
+    let mut bad = cfg(&dir);
+    bad.socks5 = Some("socks5://not-a-proxy".into());
+    match driver.restart(core, bad, None) {
+        Err(RestartError::Kept { pair, error }) => {
+            assert!(
+                error.to_string().contains("not host:port"),
+                "the Kept error carries the parse refusal: {error}"
+            );
+            let (core, driver) = pair; // the old pair — still running
+            // The old Core still answers (same runtime, same slot).
+            let snap1 = core.snapshot();
+            assert_eq!(
+                snap1.sync.phase, snap0.sync.phase,
+                "the old Core is untouched: {snap0:?} vs {snap1:?}"
+            );
+            // And the session survives: the kept pair restarts with a
+            // good config (a dead session would fail at the take).
+            let (core2, driver2) = driver
+                .restart(core, cfg(&dir), None)
+                .expect("the kept pair restarts with a good config");
+            driver2.stop(core2);
+        }
+        Err(other) => panic!("an unparseable proxy must Kept the pair, got: {other:?}"),
+        Ok(_) => panic!("an unparseable proxy must fail the restart"),
+    }
 }

@@ -368,3 +368,51 @@ fn pump_follows_a_restart() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P5-FX-005 (Fable 005 item 1): a restart with an UNPARSEABLE proxy must
+/// not cost the running Core — the transactional contract: the refusal
+/// happens BEFORE the teardown, the `Err` reports it, and `snapshot()`
+/// still answers from the OLD Core (the session never died).
+#[test]
+fn restart_with_unparseable_proxy_keeps_the_old_core() {
+    let _guard = core_lock();
+    let dir = temp_dir("restart-kept");
+    let cfg = regtest_cfg(dir.clone());
+    let (core, driver) =
+        LiveDriver::start(cfg.clone(), Some(vec![("127.0.0.1".to_string(), 18445)]))
+            .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    // The fallback (what a post-teardown failure would restart on).
+    handle.note_config(cfg.clone());
+
+    // The bad config: no host:port — the parser refuses it before any
+    // teardown (no DNS, no dial).
+    let mut bad = cfg.clone();
+    bad.socks5 = Some("socks5://not-a-proxy".into());
+    let (tx, rx) = mpsc::channel();
+    handle.restart(bad, move |res| {
+        let _ = tx.send(res);
+    });
+    let Err(e) = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the restart result arrives")
+    else {
+        panic!("the unparseable proxy must fail the restart");
+    };
+    assert!(
+        e.to_string().contains("not host:port"),
+        "the refusal carries the parse error: {e}"
+    );
+
+    // The old Core still answers through the door.
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let Ok(Ok(snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the old Core must still answer snapshot()");
+    };
+    assert_eq!(snap.sync.phase, SyncPhase::Idle);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

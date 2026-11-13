@@ -308,7 +308,7 @@ fn restart_cores_sync_and_scan() {
     // ---- Core #2: restart onto dir B, sync. ----
     let dir_b = fresh_dir("b");
     let (core, drv) = drv
-        .restart(core, cfg(&dir_b))
+        .restart(core, cfg(&dir_b), None)
         .unwrap_or_else(|e| panic!("core 2 (B): restart: {e}"));
     drv.spawn_startup();
     drv.spawn_pump(Duration::from_secs(5));
@@ -320,7 +320,7 @@ fn restart_cores_sync_and_scan() {
     // funded from the faucet, and must be scanned + credited. ----
     let dir_c = fresh_dir("c");
     let (core, drv) = drv
-        .restart(core, cfg(&dir_c))
+        .restart(core, cfg(&dir_c), None)
         .unwrap_or_else(|e| panic!("core 3 (C): restart: {e}"));
     drv.spawn_startup();
     drv.spawn_pump(Duration::from_secs(5));
@@ -349,7 +349,7 @@ fn restart_cores_sync_and_scan() {
     // repeat the wallet/fund/scan assertions. ----
     let dir_d = fresh_dir("d");
     let (core, drv) = drv
-        .restart(core, cfg(&dir_d))
+        .restart(core, cfg(&dir_d), None)
         .unwrap_or_else(|e| panic!("core 4 (D): restart: {e}"));
     drv.spawn_startup();
     drv.spawn_pump(Duration::from_secs(5));

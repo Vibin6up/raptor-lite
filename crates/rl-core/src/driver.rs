@@ -444,6 +444,88 @@ pub struct LiveDriver {
     pump: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// A failed [`LiveDriver::restart`] (P5-FX-005) — and what, if
+/// anything, the caller can put back into its slots.
+///
+/// `Debug` is manual (NOT derived): the surviving pairs carry a live
+/// `Core` (runtime + services) that is not `Debug`; the variant and its
+/// errors are all the debug output carries anyway.
+pub enum RestartError {
+    /// The new config was rejected BEFORE the old Core was stopped
+    /// (the `socks5` URL does not parse, or the proxy host does not
+    /// resolve — fail closed, P4F-12). `pair` is the still-running old
+    /// `(Core, LiveDriver)` — the caller puts it straight back where it
+    /// found it; the session is untouched.
+    Kept {
+        /// The still-running old pair.
+        pair: (Core, LiveDriver),
+        /// Why the new config was refused.
+        error: CoreError,
+    },
+    /// The old Core was stopped and the new start failed, but the
+    /// fallback (old) config restarted successfully. `pair` is the
+    /// running pair on the old config; `error` is why the NEW config
+    /// failed — the caller reports it and keeps the old settings in
+    /// force (it must not persist the new ones).
+    Restored {
+        /// The running pair on the fallback config.
+        pair: (Core, LiveDriver),
+        /// Why the new config failed.
+        error: CoreError,
+    },
+    /// The new start failed and the fallback restart failed too (or no
+    /// fallback was given): no pair survives.
+    Lost {
+        /// The new config's start failure.
+        new: CoreError,
+        /// The fallback restart's failure (`None` = no fallback given).
+        old: Option<CoreError>,
+    },
+}
+
+impl std::fmt::Debug for RestartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kept { error, .. } => f
+                .debug_struct("Kept")
+                .field("error", error)
+                .finish_non_exhaustive(),
+            Self::Restored { error, .. } => f
+                .debug_struct("Restored")
+                .field("error", error)
+                .finish_non_exhaustive(),
+            Self::Lost { new, old } => f
+                .debug_struct("Lost")
+                .field("new", new)
+                .field("old", old)
+                .finish(),
+        }
+    }
+}
+
+impl std::fmt::Display for RestartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kept { error, .. } => {
+                write!(f, "restart failed before the old Core was stopped: {error}")
+            }
+            Self::Restored { error, .. } => write!(
+                f,
+                "the restart with the new config failed ({error}); the old config was restarted"
+            ),
+            Self::Lost { new, old } => {
+                write!(f, "the restart lost the old Core: {new}")?;
+                if let Some(old) = old {
+                    write!(f, " (and the fallback restart failed too: {old})")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for RestartError {}
+
 impl LiveDriver {
     /// Start a `Core` (frozen `Core::start`) and wire its live side
     /// (moved from `rl-cli`'s `start_core` by P5-A0-1): the endpoints
@@ -488,6 +570,20 @@ impl LiveDriver {
         };
         let book = load_address_book(&data_dir, chain);
         let endpoints = broadcaster_endpoints(chain, &connect, &book);
+        Self::start_prepared(cfg, connect, proxy, endpoints, clock)
+    }
+
+    /// The shared tail of [`Self::start`] and [`Self::restart`]:
+    /// `Core::start` → the broadcaster (non-empty endpoints only) →
+    /// [`wire_live_side`].
+    fn start_prepared(
+        cfg: CoreConfig,
+        connect: Option<Vec<(String, u16)>>,
+        proxy: Option<std::net::SocketAddr>,
+        endpoints: Vec<(String, u16)>,
+        clock: Arc<dyn RetryClock>,
+    ) -> Result<(Core, LiveDriver), CoreError> {
+        let chain = cfg.network;
         let core = Core::start(cfg)?;
         if !endpoints.is_empty() {
             let broadcaster =
@@ -682,14 +778,77 @@ impl LiveDriver {
         spv_mark_address_used(internal, index)
     }
 
-    /// Restart: stop (the bounded joins of [`Self::stop`]) and shut the
-    /// old core down, then [`Self::start`] with the new config and the
-    /// ORIGINAL `connect` list (the endpoints are re-picked by
-    /// [`broadcaster_endpoints`] + [`load_address_book`]).
-    pub fn restart(self, core: Core, cfg: CoreConfig) -> Result<(Core, LiveDriver), CoreError> {
+    /// Restart — **transactional** (P5-FX-005). First, BEFORE the old
+    /// Core is stopped, everything the new config requires is checked:
+    /// the `socks5` proxy is parsed AND resolved (fail closed, P4F-12)
+    /// and the endpoints are picked ([`broadcaster_endpoints`] +
+    /// [`load_address_book`], the ORIGINAL `connect` list). A failure
+    /// here returns [`RestartError::Kept`] carrying the still-running
+    /// old pair — the caller (the GUI's `CoreHandle`) puts it straight
+    /// back into its slots: a mistyped proxy no longer kills the
+    /// session.
+    ///
+    /// Where a step can only run after the old Core is down —
+    /// `Core::start` and [`wire_live_side`] (the process-wide core slot
+    /// is occupied until the teardown) — a failure restarts the
+    /// `fallback` config (the one the running `Core` started with,
+    /// handed in by the caller) and reports BOTH errors:
+    /// [`RestartError::Restored`] (the recovered pair + why the new
+    /// config failed — the caller reports the error and must NOT
+    /// persist the new settings) or [`RestartError::Lost`] (no pair
+    /// survives — the only path that leaves an app without a `Core`).
+    ///
+    /// Call outside any tokio runtime (as the CLI already called
+    /// `start_core`).
+    // The `Kept`/`Restored` variants carry the still-running pair BY
+    // DESIGN (that IS the contract — the caller puts it back); boxing
+    // it would only obscure the error's payload.
+    #[allow(clippy::result_large_err)]
+    pub fn restart(
+        self,
+        core: Core,
+        cfg: CoreConfig,
+        fallback: Option<&CoreConfig>,
+    ) -> Result<(Core, LiveDriver), RestartError> {
         let connect = self.connect.clone();
+        // The fallback restart (below) needs the connect list again.
+        let fallback_connect = connect.clone();
+        // ── Pre-teardown checks: a bad value must not cost the running Core.
+        let proxy = match &cfg.socks5 {
+            Some(url) => match socks5_addr(url) {
+                Ok(addr) => Some(addr),
+                Err(e) => {
+                    return Err(RestartError::Kept {
+                        pair: (core, self),
+                        error: e,
+                    });
+                }
+            },
+            None => None,
+        };
+        let book = load_address_book(&cfg.data_dir, cfg.network);
+        let endpoints = broadcaster_endpoints(cfg.network, &connect, &book);
+        // ── From here on the old Core goes down; a failure restarts the fallback.
         self.teardown(core);
-        Self::start(cfg, connect)
+        match Self::start_prepared(cfg, connect, proxy, endpoints, Arc::new(RealClock)) {
+            Ok(pair) => Ok(pair),
+            Err(new_error) => match fallback {
+                Some(fallback) => match Self::start(fallback.clone(), fallback_connect) {
+                    Ok(pair) => Err(RestartError::Restored {
+                        pair,
+                        error: new_error,
+                    }),
+                    Err(old_error) => Err(RestartError::Lost {
+                        new: new_error,
+                        old: Some(old_error),
+                    }),
+                },
+                None => Err(RestartError::Lost {
+                    new: new_error,
+                    old: None,
+                }),
+            },
+        }
     }
 
     /// Stop the driver (PLAN §4.5: the closing window stops the driver
