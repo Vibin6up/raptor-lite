@@ -5,6 +5,7 @@
 // headless tests (tests/ui_components.rs): `import { KitButton, ... } from "components/kit.slint";`
 import { Theme } from "../theme.slint";
 import { KitButton } from "button.slint";
+import { KitChip, KitChipRow } from "chip.slint";
 import { KitIconButton } from "icon-button.slint";
 import { KitCard } from "card.slint";
 import { KitBadge } from "badge.slint";
@@ -22,6 +23,7 @@ import { KitSkeleton } from "skeleton.slint";
 import { KitCountdown } from "countdown.slint";
 
 export { KitButton } from "button.slint";
+export { KitChip, KitChipRow } from "chip.slint";
 export { KitIconButton } from "icon-button.slint";
 export { KitCard } from "card.slint";
 export { KitBadge, BadgeStatus } from "badge.slint";
@@ -81,6 +83,14 @@ export component KitGallery inherits Window {
             KitBadge { badge-status: final; }
             KitBadge { badge-status: conflicted; }
             KitBadge { badge-status: dropped; }
+        }
+
+        // Chip row (P5-FX-029): the single-choice picker — selected is a
+        // look (accent fill), never disabled, so the unselected chips stay
+        // pressable.
+        KitChipRow {
+            options: ["Economy", "Normal", "Priority", "Custom"];
+            selected-index: 1;
         }
 
         // Toggle + field: the two stateful inputs.

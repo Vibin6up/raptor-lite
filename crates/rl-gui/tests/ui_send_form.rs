@@ -226,13 +226,16 @@ fn each_preset_carries_its_exact_rate() {
         ("Priority", FeePreset::Priority, Some(5), "5 sat/vB", 2),
     ];
     for (label, preset, rate, text, index) in cases {
-        // A chip's `clicked` callback IS `invoke_preset_changed(index)`.
-        // Unselected chips render disabled, and the test backend ignores
-        // clicks on disabled items, so call the callback directly.
-        app.global::<SendForm>().invoke_preset_changed(index);
+        // Click the chip (P5-FX-029): selected is a look, never disabled, so
+        // every chip is enabled and the test backend delivers the click —
+        // the old rows disabled the unselected chips and a disabled button
+        // takes no click, which is why these tests used to call
+        // invoke_preset_changed directly. The chip's `clicked` reaches the
+        // VM through SendForm.preset-changed(index).
+        find(&app, label).mock_single_click(PointerEventButton::Left);
         assert!(
-            find(&app, label).accessible_enabled().unwrap_or(false),
-            "selected chip {label} is accent-styled"
+            find(&app, label).accessible_checked().unwrap_or(false),
+            "selected chip {label} is checked (the accent look)"
         );
         let g = app.global::<SendForm>();
         assert_eq!(g.get_preset_index(), index);
@@ -242,18 +245,25 @@ fn each_preset_carries_its_exact_rate() {
         assert_eq!(v.preset(), preset);
         assert_eq!(v.request_fee_rate(), rate);
     }
+    // The flip (Claude-approved): an UNSELECTED chip is accessible_enabled
+    // and stays pressable — selection is a look, never disabled. Before
+    // P5-FX-029 this asserted the opposite and pinned the bug.
     assert!(
-        !find(&app, "Economy").accessible_enabled().unwrap_or(false),
-        "unselected Economy is surface-styled"
+        find(&app, "Economy").accessible_enabled().unwrap_or(false),
+        "unselected Economy stays pressable (selection is a look)"
+    );
+    assert!(
+        !find(&app, "Economy").accessible_checked().unwrap_or(true),
+        "unselected Economy is not the checked chip"
     );
 
-    // Custom: the field appears; a valid rate goes into the request, an
-    // out-of-range one does not. KitField reports on Enter (`submitted`)
-    // rather than every keystroke, so the headless equivalent sets the
-    // value (the two-way binding) and fires the callback the key press
-    // would.
+    // Custom: clicking the chip makes the field appear; a valid rate goes
+    // into the request, an out-of-range one does not. KitField reports on
+    // Enter (`submitted`) rather than every keystroke, so the headless
+    // equivalent sets the value (the two-way binding) and fires the
+    // callback the key press would.
     absent(&app, "Custom fee (sat/vB)");
-    app.global::<SendForm>().invoke_preset_changed(3);
+    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
     assert_eq!(app.global::<SendForm>().get_preset_index(), 3);
     let custom = find(&app, "Custom fee (sat/vB)");
     custom.set_accessible_value("7");

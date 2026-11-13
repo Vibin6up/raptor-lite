@@ -8,6 +8,7 @@
 // tests/ui_components.rs can drive the components with ElementHandle find/click.
 import { Theme } from "../theme.slint";
 import { KitButton } from "kit.slint";
+import { KitChip, KitChipRow } from "kit.slint";
 import { KitIconButton } from "kit.slint";
 import { KitCard } from "kit.slint";
 import { KitBadge, BadgeStatus } from "kit.slint";
@@ -66,6 +67,7 @@ export { CopyClipboardExample } from "../cookbook/25-clipboard-copy.slint";
 export { LongTextExample } from "../cookbook/26-long-text-wrap.slint";
 export { KitButton, KitIconButton, KitCard, KitBadge, BadgeStatus, KitSyncPill,
         KitToggle, KitField, KitListRow } from "kit.slint";
+export { KitChip, KitChipRow } from "kit.slint"; // P5-FX-029
 export { KitGallery } from "kit.slint";
 export { KitAmountText, KitAmountInput, KitAddressInput, KitSheet, KitToast,
         KitQrView, KitSkeleton, KitCountdown } from "kit.slint";
@@ -93,6 +95,53 @@ export component ButtonHost inherits Window {
         secondary: root.secondary;
         clicked => {
             root.clicks += 1;
+        }
+    }
+}
+
+// ── Chip ────────────────────────────────────────────────────────────────────────
+// The single-choice chip row (P5-FX-029): a solo KitChip (for the render and
+// unselected-enabled assertions) above a KitChipRow whose selection the test
+// moves by clicking the chips and by dispatching arrow keys at the focused row.
+export component ChipHost inherits Window {
+    title: "kit — chip";
+    background: Theme.bg;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    // The solo chip's properties (its selection state is a look, never disabled).
+    in property<bool> solo-selected: false;
+    in property<bool> solo-disabled: false;
+    in-out property<int> solo-clicks: 0;
+    // The row: options + the selection (the test drives it; the row reports
+    // every change through `changes` with the new index in `last`).
+    in property<[string]> options: ["A", "B", "C"];
+    in-out property<int> selected: 0;
+    in property<bool> row-disabled: false;
+    in-out property<int> changes: 0;
+    in-out property<int> last: -1;
+    // Solo-chip test mirrors.
+    out property<color> solo-fill: solo.fill;
+    out property<color> solo-label-color: solo.label-color;
+    public function focus-target() { row.focus(); }
+    solo := KitChip {
+        x: Theme.s4;
+        y: Theme.s4;
+        text: "Solo";
+        selected: root.solo-selected;
+        disabled: root.solo-disabled;
+        clicked => {
+            root.solo-clicks += 1;
+        }
+    }
+    row := KitChipRow {
+        x: Theme.s4;
+        y: Theme.s4 * 3;
+        options: root.options;
+        selected-index: root.selected;
+        disabled: root.row-disabled;
+        changed(idx) => {
+            root.selected = idx;
+            root.changes += 1;
+            root.last = idx;
         }
     }
 }

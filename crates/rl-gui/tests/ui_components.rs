@@ -23,8 +23,8 @@ use i_slint_backend_testing::{
 };
 use rl_gui::{
     AddressInputHost, AmountInputHost, AmountTextHost, BadgeHost, BadgeStatus, ButtonHost,
-    CardHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, QrViewHost, SheetHost,
-    SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
+    CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, QrViewHost,
+    SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, SharedString};
@@ -99,6 +99,133 @@ fn kit_button_render_click_keyboard_disabled() {
     host.set_disabled(true);
     assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // surface (light)
     assert_eq!(hex_of(host.get_label_color()), "69727D"); // muted (light)
+}
+
+/// Chip (P5-FX-029): selected is a LOOK (accent fill), never disabled — an
+/// UNSELECTED chip is accessible_enabled (and clickable), which is what the
+/// old style-inverted KitButton rows broke (a disabled button takes no click
+/// or key, so the fee/currency/theme/IPFS rows were stuck on their first
+/// value). A pointer click moves the selection; the row is one tab stop and
+/// the arrow keys move the selection (clamped, no wrap); a real disabled row
+/// goes inert.
+#[test]
+fn kit_chip_selected_is_a_look_never_disabled() {
+    init_no_event_loop();
+    let host = ChipHost::new().expect("new");
+    host.show().expect("show");
+
+    // Render: the solo chip — unselected is surface fill + text label;
+    // selected is accent fill + on-accent label (both themes).
+    assert_eq!(hex_of(host.get_solo_fill()), "FFFFFF"); // surface (light)
+    assert_eq!(hex_of(host.get_solo_label_color()), "1A1A1A"); // text (light)
+    host.set_solo_selected(true);
+    assert_eq!(hex_of(host.get_solo_fill()), "B64225"); // accent
+    assert_eq!(hex_of(host.get_solo_label_color()), "FFFFFF"); // on-accent
+    host.invoke_set_dark(true);
+    assert_eq!(hex_of(host.get_solo_fill()), "B64225"); // accent in dark too
+    assert_eq!(hex_of(host.get_solo_label_color()), "FFFFFF");
+    host.invoke_set_dark(false);
+    host.set_solo_selected(false);
+    // A solo chip's click fires its own callback (the row owns the selection).
+    ElementHandle::find_by_accessible_label(&host, "Solo")
+        .next()
+        .expect("solo chip")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(host.get_solo_clicks(), 1);
+
+    // The card's kit assertion: an UNSELECTED KitChip is accessible_enabled
+    // (pressable) and unchecked; the selected chip is checked.
+    let a = ElementHandle::find_by_accessible_label(&host, "A")
+        .next()
+        .expect("A chip");
+    let b = ElementHandle::find_by_accessible_label(&host, "B")
+        .next()
+        .expect("B chip");
+    assert_eq!(b.accessible_role(), Some(AccessibleRole::Button));
+    assert!(
+        b.accessible_enabled().unwrap_or(false),
+        "an unselected chip stays pressable"
+    );
+    assert!(
+        !b.accessible_checked().unwrap_or(true),
+        "unselected = unchecked"
+    );
+    assert!(
+        a.accessible_checked().unwrap_or(false),
+        "the selected chip is checked"
+    );
+
+    // Pointer: clicking an unselected chip moves the selection (before
+    // P5-FX-029 this click was impossible — the unselected chip was
+    // disabled, and the test backend ignores clicks on disabled items).
+    b.mock_single_click(PointerEventButton::Left);
+    assert_eq!(host.get_selected(), 1);
+    assert_eq!(host.get_changes(), 1);
+    assert_eq!(host.get_last(), 1);
+    assert!(b.accessible_checked().unwrap_or(false), "B is now checked");
+    assert!(!a.accessible_checked().unwrap_or(true), "A is no longer");
+    // And the old selection is still pressable — click A again.
+    a.mock_single_click(PointerEventButton::Left);
+    assert_eq!(host.get_selected(), 0);
+    assert_eq!(host.get_changes(), 2);
+
+    // Keyboard: one tab stop per row — focus the row and the arrows move
+    // the selection, clamped at both ends (no wrap).
+    host.invoke_focus_target();
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::RightArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 1, "right arrow moves the selection");
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::RightArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 2);
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::RightArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 2, "clamped at the last chip");
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::LeftArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 1);
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::LeftArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 0);
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::LeftArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 0, "clamped at the first chip");
+    assert_eq!(
+        host.get_changes(),
+        6,
+        "the four moves fired changed; the two edge presses were no-ops"
+    );
+    // Space re-fires the current selection (the activate action).
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    assert_eq!(host.get_selected(), 0);
+    assert_eq!(host.get_last(), 0);
+    assert_eq!(host.get_changes(), 7);
+
+    // A real disabled ("can't choose this now"): the whole row goes inert —
+    // the chips are not enabled, a click is ignored, a key is ignored.
+    host.set_row_disabled(true);
+    let c = ElementHandle::find_by_accessible_label(&host, "C")
+        .next()
+        .expect("C chip");
+    assert!(
+        !c.accessible_enabled().unwrap_or(true),
+        "disabled row: the chips go inert"
+    );
+    b.mock_single_click(PointerEventButton::Left);
+    assert_eq!(host.get_selected(), 0, "a disabled row takes no click");
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::RightArrow.into(),
+    });
+    assert_eq!(host.get_selected(), 0, "a disabled row takes no key");
+    assert_eq!(host.get_changes(), 7, "and no changed fired");
 }
 
 /// IconButton: surface fill, glyph in the text colour; a pointer click and Space/Return
