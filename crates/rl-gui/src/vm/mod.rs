@@ -103,6 +103,12 @@ pub struct Toast {
 }
 
 /// The toast queue (decision 2): one visible at a time; the rest wait.
+///
+/// P5-FX-007 (Fable 007): a toast must not keep the queue — or the screen —
+/// clogged. Identical consecutive toasts collapse to one (a recurring
+/// warning is one toast, not a parade), a NEWER toast replaces an on-screen
+/// sticky one (the old behaviour queued behind a sticky until Escape), and
+/// the waiting line is capped at `TOAST_QUEUE_CAP` (the oldest drops).
 #[derive(Default)]
 pub struct ToastQueue {
     current: Option<Toast>,
@@ -116,8 +122,30 @@ impl ToastQueue {
         Self::default()
     }
 
-    /// Enqueue a toast (it shows when nothing else is on screen).
+    /// Enqueue a toast.
+    ///
+    /// - identical to the on-screen toast or the last queued one → dropped
+    ///   (consecutive duplicates collapse);
+    /// - the on-screen toast is sticky → replaced by this one (the replaced
+    ///   toast is dropped; its remaining dwell was infinite anyway);
+    /// - otherwise queued behind the on-screen one, and the waiting line is
+    ///   kept at `TOAST_QUEUE_CAP` by dropping the oldest.
     pub fn push(&mut self, toast: Toast) {
+        if self.current.as_ref() == Some(&toast) {
+            return; // identical to the on-screen toast: collapse
+        }
+        if self.queued.back() == Some(&toast) {
+            return; // identical to the last queued toast: collapse
+        }
+        if self.current.as_ref().is_some_and(|c| c.sticky) {
+            // A newer toast replaces the on-screen sticky one: a sticky
+            // toast must not block every later toast until Escape.
+            self.current = Some(toast);
+            return;
+        }
+        if self.queued.len() >= TOAST_QUEUE_CAP {
+            self.queued.pop_front(); // keep the newest `TOAST_QUEUE_CAP`
+        }
         self.queued.push_back(toast);
     }
 
@@ -693,7 +721,13 @@ impl AppVm {
     }
 
     /// The router (forward navigation is a screen's own action).
+    ///
+    /// P5-FX-007 (Fable 007): user-initiated forward navigation IS input
+    /// (every production caller is a button/selection), so it resets the
+    /// idle clock — programmatic transitions bypass this and use the
+    /// router directly.
     pub fn navigate(&mut self, s: Screen) {
+        self.note_activity();
         // Leaving the security screen: the revealed words wipe (closed lane
         // — decision 1: "cleared when you leave"), in the VM AND in the
         // global's model (the one display surface).
@@ -711,7 +745,11 @@ impl AppVm {
     /// leaves the deeper stack the user had climbed (see
     /// `RouterVm::reset_to_home_then`). The picked route's entry hooks run
     /// exactly as for a forward push (`enter_screen`).
+    ///
+    /// P5-FX-007 (Fable 007): a rail pick is a user click — it resets the
+    /// idle clock (see [`Self::navigate`]).
     pub fn nav_to(&mut self, s: Screen) {
+        self.note_activity();
         // Leaving the security screen by rail pick: same wipe as back
         // (closed lane — decision 1), before the stack changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -728,8 +766,13 @@ impl AppVm {
     /// The per-route entry hooks (shared by [`Self::navigate`] and
     /// [`Self::nav_to`]) + the global sync: every route that needs a fetch
     /// or a fresh VM seeds itself here.
+    ///
+    /// P5-FX-007 (Fable 007): no `note_activity` here — a route entry is
+    /// not an input. User-initiated transitions count through their own
+    /// callbacks (`navigate`/`nav_to`); programmatic ones (pump results,
+    /// the auto-lock push) go straight to the router and never reset the
+    /// idle clock.
     fn enter_screen(&mut self, s: Screen) {
-        self.note_activity();
         if s == Screen::Activity {
             // Entering the activity screen: plan its first page(s) and the
             // futures/assets aux fetch (P5-B1-2 decisions 1–3).
@@ -836,15 +879,13 @@ impl AppVm {
         self.last_activity = Instant::now();
     }
 
-    /// Queue a toast (decision 2: one visible at a time; a new non-sticky
-    /// toast displaces whatever is showing).
+    /// Queue a toast (decision 2: one visible at a time).
+    ///
+    /// P5-FX-007 (Fable 007): a toast is NOT user activity — `Core` warnings
+    /// arrive without any input, so a recurring warning must not keep the
+    /// wallet unlocked (the old code reset the idle clock here AND in
+    /// `on_toast_dismissed`, twice per toast). See `AutoLock.activity`.
     pub fn push_toast(&mut self, t: Toast) {
-        self.note_activity();
-        if let Some(current) = self.toasts.current() {
-            // A newer toast displaces the on-screen one (its remaining dwell
-            // is simply dropped).
-            let _ = current;
-        }
         self.toasts.push(t);
         if self.toasts.current().is_none() {
             let _ = self.toasts.promote();
@@ -918,8 +959,11 @@ impl AppVm {
     }
 
     /// The on-screen toast dismissed itself (the KitToast timer ran out).
+    ///
+    /// P5-FX-007 (Fable 007): the auto-dismissal is not user activity — the
+    /// old `note_activity` here reset the idle clock on every toast that
+    /// expired, so a stream of warnings could never let the wallet lock.
     pub fn on_toast_dismissed(&mut self) {
-        self.note_activity();
         let _ = self.toasts.dismiss();
         let _ = self.toasts.promote();
         self.sync_toast();
@@ -930,8 +974,11 @@ impl AppVm {
     /// Pushes `Lock` onto the stack (so a successful unlock pops back to
     /// exactly where you were), clears the outcome state and focuses the
     /// password field.
+    ///
+    /// P5-FX-007 (Fable 007): no `note_activity` here — the auto-lock firing
+    /// is the consequence of idle, not an input, and a manual lock ends the
+    /// unlocked session anyway (the clock restarts on unlock).
     pub fn show_lock(&mut self) {
-        self.note_activity();
         // The lock screen replaces the whole app: the revealed words wipe
         // (closed lane — decision 1), even though the route change here
         // bypasses `navigate`.
@@ -2732,14 +2779,22 @@ impl AppVm {
     /// the QR — the `raptoreum:` URI while a valid amount stands, the bare
     /// address when the field clears (or the amount is invalid; the error
     /// line explains why).
+    ///
+    /// P5-FX-007 (Fable 007): a field edit is real input — it resets the
+    /// idle clock (the finding: typing in Receive never did before).
     pub fn on_receive_amount_edited(&mut self, text: String) {
+        self.note_activity();
         self.receive.set_amount(&text);
         self.sync_receive();
     }
 
     /// A label field commit (KitField reports on Enter — the send screen's
     /// pattern): the VM folds it into the URI the same way the amount is.
+    ///
+    /// P5-FX-007 (Fable 007): a field edit is real input (see
+    /// [`Self::on_receive_amount_edited`]).
     pub fn on_receive_label_edited(&mut self, text: String) {
+        self.note_activity();
         self.receive.set_label(&text);
         self.sync_receive();
     }
@@ -3527,6 +3582,10 @@ impl AppVm {
 /// (decision 2). The `toast-ticks` property in ui/app.slint mirrors this.
 const TOAST_TICKS: i32 = 20;
 
+/// The toast queue's waiting-line cap (P5-FX-007, Fable 007): beyond this
+/// many queued toasts, the oldest drops.
+const TOAST_QUEUE_CAP: usize = 5;
+
 /// Hook the app's globals to the VM (main and the UI tests share this).
 ///
 /// The closures capture only the shared VM — never the window — so the
@@ -3547,6 +3606,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {
         with_vm(&v, |vm| vm.on_auto_lock_tick());
+    });
+    // Real user input (window-level key/pointer hooks + Send-form mirrors,
+    // P5-FX-007) resets the idle clock. Toasts and pump results never call
+    // this — they arrive without any input.
+    let v = vm.clone();
+    app.global::<AutoLock>().on_activity(move || {
+        with_vm(&v, |vm| vm.note_activity());
     });
     // Onboarding create (P5-A2-1): every action callback syncs after the VM
     // mutates, so the globals follow in the same tick.
