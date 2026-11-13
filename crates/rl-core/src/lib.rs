@@ -105,3 +105,8 @@ pub use crate::asset_meta::MetaSource;
 /// `Err` for a missing or unreadable store). v0 — superseded by the P3-B4
 /// snapshot (contract change, card P2-B4-F; see ERRATA).
 pub use crate::wallet_runtime::stored_account_xpub;
+
+/// The single file-name-safe wallet-name validator, shared by Core and the GUI
+/// (Fable 015): `wallet_name_error` returns the first violated rule, or `None`
+/// when the name is safe to use as `<name>.sqlite`.
+pub use crate::wallet_runtime::{WalletNameError, wallet_name_error};
