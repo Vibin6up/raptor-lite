@@ -10,6 +10,7 @@
 // headless tests drive the same actions the clicks would fire.
 import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
+import { KitChipRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 
 /// The settings screen's view state (the VM writes; the callbacks fire).
@@ -68,12 +69,11 @@ export global Settings {
         Settings.theme-choice = i;
         Settings.theme-selected();
     }
-    // A services IPFS chip fired — the test driver (the chip row shares
-    // the style-inversion pattern with Currency and Theme: the
-    // non-selected chips are `disabled`, and the test backend ignores
-    // clicks on disabled items, so the test fires this instead of
-    // clicking — same shape as select-currency / select-theme). The VM
-    // is authoritative for `services-ipfs-sel`; this fires the same
+    // A services IPFS chip fired — the test driver. Since P5-FX-029 the
+    // row is a real KitChipRow (unselected chips are pressable, so the
+    // tests click them); this stays for driving a selection without a
+    // click (same shape as select-currency / select-theme). The VM is
+    // authoritative for `services-ipfs-sel`; this fires the same
     // callback a click would.
     public function select-services-ipfs(n: int) {
         Settings.services-ipfs-selected(n);
@@ -127,67 +127,33 @@ export component SettingsScreen inherits Rectangle {
                     font-weight: 600;
                 }
 
-                // Ten chips in two rows; the selected one is the enabled
-                // (accent) chip — the style-inversion pattern (KitButton
-                // has no `selected` variant). The chips DISPLAY uppercase
-                // (P5-B3-F1 finding 4); the persisted value stays
-                // lowercase — the VM's list + `^[a-z]{3}$` check are
-                // untouched.
-                chips-row-1 := HorizontalLayout {
-                    spacing: Theme.s3;
-                    KitButton {
-                        text: "USD";
-                        disabled: Settings.currency-choice != 0;
-                        clicked => { Settings.currency-choice = 0; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "EUR";
-                        disabled: Settings.currency-choice != 1;
-                        clicked => { Settings.currency-choice = 1; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "GBP";
-                        disabled: Settings.currency-choice != 2;
-                        clicked => { Settings.currency-choice = 2; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "JPY";
-                        disabled: Settings.currency-choice != 3;
-                        clicked => { Settings.currency-choice = 3; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "CAD";
-                        disabled: Settings.currency-choice != 4;
-                        clicked => { Settings.currency-choice = 4; Settings.currency-selected(); }
+                // Ten chips in two choice rows (P5-FX-029); the selected one
+                // is the accent chip — selected is a look, never disabled, so
+                // the unselected chips stay pressable (the old style-inverted
+                // KitButtons disabled them and a disabled button takes no
+                // click). The chips DISPLAY uppercase (P5-B3-F1 finding 4);
+                // the persisted value stays lowercase — the VM's list +
+                // `^[a-z]{3}$` check are untouched.
+                //
+                // The two rows share the ONE `currency-choice` (0..9): row 2
+                // holds choices 5..9, so its local chip index is the global
+                // index offset by 5 (a negative `selected-index` matches no
+                // chip — nothing is lit in a row whose choice isn't there).
+                chips-row-1 := KitChipRow {
+                    options: ["USD", "EUR", "GBP", "JPY", "CAD"];
+                    selected-index: Settings.currency-choice;
+                    changed(idx) => {
+                        Settings.currency-choice = idx;
+                        Settings.currency-selected();
                     }
                 }
 
-                chips-row-2 := HorizontalLayout {
-                    spacing: Theme.s3;
-                    KitButton {
-                        text: "AUD";
-                        disabled: Settings.currency-choice != 5;
-                        clicked => { Settings.currency-choice = 5; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "CHF";
-                        disabled: Settings.currency-choice != 6;
-                        clicked => { Settings.currency-choice = 6; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "CNY";
-                        disabled: Settings.currency-choice != 7;
-                        clicked => { Settings.currency-choice = 7; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "INR";
-                        disabled: Settings.currency-choice != 8;
-                        clicked => { Settings.currency-choice = 8; Settings.currency-selected(); }
-                    }
-                    KitButton {
-                        text: "BRL";
-                        disabled: Settings.currency-choice != 9;
-                        clicked => { Settings.currency-choice = 9; Settings.currency-selected(); }
+                chips-row-2 := KitChipRow {
+                    options: ["AUD", "CHF", "CNY", "INR", "BRL"];
+                    selected-index: Settings.currency-choice - 5;
+                    changed(idx) => {
+                        Settings.currency-choice = idx + 5;
+                        Settings.currency-selected();
                     }
                 }
 
@@ -218,22 +184,12 @@ export component SettingsScreen inherits Rectangle {
                     font-weight: 600;
                 }
 
-                theme-row := HorizontalLayout {
-                    spacing: Theme.s3;
-                    KitButton {
-                        text: "Light";
-                        disabled: Settings.theme-choice != 0;
-                        clicked => { Settings.theme-choice = 0; Settings.theme-selected(); }
-                    }
-                    KitButton {
-                        text: "Dark";
-                        disabled: Settings.theme-choice != 1;
-                        clicked => { Settings.theme-choice = 1; Settings.theme-selected(); }
-                    }
-                    KitButton {
-                        text: "System";
-                        disabled: Settings.theme-choice != 2;
-                        clicked => { Settings.theme-choice = 2; Settings.theme-selected(); }
+                theme-row := KitChipRow {
+                    options: ["Light", "Dark", "System"];
+                    selected-index: Settings.theme-choice;
+                    changed(idx) => {
+                        Settings.theme-choice = idx;
+                        Settings.theme-selected();
                     }
                 }
 
@@ -340,28 +296,11 @@ export component SettingsScreen inherits Rectangle {
                     wrap: TextWrap.word-wrap;
                 }
 
-                ipfs-chips := HorizontalLayout {
-                    spacing: Theme.s3;
-                    KitButton {
-                        text: "Ask first";
-                        disabled: Settings.services-ipfs-sel != 0;
-                        clicked => {
-                            Settings.services-ipfs-selected(0);
-                        }
-                    }
-                    KitButton {
-                        text: "Always on";
-                        disabled: Settings.services-ipfs-sel != 1;
-                        clicked => {
-                            Settings.services-ipfs-selected(1);
-                        }
-                    }
-                    KitButton {
-                        text: "Off";
-                        disabled: Settings.services-ipfs-sel != 2;
-                        clicked => {
-                            Settings.services-ipfs-selected(2);
-                        }
+                ipfs-chips := KitChipRow {
+                    options: ["Ask first", "Always on", "Off"];
+                    selected-index: Settings.services-ipfs-sel;
+                    changed(idx) => {
+                        Settings.services-ipfs-selected(idx);
                     }
                 }
 

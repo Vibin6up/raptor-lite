@@ -114,24 +114,51 @@ fn currency_picker_round_trips_and_theme_switches_at_once() {
     assert_eq!(settings().get_theme_choice(), 0);
     assert!(!app.global::<rl_gui::Theme>().get_dark());
 
-    // Select cad (index 4): the mirror follows (node-less: applied locally;
-    // the persist would run through Core::set_settings with a handle).
-    app.global::<rl_gui::Settings>().invoke_select_currency(4);
+    // Select cad (index 4): a real click on the chip (P5-FX-029 — the
+    // unselected chips are enabled, so the click lands; before they were
+    // disabled and the selection had to be driven through
+    // invoke_select_currency, which is what pinned the bug). The mirror
+    // follows (node-less: applied locally; the persist would run through
+    // Core::set_settings with a handle).
+    by_label(app.as_ref(), "CAD", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
     assert_eq!(settings().get_currency_choice(), 4, "cad selected");
     assert_eq!(settings().get_currency_error().as_str(), "");
-    // Out-of-range: nothing changes (the UI never sends one).
+    // Out-of-range: nothing changes. No chip can produce index 99 — this
+    // pins the global's defensive guard (the VM reads the choice the row
+    // set before firing, and reverts an index outside the fixed list).
     app.global::<rl_gui::Settings>().invoke_select_currency(99);
     assert_eq!(settings().get_currency_choice(), 4);
 
-    // The theme switches at once (decision 2): dark flips the `Theme`
-    // global; system resolves to light today (OS detection is post-v1).
-    app.global::<rl_gui::Settings>().invoke_select_theme(1);
+    // The second row is offset by 5 (choices 5..9): AUD is row-2's local
+    // index 0 but global choice 5 — without the offset both rows light
+    // their first chip (USD + AUD, the shot caught it). Clicking AUD moves
+    // the single selection across the rows, and clicking CAD moves it back.
+    by_label(app.as_ref(), "AUD", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(settings().get_currency_choice(), 5, "aud selected (row 2)");
+    assert_eq!(settings().get_currency_error().as_str(), "");
+    by_label(app.as_ref(), "CAD", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(settings().get_currency_choice(), 4, "back to cad (row 1)");
+
+    // The theme switches at once (decision 2): clicking dark flips the
+    // `Theme` global; system resolves to light today (OS detection is
+    // post-v1).
+    by_label(app.as_ref(), "Dark", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
     assert_eq!(settings().get_theme_choice(), 1);
     assert!(
         app.global::<rl_gui::Theme>().get_dark(),
         "dark applies at once"
     );
-    app.global::<rl_gui::Settings>().invoke_select_theme(2);
+    by_label(app.as_ref(), "System", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
     assert_eq!(settings().get_theme_choice(), 2);
     assert!(
         !app.global::<rl_gui::Theme>().get_dark(),
@@ -139,7 +166,9 @@ fn currency_picker_round_trips_and_theme_switches_at_once() {
     );
 
     // The theme round trips through gui.toml (the choice is persisted).
-    app.global::<rl_gui::Settings>().invoke_select_theme(1);
+    by_label(app.as_ref(), "Dark", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
     let reloaded = GuiConfig::load(&dir).expect("reload");
     assert_eq!(reloaded.theme, Theme::Dark);
     let _ = std::fs::remove_dir_all(&dir);
@@ -444,14 +473,12 @@ fn services_toggles_round_trip_and_match_onboarding() {
     pump(); // the `changed` handler is queued, not immediate
     assert!(!settings().get_services_fiat_price(), "the flip reflects");
 
-    // Pick "Off" for IPFS previews: the chip row shares the
-    // style-inversion pattern with Currency and Theme — the non-selected
-    // chips are `disabled`, and the test backend ignores clicks on
-    // disabled items (see kit_button_render_click_keyboard_disabled), so
-    // the selection is driven through the public test-driver function,
-    // which fires the same callback a click would.
-    app.global::<rl_gui::Settings>()
-        .invoke_select_services_ipfs(2);
+    // Pick "Off" for IPFS previews: a real click on the chip (P5-FX-029 —
+    // the unselected chips are enabled and pressable; before they were
+    // disabled, the test backend ignored those clicks, and the selection
+    // had to go through the public test-driver function instead).
+    by_label(app.as_ref(), "Off", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(settings().get_services_ipfs_sel(), 2, "off selected");
     // The caption under the row follows the selection.
