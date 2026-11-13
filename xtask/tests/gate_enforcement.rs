@@ -591,3 +591,74 @@ fn p5t1f1_cli_e2e_step_clean_run_passes_and_downs() {
          (stub log: {log:?})"
     );
 }
+
+// ---------------------------------------------------------------------------
+// P5-FX-027 (Fable 027): G1's `tests` step — `cargo test --workspace --
+// --test-threads=1 --nocapture` — must (a) fail when a skip marker lands right
+// after libtest's serial prefix (what a println! marker looks like), (b) fail
+// when an eprintln! marker sits on its own, separately-captured stderr line,
+// and (c) NOT fail on a line carrying P5-I-F1's `[xtask child] ` echo prefix.
+// `gate ws-tests` drives the real step function in a scratch workspace (see
+// xtask/src/gate.rs ws_tests_step).
+// ---------------------------------------------------------------------------
+fn p5fx027_fixture(tag: &str, test_body: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    write(
+        &dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/rl-cli\"]\n",
+    );
+    write(
+        &dir.join("crates/rl-cli/Cargo.toml"),
+        "[package]\nname = \"rl-cli\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    write(&dir.join("crates/rl-cli/src/lib.rs"), "//! probe\n");
+    write(&dir.join("crates/rl-cli/tests/e2e_ws.rs"), test_body);
+    dir
+}
+
+#[test]
+fn p5fx027_tests_step_println_marker_after_prefix_fails_the_gate() {
+    let dir = p5fx027_fixture(
+        "p5fx027-println",
+        "#[test]\nfn e2e_ws_probe() {\n    \
+         println!(\"E2E-SKIP: e2e_ws_probe: no harness (fixture)\");\n}\n",
+    );
+    let st = xtask(&["gate", "ws-tests"], &dir);
+    assert!(
+        !st.success(),
+        "P5-FX-027: `gate ws-tests` passed although a println! marker landed \
+         right after libtest's serial prefix — a skipped live e2e must fail the \
+         tests step (Fable 027)"
+    );
+}
+
+#[test]
+fn p5fx027_tests_step_eprintln_marker_on_own_line_fails_the_gate() {
+    let dir = p5fx027_fixture(
+        "p5fx027-eprintln",
+        "#[test]\nfn e2e_ws_probe_err() {\n    \
+         eprintln!(\"E2E-SKIP: e2e_ws_probe_err: no harness (fixture)\");\n}\n",
+    );
+    let st = xtask(&["gate", "ws-tests"], &dir);
+    assert!(
+        !st.success(),
+        "P5-FX-027: `gate ws-tests` passed although an eprintln! marker sat on \
+         its own (separately-captured stderr) line — a skipped live e2e must \
+         fail the tests step (Fable 027)"
+    );
+}
+
+#[test]
+fn p5fx027_tests_step_xtask_child_echo_is_not_a_skip() {
+    let dir = p5fx027_fixture(
+        "p5fx027-echo",
+        "#[test]\nfn e2e_ws_echo() {\n    \
+         println!(\"[xtask child] E2E-SKIP: e2e_ws_echo: no harness (fixture)\");\n}\n",
+    );
+    let st = xtask(&["gate", "ws-tests"], &dir);
+    assert!(
+        st.success(),
+        "P5-FX-027: `gate ws-tests` failed although the only marker line carried \
+         P5-I-F1's `[xtask child] ` echo prefix — an echoed marker must not be a skip"
+    );
+}
