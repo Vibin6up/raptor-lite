@@ -1037,18 +1037,118 @@ fn discard_wallet_files(path: &Path) {
     }
 }
 
-/// Validate a wallet name: it becomes a filename under `wallets/`.
-fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
-    if name.is_empty()
-        || name.len() > 64
-        || name.starts_with('.')
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
+/// A failed wallet-name check, naming the rule that was violated. A wallet
+/// name becomes a file name (`<name>.sqlite`) on every supported OS, so the
+/// rules cover path safety on POSIX *and* Windows' reserved device names.
+/// One validator ([`wallet_name_error`]) is shared by Core (create/restore)
+/// and the GUI, so the two can never drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletNameError {
+    /// The name is empty.
+    Empty,
+    /// More than 64 characters (Unicode scalar values).
+    TooManyCharacters,
+    /// More than 200 bytes.
+    TooManyBytes,
+    /// Contains a control character (NUL, tab, …).
+    ControlCharacter,
+    /// Contains one of `< > : " / \ | ? *`.
+    ForbiddenCharacter,
+    /// Starts with `.` (a hidden-file / path-escape risk).
+    LeadingDot,
+    /// Ends with a space.
+    TrailingSpace,
+    /// Ends with `.`.
+    TrailingDot,
+    /// A Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`,
+    /// `COM1`–`COM9`, `LPT1`–`LPT9`), with or without an extension.
+    WindowsDeviceName,
+}
+
+impl WalletNameError {
+    /// The user-facing message naming the failed rule. Static and echo-free:
+    /// the message states only the rule, never the name itself.
+    pub fn message(self) -> &'static str {
+        match self {
+            WalletNameError::Empty => "Choose a wallet name",
+            WalletNameError::TooManyCharacters => "Name is too long (64 characters max)",
+            WalletNameError::TooManyBytes => "Name is too long (200 bytes max)",
+            WalletNameError::ControlCharacter => "The name contains a control character",
+            WalletNameError::ForbiddenCharacter => "The name cannot contain '< > : \" / \\ | ? *'",
+            WalletNameError::LeadingDot => "The name cannot start with '.'",
+            WalletNameError::TrailingSpace => "The name cannot end with a space",
+            WalletNameError::TrailingDot => "The name cannot end with '.'",
+            WalletNameError::WindowsDeviceName => "The name is reserved on Windows",
+        }
+    }
+}
+
+impl std::fmt::Display for WalletNameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for WalletNameError {}
+
+/// The single wallet-name validator, shared by Core and the GUI. A name must
+/// be 1–64 characters and at most 200 bytes; it may not contain a control
+/// character, one of `< > : " / \ | ? *`, start with `.`, end with a space or
+/// `.`, or be a Windows reserved device name. Returns `None` when the name is
+/// a safe file name.
+#[must_use]
+pub fn wallet_name_error(name: &str) -> Option<WalletNameError> {
+    if name.is_empty() {
+        return Some(WalletNameError::Empty);
+    }
+    if name.chars().count() > 64 {
+        return Some(WalletNameError::TooManyCharacters);
+    }
+    if name.len() > 200 {
+        return Some(WalletNameError::TooManyBytes);
+    }
+    if name.bytes().any(|b| b.is_ascii_control()) {
+        return Some(WalletNameError::ControlCharacter);
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
     {
-        return Err(CoreError::Other(
-            "invalid wallet name: 1-64 characters, no '/', '\\', NUL or leading '.'".into(),
-        ));
+        return Some(WalletNameError::ForbiddenCharacter);
+    }
+    if name.starts_with('.') {
+        return Some(WalletNameError::LeadingDot);
+    }
+    if name.ends_with(' ') {
+        return Some(WalletNameError::TrailingSpace);
+    }
+    if name.ends_with('.') {
+        return Some(WalletNameError::TrailingDot);
+    }
+    if is_windows_device_name(name) {
+        return Some(WalletNameError::WindowsDeviceName);
+    }
+    None
+}
+
+/// A Windows reserved device base name, case-insensitive, with or without an
+/// extension: `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`. Only
+/// the base (the part before the first `.`) is matched, so `CON.txt` is
+/// reserved while `CONX` stays a legal file name.
+fn is_windows_device_name(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    let base = upper.split('.').next().unwrap_or("");
+    if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" {
+        return true;
+    }
+    (1..=9).any(|n| base == format!("COM{n}") || base == format!("LPT{n}"))
+}
+
+/// Validate a wallet name: it becomes a filename under `wallets/`. Delegates
+/// to the shared [`wallet_name_error`] so Core and the GUI share one rule set.
+fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
+    if let Some(err) = wallet_name_error(name) {
+        return Err(CoreError::Other(err.message().into()));
     }
     Ok(())
 }
@@ -1168,6 +1268,45 @@ mod tests {
 
     fn new_dir(tag: &str) -> PathBuf {
         temp_dir(tag)
+    }
+
+    #[test]
+    fn wallet_name_error_table() {
+        // Fable 015 table: each name maps to the exact rule that fails, and
+        // the shared validator is the single source of truth (Core + GUI).
+        let table: [(&str, WalletNameError); 8] = [
+            ("a:b", WalletNameError::ForbiddenCharacter),
+            ("a*b", WalletNameError::ForbiddenCharacter),
+            ("con", WalletNameError::WindowsDeviceName),
+            ("CON.txt", WalletNameError::WindowsDeviceName),
+            ("x.", WalletNameError::TrailingDot),
+            ("x ", WalletNameError::TrailingSpace),
+            ("a\tb", WalletNameError::ControlCharacter),
+            (".hidden", WalletNameError::LeadingDot),
+        ];
+        for (name, want) in table {
+            assert_eq!(
+                wallet_name_error(name),
+                Some(want),
+                "name {name:?} should fail with {want:?}"
+            );
+        }
+        // 65 characters → too long (65 bytes would still be fine).
+        assert_eq!(
+            wallet_name_error(&"a".repeat(65)),
+            Some(WalletNameError::TooManyCharacters)
+        );
+        // Empty → the Empty rule.
+        assert_eq!(wallet_name_error(""), Some(WalletNameError::Empty));
+        // 64 four-byte emoji = 256 bytes → too many bytes (char count is fine).
+        assert_eq!(
+            wallet_name_error(&"\u{1F600}".repeat(64)),
+            Some(WalletNameError::TooManyBytes)
+        );
+        // Accepted: an accented name (16 chars / 20 bytes) and 64 CJK chars
+        // (64 chars / 192 bytes — the byte cap still holds).
+        assert_eq!(wallet_name_error("Ünïcödé wallet 1"), None);
+        assert_eq!(wallet_name_error(&"我".repeat(64)), None);
     }
 
     /// The address book as a map (test-only read-back).
