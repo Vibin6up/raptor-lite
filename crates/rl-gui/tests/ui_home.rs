@@ -43,6 +43,8 @@ fn fake_snapshot(balances: Balances) -> Snapshot {
             target_height: 1_458_817,
             peers: 3,
             eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
         },
         tip_height: 1_458_817,
         tip_hash: BlockHash::of(&[1]),

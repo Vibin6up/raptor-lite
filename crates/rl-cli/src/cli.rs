@@ -3895,6 +3895,8 @@ mod tests {
                 target_height: 100,
                 peers: 3,
                 eta_secs: Some(60),
+                last_error: None,
+                next_retry_secs: None,
             },
             tip_height: 10,
             tip_hash: BlockHash::ZERO,

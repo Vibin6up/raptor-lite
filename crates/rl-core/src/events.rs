@@ -28,6 +28,8 @@ pub(crate) fn initial_snapshot() -> Snapshot {
             target_height: 0,
             peers: 0,
             eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
         },
         tip_height: 0,
         tip_hash: BlockHash::ZERO,
@@ -118,7 +120,7 @@ impl EventBus {
     fn apply(&self, ev: &Event) {
         let mut s = self.lock_snap();
         match ev {
-            Event::Sync(p) => s.sync = *p,
+            Event::Sync(p) => s.sync = p.clone(),
             Event::Tip {
                 height,
                 hash,

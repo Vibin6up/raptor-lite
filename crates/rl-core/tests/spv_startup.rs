@@ -68,6 +68,14 @@ struct FakeSide {
     peers: usize,
     scanned: u64,
     withheld: Vec<(Hash256, u64)>,
+    /// P5-FX-017b (Fable 017 D2) knobs — the defaults keep every
+    /// pre-existing test on its current path: `sml` fails this many
+    /// times before recovering (0 = never; `u32::MAX` = never recovers),
+    /// `scan_events` ride the scan phase, `pump_events` every steady
+    /// pump.
+    sml_failures_left: Arc<AtomicU32>,
+    scan_events: Vec<SpvEvent>,
+    pump_events: Vec<SpvEvent>,
 }
 
 impl Default for FakeSide {
@@ -83,6 +91,9 @@ impl Default for FakeSide {
             peers: 3,
             scanned: 42,
             withheld: Vec::new(),
+            sml_failures_left: Arc::new(AtomicU32::new(0)),
+            scan_events: Vec::new(),
+            pump_events: Vec::new(),
         }
     }
 }
@@ -102,6 +113,13 @@ impl SpvSide for FakeSide {
     }
 
     fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        // P5-FX-017b knob: scripted outage (0 = never fails, the default).
+        if self.sml_failures_left.fetch_sub(1, Ordering::Relaxed) > 0 {
+            return Err(SpvError::Phase {
+                phase: "sml",
+                message: "scripted SML outage (P5-FX-017b)".to_owned(),
+            });
+        }
         Ok(tip - 8)
     }
 
@@ -119,7 +137,7 @@ impl SpvSide for FakeSide {
     fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
         Ok(ScanPhase {
             scanned: self.scanned,
-            events: Vec::<SpvEvent>::new(),
+            events: self.scan_events.clone(),
             withheld: self.withheld.clone(),
         })
     }
@@ -131,7 +149,7 @@ impl SpvSide for FakeSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
-        Vec::new()
+        self.pump_events.clone()
     }
 
     fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
@@ -1689,5 +1707,221 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
         db.settings_get("scanned_height").unwrap().as_deref(),
         Some("41"),
         "after a failed growth round the resume point sits at the round's floor"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-017b (Fable 017 item 4, Michael's D2): the scan no longer waits for
+// SML, sporks or ChainLock. The required chain is headers → scan → mempool →
+// steady; the best-effort finality chain (SML → sporks → ChainLock) runs
+// after headers, a failure skips to the scan, and the steady round retries
+// it (P5-FX-017c adds the backoff).
+// ---------------------------------------------------------------------------
+
+/// A fresh dir + created ledger for one P5-FX-017b test run; `payee` gets
+/// an `addresses` row up front (a restored-wallet payee without one is
+/// dropped by the ledger's `relevant_on` — `unagreed_run`'s shape).
+fn fx017b_fixture(tag: &str, payee: &Hash160) -> (PathBuf, PathBuf) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rl-p5fx017b-{tag}-{ts}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ledger_path = dir.join("ledger.sqlite");
+    let ledger = Ledger::create(&ledger_path, Params::REGTEST).unwrap();
+    let addr = Address::p2pkh(*payee).display(&Params::REGTEST);
+    ledger
+        .db()
+        .conn()
+        .execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address) \
+             VALUES (0, 0, 0, ?1)",
+            rusqlite::params![addr],
+        )
+        .unwrap();
+    drop(ledger);
+    (dir, ledger_path)
+}
+
+/// P5-FX-017b: `sml()` is down forever — the required chain still runs:
+/// the scan delivers the payment, the row books (it is NOT Instant),
+/// exactly one `FinalityUnavailable` warning leaves, and `cl_live` stays
+/// false while the finality chain is down.
+#[test]
+fn finality_outage_does_not_block_the_scan() {
+    let payee = Hash160::from_stored([0x33; 20]);
+    let (_dir, ledger_path) = fx017b_fixture("scan", &payee);
+
+    let tx = pay_tx(&payee, 0x51);
+    let txid = tx.txid();
+    let block_hash = Hash256::of(&[0x55; 32]);
+
+    let sml_failures = Arc::new(AtomicU32::new(u32::MAX)); // never recovers
+    let side = FakeSide {
+        sml_failures_left: Arc::clone(&sml_failures),
+        scan_events: vec![SpvEvent::ScanTx {
+            tx,
+            height: 37,
+            block_hash,
+        }],
+        ..Default::default()
+    };
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(Ledger::open(&ledger_path, Params::REGTEST).unwrap()),
+    );
+    rt.startup(&WatchedWallet(payee)).unwrap();
+
+    // The payment applied even though SML never recovered (height 37,
+    // tip 42, depth 6: Confirmed — and never Instant).
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&txid).unwrap().unwrap(),
+        TxStatus::Confirmed,
+        "a scan-delivered payment books while SML is down (not Instant)"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        events.push(ev);
+    }
+    let fin = events
+        .iter()
+        .filter(|ev| matches!(ev, Event::Warning(CoreWarning::FinalityUnavailable { .. })))
+        .count();
+    assert_eq!(
+        fin, 1,
+        "exactly one FinalityUnavailable warning per outage: {events:?}"
+    );
+    assert!(
+        !rt.chainlock_live(),
+        "cl_live stays false while the finality chain is down"
+    );
+}
+
+/// P5-FX-017b: `sml()` keeps failing — the first failure (at startup)
+/// warns once; each steady round retries the chain and stays silent.
+/// Across 3 failed retries exactly one warning leaves.
+#[test]
+fn finality_warning_emitted_once_across_failed_retries() {
+    let side = FakeSide {
+        sml_failures_left: Arc::new(AtomicU32::new(u32::MAX)),
+        ..Default::default()
+    };
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        None,
+    );
+    rt.startup(&EmptyWallet).unwrap(); // retry 1 (the first failure) → warning
+    rt.pump(&EmptyWallet).unwrap(); // retry 2 → silent
+    rt.pump(&EmptyWallet).unwrap(); // retry 3 → silent
+
+    let mut events = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        events.push(ev);
+    }
+    let fin = events
+        .iter()
+        .filter(|ev| matches!(ev, Event::Warning(CoreWarning::FinalityUnavailable { .. })))
+        .count();
+    assert_eq!(fin, 1, "one warning per outage, not per retry: {events:?}");
+    assert!(
+        !rt.chainlock_live(),
+        "cl_live stays false across the failed retries"
+    );
+}
+
+/// P5-FX-017b: `sml()` fails at startup and the first steady retry, then
+/// recovers — the ChainLock state resumes (the pin comes back, `cl_live`
+/// true), a lock the side re-delivers is honoured again (Pending →
+/// Instant; while the chain was down the same lock was ignored), and the
+/// warning clears: no second `FinalityUnavailable` leaves.
+#[test]
+fn finality_recovery_resumes_chainlock_and_clears_the_warning() {
+    let payee = Hash160::from_stored([0x44; 20]);
+    let (_dir, ledger_path) = fx017b_fixture("recovery", &payee);
+
+    let tx = pay_tx(&payee, 0x52);
+    let txid = tx.txid();
+    // Every steady pump re-delivers the same facts: two `Seen`s (the
+    // second confirms the row) and the quorum lock.
+    let pump_events = vec![
+        SpvEvent::Seen {
+            tx: tx.clone(),
+            peers: 1,
+        },
+        SpvEvent::Seen { tx, peers: 2 },
+        SpvEvent::Locked { txid },
+    ];
+
+    // Fails on startup and the first steady retry, then recovers.
+    let sml_failures = Arc::new(AtomicU32::new(2));
+    let side = FakeSide {
+        sml_failures_left: Arc::clone(&sml_failures),
+        pump_events,
+        ..Default::default()
+    };
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(Ledger::open(&ledger_path, Params::REGTEST).unwrap()),
+    );
+    rt.startup(&WatchedWallet(payee)).unwrap(); // sml failure #1 → warning #1
+
+    // Outage round: the lock is IGNORED — an unverifiable lock isn't a
+    // lock; the row stays Pending and counts confirmations.
+    rt.pump(&WatchedWallet(payee)).unwrap(); // sml failure #2 → silent
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&txid).unwrap().unwrap(),
+        TxStatus::Pending,
+        "while the finality chain is down the lock is ignored: the row stays Pending"
+    );
+
+    // Recovery round: sml/sporks/chainlock succeed — the pin comes back
+    // and the re-delivered lock is honoured again.
+    rt.pump(&WatchedWallet(payee)).unwrap();
+    assert!(
+        rt.chainlock_live(),
+        "the ChainLock state resumes when the chain recovers"
+    );
+    assert_eq!(
+        rt.tip().chainlocked_height.unwrap(),
+        40,
+        "the recovered pin is the side's ChainLock height"
+    );
+    let l = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        l.status_of(&txid).unwrap().unwrap(),
+        TxStatus::Instant,
+        "after recovery the re-delivered lock promotes the row to Instant"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        events.push(ev);
+    }
+    let fin = events
+        .iter()
+        .filter(|ev| matches!(ev, Event::Warning(CoreWarning::FinalityUnavailable { .. })))
+        .count();
+    assert_eq!(
+        fin, 1,
+        "the warning clears on recovery — no second FinalityUnavailable: {events:?}"
     );
 }

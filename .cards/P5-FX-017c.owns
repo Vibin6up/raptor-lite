@@ -1,0 +1,32 @@
+# P5-FX-017c — rl-core driver: failing phases back off from 5 s to 2 min (Fable 017 item 5, Michael's D2)
+crates/rl-core/src/driver.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/driver.rs
+crates/rl-core/tests/events.rs
+.cards/P5-FX-017c.*
+# Mechanical consequence of the SyncProgress contract change (two new fields):
+# every struct-literal construction site in the tree gains the two `None`s —
+# declared here per the P3-H6 / P5-FX-017b precedent (no logic changed there).
+crates/rl-core/src/core.rs
+crates/rl-core/src/events.rs
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/events.rs
+crates/rl-cli/src/cli.rs
+# P5-FX-017b files (same branch, unmerged into main): owned-check diffs
+# against merge-base(main, HEAD), so the predecessor's files show up as this
+# card's changed files — listed here per the P3-H5-F1 precedent.
+.cards/P5-FX-017b.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/spv_startup.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/ui_settings.rs
+docs/PLAN.md
+# P5-FX-017a files (same branch, unmerged into main).
+.cards/P5-FX-017a.owns
+crates/rl-spv/src/sml/fetch.rs
+crates/rl-spv/src/sml/sync.rs
+crates/rl-spv/tests/sml_robust.rs

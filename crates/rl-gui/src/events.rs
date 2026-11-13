@@ -120,7 +120,14 @@ impl EventCoalescer {
     /// The pending state, or `None` when nothing is pending or the
     /// [`FLUSH_INTERVAL`] has not elapsed since the last flush.
     pub fn flush(&mut self) -> Option<UiFlush> {
-        let now = std::time::Instant::now();
+        self.flush_at(std::time::Instant::now())
+    }
+
+    /// The same decision as [`Self::flush`], but against an explicit
+    /// "now" instead of the wall clock. Unit tests drive the cadence with
+    /// this so they never sleep; production always goes through
+    /// [`Self::flush`], so behaviour is unchanged.
+    fn flush_at(&mut self, now: std::time::Instant) -> Option<UiFlush> {
         let due = match self.last_flush {
             Some(t) => now.duration_since(t) >= FLUSH_INTERVAL,
             None => true,
@@ -253,12 +260,14 @@ mod tests {
 
     /// Deterministic coalescer shape: the first flush is immediate, the
     /// latest value wins, Warnings queue in order, and the 100 ms cadence
-    /// blocks a second flush before it is due.
+    /// blocks a second flush before it is due. Every flush is driven with
+    /// an explicit instant (`flush_at`) — no wall clock, no sleep.
     #[test]
     fn coalescer_latest_and_ordered() {
+        let t0 = std::time::Instant::now();
         let mut c = EventCoalescer::new();
         // Nothing fed → nothing to flush.
-        assert!(c.flush().is_none());
+        assert!(c.flush_at(t0).is_none());
 
         c.feed(Event::Tip {
             height: 10,
@@ -273,14 +282,18 @@ mod tests {
         });
         c.feed(Event::Warning(CoreWarning::Message("second".into())));
 
-        let f = c.flush().expect("first flush is immediate");
+        let f = c.flush_at(t0).expect("first flush is immediate");
         assert_eq!(f.tip.map(|t| t.height), Some(12), "latest tip wins");
         assert!(f.tip.unwrap().chainlocked);
         assert_eq!(f.warnings.len(), 2);
         assert!(!f.is_empty());
 
         // Still pending after the flush? No — the flush drained everything.
-        assert!(c.flush().is_none(), "nothing left pending");
+        // 1 ms later is still inside the interval, and nothing is pending.
+        assert!(
+            c.flush_at(t0 + Duration::from_millis(1)).is_none(),
+            "nothing left pending"
+        );
 
         // Cadence: a new event right after a flush is NOT flushed again
         // before FLUSH_INTERVAL.
@@ -290,21 +303,29 @@ mod tests {
             chainlocked: false,
         });
         assert!(
-            c.flush().is_none(),
+            c.flush_at(t0 + Duration::from_millis(1)).is_none(),
             "the cadence blocks a second flush within {FLUSH_INTERVAL:?}"
         );
     }
 
     /// Waiting out the interval makes the pending state flushable again.
+    /// Driven with explicit instants (`flush_at`) — no wall clock, no sleep:
+    /// the first flush is at `t0`, `t0 + 1 ms` is not yet due, and
+    /// `t0 + FLUSH_INTERVAL` is due.
     #[test]
     fn coalescer_flushes_after_the_interval() {
+        let t0 = std::time::Instant::now();
         let mut c = EventCoalescer::new();
         c.feed(Event::Warning(CoreWarning::LowPeers(1)));
-        assert!(c.flush().is_some());
+        assert!(c.flush_at(t0).is_some(), "first flush is immediate");
         c.feed(Event::Warning(CoreWarning::LowPeers(2)));
-        assert!(c.flush().is_none(), "not yet due");
-        std::thread::sleep(FLUSH_INTERVAL + Duration::from_millis(20));
-        let f = c.flush().expect("due after the interval");
+        assert!(
+            c.flush_at(t0 + Duration::from_millis(1)).is_none(),
+            "not yet due"
+        );
+        let f = c
+            .flush_at(t0 + FLUSH_INTERVAL)
+            .expect("due after the interval");
         assert_eq!(f.warnings.len(), 1);
     }
 
@@ -324,6 +345,8 @@ mod tests {
                 target_height: 42,
                 peers: 3,
                 eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
             },
             tip_height: 42,
             tip_hash: BlockHash::ZERO,
