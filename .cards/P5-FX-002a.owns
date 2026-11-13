@@ -20,5 +20,10 @@ crates/rl-gui/tests/bootstrap.rs
 crates/rl-gui/tests/ui_onboarding_create.rs
 crates/rl-gui/tests/ui_onboarding_restore.rs
 crates/rl-gui/tests/ui_onboarding_live.rs
+# G0 after the origin/main merge: the title-geometry test measured the
+# "Activity" title by accessible label, which now also matches the rail's
+# same-labelled row — re-measured by element id, across all four page titles
+# (P3-H5 precedent: assertion re-target, no test deleted).
+crates/rl-gui/tests/ui_activity.rs
 RETRY-NOTES-p5-fx-nav.md
 .cards/P5-FX-002a.*
