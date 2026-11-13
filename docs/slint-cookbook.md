@@ -1448,4 +1448,36 @@ export component LongTextExample inherits Window {
 
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b.*
+## Pattern 27 — a choice chip row: selection is a look, never `disabled`
+
+Use for every one-of-N picker: the send fee preset (Economy/Normal/Priority/Custom), the settings currency (10 chips), the theme (Light/Dark/System) and the IPFS preview policy (Ask first/Always on/Off). The anti-pattern this replaces: showing "selected" by making the other `KitButton`s `disabled` — a disabled button takes no click or key, so only the selected chip was pressable and every row was stuck on its first value (fee on Normal, currency on USD, theme on Light, IPFS on Ask first). Here **selected is a look** (accent fill + on-accent label); an unselected chip is fully enabled, clickable and focus-reachable.
+
+**The two components** (`ui/components/chip.slint`, exported from `kit.slint`):
+
+- `KitChip { text, selected, disabled, clicked }` — one chip: a `Rectangle` + `Text` + `TouchArea`. It deliberately has **no** `FocusScope` — the row is the tab stop, not each chip. The `Text` carries `accessible-role: none` so an accessible-label search hits the gesture item, not the label. The `TouchArea` exposes `accessible-role: button`, `accessible-label: text`, `accessible-checkable: true`, `accessible-checked: selected` and `accessible-enabled: !disabled` — enabled follows `disabled` **only**, never `selected` (that is the whole fix; the test asserts an unselected chip is `accessible_enabled`).
+- `KitChipRow { options: [string], selected-index, disabled, changed(index) }` — a `FocusScope` over a `HorizontalLayout` with a `for opt[idx] in root.options : KitChip` loop (1.18.1 takes an array property as the for-source directly). One tab stop per row. While focused: `Key.LeftArrow`/`Key.RightArrow` move the selection (clamped — the material TabWidget focus-scope pattern; a press at the edge is a no-op), `Key.Space`/`Key.Return` re-fire the current selection. A real `disabled` ("can't choose this now") keeps its meaning: the whole row goes inert — surface/muted chips, the TouchAreas `enabled: false`, and `key-pressed` returns `reject`.
+- `selected-index` is `in` (one-way): the screen's global / view model stays authoritative — the row renders the index and reports new choices through `changed(idx)`, which the screen applies to the global and then fires its callback. The row never writes the index itself.
+
+```
+// The fee preset row (ui/screens/send.slint) — the VM stays untouched:
+// `SendForm.preset-changed(idx)` is the same callback the old buttons fired.
+fee-row := KitChipRow {
+    options: ["Economy", "Normal", "Priority", "Custom"];
+    selected-index: SendForm.preset-index;
+    spacing: Theme.s2;
+    changed(idx) => {
+        SendForm.preset-changed(idx);
+    }
+}
+```
+
+**Pitfalls:**
+- Do NOT give each chip a `FocusScope` (a `FocusScope` is a tab stop by default — four chips would mean four tab stops for one logical row) and do NOT express selection through `disabled` (the bug).
+- A `Text` next to/below a control that reuses the same string makes `find_by_accessible_label(…).next()` hit the inert `Text` (declared first in traversal) — keep the chip's label `Text` at `accessible-role: none` and address the chip by its TouchArea label.
+- In a headless test the arrow keys are dispatched at the window (`window().dispatch_event(WindowEvent::KeyPressed { text: Key::RightArrow.into() })`) after focusing the row (the host's `focus-target()` → `row.focus()`); the test backend delivers pointer clicks on the chips because they are enabled.
+
+*Driven by: `crates/rl-gui/tests/ui_components.rs` — `kit_chip_selected_is_a_look_never_disabled` (solo chip render in both themes, the unselected-chip-is-enabled assertion, click moves the selection, arrow-key navigation clamped, a disabled row inert), exercised in the real screens by `tests/ui_send_form.rs` (click Economy → preset 0 + rate line; click Custom → the field appears) and `tests/ui_settings.rs` (click CAD/Dark/System/IPFS Off). The example window is `ChipHost` in `ui/components/hosts.slint`.*
+
+---
+
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029.*
