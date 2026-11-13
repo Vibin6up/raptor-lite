@@ -1,0 +1,4 @@
+# P5-FX-028a Owns (card body globs).
+crates/rl-cli/src/**
+tools/suites/mainnet-spend.sh
+.cards/P5-FX-028a.owns

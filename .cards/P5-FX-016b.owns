@@ -41,11 +41,3 @@ crates/rl-core/tests/events.rs
 .cards/P5-FX-016a.owns
 crates/rl-spv/src/store/headers_dat.rs
 crates/rl-spv/tests/header_backfill.rs
-
-# Main regression fixed here: P5-FX-017c's ±20 % backoff jitter (merged via
-# the SML branch at aa078d6d, before this card's base 818f611b) made the
-# driver's first retry gap a random 4..=6 s, but this test asserted the
-# exact pre-jitter value "(retrying in 5 s)" — red on every run (3/3
-# standalone repro). Asserted the documented range instead; the test
-# otherwise untouched.
-crates/rl-cli/tests/startup_stderr.rs

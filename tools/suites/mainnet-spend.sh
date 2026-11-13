@@ -135,8 +135,12 @@
 # filters by asset like rl-core (an asset tx only under --asset), and scenario
 # L checks that every asset wait reads it that way. S2 run 7 adds: the stub
 # names the wallet file after the wallet, like rl-core (rl-test.sqlite, not
-# main.sqlite), and scenario L checks the seeded rows land there. It never
-# touches the network or a real wallet.
+# main.sqlite), and scenario L checks the seeded rows land there. Fable 028a
+# (P5-FX-028a) adds: every non-zero sync poll prints the last 5 lines of
+# sync.err, and 10 consecutive polls ending in the same phase with the same
+# error fail the run (scenarios W1/W2: every poll errors -> the run dies
+# within 10 polls; the errors stop after a few polls -> the run carries on).
+# It never touches the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
 # (RPC 127.0.0.1:18776) with an address labeled rl-test-faucet and >= 10 RTM
@@ -411,6 +415,68 @@ selftest_s() {
         selftest_s_one b 18811 'does not spend the lock'
     selftest_s_one c 18812 'exclude each other' \
         RL_SPEND_RESUME_FUTURE="f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+}
+
+# Scenarios W1/W2 (Fable 028a, P5-FX-028a): the sync fail-fast. Own
+# functions for the same reason as Q (the shellcheck 0.11 SC2319 size
+# limit on selftest). They use the selftest's WORK, COOK, SUITE_ABS
+# and check. The stub CLI scripts the failure via STUB_CLI_SYNC_FAIL_N:
+# the first N sync calls exit 5 carrying the new phase_error field
+# ("all" = every poll, the stuck shape that must kill the run).
+selftest_w1() {
+    printf 'mainnet-spend: selftest — scenario W1 (Fable 028a: every sync poll ends in the same phase error — the run fails within 10 polls)\n'
+    start_node "$WORK/node-W1.pid" 18813 25 0 "$WORK/W1-state" "$WORK/W1-rpc.log"
+    wait_port 18813 || fail_top "stub node (port 18813) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/W1-state" \
+        RL_RPC_URL="http://127.0.0.1:18813" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/W1-data" \
+        RL_SPEND_ENV_FILE="$WORK/W1-env" STUB_CLI_LOG="$WORK/W1-cli.log" \
+        STUB_CLI_SYNC_FAIL_N=all STUB_CLI_SYNC_FAIL_PHASE=sml \
+        STUB_CLI_SYNC_FAIL_ERROR="asset metadata fetch failed: timeout (stub)" \
+        sh "$SUITE_ABS" > "$WORK/W1.out" 2> "$WORK/W1.err"
+    RC=$?
+    if [ "$RC" -ne 0 ]; then R=0; else R=1; fi
+    check "W1: the stuck run exits non-zero (rc=$RC)" "$R"
+    grep -q "sync stuck: 10 consecutive polls ended in phase 'sml'" "$WORK/W1.err"; \
+        check "W1: the run failed on 10 identical phase errors" $?
+    grep -q 'phase sml reported an error (1 of 10 identical in a row)' "$WORK/W1.err"; \
+        check "W1: the first erroring poll was reported, not hidden" $?
+    NSYNC=$(grep -c '^sync$' "$WORK/W1-cli.log")
+    if [ "$NSYNC" = "10" ]; then RC=0; else RC=1; fi
+    check "W1: exactly 10 sync polls, saw $NSYNC (no 11th poll after the fail-fast)" "$RC"
+    if grep -q '^{"recv_txid":' "$WORK/W1.out"; then RC=1; else RC=0; fi
+    check "W1: no final result line (the run never completed a spend)" "$RC"
+    stop_node "$WORK/node-W1.pid"
+}
+
+selftest_w2() {
+    printf 'mainnet-spend: selftest — scenario W2 (Fable 028a: the phase errors stop after a few polls — the run carries on)\n'
+    start_node "$WORK/node-W2.pid" 18814 25 0 "$WORK/W2-state" "$WORK/W2-rpc.log"
+    wait_port 18814 || fail_top "stub node (port 18814) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/W2-state" \
+        RL_RPC_URL="http://127.0.0.1:18814" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/W2-data" \
+        RL_SPEND_ENV_FILE="$WORK/W2-env" STUB_CLI_LOG="$WORK/W2-cli.log" \
+        STUB_CLI_SYNC_FAIL_N=3 STUB_CLI_SYNC_FAIL_PHASE=sml \
+        STUB_CLI_SYNC_FAIL_ERROR="asset metadata fetch failed: timeout (stub)" \
+        sh "$SUITE_ABS" > "$WORK/W2.out" 2> "$WORK/W2.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "W2: the recovered run exits 0 (rc=$RC)" $?
+    if [ "$RC" -eq 0 ]; then
+        grep '^{\"recv_txid\":' "$WORK/W2.out" | tail -n1 | jq -e \
+            '(.send_txid | test("^[0-9a-f]{64}$")) and (.success_confs == 2)' >/dev/null 2>&1
+        check "W2: the full spend completed at 2 confirmations (the errors were transient)" $?
+        grep -q 'phase sml reported an error (3 of 10 identical in a row)' "$WORK/W2.err"; \
+            check "W2: the transient errors were reported as they came" $?
+        NSYNC=$(grep -c '^sync$' "$WORK/W2-cli.log")
+        if [ "$NSYNC" -gt 10 ]; then RC=0; else RC=1; fi
+        check "W2: the polling kept going past the erroring polls (saw $NSYNC sync calls)" "$RC"
+    else
+        sed 's/^/  /' "$WORK/W2.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL W2: skipping detail checks (run failed)\n' >&2
+    fi
+    stop_node "$WORK/node-W2.pid"
 }
 
 selftest() {
@@ -782,8 +848,10 @@ def log_cmd(sub):
         with open(path, "a") as fh:
             fh.write(sub + "\n")
 
-def emit(obj):
+def emit(obj, code=0):
     print(json.dumps(obj))
+    if code:
+        sys.exit(code)
 
 def state_path(data_dir):
     return os.path.join(data_dir, ".stub-cli.json")
@@ -886,14 +954,35 @@ def main():
         return
     if sub == "sync":
         log_cmd("sync")
+        st["sync_calls"] = st.get("sync_calls", 0) + 1
+        save_state(data_dir, st)
         # S2 run 3: scenario K checks the future wait's longer cap
         cap_log = os.environ.get("STUB_CLI_SYNC_CAPS")
         if cap_log:
             with open(cap_log, "a") as fh:
                 fh.write("%s\n" % opt(rest, "--timeout"))
-        emit({"ok": True, "synced": True, "phase": "steady_state", "height": 100,
+        # Fable 028a (P5-FX-028a): the fail-fast selftest script. With
+        # STUB_CLI_SYNC_FAIL_N set, the first N sync calls exit 5 carrying a
+        # phase error (the shape rl-cli now reports on exit 5); the rest
+        # succeed. STUB_CLI_SYNC_FAIL_N=all fails every poll (the stuck shape
+        # that must kill the run within 10 polls).
+        fail_n = os.environ.get("STUB_CLI_SYNC_FAIL_N", "")
+        if fail_n and (fail_n == "all" or st["sync_calls"] <= int(fail_n)):
+            phase = os.environ.get("STUB_CLI_SYNC_FAIL_PHASE", "sml")
+            err = os.environ.get("STUB_CLI_SYNC_FAIL_ERROR",
+                                 "asset metadata fetch failed: timeout (stub)")
+            sys.stderr.write("%s\n" % err)
+            emit({"synced": False, "phase": phase, "phase_error": err,
+                  "scanned_height": 97, "tip_height": 100,
+                  "tip_hash": "dd" * 32, "tip_agreed": True,
+                  "assets_resolved": 0}, code=5)
+            return
+        emit({"ok": True, "synced": True, "phase": "steady_state",
+              "phase_error": None, "scanned_height": 100, "height": 100,
               "target_height": 100, "peers": 3, "eta_secs": 0,
-              "tip_height": 100, "tip_hash": "dd" * 32, "tip_chainlocked": True})
+              "tip_height": 100, "tip_hash": "dd" * 32,
+              "tip_chainlocked": True, "tip_agreed": True,
+              "assets_resolved": 0})
         return
     if sub == "history":
         ns = node_state()
@@ -1770,6 +1859,10 @@ LDB
     grep -q 'the spend draft includes the future coin' "$WORK/P.out"; \
         check "P: the run never claimed it spent the lock" $((1 - $?))
     stop_node "$WORK/node-P.pid"
+
+    selftest_w1
+    selftest_w2
+
     selftest_q
     selftest_r
     selftest_s
@@ -1855,6 +1948,11 @@ done
 # --- workdir (outside the tree) ---------------------------------------------
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mainnet-spend.XXXXXX") || fail_top "mktemp failed"
 trap 'rm -rf "$WORK"' EXIT INT TERM
+# Fable 028a (P5-FX-028a): the sync fail-fast state — 10 consecutive polls
+# in the same phase with the same non-empty error end the run (sync_once).
+SYNC_STUCK_PHASE=""
+SYNC_STUCK_ERROR=""
+SYNC_STUCK_N=0
 # asset_step appends one JSON object per asset moved (jq -s slurps it into
 # the result line; an empty file is [] — the SKIP path).
 : > "$WORK/assets.jsonl"
@@ -1982,12 +2080,47 @@ sync_once() {
     # $1: the per-sync cap in seconds (default SYNC_STEP_S)
     cli sync --timeout "${1:-$SYNC_STEP_S}s" --json > "$WORK/sync.json" 2> "$WORK/sync.err"
     ST=$?
-    # exit 5 = "not synced yet" (the one-shot sync hit its own cap) — expected
-    # mid-poll; any other non-zero is a hard error.
-    if [ "$ST" -ne 0 ] && [ "$ST" -ne 5 ]; then
-        sed 's/^/  /' "$WORK/sync.json" >&2
-        sed 's/^/  /' "$WORK/sync.err" >&2
-        fail_top "rl-cli sync failed (exit $ST)"
+    # Fable 028a (P5-FX-028a): EVERY non-zero poll prints the last 5 lines
+    # of sync.err — before this, only exit != 0/5 dumped stderr, so a sync
+    # dying in one phase every time printed nothing but "not visible/pending
+    # yet" for the whole 90-minute budget (the 11-12 SML incident).
+    if [ "$ST" -ne 0 ]; then
+        tail -n 5 "$WORK/sync.err" | sed 's/^/  /' >&2
+        if [ "$ST" -ne 5 ]; then
+            # exit 5 = "not synced yet" (the one-shot sync hit its own cap)
+            # — expected mid-poll; any other non-zero is a hard error.
+            sed 's/^/  /' "$WORK/sync.json" >&2
+            fail_top "rl-cli sync failed (exit $ST)"
+        fi
+    fi
+    # Fable 028a fail-fast: rl-cli now reports the last phase error in the
+    # sync object itself (phase_error, even on exit 5). 10 polls in a row
+    # ending in the SAME phase with the SAME non-empty error mean the sync
+    # is stuck, not slowly catching up — fail the run. A poll that merely
+    # timed out in a phase (phase_error empty/null) resets the count:
+    # catch-up after idle can legitimately take many polls.
+    SYNC_PHASE=$(jq -r '.phase // empty' "$WORK/sync.json" 2>/dev/null)
+    SYNC_PHASE_ERROR=$(jq -r '.phase_error // empty' "$WORK/sync.json" 2>/dev/null)
+    if [ -z "$SYNC_PHASE" ]; then
+        fail_top "rl-cli sync exited $ST without a JSON object (strict --json contract)"
+    fi
+    if [ -n "$SYNC_PHASE_ERROR" ]; then
+        if [ "$SYNC_PHASE" = "$SYNC_STUCK_PHASE" ] && [ "$SYNC_PHASE_ERROR" = "$SYNC_STUCK_ERROR" ]; then
+            SYNC_STUCK_N=$((SYNC_STUCK_N + 1))
+        else
+            SYNC_STUCK_PHASE="$SYNC_PHASE"
+            SYNC_STUCK_ERROR="$SYNC_PHASE_ERROR"
+            SYNC_STUCK_N=1
+        fi
+        printf '%s: sync: phase %s reported an error (%s of 10 identical in a row): %s\n' \
+            "$SUITE" "$SYNC_PHASE" "$SYNC_STUCK_N" "$SYNC_PHASE_ERROR" >&2
+        if [ "$SYNC_STUCK_N" -ge 10 ]; then
+            fail_top "sync stuck: 10 consecutive polls ended in phase '$SYNC_STUCK_PHASE' with the same error: $SYNC_STUCK_ERROR"
+        fi
+    else
+        SYNC_STUCK_N=0
+        SYNC_STUCK_PHASE=""
+        SYNC_STUCK_ERROR=""
     fi
 }
 

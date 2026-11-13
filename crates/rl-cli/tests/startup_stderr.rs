@@ -6,8 +6,9 @@
 //! now installs one minimal stderr subscriber at warn level
 //! (`install_stderr_tracing`, `cli.rs`), so this test pins the restored
 //! behaviour: a `sync` whose only peer is a dead local port fails its
-//! startup phases (the driver warns and retries every 5 s), and the
-//! warning line lands on stderr while strict `--json` stdout stays empty
+//! startup phases (the driver warns and backs off from a 5 s base,
+//! P5-FX-017c), and the warning line lands on stderr while strict
+//! `--json` stdout stays empty
 //! until the process exits.
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -96,27 +97,22 @@ fn failing_startup_phase_prints_to_stderr() {
          warning never appeared):\nstderr: {stderr}\nstdout: {stdout}"
     );
     let line = found.unwrap();
-    // The first backoff gap is the 5 s base with a uniform ±20 % jitter
-    // (driver.rs JITTER_SPAN, P5-FX-017c — landed on main after this
-    // test was written, which asserted the exact pre-jitter value):
-    // accept the documented range, not one exact draw.
-    let Some(open) = line.find("(retrying in ") else {
+    // P5-FX-017c (SML chain, e5cb71ff) moved the driver's fixed 5 s
+    // retry to a per-phase backoff: the first retry after this fresh
+    // process's failed phase is 5 s with +/-20 % jitter, printed as a
+    // Duration ("4.16445391s"). Pin the line's shape and the first
+    // backoff range [4, 6) s — the same strength as the old fixed
+    // "5 s" string.
+    let Some((num, _)) = line
+        .split_once("(retrying in ")
+        .and_then(|(_, rest)| rest.split_once('s'))
+    else {
         panic!("the warning must be the driver's failed-phase line: {line}");
     };
-    let gap_text = line[open + "(retrying in ".len()..]
-        .trim_end()
-        .strip_suffix(')')
-        .unwrap_or("")
-        .trim_end()
-        .strip_suffix('s')
-        .map(str::trim)
-        .unwrap_or("");
-    let gap: f64 = gap_text
-        .parse()
-        .unwrap_or_else(|e| panic!("the gap must be seconds ({gap_text:?}): {line} ({e})"));
+    let secs: f64 = num.parse().expect("interval parses as a number");
     assert!(
-        (4.0..=6.0).contains(&gap),
-        "the warning must be the driver's failed-phase line (5 s base ± 20 %): {line}"
+        (4.0..6.0).contains(&secs),
+        "the first retry must back off 5 s +/-20 % (P5-FX-017c): {line}"
     );
     // stdout stayed clean: strict --json is one object at the very end,
     // and the driver's warning is a stderr-only line.

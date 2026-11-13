@@ -126,6 +126,10 @@ impl EventBus {
                 height,
                 hash,
                 chainlocked,
+                // The cache keeps height/hash/chainlock only — the
+                // agreement flag rides the stream to the CLI's drain
+                // (P5-FX-028a-F1).
+                agreed: _,
             } => {
                 s.tip_height = *height;
                 s.tip_hash = *hash;
@@ -157,6 +161,7 @@ mod tests {
             height: 204,
             hash: BlockHash::ZERO,
             chainlocked: true,
+            agreed: true,
         });
         assert_eq!(bus.snapshot().tip_height, 204);
         // …and the seed never moves the cache backwards.

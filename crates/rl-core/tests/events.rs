@@ -275,6 +275,7 @@ async fn events_arrive_in_order() {
         hash: h10,
         pow_verified_through: 10,
         chainlocked_height: Some(10),
+        agreed: true,
     }]);
     rt.pump(&NoWallet).unwrap();
     // tx1 relayed by one peer (Unverified), then a second (Pending)
@@ -307,6 +308,7 @@ async fn events_arrive_in_order() {
         hash: h11,
         pow_verified_through: 11,
         chainlocked_height: None,
+        agreed: true,
     }]);
     rt.pump(&NoWallet).unwrap();
 
@@ -372,6 +374,7 @@ fn reorg_yields_txchanged_back_to_pending() {
         hash: Hash256::of(&[100u8; 32]),
         pow_verified_through: 100,
         chainlocked_height: Some(100),
+        agreed: true,
     })
     .unwrap();
     rt.on_event(SpvEvent::Seen {
@@ -445,6 +448,7 @@ fn snapshot_is_cached_without_io() {
         hash: h5,
         pow_verified_through: 5,
         chainlocked_height: Some(5),
+        agreed: true,
     })
     .unwrap();
     let tx1 = fund_tx(&h, 1_000, 1);
@@ -519,6 +523,7 @@ mod bus {
             height: 42,
             hash: h,
             chainlocked: true,
+            agreed: true,
         });
         bus.emit(Event::Sync(SyncProgress {
             phase: SyncPhase::Headers,
@@ -577,6 +582,7 @@ mod bus {
             height: 3,
             hash: Hash256::of(&[3u8; 32]),
             chainlocked: false,
+            agreed: true,
         });
         assert_eq!(bus.snapshot().tip_height, 3);
     }

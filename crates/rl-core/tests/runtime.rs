@@ -366,6 +366,7 @@ fn spv_events_reach_the_ledger() {
         hash: Hash256::of(&[1u8; 32]),
         pow_verified_through: 100,
         chainlocked_height: Some(100),
+        agreed: true,
     })
     .unwrap();
     // relayed by one peer, then a second ⇒ Unverified → Pending
@@ -410,6 +411,7 @@ fn spv_events_reach_the_ledger() {
         hash: Hash256::of(&[3u8; 32]),
         pow_verified_through: 101,
         chainlocked_height: None,
+        agreed: true,
     })
     .unwrap();
     status_is(&path, &t1, TxStatus::Pending);
