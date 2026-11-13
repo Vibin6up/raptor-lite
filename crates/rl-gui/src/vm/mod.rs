@@ -2615,23 +2615,26 @@ impl AppVm {
         settings::sync_network_to_global(&self.app, &self.settings);
     }
     /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
-    /// current unused address and encode its QR in the SAME command pass
-    /// (P5-B0-5: the symbol never reaches the UI thread as an `Image`).
+    /// CURRENT unused address (P5-FX-019a: the passive read — it allocates
+    /// only when there is none, so a plain visit burns nothing) and encode
+    /// its QR in the SAME command pass (P5-B0-5: the symbol never reaches
+    /// the UI thread as an `Image`).
     pub fn enter_receive(&mut self) {
-        self.issue_receive();
+        self.issue_receive(false);
         self.sync_receive();
     }
 
-    /// A "New address" press (decision 1): fetch the next unused address.
-    /// Re-entrant while one is in flight — the button stays disabled in
-    /// between (the screen binds `busy`), so this is only reachable with a
-    /// fresh request.
+    /// A "New address" press (decision 1): fetch the NEXT unused address —
+    /// the allocating variant (P5-FX-019a), refused with
+    /// `CoreError::TooManyUnused` once 20 unused stand. Re-entrant while
+    /// one is in flight — the button stays disabled in between (the screen
+    /// binds `busy`), so this is only reachable with a fresh request.
     pub fn new_address(&mut self) {
         if self.route() == Screen::Receive {
             self.receive.begin_fetch();
             self.sync_receive();
         }
-        self.issue_receive();
+        self.issue_receive(true);
     }
 
     /// A "Copy" press (decision 2): the address goes to the clipboard
@@ -2688,11 +2691,15 @@ impl AppVm {
         self.sync_receive();
     }
 
-    /// Issue the `receive_address` fetch on the command thread; the result
-    /// lands through [`VmResult::Receive`]. A `None` handle (node-less UI
-    /// tests) issues nothing — those tests seed the state through
-    /// [`Self::apply_receive`] directly.
-    fn issue_receive(&mut self) {
+    /// Issue the receive fetch on the command thread; the result lands
+    /// through [`VmResult::Receive`]. P5-FX-019a: `allocate=false` (screen
+    /// entry) reads the lowest unused address — passive, no allocation;
+    /// `allocate=true` ("New address") allocates a fresh one (the 20-unused
+    /// brake applies). Both return a typed `CoreError`, so a violated
+    /// precondition no longer panics — the screen keeps its previous state
+    /// and toasts. A `None` handle (node-less UI tests) issues nothing —
+    /// those tests seed the state through [`Self::apply_receive`] directly.
+    fn issue_receive(&mut self, allocate: bool) {
         let Some(h) = self.handle.clone() else {
             return;
         };
@@ -2700,11 +2707,14 @@ impl AppVm {
         let tx = self.results_tx.clone();
         h.call(
             move |core, rt| {
-                // The frozen signature has no error channel: a violated
-                // precondition panics here, and `run_call`'s catch_unwind
-                // turns it into a typed error → the screen keeps its
-                // previous state and toasts.
-                let address = rt.block_on(core.receive_address(None));
+                // P5-FX-019a: the passive read vs the allocating action —
+                // both typed (no frozen panic), so `?` carries any
+                // `CoreError` (incl. `TooManyUnused`) straight to the toast.
+                let address = if allocate {
+                    rt.block_on(core.new_receive_address())
+                } else {
+                    rt.block_on(core.current_receive_address())
+                }?;
                 // The symbol in the SAME pass (P5-B0-5): the buffer — not an
                 // `Image` — is what crosses to the UI thread.
                 let payload = address.display(params_for(network));

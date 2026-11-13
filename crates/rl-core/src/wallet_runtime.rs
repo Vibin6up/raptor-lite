@@ -50,6 +50,13 @@ pub(crate) const IMPORTED_ACCOUNT: u32 = 0x7FFF_FFFF;
 pub(crate) const CHAIN_EXTERNAL: i64 = 0;
 /// `keys.chain` / `addresses.chain` value for the internal (change) chain.
 pub(crate) const CHAIN_INTERNAL: i64 = 1;
+/// The maximum run of consecutive UNUSED external receive addresses a wallet
+/// may hold (P5-FX-019a, Michael's D7): `new_receive_address` refuses beyond
+/// this. It must stay well under the words-restore gap (`GapPolicy`'s
+/// `DEFAULT_GAP`, 50) so every address the GUI can hand out sits inside the
+/// startup watch window (`counter − 1 + 50`) — a session's allocations then
+/// need no extra watch push (card item 3, proven in `tests/api_gui.rs`).
+pub(crate) const MAX_UNUSED_EXTERNAL: u32 = 20;
 
 /// The one process-wide wallet-lifecycle state (v0: one wallet per data dir).
 pub(crate) struct CoreRuntime {
@@ -499,27 +506,19 @@ impl CoreRuntime {
     }
 
     // ------------------------------------------------------------------
-    // receive_address (api.rs row 546 — v0 semantics)
+    // receive address (P5-FX-019a: `current` vs `new`)
 
-    /// Next unused external address for the default account, **local only**:
-    /// derive, persist, advance the persisted counter. No network broadcast
-    /// (P3 wires peers). Works while locked for an xpub wallet — derivation
-    /// is public (the xpub row).
-    ///
-    /// WIF-only exception (P4-B5-F1 decision 4): a wallet with no xpub row
-    /// has no derivation. UNLOCKED, every call returns the SAME first
-    /// imported address — the row restore/unlock registered under
-    /// [`IMPORTED_ACCOUNT`] (smallest vault position first). It writes no
-    /// row and advances no counter: the old code INSERTed the same address
-    /// at a fresh index on each call, so its second call broke
-    /// UNIQUE(address). LOCKED, it keeps B5-1's loud-fail — with no vault
-    /// material there is "no address source" (the CLI maps that to exit 3
-    /// with the unlock hint; see `import_wif_vector_succeeds_and_unlock_
-    /// serves_imported_key`).
-    pub(crate) fn receive_address(&mut self, label: Option<&str>) -> Result<Address, CoreError> {
+    /// A WIF-only (no xpub row) wallet's receive address (P4-B5-F1 decision
+    /// 4): UNLOCKED, every call returns the SAME first imported address —
+    /// the row restore/unlock registered under [`IMPORTED_ACCOUNT`]
+    /// (smallest vault position first). It writes no row and advances no
+    /// counter. LOCKED, there is no vault material, so "no address source"
+    /// (B5-1's loud-fail — the CLI turns it into exit 3 plus the unlock
+    /// hint). Shared by [`Self::receive_address`],
+    /// [`Self::current_receive_address`] and [`Self::new_receive_address`].
+    fn wif_receive(&self) -> Result<Address, CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let wif_only = self.watch_only.is_none();
-        let (index, addr) = if wif_only && self.imported.is_some() {
+        if self.imported.is_some() {
             // Unlocked WIF-only: the FIRST imported row, by vault position.
             // No row write, no counter advance.
             let row: Option<String> = db
@@ -531,49 +530,102 @@ impl CoreRuntime {
                 )
                 .map_err(|e| map_store(StoreError::Db(e)))?;
             match row {
-                Some(s) => (
-                    0u32,
-                    Address::parse(&s, &self.params)
-                        .map_err(|e| CoreError::Other(e.to_string()))?,
-                ),
+                Some(s) => {
+                    Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))
+                }
                 // A file restored before P4-B5-F1 whose heal has not run
                 // yet cannot get here (`materialize` writes the rows before
                 // `imported` becomes Some) — the typed fallback stands.
-                None => (0, self.derive_external(0)?),
+                None => self.derive_external(0),
             }
-        } else if wif_only {
+        } else {
             // Locked WIF-only: no address source (B5-1's loud-fail — the
             // CLI turns it into exit 3 plus the --password hint).
-            (0, self.derive_external(0)?)
-        } else {
-            let index = next_external_index(db)?;
-            (index, self.derive_external(index)?)
-        };
-        if !wif_only {
-            db.conn()
-                .execute(
-                    "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![
-                        DEFAULT_ACCOUNT as i64,
-                        CHAIN_EXTERNAL,
-                        index as i64,
-                        addr.display(&self.params)
-                    ],
-                )
-                .map_err(|e| map_store(StoreError::Db(e)))?;
-            db.settings_set(
-                &format!("counter/{DEFAULT_ACCOUNT}/external"),
-                &(index + 1).to_string(),
-            )
-            .map_err(map_store)?;
-            // v0: an allocated address is a known address — extend the gap
-            // scan window so a P3 scanner covers it (P3 refines with tx
-            // data).
-            self.gap.mark_used(false, index);
+            self.derive_external(0)
         }
+    }
+
+    /// Persist one allocated external address: insert the row, advance the
+    /// persisted counter and widen the gap scan window (a v0 allocated
+    /// address is a known address — P3 refines it with tx data). Shared by
+    /// [`Self::receive_address`], [`Self::current_receive_address`] and
+    /// [`Self::new_receive_address`].
+    fn persist_external(&mut self, index: u32, addr: &Address) -> Result<(), CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        db.conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    DEFAULT_ACCOUNT as i64,
+                    CHAIN_EXTERNAL,
+                    index as i64,
+                    addr.display(&self.params)
+                ],
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        db.settings_set(
+            &format!("counter/{DEFAULT_ACCOUNT}/external"),
+            &(index + 1).to_string(),
+        )
+        .map_err(map_store)?;
+        self.gap.mark_used(false, index);
+        Ok(())
+    }
+
+    /// The lowest-index ALLOCATED external address (account 0, chain 0) with
+    /// no `utxos` row — the lowest one never paid. `None` when no allocated
+    /// external address is unpaid (nothing allocated, or every one paid).
+    /// Read-only: it allocates nothing (P5-FX-019a).
+    fn first_unpaid_external(&self) -> Result<Option<Address>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        // `query_row` reports a zero-row result as `QueryReturnedNoRows`
+        // (never `Ok(None)`) — a fresh wallet has no allocated address yet,
+        // which is the NORMAL "none" case here, not a fault.
+        let row: Option<String> = match db
+            .conn()
+            .query_row(
+                "SELECT a.address FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)\n             ORDER BY a.derivation_index ASC\n             LIMIT 1",
+                rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+                |r| r.get(0),
+            ) {
+            Ok(v) => v,
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(map_store(StoreError::Db(e))),
+        };
+        match row {
+            Some(s) => Ok(Some(
+                Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// Next unused external address for the default account, **local only**:
+    /// derive, persist, advance the persisted counter. No network broadcast
+    /// (P3 wires peers). Works while locked for an xpub wallet — derivation
+    /// is public (the xpub row).
+    ///
+    /// P5-FX-019a: the production GUI/CLI now use
+    /// [`Self::current_receive_address`] / [`Self::new_receive_address`];
+    /// this v0 entry point (api.rs row 546) is kept for the frozen-signature
+    /// callers (test helpers) and always allocates a fresh external index —
+    /// with NO unused-run brake (see [`Self::new_receive_address`]).
+    ///
+    /// WIF-only exception (P4-B5-F1 decision 4): see [`Self::wif_receive`].
+    pub(crate) fn receive_address(&mut self, label: Option<&str>) -> Result<Address, CoreError> {
+        let addr = if self.watch_only.is_none() {
+            self.wif_receive()?
+        } else {
+            let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+            let index = next_external_index(db)?;
+            let a = self.derive_external(index)?;
+            self.persist_external(index, &a)?;
+            a
+        };
         if let Some(l) = label
             && !l.is_empty()
         {
+            let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
             db.conn()
                 .execute(
                     "INSERT INTO address_book (address, label)\n             VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
@@ -581,6 +633,57 @@ impl CoreRuntime {
                 )
                 .map_err(|e| map_store(StoreError::Db(e)))?;
         }
+        Ok(addr)
+    }
+
+    /// The lowest ALLOCATED external address that has never been paid
+    /// (P5-FX-019a, Michael's D7): the address the Receive screen shows on
+    /// entry. It allocates **only** when there is none (nothing allocated,
+    /// or every allocated address already paid) — so a plain read neither
+    /// burns an address nor advances the persisted counter (Fable 019).
+    ///
+    /// A WIF-only wallet has no derivation: it returns its single imported
+    /// address (see [`Self::wif_receive`]).
+    pub(crate) fn current_receive_address(&mut self) -> Result<Address, CoreError> {
+        if self.watch_only.is_none() {
+            return self.wif_receive();
+        }
+        if let Some(addr) = self.first_unpaid_external()? {
+            // The lowest allocated, never-paid address: return it as-is —
+            // write nothing, leave the counter alone.
+            return Ok(addr);
+        }
+        // Nothing to show (no allocation, or every one paid): allocate the
+        // next. `first_unpaid_external` found no unpaid address, so the
+        // unused run is empty and this cannot hit the 20-address brake.
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let index = next_external_index(db)?;
+        let addr = self.derive_external(index)?;
+        self.persist_external(index, &addr)?;
+        Ok(addr)
+    }
+
+    /// Allocate a FRESH receive address (P5-FX-019a, Michael's D7): the
+    /// "New address" action. Like [`Self::receive_address`] it derives,
+    /// persists and advances the counter — but it refuses with
+    /// [`CoreError::TooManyUnused`] when [`MAX_UNUSED_EXTERNAL`] consecutive
+    /// external addresses are already unused, so the run of handed-out
+    /// addresses stays inside the words-restore gap (50).
+    ///
+    /// A WIF-only wallet has no derivation or counter: it returns its single
+    /// imported address (the brake does not apply — see [`Self::wif_receive`]).
+    pub(crate) fn new_receive_address(&mut self) -> Result<Address, CoreError> {
+        if self.watch_only.is_none() {
+            return self.wif_receive();
+        }
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let unused = count_unused_external(db)?;
+        if unused >= MAX_UNUSED_EXTERNAL {
+            return Err(CoreError::TooManyUnused { count: unused });
+        }
+        let index = next_external_index(db)?;
+        let addr = self.derive_external(index)?;
+        self.persist_external(index, &addr)?;
         Ok(addr)
     }
 
@@ -1203,6 +1306,24 @@ pub(crate) fn next_internal_index(db: &WalletDb) -> Result<u32, CoreError> {
         max_index.map(|m| (m as u32).saturating_add(1)).unwrap_or(0),
     );
     Ok(next)
+}
+
+/// The number of ALLOCATED external addresses (account 0, chain 0) that have
+/// no `utxos` row — the wallet's current run of UNUSED receive addresses
+/// (P5-FX-019a). An allocated address always has an `addresses` row
+/// ([`CoreRuntime::persist_external`] inserts one), so this counts exactly
+/// the addresses a words restore would have to reach: `new_receive_address`
+/// refuses to grow this past [`MAX_UNUSED_EXTERNAL`].
+pub(crate) fn count_unused_external(db: &WalletDb) -> Result<u32, CoreError> {
+    let n: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)",
+            rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
+            |r| r.get(0),
+        )
+        .map_err(|e| map_store(StoreError::Db(e)))?;
+    Ok(n as u32)
 }
 
 /// Unix seconds now (clock skew → 0; a timestamp, never a secret).
