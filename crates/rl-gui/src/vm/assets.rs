@@ -1153,8 +1153,15 @@ pub fn wire_asset_send(
 /// Apply a `Core::draft_asset_send` result on the UI thread (the body of
 /// [`wire_asset_send`]'s `invoke_from_event_loop`; the headless UI tests
 /// call it directly with their door's result): success opens the shared
-/// review sheet (route 10 — the SAME sheet + confirm path as the send
-/// flow); a failure toasts and the form unfreezes (the sheet stays closed).
+/// review sheet with the asset output (the SAME sheet + confirm path as
+/// the send flow); a failure toasts and the form unfreezes (the sheet
+/// stays closed).
+///
+/// P5-FX-010: this body no longer writes the sheet route itself — the
+/// app VM's pump path (`AppVm::apply_asset_draft`) pushes `SendReview`
+/// onto the ROUTER before calling it, and the pump's `sync_all` writes
+/// route 10 from the stack (a direct write would be hidden early by a
+/// later `sync_all`).
 pub fn apply_asset_draft(
     app: &App,
     assets: &mut AssetsVm,
@@ -1166,7 +1173,6 @@ pub fn apply_asset_draft(
             assets.end_send();
             review.set_draft(draft);
             send::sync_review(app, review);
-            app.global::<crate::Router>().set_route(10); // Screen::SendReview
         }
         Err(e) => {
             assets.end_send();

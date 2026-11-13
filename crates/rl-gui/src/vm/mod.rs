@@ -347,6 +347,29 @@ pub enum VmResult {
     /// `AppVm`) brings the router top back in line so a later result pump
     /// doesn't write the sheet route (10) again.
     ReviewSheetClosed,
+    /// A send sheet opened (P5-FX-010): the plain flow's draft (route 10,
+    /// `future = false`) or future rebuild (route 11) landed — the router
+    /// pushes the sheet route on top of the form's, so the pump's
+    /// `sync_all` writes the sheet route and Escape / cancel can pop back.
+    SendSheetOpen {
+        /// The future review screen (route 11) instead of the plain one.
+        future: bool,
+    },
+    /// A send sheet closed (P5-FX-010): its cancel / Escape / a non-
+    /// password confirm error — the router pops the sheet route (a no-op
+    /// when the top isn't one) and the sheet's transient state drops.
+    SendSheetClosed,
+    /// A send confirmed (P5-FX-010): the completed flow leaves the form's
+    /// route behind — the stack resets to `[Home]`, Home re-seeds, and the
+    /// "Sent …" toast (first 8…last 8 of the txid) queues.
+    SendConfirmed {
+        /// The broadcast txid (the toast shows it shortened).
+        txid: Txid,
+    },
+    /// A send-flow error toast (P5-FX-010): a draft or broadcast failure
+    /// the send closures post (the queue shows it — a direct write could
+    /// be hidden early by a later `sync_toast`).
+    SendErrorToast(String),
     /// A Home seed `Core::history` page landed (P5-FX-012 item 1): on Home
     /// entry / unlock / restore one call (limit 5) seeds Home's rows; the
     /// `TxChanged` flushes keep upserting from then on.
@@ -453,6 +476,10 @@ impl fmt::Debug for VmResult {
                 )
             }
             Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
+            Self::SendSheetOpen { future } => write!(f, "SendSheetOpen {{ future: {future} }}"),
+            Self::SendSheetClosed => f.write_str("SendSheetClosed"),
+            Self::SendConfirmed { txid } => write!(f, "SendConfirmed {{ txid: {txid} }}"),
+            Self::SendErrorToast(m) => write!(f, "SendErrorToast({m})"),
             Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
             Self::FiatPrice(price) => {
                 // The price value is fine to show (not a secret); a failed
@@ -824,6 +851,17 @@ impl AppVm {
                     return;
                 }
             }
+        }
+        // P5-FX-010: Escape on the send sheet cancels it — the router
+        // pops back to the form (which keeps its values behind the
+        // sheet) and the sheet's transient state drops.
+        if matches!(
+            self.router.current(),
+            Screen::SendReview | Screen::SendReviewFuture
+        ) {
+            self.send_sheet_cancelled();
+            self.sync_all();
+            return;
         }
         if self.router.can_go_back() {
             let _ = self.router.go_back();
@@ -1651,6 +1689,42 @@ impl AppVm {
                     // router top in line (a no-op for the plain sheet — it
                     // never pushes SendReview).
                     self.review_sheet_closed();
+                }
+                VmResult::SendSheetOpen { future } => {
+                    // P5-FX-010: the send sheet's open rides the result
+                    // channel too — the router pushes the sheet route on
+                    // top of the form's, so this pump's sync_all writes
+                    // the sheet route (10 / 11) instead of the form's.
+                    self.send_sheet_opened(future);
+                }
+                VmResult::SendSheetClosed => {
+                    // P5-FX-010: a send sheet closed (cancel / Escape / a
+                    // non-password confirm error): pop the sheet route
+                    // back to the form and drop the sheet's state.
+                    self.send_sheet_cancelled();
+                    self.sync_all();
+                }
+                VmResult::SendConfirmed { txid } => {
+                    // P5-FX-010: a send confirmed — the "Sent …" toast
+                    // queues (it shows the txid as first 8…last 8), and
+                    // the completed flow leaves the form's route behind:
+                    // the stack resets to [Home] and Home re-seeds.
+                    self.push_toast(Toast {
+                        kind: ToastKind::Info,
+                        message: send::sent_toast_message(txid),
+                        sticky: false,
+                    });
+                    self.send_confirmed();
+                }
+                VmResult::SendErrorToast(m) => {
+                    // P5-FX-010: a draft / broadcast failure's message —
+                    // the queue shows it (a direct write could be hidden
+                    // early by a later sync_all).
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: m,
+                        sticky: false,
+                    });
                 }
                 VmResult::HomeHistory(rows) => {
                     // The Home seed page landed (P5-FX-012 item 1): upsert
@@ -3233,6 +3307,59 @@ impl AppVm {
         self.enter_home();
     }
 
+    /// A send sheet opened through the result channel (P5-FX-010): the
+    /// router pushes the sheet route on top of the form's (route 10 — the
+    /// plain review — or 11 — the future review), so this pump's
+    /// `sync_all` writes the sheet route instead of the form's, and a
+    /// later Escape / cancel can pop back to it.
+    pub fn send_sheet_opened(&mut self, future: bool) {
+        self.router.navigate(if future {
+            Screen::SendReviewFuture
+        } else {
+            Screen::SendReview
+        });
+    }
+
+    /// A send sheet closed (P5-FX-010): its cancel, an Escape on it, or a
+    /// non-password confirm error. If the router top is a sheet route,
+    /// pop it (back to the form's route), and drop the sheet's transient
+    /// state — the form KEEPS its values behind the sheet, and the form's
+    /// in-flight guard clears so Next works again.
+    pub fn send_sheet_cancelled(&mut self) {
+        let sheet = matches!(
+            self.router.current(),
+            Screen::SendReview | Screen::SendReviewFuture
+        );
+        if sheet {
+            let _ = self.router.go_back();
+        }
+        if let Some(r) = &self.asset_review {
+            r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
+        }
+        if let Some(send_vm) = &self.send_vm {
+            send_vm
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .end_draft();
+        }
+    }
+
+    /// A send confirmed (P5-FX-010): the completed flow leaves the form's
+    /// route behind — the stack resets to `[Home]` and Home re-seeds (the
+    /// broadcast changed the ledger). The "Sent …" toast is queued by the
+    /// result handler that calls this.
+    pub fn send_confirmed(&mut self) {
+        self.router.reset_root(Screen::Home);
+        self.enter_home();
+    }
+
+    /// The back-stack depth (P5-FX-010 tests): how many screens sit under
+    /// the current route.
+    #[must_use]
+    pub fn route_depth(&self) -> usize {
+        self.router.depth()
+    }
+
     /// Issue the assets fetch on the command thread; the result lands
     /// through [`VmResult::Assets`]. A `None` handle (node-less UI tests)
     /// issues nothing — those tests seed rows through [`Self::apply_assets`].
@@ -4026,12 +4153,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
 /// a fake `send::ReviewDoor` (the live test drives the same calls with its
 /// teed door). Returns the shared VMs (the app holds them for the run).
 ///
-/// `app_vm` (P5-A4-1b): the app VM, when available — the ASSET sheet opens
-/// and closes THROUGH the result channel (the door closures are
-/// `Send`-constrained), so the sheet's close handlers need the router back
-/// in line. `None` (tests without an app VM) keeps the plain-flow
-/// behaviour exactly. (P5-B2-F2: the form VM is also bound onto the app
-/// VM here — the enter hook pre-fills it from a picked contact.)
+/// `app_vm` (P5-A4-1b, P5-FX-010): the app VM, when available — the sheet's
+/// navigation and toasts ride the result channel (the door closures are
+/// `Send`-constrained): the plain flow's Next posts `VmResult::SendSheetOpen`,
+/// the close paths post `SendSheetClosed`, a sent confirm posts
+/// `SendConfirmed` (stack reset to `[Home]` + the queued "Sent …" toast).
+/// `None` (tests without an app VM) keeps the direct route/toast writes.
+/// (P5-B2-F2: the form VM is also bound onto the app VM here — the enter
+/// hook pre-fills it from a picked contact.)
 pub fn wire_send(
     app: &Rc<App>,
     chain: Chain,
@@ -4053,7 +4182,7 @@ pub fn wire_send(
             .set_send_vm(send_vm.clone());
     }
     send::wire(app, &send_vm);
-    send::wire_next_review(app, &send_vm, &review, &door);
+    send::wire_next_review(app, &send_vm, &review, &door, app_vm);
     send::wire_review(app, &review, &send_vm, &door, app_vm);
     (send_vm, review)
 }

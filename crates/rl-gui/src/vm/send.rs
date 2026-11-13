@@ -2021,15 +2021,33 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
 /// pre-filled from the draft's params by [`ReviewVm::set_draft`]);
 /// failure keeps the sheet on the current draft and shows the error line
 /// (Build un-busies).
-pub fn apply_draft_result(app: &App, vm: &mut ReviewVm, res: Result<Draft, CoreError>) {
+pub fn apply_draft_result(
+    app: &App,
+    vm: &mut ReviewVm,
+    res: Result<Draft, CoreError>,
+    via_channel: bool,
+) {
     match res {
         Ok(draft) => {
             vm.set_draft(draft);
-            app.global::<crate::Router>().set_route(11); // Screen::SendReviewFuture
+            if !via_channel {
+                app.global::<crate::Router>().set_route(11); // Screen::SendReviewFuture
+            }
         }
         Err(e) => vm.future_build_error(&e),
     }
     sync_review(app, vm);
+}
+
+/// The "Sent" toast text (P5-FX-010): the txid as first 8…last 8 hex
+/// digits — full enough to find the payment, short enough for the toast
+/// (the full id stays in the txid line and the wallet's history).
+#[must_use]
+pub fn sent_toast_message(txid: Txid) -> String {
+    let hex = format!("{txid}");
+    let head = &hex[..8];
+    let tail = &hex[hex.len() - 8..];
+    format!("Sent {head}…{tail}")
 }
 
 /// Apply a `Core::confirm` result on the UI thread — the body of
@@ -2039,13 +2057,28 @@ pub fn apply_draft_result(app: &App, vm: &mut ReviewVm, res: Result<Draft, CoreE
 /// failure (a wrong password) keeps the sheet open with the error line
 /// (decision 3). The password field is cleared on BOTH outcomes (closed
 /// lane: the secret is wiped after the call either way).
-pub fn finish_confirm(app: &App, vm: &mut ReviewVm, res: Result<Txid, CoreError>) {
+///
+/// P5-FX-010: when the app VM wires the flow, the ROUTER move and the
+/// queued toast ride the result channel (`VmResult::SendConfirmed` /
+/// `SendSheetClosed`) — pass `via_channel` as `true` from the closures
+/// (they post the markers) so the direct route/toast writes below are
+/// skipped — otherwise the toast would show TWICE (the direct write plus
+/// the queued one the pump promotes). The headless tests call this
+/// function alone with `false` (the no-app-VM fallback).
+pub fn finish_confirm(
+    app: &App,
+    vm: &mut ReviewVm,
+    res: Result<Txid, CoreError>,
+    via_channel: bool,
+) {
     match res {
         Ok(txid) => {
             vm.finish_confirm_ok(txid);
-            app.set_toast_ticks(20);
-            app.invoke_toast_show(format!("Sent {}", vm.txid_text()).into());
-            app.global::<crate::Router>().set_route(5); // Screen::Home
+            if !via_channel {
+                app.set_toast_ticks(20);
+                app.invoke_toast_show(sent_toast_message(txid).into());
+                app.global::<crate::Router>().set_route(5); // Screen::Home
+            }
         }
         Err(e) => vm.finish_confirm_err(&e), // sheet stays open
     }
@@ -2091,14 +2124,15 @@ pub fn save_payee_label(review: &ReviewVm, door: &Arc<dyn ReviewDoor>) {
 /// The closures capture only the shared state — never the window — so the
 /// callback table does not pin the app (cookbook pattern 3/4 wiring).
 ///
-/// `app_vm` (P5-A4-1b): the app VM, when available — the ASSET sheet opens
-/// through the result channel (the door closures are `Send`-constrained),
-/// so its close paths must bring the ROUTER back in line: cancel pops
-/// `SendReview` back to the asset detail, a sent confirm lands the top on
-/// Home (posted as `VmResult::ReviewSheetClosed` through the VM's result
-/// channel — the confirm closure may not hold the `Rc`). `None` (tests
-/// without an app VM) keeps the plain-flow behaviour exactly (the plain
-/// sheet never touches the router — it opens outside the pump).
+/// `app_vm` (P5-A4-1b, P5-FX-010): the app VM, when available — the sheet's
+/// navigation and toasts ride the result channel (the door closures are
+/// `Send`-constrained): open pushes the sheet route (`VmResult::SendSheetOpen`),
+/// cancel / a non-password error pop it (`VmResult::SendSheetClosed`), a
+/// sent confirm resets the stack to Home and queues the "Sent …" toast
+/// (`VmResult::SendConfirmed`), failures toast through
+/// `VmResult::SendErrorToast`. `None` (tests without an app VM) keeps the
+/// direct route/toast writes (the headless tests drive the apply functions
+/// alone).
 pub fn wire_review(
     app: &Rc<App>,
     review: &Arc<Mutex<ReviewVm>>,
@@ -2180,6 +2214,7 @@ pub fn wire_review(
     let a = app.clone();
     let v = review.clone();
     let d = Arc::clone(door);
+    let stx = sheet_tx.clone(); // the build-future closure owns this clone
     app.global::<SendReview>().on_build_future_pressed(move || {
         let params = {
             let g = a.global::<SendReview>();
@@ -2212,15 +2247,25 @@ pub fn wire_review(
         };
         let weak2 = a.as_weak();
         let v2 = v.clone();
+        let stx2 = stx.clone(); // per-press: the inner FnOnce owns its own clone
         d.draft_send(
             req,
             Box::new(move |res| {
+                // P5-FX-010: the future sheet opens through the result
+                // channel too — the router pushes route 11 on top of the
+                // sheet's route 10 (this closure is `Send`, so it cannot
+                // hold the `Rc<AppVm>`).
+                if res.is_ok()
+                    && let Some(tx) = &stx2
+                {
+                    let _ = tx.send(super::VmResult::SendSheetOpen { future: true });
+                }
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(a2) = weak2.upgrade() else {
                         return;
                     };
                     let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
-                    apply_draft_result(&a2, &mut guard, res);
+                    apply_draft_result(&a2, &mut guard, res, stx2.is_some());
                 });
             }),
         );
@@ -2279,13 +2324,32 @@ pub fn wire_review(
                     // router top back to Home through the result channel
                     // (this closure may not hold the `Rc<AppVm>`).
                     let asset_sheet = guard.is_asset();
+                    // P5-FX-010: the confirm's ROUTER moves and toasts ride
+                    // the result channel (this closure may not hold the
+                    // `Rc<AppVm>`): a SUCCESS (plain or asset) lands the
+                    // stack on Home with the queued "Sent …" toast; a
+                    // broadcast (or other non-password) failure closes the
+                    // sheet with its own message — never "the draft
+                    // expired" (that answer belongs to a re-draft, which
+                    // this closure never takes).
+                    if let Ok(txid) = &res
+                        && let Some(tx) = &tx2
+                    {
+                        let _ = tx.send(super::VmResult::SendConfirmed { txid: *txid });
+                    } else if let Err(e) = &res
+                        && !matches!(e, CoreError::WrongPassword)
+                        && let Some(tx) = &tx2
+                    {
+                        let _ = tx.send(super::VmResult::SendSheetClosed);
+                        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                    }
                     // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves
                     // the form's label for the payee (non-empty only,
                     // fire-and-forget — the outcome never re-opens the flow).
                     if res.is_ok() {
                         save_payee_label(&guard, &dd);
                     }
-                    finish_confirm(&a2, &mut guard, res);
+                    finish_confirm(&a2, &mut guard, res, tx2.is_some());
                     drop(guard);
                     // An ASSET sheet closed by a sent confirm: bring the
                     // router top back to Home through the result channel
@@ -2309,6 +2373,12 @@ pub fn wire_review(
     // the asset detail (route 13), where the form stays as the user left it
     // — and the router top (the pump path pushed SendReview) pops back so a
     // later result pump doesn't write the sheet route (10) again.
+    //
+    // P5-FX-010: with the app VM wired, the cancel goes through it for
+    // BOTH sheet kinds — `send_sheet_cancelled` pops whichever sheet route
+    // owns the router top (plain: back to the form's route 9; asset: back
+    // to the asset detail's route 13) and drops the sheet's state; the
+    // direct route write below stays only for the no-app-VM fallback.
     let a = app.clone();
     let v = review.clone();
     let s = send_vm.clone();
@@ -2323,13 +2393,14 @@ pub fn wire_review(
         drop(guard);
         let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
         sg.end_draft(); // a no-op for an asset sheet (its form never armed)
-        a.global::<crate::Router>()
-            .set_route(if back_to_assets { 13 } else { 9 }); // AssetDetail / Send
-        // The ASSET sheet's router top is the sheet itself (it opened
-        // through the pump): pop it back to the asset detail. A plain-flow
-        // sheet never touched the router — the guard inside no-ops.
-        if back_to_assets && let Some(av) = &av {
-            super::with_vm(av, |vm| vm.review_sheet_cancelled());
+        if let Some(av) = &av {
+            super::with_vm(av, |vm| {
+                vm.send_sheet_cancelled();
+                vm.sync_all();
+            });
+        } else {
+            a.global::<crate::Router>()
+                .set_route(if back_to_assets { 13 } else { 9 }); // AssetDetail / Send
         }
     });
 }
@@ -2341,20 +2412,28 @@ pub fn wire_review(
 /// Registered AFTER [`wire`] at app bootstrap — the callbacks replace
 /// (last registration wins), so the app runs the real flow while
 /// `wire`'s form-field handlers stay intact.
+///
+/// `app_vm` (P5-FX-010): when the app VM wires the flow, a landed draft
+/// posts `VmResult::SendSheetOpen` through its result channel (the router
+/// then pushes the sheet route); `None` keeps the direct route write only.
 pub fn wire_next_review(
     app: &Rc<App>,
     send_vm: &Arc<Mutex<SendVm>>,
     review: &Arc<Mutex<ReviewVm>>,
     door: &Arc<dyn ReviewDoor>,
+    app_vm: Option<&Rc<std::sync::Mutex<super::AppVm>>>,
 ) {
     let a = app.clone();
     let s = send_vm.clone();
     let v = review.clone();
     let d = Arc::clone(door);
+    // P5-FX-010: the app VM's result channel, cloned up front (the door
+    // closure is `Send` — it may post, it may not hold the `Rc`).
+    let sheet_tx = app_vm.map(|a| a.lock().unwrap_or_else(|p| p.into_inner()).results_sender());
     app.global::<SendForm>().on_next_pressed(move || {
         // `start_review` returns false while the form isn't complete —
         // the double-send guard (Next is disabled anyway).
-        let _ = start_review(&a, &s, &v, &d);
+        let _ = start_review(&a, &s, &v, &d, sheet_tx.as_ref());
     });
 }
 
@@ -2370,11 +2449,17 @@ pub fn wire_next_review(
 /// the VM in step, but a select-custom that was never typed must not
 /// draft at a stale rate, and an invalid rate (0, not a number, over the
 /// wallet's maximum) blocks Next with its error line.
+///
+/// P5-FX-010: `sheet_tx` — the app VM's result channel, when the app VM
+/// wires the flow: a landed draft posts `VmResult::SendSheetOpen` so the
+/// ROUTER pushes the sheet route on top of the form's (the direct route
+/// write in [`apply_plain_draft`] stays as the no-app-VM fallback).
 pub fn start_review(
     app: &Rc<App>,
     send_vm: &Arc<Mutex<SendVm>>,
     review: &Arc<Mutex<ReviewVm>>,
     door: &Arc<dyn ReviewDoor>,
+    sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
 ) -> bool {
     let req = {
         let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
@@ -2404,16 +2489,35 @@ pub fn start_review(
     let weak = app.as_weak();
     let v = review.clone();
     let s = send_vm.clone();
+    let stx = sheet_tx.cloned(); // the door closure is Send: it posts, it may not hold the Rc
     door.draft_send(
         req,
         Box::new(move |res| {
+            // P5-FX-010: the sheet's navigation and toasts ride the result
+            // channel — a landed draft pushes the sheet route on top of
+            // the form's (`SendSheetOpen`); a failed draft's message
+            // queues (`SendErrorToast`) — the direct writes in
+            // `apply_plain_draft` are skipped (via_channel) so neither
+            // shows twice.
+            match &res {
+                Ok(_) => {
+                    if let Some(tx) = &stx {
+                        let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
+                    }
+                }
+                Err(e) => {
+                    if let Some(tx) = &stx {
+                        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                    }
+                }
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(a) = weak.upgrade() else {
                     return;
                 };
                 let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
                 let mut rg = v.lock().unwrap_or_else(|p| p.into_inner());
-                apply_plain_draft(&a, &mut sg, &mut rg, res);
+                apply_plain_draft(&a, &mut sg, &mut rg, res, stx.is_some());
             });
         }),
     );
@@ -2426,24 +2530,34 @@ pub fn start_review(
 /// directly with the door's result). Success opens the sheet on route 10
 /// (the review) with the form kept intact behind it; failure un-busies
 /// the form and the error rides the toast — the sheet stays closed.
+///
+/// P5-FX-010: `via_channel` (the closures pass it when the app VM wires
+/// the flow): the sheet-open marker / the queued error toast then ride
+/// the result channel, so the direct route/toast writes are skipped —
+/// otherwise the toast would show twice (direct + queued).
 pub fn apply_plain_draft(
     app: &App,
     send_vm: &mut SendVm,
     review: &mut ReviewVm,
     res: Result<Draft, CoreError>,
+    via_channel: bool,
 ) {
     match res {
         Ok(draft) => {
             review.set_draft(draft);
             sync_review(app, review);
-            app.global::<crate::Router>().set_route(10); // Screen::SendReview
+            if !via_channel {
+                app.global::<crate::Router>().set_route(10); // Screen::SendReview
+            }
         }
         Err(e) => {
             // The form un-busies (retry possible); the error rides the
             // toast — the sheet stays closed.
             send_vm.end_draft();
-            app.set_toast_ticks(20);
-            app.invoke_toast_show(confirm_error_message(&e).into());
+            if !via_channel {
+                app.set_toast_ticks(20);
+                app.invoke_toast_show(confirm_error_message(&e).into());
+            }
         }
     }
 }

@@ -617,7 +617,7 @@ fn production_wiring_reaches_the_review_sheet() {
     {
         let mut sg = send_vm.lock().unwrap();
         let mut rg = review.lock().unwrap();
-        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()));
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()), false);
     }
     for _ in 0..3 {
         flush();
@@ -763,7 +763,7 @@ fn label_reaches_the_request_and_is_saved_on_confirm() {
     {
         let mut sg = send_vm.lock().unwrap();
         let mut rg = review.lock().unwrap();
-        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()));
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()), false);
     }
     send::save_payee_label(&review.lock().unwrap(), &door);
     assert_eq!(
