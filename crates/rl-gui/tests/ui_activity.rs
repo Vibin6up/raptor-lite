@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::api::{AssetBalance, FutureLock, TxStatus, TxSummary};
 use rl_core::{AssetMeta, BlockHash, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
@@ -493,16 +493,27 @@ fn activity_label_search() {
 
 // ── P5-V-F6 (F1): the title sits at the same y as every other page ─────────
 
+/// One full pass over pending frames — a window-size change and a route
+/// change both settle through the platform's update pass.
+fn settle() {
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+}
+
 /// P5-V-F6 (F1): the page-title TOP sits at the same y on Home, Activity,
-/// Assets and Futures (±2 px, at 1024×700 and 480×360) — those three
-/// screens' titles sit at the Theme.s4 padding (y = 16, measured), because
-/// the title is the first element of their columns. Before, Activity's sat
-/// ~29 px lower (y = 45): the unlabelled search KitField reserved a label
-/// slot (Theme.s4) and the fixed 64 px header row bottom-aligned the title.
-/// Now the row is the title's own line (`height: title-t.preferred-height`)
-/// and the search box CENTRES on it — the field takes the box height only
-/// (s6 + s2 = 40 px, no reserved label slot — the measured field height
-/// below pins the field.slint branch).
+/// Assets and Futures (±2 px, at 1024×700 and 480×360). Measured BY ELEMENT
+/// ID and compared AGAINST EACH OTHER, not against a fixed 16: at ≥720 px
+/// the nav rail sits in-flow beside the content (tops unchanged), below
+/// that the top bar's menu row pushes the whole content area down — either
+/// way all four pages share one top. The old lookup by accessible label
+/// "Activity" also matches the rail's same-labelled row, so the id is used.
+/// Before the P5-V-F6 fix, Activity's title sat ~29 px lower (y = 45): the
+/// unlabelled search KitField reserved a label slot (Theme.s4) and the fixed
+/// 64 px header row bottom-aligned the title. Now the row is the title's own
+/// line (`height: title-t.preferred-height`) and the search box CENTRES on
+/// it — the field takes the box height only (s6 + s2 = 40 px, no reserved
+/// label slot — the measured field height below pins the field.slint branch).
 #[test]
 fn activity_title_top_matches_the_page_titles() {
     let (app, _vm) = app_on_activity();
@@ -512,48 +523,90 @@ fn activity_title_top_matches_the_page_titles() {
                 width: w,
                 height: h,
             }));
-        for _ in 0..8 {
-            slint::platform::update_timers_and_animations();
+        settle();
+        let narrow = w < 720.0;
+        let pages: [(&str, &str, Screen); 4] = [
+            ("Home", "HomeScreen::title-t", Screen::Home),
+            ("Activity", "ActivityScreen::title-t", Screen::Activity),
+            ("Assets", "AssetsScreen::title-t", Screen::Assets),
+            ("Futures", "FuturesScreen::title-t", Screen::Futures),
+        ];
+        let mut tops: Vec<(Screen, f32)> = Vec::new();
+        for (label, title_id, want) in pages {
+            // Reach the page the way a user would: the rail row at ≥720 px,
+            // the menu panel's row below (no vm.navigate).
+            if app.get_route_mirror() != want.discriminant() {
+                if narrow && !app.global::<rl_gui::Nav>().get_open() {
+                    ElementHandle::find_by_accessible_label(app.as_ref(), "Menu")
+                        .next()
+                        .expect("the Menu button")
+                        .mock_single_click(PointerEventButton::Left);
+                    settle();
+                }
+                let row = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                    .find(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+                    .unwrap_or_else(|| panic!("no {label} row renders"));
+                row.mock_single_click(PointerEventButton::Left);
+                settle();
+                assert_eq!(
+                    app.get_route_mirror(),
+                    want.discriminant(),
+                    "{label} reached"
+                );
+            }
+            let title = ElementHandle::find_by_element_id(app.as_ref(), title_id)
+                .next()
+                .unwrap_or_else(|| panic!("no {title_id} renders"));
+            let ty = title.absolute_position().y;
+            tops.push((want, ty));
+            if want.discriminant() == Screen::Activity.discriminant() {
+                // The search field (KitField root, by element id): the
+                // unlabelled no-error-line box only — s6 + s2 = 40 px
+                // (before: 56, the reserved label slot), and it centres on
+                // the title's line.
+                let field =
+                    ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::search")
+                        .next()
+                        .expect("the search field");
+                let fy = field.absolute_position().y;
+                let fh = field.size().height;
+                assert!(
+                    (fh - 40.0).abs() <= 0.5,
+                    "field height {fh:.1} px — the reserved label slot is gone (box only)"
+                );
+                let field_c = fy + fh / 2.0;
+                let title_c = ty + title.size().height / 2.0;
+                assert!(
+                    (field_c - title_c).abs() <= 1.0,
+                    "search centre {field_c:.1} px vs title centre {title_c:.1} px — centred on the title's line"
+                );
+                // P5-V-F6 (F2): one explanation, not two — the legend
+                // renders, the dynamic per-status note line does not.
+                assert!(
+                    ElementHandle::find_by_accessible_label(
+                        app.as_ref(),
+                        "What Instant and Final mean"
+                    )
+                    .next()
+                    .is_some(),
+                    "the legend explains Instant/Final"
+                );
+                assert!(
+                    ElementHandle::find_by_accessible_label(app.as_ref(), "status explanation")
+                        .next()
+                        .is_none(),
+                    "the dynamic note line no longer renders"
+                );
+            }
         }
-        let title = ElementHandle::find_by_accessible_label(app.as_ref(), "Activity")
-            .next()
-            .expect("the Activity title");
-        let ty = title.absolute_position().y;
+        let min = tops.iter().map(|&(_, t)| t).fold(f32::INFINITY, f32::min);
+        let max = tops
+            .iter()
+            .map(|&(_, t)| t)
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!(
-            (ty - 16.0).abs() <= 2.0,
-            "title top {ty:.1} px — Home/Assets/Futures sit at the Theme.s4 padding (16)"
-        );
-        // The search field (KitField root, by element id): the unlabelled
-        // no-error-line box only — s6 + s2 = 40 px (before: 56, the reserved
-        // label slot), and it centres on the title's line.
-        let field = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::search")
-            .next()
-            .expect("the search field");
-        let fy = field.absolute_position().y;
-        let fh = field.size().height;
-        assert!(
-            (fh - 40.0).abs() <= 0.5,
-            "field height {fh:.1} px — the reserved label slot is gone (box only)"
-        );
-        let field_c = fy + fh / 2.0;
-        let title_c = ty + title.size().height / 2.0;
-        assert!(
-            (field_c - title_c).abs() <= 1.0,
-            "search centre {field_c:.1} px vs title centre {title_c:.1} px — centred on the title's line"
-        );
-        // P5-V-F6 (F2): one explanation, not two — the legend renders, the
-        // dynamic per-status note line does not.
-        assert!(
-            ElementHandle::find_by_accessible_label(app.as_ref(), "What Instant and Final mean")
-                .next()
-                .is_some(),
-            "the legend explains Instant/Final"
-        );
-        assert!(
-            ElementHandle::find_by_accessible_label(app.as_ref(), "status explanation")
-                .next()
-                .is_none(),
-            "the dynamic note line no longer renders"
+            (max - min) <= 2.0,
+            "title tops {tops:?} — Home/Activity/Assets/Futures share one top at {w}×{h}"
         );
     }
 }

@@ -2,7 +2,7 @@
 //! flow — mismatched passwords (blocked, error line) → create → words
 //! (validated against the BIP39 list + checksum) → a wrong verify word
 //! (which position is flagged, retry allowed) → the words re-shown ONCE →
-//! right words → Home — plus the post-verify redaction: the words field is
+//! right words → services screen (P5-FX-002a item 5) — plus the post-verify redaction: the words field is
 //! empty and a `Debug` of the VM state contains none of the created words.
 //!
 //! A real `Core` on a fresh regtest data dir, node-less (the live side never
@@ -339,8 +339,10 @@ fn create_wallet_flow_words_verify_redaction() {
         "the spent re-show button is disabled"
     );
 
-    // 9. Right words: Done → Home (decision 1), the wallet counts as
-    //    unlocked, and the flow's secrets are gone (decision 2/4).
+    // 9. Right words: Done → the services screen (P5-FX-002a item 5 —
+    //    create ends on services, as import does; before it went Home),
+    //    the wallet counts as unlocked, and the flow's secrets are gone
+    //    (decision 2/4).
     let right = [
         created_words[positions[0]].clone(),
         created_words[positions[1]].clone(),
@@ -352,8 +354,8 @@ fn create_wallet_flow_words_verify_redaction() {
     verify.mock_single_click(PointerEventButton::Left);
     assert_eq!(
         app.get_route_mirror(),
-        Screen::Home.discriminant(),
-        "a correct verify lands on Home"
+        Screen::OnboardingServices.discriminant(),
+        "a correct verify lands on the services screen (P5-FX-002a item 5)"
     );
     pump_until(&vm, |_| true); // drain any pending results
     {
