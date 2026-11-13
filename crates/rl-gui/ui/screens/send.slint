@@ -15,6 +15,7 @@ import { Theme } from "../theme.slint";
 import { KitAddressInput } from "../components/address-input.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
 import { KitButton } from "../components/button.slint";
+import { KitChipRow } from "../components/chip.slint";
 import { KitField } from "../components/field.slint";
 import { KitToggle } from "../components/toggle.slint";
 
@@ -39,8 +40,8 @@ export global SendForm {
     in property<string> fiat-result: "";
     // Fee presets (decision 3): 0 economy · 1 normal · 2 priority · 3 custom.
     // Normal sends `None` (wallet default); the rate line shows the chosen
-    // rate. The selected preset renders disabled (surface fill — the
-    // selection style of a button row without a selected-state component).
+    // rate. The chosen preset renders as the selected chip (accent fill —
+    // P5-FX-029: selected is a look, never disabled).
     in property<int> preset-index: 1;
     in property<string> rate-text: "Wallet default";
     in property<string> custom-error: "";
@@ -182,6 +183,10 @@ export component SendScreen inherits Rectangle {
 
             // Fee presets (decision 3): economy 1 / normal 2 / priority 5 sat/vB;
             // normal sends None so the wallet default applies; custom 1..=1000.
+            // One choice chip row (P5-FX-029): selected is a look (accent fill),
+            // never disabled — the unselected chips stay pressable, so the
+            // preset can change (the old style-inverted KitButtons disabled the
+            // unselected ones, and a disabled button takes no click or key).
             fee-label := Text {
                 text: "Fee";
                 color: Theme.muted;
@@ -189,35 +194,12 @@ export component SendScreen inherits Rectangle {
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Fee";
             }
-            HorizontalLayout {
+            fee-row := KitChipRow {
+                options: ["Economy", "Normal", "Priority", "Custom"];
+                selected-index: SendForm.preset-index;
                 spacing: Theme.s2;
-                economy-b := KitButton {
-                    text: "Economy";
-                    disabled: SendForm.preset-index != 0;
-                    clicked => {
-                        SendForm.preset-changed(0);
-                    }
-                }
-                normal-b := KitButton {
-                    text: "Normal";
-                    disabled: SendForm.preset-index != 1;
-                    clicked => {
-                        SendForm.preset-changed(1);
-                    }
-                }
-                priority-b := KitButton {
-                    text: "Priority";
-                    disabled: SendForm.preset-index != 2;
-                    clicked => {
-                        SendForm.preset-changed(2);
-                    }
-                }
-                custom-b := KitButton {
-                    text: "Custom";
-                    disabled: SendForm.preset-index != 3;
-                    clicked => {
-                        SendForm.preset-changed(3);
-                    }
+                changed(idx) => {
+                    SendForm.preset-changed(idx);
                 }
             }
             rate-t := Text {
