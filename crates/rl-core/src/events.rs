@@ -30,6 +30,7 @@ pub(crate) fn initial_snapshot() -> Snapshot {
             eta_secs: None,
             last_error: None,
             next_retry_secs: None,
+            uncovered_below: None,
         },
         tip_height: 0,
         tip_hash: BlockHash::ZERO,

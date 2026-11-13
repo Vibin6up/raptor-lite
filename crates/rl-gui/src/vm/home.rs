@@ -233,10 +233,12 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
         }
     }
     // Decision 2: the pill text + dot come from SyncProgress; "Synced · #h"
-    // only in SteadyState.
+    // only in SteadyState. Fable 016 (D3): an uncovered range below the
+    // store base wins over every phase — the pill says "incomplete: …".
     match vm.sync() {
         Some(s) => {
-            let (text, syncing) = format::sync_text(s.phase, s.height, s.target_height);
+            let (text, syncing) =
+                format::sync_text(s.phase, s.height, s.target_height, s.uncovered_below);
             g.set_sync_text(SharedString::from(text));
             g.set_syncing(syncing);
         }
@@ -374,6 +376,7 @@ mod tests {
                 eta_secs: Some(60),
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             }),
             balances: Some(Balances {
                 confirmed_sats: 1_250_000_000,

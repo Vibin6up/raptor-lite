@@ -970,6 +970,7 @@ mod tests {
                 eta_secs: None,
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             }),
             ..Default::default()
         });

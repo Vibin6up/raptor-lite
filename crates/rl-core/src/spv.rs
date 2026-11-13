@@ -461,6 +461,22 @@ pub trait SpvSide: Send + Sync {
     /// The [`WatchSet`] grew (a new used address / new unspent outpoint):
     /// `filteradd` the new elements and cover the extra range (A4).
     fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError>;
+    /// Fable 016 (D3): the lowest height this wallet needs covered
+    /// before a scan may start below it — the runtime computes it from
+    /// the wallet's `birthday` (the checkpoint at or below B − 1 day),
+    /// `scan_from`, or the resume point, and tells the side before each
+    /// header pass: the live side extends its header store down to the
+    /// newest checkpoint at or below it (P5-FX-016a). Default no-op: a
+    /// fake side covers everything.
+    fn cover_from(&self, _height: u64) {}
+    /// Whether the side's header store covers `height` (Fable 016 D3 —
+    /// the scan's refusal check): a scan start below coverage must be
+    /// surfaced (`uncovered_below`) and retried, never silently clamped
+    /// (the pre-Fable-016 clamp lost coins below the store's base).
+    /// Default `true`: a fake side covers everything.
+    fn covers(&self, _height: u64) -> bool {
+        true
+    }
 }
 
 /// Wallet side of the runtime: the source of the [`WatchSet`] (PLAN §5.8 —
@@ -792,6 +808,13 @@ pub struct SpvRuntime {
     /// resume point — the same cap the explicit-`Reorg` path takes via
     /// `fork_at`.
     reorg_fork: Option<u64>,
+    /// Fable 016 (D3): the header store's base while a scan start sits
+    /// below it — set when the scan's coverage gate refuses to run,
+    /// cleared once the scan runs from covered ground. While set, the
+    /// driver retries (the header pass keeps extending the store down)
+    /// and nothing reports synced: `SyncProgress.uncovered_below`
+    /// carries it to the CLI line and the GUI pill.
+    uncovered_below: Option<u64>,
     /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
     /// frozen at scan start (the Scan phase of [`Self::startup`]), where
     /// `floor` is the persisted `scanned_height` (or the fresh-wallet
@@ -903,6 +926,7 @@ impl SpvRuntime {
             hidden_fetched: BTreeSet::new(),
             tip_window: Vec::new(),
             reorg_fork: None,
+            uncovered_below: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
@@ -1085,6 +1109,16 @@ impl SpvRuntime {
         while !self.started {
             match self.next_phase {
                 Phase::Headers => {
+                    // Fable 016 (D3): before the header pass, tell the
+                    // side the lowest height this wallet must cover —
+                    // the pass extends the store down to the newest
+                    // checkpoint at or below it (P5-FX-016a) when its
+                    // base sits above. The scan's coverage gate below
+                    // enforces the result: an uncovered start fails this
+                    // startup and the driver retries the pass.
+                    if let Some(cover) = self.cover_height() {
+                        self.side.cover_from(cover);
+                    }
                     self.emit_sync(SyncPhase::Headers, 0, 0);
                     let h = self.side.headers().map_err(Self::map_side)?;
                     // P3-B4-10 (PLAN §5.10): reorg across restarts. The
@@ -1231,6 +1265,32 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
+                    // Fable 016 (D3): the coverage gate — a scan never
+                    // starts below what the header store covers. An
+                    // uncovered start (a restore older than the store's
+                    // base) refuses to run and to persist
+                    // `scanned_height`: it surfaces `uncovered_below`
+                    // (the CLI line and the GUI pill then say
+                    // "incomplete: history below N not scanned yet")
+                    // and fails this startup — the driver retries, each
+                    // retry re-running the header pass that extends the
+                    // store down (P5-FX-016a), until the start is
+                    // covered. Nothing reports synced while it stands;
+                    // the pre-Fable-016 behaviour clamped the start up
+                    // and silently lost coins below the base. A resume
+                    // PAST the tip (scanned_height == tip: the normal
+                    // steady state) scans no blocks at all, so nothing
+                    // below it can be uncovered — the gate only bites
+                    // when the scan actually reads chain.
+                    if start <= self.tip.height && !self.side.covers(start) {
+                        let base = self.store_base().unwrap_or(0);
+                        self.uncovered_below = Some(base);
+                        self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
+                        return Err(CoreError::Other(format!(
+                            "scan start {start} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
+                        )));
+                    }
+                    self.uncovered_below = None;
                     // P4-B1-F6 decision 1: freeze this session's scan range
                     // `(scanned_height, tip]` — the full-block catch-up
                     // fetches its tail (capped at the window). The tip keeps
@@ -1634,6 +1694,55 @@ impl SpvRuntime {
             None => cp,
         };
         start.max(1)
+    }
+
+    /// Fable 016 (D3): the lowest height the header store must cover
+    /// before a scan may start below it (PLAN §5.4), mirroring
+    /// [`Self::scan_start`]'s priority:
+    /// 1. the resume point (`scanned_height + 1`) — only the range from
+    ///    where we resume needs covering;
+    /// 2. a restore's `birthday` — the newest embedded checkpoint at or
+    ///    below `B − 1 day` (one day of headroom before the earliest
+    ///    possible spend);
+    /// 3. `scan_from` — a created wallet's own table base (itself), or
+    ///    genesis for a full-history restore (`scan_from = 1`);
+    /// 4. no wallet db → `None` (nothing to cover; the scan is skipped
+    ///    anyway). The side is told this before each header pass, which
+    ///    extends the store down to the newest checkpoint at or below
+    ///    it (P5-FX-016a); regtest resolves to genesis like the live
+    ///    side's own cold base.
+    fn cover_height(&self) -> Option<u64> {
+        let db_path = self.wallet_db.as_deref()?;
+        let db = WalletDb::open(db_path).ok()?;
+        let get = |key: &str| db.settings_get(key).ok().flatten();
+        // 1. Resume: cover the resume point itself.
+        if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
+            return Some(h + 1);
+        }
+        // 2. Birthday restore: the checkpoint at or below B − 1 day.
+        if let Some(b) = get("birthday").and_then(|s| s.parse::<u64>().ok()) {
+            return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400));
+        }
+        // 3. `scan_from`: a created wallet covers its own base; a
+        //    full-history restore (`1`) covers genesis.
+        match get("scan_from").and_then(|s| s.parse::<u64>().ok()) {
+            Some(f) if f > 1 => Some(f),
+            _ => Some(0),
+        }
+    }
+
+    /// The header store's base height in the runtime's chain directory
+    /// (`None` when there is no store yet) — Fable 016 (D3): the number
+    /// reported as `uncovered_below` when a scan start sits below
+    /// coverage ("history below N not scanned yet").
+    fn store_base(&self) -> Option<u64> {
+        let dir = self.chain_dir.as_deref()?;
+        // P4F-15 (finding 031): the round's shared store — the read is
+        // read-only and stays warm for the next reader.
+        rl_spv::live::shared_store::SharedStore::for_dir(dir)
+            .with_store(|store| Some(store.dat.base_height()))
+            .ok()
+            .flatten()
     }
 
     /// Fable F18 (P4-A4-2): walk `prev_block` down from the new tip
@@ -4001,6 +4110,10 @@ impl SpvRuntime {
             eta_secs: None,
             last_error: None,
             next_retry_secs: None,
+            // Fable 016 (D3): rides every transition — the gate sets
+            // it before a failed startup, and the cleared value leaves
+            // with the next covered scan.
+            uncovered_below: self.uncovered_below,
         }));
     }
 

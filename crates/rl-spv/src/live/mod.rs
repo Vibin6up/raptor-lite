@@ -45,6 +45,7 @@ pub mod verifier;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -892,8 +893,12 @@ pub struct LiveNet {
     /// at genesis); `Some(h)` starts a cold store at the newest
     /// checkpoint at or below `h`, and extends an existing store DOWN
     /// to that checkpoint when its base sits above it (PLAN §5.4 — the
-    /// restore case is `Some(0)`, full history).
-    cover_from: Option<u64>,
+    /// restore case is `Some(0)`, full history). Atomic: the runtime
+    /// (P5-FX-016b) tells the side its cover height at each header pass
+    /// — the wallet's birthday is unknown until the restore runs — so
+    /// the value is set after construction, not only via
+    /// [`LiveNet::with_cover_from`] (`u64::MAX` = unset).
+    cover_from: AtomicU64,
     /// P4F-15 (finding 031): the cached smartnode endpoints —
     /// `(SML snapshot height, row merkle root, list)`. The list is
     /// rebuilt only when the stored SML snapshot changes (a cheap row
@@ -1697,7 +1702,7 @@ impl LiveNet {
             last_follow: Mutex::new(None),
             last_probe: Mutex::new(None),
             proxy: socks5.map(Proxy::Socks5).unwrap_or(Proxy::None),
-            cover_from: None,
+            cover_from: AtomicU64::new(u64::MAX),
             smartnodes: Mutex::new(None),
             mempool_index: Mutex::new(None),
         })
@@ -1718,8 +1723,8 @@ impl LiveNet {
     /// before each header pass (PLAN §5.4 — the P2P restore case is
     /// `with_cover_from(0)`, full history). Additive: `LiveNet::new`
     /// behaviour is unchanged until this is called.
-    pub fn with_cover_from(mut self, height: u64) -> Self {
-        self.cover_from = Some(height);
+    pub fn with_cover_from(self, height: u64) -> Self {
+        self.cover_from.store(height, Ordering::Release);
         self
     }
 
@@ -1727,7 +1732,22 @@ impl LiveNet {
     /// the legacy base rule).
     #[must_use]
     pub fn cover_from(&self) -> Option<u64> {
-        self.cover_from
+        Self::read_cover(self.cover_from.load(Ordering::Acquire))
+    }
+
+    /// Fable 016 (D3): set the cover-from height after construction —
+    /// the runtime (rl-core) learns the wallet's birthday only when the
+    /// restore runs, long after the side was wired, and tells the side
+    /// its floor before each header pass so the pass extends the store
+    /// down to the newest checkpoint at or below it (P5-FX-016a).
+    /// Replaces any earlier value.
+    pub fn set_cover_from(&self, height: u64) {
+        self.cover_from.store(height, Ordering::Release);
+    }
+
+    /// Decode the atomic cover floor (`u64::MAX` = unset).
+    fn read_cover(v: u64) -> Option<u64> {
+        (v != u64::MAX).then_some(v)
     }
 
     /// Whether the current header store covers `height` — the scan's
@@ -3151,7 +3171,7 @@ impl LiveNet {
                     .map_err(|e| LiveError::Sync(format!("checkpoints table: {e}")))?;
                 let cps =
                     CheckpointTable::load(&rows).map_err(|e| LiveError::Sync(e.to_string()))?;
-                let base = Self::base_at(cps.as_slice(), self.cover_from);
+                let base = Self::base_at(cps.as_slice(), self.cover_from());
                 // Warm window (PLAN §5.4): the table embeds the 60 headers
                 // preceding its newest checkpoint; decode them so a cold
                 // start seeds the dat and the DGW window is full at the
@@ -3899,7 +3919,7 @@ impl LiveNet {
             // atomic swap over the dat. A failed attempt leaves the
             // store untouched; its temp file lets the next pass resume
             // without re-fetching.
-            if self.cover_from.is_some() && dbase > cold_base {
+            if self.cover_from().is_some() && dbase > cold_base {
                 match self
                     .extend_down(
                         &mut store,
@@ -4089,6 +4109,28 @@ impl LiveNet {
             peers,
             agreed,
         })
+    }
+}
+
+/// Fable 016 (D3): the newest embedded mainnet checkpoint at or below
+/// time `at` (unix seconds). A restore with birthday `B` needs the
+/// checkpoint at or below `B − 1 day` covered before it may scan from
+/// `B`; a created wallet's `scan_from` is the checkpoint at or below
+/// `now − 1 day` — exactly where the live side's cold store starts
+/// (`base_at` with `None`), so a fresh wallet's first scan is fully
+/// covered. Regtest has no table: genesis (`0`). `None` when the
+/// embedded table fails to load.
+#[must_use]
+pub fn checkpoint_at_or_below(chain: Chain, at: u64) -> Option<u64> {
+    match chain {
+        Chain::Regtest => Some(0),
+        Chain::Mainnet => {
+            let rows = LiveNet::mainnet_rows().ok()?;
+            rows.iter()
+                .filter(|c| u64::from(c.time) <= at)
+                .map(|c| c.height)
+                .max()
+        }
     }
 }
 

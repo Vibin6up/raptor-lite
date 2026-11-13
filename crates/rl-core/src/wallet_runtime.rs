@@ -943,13 +943,25 @@ fn persist_new_wallet(
 /// (P3-B4-7 item 3): `scan_from` = the network's newest checkpoint for a
 /// created wallet, 1 for any restore (a restore must find older funds —
 /// PLAN §5.4). No schema change: the existing `settings` table.
+///
+/// Fable 016 (D3): a created wallet's base comes from the SAME embedded
+/// checkpoint table the live side resolves its cold store base against
+/// (`checkpoint_at_or_below`, the legacy rule — newest checkpoint older
+/// than a day), not from `Params::newest_checkpoint_height`: only then is
+/// the first scan fully covered by the store the live side builds, and
+/// the wallet never gets the "range below … was not scanned" warning
+/// (or the `uncovered_below` refusal) on a fresh create.
 fn persist_scan_from(db: &WalletDb, chain: Chain, restored: bool) -> Result<(), CoreError> {
     let from = if restored {
         1u64
     } else {
         match chain {
-            Chain::Mainnet => rl_spv::params::MAINNET.newest_checkpoint_height,
-            Chain::Regtest => rl_spv::params::REGTEST.newest_checkpoint_height,
+            Chain::Mainnet => rl_spv::live::checkpoint_at_or_below(
+                chain,
+                crate::spv::unix_now().saturating_sub(86_400),
+            )
+            .unwrap_or(rl_spv::params::MAINNET.newest_checkpoint_height),
+            Chain::Regtest => 0,
         }
     };
     db.settings_set("scan_from", &from.to_string())

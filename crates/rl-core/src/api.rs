@@ -242,6 +242,13 @@ pub struct SyncProgress {
     /// Seconds until the failing phase retries (P5-FX-017c) — `None`
     /// while no phase is failing.
     pub next_retry_secs: Option<u64>,
+    /// Fable 016 (D3): `Some(base)` while a scan start sits below the
+    /// header store's base — the history below `base` has not been
+    /// scanned yet, so this wallet is NOT synced (nothing may report
+    /// synced while it is set: the CLI line and the GUI pill say
+    /// "incomplete: history below N not scanned yet"). `None` once the
+    /// store covers the scan start (the normal case).
+    pub uncovered_below: Option<u64>,
 }
 
 /// RTM balances (satoshi).
@@ -2121,6 +2128,7 @@ mod tests {
                 eta_secs: Some(60),
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             },
             tip_height: 200,
             tip_hash: BlockHash::ZERO,
@@ -2147,6 +2155,7 @@ mod tests {
                 eta_secs: None,
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             }),
             Event::Tip {
                 height: 7,

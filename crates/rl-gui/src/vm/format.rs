@@ -89,8 +89,26 @@ pub fn sync_percent(height: u32, target: u32) -> u8 {
 /// The sync pill's text and dot state (decision 2): `"Synced · #1,458,817"`
 /// ONLY in `SteadyState` (the dot turns `success`); every other phase shows
 /// `"Syncing 62 %"` (the dot stays `instant`).
+///
+/// Fable 016 (D3): while a scan start sits below the header store's base
+/// (`uncovered_below` set) NOTHING reports synced — even a `SteadyState`
+/// phase left over from an earlier startup — and the pill shows the
+/// one-line incomplete message (same wording as the CLI line).
 #[must_use]
-pub fn sync_text(phase: SyncPhase, height: u32, target: u32) -> (String, bool) {
+pub fn sync_text(
+    phase: SyncPhase,
+    height: u32,
+    target: u32,
+    uncovered_below: Option<u64>,
+) -> (String, bool) {
+    if let Some(base) = uncovered_below {
+        // One line, the CLI's exact wording — the history below `base`
+        // has not been scanned yet, so the wallet is not synced.
+        return (
+            format!("incomplete: history below {base} not scanned yet"),
+            true,
+        );
+    }
     match phase {
         SyncPhase::SteadyState => (
             format!("Synced · #{}", group_digits(u64::from(height))),

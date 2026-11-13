@@ -96,9 +96,27 @@ fn failing_startup_phase_prints_to_stderr() {
          warning never appeared):\nstderr: {stderr}\nstdout: {stdout}"
     );
     let line = found.unwrap();
+    // The first backoff gap is the 5 s base with a uniform ±20 % jitter
+    // (driver.rs JITTER_SPAN, P5-FX-017c — landed on main after this
+    // test was written, which asserted the exact pre-jitter value):
+    // accept the documented range, not one exact draw.
+    let Some(open) = line.find("(retrying in ") else {
+        panic!("the warning must be the driver's failed-phase line: {line}");
+    };
+    let gap_text = line[open + "(retrying in ".len()..]
+        .trim_end()
+        .strip_suffix(')')
+        .unwrap_or("")
+        .trim_end()
+        .strip_suffix('s')
+        .map(str::trim)
+        .unwrap_or("");
+    let gap: f64 = gap_text
+        .parse()
+        .unwrap_or_else(|e| panic!("the gap must be seconds ({gap_text:?}): {line} ({e})"));
     assert!(
-        line.contains("(retrying in 5 s)"),
-        "the warning must be the driver's failed-phase line: {line}"
+        (4.0..=6.0).contains(&gap),
+        "the warning must be the driver's failed-phase line (5 s base ± 20 %): {line}"
     );
     // stdout stayed clean: strict --json is one object at the very end,
     // and the driver's warning is a stderr-only line.

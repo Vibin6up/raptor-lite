@@ -215,6 +215,12 @@ pub struct RestoreArgs {
     /// An inline account xpub (watch-only).
     #[arg(long, group = "source", value_name = "XPUB")]
     pub xpub: Option<String>,
+    /// Restore birthday month (Fable 016, D3): `YYYY-MM` — the wallet's
+    /// earliest known activity month, same meaning as the GUI's restore
+    /// month picker: the restore scans from the newest checkpoint at or
+    /// below the day before that month (omitted = full history, genesis).
+    #[arg(long, value_name = "YYYY-MM")]
+    pub birthday: Option<String>,
     /// Fast restore (P4-A1-3): after restoring, drive startup-to-steady
     /// with the verified-Electrum fast path — the scan takes its txs from
     /// an Electrum server's proven history instead of a full P2P range
@@ -1258,6 +1264,33 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
     }
 }
 
+/// Fable 016 (D3): parse `--birthday YYYY-MM` to the unix seconds the
+/// GUI's restore month picker sends (onboarding decision 3): the
+/// midnight of the day before that month's first day — a restore may
+/// not hold funds older than its claimed month, and the scan covers
+/// from the newest checkpoint at or below it (`checkpoint_at_or_below`).
+/// Returns `None` on any format error (the caller reports usage).
+fn parse_birthday_month(s: &str) -> Option<i64> {
+    let (y, m) = s.split_once('-')?;
+    let y: i32 = y.parse().ok()?;
+    let m: i32 = m.parse().ok()?;
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    // Days since the civil epoch (Hinnant's civil-from-days — the same
+    // algorithm onboarding_restore::days_from_civil uses).
+    let days = |y: i64, m: i64, d: i64| {
+        let y = y - i64::from(m <= 2);
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    };
+    let first = days(i64::from(y), i64::from(m), 1);
+    Some(first * 86_400 - 86_400)
+}
+
 fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     if let Err(m) = validate_name(&a.name) {
         return report_error(&m, a.json, EXIT_USAGE);
@@ -1277,6 +1310,23 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
             EXIT_STORE,
         );
     }
+    // Fable 016 (D3): `--birthday YYYY-MM` — same meaning as the GUI's
+    // month picker (the midnight before that month); omitted = full
+    // history, as before. Checked before any core starts.
+    let birthday = if let Some(s) = &a.birthday {
+        match parse_birthday_month(s) {
+            Some(b) => Some(b),
+            None => {
+                return report_error(
+                    &format!("invalid --birthday {s} (expected YYYY-MM, month 1-12)"),
+                    a.json,
+                    EXIT_USAGE,
+                );
+            }
+        }
+    } else {
+        None
+    };
     // Exactly one of --file/--wif/--words/--xpub is guaranteed by the clap
     // source group; all four reach B4-1's `restore_wallet`.
     let source = match (&a.file, &a.wif, &a.words, &a.xpub) {
@@ -1335,9 +1385,8 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         name: a.name.clone(),
         password: SecretString::new(password),
         source,
-        // P5-C1-1 decision 4: v0's CLI restore carries no user date
-        // (full-history birthday, as before).
-        birthday: None,
+        // Fable 016 (D3): parsed and validated above (`--birthday`).
+        birthday,
     };
     match guard
         .run(|c, rt| rt.block_on(c.restore_wallet(req)))
@@ -1655,7 +1704,7 @@ fn drive_to_steady(
     // steady round takes the time left). No timeout (also `restore
     // --fast`) → no deadline: the catch-up fetches as before.
     let deadline = timeout.map(|t| started + t);
-    let mut last: Option<(SyncPhase, u32, u32, u32)> = None;
+    let mut last: Option<(SyncPhase, u32, u32, u32, Option<u64>)> = None;
 
     // The driver owns the startup thread: attempt `spv_startup` now,
     // retry a failed phase every 5 s, stop on the flag (its stop flag —
@@ -1676,13 +1725,20 @@ fn drive_to_steady(
             Ok(s) => s,
             Err(e) => break report_error(&e.to_string(), json, v1_exit_code(&e)),
         };
-        let synced = snap.sync.phase == SyncPhase::SteadyState;
+        // Fable 016 (D3): nothing reports synced while a scan start
+        // sits below the header store's base — `uncovered_below` is
+        // set (the store is being extended down; the driver retries).
+        // A SteadyState phase left over from an earlier startup is NOT
+        // synced in that window.
+        let incomplete = snap.sync.uncovered_below;
+        let synced = snap.sync.phase == SyncPhase::SteadyState && incomplete.is_none();
         if !json {
             let key = (
                 snap.sync.phase,
                 snap.sync.height,
                 snap.sync.target_height,
                 snap.sync.peers,
+                incomplete,
             );
             if last != Some(key) {
                 let eta = snap
@@ -1698,6 +1754,11 @@ fn drive_to_steady(
                     snap.sync.peers,
                     eta
                 );
+                // Fable 016 (D3): the incomplete line — one line, same
+                // wording as the GUI's sync pill.
+                if let Some(base) = incomplete {
+                    println!("incomplete: history below {base} not scanned yet");
+                }
                 last = Some(key);
             }
         }
@@ -1881,6 +1942,10 @@ fn sync_json(synced: bool, snap: &Snapshot, assets_resolved: u32) -> Value {
         "target_height": snap.sync.target_height,
         "peers": snap.sync.peers,
         "eta_secs": snap.sync.eta_secs,
+        // Fable 016 (D3): set while a scan start sits below the header
+        // store's base — nothing is synced while it is (see the
+        // "incomplete" line in drive_to_steady).
+        "uncovered_below": snap.sync.uncovered_below,
         "tip_height": snap.tip_height,
         "tip_hash": snap.tip_hash.to_string(),
         "tip_chainlocked": snap.tip_chainlocked,
@@ -3822,6 +3887,37 @@ mod tests {
         assert_eq!(phase_name(SyncPhase::SteadyState), "steady_state");
     }
 
+    /// Fable 016 (D3): `--birthday YYYY-MM` carries the GUI month picker's
+    /// meaning — the midnight of the day before that month's first day.
+    #[test]
+    fn birthday_month_is_midnight_before_that_month() {
+        // 2021-03 → 2021-02-28T00:00Z (2021's February ends on the 28th).
+        assert_eq!(parse_birthday_month("2021-03"), Some(1_614_470_400));
+        // 2021-01 → 2020-12-31T00:00Z (crosses the year boundary).
+        assert_eq!(parse_birthday_month("2021-01"), Some(1_609_372_800));
+        // 2020-03 → 2020-02-29T00:00Z (leap-year February has 29 days).
+        assert_eq!(parse_birthday_month("2020-03"), Some(1_582_934_400));
+        // A normal 30-day month: 2021-04 → 2021-03-31T00:00Z.
+        assert_eq!(parse_birthday_month("2021-04"), Some(1_617_148_800));
+    }
+
+    #[test]
+    fn birthday_month_rejects_bad_input() {
+        for bad in [
+            "2021",      // no month
+            "2021-13",   // month out of range
+            "2021-0",    // month zero
+            "2021-1x",   // garbage month
+            "21-03",     // two-digit year
+            "abc",       // not a date
+            "2021-03-x", // trailing junk
+            "1969-12",   // before unix time
+            "-2021-03",  // negative year
+        ] {
+            assert_eq!(parse_birthday_month(bad), None, "{bad:?} must reject");
+        }
+    }
+
     #[test]
     fn status_names_match_6_3_wording() {
         assert_eq!(status_name(TxStatus::Unverified), "unverified");
@@ -3897,6 +3993,7 @@ mod tests {
                 eta_secs: Some(60),
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             },
             tip_height: 10,
             tip_hash: BlockHash::ZERO,
