@@ -453,6 +453,17 @@ fn socks5_proxy(socks5: Option<&str>) -> Result<Option<std::net::SocketAddr>, Co
     Ok(Some(socks5_addr(url)?))
 }
 
+/// Validate (WITHOUT resolving) a `socks5://host:port` proxy URL — the
+/// one validator for the GUI's SOCKS5 field (P5-FX-005, Michael's D4):
+/// it is the SAME parser Core uses at start ([`socks5_addr`]), so the
+/// field cannot accept what `LiveDriver::start` refuses. `socks5h://` is
+/// an accepted **alias** of `socks5://` — both mean the proxy resolves
+/// names (SOCKS5 ATYP 3), which the P2P side already does (its targets
+/// go to the proxy as names), so the alias carries no extra behaviour.
+pub fn validate_socks5_url(url: &str) -> Result<(), String> {
+    rl_electrum::Endpoint::parse_socks5_url(url).map(|_| ())
+}
+
 /// P4-B1-F5 decision 3: the production [`HiddenBlockFetcher`]: one fresh
 /// connection + handshake per height (F4's [`TcpSegmentFetcher`], which
 /// costs one reconnect when a peer dies mid-block instead of wedging a

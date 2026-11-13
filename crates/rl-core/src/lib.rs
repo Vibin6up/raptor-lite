@@ -29,6 +29,12 @@ pub use crate::core::set_broadcaster;
 /// plain threads. Contract addition (PLAN §4.7, Michael 11-07).
 pub use crate::driver::LiveDriver;
 
+/// A failed [`crate::driver::LiveDriver::restart`] (P5-FX-005): the
+/// transactional-restart error carrying the surviving pair (if any) —
+/// `Kept` (rejected before teardown), `Restored` (old config restarted
+/// after the new start failed) or `Lost` (no pair survives).
+pub use crate::driver::RestartError;
+
 /// Broadcaster decorator that records each successful own broadcast into
 /// the SPV runtime (ledger `OwnBroadcast` + rebroadcast registry, P3-B4-9).
 /// The CLI wraps the p2p broadcaster in it so offline commands (`send`)
@@ -51,6 +57,12 @@ pub use crate::live::wire_live_side;
 /// (`P2pBroadcaster::with_socks5`); `wire_live_side` re-reads it from the
 /// runtime for the live side.
 pub use crate::live::socks5_addr;
+
+/// Validate (without resolving) a `socks5://host:port` proxy URL — the
+/// one validator the GUI's SOCKS5 field calls instead of its own copy
+/// (P5-FX-005, Michael's D4): the same parser `socks5_addr` uses at
+/// start, with `socks5h://` accepted as an alias of `socks5://`.
+pub use crate::live::validate_socks5_url;
 
 /// Built-in seed endpoints for `chain` (mainnet: the committed
 /// `seeds/mainnet.json`, 10226 entries only; other chains: none) — the
