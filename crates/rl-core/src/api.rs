@@ -115,6 +115,14 @@ pub enum CoreError {
         /// The smallest tier that covers the requested triggers.
         needed: LongLockOverride,
     },
+    /// `new_receive_address` refused to allocate: `count` consecutive
+    /// external addresses are already unused (P5-FX-019a, Michael's D7).
+    /// The brake keeps every handed-out address inside the words-restore
+    /// gap (50), so a restore from the words still reaches a payment.
+    TooManyUnused {
+        /// How many consecutive external addresses were unused at refusal.
+        count: u32,
+    },
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -156,6 +164,10 @@ impl std::fmt::Display for CoreError {
                     write!(f, "future unlock trigger exceeds the allowed duration")
                 }
             },
+            CoreError::TooManyUnused { count } => write!(
+                f,
+                "you already have {count} unused receive addresses; reuse one of them, or wait for a payment before asking for another"
+            ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -890,6 +902,26 @@ impl Core {
             Ok(addr) => addr,
             Err(e) => panic!("receive_address precondition violated: {e}"),
         }
+    }
+
+    /// The lowest ALLOCATED external address that has never been paid
+    /// (P5-FX-019a, Michael's D7): the address the Receive screen shows on
+    /// entry. It allocates only when there is none, so a plain read neither
+    /// burns an address nor advances the persisted counter. Typed errors for
+    /// a not-started runtime or a missing wallet (no loud-fail, unlike the
+    /// v0 [`Self::receive_address`]).
+    pub async fn current_receive_address(&self) -> Result<Address, CoreError> {
+        crate::core::with_runtime(|rt| rt.current_receive_address())
+    }
+
+    /// Allocate a FRESH receive address (P5-FX-019a, Michael's D7): the
+    /// "New address" action. Like [`Self::receive_address`] it derives,
+    /// persists and advances the counter — but it refuses with
+    /// [`CoreError::TooManyUnused`] when 20 consecutive external addresses
+    /// are already unused, so the run of handed-out addresses stays inside
+    /// the words-restore gap (50).
+    pub async fn new_receive_address(&self) -> Result<Address, CoreError> {
+        crate::core::with_runtime(|rt| rt.new_receive_address())
     }
 
     /// Set or delete the address book label for `address` (PLAN §7.2
