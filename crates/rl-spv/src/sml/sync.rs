@@ -2,12 +2,25 @@
 //!
 //! [`SmlSync`] walks from the last verified SML block to `tip − 8`
 //! ([`FINALITY_DELAY`]): for each height it fetches the incremental
-//! `mnlistdiff` through an [`MnListFetcher`] (a failed attempt moves to the
-//! next peer), verifies and applies it with [`apply_diff`] against our
-//! stored header at that height, then persists the result through
-//! [`SmlStore`]. First run (no stored snapshot) uses base = zero — the full
-//! list. A restart resumes from the latest snapshot with one incremental
-//! diff per missing height — no full re-fetch.
+//! `mnlistdiff` through an [`MnListFetcher`], verifies and applies it with
+//! [`apply_diff`] against our stored header at that height, then persists
+//! the result through [`SmlStore`]. First run (no stored snapshot) uses
+//! base = zero — the full list. A restart resumes from the latest snapshot
+//! with one incremental diff per missing height — no full re-fetch.
+//!
+//! P5-FX-017a: one attempt is robust against a single bad peer or base —
+//! peers are rotated (each attempt starts at the next peer, and a reply
+//! that fails verification is tried against the next peer in the same
+//! attempt), the base falls back down a ladder (latest stored snapshot →
+//! newest stored snapshot at or below → zero base, stepped down after two
+//! failures from two distinct peers) and every fetch has one overall
+//! deadline (60 s diff / 120 s full list) plus a stop-flag check. The
+//! rotation and ladder position persist in the store's `meta` table, so
+//! the driver's 5 s retries (fresh [`SmlSync`] each time) continue where
+//! the previous attempt left off.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use rl_bls::Quorum;
 use rl_p2p::mn::MnListDiff;
@@ -16,7 +29,7 @@ use rl_primitives::block::BlockHeader;
 use rl_primitives::hash::Hash256;
 use rusqlite::Connection;
 
-use super::fetch::{MnListFetcher, TcpMnListFetcher};
+use super::fetch::{DIFF_DEADLINE, MnListFetcher, TcpMnListFetcher, ZERO_BASE_DEADLINE};
 use super::store::SmlStore;
 use super::{SmlError, SmlState, StoredQuorum, apply_diff};
 
@@ -60,6 +73,12 @@ impl SmlHeaderSource for SliceHeaders<'_> {
 /// [`TcpMnListFetcher`]; tests substitute a stub [`MnListFetcher`].
 pub struct SmlSync<F: MnListFetcher = TcpMnListFetcher> {
     fetcher: F,
+    /// P5-FX-017a item 3: the overall deadline for one diff fetch (any
+    /// non-zero base) — [`DIFF_DEADLINE`] by default.
+    diff_deadline: Duration,
+    /// Overall deadline for one zero-base fetch (the full list) —
+    /// [`ZERO_BASE_DEADLINE`] by default.
+    zero_base_deadline: Duration,
 }
 
 impl SmlSync<TcpMnListFetcher> {
@@ -74,7 +93,21 @@ impl<F: MnListFetcher> SmlSync<F> {
     /// Build a sync over any [`MnListFetcher`].
     #[must_use]
     pub fn with_fetcher(fetcher: F) -> Self {
-        Self { fetcher }
+        Self {
+            fetcher,
+            diff_deadline: DIFF_DEADLINE,
+            zero_base_deadline: ZERO_BASE_DEADLINE,
+        }
+    }
+
+    /// Override the overall per-fetch deadlines (P5-FX-017a item 3; tests
+    /// shorten them — production uses [`DIFF_DEADLINE`] /
+    /// [`ZERO_BASE_DEADLINE`]).
+    #[must_use]
+    pub fn with_fetch_deadlines(mut self, diff: Duration, zero_base: Duration) -> Self {
+        self.diff_deadline = diff;
+        self.zero_base_deadline = zero_base;
+        self
     }
 
     /// Total wire bytes seen so far (0 for test stubs).
@@ -87,9 +120,12 @@ impl<F: MnListFetcher> SmlSync<F> {
     /// `db` is the open store connection (`Store::db()`); the state is
     /// loaded from the latest snapshot ([`SmlStore::load_latest`]) — a
     /// fresh state on first run. `headers` supplies the stored headers each
-    /// diff is verified against; `peers` are tried in round-robin per diff
-    /// (a failed attempt moves to the next peer). Returns the number of
-    /// diffs applied (0 when already up to date).
+    /// diff is verified against; `peers` are tried in rotation order per
+    /// diff — each attempt starts at the next peer (P5-FX-017a item 1), and
+    /// a reply that fails verification moves to the next peer in the same
+    /// attempt. When a base cannot be extended, the base falls back down
+    /// the ladder (item 2). Returns the number of diffs applied (0 when
+    /// already up to date).
     pub async fn run<H: SmlHeaderSource>(
         &self,
         db: &Connection,
@@ -108,7 +144,7 @@ impl<F: MnListFetcher> SmlSync<F> {
         if state.height() as u64 >= target {
             return Ok(0);
         }
-        let mut rr = 0usize;
+        let mut cursors = SmlCursors::load(db)?;
         let mut applied = 0u32;
         loop {
             let next_h = state.height() as u64 + 1;
@@ -118,42 +154,132 @@ impl<F: MnListFetcher> SmlSync<F> {
             let header = headers
                 .header_at(next_h)
                 .ok_or(SmlError::MissingHeader(next_h))?;
-            let base = if state.height() == 0 {
-                Hash256::ZERO
-            } else {
-                state.block_hash()
-            };
-            let diff = self.fetch_one(peers, &mut rr, base, header.hash()).await?;
-            let new_state = apply_diff(&state, &diff, &header, next_h as u32)?;
-            SmlStore::save(db, &new_state)?;
-            record_new_quorums(db, &state, &new_state, next_h as u32)?;
-            state = new_state;
-            applied += 1;
+            // The base ladder for this height (item 2): rung 0 is the
+            // just-applied state (the latest stored snapshot — equal on a
+            // restart resume), then the newest stored snapshot at or
+            // below the height, then the zero base (full list).
+            let ladders = ladder_bases(db, next_h)?;
+            let mut rung = cursors.ladder.min(ladders.len() - 1);
+            let mut outcome: Option<(SmlState, SmlState)> = None;
+            let mut last_err: Option<SmlError> = None;
+            while rung < ladders.len() && outcome.is_none() {
+                let base = &ladders[rung];
+                match self
+                    .try_peers(peers, &mut cursors, base, &header, next_h as u32)
+                    .await
+                {
+                    Ok(st) => outcome = Some((st, base.clone())),
+                    Err(e) => {
+                        last_err = Some(e);
+                        // Step the ladder down only after two failures on
+                        // this base from two distinct peers; otherwise the
+                        // next attempt retries this base from the rotated
+                        // peer.
+                        if cursors.distinct_failures(base) >= SmlCursors::STEP_DOWN_AT {
+                            rung += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            match outcome {
+                Some((st, base)) => {
+                    SmlStore::save(db, &st)?;
+                    record_new_quorums(db, &base, &st, next_h as u32)?;
+                    state = st;
+                    applied += 1;
+                    // A success resets the ladder and the failure record.
+                    cursors.ladder = 0;
+                    cursors.failures.clear();
+                    cursors.save(db)?;
+                }
+                None => {
+                    cursors.save(db)?;
+                    return Err(last_err.unwrap_or(SmlError::NoPeers));
+                }
+            }
         }
         Ok(applied)
     }
 
-    /// Fetch one diff, trying each peer once in round-robin order from
-    /// `rr` and remembering the last tried position for the next call.
-    async fn fetch_one(
+    /// One peer's fetch, bounded by the overall deadline and raced
+    /// against the startup stop flag (P5-FX-017a item 3): a peer that
+    /// keeps the link alive (pings) can no longer hold a fetch past
+    /// `deadline`, and a stop request ends it within one poll tick.
+    async fn fetch_bounded(
         &self,
-        peers: &[Endpoint],
-        rr: &mut usize,
+        endpoint: &Endpoint,
         base: Hash256,
         block: Hash256,
+        deadline: Duration,
     ) -> Result<MnListDiff, SmlError> {
-        let start = *rr % peers.len();
-        let mut last_err = None;
+        let who = addr_str(endpoint);
+        let fut = self.fetcher.fetch_diff(endpoint, base, block);
+        tokio::select! {
+            res = tokio::time::timeout(deadline, fut) => res
+                .map_err(|_| SmlError::Wire {
+                    endpoint: who,
+                    reason: format!("fetch deadline ({deadline:?}) exceeded"),
+                })?,
+            _ = stop_signal() => Err(SmlError::Wire {
+                endpoint: who,
+                reason: "stop requested mid-fetch".to_string(),
+            }),
+        }
+    }
+
+    /// Try each peer once in rotation order from `cursors.rr` (P5-FX-017a
+    /// item 1): fetch the diff from `base` to `header.hash()` (bounded by
+    /// the per-fetch deadline) and verify it with [`apply_diff`] against
+    /// the header. A reply that fails verification is recorded against
+    /// that endpoint and the next peer is asked in the SAME attempt — one
+    /// bad peer no longer ends the attempt. On success the rotation moves
+    /// past the answering peer; on total failure it moves past the
+    /// starting peer, so the next attempt starts at the next peer.
+    /// `cursors.failures` records which endpoints failed for this base so
+    /// the caller can step the base ladder down (item 2).
+    async fn try_peers(
+        &self,
+        peers: &[Endpoint],
+        cursors: &mut SmlCursors,
+        base: &SmlState,
+        header: &BlockHeader,
+        height: u32,
+    ) -> Result<SmlState, SmlError> {
+        let start = cursors.rr % peers.len();
+        let deadline = if base.block_hash() == Hash256::ZERO {
+            self.zero_base_deadline
+        } else {
+            self.diff_deadline
+        };
+        let diff_base = if base.height() == 0 {
+            Hash256::ZERO
+        } else {
+            base.block_hash()
+        };
+        let key = SmlCursors::base_key(base);
+        let mut last_err: Option<SmlError> = None;
+        let mut failed: BTreeSet<String> = BTreeSet::new();
         for i in 0..peers.len() {
             let ep = &peers[(start + i) % peers.len()];
-            match self.fetcher.fetch_diff(ep, base, block).await {
-                Ok(m) => {
-                    *rr = (start + i + 1) % peers.len();
-                    return Ok(m);
-                }
+            match self
+                .fetch_bounded(ep, diff_base, header.hash(), deadline)
+                .await
+            {
+                Ok(diff) => match apply_diff(base, &diff, header, height) {
+                    Ok(state) => {
+                        cursors.rr = (start + i + 1) % peers.len();
+                        return Ok(state);
+                    }
+                    Err(e) => last_err = Some(e),
+                },
                 Err(e) => last_err = Some(e),
             }
+            failed.insert(addr_str(ep));
         }
+        cursors.failures.entry(key).or_default().extend(failed);
+        cursors.rr = (start + 1) % peers.len();
         Err(last_err.unwrap_or(SmlError::NoPeers))
     }
 
@@ -193,16 +319,23 @@ impl<F: MnListFetcher> SmlSync<F> {
         let header = headers
             .header_at(height)
             .ok_or_else(|| SmlError::MissingHeader(height))?;
-        let diff_base = if base.height() == 0 {
-            Hash256::ZERO
-        } else {
-            base.block_hash()
+        let mut cursors = SmlCursors::load(db)?;
+        let new_state = match self
+            .try_peers(peers, &mut cursors, &base, &header, height as u32)
+            .await
+        {
+            Ok(st) => {
+                // A success resets the ladder and the failure record.
+                cursors.ladder = 0;
+                cursors.failures.clear();
+                cursors.save(db)?;
+                st
+            }
+            Err(e) => {
+                cursors.save(db)?;
+                return Err(e);
+            }
         };
-        let mut rr = 0usize;
-        let diff = self
-            .fetch_one(peers, &mut rr, diff_base, header.hash())
-            .await?;
-        let new_state = apply_diff(&base, &diff, &header, height as u32)?;
         record_new_quorums(db, &base, &new_state, height as u32)?;
         match SmlStore::load_latest(db)? {
             Some(latest) if latest.height() as u64 >= height => {} // never move back
@@ -275,19 +408,38 @@ impl<F: MnListFetcher> SmlSync<F> {
         let header = headers
             .header_at(height)
             .ok_or_else(|| SmlError::MissingHeader(height))?;
-        let base = if state.height() == 0 {
+        let diff_base = if state.height() == 0 {
             Hash256::ZERO
         } else {
             state.block_hash()
         };
-        let mut rr = 0usize;
-        let diff = self.fetch_one(peers, &mut rr, base, header.hash()).await?;
-        match apply_diff(state, &diff, &header, height as u32) {
-            Ok(_) => Ok((true, true)),
-            Err(SmlError::SmlRootMismatch { .. }) => Ok((false, false)),
-            Err(SmlError::QuorumRootMismatch { .. }) => Ok((true, false)),
-            Err(e) => Err(e),
+        let deadline = if state.height() == 0 {
+            self.zero_base_deadline
+        } else {
+            self.diff_deadline
+        };
+        // P5-FX-017a item 1: a verification failure moves to the next
+        // peer in the same call; wire/deadline/stop errors already do.
+        // (No db handle here, so the rotation position is not persisted —
+        // the caller's next state_at/run continues the rotation.)
+        let mut last_err: Option<SmlError> = None;
+        for ep in peers {
+            match self
+                .fetch_bounded(ep, diff_base, header.hash(), deadline)
+                .await
+            {
+                Ok(diff) => {
+                    return match apply_diff(state, &diff, &header, height as u32) {
+                        Ok(_) => Ok((true, true)),
+                        Err(SmlError::SmlRootMismatch { .. }) => Ok((false, false)),
+                        Err(SmlError::QuorumRootMismatch { .. }) => Ok((true, false)),
+                        Err(e) => Err(e),
+                    };
+                }
+                Err(e) => last_err = Some(e),
+            }
         }
+        Err(last_err.unwrap_or(SmlError::NoPeers))
     }
 
     /// The base [`SmlState::state_at`] starts from: the latest stored
@@ -305,6 +457,123 @@ impl<F: MnListFetcher> SmlSync<F> {
             None => Ok(SmlState::empty()),
         }
     }
+}
+
+/// P5-FX-017a items 1–2: the sync cursors that make one *attempt* cheap
+/// but a *sequence* of attempts robust — persisted in the store's `meta`
+/// table so the driver's 5 s retries (each on a fresh [`SmlSync`])
+/// continue where the previous attempt left off.
+///
+/// * `rr` — the peer the NEXT attempt starts at (the last attempt ended
+///   having tried from here, so it moves one slot forward; the index is
+///   clamped against the current book when used).
+/// * `ladder` — the rung of the base fallback ladder the next attempt
+///   starts at (0 = the latest stored snapshot — the normal case).
+/// * `failures` — per base, the distinct endpoints that already failed
+///   for it (keyed by `base_key`); two distinct failures drop that base.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SmlCursors {
+    rr: usize,
+    ladder: usize,
+    failures: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl SmlCursors {
+    /// Two distinct peers failing on the same base drops the base.
+    const STEP_DOWN_AT: usize = 2;
+    /// The `meta` key holding the serialized cursors.
+    const META_KEY: &'static str = "sml.cursors.v1";
+
+    /// Serialize a base to its failure-map key (zero base → `"0"`).
+    fn base_key(base: &SmlState) -> String {
+        if base.height() == 0 {
+            "0".to_string()
+        } else {
+            base.block_hash().to_string()
+        }
+    }
+
+    /// How many DISTINCT endpoints already failed for `base`.
+    fn distinct_failures(&self, base: &SmlState) -> usize {
+        self.failures
+            .get(&Self::base_key(base))
+            .map_or(0, BTreeSet::len)
+    }
+
+    fn load(db: &Connection) -> Result<Self, SmlError> {
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                rusqlite::params![Self::META_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        Ok(match raw {
+            Some(raw) => serde_json::from_slice(raw.as_bytes()).unwrap_or_else(|e| {
+                eprintln!("sml: corrupt cursors ({e}); resetting");
+                Self::default()
+            }),
+            None => Self::default(),
+        })
+    }
+
+    fn save(&self, db: &Connection) -> Result<(), SmlError> {
+        let raw = serde_json::to_vec(self)
+            .map_err(|e| SmlError::CorruptState(format!("cursors serialize: {e}")))?;
+        db.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![Self::META_KEY, raw],
+        )
+        .map(|_| ())
+        .map_err(SmlError::Db)
+    }
+}
+
+/// The base fallback ladder for fetching the diff at `height` (P5-FX-017a
+/// item 2):
+///
+/// 0. the latest stored snapshot — the state the caller will extend
+///    (equal to `state` in [`SmlSync::run`] — the zero state on a first run),
+/// 1. the newest stored snapshot at or below `height`
+///    ([`SmlStore::load_newest_at_or_below`]) — when the latest
+///    snapshot's chain of diffs breaks, an older stored snapshot may still
+///    be extendable,
+/// 2. the zero base (the full list) — always extendable to anything.
+///
+/// Duplicates collapse to one rung: when the latest stored snapshot IS
+/// the newest at or below (the normal case) the ladder is just rungs 0 and
+/// 2.
+fn ladder_bases(db: &Connection, height: u64) -> Result<Vec<SmlState>, SmlError> {
+    let mut out: Vec<SmlState> = Vec::with_capacity(3);
+    if let Some(s) = SmlStore::load_latest(db)? {
+        out.push(s);
+    }
+    if let Some(s) = SmlStore::load_newest_at_or_below(db, height as i64)?
+        && !out.iter().any(|x| x.block_hash() == s.block_hash())
+    {
+        out.push(s);
+    }
+    out.push(SmlState::empty());
+    Ok(out)
+}
+
+/// Polls the startup stop flag ([`crate::scan::scanner::stop_requested`])
+/// every 50 ms until it is set. The flag is thread-local: rl-core's
+/// driver publishes it on the startup thread before running the phase,
+/// and this future runs on that same thread (`block_on` drives futures on
+/// the calling thread), so the poll sees the value the driver published.
+async fn stop_signal() {
+    loop {
+        if crate::scan::scanner::stop_requested() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn addr_str(ep: &Endpoint) -> String {
+    format!("{}:{}", ep.host, ep.port)
 }
 
 /// Record quorums the new state gained over the old one (the diff's

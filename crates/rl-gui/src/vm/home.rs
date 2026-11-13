@@ -105,7 +105,7 @@ impl HomeVm {
     /// The latest sync progress (none until the first update).
     #[must_use]
     pub fn sync(&self) -> Option<SyncProgress> {
-        self.sync
+        self.sync.clone()
     }
 
     /// The last known fiat price (`None` = the fiat line is hidden).
@@ -120,8 +120,8 @@ impl HomeVm {
         if let Some(b) = flush.balances {
             self.balances = b;
         }
-        if let Some(s) = flush.sync {
-            self.sync = Some(s);
+        if let Some(ref s) = flush.sync {
+            self.sync = Some(s.clone());
         }
         if let Some(t) = flush.tip {
             self.tip = Some(t.height);
@@ -372,6 +372,8 @@ mod tests {
                 target_height: 1000,
                 peers: 3,
                 eta_secs: Some(60),
+                last_error: None,
+                next_retry_secs: None,
             }),
             balances: Some(Balances {
                 confirmed_sats: 1_250_000_000,

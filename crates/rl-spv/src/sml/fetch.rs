@@ -7,6 +7,11 @@
 //! answers `reject` fails the attempt and the sync loop moves to the next
 //! peer; a peer that never answers within the read timeout is dropped the
 //! same way.
+//!
+//! P5-FX-017a: one fetch also has ONE overall deadline
+//! ([`DIFF_DEADLINE`] / [`ZERO_BASE_DEADLINE`]) and checks the startup
+//! stop flag in its read loop — a peer that keeps the link alive (Core
+//! pings every 120 s) can no longer hold a fetch past the deadline.
 
 use std::fmt;
 use std::future::Future;
@@ -24,6 +29,19 @@ use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::Hash256;
 
 use super::SmlError;
+
+/// P5-FX-017a item 3: the overall deadline for one `mnlistdiff` fetch
+/// from a single peer when the base is a diff (any non-zero base). The
+/// per-frame read timeout alone only bounds ONE frame: a peer that
+/// keeps the link alive (Core pings every 120 s) could otherwise hold a
+/// fetch past any number of frame windows — indefinitely if an unrelated
+/// frame lands inside each one.
+pub const DIFF_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Same deadline for a zero-base fetch (the full list): mainnet-ro
+/// measured 22.3 s for a full list, so 120 s leaves ~5× headroom for
+/// congested peers.
+pub const ZERO_BASE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// Fetch one `mnlistdiff` from a peer (PLAN §5.2 step 4).
 ///
@@ -141,90 +159,127 @@ impl MnListFetcher for TcpMnListFetcher {
     where
         Self: 'a,
     {
+        // P5-FX-017a item 3: one overall deadline per fetch — 60 s for a
+        // diff, 120 s for a zero-base full list. The per-frame read
+        // timeout below stays as the frame-level floor inside it.
+        let deadline = if base == Hash256::ZERO {
+            ZERO_BASE_DEADLINE
+        } else {
+            DIFF_DEADLINE
+        };
+        let fut = self.fetch_inner(endpoint, base, block);
         Box::pin(async move {
-            let mut t = self.open(endpoint).await?;
-            let req = GetMnListD {
-                base_block_hash: base,
-                block_hash: block,
-            };
-            let mut enc = Encoder::new();
-            req.encode(&mut enc).map_err(|e| SmlError::Wire {
-                endpoint: Self::ep_str(endpoint),
-                reason: format!("encode getmnlistd: {e}"),
-            })?;
-            let payload = enc.finish();
-            let cmd = Command::new(names::GETMNLISTD).map_err(|e| SmlError::Wire {
-                endpoint: Self::ep_str(endpoint),
-                reason: format!("command: {e}"),
-            })?;
-            let frame =
-                Frame::new(self.magic, cmd, payload.clone()).map_err(|e| SmlError::Wire {
+            match tokio::time::timeout(deadline, fut).await {
+                Ok(res) => res,
+                Err(_) => Err(SmlError::Wire {
                     endpoint: Self::ep_str(endpoint),
-                    reason: format!("frame: {e}"),
-                })?;
-            self.note(4 + names::GETMNLISTD.len() + payload.len());
-            tokio::time::timeout(self.read_timeout, t.write_frame(&frame))
+                    reason: format!("fetch deadline ({deadline:?}) exceeded"),
+                }),
+            }
+        })
+    }
+}
+
+/// The unbounded fetch (connect + handshake + request + read loop);
+/// [`TcpMnListFetcher::fetch_diff`] wraps it in the overall per-fetch
+/// deadline. Kept private so callers can only reach the bounded form.
+impl TcpMnListFetcher {
+    async fn fetch_inner(
+        &self,
+        endpoint: &Endpoint,
+        base: Hash256,
+        block: Hash256,
+    ) -> Result<MnListDiff, SmlError> {
+        let mut t = self.open(endpoint).await?;
+        let req = GetMnListD {
+            base_block_hash: base,
+            block_hash: block,
+        };
+        let mut enc = Encoder::new();
+        req.encode(&mut enc).map_err(|e| SmlError::Wire {
+            endpoint: Self::ep_str(endpoint),
+            reason: format!("encode getmnlistd: {e}"),
+        })?;
+        let payload = enc.finish();
+        let cmd = Command::new(names::GETMNLISTD).map_err(|e| SmlError::Wire {
+            endpoint: Self::ep_str(endpoint),
+            reason: format!("command: {e}"),
+        })?;
+        let frame = Frame::new(self.magic, cmd, payload.clone()).map_err(|e| SmlError::Wire {
+            endpoint: Self::ep_str(endpoint),
+            reason: format!("frame: {e}"),
+        })?;
+        self.note(4 + names::GETMNLISTD.len() + payload.len());
+        tokio::time::timeout(self.read_timeout, t.write_frame(&frame))
+            .await
+            .map_err(|_| SmlError::Wire {
+                endpoint: Self::ep_str(endpoint),
+                reason: "write timeout".to_string(),
+            })?
+            .map_err(|e| SmlError::Wire {
+                endpoint: Self::ep_str(endpoint),
+                reason: format!("write: {e}"),
+            })?;
+
+        let mnlistdiff_cmd = Command::new(names::MNLISTDIFF).map_err(|e| SmlError::Wire {
+            endpoint: Self::ep_str(endpoint),
+            reason: format!("command: {e}"),
+        })?;
+        let reject_cmd = Command::new(names::REJECT).map_err(|e| SmlError::Wire {
+            endpoint: Self::ep_str(endpoint),
+            reason: format!("command: {e}"),
+        })?;
+        // Read frames until the mnlistdiff reply. Core answers an
+        // unknown-block request with nothing; a well-behaved peer
+        // answers exactly one mnlistdiff, but extra pushes (addr, ping)
+        // are skipped, not fatal.
+        loop {
+            // P5-FX-017a: the startup stop flag (rl-core's driver
+            // publishes it thread-local on the startup thread before the
+            // phase runs) ends the fetch promptly, inside the read loop.
+            if crate::scan::scanner::stop_requested() {
+                return Err(SmlError::Wire {
+                    endpoint: Self::ep_str(endpoint),
+                    reason: "stop requested mid-fetch".to_string(),
+                });
+            }
+            let raw = tokio::time::timeout(self.read_timeout, t.read_frame())
                 .await
                 .map_err(|_| SmlError::Wire {
                     endpoint: Self::ep_str(endpoint),
-                    reason: "write timeout".to_string(),
+                    reason: "read timeout waiting for mnlistdiff".to_string(),
                 })?
                 .map_err(|e| SmlError::Wire {
                     endpoint: Self::ep_str(endpoint),
-                    reason: format!("write: {e}"),
+                    reason: format!("read: {e}"),
                 })?;
-
-            let mnlistdiff_cmd = Command::new(names::MNLISTDIFF).map_err(|e| SmlError::Wire {
+            self.note(raw.len());
+            let f = Frame::decode(&raw).map_err(|e| SmlError::Wire {
                 endpoint: Self::ep_str(endpoint),
-                reason: format!("command: {e}"),
+                reason: format!("frame decode: {e}"),
             })?;
-            let reject_cmd = Command::new(names::REJECT).map_err(|e| SmlError::Wire {
-                endpoint: Self::ep_str(endpoint),
-                reason: format!("command: {e}"),
-            })?;
-            // Read frames until the mnlistdiff reply. Core answers an
-            // unknown-block request with nothing; a well-behaved peer
-            // answers exactly one mnlistdiff, but extra pushes (addr, ping)
-            // are skipped, not fatal.
-            loop {
-                let raw = tokio::time::timeout(self.read_timeout, t.read_frame())
-                    .await
-                    .map_err(|_| SmlError::Wire {
+            if f.command == mnlistdiff_cmd {
+                let p =
+                    Payload::decode(&f.command, &f.payload).map_err(|e| SmlError::BadReply {
                         endpoint: Self::ep_str(endpoint),
-                        reason: "read timeout waiting for mnlistdiff".to_string(),
-                    })?
-                    .map_err(|e| SmlError::Wire {
-                        endpoint: Self::ep_str(endpoint),
-                        reason: format!("read: {e}"),
+                        reason: format!("mnlistdiff payload: {e}"),
                     })?;
-                self.note(raw.len());
-                let f = Frame::decode(&raw).map_err(|e| SmlError::Wire {
-                    endpoint: Self::ep_str(endpoint),
-                    reason: format!("frame decode: {e}"),
-                })?;
-                if f.command == mnlistdiff_cmd {
-                    let p = Payload::decode(&f.command, &f.payload).map_err(|e| {
-                        SmlError::BadReply {
-                            endpoint: Self::ep_str(endpoint),
-                            reason: format!("mnlistdiff payload: {e}"),
-                        }
-                    })?;
-                    return match p {
-                        Payload::MnListDiff(m) => Ok(m),
-                        _ => Err(SmlError::BadReply {
-                            endpoint: Self::ep_str(endpoint),
-                            reason: "non-mnlistdiff payload".to_string(),
-                        }),
-                    };
-                }
-                if f.command == reject_cmd {
-                    return Err(SmlError::BadReply {
+                return match p {
+                    Payload::MnListDiff(m) => Ok(m),
+                    _ => Err(SmlError::BadReply {
                         endpoint: Self::ep_str(endpoint),
-                        reason: "peer sent reject".to_string(),
-                    });
-                }
-                // Ping / version / whatever: keep reading for the reply.
+                        reason: "non-mnlistdiff payload".to_string(),
+                    }),
+                };
             }
-        })
+            if f.command == reject_cmd {
+                return Err(SmlError::BadReply {
+                    endpoint: Self::ep_str(endpoint),
+                    reason: "peer sent reject".to_string(),
+                });
+            }
+            // Ping / version / whatever: keep reading for the reply (the
+            // overall deadline bounds how long that can go on).
+        }
     }
 }

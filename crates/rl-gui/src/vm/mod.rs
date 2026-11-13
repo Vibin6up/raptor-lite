@@ -162,7 +162,9 @@ impl ToastQueue {
 }
 
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
-/// `ElectrumDisagreement` error (sticky until dismissed), `Message` info.
+/// `ElectrumDisagreement` error (sticky until dismissed), `Message` info,
+/// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
+/// outage: receive detection runs, finality checks are off).
 #[must_use]
 pub fn warning_toast(w: &CoreWarning) -> Toast {
     match w {
@@ -184,6 +186,12 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
         CoreWarning::Message(m) => Toast {
             kind: ToastKind::Info,
             message: m.clone(),
+            sticky: false,
+        },
+        CoreWarning::FinalityUnavailable { .. } => Toast {
+            kind: ToastKind::Warning,
+            message: "Instant and ChainLock checks are unavailable for now; payments still arrive."
+                .to_owned(),
             sticky: false,
         },
     }
@@ -4085,6 +4093,19 @@ mod tests {
         assert_eq!(t.kind, ToastKind::Info);
         assert!(!t.sticky);
         assert_eq!(t.message, "note");
+
+        // Fable 017 D2 (P5-FX-017b): the phase/error fields don't reach
+        // the user — one plain toast regardless of which phase fell.
+        let t = warning_toast(&CoreWarning::FinalityUnavailable {
+            phase: "sml".to_owned(),
+            error: "spv phase `sml` failed: scripted outage".to_owned(),
+        });
+        assert_eq!(t.kind, ToastKind::Warning);
+        assert!(!t.sticky);
+        assert_eq!(
+            t.message,
+            "Instant and ChainLock checks are unavailable for now; payments still arrive."
+        );
     }
 
     #[test]

@@ -6,8 +6,10 @@
 //! syncs and cannot send. This module wires the broadcaster and the SPV
 //! side and owns the two plain `std::thread`s that drive the live side
 //! (PLAN §4.5/§4.7): the PLAN §5.2 startup sequence (a failed phase
-//! retries after 5 s, a stop flag is read between retries) and the
-//! steady-state pump (one round every 5 s while steady).
+//! retries with a per-phase backoff — 5 s doubling to a 2 min ceiling
+//! with ±20 % jitter, P5-FX-017c — reporting the error and the next
+//! retry in `SyncProgress`; the stop flag is read in slices of 100 ms
+//! or less) and the steady-state pump (one round every 5 s while steady).
 //!
 //! `rl-spv`'s `LiveNet` blocks a private tokio runtime of its own, so
 //! the `spv_*` calls run on plain threads, never inside a tokio context
@@ -20,7 +22,7 @@
 //! 492) and [`Core::snapshot()`]; this module never prints — warnings
 //! go through `tracing`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rl_primitives::network::{Chain, Params};
 use tokio::runtime::{Builder, Runtime};
 
-use crate::api::{Core, CoreConfig, CoreError, SyncPhase};
+use crate::api::{Core, CoreConfig, CoreError, Event, SyncPhase};
 use crate::broadcast::P2pBroadcaster;
 use crate::live::wire_live_side;
 use crate::spv::{
@@ -50,15 +52,235 @@ pub const PEER_LIMIT: usize = 8;
 /// hung pair pass 5 s in sum, P5-A0-R1 note b).
 const JOIN_BOUND: Duration = Duration::from_secs(5);
 
-/// A failed startup phase retries after this long (the CLI's 5 s; the
-/// sleep is sliced so a stop request is honoured between attempts).
-const RETRY_SLICES: u32 = 20;
-
-/// Slice length of the 5 s retry sleep and the pump's `every` sleep.
-const SLICE: Duration = Duration::from_millis(250);
+/// The stop-check slice of every driver sleep (P5-FX-017c item 2):
+/// the retry backoff sleep and the pump's `every` wait both check the
+/// stop flag in slices of this length or less, so [`LiveDriver::stop`]'s
+/// 5 s bound holds even mid-way through a 2-minute backoff wait.
+const SLICE: Duration = Duration::from_millis(100);
 
 /// The pump's wait-for-steady poll cadence (the CLI's 500 ms poll).
 const PUMP_POLL: Duration = Duration::from_millis(500);
+
+/// The base retry gaps of the per-phase backoff (P5-FX-017c, Michael
+/// 11-12: 2 min, not 5): the first failure of a phase sleeps 5 s, each
+/// consecutive failure doubles up to 80 s, and every failure after that
+/// sleeps 2 min. Index 0 is the first failure; the last entry is the
+/// ceiling.
+const BACKOFF_BASE: [u64; 6] = [5, 10, 20, 40, 80, 120];
+
+/// The jitter span on each backoff gap (P5-FX-017c): a uniform ±20 %,
+/// so many drivers do not line up on the same wall-clock moment.
+const JITTER_SPAN: f64 = 0.4;
+
+/// The wall-clock jump factor (P5-FX-017c): when the time elapsed since
+/// a phase's last failure exceeds this multiple of the gap the pacer
+/// expected to sleep, the computer went to sleep and woke up — its
+/// backoff resets immediately (fresh context; the outage may be over).
+const WALL_JUMP_FACTOR: u32 = 3;
+
+/// The driver's retry-timing seam (P5-FX-017c item 4): the wall clock
+/// and the sliced retry sleep in one place. Production is
+/// [`RealClock`] (real wall clock, real sleep); tests inject a scripted
+/// implementation so the backoff gaps are recorded without real waiting
+/// and the wall clock can be jumped (the computer waking from sleep).
+pub trait RetryClock: Send + Sync {
+    /// The wall clock (the pacer's jump check compares against it).
+    fn now(&self) -> Instant;
+
+    /// Sleep for `gap`, checking `stop` in slices of 100 ms or less
+    /// (so [`LiveDriver::stop`]'s 5 s bound holds mid 2-minute wait).
+    /// Returns `false` as soon as `stop` is set, `true` when the full
+    /// `gap` elapsed.
+    fn sleep(&self, gap: Duration, stop: &AtomicBool) -> bool;
+}
+
+/// [`RetryClock`] over the real wall clock and `std::thread::sleep`:
+/// the production implementation.
+#[derive(Clone, Copy, Default)]
+pub struct RealClock;
+
+impl RetryClock for RealClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, gap: Duration, stop: &AtomicBool) -> bool {
+        let end = Instant::now() + gap;
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(SLICE));
+        }
+    }
+}
+
+/// The per-phase retry backoff (P5-FX-017c, Fable 017 item 5): each
+/// failing phase counts its consecutive failures, and the gap after the
+/// n-th failure is `BACKOFF_BASE` (5 s doubling to 2 min) with ±20 %
+/// jitter. Any success of that phase resets its counter (the next
+/// failure sleeps the base 5 s), and a wall-clock jump of more than
+/// `WALL_JUMP_FACTOR` times the expected gap — the computer woke from
+/// sleep — resets it immediately. A network-settings save restarts
+/// `Core`, and the new driver's pacer starts fresh anyway.
+#[derive(Debug)]
+pub struct RetryPacer {
+    entries: HashMap<String, PhaseBackoff>,
+    rng: SplitMix64,
+}
+
+/// One phase's backoff state.
+#[derive(Debug)]
+struct PhaseBackoff {
+    /// Consecutive failures (0 before the first).
+    failures: u32,
+    /// The gap the pacer last asked a sleeper to sleep (the expected
+    /// gap between rounds, for the wall-jump check).
+    expected: Duration,
+    /// Wall time of the last recorded failure.
+    last_failure: Option<Instant>,
+}
+
+/// A small deterministic PRNG (splitmix64) for the ±20 % jitter — enough
+/// to decorrelate drivers' retry moments, nothing more; seeded from the
+/// wall clock plus the process id.
+#[derive(Debug)]
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    /// A uniform `f64` in [0, 1).
+    fn next_f64(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+impl Default for RetryPacer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RetryPacer {
+    /// A fresh pacer (every phase at the base gap), seeded from the
+    /// wall clock.
+    pub fn new() -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ u64::from(std::process::id());
+        Self {
+            entries: HashMap::new(),
+            rng: SplitMix64(seed),
+        }
+    }
+
+    /// The gap to sleep after ANOTHER failure of `phase` at `now`: first
+    /// the wall-jump check (elapsed since the phase's last failure
+    /// beyond 3× the expected gap resets its counter — the machine woke),
+    /// then the failure count bumps and the jittered base gap is
+    /// returned and remembered as the expected gap.
+    pub fn next_gap(&mut self, phase: &str, now: Instant) -> Duration {
+        let entry = self
+            .entries
+            .entry(phase.to_owned())
+            .or_insert(PhaseBackoff {
+                failures: 0,
+                expected: Duration::ZERO,
+                last_failure: None,
+            });
+        if let Some(last) = entry.last_failure
+            && now - last > entry.expected * WALL_JUMP_FACTOR
+        {
+            entry.failures = 0;
+        }
+        entry.failures += 1;
+        let idx = (entry.failures - 1).min((BACKOFF_BASE.len() - 1) as u32) as usize;
+        let base = BACKOFF_BASE[idx];
+        let jitter = 1.0 - JITTER_SPAN / 2.0 + self.rng.next_f64() * JITTER_SPAN;
+        let gap = Duration::from_secs_f64(base as f64 * jitter);
+        entry.expected = gap;
+        entry.last_failure = Some(now);
+        gap
+    }
+
+    /// Whether a retry of `phase` is due at `now` (P5-FX-017c-F1: the
+    /// steady round's finality retry asks before it runs). A phase that
+    /// never failed is due at once; otherwise the wall-jump check first
+    /// — elapsed since the phase's last failure beyond 3× the expected
+    /// gap resets its counter (the machine woke, fresh context; such a
+    /// jump always covers the expected gap, so the retry is due) — then
+    /// the retry is due when the expected gap has elapsed.
+    pub fn due(&mut self, phase: &str, now: Instant) -> bool {
+        let Some(entry) = self.entries.get_mut(phase) else {
+            return true;
+        };
+        let Some(last) = entry.last_failure else {
+            return true;
+        };
+        let elapsed = now.checked_duration_since(last).unwrap_or(Duration::ZERO);
+        if elapsed > entry.expected * WALL_JUMP_FACTOR {
+            entry.failures = 0;
+        }
+        elapsed >= entry.expected
+    }
+
+    /// A success of `phase`: its next failure sleeps the base 5 s.
+    pub fn reset(&mut self, phase: &str) {
+        if let Some(entry) = self.entries.get_mut(phase) {
+            entry.failures = 0;
+            entry.last_failure = None;
+        }
+    }
+
+    /// Every phase succeeded (the startup sequence reached steady
+    /// state): all counters reset.
+    pub fn reset_all(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.failures = 0;
+            entry.last_failure = None;
+        }
+    }
+}
+
+/// The pacing the driver shares with the SPV runtime (P5-FX-017c-F1):
+/// the retry pacer and the driver's clock, as one pairing. The runtime's
+/// steady finality retry backs off on the SAME pacer as the startup loop
+/// (under the `"finality"` phase key) on the SAME clock, so a finality
+/// outage gets the same 5 s → 2 min backoff, jitter and wall-jump reset.
+/// [`LiveDriver::start_with_clock`] registers the driver's pairing;
+/// `ensure_spv` hands it to the runtime it builds (latest wins across a
+/// process's successive Cores — each runtime keeps its own copy; a
+/// standalone `Core` without a driver has none and its finality retry
+/// keeps the legacy every-round shape).
+#[derive(Clone)]
+pub(crate) struct Pacing {
+    pub(crate) pacer: Arc<Mutex<RetryPacer>>,
+    pub(crate) clock: Arc<dyn RetryClock>,
+}
+
+/// The registered pairing (see [`Pacing`]).
+static PACING: Mutex<Option<Pacing>> = Mutex::new(None);
+
+/// Register the driver's pairing (latest wins).
+pub(crate) fn register_pacing(pacing: Pacing) {
+    *PACING.lock().unwrap_or_else(|p| p.into_inner()) = Some(pacing);
+}
+
+/// The registered pairing, if any (standalone `Core`s without a driver
+/// have none — their finality retry keeps the legacy every-round shape).
+pub(crate) fn pacing() -> Option<Pacing> {
+    PACING.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
 
 /// The address-book peers from the chain store's `peers` table (P4-T2
 /// decision 2, moved from `rl-cli` by P5-A0-1): an empty book when the
@@ -196,8 +418,8 @@ fn best_score_first(rows: Vec<&crate::PeerRecord>) -> Vec<&crate::PeerRecord> {
 
 /// The live side shared by `rl-cli` and `rl-gui` (Fable 036): the
 /// broadcaster + SPV-side wiring of a started [`Core`], plus the two
-/// plain threads that drive it — the PLAN §5.2 startup sequence (5 s
-/// retry, stop flag) and the steady-state pump.
+/// plain threads that drive it — the PLAN §5.2 startup sequence
+/// (per-phase backoff retry, stop flag) and the steady-state pump.
 ///
 /// One driver per process (the process-wide core slot): [`Self::start`]
 /// builds it; [`Self::stop`] and [`Self::restart`] consume it. Progress
@@ -209,6 +431,13 @@ pub struct LiveDriver {
     connect: Option<Vec<(String, u16)>>,
     /// The stop flag both threads read between attempts/rounds.
     stop: Arc<AtomicBool>,
+    /// The retry-timing seam (P5-FX-017c): wall clock + sliced sleep.
+    /// Production: [`RealClock`]; tests inject a scripted clock so the
+    /// backoff gaps are observable without real waiting.
+    clock: Arc<dyn RetryClock>,
+    /// The per-phase retry backoff (P5-FX-017c), shared by the two
+    /// driver threads.
+    pacer: Arc<Mutex<RetryPacer>>,
     /// The "spv-startup" thread ([`Self::spawn_startup`]).
     startup: Mutex<Option<JoinHandle<()>>>,
     /// The "spv-pump" thread ([`Self::spawn_pump`]).
@@ -320,6 +549,19 @@ impl LiveDriver {
         cfg: CoreConfig,
         connect: Option<Vec<(String, u16)>>,
     ) -> Result<(Core, LiveDriver), CoreError> {
+        Self::start_with_clock(cfg, connect, Arc::new(RealClock))
+    }
+
+    /// [`Self::start`] with an injected retry-timing seam
+    /// ([`RetryClock`], P5-FX-017c item 4): production callers use
+    /// [`Self::start`] (the real clock); tests pass a scripted clock so
+    /// the backoff gaps are recorded without real waiting and the wall
+    /// clock can be jumped (the computer waking from sleep).
+    pub fn start_with_clock(
+        cfg: CoreConfig,
+        connect: Option<Vec<(String, u16)>>,
+        clock: Arc<dyn RetryClock>,
+    ) -> Result<(Core, LiveDriver), CoreError> {
         let chain = cfg.network;
         let data_dir = cfg.data_dir.clone();
         let proxy = match &cfg.socks5 {
@@ -328,7 +570,7 @@ impl LiveDriver {
         };
         let book = load_address_book(&data_dir, chain);
         let endpoints = broadcaster_endpoints(chain, &connect, &book);
-        Self::start_prepared(cfg, connect, proxy, endpoints)
+        Self::start_prepared(cfg, connect, proxy, endpoints, clock)
     }
 
     /// The shared tail of [`Self::start`] and [`Self::restart`]:
@@ -339,6 +581,7 @@ impl LiveDriver {
         connect: Option<Vec<(String, u16)>>,
         proxy: Option<std::net::SocketAddr>,
         endpoints: Vec<(String, u16)>,
+        clock: Arc<dyn RetryClock>,
     ) -> Result<(Core, LiveDriver), CoreError> {
         let chain = cfg.network;
         let core = Core::start(cfg)?;
@@ -349,15 +592,22 @@ impl LiveDriver {
             set_broadcaster(Arc::new(RecordingBroadcaster::new(Arc::new(broadcaster))))?;
         }
         wire_live_side(endpoints)?;
-        Ok((
-            core,
-            LiveDriver {
-                connect,
-                stop: Arc::new(AtomicBool::new(false)),
-                startup: Mutex::new(None),
-                pump: Mutex::new(None),
-            },
-        ))
+        let driver = LiveDriver {
+            connect,
+            stop: Arc::new(AtomicBool::new(false)),
+            clock: Arc::clone(&clock),
+            pacer: Arc::new(Mutex::new(RetryPacer::new())),
+            startup: Mutex::new(None),
+            pump: Mutex::new(None),
+        };
+        // P5-FX-017c-F1: the runtime's steady finality retry runs on
+        // this driver's pacer and clock (`ensure_spv` picks the
+        // registration up when it builds the runtime).
+        register_pacing(Pacing {
+            pacer: Arc::clone(&driver.pacer),
+            clock: Arc::clone(&driver.clock),
+        });
+        Ok((core, driver))
     }
 
     /// Spawn the startup thread (PLAN §5.2): a plain named
@@ -366,16 +616,20 @@ impl LiveDriver {
     /// and the scan (at each batch boundary) see a stop request inside
     /// the sequence, not only between retries (P5-A0-3): a cancelled
     /// restore exits the thread cleanly — it is a cancel, NOT a retry;
-    /// a failed phase without a stop request retries after 5 s (in
-    /// 250 ms slices so a stop request is honoured between attempts);
-    /// a success ends the thread (steady state — the event stream
-    /// decides the rest).
+    /// a failed phase without a stop request backs off per phase
+    /// (P5-FX-017c: 5 s doubling to a 2 min ceiling with ±20 % jitter,
+    /// reset on that phase's success or on a wall-clock jump), reporting
+    /// the error and the next retry in `SyncProgress`; the sleep checks
+    /// the stop flag in slices of 100 ms or less; a success ends the
+    /// thread (steady state — the event stream decides the rest).
     ///
     /// A spawn failure is a `tracing::error!` and a dead startup
     /// (the frozen contract has no error return); calling twice
     /// replaces the previous thread.
     pub fn spawn_startup(&self) {
         let stop = Arc::clone(&self.stop);
+        let clock = Arc::clone(&self.clock);
+        let pacer = Arc::clone(&self.pacer);
         let handle = match std::thread::Builder::new()
             .name("spv-startup".into())
             .spawn(move || {
@@ -383,28 +637,52 @@ impl LiveDriver {
                 // restart the slot holds the next Core's runtime, and a
                 // stale thread's results must be refused, not written in.
                 set_thread_generation();
+                let mut last_failed: Option<&'static str> = None;
                 loop {
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
                     match spv_startup_with_stop(&stop) {
-                        SpvStartupResult::Steady => return, // steady state; the events decide exit
+                        SpvStartupResult::Steady => {
+                            // Every phase succeeded: reset the whole
+                            // backoff and clear the retry report (the
+                            // steady pump owns the timing from here on).
+                            pacer.lock().unwrap_or_else(|p| p.into_inner()).reset_all();
+                            set_retry_report(None, None);
+                            return; // steady state; the events decide exit
+                        }
                         // P5-A0-3: a stop request landed mid-sequence
                         // (header sync between rounds, or the scan at a
                         // batch boundary) — a clean exit, never a
                         // retry.
                         SpvStartupResult::Cancelled => return,
                         SpvStartupResult::Failed(e) => {
-                            tracing::warn!("live driver: startup: {e} (retrying in 5 s)")
+                            // P5-FX-017c: back off per failing phase. If
+                            // the stuck phase advanced since the last
+                            // failure, the previous phase succeeded in
+                            // the meantime: reset its counter.
+                            let phase = failing_phase_name();
+                            if let Some(prev) = last_failed
+                                && prev != phase
+                            {
+                                pacer.lock().unwrap_or_else(|p| p.into_inner()).reset(prev);
+                            }
+                            let gap = {
+                                let mut p = pacer.lock().unwrap_or_else(|p| p.into_inner());
+                                p.next_gap(phase, clock.now())
+                            };
+                            tracing::warn!("live driver: startup: {e} (retrying in {gap:?})");
+                            // The sync pill reads these (a later card):
+                            // the failing phase and its error, and when
+                            // it retries (no secrets, rule 8).
+                            set_retry_report(Some(format!("{phase}: {e}")), Some(gap.as_secs()));
+                            last_failed = Some(phase);
+                            // Sliced sleep: a stop request is honoured
+                            // between attempts (≤ 100 ms slices).
+                            if !clock.sleep(gap, &stop) {
+                                return;
+                            }
                         }
-                    }
-                    // 5 s in slices so a stop request is honoured
-                    // between attempts.
-                    for _ in 0..RETRY_SLICES {
-                        if stop.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        std::thread::sleep(SLICE);
                     }
                 }
             }) {
@@ -430,6 +708,7 @@ impl LiveDriver {
     /// thread.
     pub fn spawn_pump(&self, every: Duration) {
         let stop = Arc::clone(&self.stop);
+        let clock = Arc::clone(&self.clock);
         let handle = match std::thread::Builder::new()
             .name("spv-pump".into())
             .spawn(move || {
@@ -445,13 +724,13 @@ impl LiveDriver {
                     std::thread::sleep(PUMP_POLL);
                 }
                 loop {
-                    // `every` in slices so the stop check is prompt.
-                    let round_at = Instant::now();
-                    while round_at.elapsed() < every {
-                        if stop.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        std::thread::sleep(SLICE);
+                    // `every` through the shared seam (P5-FX-017c): the
+                    // stop check stays prompt (≤ 100 ms slices) and is
+                    // injectable; the steady rounds — and their
+                    // best-effort finality retries (P5-FX-017b) — follow
+                    // this cadence.
+                    if !clock.sleep(every, &stop) {
+                        return;
                     }
                     round(None);
                 }
@@ -551,7 +830,7 @@ impl LiveDriver {
         let endpoints = broadcaster_endpoints(cfg.network, &connect, &book);
         // ── From here on the old Core goes down; a failure restarts the fallback.
         self.teardown(core);
-        match Self::start_prepared(cfg, connect, proxy, endpoints) {
+        match Self::start_prepared(cfg, connect, proxy, endpoints, Arc::new(RealClock)) {
             Ok(pair) => Ok(pair),
             Err(new_error) => match fallback {
                 Some(fallback) => match Self::start(fallback.clone(), fallback_connect) {
@@ -659,8 +938,41 @@ fn steady_state_reached() -> bool {
         .unwrap_or(false)
 }
 
+/// The failing phase's pacer key (P5-FX-017c), from the cached
+/// snapshot's `sync.phase`: startup emits an `Event::Sync` as each phase
+/// begins, so after a `Failed` result the cache names the phase that
+/// failed (the sequence resumes from there on the next attempt).
+fn failing_phase_name() -> &'static str {
+    let phase = crate::core::with_runtime(|rt| Ok(rt.events.snapshot().sync.phase))
+        .unwrap_or(SyncPhase::Idle);
+    match phase {
+        SyncPhase::Headers => "headers",
+        SyncPhase::Scanning => "scanning",
+        SyncPhase::SteadyState => "steady",
+        SyncPhase::Idle => "idle",
+    }
+}
+
+/// Publish the retry state into the cached snapshot's `SyncProgress`
+/// (P5-FX-017c item 3): patch `last_error` (the failing phase and its
+/// user-safe error — never secrets, rule 8) and `next_retry_secs` (the
+/// backoff gap), then emit `Event::Sync`; a later card shows them in the
+/// sync pill. With no live runtime there is nothing to publish to —
+/// skip silently (the driver thread only runs alongside one). The
+/// steady finality retry reports its outage through the same seam
+/// (P5-FX-017c-F1).
+pub(crate) fn set_retry_report(last_error: Option<String>, next_retry_secs: Option<u64>) {
+    let _ = crate::core::with_runtime(|rt| {
+        let mut p = rt.events.snapshot().sync;
+        p.last_error = last_error;
+        p.next_retry_secs = next_retry_secs;
+        rt.events.emit(Event::Sync(p));
+        Ok(())
+    });
+}
+
 /// Join one driver thread within the shared deadline (PLAN §4.5): poll
-/// `is_finished` (the threads exit within a 250 ms flag slice, so the
+/// `is_finished` (the threads exit within a 100 ms flag slice, so the
 /// bound is headroom, not the expected path); past it, warn and detach.
 /// A detached thread sees the stop flag on its next slice and exits on
 /// its own; the slot is cleared meanwhile, so a stray `spv_*` call of

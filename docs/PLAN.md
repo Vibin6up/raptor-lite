@@ -585,10 +585,16 @@ day the network resumes signing.
 1. Load config; open `chain.sqlite`, `headers.dat`, wallet DB. Render cached balances immediately.
 2. Connect up to 8 outbound peers (§5.3). In parallel, if Electrum is enabled, connect one server.
 3. Header sync to the best tip (§5.4); PoW policy runs behind it (§5.5).
-4. `getmnlistd` from the last verified SML block to `tip − 8`; verify (§3.8); update quorum history.
+4. **Best effort, after headers (Fable 017 D2):** `getmnlistd` from the last verified SML block to
+   `tip − 8`; verify (§3.8); update quorum history.
 5. `getsporks`; verify; cache.
 6. Fetch the best ChainLock (a `mempool` request makes a node announce it) and verify it. If it is within
-   `CL_LIVE_WINDOW` blocks of the tip, pin it; otherwise run in no-ChainLock mode (§5.7).
+   `CL_LIVE_WINDOW` blocks of the tip, pin it; otherwise run in no-ChainLock mode (§5.7). A failure
+   anywhere in 4–6 does NOT stop the sequence — steps 7–8 run regardless: receive detection needs
+   no finality. While 4–6 stay down, `cl_live` is false: InstantSend locks are ignored (an
+   unverifiable lock isn't a lock), the ChainLock height is unknown, and Final comes from
+   proof-of-work depth alone (mainnet's behaviour today). The chain is retried in the steady round;
+   one `FinalityUnavailable` warning per outage, cleared when it recovers.
 7. Load bloom filters on scan peers; scan merkleblocks from the wallet's `scanned_height` (or birthday).
 8. `mempool`, then steady state: `sendheaders` announcements → fetch filtered block; `inv` for
    `clsig`/`isdlock`/`tx` → fetch + verify.
