@@ -486,6 +486,9 @@ fn asset_draft(asset_id: &str, is_unique: bool, unique_id: Option<u64>, amount: 
         special_fee_sats: Some(30_000),
         size_bytes: 150,
         warnings: Vec::new(),
+        // P5-FX-008: the single payment output is not change.
+        change_index: None,
+        asset_change_index: None,
     }
 }
 
@@ -517,6 +520,9 @@ fn asset_draft_runs(asset_id: &str, runs: &[(u64, u64)]) -> Draft {
         special_fee_sats: Some(30_000),
         size_bytes: 150,
         warnings: Vec::new(),
+        // P5-FX-008: every run is a payment output — none is change.
+        change_index: None,
+        asset_change_index: None,
     }
 }
 
@@ -722,10 +728,21 @@ fn unique_asset_expands_the_chosen_ids_for_the_request() {
         "one row per contiguous run (Core's shape)"
     );
     let row = model.row_data(0).expect("the first run");
-    assert_eq!(row.amount.as_str(), "#0–#1", "the run as #start–#end");
-    assert_eq!(row.unit.as_str(), "NFT");
+    // P5-FX-008 (031 item 1): the row NAMES the asset — "PFP #0–#1
+    // (2 NFTs)" (the unit is empty; the name rides in the amount).
+    assert_eq!(
+        row.amount.as_str(),
+        "PFP #0–#1 (2 NFTs)",
+        "the run named after its asset"
+    );
+    assert_eq!(row.unit.as_str(), "");
     let row = model.row_data(1).expect("the second run");
-    assert_eq!(row.amount.as_str(), "#150", "a lone id as #id");
+    assert_eq!(
+        row.amount.as_str(),
+        "PFP #150",
+        "a lone id named after its asset"
+    );
+    assert_eq!(row.unit.as_str(), "");
     absent(&app, "Make this a Future");
 }
 

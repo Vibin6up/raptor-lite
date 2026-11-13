@@ -125,6 +125,9 @@ fn fake_draft(addr: &str, value_sats: u64, special: Option<u64>, warnings: Vec<S
         special_fee_sats: special,
         size_bytes: 226,
         warnings,
+        // P5-FX-008: the single payment output is not change.
+        change_index: None,
+        asset_change_index: None,
     }
 }
 
@@ -218,6 +221,124 @@ fn open_with_plain(app: &Rc<App>, send: &Arc<Mutex<SendVm>>, review: &Arc<Mutex<
     send::apply_plain_draft(app, &mut sg, &mut rg, Ok(plain_draft()));
 }
 
+/// A second valid regtest address (a different key hash — verified by
+/// `Address::parse`; the same one the VM tests use as "ours").
+const OURS_REGTEST_ADDR: &str = "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns";
+
+/// P5-FX-008 (finding 008): pay 1 RTM to the payee, the 4 RTM change sits
+/// at `change_index` (the draft says so — never the position), 226-sat
+/// miner fee.
+fn fake_change_draft() -> Draft {
+    let to = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    let ours = Address::parse(OURS_REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![
+            ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(to),
+                value_sats: Some(100_000_000),
+                is_ours: false,
+                asset: None,
+            },
+            ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(ours),
+                value_sats: Some(400_000_000),
+                is_ours: true,
+                asset: None,
+            },
+        ],
+        miner_fee_sats: 226,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: Some(1),
+        asset_change_index: None,
+    }
+}
+
+/// P5-FX-008: a send TO THE WALLET'S OWN ADDRESS — one output, `is_ours`,
+/// NOT marked change (no `change_index`).
+fn fake_self_draft() -> Draft {
+    let to = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+            address: Some(to),
+            value_sats: Some(100_000_000),
+            is_ours: true,
+            asset: None,
+        }],
+        miner_fee_sats: 226,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// Deliver a draft through the same `apply_plain_draft` the production
+/// `invoke_from_event_loop` callback runs (the headless backend never
+/// fires it).
+fn open_with(
+    app: &Rc<App>,
+    send: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    draft: Draft,
+) {
+    let mut sg = send.lock().unwrap();
+    let mut rg = review.lock().unwrap();
+    send::apply_plain_draft(app, &mut sg, &mut rg, Ok(draft));
+}
+
+/// P5-FX-008 (finding 008): a 1-RTM payment funded by a 5-RTM coin — the
+/// sheet shows ONE recipient row and the change row LABELLED "Change —
+/// back to your wallet" (its address smaller beneath, still checkable),
+/// and the total says what LEAVES the wallet — payment + fee, not the
+/// change (the old sheet said `Total 5.00000226`).
+#[test]
+fn change_row_is_labelled_and_the_total_leaves() {
+    let (app, send, review, _door) = setup();
+    open_with(&app, &send, &review, fake_change_draft());
+    flush();
+    // The payee row keeps the address as its text.
+    assert!(find(&app, format!("{REGTEST_ADDR} 1 RTM").as_str()).is_valid());
+    // The change row: the label leads, the address still shows.
+    assert!(
+        find(
+            &app,
+            format!("Change — back to your wallet, {OURS_REGTEST_ADDR} 4 RTM").as_str()
+        )
+        .is_valid(),
+        "the change row is labelled"
+    );
+    // The total leaving the wallet: 1 RTM + 226 sats.
+    assert!(find(&app, "Total leaving your wallet 1.00000226").is_valid());
+}
+
+/// P5-FX-008: a send to one of the wallet's own addresses (not change)
+/// rows as "To your own wallet", and the total leaving is just the fee.
+#[test]
+fn send_to_self_rows_own_wallet_and_only_the_fee_leaves() {
+    let (app, send, review, _door) = setup();
+    open_with(&app, &send, &review, fake_self_draft());
+    flush();
+    assert!(
+        find(
+            &app,
+            format!("To your own wallet, {REGTEST_ADDR} 1 RTM").as_str()
+        )
+        .is_valid(),
+        "the self row is labelled"
+    );
+    assert!(find(&app, "Total leaving your wallet 0.00000226").is_valid());
+}
+
 /// Next fires the real `Core::draft_send` (the form's completed request
 /// lands on the door), and the in-flight guard makes a second Next a
 /// no-op (the double-send guard — decision 4's sibling).
@@ -249,7 +370,8 @@ fn next_fires_the_draft_send_and_stays_guarded() {
     assert!(find(&app, "Miner fee 0.0002").is_valid());
     assert_eq!(app.global::<SendReview>().get_special_fee().as_str(), "");
     assert_eq!(app.global::<SendReview>().get_warnings().row_count(), 0);
-    assert!(find(&app, "Total 2.0002").is_valid());
+    // P5-FX-008: the total says what LEAVES the wallet.
+    assert!(find(&app, "Total leaving your wallet 2.0002").is_valid());
     assert!(
         !find(&app, "Confirm and send")
             .accessible_enabled()
@@ -603,18 +725,24 @@ fn plain_fixture(app: &App) {
             address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
             amount: "2".into(),
             unit: "RTM".into(),
+            kind: "recipient".into(),
+            kind_label: "".into(),
         },
+        // P5-FX-008: the second output is the CHANGE — labelled and muted,
+        // and out of the total leaving the wallet (2 RTM + fee, not 2.5).
         rl_gui::OutputRow {
             address: "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu".into(),
             amount: "0.5".into(),
             unit: "RTM".into(),
+            kind: "change".into(),
+            kind_label: "Change — back to your wallet".into(),
         },
     ];
     use slint::{ModelRc, VecModel};
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
     g.set_miner_fee("0.0002".into());
     g.set_special_fee("".into());
-    g.set_total("2.5002".into());
+    g.set_total("2.0002".into());
     g.set_warnings(ModelRc::new(VecModel::from(
         Vec::<slint::SharedString>::new(),
     )));
@@ -633,6 +761,8 @@ fn future_fixture(app: &App) {
         address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
         amount: "2".into(),
         unit: "RTM".into(),
+        kind: "recipient".into(),
+        kind_label: "".into(),
     }];
     use slint::{ModelRc, VecModel};
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));

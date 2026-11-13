@@ -1021,6 +1021,46 @@ pub fn confirm_error_message(e: &CoreError) -> String {
     }
 }
 
+/// What a draft output row IS on the review sheet (P5-FX-008). The kind
+/// comes from the draft itself — `change_index` / `asset_change_index`
+/// mark the change outputs, `is_ours` (without being change) marks a
+/// payment to one of the wallet's own addresses. It is NEVER inferred
+/// from the output's position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    /// A payment to a foreign address.
+    Recipient,
+    /// The change output — back to the wallet (the RTM change, or the
+    /// asset change of an asset draft; both render the same).
+    Change,
+    /// A payment to one of the wallet's own addresses (not change).
+    OwnWallet,
+}
+
+impl OutputKind {
+    /// The screen's row-style key (the Slint row switches on it).
+    #[must_use]
+    pub const fn style(self) -> &'static str {
+        match self {
+            Self::Recipient => "recipient",
+            Self::Change => "change",
+            Self::OwnWallet => "own",
+        }
+    }
+
+    /// The row's label text — the recipient row's primary text stays its
+    /// address (empty here); the other two are labelled so a swapped
+    /// address reads at a glance.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Recipient => "",
+            Self::Change => "Change — back to your wallet",
+            Self::OwnWallet => "To your own wallet",
+        }
+    }
+}
+
 /// One output row of the draft (display strings — the VM formats, the
 /// screen renders).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1030,11 +1070,15 @@ pub struct OutputRow {
     /// The amount (`format_rtm` for RTM outputs; the asset amount in its
     /// decimals, or the unique range, for asset outputs — P5-A4-1b).
     pub amount: String,
-    /// The amount's unit ("RTM"; the asset name, or "NFT" for a unique run —
-    /// P5-A4-1b).
+    /// The amount's unit ("" when the amount already carries it — the
+    /// named unique run "PFP #5–#9 (5 NFTs)"; "RTM"; the asset name, or
+    /// "NFT" for a unique run without display context — P5-A4-1b).
     pub unit: String,
-    /// Whether the payee/script belongs to this wallet (the change row).
+    /// Whether the payee/script belongs to this wallet (the change row
+    /// and a payment to our own address).
     pub is_ours: bool,
+    /// What the row is (P5-FX-008) — drives the row's label and styling.
+    pub kind: OutputKind,
 }
 
 /// The parsed expander state ("" fields are unset).
@@ -1267,10 +1311,13 @@ impl ReviewVm {
     // ── draft content (decision 1: exactly what Core drafted) ──
 
     /// The outputs as rows — in the draft's order (destination first, then
-    /// change; `is_ours` marks the change row). Nothing is recomputed: the
-    /// amounts are the draft's own numbers. Asset outputs (P5-A4-1b) carry
-    /// the asset's unit: a fungible amount in the asset's decimals, or the
-    /// unique run as `#start–#end` (`NFT`).
+    /// change). Nothing is recomputed: the amounts are the draft's own
+    /// numbers. Asset outputs (P5-A4-1b) carry the asset's unit: a
+    /// fungible amount in the asset's decimals, or the unique run named by
+    /// the asset ("PFP #5–#9 (5 NFTs)"). The kind is the draft's own
+    /// (P5-FX-008): `change_index` / `asset_change_index` → [`OutputKind::Change`],
+    /// an `is_ours` output that is not change → [`OutputKind::OwnWallet`],
+    /// the rest are recipients — never inferred from position.
     #[must_use]
     pub fn outputs(&self) -> Vec<OutputRow> {
         let Some(d) = &self.draft else {
@@ -1278,7 +1325,8 @@ impl ReviewVm {
         };
         d.outputs
             .iter()
-            .map(|o| {
+            .enumerate()
+            .map(|(i, o)| {
                 let address = o
                     .address
                     .as_ref()
@@ -1288,32 +1336,54 @@ impl ReviewVm {
                     Some(t) => self.format_asset_amount(t),
                     None => (format_rtm(o.value_sats.unwrap_or(0)), "RTM".to_owned()),
                 };
+                let kind = if d.change_index == Some(i) || d.asset_change_index == Some(i) {
+                    OutputKind::Change
+                } else if o.is_ours {
+                    OutputKind::OwnWallet
+                } else {
+                    OutputKind::Recipient
+                };
                 OutputRow {
                     address,
                     amount,
                     unit,
                     is_ours: o.is_ours,
+                    kind,
                 }
             })
             .collect()
     }
 
     /// Format one asset output (P5-A4-1b): a UNIQUE run (the `unique_id` is
-    /// set) as `#start–#end` with the `NFT` unit — `N * ASSET_UNIT` base
-    /// units decode to the `N` ids of the run; a FUNGIBLE amount in the
-    /// asset's decimals with the asset's name as unit. Without display
-    /// context (unreachable in the app flow — the sheet opens with context
-    /// from [`Self::set_asset_request`]) the raw base units stand in.
+    /// set) as the asset's name with the run — `PFP #5–#9 (5 NFTs)`
+    /// (P5-FX-008: the row NAMES the asset; `N * ASSET_UNIT` base units
+    /// decode to the `N` ids of the run) — or, without display context
+    /// (unreachable in the app flow — the sheet opens with context from
+    /// [`Self::set_asset_request`]), the bare run with the `NFT` unit; a
+    /// FUNGIBLE amount in the asset's decimals with the asset's name as
+    /// unit. Without display context the raw base units stand in.
     fn format_asset_amount(&self, t: &rl_core::AssetTransfer) -> (String, String) {
         if t.is_unique {
             let count = ((t.amount / crate::vm::assets::ASSET_UNIT).max(1)) as u64;
             let start = t.unique_id.unwrap_or(0);
-            let amount = if count <= 1 {
+            let run = if count <= 1 {
                 format!("#{start}")
             } else {
-                format!("#{start}–#{}", start + count - 1)
+                format!("#{}–#{}", start, start + count - 1)
             };
-            return (amount, "NFT".to_owned());
+            return match &self.asset_display {
+                // Named: the asset first — "PFP #5–#9 (5 NFTs)" (the unit
+                // stays empty; the row renders the amount verbatim).
+                Some((name, _)) => (
+                    if count <= 1 {
+                        format!("{name} {run}")
+                    } else {
+                        format!("{name} {run} ({count} NFTs)")
+                    },
+                    String::new(),
+                ),
+                None => (run, "NFT".to_owned()),
+            };
         }
         match &self.asset_display {
             Some((name, decimals)) => (
@@ -1323,7 +1393,6 @@ impl ReviewVm {
             None => (t.amount.to_string(), "base units".to_owned()),
         }
     }
-
     /// The miner fee in RTM ("" = no draft).
     #[must_use]
     pub fn miner_fee_text(&self) -> String {
@@ -1342,15 +1411,23 @@ impl ReviewVm {
             .and_then(|d| d.special_fee_sats.map(format_rtm))
     }
 
-    /// The total leaving the wallet: the sum of the outputs + miner fee +
-    /// the special fee when present (display math over the draft's own
-    /// numbers — no coin selection, no fee sizing).
+    /// The total LEAVING the wallet (P5-FX-008): the sum of the outputs
+    /// that are NOT the wallet's own + miner fee + the special fee when
+    /// present. Change and payments to our own addresses stay in the
+    /// wallet — they don't leave — so they are out of the total; for a
+    /// send to self it is just the fees. Display math over the draft's own
+    /// numbers — no coin selection, no fee sizing.
     #[must_use]
     pub fn total_text(&self) -> String {
         let Some(d) = &self.draft else {
             return String::new();
         };
-        let out: u64 = d.outputs.iter().map(|o| o.value_sats.unwrap_or(0)).sum();
+        let out: u64 = d
+            .outputs
+            .iter()
+            .filter(|o| !o.is_ours)
+            .map(|o| o.value_sats.unwrap_or(0))
+            .sum();
         let total = out
             .saturating_add(d.miner_fee_sats)
             .saturating_add(d.special_fee_sats.unwrap_or(0));
@@ -1886,10 +1963,18 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     let rows: Vec<crate::OutputRow> = vm
         .outputs()
         .into_iter()
-        .map(|r| crate::OutputRow {
-            address: SharedString::from(r.address),
-            amount: SharedString::from(r.amount),
-            unit: SharedString::from(r.unit),
+        .map(|r| {
+            // P5-FX-008: the kind + its label ride on the row (the screen
+            // styles the change / own-wallet rows from them).
+            let kind = r.kind.style();
+            let kind_label = r.kind.label();
+            crate::OutputRow {
+                address: SharedString::from(r.address),
+                amount: SharedString::from(r.amount),
+                unit: SharedString::from(r.unit),
+                kind: SharedString::from(kind),
+                kind_label: SharedString::from(kind_label),
+            }
         })
         .collect();
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
@@ -2704,6 +2789,43 @@ mod tests {
             special_fee_sats: special,
             size_bytes: 226,
             warnings,
+            change_index: None,
+            asset_change_index: None,
+        }
+    }
+
+    /// P5-FX-008 (finding 008's repro): pay 1 RTM to the FOREIGN address,
+    /// `change_sats` comes back as the change output (the draft's own
+    /// `change_index` says which), a 226-sat miner fee — the 1-RTM send
+    /// funded by a 5-RTM coin.
+    fn change_draft(change_sats: u64) -> Draft {
+        let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+        let ours = Address::parse(OTHER_REGTEST_ADDR, &Params::REGTEST).expect("address");
+        Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![
+                rl_core::api::ScriptView {
+                    script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                    address: Some(address),
+                    value_sats: Some(100_000_000),
+                    is_ours: false,
+                    asset: None,
+                },
+                rl_core::api::ScriptView {
+                    script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                    address: Some(ours),
+                    value_sats: Some(change_sats),
+                    is_ours: true,
+                    asset: None,
+                },
+            ],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: Vec::new(),
+            change_index: Some(1),
+            asset_change_index: None,
         }
     }
 
@@ -2735,6 +2857,114 @@ mod tests {
         assert_eq!(vm.special_fee_text(), None);
         assert_eq!(vm.total_text(), "2.0002");
         assert!(vm.warnings().is_empty());
+    }
+
+    /// P5-FX-008 (finding 008): pay 1 RTM, 4 RTM change, a 226-sat fee —
+    /// ONE recipient row and ONE change row, and the total leaving the
+    /// wallet is payment + fee, NOT the change (the old total showed
+    /// `5.00000226` — the sum of the inputs).
+    #[test]
+    fn change_row_is_marked_and_the_total_leaves_the_wallet() {
+        let mut vm = review_vm();
+        vm.set_draft(change_draft(400_000_000));
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].kind, OutputKind::Recipient);
+        assert!(!rows[0].is_ours);
+        assert_eq!(rows[0].address, REGTEST_ADDR);
+        assert_eq!(rows[0].amount, "1");
+        assert_eq!(rows[0].unit, "RTM");
+        assert_eq!(rows[1].kind, OutputKind::Change);
+        assert!(rows[1].is_ours);
+        assert_eq!(rows[1].amount, "4");
+        assert_eq!(
+            rows[1].kind.label(),
+            "Change — back to your wallet",
+            "the labelled row"
+        );
+        // 1 RTM + 226 sats — the 4 RTM change stays in the wallet.
+        assert_eq!(vm.total_text(), "1.00000226", "payment + fee only");
+    }
+
+    /// P5-FX-008: a payment to one of the wallet's own addresses (NOT
+    /// change — no `change_index`) rows as "To your own wallet", and the
+    /// total leaving is just the fee.
+    #[test]
+    fn send_to_self_rows_own_wallet_and_only_the_fee_leaves() {
+        let mut vm = review_vm();
+        let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+        vm.set_draft(Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![rl_core::api::ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(address),
+                value_sats: Some(100_000_000),
+                is_ours: true,
+                asset: None,
+            }],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: Vec::new(),
+            change_index: None,
+            asset_change_index: None,
+        });
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, OutputKind::OwnWallet, "ours but NOT change");
+        assert_eq!(rows[0].amount, "1");
+        assert_eq!(rows[0].kind.label(), "To your own wallet");
+        assert_eq!(vm.total_text(), "0.00000226", "only the fee leaves");
+    }
+
+    /// P5-FX-008 (031 item 1): a unique-asset row NAMES the asset —
+    /// "PFP #5–#9 (5 NFTs)", not "#5–#9 NFT". The asset output pays 0 RTM,
+    /// so the total leaving is the fee alone.
+    #[test]
+    fn unique_asset_row_names_the_asset() {
+        let mut vm = review_vm();
+        let to = Address::parse(OTHER_REGTEST_ADDR, &Params::REGTEST).expect("address");
+        vm.set_asset_request(
+            AssetSendRequest {
+                to: to.clone(),
+                asset_id: "f2a5d8".to_owned(),
+                amount: 5 * crate::vm::assets::ASSET_UNIT,
+                unique_ids: (5..10).collect(),
+                fee_rate_sats_per_vb: None,
+            },
+            "PFP".to_owned(),
+            0,
+        );
+        let t = rl_core::AssetTransfer {
+            asset_id: "f2a5d8".into(),
+            is_unique: true,
+            unique_id: Some(5),
+            amount: 5 * crate::vm::assets::ASSET_UNIT,
+        };
+        vm.set_draft(Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![rl_core::api::ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(to),
+                value_sats: Some(0),
+                is_ours: false,
+                asset: Some(t),
+            }],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: Vec::new(),
+            change_index: None,
+            asset_change_index: None,
+        });
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, OutputKind::Recipient);
+        assert_eq!(rows[0].amount, "PFP #5–#9 (5 NFTs)", "the asset named");
+        assert_eq!(rows[0].unit, "", "the name rides in the amount");
+        assert_eq!(vm.total_text(), "0.00000226", "the fee alone leaves");
     }
 
     /// Two days = 172,800 s — the card's exact number: the d/h/m trigger

@@ -476,6 +476,9 @@ fn fake_plain_draft() -> Draft {
         special_fee_sats: None,
         size_bytes: 226,
         warnings: Vec::new(),
+        // P5-FX-008: the single payment output is not change.
+        change_index: None,
+        asset_change_index: None,
     }
 }
 
