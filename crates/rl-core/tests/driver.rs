@@ -1,8 +1,8 @@
 //! P5-A0-1 acceptance for [`rl_core::driver::LiveDriver`]: the live side
 //! `rl-cli` drove by hand now runs beside a started `Core` —
-//! start → steady state through scripted phases (a failing phase
-//! retries after 5 s), the 5 s pump over 20 s, and a stop that joins a
-//! mid-phase startup thread within its 5 s bound.
+//! start → steady state through scripted phases (a failing phase backs
+//! off per phase, P5-FX-017c), the 5 s pump over 20 s, and a stop that
+//! joins a mid-phase startup thread within its 5 s bound.
 //!
 //! No network: a fake [`SpvSide`] scripts the phases (the side is
 //! swapped through the `set_spv_side` seam BEFORE the first `spv_*`
@@ -282,20 +282,25 @@ fn live_driver_scripted_lifecycle() {
         !snap.tip_chainlocked,
         "tip 42 is above the chainlock at 40: {snap:?}"
     );
-    // Two scripted failures + the successful attempt, ~5 s apart.
+    // Two scripted failures + the successful attempt: the first retry
+    // sleeps the 5 s base, the second doubles to the 10 s base
+    // (P5-FX-017c, ±20 % jitter); the headers call itself sleeps 300 ms.
     let calls = side.headers_calls.lock().unwrap().clone();
     assert_eq!(
         calls.len(),
         3,
         "two scripted failures + the successful attempt: {calls:?}"
     );
-    for i in 1..calls.len() {
-        let gap = (calls[i] - calls[i - 1]).as_secs_f64();
-        assert!(
-            (gap - 5.0).abs() <= 1.0,
-            "retry attempt {i}: {gap}s from the previous (want ~5s)"
-        );
-    }
+    let gap1 = (calls[1] - calls[0]).as_secs_f64();
+    assert!(
+        (4.2..=6.4).contains(&gap1),
+        "first retry gap {gap1}s (want 5 s base + 0.3 s call sleep, ±20 % jitter)"
+    );
+    let gap2 = (calls[2] - calls[1]).as_secs_f64();
+    assert!(
+        (8.2..=12.4).contains(&gap2),
+        "second retry gap {gap2}s (want 10 s base + 0.3 s call sleep, ±20 % jitter)"
+    );
 
     // ---- 2) the pump: a round every 5 s over 20 s.
     driver.spawn_pump(Duration::from_secs(5));
@@ -360,6 +365,228 @@ fn live_driver_scripted_lifecycle() {
     // (The last production LiveSide stays behind in the seam slots until
     // this process exits — nothing calls it, and a stopped core cannot
     // accept a side swap, so there is nothing further to release.)
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-017c: failing phases back off from 5 s to 2 min and report the
+// error.
+
+/// A scripted [`RetryClock`](rl_core::driver::RetryClock) for the
+/// backoff tests: every requested sleep is recorded. With `speedup > 0`
+/// the sleep ALSO really waits `gap / speedup` in ≤100 ms slices that
+/// check the stop flag — so a nominal 120 s wait takes 12 s real and a
+/// stop still wins inside a slice. `hold_nth` parks one sleep for 600 ms
+/// of real time, a stable window in which the test reads the recorded
+/// gaps and the snapshot while the driver thread is parked.
+struct ScriptedClock {
+    now: Mutex<Instant>,
+    gaps: Arc<Mutex<Vec<Duration>>>,
+    speedup: u32,
+    /// When set: the sleep for this 0-based gap index really waits
+    /// 600 ms (in ≤100 ms slices that check the stop flag) — a stable
+    /// window in which the test reads the recorded gaps and the
+    /// snapshot while the driver thread is parked.
+    hold_nth: Option<usize>,
+}
+
+impl ScriptedClock {
+    fn new(speedup: u32, hold_nth: Option<usize>) -> Self {
+        Self {
+            now: Mutex::new(Instant::now()),
+            gaps: Arc::new(Mutex::new(Vec::new())),
+            speedup,
+            hold_nth,
+        }
+    }
+
+    /// The gaps the driver asked for so far.
+    fn recorded(&self) -> Vec<Duration> {
+        self.gaps.lock().unwrap().clone()
+    }
+}
+
+impl rl_core::driver::RetryClock for ScriptedClock {
+    fn now(&self) -> Instant {
+        *self.now.lock().unwrap()
+    }
+
+    fn sleep(&self, gap: Duration, stop: &AtomicBool) -> bool {
+        let idx = {
+            let mut g = self.gaps.lock().unwrap();
+            g.push(gap);
+            g.len() - 1
+        };
+        *self.now.lock().unwrap() += gap;
+        if self.hold_nth == Some(idx) {
+            // A real, stop-checked hold (600 ms ≫ the 100 ms slice):
+            // the recorded gaps and the snapshot freeze while the test
+            // reads them.
+            return rl_core::driver::RealClock.sleep(Duration::from_millis(600), stop);
+        }
+        if self.speedup == 0 {
+            return true; // record only — no real waiting
+        }
+        rl_core::driver::RealClock.sleep(gap / self.speedup, stop)
+    }
+}
+
+/// Assert `gap` lies within ±20 % of the `base` seconds (the card's
+/// jitter band).
+fn assert_within(gap: &Duration, base: u64, what: &str) {
+    let secs = gap.as_secs_f64();
+    assert!(
+        secs >= base as f64 * 0.8 && secs <= base as f64 * 1.2,
+        "{what}: {secs}s outside ±20 % of the {base} s base"
+    );
+}
+
+/// A phase that ALWAYS fails: the retry gaps are 5, 10, 20, 40, 80,
+/// 120, 120 s (within jitter), and `SyncProgress` reports the failing
+/// phase + its error and the seconds to the next retry.
+#[test]
+fn failing_phase_backs_off_to_two_minutes() {
+    let dir = data_dir();
+    let scripted = Arc::new(ScriptedClock::new(0, Some(6))); // park in the 7th gap
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core with the scripted clock");
+    let side = FakeSide::new(u32::MAX, Duration::ZERO); // headers always fails
+    set_spv_side(Arc::new(side)).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    driver.spawn_startup();
+    // Gaps 1–6 are recorded instantly; when the SEVENTH is recorded the
+    // thread is parked in its held (600 ms) sleep — a stable window in
+    // which both reads below see a frozen state.
+    let t0 = Instant::now();
+    loop {
+        if scripted.recorded().len() >= 7 {
+            break;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "no seven retry gaps within 60 s: {:?}",
+            scripted.recorded()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let gaps = scripted.recorded();
+    let bases = [5u64, 10, 20, 40, 80, 120, 120];
+    for (i, (gap, base)) in gaps.iter().zip(bases).enumerate() {
+        assert_within(gap, base, &format!("gap {i}"));
+    }
+    // SyncProgress reports the error (phase + user-safe message) and
+    // the seconds to the next retry (the last requested gap).
+    let snap = core.snapshot();
+    assert!(
+        snap.sync
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("headers:")),
+        "last_error names the failing phase: {:?}",
+        snap.sync.last_error
+    );
+    assert_eq!(
+        snap.sync.next_retry_secs,
+        Some(gaps.last().unwrap().as_secs()),
+        "next_retry_secs is the last requested gap: {snap:?}"
+    );
+
+    // The thread is parked in its held sleep: stop lands inside a
+    // ≤100 ms slice, so it returns well within the 5 s bound (and the
+    // slot clears for the later tests — one core per process).
+    let t1 = Instant::now();
+    driver.stop(core);
+    assert!(
+        t1.elapsed() < Duration::from_secs(5),
+        "stop took {:?} (the 5 s bound holds mid backoff wait)",
+        t1.elapsed()
+    );
+}
+
+/// A success of the phase resets its next gap to the 5 s base.
+#[test]
+fn a_success_resets_the_next_gap_to_base() {
+    let mut pacer = rl_core::driver::RetryPacer::new();
+    let t0 = Instant::now();
+    let g1 = pacer.next_gap("headers", t0); // first failure: 5 s base
+    let g2 = pacer.next_gap("headers", t0 + g1); // consecutive: doubles to 10 s
+    assert_within(&g1, 5, "first gap");
+    assert_within(&g2, 10, "second gap");
+    // The phase succeeded: its next failure sleeps the base again.
+    pacer.reset("headers");
+    let g3 = pacer.next_gap("headers", t0 + g1 + g2);
+    assert_within(&g3, 5, "post-success gap");
+}
+
+/// A wall-clock jump beyond 3× the expected gap (the computer woke from
+/// sleep) resets the backoff immediately — to the 5 s base.
+#[test]
+fn a_wall_clock_jump_resets_the_backoff() {
+    let mut pacer = rl_core::driver::RetryPacer::new();
+    let t0 = Instant::now();
+    let g1 = pacer.next_gap("headers", t0);
+    let g2 = pacer.next_gap("headers", t0 + g1); // the expected gap is now g2
+    assert_within(&g2, 10, "second gap");
+    // The machine slept through 3× the expected gap and more: the next
+    // failure sees the jump and resets to the base.
+    let wake = t0 + g1 + g2 + g2 * 3 + Duration::from_secs(1);
+    let g3 = pacer.next_gap("headers", wake);
+    assert_within(&g3, 5, "post-jump gap");
+
+    // Sanity: the SAME sequence WITHOUT the jump is the third
+    // consecutive failure — the 20 s base, not the reset.
+    let mut no_jump = rl_core::driver::RetryPacer::new();
+    let h1 = no_jump.next_gap("headers", t0);
+    let h2 = no_jump.next_gap("headers", t0 + h1);
+    let h3 = no_jump.next_gap("headers", t0 + h1 + h2);
+    assert_within(&h3, 20, "un-jumped third gap");
+}
+
+/// `stop()` returns within its 5 s bound while the startup thread is
+/// mid-120 s backoff wait (the sleep checks the stop flag in slices of
+/// 100 ms or less). The scripted clock speeds the waits 10×: the
+/// nominal 5+10+20+40+80 s take ~15.5 s real to reach the 120 s
+/// ceiling, whose wait itself runs 12 s real.
+#[test]
+fn stop_returns_within_5s_during_a_120s_wait() {
+    let dir = data_dir();
+    let scripted = Arc::new(ScriptedClock::new(10, None)); // 10× speedup, real sliced sleeps
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core with the scripted clock");
+    let side = FakeSide::new(u32::MAX, Duration::ZERO); // headers always fails
+    set_spv_side(Arc::new(side)).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    driver.spawn_startup();
+    // Five failures take the backoff to the 120 s ceiling; when the
+    // SIXTH gap is recorded, the thread is inside its 120 s (nominal)
+    // wait — 12 s real.
+    let t0 = Instant::now();
+    loop {
+        if scripted.recorded().len() >= 6 {
+            break;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(90),
+            "no sixth retry gap within 90 s: {:?}",
+            scripted.recorded()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let gap6 = scripted.recorded().last().copied().unwrap();
+    assert_within(&gap6, 120, "sixth gap (the 2 min ceiling)");
+
+    let t1 = Instant::now();
+    driver.stop(core);
+    let close = t1.elapsed();
+    assert!(
+        close < Duration::from_secs(5),
+        "stop took {close:?} (the 5 s bound holds mid 120 s wait)"
+    );
 }
 
 // ---------------------------------------------------------------------------
