@@ -171,6 +171,14 @@ impl RouterVm {
             None
         }
     }
+
+    /// Replace the whole stack with a single entry (P5-FX-001, Fable 001):
+    /// unlocking from a ROOT lock screen — where nothing sits under it,
+    /// because the app opened on it — makes `s` the new root, so Escape on
+    /// `s` stays on `s` instead of popping back to the lock screen.
+    pub fn reset_root(&mut self, s: Screen) {
+        self.stack = vec![s];
+    }
 }
 
 #[cfg(test)]
@@ -249,5 +257,23 @@ mod tests {
             Some(Screen::Home),
             "unlock returns to where you were"
         );
+    }
+
+    #[test]
+    fn reset_root_replaces_the_whole_stack() {
+        // P5-FX-001 (Fable 001): the app opens on a ROOT Lock; a successful
+        // unlock has nothing to pop back to, so Home becomes the new root —
+        // Escape on Home stays on Home (no pop back to the lock screen).
+        let mut r = RouterVm::start(Screen::Lock);
+        assert!(!r.can_go_back(), "the app opened on the lock screen");
+        r.reset_root(Screen::Home);
+        assert_eq!(r.current(), Screen::Home);
+        assert_eq!(r.depth(), 1, "Home is the only entry");
+        assert_eq!(
+            r.go_back(),
+            None,
+            "Escape on the new root stays (no lock under it)"
+        );
+        assert_eq!(r.current(), Screen::Home);
     }
 }

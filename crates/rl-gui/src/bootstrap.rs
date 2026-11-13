@@ -109,6 +109,12 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
     let connect = cfg.connect_list();
     let (core, driver) = LiveDriver::start(base_core_cfg.clone(), connect)
         .map_err(|e| format!("start failed: {e}"))?;
+    // P5-FX-001 (Fable 001): pick the first route BEFORE the `Core` moves
+    // into the handle — a read of the runtime slot with no disk or network
+    // I/O beyond what `LiveDriver::start` already did. A data dir holding a
+    // wallet opens on the lock screen (its only stack entry); a fresh dir
+    // on onboarding (P5-FX-002 adds the create/restore/import choice).
+    let wallet_status = core.wallet_status();
     driver.spawn_startup();
     driver.spawn_pump(Duration::from_secs(5));
 
@@ -119,15 +125,20 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
         .set_dark(cfg.theme == Theme::Dark);
 
     // The app VM (P5-A1-2): the router stack, the toast queue and the
-    // lock/auto-lock state. Starts on onboarding (a fresh data dir has no
-    // wallet); a locked-wallet start lands on the lock screen once the home
-    // card reads the first snapshot. `auto_lock_minutes` is the idle limit
-    // (PLAN §6.2, default 10).
+    // lock/auto-lock state. The first route comes from the wallet's state
+    // (P5-FX-001, Fable 001): a wallet exists → the lock screen, as the
+    // only stack entry; a fresh dir → onboarding create. `auto_lock_minutes`
+    // is the idle limit (PLAN §6.2, default 10).
+    let first_route = if wallet_status.exists {
+        vm::router::Screen::Lock
+    } else {
+        vm::router::Screen::OnboardingCreate
+    };
     let app_vm = Rc::new(Mutex::new(AppVm::new(
         app.clone(),
         Some(handle.clone()),
         Duration::from_secs(u64::from(cfg.auto_lock_minutes) * 60),
-        vm::router::Screen::OnboardingCreate,
+        first_route,
     )));
     {
         let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());

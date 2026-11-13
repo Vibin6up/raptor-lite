@@ -535,7 +535,8 @@ impl AppVm {
     /// Build the app VM.
     ///
     /// `initial` is the route shown at startup (a walletless start lands on
-    /// onboarding; a locked wallet lands on the lock screen — main decides).
+    /// onboarding; a locked wallet lands on the lock screen — the bootstrap
+    /// picks it from `Core::wallet_status`, P5-FX-001).
     /// `auto_lock` is the idle limit (zero disables auto-lock).
     #[must_use]
     pub fn new(
@@ -1218,11 +1219,15 @@ impl AppVm {
                         .global::<LockGlobal>()
                         .set_password(SharedString::new());
                     if ok {
-                        // Back where you were (decision 3): pop the lock screen.
+                        // Back where you were (decision 3): pop the lock
+                        // screen. A ROOT Lock (the app opened on it —
+                        // P5-FX-001) has nothing under it: Home becomes the
+                        // new root, so Escape on Home stays on Home instead
+                        // of popping back to the lock screen.
                         if self.router.can_go_back() {
                             let _ = self.router.go_back();
                         } else {
-                            self.router.navigate(Screen::Home);
+                            self.router.reset_root(Screen::Home);
                         }
                     } else {
                         // Wrong password: the error shows, the field cleared

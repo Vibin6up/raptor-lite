@@ -1,10 +1,16 @@
-//! One bootstrap for the binary and the tests (Fable 030): boot the REAL
-//! wiring `main.rs` used to build by hand on a fresh regtest temp dir with a
-//! dead `connect` entry (NO node), and check what no test could reach before
-//! — the app lands on today's first route, the handle answers `snapshot`,
-//! [`RunningApp::tick`] drains the pump's initial snapshot into the VM, and
-//! stopping the [`RunningApp`] stops the Core within the PLAN §4.5 bound
-//! (5 s).
+//! One bootstrap for the binary and the tests (Fable 030 + P5-FX-001): boot
+//! the REAL wiring `main.rs` used to build by hand on a fresh regtest temp
+//! dir with a dead `connect` entry (NO node), and check what no test could
+//! reach before — the app lands on today's first route, the handle answers
+//! `snapshot`, [`RunningApp::tick`] drains the pump's initial snapshot into
+//! the VM, and stopping the [`RunningApp`] stops the Core within the PLAN
+//! §4.5 bound (5 s).
+//!
+//! P5-FX-001 (Fable 001) extends the same lifecycle: a wallet created on the
+//! data dir through the real door means the NEXT bootstrap opens on the lock
+//! screen (its only stack entry) — a wrong password stays on the lock screen
+//! with the field cleared, a right one lands on Home, and Escape on Home
+//! stays on Home (Home is the new root, nothing pops back to the lock).
 //!
 //! One process handles one `Core` (the runtime slot is global), so the whole
 //! bootstrap lifecycle runs in a single test (the same shape as
@@ -16,12 +22,17 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use i_slint_backend_testing::init_no_event_loop;
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
-use rl_core::api::SyncPhase;
-use rl_gui::bootstrap::bootstrap;
+use rl_core::api::{CreateWallet, SecretString, SyncPhase};
+use rl_gui::bootstrap::{RunningApp, bootstrap};
 use rl_gui::config::GuiConfig;
 use rl_gui::vm::router::Screen;
+use slint::ComponentHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+/// The vault password for this test's wallet (a test constant, never printed).
+const WORD: &str = "bootstrap-lock-vault";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -50,9 +61,41 @@ fn dead_port() -> u16 {
     port
 }
 
-/// The full bootstrap lifecycle, node-less (Fable 030).
+/// One Escape keypress through the window (pattern: the testing backend has
+/// no real keyboard — `window().dispatch_event(KeyPressed)`).
+fn escape(app: &rl_gui::App) {
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+}
+
+/// Drive the 200 ms tick by hand until `pred` holds (or the deadline): each
+/// tick drains the pump's flushes into the VM and one Core result (including
+/// the unlock outcome), exactly the body of the repeating timer.
+fn pump_until(running: &RunningApp, pred: impl Fn(&rl_gui::vm::AppVm) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        running.tick();
+        let done = {
+            let v = running.app_vm.lock().expect("vm lock");
+            pred(&v)
+        };
+        if done {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("pump_until: the expected state was not reached within 30 s");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The full bootstrap lifecycle, node-less (Fable 030 + P5-FX-001): fresh
+/// dir → onboarding; create on the dir through the real door and stop → the
+/// next bootstrap opens on the lock screen; wrong password stays locked with
+/// the field cleared; a right one lands on Home, and Escape on Home stays.
 #[test]
-fn bootstrap_boots_the_real_wiring_and_stops_within_the_bound() {
+fn bootstrap_lifecycle_and_lock_first_route() {
     init_no_event_loop();
 
     // A fresh regtest data dir + gui config with a dead connect entry.
@@ -61,21 +104,17 @@ fn bootstrap_boots_the_real_wiring_and_stops_within_the_bound() {
     cfg.network = Chain::Regtest;
     cfg.connect = vec![("127.0.0.1".to_string(), dead_port())];
 
-    // The whole wiring in one call — driver, handle, app + VMs, send/asset
-    // flows, preview door, pump, initial snapshot, tick, close handler.
+    // ── 1. Today's first route on a FRESH dir: no wallet, so the app starts
+    //    on onboarding (P5-FX-001: the route is the wallet's state read from
+    //    the runtime slot).
     let running = bootstrap(&cfg).expect("bootstrap runs the real wiring");
-
-    // 1. Today's first route: a fresh data dir has no wallet, so the app
-    //    starts on onboarding (P5-FX-001 changes the first route — this
-    //    assertion tracks it).
     {
         let vm = running.app_vm.lock().expect("vm lock");
         assert_eq!(vm.route(), Screen::OnboardingCreate);
     }
 
-    // 2. The handle answers `snapshot` through the door (the ledger-read
-    //    path). Unlike `handle_lifecycle_no_node` (which never spawns the
-    //    driver's threads), this bootstrap starts them, so a fresh dir has
+    // ── 2. The handle answers `snapshot` through the door (the ledger-read
+    //    path). The driver's startup threads are running, so a fresh dir has
     //    already moved toward `Headers` by the time the snapshot is read —
     //    the phase is one of the two pre-scan states, and with a dead peer
     //    nothing was ever persisted (height stays 0).
@@ -95,7 +134,7 @@ fn bootstrap_boots_the_real_wiring_and_stops_within_the_bound() {
         assert_eq!(snap.sync.height, 0);
     }
 
-    // 3. `tick()` runs the same body as the 200 ms timer: it drains the
+    // ── 3. `tick()` runs the same body as the 200 ms timer: it drains the
     //    pump's flushes into the VM and the `latest` slot. The initial
     //    snapshot posts through the pump channel, so a bounded tick loop has
     //    to deliver it (under this backend the repeating timer never fires —
@@ -109,25 +148,136 @@ fn bootstrap_boots_the_real_wiring_and_stops_within_the_bound() {
         running.latest.lock().expect("latest lock").is_some(),
         "the initial snapshot never reached the latest slot"
     );
-    // The VM saw it too (the home card reads the first snapshot; without a
-    // wallet the route stays on onboarding).
+    // The VM saw it too (without a wallet the route stays on onboarding).
     {
         let vm = running.app_vm.lock().expect("vm lock");
         assert_eq!(vm.route(), Screen::OnboardingCreate);
     }
 
-    // 4. Stopping the RunningApp stops the Core within the PLAN §4.5 bound.
+    // ── 4. Create a wallet on the data dir THROUGH THE REAL DOOR (the Core
+    //    API the GUI uses): the next launch must see it.
+    {
+        let (tx, rx) = mpsc::channel();
+        running.handle.call(
+            |core, rt| {
+                rt.block_on(core.create_wallet(CreateWallet {
+                    name: "bootstrap".to_owned(),
+                    password: SecretString::new(WORD.to_owned()),
+                    passphrase: None,
+                }))
+            },
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        let res = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("create result arrives");
+        assert!(res.is_ok(), "create_wallet through the door: {res:?}");
+    }
+
+    // Stop the first app within the PLAN §4.5 bound.
+    {
+        let probe = running.handle.clone();
+        let started = Instant::now();
+        running.stop();
+        assert!(
+            probe.stop_flag().is_none(),
+            "the driver is still running after stop"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stopping the app took {:?} (bound: 5 s)",
+            started.elapsed()
+        );
+    }
+
+    // ── 5. The NEXT bootstrap on the SAME dir: a wallet exists → the lock
+    //    screen is the only stack entry (Fable 001 — before, this launch
+    //    showed "Create a wallet" and Create answered "a wallet already
+    //    exists").
+    let running = bootstrap(&cfg).expect("second bootstrap runs the real wiring");
+    {
+        let vm = running.app_vm.lock().expect("vm lock");
+        assert_eq!(
+            vm.route(),
+            Screen::Lock,
+            "a wallet opens on the lock screen"
+        );
+        assert!(!vm.is_unlocked(), "the restarted Core starts locked");
+    }
+
+    // The lock field and the Unlock button, by their accessible labels.
+    let pw = ElementHandle::find_by_accessible_label(running.app.as_ref(), "Password")
+        .next()
+        .expect("the password field");
+    let unlock = ElementHandle::find_by_accessible_label(running.app.as_ref(), "Unlock")
+        .next()
+        .expect("the Unlock button");
+
+    // ── 6. WRONG password: type it, press the unlock element → still on the
+    //    lock screen, the error line shows and the field is cleared (focus
+    //    stays in the field; under the testing backend the nested focus call
+    //    drops window focus — the field's value is what we assert here).
+    pw.set_accessible_value("definitely-wrong");
+    unlock.mock_single_click(PointerEventButton::Left);
+    pump_until(&running, |v| {
+        !v.unlock_in_flight() && v.route() == Screen::Lock
+    });
+    assert_eq!(
+        running.app.global::<rl_gui::Lock>().get_error().as_str(),
+        "Wrong password"
+    );
+    assert_eq!(
+        running.app.global::<rl_gui::Lock>().get_password().as_str(),
+        "",
+        "a wrong password clears the field"
+    );
+    {
+        let vm = running.app_vm.lock().expect("vm lock");
+        assert_eq!(vm.route(), Screen::Lock);
+        assert!(!vm.is_unlocked());
+    }
+
+    // ── 7. RIGHT password: the unlock element again → Home.
+    pw.set_accessible_value(WORD);
+    unlock.mock_single_click(PointerEventButton::Left);
+    pump_until(&running, |v| v.route() == Screen::Home);
+    {
+        let vm = running.app_vm.lock().expect("vm lock");
+        assert_eq!(vm.route(), Screen::Home);
+        assert!(vm.is_unlocked());
+    }
+
+    // ── 8. Escape on Home STAYS on Home: the unlock made Home the NEW ROOT
+    //    (P5-FX-001), so there is no lock screen to pop back to. (A toast on
+    //    screen would take the first Escape — dismiss it first, then check
+    //    the route.)
+    if running.app.get_toast_visible() {
+        escape(&running.app);
+    }
+    escape(&running.app);
+    {
+        let vm = running.app_vm.lock().expect("vm lock");
+        assert_eq!(
+            vm.route(),
+            Screen::Home,
+            "Escape on the new root stays on Home"
+        );
+    }
+
+    // ── 9. Stopping the (unlocked) app stops the Core within the bound.
     let probe = running.handle.clone();
     let started = Instant::now();
     running.stop();
-    let elapsed = started.elapsed();
     assert!(
         probe.stop_flag().is_none(),
         "the driver is still running after stop"
     );
     assert!(
-        elapsed < Duration::from_secs(5),
-        "stopping the app took {elapsed:?} (bound: 5 s)"
+        started.elapsed() < Duration::from_secs(5),
+        "stopping the app took {:?} (bound: 5 s)",
+        started.elapsed()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
