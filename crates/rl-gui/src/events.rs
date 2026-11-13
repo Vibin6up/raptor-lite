@@ -104,6 +104,9 @@ impl EventCoalescer {
                 height,
                 hash,
                 chainlocked,
+                // `TipInfo` keeps the GUI's shape — pattern update only
+                // (P5-FX-028a-F1; the flag stays on the event).
+                agreed: _,
             } => {
                 self.tip = Some(TipInfo {
                     height,
@@ -264,12 +267,14 @@ mod tests {
             height: 10,
             hash: BlockHash::ZERO,
             chainlocked: false,
+            agreed: true,
         });
         c.feed(Event::Warning(CoreWarning::Message("first".into())));
         c.feed(Event::Tip {
             height: 12,
             hash: BlockHash::ZERO,
             chainlocked: true,
+            agreed: true,
         });
         c.feed(Event::Warning(CoreWarning::Message("second".into())));
 
@@ -288,6 +293,7 @@ mod tests {
             height: 13,
             hash: BlockHash::ZERO,
             chainlocked: false,
+            agreed: true,
         });
         assert!(
             c.flush().is_none(),

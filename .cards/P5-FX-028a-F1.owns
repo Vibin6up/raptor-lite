@@ -1,0 +1,24 @@
+# P5-FX-028a-F1 Owns (card body globs).
+crates/rl-core/src/api.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/events.rs
+crates/rl-cli/src/cli.rs
+# Not in the card's Owns: the SML chain's P5-FX-017c backoff (e5cb71ff,
+# merged to main) changed the driver's fixed "retrying in 5 s" warning
+# to a jittered backoff, which broke this old test on main. Minimal
+# non-weakening assertion fix, disclosed in the card thread (P3-H10
+# precedent).
+crates/rl-cli/tests/startup_stderr.rs
+crates/rl-gui/src/events.rs
+crates/rl-core/tests/spv_startup.rs
+crates/rl-core/tests/events.rs
+crates/rl-core/tests/header_times.rs
+crates/rl-core/tests/hidden_catchup.rs
+crates/rl-core/tests/runtime.rs
+crates/rl-gui/tests/core_handle.rs
+.cards/P5-FX-028a-F1.owns
+# Predecessor P5-FX-028a (unmerged, same branch — its files show up in the
+# diff against merge-base(main, HEAD); listed per the P3-H5-F1 precedent).
+tools/suites/mainnet-spend.sh
+.cards/P5-FX-028a.owns

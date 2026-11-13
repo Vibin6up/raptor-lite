@@ -285,6 +285,10 @@ pub enum SpvEvent {
         pow_verified_through: u64,
         /// In-force ChainLock height, if any (≥ it ⇒ `Final`).
         chainlocked_height: Option<u64>,
+        /// Whether the pass or round that reported the tip was agreed by
+        /// the connected peers (P5-FX-028a-F1; carried through to
+        /// [`Event::Tip::agreed`]).
+        agreed: bool,
     },
     /// A reorg (PLAN §5.10): everything mined above the fork point rolls
     /// back to `Pending`.
@@ -592,6 +596,10 @@ pub struct TipState {
     pub pow_verified_through: u64,
     /// In-force ChainLock height.
     pub chainlocked_height: Option<u64>,
+    /// Whether the pass or round that established the current tip was
+    /// agreed by the connected peers (P5-FX-028a-F1: reported on
+    /// `Event::Tip`; an unagreed tip pauses Final by depth, P3-H4).
+    pub agreed: bool,
 }
 
 impl TipState {
@@ -602,6 +610,7 @@ impl TipState {
             hash: Hash256::ZERO,
             pow_verified_through: 0,
             chainlocked_height: None,
+            agreed: false,
         }
     }
 }
@@ -1131,6 +1140,7 @@ impl SpvRuntime {
                         hash: h.hash,
                         pow_verified_through,
                         chainlocked_height: None,
+                        agreed: h.agreed,
                     };
                     // P4-B1-F7 decision 1: by the time `headers()` returns
                     // the side has stored the tip header — note its verified
@@ -1205,6 +1215,7 @@ impl SpvRuntime {
                                 height: self.tip.height as u32,
                                 hash: self.tip.hash,
                                 chainlocked: cl.chainlocked_height == Some(self.tip.height),
+                                agreed: self.tip.agreed,
                             });
                             self.next_phase = Phase::Scan;
                         }
@@ -1509,6 +1520,7 @@ impl SpvRuntime {
             height: self.tip.height as u32,
             hash: self.tip.hash,
             chainlocked: cl.chainlocked_height == Some(self.tip.height),
+            agreed: self.tip.agreed,
         });
         Ok(())
     }
@@ -3550,6 +3562,7 @@ impl SpvRuntime {
                 hash,
                 pow_verified_through,
                 chainlocked_height,
+                agreed,
             } => {
                 // P4-A4-F1: a tip whose (height, hash) equals ours is the
                 // SAME chain — it can never be a reorg, so skip the
@@ -3597,6 +3610,7 @@ impl SpvRuntime {
                     hash,
                     pow_verified_through,
                     chainlocked_height,
+                    agreed,
                 };
                 if reorg {
                     self.reorg_fork = Some(fork_height);
@@ -3619,6 +3633,7 @@ impl SpvRuntime {
                     height: height as u32,
                     hash,
                     chainlocked: chainlocked_height == Some(height),
+                    agreed,
                 });
                 self.emit_sync(SyncPhase::SteadyState, height, height);
             }
@@ -5253,6 +5268,7 @@ pub(crate) mod tests {
             hash: Hash256::of(&[1u8; 32]),
             pow_verified_through: 15,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("tip applies");
         let evs = drain(&mut receiver);
@@ -5282,6 +5298,7 @@ pub(crate) mod tests {
             hash: Hash256::of(&[2u8; 32]),
             pow_verified_through: 16,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("second tip applies");
         let evs = drain(&mut receiver);
@@ -5575,6 +5592,7 @@ pub(crate) mod tests {
             hash: tip_hash,
             pow_verified_through: 100,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("tip applies");
         // Two peers saw it (Pending), then its merkleblock — proven
@@ -5638,6 +5656,7 @@ pub(crate) mod tests {
             hash: tip_hash,
             pow_verified_through: 100,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("second tip applies");
         assert_eq!(
@@ -5750,6 +5769,7 @@ pub(crate) mod tests {
             hash: old[10],
             pow_verified_through: 10,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("old tip applies");
         let tx8 = paying_tx(4_200);
@@ -5794,6 +5814,7 @@ pub(crate) mod tests {
             hash: new_tip,
             pow_verified_through: 14,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("replacing tip applies");
         assert_eq!(rt.tip.height, 14, "the tip advanced");
@@ -5859,6 +5880,7 @@ pub(crate) mod tests {
             hash: *ext.last().expect("extension built"),
             pow_verified_through: 17,
             chainlocked_height: None,
+            agreed: true,
         })
         .expect("extension tip applies");
         assert_eq!(rt.tip.height, 17);

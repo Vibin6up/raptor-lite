@@ -432,6 +432,7 @@ fn tip(height: u64, hash: Hash256) -> SpvEvent {
         hash,
         pow_verified_through: height,
         chainlocked_height: None,
+        agreed: true,
     }
 }
 

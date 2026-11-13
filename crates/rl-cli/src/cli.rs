@@ -697,18 +697,12 @@ fn install_stderr_tracing() {
     let _ = subscriber.with(WarnCapture).try_init();
 }
 
-/// Fable 028a (P5-FX-028a): the text every unagreed-tip warning carries
-/// (the startup Headers arm in `spv.rs` and the steady pump in `live.rs`):
-/// "tip not confirmed by peer agreement ({n} {unit}); Final by depth
-/// paused". Matched by `contains`, so both shapes count.
-const TIP_NOT_AGREED_TEXT: &str = "tip not confirmed by peer agreement";
-
 /// Fable 028a: the last warn-or-above message seen in this process. The
 /// live driver logs every failed startup phase there (the "live driver:
-/// startup: <err> (retrying in 5 s)" line), so for `sync` this is the
-/// last phase error — captured here so the strict `--json` object carries
-/// it on every exit, not only on stderr where a polling loop may never
-/// look.
+/// startup: <err> (retrying in <gap>s)" backoff line, P5-FX-017c), so
+/// for `sync` this is the last phase error — captured here so the
+/// strict `--json` object carries it on every exit, not only on stderr
+/// where a polling loop may never look.
 static LAST_WARN: Mutex<Option<String>> = Mutex::new(None);
 
 /// Fable 028a: records the `message` field of every warn-or-above event
@@ -1759,29 +1753,25 @@ fn drive_to_steady(
         );
     };
     // Fable 028a (P5-FX-028a): watch the bus before the startup begins —
-    // the Headers phase (and the steady pump) warn "tip not confirmed by
-    // peer agreement" when the current tip carries no established
-    // chainlock, and that flag is not part of the snapshot. A `Tip`
-    // event (a chainlock-verified tip) re-agrees it.
+    // `tip_agreed` is the last `Tip` event's `agreed` (null until a `Tip`
+    // arrives): the startup pass and every steady round carry their
+    // agreement on the event itself (P5-FX-028a-F1), and no `Tip` can be
+    // part of the snapshot.
     let mut events = match guard.run(|c, _rt| c.subscribe()) {
         Ok(rx) => rx,
         Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
     };
-    let mut tip_agreed = true;
+    let mut tip_agreed: Option<bool> = None;
     driver.spawn_startup();
 
     let code = loop {
-        // Fable 028a: drain the bus each pass — the last unagreed-tip
-        // warning keeps `tip_agreed` off until a verified `Tip` lands.
+        // Fable 028a (P5-FX-028a-F1): drain the bus each pass —
+        // `tip_agreed` is the last `Tip`'s agreement (null until a `Tip`
+        // arrives; the warning stays for the operator, the flag now rides
+        // the event).
         while let Ok(ev) = events.try_recv() {
-            match &ev {
-                rl_core::api::Event::Tip { .. } => tip_agreed = true,
-                rl_core::api::Event::Warning(rl_core::api::CoreWarning::Message(m))
-                    if m.contains(TIP_NOT_AGREED_TEXT) =>
-                {
-                    tip_agreed = false
-                }
-                _ => {}
+            if let rl_core::api::Event::Tip { agreed, .. } = &ev {
+                tip_agreed = Some(*agreed);
             }
         }
         let snap = match guard.run(|c, _rt| c.snapshot()) {
@@ -1912,14 +1902,16 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
     // P4F-5: the steady rounds re-run the resolver (the pump); report
     // newly verified assets as they arrive, cumulatively.
     let mut last_resolved = 0u32;
-    // Fable 028a (P5-FX-028a): tip agreement is tracked on the bus across
-    // the follow rounds, exactly as in `drive_to_steady` — the terminal
-    // object reports the state when the window closes.
+    // Fable 028a (P5-FX-028a-F1): tip agreement is tracked on the bus
+    // across the follow rounds, exactly as in `drive_to_steady` —
+    // `tip_agreed` is the last `Tip`'s agreement (null until a `Tip`
+    // arrives); the terminal object reports the state when the window
+    // closes.
     let mut events = match guard.run(|c, _rt| c.subscribe()) {
         Ok(rx) => rx,
         Err(_) => return report_error("event bus unavailable", json, EXIT_STORE),
     };
-    let mut tip_agreed = true;
+    let mut tip_agreed: Option<bool> = None;
     if !json {
         println!(
             "following: steady state at height {} — one pump every 5 s{} (Ctrl-C exits; --follow-secs stops cleanly)",
@@ -1945,18 +1937,12 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         // P4-B1-F10: `None` — the sync's deadline has already passed here;
         // follow rounds keep catching up unbounded, as before this card.
         driver.steady_round(None);
-        // Fable 028a: drain the bus after each round — an unagreed-tip
-        // warning from the pump keeps `tip_agreed` off until a verified
-        // `Tip` lands.
+        // Fable 028a (P5-FX-028a-F1): drain the bus after each round —
+        // the pump's `Tip` carries the round's agreement, so an unagreed
+        // round now reports `tip_agreed: false` for that round.
         while let Ok(ev) = events.try_recv() {
-            match &ev {
-                rl_core::api::Event::Tip { .. } => tip_agreed = true,
-                rl_core::api::Event::Warning(rl_core::api::CoreWarning::Message(m))
-                    if m.contains(TIP_NOT_AGREED_TEXT) =>
-                {
-                    tip_agreed = false
-                }
-                _ => {}
+            if let rl_core::api::Event::Tip { agreed, .. } = &ev {
+                tip_agreed = Some(*agreed);
             }
         }
         // P4F-5 decision 3: the steady round re-ran the resolver — report
@@ -1984,17 +1970,11 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
             Err(e) => eprintln!("sync --follow: snapshot: {e} (retrying)"),
         }
     }
-    // Fable 028a: a last drain so the terminal object reflects events from
-    // the final round.
+    // Fable 028a (P5-FX-028a-F1): a last drain so the terminal object
+    // reflects the final round's agreement.
     while let Ok(ev) = events.try_recv() {
-        match &ev {
-            rl_core::api::Event::Tip { .. } => tip_agreed = true,
-            rl_core::api::Event::Warning(rl_core::api::CoreWarning::Message(m))
-                if m.contains(TIP_NOT_AGREED_TEXT) =>
-            {
-                tip_agreed = false
-            }
-            _ => {}
+        if let rl_core::api::Event::Tip { agreed, .. } = &ev {
+            tip_agreed = Some(*agreed);
         }
     }
     let snap = guard.run(|c, _rt| c.snapshot()).ok();
@@ -2037,8 +2017,9 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
 /// Fable 028a (P5-FX-028a): every exit — including exit 5 (not synced
 /// yet) — also carries `phase_error` (the last phase error this process
 /// saw, or null), `scanned_height` (the scan height: how far the ledger
-/// scan reached) and `tip_agreed` (whether the current tip carries
-/// peer agreement; an unagreed tip pauses Final by depth). `phase` is
+/// scan reached) and `tip_agreed` (the last `Tip` event's agreement —
+/// null until a `Tip` arrives; an unagreed tip pauses Final by depth,
+/// P5-FX-028a-F1). `phase` is
 /// the last phase reached and `tip_height`/`tip_hash` the header tip —
 /// those existed before this card and keep their names and meanings.
 fn sync_json(
@@ -2046,7 +2027,7 @@ fn sync_json(
     snap: &Snapshot,
     assets_resolved: u32,
     phase_error: Option<&str>,
-    tip_agreed: bool,
+    tip_agreed: Option<bool>,
 ) -> Value {
     json!({
         "ok": true,
@@ -4085,7 +4066,7 @@ mod tests {
                 distinct_subnets: 2,
             },
         };
-        let v = sync_json(false, &snap, 0, None, true);
+        let v = sync_json(false, &snap, 0, None, Some(true));
         assert_eq!(v["synced"], false);
         assert_eq!(v["phase"], "headers");
         assert_eq!(v["height"], 10);
@@ -4118,6 +4099,8 @@ mod tests {
                 target_height: 100,
                 peers: 3,
                 eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
             },
             tip_height: 100,
             tip_hash: BlockHash::ZERO,
@@ -4128,13 +4111,22 @@ mod tests {
                 distinct_subnets: 2,
             },
         };
-        let v = sync_json(false, &snap, 0, Some("SML: quorum made no progress"), false);
+        let v = sync_json(
+            false,
+            &snap,
+            0,
+            Some("SML: quorum made no progress"),
+            Some(false),
+        );
         assert_eq!(v["synced"], false);
         assert_eq!(v["phase"], "scanning");
         assert_eq!(v["tip_height"], 100);
         assert_eq!(v["scanned_height"], 42);
         assert_eq!(v["tip_agreed"], false);
         assert_eq!(v["phase_error"], "SML: quorum made no progress");
+        // No `Tip` seen yet (a timeout during the header phases): null —
+        // the CLI reports what it saw, never a guess (P5-FX-028a-F1).
+        assert!(sync_json(false, &snap, 0, None, None)["tip_agreed"].is_null());
     }
 
     /// Fable 028a: the capture layer records the last warn-or-above

@@ -651,6 +651,11 @@ pub enum Event {
         hash: BlockHash,
         /// Whether this tip carries a verified ChainLock.
         chainlocked: bool,
+        /// Whether the header pass (startup) or steady round (pump) that
+        /// reported this tip was agreed by the connected peers
+        /// (P5-FX-028a-F1). An unagreed tip pauses Final by depth
+        /// (P3-H4); `sync --json` reports it as `tip_agreed: false`.
+        agreed: bool,
     },
     /// A wallet tx appeared or changed state.
     TxChanged(TxSummary),
@@ -2152,6 +2157,7 @@ mod tests {
                 height: 7,
                 hash: BlockHash::ZERO,
                 chainlocked: false,
+                agreed: true,
             },
             Event::TxChanged(TxSummary {
                 txid: Txid::ZERO,
