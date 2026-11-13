@@ -305,7 +305,10 @@ fn empty_wallet_shows_empty_sections() {
 /// 1024×700: each row's countdown bottom ≤ the next element's top (the next
 /// row, or the section heading for a section's last row), and the
 /// heading→first-row gap keeps the s3 rhythm (≤ s3; before, ~40 px under
-/// "Incoming").
+/// "Incoming"). P5-FX-002a: below 720 px the top bar pushes the column
+/// down, so at 480×360 the outgoing row itself sits below the fold (two of
+/// the three rows measurable); at 1024×700 (rail in flow, no top bar) all
+/// three render.
 #[test]
 fn futures_rows_grow_to_fit_the_narrow_stack() {
     let (app, vm) = app_on_futures();
@@ -367,7 +370,16 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
                 .collect();
         let counts: Vec<_> =
             ElementHandle::find_by_accessible_label(app.as_ref(), "Lock countdown").collect();
-        assert_eq!(rows.len(), 3, "three rows");
+        // P5-FX-002a: the narrow-window top bar pushes the column down, so
+        // at 480x360 the outgoing row (row 3) sits below the 360 px fold
+        // and only two render; at 1024x700 the rail is in flow (no top bar)
+        // and all three do.
+        let want_rows = if w < 720.0 { 2 } else { 3 };
+        assert_eq!(
+            rows.len(),
+            want_rows,
+            "three rows (two at the minimum fold)"
+        );
         // The outgoing row's countdown may sit BELOW the 360 px fold at the
         // minimum size (the row is at y≈341, its countdown lower still) —
         // then the accessibility search returns 2; at 1024×700 all three.
@@ -379,13 +391,15 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
         // Column order: [Incoming heading, row 1, row 2, Outgoing heading,
         // row 3]. Row i's countdown must sit above the NEXT element's top
         // (row 1 → row 2's top; row 2 → the Outgoing heading's top).
-        let seq: Vec<ElementHandle> = vec![
+        let mut seq: Vec<ElementHandle> = vec![
             incoming_h.clone(),
             rows[0].clone(),
             rows[1].clone(),
             outgoing_h.clone(),
-            rows[2].clone(),
         ];
+        if rows.len() == 3 {
+            seq.push(rows[2].clone());
+        }
         for (i, next_idx) in [2usize, 3].into_iter().enumerate() {
             let next = &seq[next_idx];
             assert!(

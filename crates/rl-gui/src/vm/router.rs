@@ -58,11 +58,14 @@ pub enum Screen {
     SettingsSecurity = 18,
     /// About (PLAN §7.2).
     About = 19,
+    /// Onboarding — welcome: the Create / Restore / Import choice
+    /// (P5-FX-002a, Fable 002 D9 item 1). A wallet-less start lands here.
+    OnboardingWelcome = 20,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 20] = [
+    pub const ALL: [Screen; 21] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -83,6 +86,7 @@ impl Screen {
         Screen::SettingsNetwork,
         Screen::SettingsSecurity,
         Screen::About,
+        Screen::OnboardingWelcome,
     ];
 
     /// The `Router.route` value (ui/app.slint binding index).
@@ -115,7 +119,15 @@ impl Screen {
             Screen::SettingsNetwork => "Network and peers",
             Screen::SettingsSecurity => "Security",
             Screen::About => "About",
+            Screen::OnboardingWelcome => "Welcome",
         }
+    }
+
+    /// A `Router.route` value back to its screen (`None` when unknown — the
+    /// rail's pick callback carries the discriminant, P5-FX-002a).
+    #[must_use]
+    pub fn from_discriminant(d: i32) -> Option<Screen> {
+        Self::ALL.iter().copied().find(|s| s.discriminant() == d)
     }
 }
 
@@ -178,6 +190,19 @@ impl RouterVm {
     /// `s` stays on `s` instead of popping back to the lock screen.
     pub fn reset_root(&mut self, s: Screen) {
         self.stack = vec![s];
+    }
+
+    /// A rail (or menu panel) item was picked (P5-FX-002a, Fable 002 D9
+    /// item 3): the stack becomes `[Home]` when Home itself was picked, or
+    /// `[Home, s]` otherwise — the pick always lands ONE step from Home, so
+    /// Escape returns Home instead of unwinding the deeper stack the user
+    /// had climbed (e.g. `[Home, Activity, TxDetail]` + pick Assets →
+    /// `[Home, Assets]`).
+    pub fn reset_to_home_then(&mut self, s: Screen) {
+        self.stack = vec![Screen::Home];
+        if s != Screen::Home {
+            self.stack.push(s);
+        }
     }
 }
 
@@ -275,5 +300,37 @@ mod tests {
             "Escape on the new root stays (no lock under it)"
         );
         assert_eq!(r.current(), Screen::Home);
+    }
+
+    #[test]
+    fn rail_pick_lands_one_step_from_home() {
+        // P5-FX-002a (item 3): a rail click resets the stack to [Home] or
+        // [Home, X] — whatever the user had climbed under Home is discarded,
+        // and Escape returns Home.
+        let mut r = RouterVm::start(Screen::Home);
+        r.navigate(Screen::Activity);
+        r.navigate(Screen::TxDetail);
+        assert_eq!(r.depth(), 3, "the user climbed a deep stack");
+
+        r.reset_to_home_then(Screen::Assets);
+        assert_eq!(r.current(), Screen::Assets);
+        assert_eq!(r.depth(), 2, "[Home, Assets]");
+        assert_eq!(r.go_back(), Some(Screen::Home), "Escape goes Home");
+
+        // Home itself: [Home], and Escape on the root stays.
+        r.reset_to_home_then(Screen::Home);
+        assert_eq!(r.current(), Screen::Home);
+        assert_eq!(r.depth(), 1);
+        assert_eq!(r.go_back(), None, "at the root back is a no-op");
+    }
+
+    #[test]
+    fn discriminant_round_trip_covers_every_screen() {
+        // P5-FX-002a: the rail's pick callback carries the discriminant.
+        for s in Screen::ALL {
+            assert_eq!(Screen::from_discriminant(s.discriminant()), Some(s));
+        }
+        assert_eq!(Screen::from_discriminant(-1), None);
+        assert_eq!(Screen::from_discriminant(99), None);
     }
 }

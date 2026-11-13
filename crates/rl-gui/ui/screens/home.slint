@@ -43,6 +43,9 @@ export global Home {
     // Screen::Send / Screen::Receive; Escape pops back here).
     callback send-requested;
     callback receive-requested;
+    // Fired by the "See all" link next to "Recent activity" (P5-FX-002a
+    // item 3 — forward navigation to the full Activity screen).
+    callback see-all-requested;
 }
 
 export component HomeScreen inherits Rectangle {
@@ -169,13 +172,34 @@ export component HomeScreen inherits Rectangle {
                 }
             }
 
-            section-t := Text {
-                text: "Recent activity";
-                color: Theme.text;
-                font-size: Theme.t-body;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Recent activity";
+            // Section header: the title + the "See all" link (P5-FX-002a
+            // item 3) to the full Activity screen (forward navigation — the
+            // VM pushes Screen::Activity). The header row mirrors the home
+            // header's title+spacer pattern (P5-V-F2).
+            recent-header := HorizontalLayout {
+                spacing: Theme.s3;
+
+                section-t := Text {
+                    text: "Recent activity";
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Recent activity";
+                }
+
+                see-all-spacer := Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s1;
+                }
+
+                see-all-btn := KitButton {
+                    text: "See all";
+                    secondary: true;
+                    clicked => {
+                        Home.see-all-requested();
+                    }
+                }
             }
 
             // Rows section: the rows inside ONE Flickable — its column carries

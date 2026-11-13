@@ -12,6 +12,7 @@ import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitChipRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
+import { KitListRow } from "../components/kit.slint"; // P5-FX-002a: the page rows
 
 /// The settings screen's view state (the VM writes; the callbacks fire).
 export global Settings {
@@ -54,6 +55,10 @@ export global Settings {
     // A theme row fired (the app VM persists + applies at once; the row
     // sets `theme-choice` before firing).
     callback theme-selected;
+    // A page row was tapped (P5-FX-002a item 4): the Settings root links to
+    // its three pages — 0 = Network and peers, 1 = Security, 2 = About
+    // (forward navigation; the VM pushes the route).
+    callback page-selected(n: int);
     // Public functions: the headless test drivers — each sets the same
     // property a click would and fires the SAME callback (on the global so
     // the test reaches them through the app instance: invoke_select_currency
@@ -118,6 +123,47 @@ export component SettingsScreen inherits Rectangle {
                 // a hand-rolled sum clips the Save button once the services
                 // section's cards grow.
                 height: self.preferred-height;
+
+                // ── Pages (P5-FX-002a item 4) ──────────────────────────────
+                // The settings root links to its three pages: Network and
+                // peers, Security, About. Forward navigation — the VM
+                // pushes the routes (src/vm/mod.rs's wire()); Escape pops
+                // back here. One row per page (KitListRow's click).
+                section-pages := Text {
+                    text: "Pages";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Pages";
+                }
+
+                page-network := KitListRow {
+                    title: "Network and peers";
+                    subtitle: "Nodes, Electrum and the proxy";
+                    trailing: "→";
+                    clicked => {
+                        Settings.page-selected(0);
+                    }
+                }
+
+                page-security := KitListRow {
+                    title: "Security";
+                    subtitle: "Password, words and auto-lock";
+                    trailing: "→";
+                    clicked => {
+                        Settings.page-selected(1);
+                    }
+                }
+
+                page-about := KitListRow {
+                    title: "About";
+                    subtitle: "Version and update check";
+                    trailing: "→";
+                    clicked => {
+                        Settings.page-selected(2);
+                    }
+                }
 
                 // ── Currency (decision 2: the fixed list) ──────────────────
                 section-currency := Text {
