@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
-    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, SecretString, Settings,
-    TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FiatPrice, FutureLock, HistoryQuery,
+    SecretString, Settings, TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -273,7 +273,11 @@ pub enum VmResult {
     Currency(Result<(), CoreError>),
     /// The settings network save ran `CoreHandle::restart` (P5-B3-1
     /// decision 1): the new core comes up with the saved `CoreConfig`; the
-    /// "Reconnecting…" line clears on the first `Sync` event (Fable 043).
+    /// "Reconnecting…" line clears on the first `Sync` event (Fable 043) —
+    /// and on the restart hook's snapshot flush (Fable 003: after a
+    /// successful `restart`, the handle re-subscribes the pump and posts
+    /// one snapshot flush, which carries `sync`, so the line clears even
+    /// when no `Sync` event follows).
     NetworkRestart(Result<(), CoreError>),
     /// A `receive_address` result landed (P5-B2-1): the fresh unused address
     /// plus its QR symbol (encoded off the UI thread in the same command
@@ -334,6 +338,15 @@ pub enum VmResult {
     /// `AppVm`) brings the router top back in line so a later result pump
     /// doesn't write the sheet route (10) again.
     ReviewSheetClosed,
+    /// A Home seed `Core::history` page landed (P5-FX-012 item 1): on Home
+    /// entry / unlock / restore one call (limit 5) seeds Home's rows; the
+    /// `TxChanged` flushes keep upserting from then on.
+    HomeHistory(Vec<TxSummary>),
+    /// A `Core::fiat_price` result landed (P5-FX-012 item 2): `None` — the
+    /// services toggle off (Core made no request) or the fetch failed —
+    /// hides the fiat line (PLAN §6.10); `Some` feeds the Home line and the
+    /// Send form's fiat line alike.
+    FiatPrice(Option<FiatPrice>),
 }
 
 /// A book contact picked for Send (P5-B2-2 decision 2): the display
@@ -431,6 +444,12 @@ impl fmt::Debug for VmResult {
                 )
             }
             Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
+            Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
+            Self::FiatPrice(price) => {
+                // The price value is fine to show (not a secret); a failed
+                // or disabled fetch shows None (the lines hide).
+                write!(f, "FiatPrice({price:?})")
+            }
         }
     }
 }
@@ -496,6 +515,12 @@ pub struct AppVm {
     /// is entered ([`Self::enter_send`] — the form pre-fills its address
     /// field from it; the pick is used once).
     send_recipient: Option<SendRecipient>,
+    /// The last `fiat_price` fetch was issued at (P5-FX-012 item 2): a
+    /// Home/Send entry fetches only when this is older than
+    /// [`PRICE_REFRESH`] — Core already caches the price for 5 min, so a
+    /// faster cadence would only re-read its own cache. `None` = not
+    /// fetched yet this run (the first entry always fetches).
+    price_fetch_at: Option<Instant>,
     /// The assets screen state (P5-A4-1): the held balances, each asset's
     /// metadata source and the selected asset (the detail screen).
     assets: assets::AssetsVm,
@@ -531,11 +556,18 @@ fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, 
     }
 }
 
+/// The fiat-price refresh cadence (P5-FX-012 item 2): on Home or Send entry
+/// the app VM fetches a price only when this much time passed since the
+/// previous fetch — Core caches its price for 5 min, so a faster cadence
+/// would only re-read that cache.
+const PRICE_REFRESH: Duration = Duration::from_secs(5 * 60);
+
 impl AppVm {
     /// Build the app VM.
     ///
     /// `initial` is the route shown at startup (a walletless start lands on
-    /// onboarding; a locked wallet lands on the lock screen — main decides).
+    /// onboarding; a locked wallet lands on the lock screen — the bootstrap
+    /// picks it from `Core::wallet_status`, P5-FX-001).
     /// `auto_lock` is the idle limit (zero disables auto-lock).
     #[must_use]
     pub fn new(
@@ -567,6 +599,7 @@ impl AppVm {
             receive: receive::ReceiveVm::new(),
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
+            price_fetch_at: None,
             assets: assets::AssetsVm::new(),
             asset_review: None,
             send_vm: None,
@@ -584,6 +617,72 @@ impl AppVm {
         self.sync_all();
     }
 
+    /// Entering Home (P5-FX-012 items 1 + 2): seed its rows from the
+    /// wallet's recent history and refresh the fiat price when due.
+    /// Fired on every Home entry — back navigation, a successful unlock,
+    /// onboarding/restore/asset-sheet completion — so Home never opens on
+    /// a stale "No activity yet" when the ledger has rows.
+    pub(crate) fn enter_home(&mut self) {
+        self.issue_home_history();
+        self.issue_price();
+    }
+
+    /// Fire the Home seed `Core::history` call (P5-FX-012 item 1): the five
+    /// most recent ledger rows. The result lands as
+    /// [`VmResult::HomeHistory`] and is upserted into the Home VM; the
+    /// `TxChanged` flushes keep the rows current afterwards (item 1).
+    /// No-op without a handle (node-less UI tests).
+    pub(crate) fn issue_home_history(&mut self) {
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| {
+                rt.block_on(core.history(HistoryQuery {
+                    from: None,
+                    to: None,
+                    label: None,
+                    asset_id: None,
+                    limit: Some(5),
+                }))
+            },
+            move |res| {
+                // A transport failure (the command thread died) seeds
+                // nothing — the rows stay as the flushes left them.
+                let _ = tx.send(VmResult::HomeHistory(res.unwrap_or_default()));
+            },
+        );
+    }
+
+    /// Refresh the fiat price when due (P5-FX-012 item 2): fire one
+    /// `Core::fiat_price` when [`PRICE_REFRESH`] passed since the last
+    /// fetch (or this run never fetched). Core gates the request on the
+    /// services price toggle itself — toggle off returns `Ok(None)` with
+    /// no network call — and routes it through SOCKS5 when configured.
+    /// The result lands as [`VmResult::FiatPrice`]: `None` hides both
+    /// fiat lines (PLAN §6.10). No-op without a handle.
+    pub(crate) fn issue_price(&mut self) {
+        if self
+            .price_fetch_at
+            .is_some_and(|t| t.elapsed() < PRICE_REFRESH)
+        {
+            return;
+        }
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        self.price_fetch_at = Some(Instant::now());
+        h.call(
+            move |core, rt| rt.block_on(core.fiat_price()),
+            move |res| {
+                // A transport failure (the command thread died) is
+                // indistinguishable from a disabled/failed fetch — both
+                // hide the lines (`None`).
+                let _ = tx.send(VmResult::FiatPrice(res.ok().flatten()));
+            },
+        );
+    }
+
     /// The router (forward navigation is a screen's own action).
     pub fn navigate(&mut self, s: Screen) {
         // Leaving the security screen: the revealed words wipe (closed lane
@@ -599,6 +698,13 @@ impl AppVm {
             // Entering the activity screen: plan its first page(s) and the
             // futures/assets aux fetch (P5-B1-2 decisions 1–3).
             self.enter_activity();
+        }
+        if s == Screen::Home {
+            // Entering Home (P5-FX-012 items 1–2): seed the rows from the
+            // wallet's recent history and refresh the fiat price when
+            // due — covers back navigation and every forward route to
+            // Home.
+            self.enter_home();
         }
         if s == Screen::Futures {
             // Entering the futures screen: fetch its locks (P5-B1-4).
@@ -731,6 +837,15 @@ impl AppVm {
         if !flush.is_empty() {
             self.home.apply_flush(flush);
             self.sync_home();
+            // Every balance flush feeds the Send form's spendable amount
+            // (P5-FX-012 item 3): Core's confirmed spendable — the number
+            // Home shows as Available — so the form's over-balance check
+            // and its fiat line run on real data.
+            if let (Some(bal), Some(send_vm)) = (flush.balances, &self.send_vm) {
+                let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+                g.set_spendable(bal.confirmed_sats);
+                send::sync(&self.app, &mut g);
+            }
             self.activity.apply_flush(flush);
             if self.route() == Screen::Activity {
                 self.sync_activity();
@@ -753,8 +868,9 @@ impl AppVm {
                 self.sync_futures();
             }
             // The settings screens (P5-B3-1): the peers line refreshes on
-            // every `PeersChanged`, and the first `Sync` event after a
-            // restart clears "Reconnecting…" (decision 1, Fable 043).
+            // every `PeersChanged`, and a `Sync`-carrying flush — an event
+            // (Fable 043) or the restart hook's snapshot flush (Fable 003) —
+            // clears "Reconnecting…" after a restart (decision 1).
             self.settings.apply_flush(flush);
             if self.route() == Screen::Settings {
                 self.sync_settings();
@@ -1173,6 +1289,9 @@ impl AppVm {
     /// the flow that created it).
     pub fn finish_services(&mut self) {
         self.router.navigate(Screen::Home);
+        // Onboarding done → Home (P5-FX-012 items 1–2): seed its rows and
+        // refresh the price there too.
+        self.enter_home();
     }
 
     /// The restore flow finished (success): the route goes Home and the
@@ -1183,6 +1302,9 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.router.navigate(Screen::Home);
+        // Restored wallet opens on Home (P5-FX-012 items 1–2): seed its
+        // rows and refresh the price there too.
+        self.enter_home();
     }
 
     /// The onboarding create flow finished (verify complete): the route goes
@@ -1195,6 +1317,9 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.router.navigate(Screen::Home);
+        // Created wallet opens on Home (P5-FX-012 items 1–2): seed its rows
+        // and refresh the price there too.
+        self.enter_home();
     }
 
     /// Apply the pending `Core` results (drained; returns whether anything
@@ -1218,12 +1343,22 @@ impl AppVm {
                         .global::<LockGlobal>()
                         .set_password(SharedString::new());
                     if ok {
-                        // Back where you were (decision 3): pop the lock screen.
+                        // Back where you were (decision 3): pop the lock
+                        // screen. A ROOT Lock (the app opened on it —
+                        // P5-FX-001) has nothing under it: Home becomes the
+                        // new root, so Escape on Home stays on Home instead
+                        // of popping back to the lock screen.
                         if self.router.can_go_back() {
                             let _ = self.router.go_back();
                         } else {
-                            self.router.navigate(Screen::Home);
+                            self.router.reset_root(Screen::Home);
                         }
+                        // Unlock lands on Home (P5-FX-012 items 1–2): seed
+                        // its rows and refresh the price there too —
+                        // `go_back` may return to another screen, but a
+                        // wallet that just unlocked always shows its
+                        // recent activity next.
+                        self.enter_home();
                     } else {
                         // Wrong password: the error shows, the field cleared
                         // above, focus stays in the field.
@@ -1495,6 +1630,30 @@ impl AppVm {
                     // never pushes SendReview).
                     self.review_sheet_closed();
                 }
+                VmResult::HomeHistory(rows) => {
+                    // The Home seed page landed (P5-FX-012 item 1): upsert
+                    // its rows into the Home VM (dedupe by txid; the
+                    // `TxChanged` flushes keep upserting from then on).
+                    for row in &rows {
+                        self.home.apply_tx(row);
+                    }
+                    self.sync_home();
+                }
+                VmResult::FiatPrice(price) => {
+                    // The fiat price landed (P5-FX-012 item 2): `None` — the
+                    // services toggle off (Core made no request) or the
+                    // fetch failed — hides both fiat lines (PLAN §6.10);
+                    // `Some` feeds the Home line and the Send form's fiat
+                    // line alike (the form's over-balance check keeps
+                    // running on sats — the line is display only).
+                    self.home.set_fiat(price.clone());
+                    if let Some(send_vm) = &self.send_vm {
+                        let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+                        g.apply_price(price);
+                        send::sync(&self.app, &mut g);
+                    }
+                    self.sync_home();
+                }
             }
         }
         if any {
@@ -1594,6 +1753,14 @@ impl AppVm {
     /// `Core::lock` (decision 3). A zero `auto_lock` disables the feature.
     pub fn on_auto_lock_tick(&mut self) {
         let _ = self.pump_results();
+        // Home's relative times re-format when the minute changes (P5-FX-012
+        // item 4): the 200 ms tick would otherwise rewrite the subtitles
+        // five times a second — `tick_times` fires once per minute. Before
+        // the auto-lock guard on purpose: the times refresh even with
+        // auto-lock disabled.
+        if self.home.tick_times(home::unix_now()) {
+            self.sync_home();
+        }
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -1718,6 +1885,14 @@ impl AppVm {
     #[must_use]
     pub fn settings(&self) -> &settings::SettingsVm {
         &self.settings
+    }
+
+    /// The Home screen's VM (P5-FX-003: the restart test asserts the new
+    /// `Core`'s snapshot landed in the VM through this — the `sync` line
+    /// the pill renders is exactly what the pump flushed last).
+    #[must_use]
+    pub fn home(&self) -> &home::HomeVm {
+        &self.home
     }
 
     /// The onboarding services VM, mutable (the wire() callbacks mutate it).
@@ -2378,10 +2553,11 @@ impl AppVm {
 
     /// Save pressed on the network screen (decision 1): validate → write
     /// `gui.toml` → `CoreHandle::restart` with the new `CoreConfig`;
-    /// "Reconnecting…" shows until the first `Sync` event after the restart
-    /// (Fable 043). A validation refusal toasts and changes nothing; a
-    /// `None` handle (node-less UI tests) records the config without
-    /// restarting — the tests assert on `SettingsVm::restart_config`.
+    /// "Reconnecting…" shows until a `Sync`-carrying flush — the next
+    /// `Sync` event (Fable 043) or the restart hook's snapshot flush
+    /// (Fable 003) — clears it. A validation refusal toasts and changes
+    /// nothing; a `None` handle (node-less UI tests) records the config
+    /// without restarting — the tests assert on `SettingsVm::restart_config`.
     pub fn on_save_network(&mut self) {
         self.note_activity();
         let cfg = match self.settings.save_network() {
@@ -2400,8 +2576,9 @@ impl AppVm {
         let Some(h) = self.handle.clone() else {
             // Node-less UI tests: there is no core to restart — the VM keeps
             // the config recorded (the test seam asserts on it) and
-            // "Reconnecting…" up; the first `Sync` flush clears it, exactly
-            // as the real restart does (Fable 043).
+            // "Reconnecting…" up; a `Sync`-carrying flush clears it (the
+            // next `Sync` event, or the restart hook's snapshot flush),
+            // exactly as the real restart does (Fable 043/003).
             return;
         };
         let tx = self.results_tx.clone();
@@ -2652,6 +2829,10 @@ impl AppVm {
     /// Without a bound form VM (tests that wire no send flow) the pick
     /// stays recorded for the reader.
     pub fn enter_send(&mut self) {
+        // Entering Send (P5-FX-012 item 2): refresh the fiat price when
+        // due — the form's fiat line (the spendable amount in the chosen
+        // currency) rides the same fetch as Home's line.
+        self.issue_price();
         let Some(send_vm) = &self.send_vm else {
             return;
         };
@@ -2983,6 +3164,10 @@ impl AppVm {
         if self.router.current() == Screen::SendReview {
             self.router.navigate(Screen::Home);
         }
+        // The asset sheet's confirm lands on Home (P5-FX-012 items 1–2):
+        // re-seed its rows (the confirm changed the ledger) and refresh
+        // the price when due.
+        self.enter_home();
     }
 
     /// Issue the assets fetch on the command thread; the result lands

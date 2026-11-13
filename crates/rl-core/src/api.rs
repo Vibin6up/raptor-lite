@@ -294,6 +294,18 @@ pub struct Snapshot {
 // ---------------------------------------------------------------------------
 // wallet lifecycle values
 
+/// The wallet's state (P5-FX-001, Fable 001) — the answer to
+/// [`Core::wallet_status`]: a read of the runtime slot with no disk or
+/// network I/O beyond what `Core::start` already did. Before a `start` (or
+/// after a `shutdown`) it is the initial, empty state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalletStatus {
+    /// A wallet exists in this data dir (opened at start, or created since).
+    pub exists: bool,
+    /// The vault is unlocked (the key material is held in memory).
+    pub unlocked: bool,
+}
+
 /// Request for [`Core::create_wallet`] (BIP39 words are generated here).
 #[derive(Clone, Debug)]
 pub struct CreateWallet {
@@ -733,6 +745,26 @@ impl Core {
     }
 
     // wallet lifecycle
+
+    /// Whether a wallet exists in this data dir and whether the vault is
+    /// unlocked (P5-FX-001, Fable 001): the GUI's first-route decision — a
+    /// wallet opens on the lock screen, a fresh dir on onboarding.
+    ///
+    /// Read from the runtime slot alone: no disk or network I/O beyond what
+    /// [`Self::start`] already did. Before a `start` (or after a
+    /// [`Self::shutdown`]): neither flag is set — the initial, empty state.
+    pub fn wallet_status(&self) -> WalletStatus {
+        crate::core::with_runtime(|rt| {
+            Ok(WalletStatus {
+                exists: rt.db.is_some(),
+                unlocked: rt.is_unlocked(),
+            })
+        })
+        .unwrap_or(WalletStatus {
+            exists: false,
+            unlocked: false,
+        })
+    }
 
     /// Create a wallet; returns the words exactly once (PLAN §4.7).
     pub async fn create_wallet(&self, _req: CreateWallet) -> Result<WalletInfo, CoreError> {

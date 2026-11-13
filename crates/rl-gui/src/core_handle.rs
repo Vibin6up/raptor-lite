@@ -17,6 +17,14 @@
 //! thread — the bounded joins can take up to 5 s, so `on_done` carries the
 //! outcome back instead of blocking the caller.
 //!
+//! The event pump is a function of the handle (Fable 003, P5-FX-003): the
+//! bus is per-`Core` and does not replay, so a pump subscribed to one bus
+//! dies with it. `CoreHandle::attach_pump` takes the app's pump wiring once
+//! (the closure subscribes the pump to the `Core`'s bus and posts one
+//! snapshot flush) and the handle runs it — immediately, and after EVERY
+//! successful `restart` against the NEW `Core`. No caller can forget to
+//! re-subscribe after a Fast restore or a network save.
+//!
 //! `spv_*` never runs inside this runtime: the live side stays on the
 //! `LiveDriver`'s plain threads (PLAN §4.5); this runtime drives `Core`'s
 //! `async fn`s only.
@@ -24,7 +32,7 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -55,6 +63,11 @@ enum Cmd {
 
 type BoxedCmd = Box<dyn FnOnce() + Send>;
 
+/// The app's pump wiring (Fable 003): given the handle (which now wraps
+/// the current `Core`), (re)start the event pump against that `Core`'s bus
+/// and post one snapshot flush through the handle's door.
+type PumpWiring = Arc<dyn Fn(&CoreHandle) + Send + Sync>;
+
 struct Inner {
     /// The started `Core` (taken by [`CoreHandle::stop`], swapped by
     /// [`CoreHandle::restart`]).
@@ -65,6 +78,10 @@ struct Inner {
     cmd_tx: std::sync::mpsc::Sender<Cmd>,
     /// The "core-commands" thread (joined by [`CoreHandle::stop`]).
     cmd_thread: Mutex<Option<JoinHandle<()>>>,
+    /// The event pump wiring (Fable 003); `None` until
+    /// [`CoreHandle::attach_pump`]. `restart` re-runs it against the NEW
+    /// `Core` after every successful swap.
+    pump_wiring: OnceLock<PumpWiring>,
 }
 
 /// Cloneable handle onto the process `Core` (PLAN §7.4 `src/core_handle.rs`).
@@ -84,6 +101,7 @@ impl CoreHandle {
             driver: Mutex::new(Some(driver)),
             cmd_tx: tx,
             cmd_thread: Mutex::new(None),
+            pump_wiring: OnceLock::new(),
         });
         let inner_thread = Arc::clone(&inner);
         let spawn = std::thread::Builder::new()
@@ -171,13 +189,44 @@ impl CoreHandle {
     /// A receiver on the `Core` event stream (for [`crate::events::spawn_pump`]).
     /// A handle whose `Core` was already taken out yields a dead receiver
     /// (`recv()` → `Closed`), mirroring `Core::subscribe`'s never-started
-    /// fallback.
+    /// fallback. After a `restart` this returns a receiver on the NEW bus —
+    /// the pump wiring the app attached through [`Self::attach_pump`] does
+    /// exactly this for the app.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         let guard = self.inner.core.lock().unwrap_or_else(|p| p.into_inner());
         match guard.as_ref() {
             Some(core) => core.subscribe(),
             None => dead_receiver(),
         }
+    }
+
+    /// Attach the app's event pump wiring (Fable 003, P5-FX-003). The
+    /// closure is called with a clone of the handle — against whatever
+    /// `Core` the handle wraps — and it (re)starts the event pump: subscribe
+    /// to the `Core`'s bus, spawn the pump thread, and post one snapshot
+    /// flush through the handle's door (the bus does not replay — state
+    /// booked before this `Core`'s first bus round never arrives as an
+    /// event, so the snapshot is the guaranteed first paint).
+    ///
+    /// The handle owns the wiring from then on: this call runs it once,
+    /// immediately (the initial pump + snapshot), and EVERY successful
+    /// [`Self::restart`] re-runs it against the NEW `Core` — the bus is
+    /// per-`Core` and does not replay, so without the re-run the pump would
+    /// sit on the dropped bus and the UI would freeze (balance, sync pill,
+    /// rows, toasts). No caller can forget to re-subscribe.
+    ///
+    /// Call it once, right after [`Self::new`], before the first `restart`
+    /// (a second attach is refused — the first wiring wins). A handle
+    /// without wiring restarts the `Core` only; its caller manages the pump.
+    pub fn attach_pump(&self, start: impl Fn(&CoreHandle) + Send + Sync + 'static) {
+        let wiring: PumpWiring = Arc::new(start);
+        if self.inner.pump_wiring.set(wiring.clone()).is_err() {
+            tracing::warn!(
+                "core handle: the pump wiring was already attached; the first wiring wins"
+            );
+            return;
+        }
+        wiring(self);
     }
 
     /// Restart with `cfg` (wraps [`LiveDriver::restart`]: the bounded joins +
@@ -234,6 +283,23 @@ impl CoreHandle {
                         Err(CoreError::Other(msg))
                     }
                 };
+                // Fable 003: the bus is per-`Core` and does not replay — the
+                // pump subscribed to the OLD bus exited with the old `Core`
+                // (its sender dropped), and the NEW one starts empty. Re-run
+                // the pump wiring (if attached) against the new pair: a
+                // fresh receiver, a fresh pump thread, and one snapshot
+                // flush through the handle's door (state booked before the
+                // new Core's first bus round never arrives as an event).
+                // BEFORE `on_done`: the UI sees the snapshot when the
+                // restart result lands.
+                if value.is_ok()
+                    && let Some(start) = inner.pump_wiring.get()
+                {
+                    let h = CoreHandle {
+                        inner: Arc::clone(&inner),
+                    };
+                    start(&h);
+                }
                 if let Some(cb) = report_thread
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
