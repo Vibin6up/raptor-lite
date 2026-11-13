@@ -1,0 +1,8 @@
+# P5-FX-017a — rl-spv SML: one bad peer or base can't stop the SML phase (Fable 017 items 1-3)
+crates/rl-spv/src/sml/sync.rs
+crates/rl-spv/src/sml/fetch.rs
+# SML call site + SML_READ_TIMEOUT (unchanged this card: with_fetch_deadlines defaults cover it)
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/sml_robust.rs
+RETRY-NOTES-p5-fx-sml.md
+.cards/P5-FX-017a.*
