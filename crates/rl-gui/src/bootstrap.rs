@@ -1,0 +1,341 @@
+//! One bootstrap for the GUI binary and the tests (Fable 030).
+//!
+//! Before Fable 030 no test ran what `main.rs` builds: every UI test made its
+//! own `AppVm::new(.., route)` and fed it by hand, so a screen could pass
+//! every test and still have no way in — or no data — in the real app
+//! (findings 001, 002, 003, 009, 012). This module moves everything
+//! `main.rs::run()` did after `GuiConfig::load_default()` into one library
+//! function: [`bootstrap`] starts `LiveDriver` (startup + pump), builds the
+//! `CoreHandle`, the `App` and the theme, the app VM, the send and asset
+//! flows, the preview door, the event pump + initial snapshot, the 200 ms
+//! tick and the close handler, and returns a `RunningApp` that owns what
+//! must stay alive.
+//!
+//! `main` shrinks to: load config → [`bootstrap`] → `run_event_loop` → stop.
+//! Tests pass a `GuiConfig` whose `data_dir` is a temp dir and whose
+//! `connect` entry is dead (nothing dials it) and boot the real wiring
+//! node-less; the Slint backend must be initialised before the call (the
+//! `i_slint_backend_testing` helpers the UI tests use).
+
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rl_core::driver::LiveDriver;
+use slint::{CloseRequestResponse, ComponentHandle};
+
+use crate::App;
+use crate::config::{GuiConfig, Theme};
+use crate::core_handle::CoreHandle;
+use crate::events::{self, UiFlush};
+use crate::vm::{self, AppVm};
+
+/// The close-path bound (PLAN §4.5: within 5 s, else exit with a warning).
+const SHUTDOWN_BOUND: Duration = Duration::from_secs(5);
+
+/// Everything the app is running on, owned for as long as the window lives:
+/// the `App`, the app VM, the Core handle, the latest-flush slot, the pump
+/// channel, the 200 ms tick and the VM bindings the callbacks hold (dropping
+/// them would end the callbacks' lives before the window's).
+pub struct RunningApp {
+    /// The Slint window (already shown).
+    pub app: Rc<App>,
+    /// The app VM (router stack, toast queue, lock/auto-lock state).
+    pub app_vm: Rc<Mutex<AppVm>>,
+    /// The only door into `Core` (clone it before [`Self::stop`] to probe the
+    /// driver afterwards).
+    pub handle: CoreHandle,
+    /// The latest flush, read by screen cards; updated on the UI thread by
+    /// the 200 ms drain timer or [`Self::tick`] (the handoff point).
+    pub latest: Arc<Mutex<Option<UiFlush>>>,
+    /// The pump's receiver side, shared between the repeating timer and
+    /// [`Self::tick`] (one drain at a time).
+    flush_rx: Arc<Mutex<std::sync::mpsc::Receiver<UiFlush>>>,
+    /// The repeating 200 ms tick (the kit's `Theme.m-normal`).
+    tick: slint::Timer,
+    /// The send form + review VMs bound into the callbacks (keep-alive; the
+    /// asset flows hold clones through the app VM as well). Never read:
+    /// owning them keeps the callback bindings alive for the run.
+    #[allow(dead_code)]
+    send_vms: (Arc<Mutex<vm::send::SendVm>>, Arc<Mutex<vm::send::ReviewVm>>),
+}
+
+impl RunningApp {
+    /// One 200 ms tick by hand (test hook, Fable 030): runs exactly the body
+    /// of the repeating timer — drain the pump's flushes into the VM (each
+    /// `Warning` becomes a toast; the latest lands in the `latest` slot) and
+    /// run one auto-lock tick (drain Core results + idle check). Tests drive
+    /// it instead of waiting on the clock (under backends without an event
+    /// loop the repeating timer never fires at all).
+    pub fn tick(&self) {
+        let mut rx = self.flush_rx.lock().unwrap_or_else(|p| p.into_inner());
+        tick_body(&self.latest, &self.app_vm, &mut rx);
+    }
+
+    /// Stop everything within the PLAN §4.5 bound: deactivate the tick, then
+    /// stop the handle on a watchdog thread (it joins; past 5 s, warn and
+    /// detach — the detached thread dies with the process). Consumes the app:
+    /// the window is closed by this point (or about to be). A close the
+    /// close-handler already handled stops nothing again (its slots are
+    /// taken), so calling this after a normal window close is a no-op.
+    pub fn stop(self) {
+        self.tick.stop();
+        let handle = self.handle;
+        stop_with_watchdog(handle);
+        // The rest of the app (window, VM, slot, timer, VM bindings) drops
+        // with `self` at scope end — after the Core stop, in field order.
+    }
+}
+
+/// The one bootstrap (Fable 030): everything `main.rs::run()` used to do by
+/// hand after `GuiConfig::load_default()`, behind one function the tests
+/// share. See the module docs for the split.
+///
+/// `cfg` carries the resolved data dir (`cfg.data_dir`) and every gui.toml
+/// value; the tests build it from a temp dir with a dead `connect` entry.
+/// The Slint backend must already be initialised (real platform in `main`;
+/// `i_slint_backend_testing` in the tests).
+pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
+    // Start the live side (frozen `LiveDriver::start`) OUTSIDE any tokio
+    // runtime, exactly as the CLI always did (PLAN §4.5).
+    // The startup config doubles as the base for the restore screen's
+    // Fast-mode restart (P5-A2-2 decision 2): Electrum on + the gui.toml
+    // servers, same values the Core started with.
+    let base_core_cfg = cfg.to_core_config();
+    // The optional `connect` list (P5-A2-E): empty means the normal seeds +
+    // address book (mainnet default); set it to reach a specific node (the
+    // regtest harness ports, which regtest has no built-in seeds for).
+    let connect = cfg.connect_list();
+    let (core, driver) = LiveDriver::start(base_core_cfg.clone(), connect)
+        .map_err(|e| format!("start failed: {e}"))?;
+    driver.spawn_startup();
+    driver.spawn_pump(Duration::from_secs(5));
+
+    let handle = CoreHandle::new(core, driver).map_err(|e| format!("core handle: {e}"))?;
+
+    let app = Rc::new(App::new().map_err(|e| format!("slint: {e}"))?);
+    app.global::<crate::Theme>()
+        .set_dark(cfg.theme == Theme::Dark);
+
+    // The app VM (P5-A1-2): the router stack, the toast queue and the
+    // lock/auto-lock state. Starts on onboarding (a fresh data dir has no
+    // wallet); a locked-wallet start lands on the lock screen once the home
+    // card reads the first snapshot. `auto_lock_minutes` is the idle limit
+    // (PLAN §6.2, default 10).
+    let app_vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(u64::from(cfg.auto_lock_minutes) * 60),
+        vm::router::Screen::OnboardingCreate,
+    )));
+    {
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.start();
+        v.set_base_config(base_core_cfg);
+        // gui.toml (P5-B1-3 decision 2): the wallet's chain (address display
+        // + the explorer base URL) and whether history rows open explorer
+        // links (default off).
+        v.set_gui_settings(cfg.network, cfg.explorer_links);
+        // The loaded gui.toml itself (P5-B3-1): the settings screens seed
+        // their fields from it and write it back on save.
+        v.apply_gui_config(cfg.clone());
+    }
+    vm::wire(&app, &app_vm);
+
+    // The send flow (P5-A3-F2 — P5-A3-R N1): the form and the review sheet
+    // wired with the real Core door (`CoreDoor`), so a valid form enables
+    // Next and a Next press reaches Core (the live test drives the same
+    // calls with its teed door). The VMs are bound into the callbacks; the
+    // `RunningApp` keeps them alive for the run.
+    let send_door: Arc<dyn vm::send::ReviewDoor> =
+        Arc::new(vm::send::CoreDoor::new(handle.clone()));
+    let (send_vm, review) = vm::wire_send(&app, cfg.network, send_door.clone(), Some(&app_vm));
+    // The ASSET send (P5-A4-1b, decision 2): the asset detail's form fires
+    // `Core::draft_asset_send` through the SAME door and opens the SAME
+    // review sheet + confirm path as the send flow above (Claude 11-11:
+    // wired through the same place; the test checks an app built through
+    // this wiring reaches the review sheet for an asset send). The result
+    // lands on the VM's result channel, so the app VM binds the shared
+    // review VM first.
+    {
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.set_asset_review(review.clone());
+    }
+    vm::assets::wire_asset_send(&app, &app_vm, &review, &send_door);
+
+    // The IPFS preview (P5-A4-2, Fable 042): the asset detail's preview
+    // fetches through the same Core door — the settings gate, the consent
+    // read-modify-write and the decode all run on the Core runtime thread
+    // (never the UI thread, pattern 18). A row open issues the fetch
+    // once the app VM binds the door; the result lands through the same
+    // result channel as every other `Core` call.
+    let preview_door: Arc<dyn vm::assets::PreviewDoor> =
+        Arc::new(vm::assets::AssetCoreDoor::new(handle.clone()));
+    {
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.set_preview_door(preview_door.clone());
+    }
+    vm::assets::wire_asset_preview(&app, &app_vm, &preview_door);
+
+    // The latest flush, read by screen cards; updated on the UI thread by
+    // the 200 ms drain timer below (the handoff point stays visible here).
+    let latest: Arc<Mutex<Option<UiFlush>>> = Arc::new(Mutex::new(None));
+
+    // The pump's deliver closure runs on the pump thread and must be
+    // `Send` — it therefore hands each `UiFlush` to the UI thread through a
+    // channel; the drain timer (below) applies it to the VM there. The
+    // receiver sits behind a mutex so the repeating timer and
+    // `RunningApp::tick` share one drain.
+    let (ui_flush_tx, ui_flush_rx) = std::sync::mpsc::channel::<UiFlush>();
+    let flush_rx = Arc::new(Mutex::new(ui_flush_rx));
+
+    let pump_handle = handle.clone();
+    let pump_lag_tx = ui_flush_tx.clone(); // lag recovery posts through the same channel
+    let pump_initial_tx = ui_flush_tx.clone(); // the initial snapshot (below) posts through it
+    let pump_ui_flush = ui_flush_tx;
+    let pump = events::spawn_pump(
+        handle.subscribe(),
+        move || {
+            // `Lagged`: the receiver missed events — re-read `snapshot()`
+            // through the handle (PLAN §4.5) and post the re-read state.
+            let h = pump_handle.clone();
+            let tx = pump_lag_tx.clone();
+            h.snapshot(move |res| match res {
+                Ok(snap) => {
+                    let flush = events::snapshot_to_flush(snap);
+                    let _ = tx.send(flush);
+                }
+                Err(e) => tracing::error!("event pump: lag recovery snapshot failed: {e}"),
+            });
+        },
+        move |flush: UiFlush| {
+            if pump_ui_flush.send(flush).is_err() {
+                tracing::error!("event pump: the UI flush receiver is gone");
+            }
+        },
+    );
+    if let Err(e) = pump {
+        tracing::error!("raptor-lite: {e}");
+        eprintln!("raptor-lite: {e}");
+    }
+
+    // P5-A2-E: the pump subscribed AFTER the Core's startup had (partly)
+    // run — state booked before its first round (a startup-scan coin, a
+    // restored wallet's balance) never arrives as an event (the bus does
+    // not replay) and lag recovery fires only on `Lagged`. Post one
+    // initial snapshot through the same channel so the first UI tick
+    // starts from the current state, not from zero.
+    let init_handle = handle.clone();
+    let init_tx = pump_initial_tx;
+    init_handle.snapshot(move |res| match res {
+        Ok(snap) => {
+            let _ = init_tx.send(events::snapshot_to_flush(snap));
+        }
+        Err(e) => tracing::error!("event pump: initial snapshot failed: {e}"),
+    });
+
+    // The 200 ms UI-thread tick (the kit's `Theme.m-normal`): drain the
+    // pump's flushes into the VM (each `Warning` becomes a toast) and run
+    // one auto-lock tick (drain Core results + idle check). Under backends
+    // without an event loop the `start` below is a silent no-op — the test
+    // `RunningApp::tick` then drives the same body by hand.
+    let tick = slint::Timer::default();
+    {
+        let vm_tick = app_vm.clone();
+        let slot_tick = Arc::clone(&latest);
+        let rx_tick = Arc::clone(&flush_rx);
+        tick.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(200),
+            move || {
+                let mut rx = rx_tick.lock().unwrap_or_else(|p| p.into_inner());
+                tick_body(&slot_tick, &vm_tick, &mut rx);
+            },
+        );
+    }
+
+    // Note: a network switch (`CoreHandle::restart`) re-creates the `Core` —
+    // the pump then sits on the old bus; the screen layer respawns it with
+    // `handle.subscribe()` when it lands (P5-A1-2 onward).
+    // The close handler is `FnMut`, so the handle it stops is boxed in a
+    // slot it can take out (it fires at most once in practice).
+    let close_handle: Arc<Mutex<Option<CoreHandle>>> = Arc::new(Mutex::new(Some(handle.clone())));
+    app.window().on_close_requested(move || {
+        if let Some(h) = close_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            stop_with_watchdog(h);
+        }
+        CloseRequestResponse::HideWindow
+    });
+
+    if let Err(e) = app.show() {
+        return Err(format!("failed to show the window: {e}"));
+    }
+
+    Ok(RunningApp {
+        app,
+        app_vm,
+        handle,
+        latest,
+        flush_rx,
+        tick,
+        send_vms: (send_vm, review),
+    })
+}
+
+/// The tick body (shared by the repeating timer and [`RunningApp::tick`]):
+/// drain the pump's flushes into the VM (each `Warning` becomes a toast; the
+/// latest lands in the slot screen cards read), then run one auto-lock tick
+/// (drain Core results + idle check).
+fn tick_body(
+    latest: &Arc<Mutex<Option<UiFlush>>>,
+    app_vm: &Rc<Mutex<AppVm>>,
+    rx: &mut std::sync::mpsc::Receiver<UiFlush>,
+) {
+    while let Ok(flush) = rx.try_recv() {
+        *latest.lock().unwrap_or_else(|p| p.into_inner()) = Some(flush.clone());
+        let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        v.handle_flush(&flush);
+    }
+    let mut v = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+    v.on_auto_lock_tick();
+}
+
+/// Stop the handle on a watchdog thread: the close handler runs ON the UI
+/// thread, and PLAN §4.5 bounds the whole close to 5 s — past it, warn and
+/// let the process exit (the detached thread dies with it).
+fn stop_with_watchdog(handle: CoreHandle) {
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    let worker = std::thread::Builder::new()
+        .name("core-stop".into())
+        .spawn(move || {
+            handle.stop();
+            flag.store(true, Ordering::SeqCst);
+        });
+    let Ok(worker) = worker else {
+        eprintln!("raptor-lite: cannot spawn the shutdown thread; exiting without a clean stop");
+        return;
+    };
+    let started = Instant::now();
+    while !done.load(Ordering::SeqCst) {
+        if started.elapsed() >= SHUTDOWN_BOUND {
+            tracing::warn!(
+                "raptor-lite: shutdown exceeded {SHUTDOWN_BOUND:?}; exiting with a warning"
+            );
+            eprintln!("raptor-lite: shutdown exceeded 5 s; exiting with a warning");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if done.load(Ordering::SeqCst) {
+        let _ = worker.join();
+    }
+    // Past the bound: leave the thread running; the process exits within
+    // milliseconds (after the event loop returns) and the driver has
+    // already warned on its own 5 s join bounds.
+}

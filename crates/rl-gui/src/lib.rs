@@ -26,6 +26,10 @@ mod generated {
 }
 pub use generated::*;
 
+/// One bootstrap for the binary and the tests (Fable 030): driver, handle,
+/// app, view models, event pump, 200 ms tick and close handler behind one
+/// function (`bootstrap` → [`bootstrap::RunningApp`]).
+pub mod bootstrap;
 /// Clipboard abstraction (pattern 25): screens copy through this trait, tests use a fake.
 pub mod clipboard;
 /// `gui.toml` (PLAN §4.6): loaded in `main` before the driver starts.
