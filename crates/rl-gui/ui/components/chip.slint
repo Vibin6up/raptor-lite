@@ -1,0 +1,133 @@
+// Kit Chip (P5-FX-029, Fable 029): the single-choice row control — the fee
+// preset, currency, theme and IPFS pickers.
+//
+// The old rows showed "selected" by making the other KitButtons `disabled`,
+// and a disabled button takes no click or key — so only the selected chip
+// could be pressed and every row was stuck on its first value (fee on Normal,
+// currency on USD, theme on Light, IPFS on Ask first). Here selected is a
+// LOOK (accent fill), never disabled: an unselected chip is fully enabled,
+// clickable and focus-reachable.
+//
+// KitChip is one chip (Rectangle + Text + TouchArea, theme tokens only — the
+// KitButton composition without the FocusScope: the ROW is the tab stop, not
+// each chip). KitChipRow is the row: a FocusScope over a HorizontalLayout of
+// chips — one tab stop per row; the arrow keys move the selection (clamped —
+// the material TabWidget focus-scope pattern), Space/Return re-fire the
+// current selection. A real `disabled` stays available for "can't choose
+// this now" (the whole row goes inert: surface/muted chips, no click, no key).
+//
+// Accessibility: each chip's TouchArea exposes role button + the selection as
+// `accessible-checkable`/`accessible-checked` (1.18.1 has both — KitToggle
+// uses them for its switch state), and `accessible-enabled` follows `disabled`
+// only — never `selected`.
+
+import { Theme } from "../theme.slint";
+
+export component KitChip inherits Rectangle {
+    in property<string> text: "Chip";
+    in property<bool> selected: false;
+    in property<bool> disabled: false;
+    callback clicked;
+
+    // Test mirrors (PLAN §7: headless tests assert presentation through these).
+    out property<color> fill: root.background;
+    out property<color> label-color: label.color;
+
+    width: max(label.width + Theme.s8, Theme.s7);
+    height: Theme.s6;
+    border-radius: Theme.r-md;
+    // Selected = accent fill (the selection look); unselected = surface with
+    // the border outline; disabled = surface + muted (the KitButton disabled
+    // look — a real disabled stays a real disabled).
+    background: root.disabled ? Theme.surface
+        : (root.selected ? Theme.accent : Theme.surface);
+    border-color: (root.disabled || !root.selected) ? Theme.border : transparent;
+    border-width: Theme.s1 / 2;
+
+    label := Text {
+        accessible-role: none;
+        x: Theme.s4;
+        y: (root.height - self.height) / 2;
+        text: root.text;
+        color: root.disabled ? Theme.muted
+            : (root.selected ? Theme.on-accent : Theme.text);
+        font-size: Theme.t-body;
+        font-weight: 500;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-checkable: true;
+        accessible-checked: root.selected;
+        accessible-enabled: !root.disabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A single-choice row: one tab stop (the FocusScope root) for the whole row,
+// arrow keys move the selection, a chip click selects. `selected-index` is
+// one-way in — the screen's global (or view model) stays authoritative: the
+// row renders it and reports new choices through `changed(index)`, which the
+// screen applies before firing the global's callback.
+export component KitChipRow inherits FocusScope {
+    in property<[string]> options: ["One", "Two"];
+    in property<int> selected-index: 0;
+    // A real disabled for "can't choose this now": the whole row goes inert.
+    in property<bool> disabled: false;
+    in property<length> spacing: Theme.s3;
+    callback changed(index: int);
+
+    key-pressed(event) => {
+        if (root.disabled) {
+            return reject;
+        }
+        if (event.text == Key.LeftArrow) {
+            // Clamped (the material TabWidget focus-scope pattern) — the
+            // selection never wraps or leaves the row; a press at the edge
+            // is a no-op (no spurious re-fire).
+            if (root.selected-index > 0) {
+                root.changed(root.selected-index - 1);
+            }
+            return accept;
+        }
+        if (event.text == Key.RightArrow) {
+            if (root.selected-index < root.options.length - 1) {
+                root.changed(root.selected-index + 1);
+            }
+            return accept;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.changed(root.selected-index);
+            return accept;
+        }
+        return reject;
+    }
+
+    row := HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: root.spacing;
+        for opt[idx] in root.options : KitChip {
+            text: opt;
+            selected: root.selected-index == idx;
+            disabled: root.disabled;
+            clicked => {
+                root.changed(idx);
+            }
+        }
+    }
+
+    // A FocusScope has no intrinsic size — the row sizes to its content (the
+    // same natural-size semantics as the plain HorizontalLayouts it replaces;
+    // a layout that stretch-stretches the child overrides these, as before).
+    width: row.preferred-width;
+    height: row.preferred-height;
+}

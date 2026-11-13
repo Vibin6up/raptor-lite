@@ -1,0 +1,12 @@
+# P5-FX-029 Owns (card body globs).
+crates/rl-gui/ui/components/chip.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/settings.slint
+docs/slint-cookbook.md
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/ui_settings.rs
+.cards/P5-FX-029.owns
+RETRY-NOTES-p5-fx-chips.md
