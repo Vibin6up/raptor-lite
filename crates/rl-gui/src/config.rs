@@ -217,13 +217,34 @@ impl GuiConfig {
         Self::load(&dir)
     }
 
-    /// Persist every key to `<data_dir>/gui.toml` (P5-B3-1: the settings
-    /// screen's saves). Creates the data dir if needed; a missing file was
-    /// never an error on load, so the write replaces the whole file with
-    /// every key present (no partial-file merging).
+    /// Persist every key the settings screens own to `<data_dir>/gui.toml`
+    /// (P5-B3-1: the settings screen's saves; P5-FX-006). Creates the data
+    /// dir if needed.
+    ///
+    /// The write MERGES onto the existing file: it reads the file first and
+    /// keeps every key the GUI does not own — most importantly `connect` —
+    /// plus any key it does not recognise, then updates only the GUI-owned
+    /// keys. So a `connect` set outside the GUI (the regtest harness, a
+    /// hand-edited file) survives a theme pick, an explorer toggle or a
+    /// network save instead of being dropped, which would send the next
+    /// launch dialing seeds on mainnet or failing to start on regtest
+    /// (Fable 006). With no existing file it writes a fresh one.
+    ///
+    /// `socks5` is written only while set; clearing it removes the key
+    /// (absence = no proxy, the default). A file that exists but is not
+    /// valid TOML is an error and is NOT overwritten. Comments in the file
+    /// are lost (the round-trip goes through a `toml` table).
     pub fn save(&self) -> Result<(), ConfigError> {
         std::fs::create_dir_all(&self.data_dir).map_err(|e| ConfigError::Io(e.to_string()))?;
-        let mut table = toml::map::Map::new();
+        let path = self.data_dir.join("gui.toml");
+        // Start from the existing table, if any, so `connect` and every key
+        // the GUI does not own survive the rewrite. A missing file means a
+        // fresh table; a malformed one errors before any write.
+        let mut table: toml::Table = match std::fs::read_to_string(&path) {
+            Ok(raw) => toml::from_str(&raw).map_err(|e| ConfigError::Parse(e.to_string()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+            Err(e) => return Err(ConfigError::Io(e.to_string())),
+        };
         table.insert(
             "network".into(),
             toml::Value::String(self.network.name().to_string()),
@@ -232,8 +253,15 @@ impl GuiConfig {
             "peer_limit".into(),
             toml::Value::Integer(self.peer_limit.into()),
         );
-        if let Some(s) = &self.socks5 {
-            table.insert("socks5".into(), toml::Value::String(s.clone()));
+        match &self.socks5 {
+            Some(s) => {
+                table.insert("socks5".into(), toml::Value::String(s.clone()));
+            }
+            // Cleared in the GUI → drop any stale key so absence means "no
+            // proxy" (the default), matching a freshly-written file.
+            None => {
+                table.remove("socks5");
+            }
         }
         let mut electrum = toml::map::Map::new();
         electrum.insert(
@@ -261,8 +289,7 @@ impl GuiConfig {
         );
         let raw = toml::to_string(&toml::Value::Table(table))
             .map_err(|e| ConfigError::Parse(e.to_string()))?;
-        std::fs::write(self.data_dir.join("gui.toml"), raw)
-            .map_err(|e| ConfigError::Io(e.to_string()))
+        std::fs::write(path, raw).map_err(|e| ConfigError::Io(e.to_string()))
     }
 
     /// The [`CoreConfig`] this file describes (`paranoid` stays off —

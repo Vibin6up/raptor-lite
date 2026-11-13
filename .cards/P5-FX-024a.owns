@@ -1,0 +1,5 @@
+# P5-FX-024a Owns (card body globs).
+crates/rl-core/src/asset_meta.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/asset_meta.rs
+.cards/P5-FX-024a.owns

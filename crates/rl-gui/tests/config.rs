@@ -176,3 +176,114 @@ fn data_dir_resolution_never_errors_on_a_real_host() {
     let resolved = rl_gui::config::resolve_data_dir().expect("resolves on a real host");
     assert!(!resolved.as_os_str().is_empty());
 }
+
+#[test]
+fn save_keeps_connect_and_unknown_keys() {
+    // Fable 006: a pre-existing file with a `connect` the GUI doesn't own, an
+    // unknown key, and every GUI field at a NON-default value. The GUI then
+    // changes its own fields and saves; `connect` and the unknown key must
+    // survive while the GUI fields take the new values.
+    let dir = temp_dir("save-preserve");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "network = \"regtest\"\n\
+         peer_limit = 16\n\
+         socks5 = \"socks5://127.0.0.1:7050\"\n\
+         electrum = { enabled = true, servers = [\"tcp://127.0.0.1:50001\"] }\n\
+         theme = \"system\"\n\
+         auto_lock_minutes = 25\n\
+         explorer_links = true\n\
+         connect = [\"127.0.0.1:19899\"]\n\
+         some_future_key = 42\n",
+    )
+    .expect("write gui.toml");
+
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    assert_eq!(
+        GuiConfig::load(&dir).expect("pre-save load"),
+        cfg_with(dir.clone())
+    );
+    // The GUI edits its own fields to new values (and clears socks5).
+    cfg.network = Chain::Mainnet;
+    cfg.peer_limit = 3;
+    cfg.socks5 = None;
+    cfg.electrum_enabled = false;
+    cfg.electrum_servers = Vec::new();
+    cfg.theme = Theme::Dark;
+    cfg.auto_lock_minutes = 45;
+    cfg.explorer_links = false;
+    cfg.save().expect("save onto the existing file");
+
+    let loaded = GuiConfig::load(&dir).expect("reload after save");
+    // connect and the GUI-owned fields both land where expected.
+    assert_eq!(loaded.connect, vec![("127.0.0.1".to_string(), 19899)]);
+    assert_eq!(loaded.network, Chain::Mainnet);
+    assert_eq!(loaded.peer_limit, 3);
+    assert!(loaded.socks5.is_none(), "cleared socks5 must not stick");
+    assert!(!loaded.electrum_enabled);
+    assert!(loaded.electrum_servers.is_empty());
+    assert_eq!(loaded.theme, Theme::Dark);
+    assert_eq!(loaded.auto_lock_minutes, 45);
+    assert!(!loaded.explorer_links);
+
+    // The unknown key is still literally present in the file (GuiConfig does
+    // not model it, so check the raw text).
+    let raw = std::fs::read_to_string(dir.join("gui.toml")).expect("read back");
+    assert!(
+        raw.contains("some_future_key = 42"),
+        "unknown key was dropped by save:\n{raw}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The non-default configuration the "save preserves" test starts from, so the
+/// pre-save state is asserted rather than assumed.
+fn cfg_with(dir: PathBuf) -> GuiConfig {
+    let mut c = GuiConfig::defaults(dir);
+    c.network = Chain::Regtest;
+    c.peer_limit = 16;
+    c.socks5 = Some("socks5://127.0.0.1:7050".to_string());
+    c.electrum_enabled = true;
+    c.electrum_servers = vec!["tcp://127.0.0.1:50001".to_string()];
+    c.theme = Theme::System;
+    c.auto_lock_minutes = 25;
+    c.explorer_links = true;
+    c.connect = vec![("127.0.0.1".to_string(), 19899)];
+    c
+}
+
+#[test]
+fn save_on_malformed_file_errors_and_leaves_it_untouched() {
+    // A file that exists but is not valid TOML: save must error and NOT
+    // overwrite it (the user wrote that file, so failing loudly beats
+    // silently dropping their connect).
+    let dir = temp_dir("save-malformed");
+    let original = "network = \n";
+    std::fs::write(dir.join("gui.toml"), original).expect("write gui.toml");
+
+    let cfg = GuiConfig::defaults(dir.clone());
+    cfg.save().expect_err("a malformed file must be an error");
+
+    let after = std::fs::read_to_string(dir.join("gui.toml")).expect("read back");
+    assert_eq!(
+        after, original,
+        "the malformed file must not be overwritten"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_with_no_file_writes_a_fresh_one() {
+    // No existing file → a fresh one with every GUI key, no connect.
+    let dir = temp_dir("save-fresh");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.theme = Theme::Dark;
+    cfg.save().expect("save with no file succeeds");
+
+    let loaded = GuiConfig::load(&dir).expect("reload the fresh file");
+    assert_eq!(loaded.theme, Theme::Dark);
+    assert_eq!(loaded.network, Chain::Mainnet);
+    assert_eq!(loaded.peer_limit, 8);
+    assert!(loaded.connect.is_empty(), "a fresh file has no connect");
+    let _ = std::fs::remove_dir_all(&dir);
+}

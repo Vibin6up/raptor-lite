@@ -394,8 +394,14 @@ async fn resolve_depth(
 ) -> Result<Resolution, AssetMetaError> {
     let txid = Hash256::from_display_hex(asset_id).map_err(|_| AssetMetaError::InvalidAssetId)?;
 
-    // Rung 1: the local cache.
-    if let Some(row) = cache_get(cache, asset_id)? {
+    // Rung 1: the local cache — a `Verified` row answers (Fable 024).
+    // A `raw` or `unverified` row does NOT: it falls through to the
+    // network rungs so a later retry can prove the asset; the
+    // rank-monotone upsert then keeps the stronger row, and a verified
+    // row is never downgraded.
+    if let Some(row) = cache_get(cache, asset_id)?
+        && row.source == MetaSource::Verified
+    {
         return Ok(Resolution {
             meta: row,
             from_cache: true,
