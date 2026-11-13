@@ -1,0 +1,4 @@
+# P5-FX-T5 — rl-gui events: the coalescer interval test no longer depends on
+# wall-clock timing (flaky under load). Clock seam (flush_at) + its unit tests.
+crates/rl-gui/src/events.rs
+.cards/P5-FX-T5.*
