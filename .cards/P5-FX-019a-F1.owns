@@ -1,0 +1,3 @@
+# P5-FX-019a-F1 Owns (card body globs) — the watch-growth live test respects the 20-unused limit
+crates/rl-cli/tests/follow_regtest.rs
+.cards/P5-FX-019a-F1.*
