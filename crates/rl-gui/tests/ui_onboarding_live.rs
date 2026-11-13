@@ -650,7 +650,7 @@ fn phase_create(handle: &CoreHandle) -> Vec<String> {
         .expect("the Verify button")
         .mock_single_click(PointerEventButton::Left);
     pump_until(&vm, &pump, Duration::from_secs(60), |v| {
-        v.route() == Screen::Home
+        v.route() == Screen::OnboardingServices
     });
 
     // The wallet now lives in the phase's data dir; the coin is funded and
@@ -665,6 +665,20 @@ fn phase_create(handle: &CoreHandle) -> Vec<String> {
 fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
     let (app, vm) = fresh_app(handle, Screen::OnboardingRestore);
     let pump = Pumped::start(handle);
+
+    // The "Restore wallet" button sits below the Flickable's fold in the
+    // default minimum-size test window, where the testing backend reports
+    // it as clipped; give the window room for the whole form so every
+    // element in the flow stays reachable without scrolling (phase_import
+    // resizes the same way).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..8 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    }
 
     fill_id_fields(&app, "live-restore");
     // Core's default mnemonic is 24 words (`CMnemonic::Generate(256)` — spec
@@ -692,10 +706,11 @@ fn phase_restore(handle: &CoreHandle, words: Vec<String>) {
         .expect("the Restore button")
         .mock_single_click(PointerEventButton::Left);
 
-    // Restored → the route goes Home. The SAME balance as phase 1 is
-    // watched on Home after the app-restart in the test body.
+    // Restored → the route goes to the services screen (P5-FX-002a item 5).
+    // The SAME balance as phase 1 is watched on Home after the app-restart
+    // in the test body.
     pump_until(&vm, &pump, Duration::from_secs(120), |v| {
-        v.route() == Screen::Home
+        v.route() == Screen::OnboardingServices
     });
 }
 

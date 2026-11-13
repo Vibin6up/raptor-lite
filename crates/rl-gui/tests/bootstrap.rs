@@ -118,12 +118,13 @@ fn bootstrap_lifecycle_and_lock_first_route() {
     cfg.connect = vec![("127.0.0.1".to_string(), dead_port())];
 
     // ── 1. Today's first route on a FRESH dir: no wallet, so the app starts
-    //    on onboarding (P5-FX-001: the route is the wallet's state read from
+    //    on the welcome screen (P5-FX-002a item 1 — before it went straight
+    //    to Create; P5-FX-001: the route is the wallet's state read from
     //    the runtime slot).
     let running = bootstrap(&cfg).expect("bootstrap runs the real wiring");
     {
         let vm = running.app_vm.lock().expect("vm lock");
-        assert_eq!(vm.route(), Screen::OnboardingCreate);
+        assert_eq!(vm.route(), Screen::OnboardingWelcome);
     }
 
     // ── 2. The handle answers `snapshot` through the door (the ledger-read
@@ -161,10 +162,11 @@ fn bootstrap_lifecycle_and_lock_first_route() {
         running.latest.lock().expect("latest lock").is_some(),
         "the initial snapshot never reached the latest slot"
     );
-    // The VM saw it too (without a wallet the route stays on onboarding).
+    // The VM saw it too (without a wallet the route stays on the welcome
+    // screen).
     {
         let vm = running.app_vm.lock().expect("vm lock");
-        assert_eq!(vm.route(), Screen::OnboardingCreate);
+        assert_eq!(vm.route(), Screen::OnboardingWelcome);
     }
 
     // ── 4. Create a wallet on the data dir THROUGH THE REAL DOOR (the Core
@@ -647,13 +649,15 @@ fn bootstrap_live_home_rows_and_price_off() {
     cfg.network = Chain::Regtest;
     cfg.connect = ports;
 
-    // ── App #1: a FRESH data dir with a live peer. Onboarding route; the
-    //    no-wallet Core syncs the short regtest chain — warming the env
+    // ── App #1: a FRESH data dir with a live peer. Onboarding route — the
+    //    wallet-less app opens on WELCOME (P5-FX-002a item 1; the flow is
+    //    driven through the Core API below, not the GUI choices) — the
+    //    no-wallet Core syncs the short regtest chain, warming the env
     //    before the wallet's scan runs (a cold env stalls scans, P5-A2-E).
     let running = bootstrap(&cfg).expect("bootstrap runs the real wiring");
     {
         let vm = running.app_vm.lock().expect("vm lock");
-        assert_eq!(vm.route(), Screen::OnboardingCreate);
+        assert_eq!(vm.route(), Screen::OnboardingWelcome);
     }
     pump_until_deadline(
         &running,

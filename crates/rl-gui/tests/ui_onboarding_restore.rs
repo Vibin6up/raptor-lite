@@ -20,7 +20,8 @@
 //!                              (the vault work may have finished in Core)
 //!                              is dropped by the in-flight guard
 //!   (g) the Fast success    → the Core restarts with Electrum on + the
-//!                              servers, the restore lands, route goes Home
+//!                              servers, the restore lands, route goes to
+//!                              the services screen (P5-FX-002a item 5)
 //!
 //! (f) runs BEFORE (g): v0 holds one wallet per data dir, and (f)'s
 //! Core-side vault work creates the first one — so the base config the
@@ -367,7 +368,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     //    cancel IMMEDIATELY. The scan stops through the driver's stop flag
     //    (P5-A0-3), the form comes back with everything typed kept, and the
     //    stale result — the vault work may have finished in Core — is
-    //    dropped by the in-flight guard: the route never reaches Home.
+    //    dropped by the in-flight guard: the route never reaches services.
     let private = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
         .next()
         .expect("the Private row");
@@ -431,7 +432,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingRestore.discriminant(),
-        "cancel does not route Home"
+        "cancel does not route services"
     );
 
     // The Core may have finished the vault work meanwhile (Cancel stops the
@@ -459,7 +460,7 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingRestore.discriminant(),
-        "the stale result never routed Home"
+        "the stale result never routed services"
     );
 
     // 9. (g) The Fast success: the Core restarts (Electrum on + the servers)
@@ -487,8 +488,8 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     }
     assert_eq!(
         app.get_route_mirror(),
-        Screen::Home.discriminant(),
-        "the restore lands on Home"
+        Screen::OnboardingServices.discriminant(),
+        "the restore lands on the services screen (P5-FX-002a item 5)"
     );
     assert!(
         dir2.join("regtest")

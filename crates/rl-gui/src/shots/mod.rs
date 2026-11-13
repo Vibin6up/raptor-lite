@@ -28,6 +28,7 @@ pub mod onboarding_create;
 pub mod onboarding_import;
 pub mod onboarding_restore;
 pub mod onboarding_services;
+pub mod onboarding_welcome; // P5-FX-002a
 pub mod receive;
 pub mod send;
 pub mod send_review;
@@ -79,6 +80,10 @@ pub const SCREENS: &[Shot] = &[
     Shot {
         name: "lock",
         render: lock::render,
+    },
+    Shot {
+        name: "onboarding-welcome", // P5-FX-002a
+        render: onboarding_welcome::render,
     },
     Shot {
         name: "onboarding-create",

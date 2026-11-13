@@ -1,0 +1,24 @@
+# P5-FX-002a Owns (card body globs)
+crates/rl-gui/ui/components/nav-rail.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/bootstrap.rs
+docs/slint-cookbook.md
+crates/rl-gui/tests/ui_nav.rs
+crates/rl-gui/src/shots/onboarding_welcome.rs
+crates/rl-gui/src/shots/mod.rs
+# Re-targeted existing assertions (P3-H5 precedent): bootstrap now opens a
+# wallet-less app on the WELCOME screen (item 1), and create/restore end on
+# the SERVICES screen (item 5) — four assertions move Home→Services/WelcomE.
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-gui/tests/ui_onboarding_create.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
+RETRY-NOTES-p5-fx-nav.md
+.cards/P5-FX-002a.*
