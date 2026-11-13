@@ -160,6 +160,21 @@ fn endpoint_parses() {
     );
     assert!(Endpoint::parse_socks5_url("http://127.0.0.1:9050").is_err());
     assert!(Endpoint::parse_socks5_url("socks5://127.0.0.1").is_err());
+
+    // P5-FX-005 (Michael's D4): socks5h:// is an alias of socks5:// —
+    // both mean the proxy resolves names.
+    let alias = Endpoint::parse_socks5_url("socks5h://127.0.0.1:9050").expect("D4 alias");
+    assert_eq!(
+        alias,
+        ProxyAddr {
+            host: "127.0.0.1".into(),
+            port: 9050
+        }
+    );
+    assert!(
+        Endpoint::parse_socks5_url("socks5h://127.0.0.1").is_err(),
+        "alias still needs a port"
+    );
 }
 
 #[test]

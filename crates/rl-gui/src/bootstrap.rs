@@ -88,6 +88,59 @@ impl RunningApp {
     }
 }
 
+/// What the user chose in the start-failure window (Fable 005 item 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartFailureAction {
+    /// "Reset network settings": `gui.toml` was written WITHOUT socks5 /
+    /// Electrum — start again.
+    Reset,
+    /// "Quit": the process exits.
+    Quit,
+}
+
+/// Strip the network options from `cfg` (Fable 005 item 4 — the
+/// start-failure window's "Reset network settings" button): no proxy, no
+/// Electrum. The direct connection the reset falls back to is an EXPLICIT
+/// user action — the app never connects direct silently (fail-closed,
+/// P4F-12).
+pub fn reset_network_settings(cfg: &mut GuiConfig) {
+    cfg.socks5 = None;
+    cfg.electrum_enabled = false;
+    cfg.electrum_servers.clear();
+}
+
+/// Show the start-failure window (Fable 005 item 4) and run the event loop
+/// until the user picks a button. A start failure (a bad proxy or Electrum
+/// endpoint) must not exit the app with no window: the window shows the
+/// error and the `gui.toml` path, and offers "Reset network settings"
+/// (the caller writes `gui.toml` without socks5/electrum and starts again)
+/// and "Quit".
+pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailureAction, String> {
+    let win = crate::StartError::new().map_err(|e| format!("slint: {e}"))?;
+    win.set_message(message.into());
+    win.set_config_path(
+        cfg.data_dir
+            .join("gui.toml")
+            .to_string_lossy()
+            .into_owned()
+            .into(),
+    );
+    let choice = Arc::new(Mutex::new(StartFailureAction::Quit));
+    {
+        let c = Arc::clone(&choice);
+        win.on_reset(move || {
+            *c.lock().unwrap_or_else(|p| p.into_inner()) = StartFailureAction::Reset;
+            let _ = slint::quit_event_loop();
+        });
+    }
+    win.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+    win.show().map_err(|e| format!("slint: {e}"))?;
+    slint::run_event_loop().map_err(|e| format!("event loop: {e}"))?;
+    Ok(*choice.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
 /// The one bootstrap (Fable 030): everything `main.rs::run()` used to do by
 /// hand after `GuiConfig::load_default()`, behind one function the tests
 /// share. See the module docs for the split.
@@ -119,6 +172,9 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
     driver.spawn_pump(Duration::from_secs(5));
 
     let handle = CoreHandle::new(core, driver).map_err(|e| format!("core handle: {e}"))?;
+    // P5-FX-005 (Fable 005 item 1): the fallback config a FAILED restart
+    // (after the teardown) restarts on — what this Core was started with.
+    handle.note_config(base_core_cfg.clone());
 
     let app = Rc::new(App::new().map_err(|e| format!("slint: {e}"))?);
     app.global::<crate::Theme>()
