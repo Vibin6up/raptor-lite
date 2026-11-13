@@ -116,6 +116,11 @@ const SCAN_GROWTH_MAX_PASSES: u64 = 8;
 /// 120 s is the gen_checkpoints bound and is never used on this path.
 const ELECTRUM_FAST_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The pacer key of the steady finality retry (P5-FX-017c-F1): the
+/// outage backs off on the driver's shared pacer under this phase key,
+/// alongside the startup's `headers`/`scanning` keys.
+const FINALITY_PACER_KEY: &str = "finality";
+
 /// P4F-6 (finding 012): one overall deadline for the whole Electrum
 /// exchange — the tip check plus every history burst of every server
 /// tried must finish within 60 s (twice PLAN §2.3's 30 s target for the
@@ -706,16 +711,29 @@ pub struct SpvRuntime {
     cl_live: bool,
     /// P5-FX-017b (Fable 017 D2): the best-effort finality chain (SML →
     /// sporks → ChainLock) failed — at startup or a steady round — and
-    /// its retry runs each steady round until it recovers (P5-FX-017c
-    /// adds the backoff). While down: `cl_live` is false, the ChainLock
-    /// height is unknown, and `Locked` events are ignored (an
-    /// unverifiable lock isn't a lock — the row stays Pending or counts
-    /// confirmations); Final comes from proof-of-work depth alone.
+    /// its retry runs each steady round until it recovers, backed off by
+    /// the driver's shared pacer (P5-FX-017c-F1: the `"finality"` phase
+    /// key, 5 s doubling to a 2 min ceiling). While down: `cl_live` is
+    /// false, the ChainLock height is unknown, and `Locked` events are
+    /// ignored (an unverifiable lock isn't a lock — the row stays
+    /// Pending or counts confirmations); Final comes from proof-of-work
+    /// depth alone.
     finality_down: bool,
     /// One `FinalityUnavailable` warning per outage, not per retry: set
     /// at the first failed phase, cleared when the chain recovers (a
     /// later failure warns again).
     finality_warned: bool,
+    /// The last failing finality phase and its user-safe error
+    /// (P5-FX-017c-F1, for the steady retry's `SyncProgress` report;
+    /// cleared on recovery).
+    finality_fail: Option<(&'static str, String)>,
+    /// The driver's shared pacing — pacer + clock (P5-FX-017c-F1): the
+    /// steady finality retry runs on the same pacer as the startup loop
+    /// (the `"finality"` phase key), reports the outage in
+    /// `SyncProgress`, and is reset by [`Self::finality_recovered`].
+    /// `None` on standalone runtimes (tests, driver-less `Core`s): the
+    /// retry keeps the legacy every-round shape and never reports.
+    pacing: Option<crate::driver::Pacing>,
     /// The current watch set (grows with the wallet, spec 13 + §5.8).
     watch: WatchSet,
     /// Own unmined txs (rebroadcast registry + 48 h drop).
@@ -868,6 +886,8 @@ impl SpvRuntime {
             cl_live: false,
             finality_down: false,
             finality_warned: false,
+            finality_fail: None,
+            pacing: None,
             watch: WatchSet::default(),
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
@@ -896,6 +916,16 @@ impl SpvRuntime {
     /// they keep emitting through the plain sender from [`Self::new`].
     pub fn with_bus(mut self, bus: Arc<EventBus>) -> Self {
         self.bus = Some(bus);
+        self
+    }
+
+    /// Attach the driver's shared pacing (P5-FX-017c-F1): `ensure_spv`
+    /// hands the registered [`crate::driver::Pacing`] to the runtime it
+    /// builds; standalone runtimes (tests) stay `None` — their finality
+    /// retry then runs every round, as before.
+    #[must_use]
+    pub(crate) fn with_finality_pacing(mut self, pacing: Option<crate::driver::Pacing>) -> Self {
+        self.pacing = pacing;
         self
     }
 
@@ -1039,10 +1069,11 @@ impl SpvRuntime {
     /// finality chain — SML → sporks → ChainLock — runs after headers and
     /// a failure does NOT stop the required chain (Fable 017 D2,
     /// P5-FX-017b): it skips straight to the scan, warns once with
-    /// `FinalityUnavailable`, and the steady round retries it (P5-FX-017c
-    /// adds the backoff). While it is down, `cl_live` is false, the
-    /// ChainLock height is unknown, and `Locked` events are ignored —
-    /// Final comes from proof-of-work depth alone.
+    /// `FinalityUnavailable`, and the steady round retries it, backed
+    /// off by the driver's shared pacer (P5-FX-017c-F1). While it is
+    /// down, `cl_live` is false, the ChainLock height is unknown, and
+    /// `Locked` events are ignored — Final comes from proof-of-work
+    /// depth alone.
     ///
     /// Resumable: a failing REQUIRED phase is remembered and the next
     /// call retries from there (the caller loops until `Ok`).
@@ -1131,7 +1162,8 @@ impl SpvRuntime {
                     // P5-FX-017b (Fable 017 D2): best effort — a failure
                     // skips the rest of the finality chain and goes
                     // straight to the scan; the steady round retries the
-                    // chain (P5-FX-017c adds the backoff).
+                    // chain, backed off by the driver's shared pacer
+                    // (P5-FX-017c-F1).
                     match self.side.sml(self.tip.height) {
                         Ok(h) => {
                             self.sml_last = h;
@@ -1432,6 +1464,10 @@ impl SpvRuntime {
     /// the steady round's retry, and the warning is emitted exactly
     /// once per outage — never again until the chain recovers.
     fn finality_failed(&mut self, phase: &'static str, err: &SpvError) {
+        // P5-FX-017c-F1: remember the failing phase and its user-safe
+        // error for the steady retry's `SyncProgress` report (rule 8:
+        // the same text the warning carries).
+        self.finality_fail = Some((phase, err.to_string()));
         self.finality_down = true;
         if !self.finality_warned {
             self.finality_warned = true;
@@ -1448,6 +1484,18 @@ impl SpvRuntime {
     /// startup Chainlock phase does the same), the tip is republished,
     /// and the outage clears so a later failure warns again.
     fn finality_recovered(&mut self, cl: ClPhase) -> Result<(), CoreError> {
+        // P5-FX-017c-F1: the chain recovered — reset the pacer's
+        // "finality" backoff (a later outage starts at the 5 s base
+        // again) and clear the retry report.
+        if let Some(pacing) = &self.pacing {
+            pacing
+                .pacer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset(FINALITY_PACER_KEY);
+            crate::driver::set_retry_report(None, None);
+        }
+        self.finality_fail = None;
         self.finality_down = false;
         self.finality_warned = false;
         self.tip.chainlocked_height = cl.chainlocked_height;
@@ -1470,7 +1518,12 @@ impl SpvRuntime {
     /// down. A failed retry stays silent (the outage already warned); a
     /// full success recovers the pin. Only a ledger error on the
     /// recovery path propagates — a phase failure never fails the round.
-    /// P5-FX-017c adds the backoff on top of this retry.
+    /// P5-FX-017c-F1: the pump runs this retry only when the driver's
+    /// shared pacer says the `"finality"` phase is due; a failed retry
+    /// records its backoff gap (5 s doubling to a 2 min ceiling, the
+    /// startup's jitter) and reports the failing phase and the next
+    /// retry in `SyncProgress`; [`Self::finality_recovered`] resets the
+    /// pacer and clears the report.
     fn retry_finality(&mut self) -> Result<(), CoreError> {
         let tip = self.tip.height;
         let cl = match self.side.sml(tip) {
@@ -1480,12 +1533,14 @@ impl SpvRuntime {
                     Ok(()) => self.side.chainlock(tip),
                     Err(e) => {
                         self.finality_failed("sporks", &e);
+                        self.report_finality_backoff();
                         return Ok(());
                     }
                 }
             }
             Err(e) => {
                 self.finality_failed("sml", &e);
+                self.report_finality_backoff();
                 return Ok(());
             }
         };
@@ -1493,9 +1548,36 @@ impl SpvRuntime {
             Ok(cl) => self.finality_recovered(cl),
             Err(e) => {
                 self.finality_failed("chainlock", &e);
+                self.report_finality_backoff();
                 Ok(())
             }
         }
+    }
+
+    /// P5-FX-017c-F1: a steady finality retry failed — record the next
+    /// backoff gap on the driver's shared pacer (the `"finality"` key:
+    /// 5 s doubling to a 2 min ceiling, the startup's jitter) and
+    /// publish the failing phase and its user-safe error plus the next
+    /// retry in `SyncProgress`. Standalone runtimes (no pacing) keep
+    /// the legacy silent retry.
+    fn report_finality_backoff(&mut self) {
+        let Some(pacing) = &self.pacing else {
+            return;
+        };
+        let now = pacing.clock.now();
+        let gap = pacing
+            .pacer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_gap(FINALITY_PACER_KEY, now);
+        let (phase, msg) = match self.finality_fail.take() {
+            Some(f) => f,
+            None => ("finality", String::new()),
+        };
+        crate::driver::set_retry_report(
+            Some(format!("finality ({phase}): {msg}")),
+            Some(gap.as_secs()),
+        );
     }
 
     /// PLAN §5.4 scan start (P3-B4-7). Priority:
@@ -2729,8 +2811,24 @@ impl SpvRuntime {
         // delivers here is honoured against the resumed ChainLock state.
         // A failed retry is silent (the outage warned once); only a ledger
         // error on the recovery path fails the round.
+        // P5-FX-017c-F1: the retry runs only when the driver's shared
+        // pacer says the "finality" phase is due — a finality outage no
+        // longer burns an SML fetch (with new connections) every pump
+        // round; it backs off 5 s → 2 min like a failing startup phase
+        // and reports through `SyncProgress`. Standalone runtimes (no
+        // pacing) keep the legacy every-round retry.
         if self.finality_down {
-            self.retry_finality()?;
+            let due = match &self.pacing {
+                Some(p) => p
+                    .pacer
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .due(FINALITY_PACER_KEY, p.clock.now()),
+                None => true,
+            };
+            if due {
+                self.retry_finality()?;
+            }
         }
         let prev_tip = self.tip.height;
         // P4F-13 (Fable F017): the round's scan floor, captured BEFORE
@@ -4043,6 +4141,11 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
             ledger,
         )
         .with_bus(rt.events.clone())
+        // P5-FX-017c-F1: the driver's shared pacing (pacer + clock) —
+        // the steady finality retry backs off on the same pacer as the
+        // startup loop. Absent (a `Core` without a driver): the legacy
+        // every-round retry.
+        .with_finality_pacing(crate::driver::pacing())
         // Scan start / resume settings (P3-B4-7): the wallet's settings
         // table plus the stored headers for birthday resolution — the
         // same chain dir `wire_live_side` computes.

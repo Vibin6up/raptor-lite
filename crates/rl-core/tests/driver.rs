@@ -61,6 +61,13 @@ struct FakeSide {
     release: Arc<AtomicBool>,
     headers_calls: Arc<Mutex<Vec<Instant>>>,
     pump_calls: Arc<Mutex<Vec<Instant>>>,
+    /// Remaining scripted `sml` failures (P5-FX-017c-F1): `sml` fails
+    /// its next `n` calls, then succeeds — a steady finality outage the
+    /// test ends on command.
+    sml_fail: Arc<Mutex<u32>>,
+    /// Every `sml` call (the gate check: skipped rounds must not call
+    /// it).
+    sml_calls: Arc<AtomicU32>,
 }
 
 impl FakeSide {
@@ -75,7 +82,23 @@ impl FakeSide {
             release: Arc::new(AtomicBool::new(false)),
             headers_calls: Arc::new(Mutex::new(Vec::new())),
             pump_calls: Arc::new(Mutex::new(Vec::new())),
+            sml_fail: Arc::new(Mutex::new(0)),
+            sml_calls: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    /// A steady finality outage (P5-FX-017c-F1): `sml` fails its next
+    /// `n` calls (the startup call included), then succeeds.
+    #[must_use]
+    fn with_sml_fail(self, n: u32) -> Self {
+        *self.sml_fail.lock().unwrap() = n;
+        self
+    }
+
+    /// (Re)set the scripted `sml` failure count — end (0) or start
+    /// (non-zero) the outage.
+    fn set_sml_fail(&self, n: u32) {
+        *self.sml_fail.lock().unwrap() = n;
     }
 
     /// The slow-scan shape: `headers` succeeds at once, `scan` spins
@@ -133,6 +156,25 @@ impl SpvSide for FakeSide {
     }
 
     fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        let failed = {
+            let mut g = self.sml_fail.lock().unwrap();
+            if *g > 0 {
+                *g -= 1;
+                true
+            } else {
+                false
+            }
+        };
+        // Count the COMPLETED call (the failure's retry report is
+        // written right after this return, so a completed count marks a
+        // stable report window).
+        self.sml_calls.fetch_add(1, Ordering::SeqCst);
+        if failed {
+            return Err(SpvError::Phase {
+                phase: "sml",
+                message: "scripted failure".into(),
+            });
+        }
         Ok(tip - 8)
     }
 
@@ -402,6 +444,13 @@ impl ScriptedClock {
     /// The gaps the driver asked for so far.
     fn recorded(&self) -> Vec<Duration> {
         self.gaps.lock().unwrap().clone()
+    }
+
+    /// Advance the scripted wall clock (the computer slept and woke):
+    /// the pacer's 3×-expected-gap jump check fires on the next
+    /// due/retry check.
+    fn jump(&self, d: Duration) {
+        *self.now.lock().unwrap() += d;
     }
 }
 
@@ -895,4 +944,202 @@ fn load_address_book_without_chain_store_is_empty() {
         "no chain store → empty book"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-017c-F1: the steady round's finality retry backs off too.
+
+/// The steady finality tests' pump cadence (7 s: it never coincides
+/// with a jittered backoff gap — the bands are 4–6, 8–12, … s).
+const CADENCE: Duration = Duration::from_secs(7);
+
+/// Whether `secs` (whole seconds, as reported in `SyncProgress`) lies
+/// within ±20 % of the `base` seconds (the card's jitter band).
+fn in_band_secs(secs: u64, base: u64) -> bool {
+    let s = secs as f64;
+    (s >= base as f64 * 0.8) && (s <= base as f64 * 1.2)
+}
+
+/// Poll the snapshot until `ok` holds (≤ `deadline` real time).
+fn wait_snapshot(
+    core: &rl_core::api::Core,
+    what: &str,
+    deadline: Duration,
+    ok: impl Fn(&rl_core::api::Snapshot) -> bool,
+) {
+    let t0 = Instant::now();
+    loop {
+        let snap = core.snapshot();
+        if ok(&snap) {
+            return;
+        }
+        assert!(
+            t0.elapsed() < deadline,
+            "{what}: still false after {deadline:?}: {snap:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Wait (≤ 120 s real time) until `side` has completed at least `n`
+/// `sml` calls AND `SyncProgress.next_retry_secs` lies within ±20 % of
+/// the `base` seconds — the report of THAT call's failure (a stale
+/// report from an earlier call falls outside the band, so the wait
+/// lands on the right one).
+fn wait_report(side: &FakeSide, core: &rl_core::api::Core, n: u32, base: u64, what: &str) {
+    let t0 = Instant::now();
+    loop {
+        let calls = side.sml_calls.load(Ordering::SeqCst);
+        if calls >= n {
+            let snap = core.snapshot();
+            if snap
+                .sync
+                .next_retry_secs
+                .is_some_and(|nr| in_band_secs(nr, base))
+            {
+                return;
+            }
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(120),
+            "{what}: still no {base} s report after 120 s ({calls} sml calls)"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `sml` always fails in steady state: the gaps between finality
+/// retries grow 5, 10, 20, 40, 80, 120, 120 s (within jitter), the
+/// skipped rounds never call `sml`, and `SyncProgress` reports the
+/// failing finality phase and the next retry; recovery resets the gap
+/// and clears the report.
+#[test]
+fn steady_finality_retry_backs_off_and_reports() {
+    let dir = data_dir();
+    // speedup 7 → the pump's 7 s cadence is a 1 s REAL sleep: the retry
+    // reports (one per round) are spaced ~1 s apart in real time, so
+    // the test reads each one before the next overwrites it.
+    let scripted = Arc::new(ScriptedClock::new(7, None));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    // headers succeed at once; sml fails 1000 calls (the startup call
+    // plus every steady retry) — a finality outage until the test ends
+    // it.
+    let side = FakeSide::new(0, Duration::ZERO).with_sml_fail(1000);
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+    driver.spawn_pump(CADENCE);
+
+    // The outage: each failing steady retry reports its next gap in
+    // SyncProgress — the gaps between finality retries grow 5, 10, 20,
+    // 40, 80, 120, 120. Call 1 is the startup failure (it warns but
+    // does not report); retries k = 1..=7 are calls 2..=8.
+    let bases = [5u64, 10, 20, 40, 80, 120, 120];
+    for (k, base) in (1u32..=7).zip(bases) {
+        wait_report(&side, &core, k + 1, base, &format!("the {}th retry gap", k));
+        let snap = core.snapshot();
+        assert!(
+            snap.sync
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("finality (sml)")),
+            "last_error names the failing finality phase: {:?}",
+            snap.sync.last_error
+        );
+    }
+    // The gate skips: the pump ran many rounds, but `sml` was called at
+    // startup plus once per DUE retry only — the outage's full SML fetch
+    // (with its new connections) no longer runs every round.
+    let rounds = scripted
+        .recorded()
+        .iter()
+        .filter(|g| **g == CADENCE)
+        .count();
+    let sml_calls = side.sml_calls.load(Ordering::SeqCst);
+    assert!(
+        rounds > sml_calls as usize,
+        "skipped rounds must not call sml (rounds {rounds}, sml calls {sml_calls})"
+    );
+
+    // Recovery: sml succeeds → the retry recovers the pin and clears
+    // the retry report (the pacer's "finality" backoff resets with it —
+    // a later outage would start at the 5 s base again; the reset
+    // itself is the pacer-level shape `a_success_resets_the_next_gap_to_base`
+    // pins).
+    side.set_sml_fail(0);
+    wait_snapshot(
+        &core,
+        "recovery clears the report",
+        Duration::from_secs(60),
+        |s| s.sync.last_error.is_none() && s.sync.next_retry_secs.is_none(),
+    );
+
+    let t0 = Instant::now();
+    driver.stop(core);
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "stop took {:?} (the 5 s bound holds mid backoff wait)",
+        t0.elapsed()
+    );
+}
+
+/// A wall-clock jump (the computer woke from sleep) resets the steady
+/// finality backoff to the 5 s base mid-outage — the jump check the
+/// startup backoff has (P5-FX-017c) applies to the "finality" key too.
+#[test]
+fn a_wall_clock_jump_resets_the_steady_finality_backoff() {
+    let dir = data_dir();
+    let scripted = Arc::new(ScriptedClock::new(7, None));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    let side = FakeSide::new(0, Duration::ZERO).with_sml_fail(u32::MAX);
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+    driver.spawn_pump(CADENCE);
+
+    // Three post-startup failures: gaps 5, 10, 20 (calls 2..=4).
+    wait_report(&side, &core, 2, 5, "the first retry gap");
+    wait_report(&side, &core, 3, 10, "the second retry gap");
+    wait_report(&side, &core, 4, 20, "the third retry gap");
+    // The machine slept through more than 3× the expected gap.
+    let last = core
+        .snapshot()
+        .sync
+        .next_retry_secs
+        .expect("the third gap is reported");
+    let before = side.sml_calls.load(Ordering::SeqCst);
+    scripted.jump(Duration::from_secs(last * 3 + 30));
+    // The next retry after the wake starts the backoff over (5 s base).
+    wait_report(&side, &core, before + 1, 5, "the post-jump gap");
+    let nr = core
+        .snapshot()
+        .sync
+        .next_retry_secs
+        .expect("the post-jump gap is reported");
+    assert!(
+        in_band_secs(nr, 5),
+        "the jump resets the backoff to the 5 s base: {nr}"
+    );
+
+    let t0 = Instant::now();
+    driver.stop(core);
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "stop took {:?} (the 5 s bound holds mid backoff wait)",
+        t0.elapsed()
+    );
 }

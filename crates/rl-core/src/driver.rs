@@ -213,6 +213,27 @@ impl RetryPacer {
         gap
     }
 
+    /// Whether a retry of `phase` is due at `now` (P5-FX-017c-F1: the
+    /// steady round's finality retry asks before it runs). A phase that
+    /// never failed is due at once; otherwise the wall-jump check first
+    /// — elapsed since the phase's last failure beyond 3× the expected
+    /// gap resets its counter (the machine woke, fresh context; such a
+    /// jump always covers the expected gap, so the retry is due) — then
+    /// the retry is due when the expected gap has elapsed.
+    pub fn due(&mut self, phase: &str, now: Instant) -> bool {
+        let Some(entry) = self.entries.get_mut(phase) else {
+            return true;
+        };
+        let Some(last) = entry.last_failure else {
+            return true;
+        };
+        let elapsed = now.checked_duration_since(last).unwrap_or(Duration::ZERO);
+        if elapsed > entry.expected * WALL_JUMP_FACTOR {
+            entry.failures = 0;
+        }
+        elapsed >= entry.expected
+    }
+
     /// A success of `phase`: its next failure sleeps the base 5 s.
     pub fn reset(&mut self, phase: &str) {
         if let Some(entry) = self.entries.get_mut(phase) {
@@ -229,6 +250,36 @@ impl RetryPacer {
             entry.last_failure = None;
         }
     }
+}
+
+/// The pacing the driver shares with the SPV runtime (P5-FX-017c-F1):
+/// the retry pacer and the driver's clock, as one pairing. The runtime's
+/// steady finality retry backs off on the SAME pacer as the startup loop
+/// (under the `"finality"` phase key) on the SAME clock, so a finality
+/// outage gets the same 5 s → 2 min backoff, jitter and wall-jump reset.
+/// [`LiveDriver::start_with_clock`] registers the driver's pairing;
+/// `ensure_spv` hands it to the runtime it builds (latest wins across a
+/// process's successive Cores — each runtime keeps its own copy; a
+/// standalone `Core` without a driver has none and its finality retry
+/// keeps the legacy every-round shape).
+#[derive(Clone)]
+pub(crate) struct Pacing {
+    pub(crate) pacer: Arc<Mutex<RetryPacer>>,
+    pub(crate) clock: Arc<dyn RetryClock>,
+}
+
+/// The registered pairing (see [`Pacing`]).
+static PACING: Mutex<Option<Pacing>> = Mutex::new(None);
+
+/// Register the driver's pairing (latest wins).
+pub(crate) fn register_pacing(pacing: Pacing) {
+    *PACING.lock().unwrap_or_else(|p| p.into_inner()) = Some(pacing);
+}
+
+/// The registered pairing, if any (standalone `Core`s without a driver
+/// have none — their finality retry keeps the legacy every-round shape).
+pub(crate) fn pacing() -> Option<Pacing> {
+    PACING.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// The address-book peers from the chain store's `peers` table (P4-T2
@@ -445,17 +496,22 @@ impl LiveDriver {
             set_broadcaster(Arc::new(RecordingBroadcaster::new(Arc::new(broadcaster))))?;
         }
         wire_live_side(endpoints)?;
-        Ok((
-            core,
-            LiveDriver {
-                connect,
-                stop: Arc::new(AtomicBool::new(false)),
-                clock,
-                pacer: Arc::new(Mutex::new(RetryPacer::new())),
-                startup: Mutex::new(None),
-                pump: Mutex::new(None),
-            },
-        ))
+        let driver = LiveDriver {
+            connect,
+            stop: Arc::new(AtomicBool::new(false)),
+            clock: Arc::clone(&clock),
+            pacer: Arc::new(Mutex::new(RetryPacer::new())),
+            startup: Mutex::new(None),
+            pump: Mutex::new(None),
+        };
+        // P5-FX-017c-F1: the runtime's steady finality retry runs on
+        // this driver's pacer and clock (`ensure_spv` picks the
+        // registration up when it builds the runtime).
+        register_pacing(Pacing {
+            pacer: Arc::clone(&driver.pacer),
+            clock: Arc::clone(&driver.clock),
+        });
+        Ok((core, driver))
     }
 
     /// Spawn the startup thread (PLAN §5.2): a plain named
@@ -743,8 +799,10 @@ fn failing_phase_name() -> &'static str {
 /// user-safe error — never secrets, rule 8) and `next_retry_secs` (the
 /// backoff gap), then emit `Event::Sync`; a later card shows them in the
 /// sync pill. With no live runtime there is nothing to publish to —
-/// skip silently (the driver thread only runs alongside one).
-fn set_retry_report(last_error: Option<String>, next_retry_secs: Option<u64>) {
+/// skip silently (the driver thread only runs alongside one). The
+/// steady finality retry reports its outage through the same seam
+/// (P5-FX-017c-F1).
+pub(crate) fn set_retry_report(last_error: Option<String>, next_retry_secs: Option<u64>) {
     let _ = crate::core::with_runtime(|rt| {
         let mut p = rt.events.snapshot().sync;
         p.last_error = last_error;
