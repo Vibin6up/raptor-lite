@@ -1,0 +1,5 @@
+# P5-FX-006 — rl-gui config: saving gui.toml keeps connect and the keys the
+# GUI doesn't own (Fable 006)
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/config.rs
+.cards/P5-FX-006.*
