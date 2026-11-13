@@ -30,8 +30,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // exercises its E2E-SKIP scan + down-in-every-outcome without the
         // whole workspace gate; an operator can re-run it too).
         Some("cli-e2e") => cli_e2e_step(),
+        // P5-FX-027: G1's `tests` step on its own — the gate_enforcement
+        // fixture drives it in a scratch workspace to pin that a skip marker
+        // landing after libtest's serial prefix (Fable 027: a println! marker
+        // under --test-threads=1 --nocapture) fails the gate, without running
+        // the whole workspace gate (no harness). An operator can re-run it too.
+        Some("ws-tests") => ws_tests_step(),
         other => Err(format!(
-            "gate: unknown target `{other:?}` (card | workspace | phase | cli-e2e)"
+            "gate: unknown target `{other:?}` (card | workspace | phase | cli-e2e | ws-tests)"
         )),
     }
 }
@@ -278,16 +284,73 @@ fn accept_card(root: &Path, card: &str) -> Result<(), String> {
 /// either way so a human reading the log sees it too.
 const E2E_SKIP_MARKER: &str = "E2E-SKIP:";
 
-/// Every `E2E-SKIP:` line in a captured test run, in order (P5-T1). Only
-/// lines that START with the marker count — a mention inside a longer line
-/// is not a skip.
+/// Every `E2E-SKIP:` skip in a captured test run, in order (P5-T1).
+///
+/// A line records a skip when the marker sits at the line start, or (Fable 027)
+/// right after libtest's serial prefix `test <name> ... `. With
+/// `--test-threads=1 --nocapture` libtest prints `test <name> ... ` *before*
+/// the test runs, so a `println!` marker lands on the test's own line
+/// (`test live_out ... E2E-SKIP: live_out: no harness`) — the old line-start
+/// scan missed it. A mention inside a longer line, or one carrying P5-I-F1's
+/// `[xtask child] ` echo prefix, is still not a skip.
 fn scan_e2e_skips(output: &str) -> Vec<String> {
-    output
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with(E2E_SKIP_MARKER))
-        .map(str::to_string)
-        .collect()
+    let mut found = Vec::new();
+    for line in output.lines() {
+        if let Some(marker) = skip_marker_in_line(line) {
+            found.push(marker.to_string());
+        }
+    }
+    found
+}
+
+/// The `E2E-SKIP: …` portion of `line` if the line records a skip, else
+/// `None` (Fable 027). Two positions count: the marker at the line start (the
+/// pre-Fable-027 shape), and the marker right after libtest's `test <name> ... `
+/// serial prefix (what a `println!` marker looks like under `--test-threads=1
+/// --nocapture`). A mention buried in a longer line, or one prefixed by
+/// P5-I-F1's `[xtask child] ` echo (a fixture gate run's output re-echoed into
+/// this suite's own `--nocapture` stream), is not a skip — G1's own scan must
+/// not trip on it.
+fn skip_marker_in_line(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if let Some(marker) = marker_after(line) {
+        return Some(marker);
+    }
+    if let Some(after) = strip_libtest_prefix(line) {
+        return marker_after(after);
+    }
+    None
+}
+
+/// `E2E-SKIP: …` sitting at the start of `s`, with or without a `<name>:`
+/// part (P5-FX-027-F1 drops Fable 027's `E2E-SKIP: \S+: ` requirement —
+/// rl-gui's live tests print `E2E-SKIP: regtest harness did not come up`, no
+/// name). Exactly the pre-Fable-027 rule, applied to whatever text the caller
+/// has positioned the marker at (the line start, or right after libtest's
+/// `test <name> ... ` prefix). Returns the marker substring (starting at
+/// `E2E-SKIP:`) or `None`.
+fn marker_after(s: &str) -> Option<&str> {
+    s.strip_prefix(E2E_SKIP_MARKER).map(|_| s)
+}
+
+/// The text after libtest's serial prefix `test <name> ... `, or `None` if
+/// `line` does not carry it. `<name>` is one run of non-whitespace (a test
+/// path — `::` and friends are all non-space); `...` is the three dots
+/// libtest prints before the test runs.
+fn strip_libtest_prefix(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("test ")?;
+    let mut end = 0usize;
+    for (i, c) in rest.char_indices() {
+        if c.is_whitespace() {
+            end = i;
+            break;
+        }
+        end = i + c.len_utf8();
+    }
+    if end == 0 {
+        return None;
+    }
+    rest[end..].strip_prefix(" ... ")
 }
 
 /// Tee one piped stream to the gate's own stdout/stderr while collecting it
@@ -326,22 +389,35 @@ fn cargo_test_result(mut child: Child, what: &str) -> Result<(), String> {
         (Some(a), Some(b)) => (a, b),
         _ => return Err(format!("{what}: missing piped streams")),
     };
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let buf_out = Arc::clone(&buf);
-    let t_out = thread::spawn(move || pump(so, buf_out, true));
-    let buf_err = Arc::clone(&buf);
-    let t_err = thread::spawn(move || pump(se, buf_err, false));
+    // P5-FX-027: two independent buffers, one per stream. The old code pumped
+    // both into ONE shared buffer, so stdout and stderr interleaved there — an
+    // `eprintln!` marker was caught only when its stderr chunk happened to
+    // start a line in the merged bytes. Kept separate, each stream's lines are
+    // intact, so a marker on stderr always starts a line and the scan sees it.
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let t_out = {
+        let b = Arc::clone(&out_buf);
+        thread::spawn(move || pump(so, b, true))
+    };
+    let t_err = {
+        let b = Arc::clone(&err_buf);
+        thread::spawn(move || pump(se, b, false))
+    };
     let status = child.wait().map_err(|e| format!("{what} wait: {e}"))?;
     let _ = t_out.join();
     let _ = t_err.join();
-    let text = match buf.lock() {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(_) => String::new(),
-    };
     if !status.success() {
         return Err(format!("{what} exited {status}"));
     }
-    let skipped = scan_e2e_skips(&text);
+    // Scan both buffers (stdout first, then stderr).
+    let mut skipped = Vec::new();
+    if let Ok(b) = out_buf.lock() {
+        skipped.extend(scan_e2e_skips(&String::from_utf8_lossy(&b)));
+    }
+    if let Ok(b) = err_buf.lock() {
+        skipped.extend(scan_e2e_skips(&String::from_utf8_lossy(&b)));
+    }
     if !skipped.is_empty() {
         return Err(format!(
             "{what}: {} live e2e test(s) skipped even with the harness up:\n{}",
@@ -513,6 +589,17 @@ fn cli_e2e_regtest(root: &Path) -> Result<(), String> {
 fn cli_e2e_step() -> Result<(), String> {
     let root = checks::repo_root_alias()?;
     step("rl-cli e2e (live harness)", || cli_e2e_regtest(&root))
+}
+
+/// P5-FX-027: run G1's `tests` step — the workspace-wide
+/// `cargo test --workspace -- --test-threads=1 --nocapture` (Fable 027's shape)
+/// — on its own. The gate_enforcement fixture drives it in a scratch workspace
+/// to pin that a skip marker landing right after libtest's serial prefix fails
+/// the gate, without running the whole workspace gate (and without a harness —
+/// the fixture's marker is a pure print, so no regtest env is needed).
+fn ws_tests_step() -> Result<(), String> {
+    let root = checks::repo_root_alias()?;
+    step("tests", || live_workspace_tests(&root))
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,5 +1230,54 @@ note: an E2E-SKIP: line would fail the gate
 test E2E-SKIP: odd but not a skip ... ok
 ";
         assert!(scan_e2e_skips(out).is_empty());
+    }
+
+    // P5-FX-027 (Fable 027): a println! marker under --test-threads=1
+    // --nocapture lands right after libtest's `test <name> ... ` serial prefix
+    // — the line-start scan must still catch it, and return just the marker.
+    #[test]
+    fn e2e_skip_scan_finds_a_marker_after_libtests_serial_prefix() {
+        let out = "\ntest live_out ... E2E-SKIP: live_out: no harness\ntest result: ok. 1 passed; 0 failed;\n";
+        assert_eq!(scan_e2e_skips(out), vec!["E2E-SKIP: live_out: no harness"]);
+    }
+
+    // P5-FX-027: an eprintln! marker (stderr, captured in its own buffer) is
+    // on its own line — a plain line-start marker, caught as before.
+    #[test]
+    fn e2e_skip_scan_finds_a_marker_on_its_own_line() {
+        let out =
+            "\ntest live_out ... ok\nE2E-SKIP: live_out: node0 does not answer\ntest result: ok.\n";
+        assert_eq!(
+            scan_e2e_skips(out),
+            vec!["E2E-SKIP: live_out: node0 does not answer"]
+        );
+    }
+
+    // P5-FX-027: the [xtask child] echo prefix (P5-I-F1) must never count as a
+    // skip — neither as a bare line nor trailing a serial prefix.
+    #[test]
+    fn e2e_skip_scan_ignores_xtask_child_echo_prefix() {
+        let out = "\n\
+[xtask child] E2E-SKIP: e2e_regtest_scenarios: no harness (fixture)\n\
+test e2e_ws_prefix ... [xtask child] E2E-SKIP: e2e_ws_prefix: no harness (fixture)\n";
+        assert!(scan_e2e_skips(out).is_empty());
+    }
+
+    // P5-FX-027-F1: a marker WITHOUT the <name>: part — rl-gui's live tests
+    // print `E2E-SKIP: regtest harness did not come up` — counts both at a
+    // line start and right after libtest's serial prefix.
+    #[test]
+    fn e2e_skip_scan_finds_a_marker_without_a_test_name() {
+        let out = "\
+E2E-SKIP: regtest harness did not come up
+test ui_send_live ... E2E-SKIP: regtest harness did not come up
+";
+        assert_eq!(
+            scan_e2e_skips(out),
+            vec![
+                "E2E-SKIP: regtest harness did not come up",
+                "E2E-SKIP: regtest harness did not come up"
+            ]
+        );
     }
 }

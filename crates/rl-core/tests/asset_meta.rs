@@ -8,8 +8,8 @@
 //! - a tampered proof falls through to `unverified` (explorer configured)
 //!   or `raw` (none configured) — nothing unproven is ever reported as
 //!   proven;
-//! - the cache (migration 4) survives a restart, and a cached row
-//!   short-circuits the ladder without a request;
+//! - the cache (migration 4) survives a restart, and a cached
+//!   `Verified` row short-circuits the ladder without a request;
 //! - writes are rank-monotone (`verified` > `unverified` > `raw`);
 //! - `Core::asset_meta_source` reads the cache for P4-B3-2's refusal;
 //! - P4F-5: the sync-side step (`SpvRuntime::resolve_held_assets`) takes an
@@ -17,16 +17,20 @@
 //!   send gate needs), derives the height from the first output's
 //!   `get_history` when none is supplied, stores sub-assets as `ROOT|sub`
 //!   (finding 008), and stays silent toward Electrum when it is off.
+//! - P5-FX-024 (Fable 024): a cached `raw`/`unverified` row no longer
+//!   answers at rung 1 — the next retry goes to the network rungs and
+//!   can upgrade the row; the sync-side failure warning is one plain
+//!   sentence per asset per session, never a `Debug` dump.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use rl_core::api::{Core, CoreConfig, CreateWallet, Event, SecretString};
+use rl_core::api::{Core, CoreConfig, CoreWarning, CreateWallet, Event, SecretString};
 use rl_core::asset_meta::{CachedMeta, Explorer, cache_get, cache_upsert, resolve};
 use rl_core::spv::{
     ClPhase, ElectrumConfig, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime,
@@ -107,6 +111,40 @@ async fn client_with(replies: Vec<String>) -> (ElectrumClient, mpsc::UnboundedRe
 async fn take_request(rx: &mut mpsc::UnboundedReceiver<String>) -> Value {
     let line = rx.recv().await.expect("request line");
     serde_json::from_str(&line).expect("request is valid JSON")
+}
+
+/// Like [`spawn_scripted`] but accepts many connections in parallel,
+/// each served the same reply script (the Fable-024 retry test talks
+/// to it once per retry; request forwarding is not needed there).
+async fn spawn_scripted_many(replies: Vec<String>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let replies = replies.clone();
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(stream);
+                for reply in &replies {
+                    let mut line = reply.clone();
+                    line.push('\n');
+                    if write_half.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = write_half.flush().await;
+                let mut reader = tokio::io::BufReader::new(read_half);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            });
+        }
+    });
+    addr
 }
 
 // ---------------------------------------------------------------------------
@@ -809,6 +847,52 @@ async fn cache_survives_restart_and_short_circuits() {
         .expect_err("a request was sent on a cache hit");
 }
 
+/// Fable 024: a cached `raw` row no longer short-circuits the ladder.
+/// The next retry reaches the network — a scripted Electrum that
+/// proves the asset gives a `Verified` row (upgrading the `raw` row in
+/// place), and the server actually got a request: the old rung 1 would
+/// have answered from the `raw` row and sent none.
+#[tokio::test]
+async fn cached_raw_row_reverifies_when_electrum_proves() {
+    let f = fixture(
+        "NODEX",
+        0,
+        true,
+        "QmWkhq4xH9FTbsHep79f61AVhJE6SNgQ2ovrhxCNxzq5BP",
+    );
+    let (db, _dir) = fresh_db("am-reraw");
+    // The residue of one failed lookup: a `raw` row in the cache.
+    cache_upsert(db.conn(), &CachedMeta::raw(&f.id_hex)).expect("seed raw");
+    let (mut client, mut rx) = client_with(replies_ok(&f)).await;
+    let res = resolve(
+        db.conn(),
+        Some(&mut client),
+        Some(&f.store),
+        &f.anchor,
+        None,
+        Some(f.height),
+        &f.id_hex,
+    )
+    .await
+    .expect("resolves");
+    assert!(!res.from_cache, "a raw row must not answer at rung 1");
+    assert_eq!(res.meta.source, MetaSource::Verified);
+    assert_eq!(res.meta.decimals, Some(0));
+    // The ladder really went to the network: rung 2's own get. (A
+    // rung-1 mutant that answered from the `raw` row would send none —
+    // the timeout turns that into a clean red.)
+    let req = tokio::time::timeout(Duration::from_secs(5), take_request(&mut rx))
+        .await
+        .expect("the server got a request: a raw row must not short-circuit");
+    assert_eq!(req["method"], "blockchain.transaction.get");
+    // The rank-monotone upsert upgraded the row in place.
+    let row = cache_get(db.conn(), &f.id_hex)
+        .expect("cache read")
+        .expect("row");
+    assert_eq!(row.source, MetaSource::Verified, "raw upgraded to verified");
+    assert_eq!(row.name, "NODEX");
+}
+
 /// Writes are rank-monotone: a weaker source never downgrades a row a
 /// stronger source filled; upgrades are allowed.
 #[test]
@@ -1258,6 +1342,104 @@ async fn electrum_off_never_contacts_a_server() {
         count.load(Ordering::SeqCst),
         0,
         "Electrum off must not open a connection"
+    );
+}
+
+/// Fable 024: a cached `raw` row with Electrum failing stays `raw` (a
+/// failed retry neither downgrades nor fabricates), and the step's
+/// warning is one plain sentence per asset per session — the exact
+/// "Could not verify metadata for asset …" text, with no
+/// `Resolution {` / `CachedMeta` `Debug` dump — and a later retry (the
+/// throttle elapsed) that fails again warns nothing a second time.
+#[tokio::test]
+async fn cached_raw_row_with_failing_electrum_stays_raw_and_warns_plainly() {
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let (ledger, wallet_path) = wallet_with_asset_coin("p5f24a-raw", &f.id_hex, f.height);
+    // The residue of one failed lookup: a `raw` row in the wallet db.
+    {
+        let db = WalletDb::open(&wallet_path).expect("wallet db");
+        cache_upsert(db.conn(), &CachedMeta::raw(&f.id_hex)).expect("seed raw");
+    }
+    let chain_dir = disk_store("p5f24a-raw-chain", f.root, f.height, f.height);
+    // Electrum answers its one request with a JSON-RPC error — rung 2
+    // refuses, rung 3 is unconfigured, rung 4 yields `raw`.
+    let err_reply = json!({
+        "id": 1,
+        "error": { "code": -32603, "message": "electrum down" },
+    })
+    .to_string();
+    let addr = spawn_scripted_many(vec![err_reply]).await;
+    // A wall clock the test can advance past the 10-minute throttle.
+    let clock = Arc::new(AtomicU64::new(1_700_000_000));
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let rt_clock = clock.clone();
+    let rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(NullSide),
+        None,
+        ev_tx,
+        Box::new(move || rt_clock.load(Ordering::SeqCst)),
+        Some(ledger),
+    )
+    .with_chain_dir(chain_dir)
+    .with_electrum(Some(ElectrumConfig {
+        servers: vec![format!("127.0.0.1:{}", addr.port())],
+        socks5: None,
+    }));
+
+    // Two retries on the same runtime (one session): the first at
+    // t=0, the second after the throttle elapses.
+    let rt = Arc::new(std::sync::Mutex::new(rt));
+    let (r1, r2) = {
+        let rt = rt.clone();
+        let clock = clock.clone();
+        tokio::task::spawn_blocking(move || {
+            let first = rt.lock().expect("rt").resolve_held_assets();
+            clock.store(1_700_000_000 + 600, Ordering::SeqCst);
+            let second = rt.lock().expect("rt").resolve_held_assets();
+            (first, second)
+        })
+        .await
+        .expect("resolve")
+    };
+    assert_eq!(r1, 0, "a failing Electrum verifies nothing");
+    assert_eq!(r2, 0, "the retry fails too");
+
+    // Exactly one warning arrives: the plain sentence, nothing else.
+    let msg = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ev_rx.recv().await {
+                Ok(Event::Warning(CoreWarning::Message(m))) => return m,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("event channel closed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("no warning within 5s");
+    let short = f.id_hex.chars().take(8).collect::<String>();
+    assert_eq!(
+        msg,
+        format!("Could not verify metadata for asset {short}… — will retry")
+    );
+    assert!(!msg.contains("Resolution {"), "no Debug dump of Resolution");
+    assert!(!msg.contains("CachedMeta"), "no Debug dump of CachedMeta");
+    // The second (throttle-elapsed) retry warned nothing again — one
+    // warning per asset per session.
+    tokio::time::timeout(Duration::from_millis(500), ev_rx.recv())
+        .await
+        .expect_err("a second warning arrived in the same session");
+
+    // The row stayed `raw` — the failed retry changed nothing.
+    let db = WalletDb::open(&wallet_path).expect("wallet db");
+    assert_eq!(
+        cache_get(db.conn(), &f.id_hex)
+            .expect("cache read")
+            .expect("row")
+            .source,
+        MetaSource::Raw,
+        "a failed retry keeps the raw row"
     );
 }
 
