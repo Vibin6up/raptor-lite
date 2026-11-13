@@ -224,7 +224,7 @@ pub enum SyncPhase {
 }
 
 /// How far sync is (PLAN §4.7 `Sync(SyncProgress)`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncProgress {
     /// Current phase.
     pub phase: SyncPhase,
@@ -236,6 +236,12 @@ pub struct SyncProgress {
     pub peers: u32,
     /// Estimated seconds remaining, if meaningful.
     pub eta_secs: Option<u64>,
+    /// The failing phase and its user-safe error (P5-FX-017c; never
+    /// secrets, AGENTS rule 8) — `None` while no phase is failing.
+    pub last_error: Option<String>,
+    /// Seconds until the failing phase retries (P5-FX-017c) — `None`
+    /// while no phase is failing.
+    pub next_retry_secs: Option<u64>,
 }
 
 /// RTM balances (satoshi).
@@ -284,6 +290,17 @@ pub enum CoreWarning {
     Rescan(String),
     /// Free-text warning (user-safe; never contains secrets).
     Message(String),
+    /// A finality phase (SML / sporks / ChainLock) is unavailable (Fable
+    /// 017 D2, P5-FX-017b): the required chain — headers → scan → mempool
+    /// — still runs, so payments arrive; Instant and ChainLock checks are
+    /// off until the chain recovers. Emitted once per outage, not per
+    /// retry, and not emitted again after recovery.
+    FinalityUnavailable {
+        /// The failed phase: `sml`, `sporks` or `chainlock`.
+        phase: String,
+        /// User-safe failure description (never secrets, AGENTS rule 8).
+        error: String,
+    },
 }
 
 /// The cheap cached snapshot [`Core::snapshot`] returns.
@@ -2102,6 +2119,8 @@ mod tests {
                 target_height: 200,
                 peers: 8,
                 eta_secs: Some(60),
+                last_error: None,
+                next_retry_secs: None,
             },
             tip_height: 200,
             tip_hash: BlockHash::ZERO,
@@ -2126,6 +2145,8 @@ mod tests {
                 target_height: 1,
                 peers: 0,
                 eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
             }),
             Event::Tip {
                 height: 7,

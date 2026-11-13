@@ -968,6 +968,8 @@ mod tests {
                 target_height: 1,
                 peers: 0,
                 eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
             }),
             ..Default::default()
         });
