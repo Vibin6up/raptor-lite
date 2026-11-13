@@ -12,6 +12,12 @@
 //! with the field cleared, a right one lands on Home, and Escape on Home
 //! stays on Home (Home is the new root, nothing pops back to the lock).
 //!
+//! P5-FX-003 (Fable 003) adds the restart steps: a restart THROUGH THE
+//! RUNNING APP'S HANDLE re-runs the handle's pump wiring against the NEW
+//! Core — one `tick()` drains the hook's snapshot flush into the VM (the VM
+//! has the new Core's snapshot) — and the network screen's "Reconnecting…"
+//! (set by a network save) also clears on that snapshot flush.
+//!
 //! One process handles one `Core` (the runtime slot is global), so the whole
 //! bootstrap lifecycle runs in a single test (the same shape as
 //! `tests/core_handle.rs`).
@@ -19,7 +25,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
@@ -264,6 +270,86 @@ fn bootstrap_lifecycle_and_lock_first_route() {
             Screen::Home,
             "Escape on the new root stays on Home"
         );
+    }
+
+    // ── 8b. Fable 003 (P5-FX-003): restart THROUGH THE RUNNING APP'S HANDLE
+    //    (the Fast-restore / network-save shape). The handle re-runs its pump
+    //    wiring against the NEW Core — one `tick()` drains the hook's
+    //    snapshot flush into the VM (the bus does not replay; with a dead
+    //    peer nothing emits events, so only that flush can refill the slot).
+    {
+        let (tx, rx) = mpsc::channel();
+        running.handle.restart(cfg.to_core_config(), move |res| {
+            let _ = tx.send(res);
+        });
+        let res = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("restart result arrives");
+        assert!(res.is_ok(), "restart through the handle: {res:?}");
+        // The restarted Core is a fresh generation: it starts locked
+        // (Fable 001), unlike the unlocked one that just went down.
+        let (tx, rx) = mpsc::channel();
+        running.handle.call(
+            |core, _rt| core.wallet_status(),
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        let Ok(Ok(status)) = rx.recv_timeout(Duration::from_secs(30)) else {
+            panic!("wallet status did not arrive");
+        };
+        assert!(
+            status.exists && !status.unlocked,
+            "the restarted Core is fresh and locked"
+        );
+        // Reset the handoff slot: whatever refills it next can only be the
+        // NEW Core's snapshot flush (the old pump exited with its bus).
+        *running.latest.lock().expect("latest lock") = None;
+        let latest = Arc::clone(&running.latest);
+        pump_until(&running, |_| latest.lock().expect("latest lock").is_some());
+        let flush = running
+            .latest
+            .lock()
+            .expect("latest lock")
+            .clone()
+            .expect("the snapshot flush refilled the slot");
+        assert!(
+            flush.sync.is_some() && flush.peers.is_some() && flush.balances.is_some(),
+            "the flush carries the new Core's full state"
+        );
+        {
+            let vm = running.app_vm.lock().expect("vm lock");
+            assert!(
+                vm.home().sync().is_some(),
+                "the VM has the new Core's snapshot"
+            );
+        }
+    }
+
+    // ── 8c. Fable 003 (item 2): the network screen's "Reconnecting…" — set
+    //    by a network save — ALSO clears on that snapshot flush: the flush
+    //    carries `sync`, so the Fable 043 predicate fires without a `Sync`
+    //    event following (node-less: none ever will).
+    {
+        {
+            let mut v = running.app_vm.lock().expect("vm lock");
+            v.on_save_network();
+        }
+        {
+            let v = running.app_vm.lock().expect("vm lock");
+            assert!(
+                v.settings().restarting(),
+                "Reconnecting… is up while the restart runs"
+            );
+        }
+        pump_until(&running, |v| !v.settings().restarting());
+        {
+            let v = running.app_vm.lock().expect("vm lock");
+            assert!(
+                !v.settings().restarting(),
+                "the snapshot flush cleared Reconnecting…"
+            );
+        }
     }
 
     // ── 9. Stopping the (unlocked) app stops the Core within the bound.

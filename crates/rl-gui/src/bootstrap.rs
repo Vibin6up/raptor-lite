@@ -201,49 +201,73 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
     let (ui_flush_tx, ui_flush_rx) = std::sync::mpsc::channel::<UiFlush>();
     let flush_rx = Arc::new(Mutex::new(ui_flush_rx));
 
-    let pump_handle = handle.clone();
-    let pump_lag_tx = ui_flush_tx.clone(); // lag recovery posts through the same channel
-    let pump_initial_tx = ui_flush_tx.clone(); // the initial snapshot (below) posts through it
-    let pump_ui_flush = ui_flush_tx;
-    let pump = events::spawn_pump(
-        handle.subscribe(),
-        move || {
-            // `Lagged`: the receiver missed events — re-read `snapshot()`
-            // through the handle (PLAN §4.5) and post the re-read state.
-            let h = pump_handle.clone();
-            let tx = pump_lag_tx.clone();
-            h.snapshot(move |res| match res {
-                Ok(snap) => {
-                    let flush = events::snapshot_to_flush(snap);
-                    let _ = tx.send(flush);
+    // Fable 003: the event pump is a function of the handle. The wiring
+    // subscribes the pump to the `Core`'s bus, spawns the pump thread, and
+    // posts one snapshot flush through the same channel (P5-A2-E: the pump
+    // subscribes AFTER the Core's startup had (partly) run — state booked
+    // before its first round, a startup-scan coin, a restored wallet's
+    // balance, never arrives as an event because the bus does not replay,
+    // and lag recovery fires only on `Lagged`; the snapshot is the
+    // guaranteed first paint). The pump's deliver closure runs on the pump
+    // thread and must be `Send` — it therefore hands each `UiFlush` to the
+    // UI thread through a channel; the drain timer (below) applies it to
+    // the VM there. The receiver sits behind a mutex so the repeating
+    // timer and `RunningApp::tick` share one drain.
+    //
+    // `CoreHandle::attach_pump` runs the wiring NOW (the initial pump +
+    // snapshot) and re-runs it after EVERY successful `restart` (Fast
+    // restore; Settings → Network → Save) against the NEW `Core` — before
+    // Fable 003 the pump sat on the dropped bus and the UI froze
+    // (balance, sync pill, rows, toasts and "Reconnecting…") after either
+    // action. No caller can forget to re-subscribe.
+    let lag_tx = ui_flush_tx.clone();
+    let deliver_tx = ui_flush_tx.clone();
+    let snap_tx = ui_flush_tx;
+    handle.attach_pump(move |h: &CoreHandle| {
+        // Per-call clones: the wiring may run again after every restart —
+        // the old pump exits with its bus, the new pump takes fresh
+        // senders (the `Fn` closure may not move its captures out).
+        let lag_h = h.clone();
+        let lag = lag_tx.clone();
+        let pump_deliver = deliver_tx.clone();
+        let snap_flush = snap_tx.clone();
+        let pump = events::spawn_pump(
+            h.subscribe(),
+            move || {
+                // `Lagged`: the receiver missed events — re-read
+                // `snapshot()` through the handle (PLAN §4.5) and post the
+                // re-read state.
+                let hh = lag_h.clone();
+                let tx = lag.clone();
+                hh.snapshot(move |res| match res {
+                    Ok(snap) => {
+                        let flush = events::snapshot_to_flush(snap);
+                        let _ = tx.send(flush);
+                    }
+                    Err(e) => tracing::error!("event pump: lag recovery snapshot failed: {e}"),
+                });
+            },
+            move |flush: UiFlush| {
+                if pump_deliver.send(flush).is_err() {
+                    tracing::error!("event pump: the UI flush receiver is gone");
                 }
-                Err(e) => tracing::error!("event pump: lag recovery snapshot failed: {e}"),
-            });
-        },
-        move |flush: UiFlush| {
-            if pump_ui_flush.send(flush).is_err() {
-                tracing::error!("event pump: the UI flush receiver is gone");
-            }
-        },
-    );
-    if let Err(e) = pump {
-        tracing::error!("raptor-lite: {e}");
-        eprintln!("raptor-lite: {e}");
-    }
-
-    // P5-A2-E: the pump subscribed AFTER the Core's startup had (partly)
-    // run — state booked before its first round (a startup-scan coin, a
-    // restored wallet's balance) never arrives as an event (the bus does
-    // not replay) and lag recovery fires only on `Lagged`. Post one
-    // initial snapshot through the same channel so the first UI tick
-    // starts from the current state, not from zero.
-    let init_handle = handle.clone();
-    let init_tx = pump_initial_tx;
-    init_handle.snapshot(move |res| match res {
-        Ok(snap) => {
-            let _ = init_tx.send(events::snapshot_to_flush(snap));
+            },
+        );
+        if let Err(e) = pump {
+            tracing::error!("raptor-lite: {e}");
+            eprintln!("raptor-lite: {e}");
         }
-        Err(e) => tracing::error!("event pump: initial snapshot failed: {e}"),
+        // One snapshot flush through the handle's door (the cached read is
+        // instant; the call keeps the door the app always uses): the first
+        // UI tick starts from the current state, not from zero.
+        h.snapshot(move |res| match res {
+            Ok(snap) => {
+                if snap_flush.send(events::snapshot_to_flush(snap)).is_err() {
+                    tracing::error!("event pump: the UI flush receiver is gone");
+                }
+            }
+            Err(e) => tracing::error!("event pump: snapshot flush failed: {e}"),
+        });
     });
 
     // The 200 ms UI-thread tick (the kit's `Theme.m-normal`): drain the
@@ -266,9 +290,6 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
         );
     }
 
-    // Note: a network switch (`CoreHandle::restart`) re-creates the `Core` —
-    // the pump then sits on the old bus; the screen layer respawns it with
-    // `handle.subscribe()` when it lands (P5-A1-2 onward).
     // The close handler is `FnMut`, so the handle it stops is boxed in a
     // slot it can take out (it fires at most once in practice).
     let close_handle: Arc<Mutex<Option<CoreHandle>>> = Arc::new(Mutex::new(Some(handle.clone())));

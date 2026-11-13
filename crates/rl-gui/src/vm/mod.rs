@@ -273,7 +273,11 @@ pub enum VmResult {
     Currency(Result<(), CoreError>),
     /// The settings network save ran `CoreHandle::restart` (P5-B3-1
     /// decision 1): the new core comes up with the saved `CoreConfig`; the
-    /// "Reconnecting…" line clears on the first `Sync` event (Fable 043).
+    /// "Reconnecting…" line clears on the first `Sync` event (Fable 043) —
+    /// and on the restart hook's snapshot flush (Fable 003: after a
+    /// successful `restart`, the handle re-subscribes the pump and posts
+    /// one snapshot flush, which carries `sync`, so the line clears even
+    /// when no `Sync` event follows).
     NetworkRestart(Result<(), CoreError>),
     /// A `receive_address` result landed (P5-B2-1): the fresh unused address
     /// plus its QR symbol (encoded off the UI thread in the same command
@@ -754,8 +758,9 @@ impl AppVm {
                 self.sync_futures();
             }
             // The settings screens (P5-B3-1): the peers line refreshes on
-            // every `PeersChanged`, and the first `Sync` event after a
-            // restart clears "Reconnecting…" (decision 1, Fable 043).
+            // every `PeersChanged`, and a `Sync`-carrying flush — an event
+            // (Fable 043) or the restart hook's snapshot flush (Fable 003) —
+            // clears "Reconnecting…" after a restart (decision 1).
             self.settings.apply_flush(flush);
             if self.route() == Screen::Settings {
                 self.sync_settings();
@@ -1725,6 +1730,14 @@ impl AppVm {
         &self.settings
     }
 
+    /// The Home screen's VM (P5-FX-003: the restart test asserts the new
+    /// `Core`'s snapshot landed in the VM through this — the `sync` line
+    /// the pill renders is exactly what the pump flushed last).
+    #[must_use]
+    pub fn home(&self) -> &home::HomeVm {
+        &self.home
+    }
+
     /// The onboarding services VM, mutable (the wire() callbacks mutate it).
     #[must_use]
     pub fn onboarding_services_mut(&mut self) -> &mut onboarding_services::OnboardingServicesVm {
@@ -2383,10 +2396,11 @@ impl AppVm {
 
     /// Save pressed on the network screen (decision 1): validate → write
     /// `gui.toml` → `CoreHandle::restart` with the new `CoreConfig`;
-    /// "Reconnecting…" shows until the first `Sync` event after the restart
-    /// (Fable 043). A validation refusal toasts and changes nothing; a
-    /// `None` handle (node-less UI tests) records the config without
-    /// restarting — the tests assert on `SettingsVm::restart_config`.
+    /// "Reconnecting…" shows until a `Sync`-carrying flush — the next
+    /// `Sync` event (Fable 043) or the restart hook's snapshot flush
+    /// (Fable 003) — clears it. A validation refusal toasts and changes
+    /// nothing; a `None` handle (node-less UI tests) records the config
+    /// without restarting — the tests assert on `SettingsVm::restart_config`.
     pub fn on_save_network(&mut self) {
         self.note_activity();
         let cfg = match self.settings.save_network() {
@@ -2405,8 +2419,9 @@ impl AppVm {
         let Some(h) = self.handle.clone() else {
             // Node-less UI tests: there is no core to restart — the VM keeps
             // the config recorded (the test seam asserts on it) and
-            // "Reconnecting…" up; the first `Sync` flush clears it, exactly
-            // as the real restart does (Fable 043).
+            // "Reconnecting…" up; a `Sync`-carrying flush clears it (the
+            // next `Sync` event, or the restart hook's snapshot flush),
+            // exactly as the real restart does (Fable 043/003).
             return;
         };
         let tx = self.results_tx.clone();
