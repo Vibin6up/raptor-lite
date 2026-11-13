@@ -3,6 +3,7 @@
 # base and its globs must cover every file of the group; P5-A4-F2 union
 # rule; P3-H6 ripple rule).
 # P5-FX-008:
+.cards/P5-FX-008.owns
 crates/rl-core/src/send.rs
 crates/rl-core/src/api.rs
 crates/rl-gui/src/vm/send.rs

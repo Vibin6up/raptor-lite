@@ -29,6 +29,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
@@ -51,6 +52,7 @@ use rl_core::{
 };
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
+use tracing_subscriber::prelude::*;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
@@ -682,14 +684,95 @@ pub fn run() -> ExitCode {
 /// startup phase printed nothing on stderr. A minimal fmt layer at warn
 /// level on stderr restores the line: stdout (including strict `--json`)
 /// stays byte-identical, and stderr carries a line only when the driver
-/// actually fails something. `try_init`, never a panic: an already-set
-/// subscriber (embedding or test contexts) wins.
+/// actually fails something. Fable 028a (P5-FX-028a) adds [`WarnCapture`]
+/// beside it: the same events are recorded so `sync --json` can report
+/// the last phase error in the object itself. `try_init`, never a panic:
+/// an already-set subscriber (embedding or test contexts) wins.
 fn install_stderr_tracing() {
-    let _ = tracing_subscriber::fmt()
+    let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_ansi(false)
         .with_writer(std::io::stderr)
-        .try_init();
+        .finish();
+    let _ = subscriber.with(WarnCapture).try_init();
+}
+
+/// Fable 028a: the last warn-or-above message seen in this process. The
+/// live driver logs every failed startup phase there (the "live driver:
+/// startup: <err> (retrying in <gap>s)" backoff line, P5-FX-017c), so
+/// for `sync` this is the last phase error — captured here so the
+/// strict `--json` object carries it on every exit, not only on stderr
+/// where a polling loop may never look.
+static LAST_WARN: Mutex<Option<String>> = Mutex::new(None);
+
+/// Fable 028a: records the `message` field of every warn-or-above event
+/// into [`LAST_WARN`]. Installed beside the stderr fmt layer in
+/// [`install_stderr_tracing`] — the registry's WARN level cap means the
+/// capture sees exactly the events the operator sees on stderr.
+struct WarnCapture;
+
+/// Records a single event's `message` field into a string.
+struct MessageWriter<'w> {
+    out: &'w mut String,
+}
+
+impl tracing::field::Visit for MessageWriter<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.out.push_str(value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.out.push_str(&format!("{value:?}"));
+        }
+    }
+
+    fn record_error(
+        &mut self,
+        field: &tracing::field::Field,
+        value: &(dyn std::error::Error + 'static),
+    ) {
+        if field.name() == "message" {
+            self.out.push_str(&value.to_string());
+        }
+    }
+}
+
+impl<S> tracing_subscriber::layer::Layer<S> for WarnCapture
+where
+    S: tracing::Subscriber,
+{
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        record_warn_event(event);
+    }
+}
+
+/// Extract an event's `message` field and store it in [`LAST_WARN`]
+/// (Fable 028a). Factored out of the layer so a test can drive it without
+/// a subscriber. Events without a message field are skipped so they
+/// cannot clobber the last real error.
+fn record_warn_event(event: &tracing::Event<'_>) {
+    let mut msg = String::new();
+    event.record(&mut MessageWriter { out: &mut msg });
+    if msg.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = LAST_WARN.lock() {
+        *slot = Some(msg);
+    }
+}
+
+/// Fable 028a: take the last captured phase error (the sync object's
+/// `phase_error`). `take`, not peek: each `sync` is its own process, and
+/// a later command in the same process must not inherit an old error.
+fn take_last_warn() -> Option<String> {
+    LAST_WARN.lock().ok().and_then(|mut slot| slot.take())
 }
 
 fn dispatch(cli: &Cli) -> i32 {
@@ -1669,9 +1752,28 @@ fn drive_to_steady(
             EXIT_STORE,
         );
     };
+    // Fable 028a (P5-FX-028a): watch the bus before the startup begins —
+    // `tip_agreed` is the last `Tip` event's `agreed` (null until a `Tip`
+    // arrives): the startup pass and every steady round carry their
+    // agreement on the event itself (P5-FX-028a-F1), and no `Tip` can be
+    // part of the snapshot.
+    let mut events = match guard.run(|c, _rt| c.subscribe()) {
+        Ok(rx) => rx,
+        Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+    };
+    let mut tip_agreed: Option<bool> = None;
     driver.spawn_startup();
 
     let code = loop {
+        // Fable 028a (P5-FX-028a-F1): drain the bus each pass —
+        // `tip_agreed` is the last `Tip`'s agreement (null until a `Tip`
+        // arrives; the warning stays for the operator, the flag now rides
+        // the event).
+        while let Ok(ev) = events.try_recv() {
+            if let rl_core::api::Event::Tip { agreed, .. } = &ev {
+                tip_agreed = Some(*agreed);
+            }
+        }
         let snap = match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => s,
             Err(e) => break report_error(&e.to_string(), json, v1_exit_code(&e)),
@@ -1715,7 +1817,13 @@ fn drive_to_steady(
             let assets_resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
             if log_done {
                 if json {
-                    print_json_line(&sync_json(true, &snap, assets_resolved));
+                    print_json_line(&sync_json(
+                        true,
+                        &snap,
+                        assets_resolved,
+                        take_last_warn().as_deref(),
+                        tip_agreed,
+                    ));
                 } else {
                     println!("synced: steady state at height {}", snap.tip_height);
                     if assets_resolved > 0 {
@@ -1729,7 +1837,13 @@ fn drive_to_steady(
             Some(t) if started.elapsed() >= t => {
                 let assets_resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
                 if json {
-                    print_json_line(&sync_json(false, &snap, assets_resolved));
+                    print_json_line(&sync_json(
+                        false,
+                        &snap,
+                        assets_resolved,
+                        take_last_warn().as_deref(),
+                        tip_agreed,
+                    ));
                 } else {
                     println!(
                         "not synced after {:?}: {} {}/{}",
@@ -1788,6 +1902,16 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
     // P4F-5: the steady rounds re-run the resolver (the pump); report
     // newly verified assets as they arrive, cumulatively.
     let mut last_resolved = 0u32;
+    // Fable 028a (P5-FX-028a-F1): tip agreement is tracked on the bus
+    // across the follow rounds, exactly as in `drive_to_steady` —
+    // `tip_agreed` is the last `Tip`'s agreement (null until a `Tip`
+    // arrives); the terminal object reports the state when the window
+    // closes.
+    let mut events = match guard.run(|c, _rt| c.subscribe()) {
+        Ok(rx) => rx,
+        Err(_) => return report_error("event bus unavailable", json, EXIT_STORE),
+    };
+    let mut tip_agreed: Option<bool> = None;
     if !json {
         println!(
             "following: steady state at height {} — one pump every 5 s{} (Ctrl-C exits; --follow-secs stops cleanly)",
@@ -1813,6 +1937,14 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
         // P4-B1-F10: `None` — the sync's deadline has already passed here;
         // follow rounds keep catching up unbounded, as before this card.
         driver.steady_round(None);
+        // Fable 028a (P5-FX-028a-F1): drain the bus after each round —
+        // the pump's `Tip` carries the round's agreement, so an unagreed
+        // round now reports `tip_agreed: false` for that round.
+        while let Ok(ev) = events.try_recv() {
+            if let rl_core::api::Event::Tip { agreed, .. } = &ev {
+                tip_agreed = Some(*agreed);
+            }
+        }
         // P4F-5 decision 3: the steady round re-ran the resolver — report
         // newly verified assets as they arrive (cumulative; a per-asset
         // failure is a warning there, never an exit).
@@ -1838,6 +1970,13 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
             Err(e) => eprintln!("sync --follow: snapshot: {e} (retrying)"),
         }
     }
+    // Fable 028a (P5-FX-028a-F1): a last drain so the terminal object
+    // reflects the final round's agreement.
+    while let Ok(ev) = events.try_recv() {
+        if let rl_core::api::Event::Tip { agreed, .. } = &ev {
+            tip_agreed = Some(*agreed);
+        }
+    }
     let snap = guard.run(|c, _rt| c.snapshot()).ok();
     let resolved = rl_core::spv::spv_assets_resolved().unwrap_or(0);
     match &snap {
@@ -1847,6 +1986,8 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
                     s.sync.phase == SyncPhase::SteadyState,
                     s,
                     resolved,
+                    take_last_warn().as_deref(),
+                    tip_agreed,
                 ));
             } else {
                 println!(
@@ -1872,7 +2013,22 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
 }
 
 /// The one `sync` object (success and timeout paths).
-fn sync_json(synced: bool, snap: &Snapshot, assets_resolved: u32) -> Value {
+///
+/// Fable 028a (P5-FX-028a): every exit — including exit 5 (not synced
+/// yet) — also carries `phase_error` (the last phase error this process
+/// saw, or null), `scanned_height` (the scan height: how far the ledger
+/// scan reached) and `tip_agreed` (the last `Tip` event's agreement —
+/// null until a `Tip` arrives; an unagreed tip pauses Final by depth,
+/// P5-FX-028a-F1). `phase` is
+/// the last phase reached and `tip_height`/`tip_hash` the header tip —
+/// those existed before this card and keep their names and meanings.
+fn sync_json(
+    synced: bool,
+    snap: &Snapshot,
+    assets_resolved: u32,
+    phase_error: Option<&str>,
+    tip_agreed: Option<bool>,
+) -> Value {
     json!({
         "ok": true,
         "synced": synced,
@@ -1888,6 +2044,9 @@ fn sync_json(synced: bool, snap: &Snapshot, assets_resolved: u32) -> Value {
         // row through the sync-side resolver during this process's life
         // (0 with Electrum off or no held assets).
         "assets_resolved": assets_resolved,
+        "scanned_height": snap.sync.height,
+        "tip_agreed": tip_agreed,
+        "phase_error": phase_error,
     })
 }
 
@@ -3909,7 +4068,7 @@ mod tests {
                 distinct_subnets: 2,
             },
         };
-        let v = sync_json(false, &snap, 0);
+        let v = sync_json(false, &snap, 0, None, Some(true));
         assert_eq!(v["synced"], false);
         assert_eq!(v["phase"], "headers");
         assert_eq!(v["height"], 10);
@@ -3921,6 +4080,76 @@ mod tests {
         );
         assert_eq!(v["tip_chainlocked"], false);
         assert_eq!(v["assets_resolved"], 0);
+        // Fable 028a (P5-FX-028a): the new fields — a clean phase reports
+        // no error (null), an agreed tip, and the scan height.
+        assert_eq!(v["scanned_height"], 10);
+        assert_eq!(v["tip_agreed"], true);
+        assert!(v["phase_error"].is_null());
+    }
+
+    /// Fable 028a (P5-FX-028a): on an exit-5 shape (not synced yet) the
+    /// object still carries the last phase error, the phase reached, the
+    /// header tip and the agreement flag — the fields the polling loop in
+    /// `tools/suites/mainnet-spend.sh` fails fast on.
+    #[test]
+    fn sync_json_exit5_shape_carries_the_phase_error() {
+        let snap = Snapshot {
+            balances: Balances::default(),
+            sync: SyncProgress {
+                phase: SyncPhase::Scanning,
+                height: 42,
+                target_height: 100,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+            },
+            tip_height: 100,
+            tip_hash: BlockHash::ZERO,
+            tip_chainlocked: false,
+            peers: PeerSummary {
+                connected: 3,
+                limit: 8,
+                distinct_subnets: 2,
+            },
+        };
+        let v = sync_json(
+            false,
+            &snap,
+            0,
+            Some("SML: quorum made no progress"),
+            Some(false),
+        );
+        assert_eq!(v["synced"], false);
+        assert_eq!(v["phase"], "scanning");
+        assert_eq!(v["tip_height"], 100);
+        assert_eq!(v["scanned_height"], 42);
+        assert_eq!(v["tip_agreed"], false);
+        assert_eq!(v["phase_error"], "SML: quorum made no progress");
+        // No `Tip` seen yet (a timeout during the header phases): null —
+        // the CLI reports what it saw, never a guess (P5-FX-028a-F1).
+        assert!(sync_json(false, &snap, 0, None, None)["tip_agreed"].is_null());
+    }
+
+    /// Fable 028a: the capture layer records the last warn-or-above
+    /// message (the failed startup phase line) into the slot `sync --json`
+    /// reads; a later warning replaces it, and `take_last_warn` empties
+    /// the slot so a later command cannot inherit a stale error.
+    #[test]
+    fn warn_capture_records_the_last_phase_error() {
+        let sub = tracing_subscriber::registry().with(WarnCapture);
+        let _guard = tracing::subscriber::set_default(sub);
+        // Clear anything an earlier test left behind.
+        take_last_warn();
+        tracing::warn!("live driver: startup: SML: quorum made no progress (retrying in 5 s)");
+        assert_eq!(
+            take_last_warn().as_deref(),
+            Some("live driver: startup: SML: quorum made no progress (retrying in 5 s)")
+        );
+        // A later error replaces the earlier one; take empties the slot.
+        tracing::error!("sporks: fetch failed");
+        assert_eq!(take_last_warn().as_deref(), Some("sporks: fetch failed"));
+        assert!(take_last_warn().is_none());
     }
 
     #[test]
