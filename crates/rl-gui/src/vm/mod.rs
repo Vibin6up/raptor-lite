@@ -53,8 +53,9 @@ use crate::vm::tx_detail::params_for;
 use crate::{
     About as AboutGlobal, Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
     Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
-    Lock as LockGlobal, Onboarding as OnboardingGlobal, OnboardingImport as OnboardingImportGlobal,
-    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
+    Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
+    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
+    OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
     Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
     TxDetail as TxDetailGlobal,
@@ -701,6 +702,33 @@ impl AppVm {
             self.sync_security();
         }
         self.router.navigate(s);
+        self.enter_screen(s);
+    }
+
+    /// A rail item (or the narrow-window menu panel) was picked
+    /// (P5-FX-002a, Fable 002 D9 item 3): the stack resets to `[Home]`
+    /// (Home picked) or `[Home, s]`, so Escape returns Home — a pick never
+    /// leaves the deeper stack the user had climbed (see
+    /// `RouterVm::reset_to_home_then`). The picked route's entry hooks run
+    /// exactly as for a forward push (`enter_screen`).
+    pub fn nav_to(&mut self, s: Screen) {
+        // Leaving the security screen by rail pick: same wipe as back
+        // (closed lane — decision 1), before the stack changes.
+        if self.router.current() == Screen::SettingsSecurity {
+            self.security.clear_words();
+            self.sync_security();
+        }
+        // The pick closes the menu panel (display state — .slint sets it
+        // too, for immediate feedback before this tick syncs).
+        self.app.global::<NavGlobal>().set_open(false);
+        self.router.reset_to_home_then(s);
+        self.enter_screen(s);
+    }
+
+    /// The per-route entry hooks (shared by [`Self::navigate`] and
+    /// [`Self::nav_to`]) + the global sync: every route that needs a fetch
+    /// or a fresh VM seeds itself here.
+    fn enter_screen(&mut self, s: Screen) {
         self.note_activity();
         if s == Screen::Activity {
             // Entering the activity screen: plan its first page(s) and the
@@ -1292,31 +1320,35 @@ impl AppVm {
         }
     }
 
-    /// The services screen finished (the save landed): the route goes Home
-    /// (onboarding done; the wallet stays unlocked — it was unlocked by
-    /// the flow that created it).
+    /// The services screen finished (the save landed): onboarding is DONE —
+    /// Home becomes the ROOT (`[Home]`; the stack the flow climbed,
+    /// `[Welcome, …]`, is discarded so Escape on Home stays on Home —
+    /// P5-FX-002a item 3). Before it was a plain push, leaving the
+    /// onboarding screens under Home.
     pub fn finish_services(&mut self) {
-        self.router.navigate(Screen::Home);
-        // Onboarding done → Home (P5-FX-012 items 1–2): seed its rows and
+        self.router.reset_root(Screen::Home);
+        // Onboarding opens on Home (P5-FX-012 items 1–2): seed the rows and
         // refresh the price there too.
         self.enter_home();
+        self.sync_all();
     }
 
-    /// The restore flow finished (success): the route goes Home and the
-    /// restored wallet counts as unlocked (already unlocked in Core — the
-    /// same shape as the create flow's end).
+    /// The restore flow finished (success): the route goes to the SERVICES
+    /// screen, exactly as import ends (P5-FX-002a item 5 — services comes
+    /// after create/restore/import, PLAN §6.10; before, restore skipped
+    /// straight to Home). The restored wallet counts as unlocked (already
+    /// unlocked in Core — the same shape as the create flow's end).
     pub fn finish_restore(&mut self) {
         // The restored wallet is already unlocked in Core: mirror it in the
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
-        self.router.navigate(Screen::Home);
-        // Restored wallet opens on Home (P5-FX-012 items 1–2): seed its
-        // rows and refresh the price there too.
-        self.enter_home();
+        self.router.navigate(Screen::OnboardingServices);
     }
 
     /// The onboarding create flow finished (verify complete): the route goes
-    /// Home (decision 1), the created wallet counts as unlocked (so auto-lock
+    /// to the SERVICES screen (P5-FX-002a item 5 — services comes after
+    /// create/restore/import, PLAN §6.10; before, create skipped straight
+    /// to Home), the created wallet counts as unlocked (so auto-lock
     /// watches it) and the create VM resets — every secret field clears
     /// (decision 2).
     pub fn finish_onboarding(&mut self) {
@@ -1324,10 +1356,7 @@ impl AppVm {
         // The created wallet is already unlocked in Core: mirror it in the
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
-        self.router.navigate(Screen::Home);
-        // Created wallet opens on Home (P5-FX-012 items 1–2): seed its rows
-        // and refresh the price there too.
-        self.enter_home();
+        self.router.navigate(Screen::OnboardingServices);
     }
 
     /// Apply the pending `Core` results (drained; returns whether anything
@@ -3325,6 +3354,8 @@ impl AppVm {
         self.app
             .global::<RouterGlobal>()
             .set_can_go_back(self.router.can_go_back());
+        // The rail's lit row needs no mirror here: app.slint binds
+        // NavRail.selected-route to Router.route (nav-rail.slint).
         let g = self.app.global::<LockGlobal>();
         g.set_error(self.lock.error().into());
         g.set_unlock_in_flight(self.lock.unlock_in_flight());
@@ -3687,6 +3718,52 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<HomeGlobal>().on_receive_requested(move || {
         with_vm(&v, |vm| vm.navigate(Screen::Receive));
+    });
+    // Home "See all" (P5-FX-002a item 3): the link beside "Recent activity"
+    // is forward navigation to the full Activity screen (Escape pops back).
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_see_all_requested(move || {
+        with_vm(&v, |vm| vm.navigate(Screen::Activity));
+    });
+    // Welcome screen (P5-FX-002a item 1): the three choices are forward
+    // navigation into the onboarding flows (a wallet-less start routes
+    // here; Escape pops back to the welcome screen).
+    let v = vm.clone();
+    app.global::<OnboardingWelcomeGlobal>()
+        .on_create_selected(move || {
+            with_vm(&v, |vm| vm.navigate(Screen::OnboardingCreate));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingWelcomeGlobal>()
+        .on_restore_selected(move || {
+            with_vm(&v, |vm| vm.navigate(Screen::OnboardingRestore));
+        });
+    let v = vm.clone();
+    app.global::<OnboardingWelcomeGlobal>()
+        .on_import_selected(move || {
+            with_vm(&v, |vm| vm.navigate(Screen::OnboardingImport));
+        });
+    // Nav rail / menu panel (P5-FX-002a items 2–3): a pick resets the stack
+    // to [Home] or [Home, X] (vm.nav_to — never a push, so a pick never
+    // lands deeper than one step from Home). The callback carries the
+    // `Screen` discriminant; an unknown one (a stale panel) is dropped.
+    let v = vm.clone();
+    app.global::<NavGlobal>().on_item_selected(move |d| {
+        if let Some(s) = Screen::from_discriminant(d) {
+            with_vm(&v, |vm| vm.nav_to(s));
+        }
+    });
+    // Settings root pages (P5-FX-002a item 4): Network / Security / About
+    // are forward navigation (the VM pushes the route).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>().on_page_selected(move |n| {
+        let s = match n {
+            0 => Screen::SettingsNetwork,
+            1 => Screen::SettingsSecurity,
+            2 => Screen::About,
+            _ => return, // unknown index: nothing to navigate to
+        };
+        with_vm(&v, |vm| vm.navigate(s));
     });
     // Activity (P5-B1-2): the chips, the label search and the scroll-to-end
     // load-more all land here — every one re-plans paging in the VM.

@@ -78,6 +78,17 @@ fn app_on_assets() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
+    // P5-FX-002a: the in-flow nav rail (>=720 px) narrows the detail
+    // column, so the send form (address + amount + unique section) runs
+    // past the 768 px default viewport — the testing backend only yields
+    // visible elements. An explicit 1024x900 keeps the whole form in the
+    // initial fold (same width as the slint default window); the
+    // minimum-window test below sets 480x360 itself.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
     let vm = Rc::new(Mutex::new(AppVm::new(
         app.clone(),
         None,

@@ -1,0 +1,92 @@
+// Onboarding welcome screen (P5-FX-002a, Fable 002 D9 item 1): when there
+// is no wallet, `bootstrap` routes HERE instead of straight into create —
+// the three choices Create / Restore / Import. The flows then end on the
+// services screen as import already does (PLAN §6.10, item 5).
+//
+// Layout + bindings only (PLAN §7): the picks are forward navigation — the
+// VM pushes the routes (src/vm/mod.rs's wire()); Escape pops back here.
+// One primary action per screen (PLAN §7.1): Create is the single primary
+// button; Restore and Import are secondary.
+import { Theme } from "../theme.slint";
+import { KitButton } from "../components/kit.slint";
+
+/// The welcome screen's view state (the VM wires the callbacks to router
+/// pushes — there is nothing else to show: the choice IS the screen).
+export global OnboardingWelcome {
+    // The three choices (forward navigation: the VM pushes
+    // Screen::OnboardingCreate / OnboardingRestore / OnboardingImport).
+    callback create-selected;
+    callback restore-selected;
+    callback import-selected;
+}
+
+export component OnboardingWelcomeScreen inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        cross-axis-alignment: stretch;
+        padding: Theme.s5;
+        spacing: Theme.s4;
+
+        title-t := Text {
+            text: "Welcome to Raptor Lite";
+            color: Theme.text;
+            font-size: Theme.t-page;
+            font-weight: 600;
+            horizontal-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Welcome to Raptor Lite";
+        }
+
+        sub-t := Text {
+            text: "Choose how to start: create a new wallet, restore one from its words, or import a private key.";
+            color: Theme.muted;
+            font-size: Theme.t-body;
+            font-weight: 400;
+            wrap: TextWrap.word-wrap;
+            horizontal-alignment: center;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: sub-t.text;
+        }
+
+        choices := VerticalLayout {
+            // Explicit width = the content area (the layout's s5 padding does
+            // not apply to explicitly-sized children in 1.18.1 — the
+            // onboarding-create step insets do the same thing by hand):
+            // stretch distribution is unreliable there too (P5-B1-2).
+            width: parent.width - Theme.s5 * 2;
+            spacing: Theme.s3;
+            height: self.preferred-height;
+            // Centre the content-sized KitButtons (button.slint: an explicit
+            // width defeats stretch) — the same look as the create /
+            // restore flows (their button columns centre too).
+            cross-axis-alignment: center;
+
+            create-btn := KitButton {
+                text: "Create a new wallet";
+                clicked => {
+                    OnboardingWelcome.create-selected();
+                }
+            }
+
+            restore-btn := KitButton {
+                text: "Restore from words";
+                secondary: true;
+                clicked => {
+                    OnboardingWelcome.restore-selected();
+                }
+            }
+
+            import-btn := KitButton {
+                text: "Import a private key";
+                secondary: true;
+                clicked => {
+                    OnboardingWelcome.import-selected();
+                }
+            }
+        }
+    }
+}

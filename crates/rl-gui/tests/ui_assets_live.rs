@@ -429,6 +429,16 @@ fn wait_home_confirmed(
 fn fresh_app(handle: &CoreHandle, screen: Screen) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
+    // P5-FX-002a: the default test window (480x693) is below the 720 px rail
+    // threshold, so the narrow-window top bar now shows and narrows the
+    // asset-detail Flickable column, pushing the send form below the fold
+    // (the testing backend yields only visible elements) — an explicit
+    // 1024x900 keeps it in the initial fold.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
     let vm = Rc::new(Mutex::new(AppVm::new(
         app.clone(),
         Some(handle.clone()),
@@ -486,7 +496,8 @@ fn fill_id_fields(app: &Rc<rl_gui::App>, name: &str) {
 
 /// Create a wallet through the UI (the ui_onboarding_live phase-create
 /// shape): name/password → Create → words → "I wrote them down" → verify the
-/// three named positions → Home. Returns the words (never printed).
+/// three named positions → the services screen (P5-FX-002a item 5: the
+/// create flow ends there, like import). Returns the words (never printed).
 fn ui_create_wallet(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, pump: &Pumped) -> Vec<String> {
     // Tab to the name field (the testing backend lands no initial focus).
     for _ in 0..16 {
@@ -536,8 +547,10 @@ fn ui_create_wallet(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, pump: &Pumped)
         }
     }
     find(app, "Verify").mock_single_click(PointerEventButton::Left);
+    // P5-FX-002a item 5: create ends on the outbound-services screen
+    // (like the import flow) — the route is no longer straight to Home.
     pump_until(app, vm, pump, None, Duration::from_secs(60), |v| {
-        v.route() == Screen::Home
+        v.route() == Screen::OnboardingServices
     });
     words
 }
