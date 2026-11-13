@@ -293,11 +293,18 @@ fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_addres
         "the request line names the amount"
     );
 
-    // The optional label joins the URI (committed on Enter — KitField's
-    // contract, driven here the way the screen's wiring would).
-    vm.lock()
-        .expect("vm lock")
-        .on_receive_label_edited("Acme".to_string());
+    // The optional label joins the URI (P5-FX-009: the field reports every
+    // edit — driven here THROUGH the screen's own field, the way the user's
+    // typing reaches it; room for the whole screen first).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Label")
+        .next()
+        .expect("the label field")
+        .set_accessible_value("Acme");
     let uri_labeled = rl_gui::vm::send::uri::build(&address_text, Some("5"), Some("Acme"))
         .expect("the uri builds");
     assert_eq!(

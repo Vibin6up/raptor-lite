@@ -23,7 +23,14 @@ export component KitField inherits FocusScope {
     // only — no reserved label slot either (the Activity search is its only
     // such user; the labelled settings fields keep their slot).
     in property<bool> show-error-line: true;
+    // P5-FX-009: the field reports BOTH ways — `submitted` on Enter (the
+    // base TextInput's `accepted`, fired by a Return key press while the
+    // input is focused) and `edited(text)` on EVERY change (typing, paste,
+    // the headless accessible set-value action — the KitAddressInput
+    // pattern). Before P5-FX-009 nothing invoked `submitted`, so every
+    // `submitted => { … }` handler on a KitField was dead code.
     callback submitted;
+    callback edited(text: string);
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
     out property<color> input-border: input-box.border-color;
@@ -95,13 +102,24 @@ export component KitField inherits FocusScope {
         accessible-label: root.label == "" ? "field" : root.label;
         edited => {
             root.value = self.text;
+            // P5-FX-009: every change (typing, paste) reports up — the VM
+            // validates live, the two-way `value` binding alone was not a
+            // report (the custom fee and the labels never reached the VM).
+            root.edited(self.text);
+        }
+        // Enter in the input: the base TextInput's `accepted` (a Return key
+        // press while the input is focused — i-slint-core textinput, 1.18.1).
+        accepted => {
+            root.submitted();
         }
         // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
         // simulation is behind the testing backend's `ffi` feature; the documented
         // path is this accessible action, driven via set_accessible_value(..) in
-        // tests).
+        // tests). P5-FX-009: reports like an edit — the headless stand-in is the
+        // same user change, not a VM write.
         accessible-action-set-value(value) => {
             root.value = value;
+            root.edited(value);
         }
     }
 

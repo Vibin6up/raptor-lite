@@ -27,7 +27,7 @@ use rl_core::api::{
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::{
     self,
-    send::{self, FeePreset, ReviewDoor, SendVm},
+    send::{self, FeePreset, ReviewDoor, ReviewVm, SendVm},
 };
 use rl_gui::{App, SendForm};
 use slint::ComponentHandle;
@@ -258,19 +258,16 @@ fn each_preset_carries_its_exact_rate() {
     );
 
     // Custom: clicking the chip makes the field appear; a valid rate goes
-    // into the request, an out-of-range one does not. KitField reports on
-    // Enter (`submitted`) rather than every keystroke, so the headless
-    // equivalent sets the value (the two-way binding) and fires the
-    // callback the key press would.
+    // into the request, an out-of-range one does not. P5-FX-009: KitField
+    // reports EVERY edit, so the headless set-value (the typing stand-in)
+    // reaches the VM on its own — no manual callback fire.
     absent(&app, "Custom fee (sat/vB)");
     find(&app, "Custom").mock_single_click(PointerEventButton::Left);
     assert_eq!(app.global::<SendForm>().get_preset_index(), 3);
     let custom = find(&app, "Custom fee (sat/vB)");
     custom.set_accessible_value("7");
-    app.global::<SendForm>()
-        .invoke_custom_rate_edited("7".into());
-    // Scoped guards: the `set_accessible_value`/`invoke_*` below fire the
-    // wired callbacks on this thread, which lock the VM (non-reentrant).
+    // Scoped guards: the `set_accessible_value` below fires the wired
+    // callbacks on this thread, which lock the VM (non-reentrant).
     {
         let v = vm.lock().unwrap();
         assert_eq!(v.custom_error(), "");
@@ -279,8 +276,6 @@ fn each_preset_carries_its_exact_rate() {
     assert!(find(&app, "7 sat/vB").is_valid(), "the custom rate line");
 
     custom.set_accessible_value("1001");
-    app.global::<SendForm>()
-        .invoke_custom_rate_edited("1001".into());
     {
         let v = vm.lock().unwrap();
         assert_eq!(v.custom_error(), "Fee must be 1–1000 sat/vB");
@@ -412,19 +407,24 @@ fn next_fires_only_when_enabled() {
 }
 
 /// Fake `Core` door for the production-wiring test: records the draft
-/// requests. `on_done` is never run headless (the result is applied
-/// through the same public `apply_plain_draft` the UI thread runs); the
-/// confirm path is covered by tests/ui_send_review.rs (closed lane: no
-/// password state in this file).
+/// requests and the payee labels (P5-FX-009). `on_done` is never run
+/// headless (the result is applied through the same public
+/// `apply_plain_draft` the UI thread runs); the confirm path is covered by
+/// tests/ui_send_review.rs (closed lane: no password state in this file).
 #[derive(Default)]
 struct FakeDoor {
     draft_reqs: Mutex<Vec<SendRequest>>,
     asset_reqs: Mutex<Vec<AssetSendRequest>>,
+    labels: Mutex<Vec<(Address, String)>>,
 }
 
 impl FakeDoor {
     fn requests(&self) -> Vec<SendRequest> {
         self.draft_reqs.lock().unwrap().clone()
+    }
+
+    fn labels(&self) -> Vec<(Address, String)> {
+        self.labels.lock().unwrap().clone()
     }
 }
 
@@ -451,6 +451,10 @@ impl ReviewDoor for FakeDoor {
         _password: SecretString,
         _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
     ) {
+    }
+
+    fn set_label(&self, address: Address, label: String) {
+        self.labels.lock().unwrap().push((address, label));
     }
 }
 
@@ -621,6 +625,201 @@ fn production_wiring_reaches_the_review_sheet() {
         "the draft opened the review sheet"
     );
     assert!(find(&app, "Review send").is_valid(), "the sheet title");
+}
+
+/// The custom fee reaches the request through the production wiring
+/// (P5-FX-009): the field reports every edit to the VM, and the Next
+/// request carries exactly that rate (before: a typed custom fee was
+/// ignored — Next always drafted at 1 sat/vB).
+#[test]
+fn custom_fee_reaches_the_request() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+
+    // Filled through the UI: the per-edit reports reach the VM.
+    fill_valid(&app);
+    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
+    find(&app, "Custom fee (sat/vB)").set_accessible_value("50");
+    {
+        let v = send_vm.lock().unwrap();
+        assert_eq!(v.request_fee_rate(), Some(50), "the edit reached the VM");
+        assert!(v.can_next());
+    }
+
+    // The Next press: the request carries the typed rate, not the 1
+    // sat/vB it used to.
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(
+        reqs[0].fee_rate_sats_per_vb,
+        Some(50),
+        "the custom fee reached the request"
+    );
+}
+
+/// Custom 0 blocks Next with the error line (P5-FX-009): an invalid
+/// rate — 0, not a number, over the wallet's maximum — stops the draft;
+/// fixing the text lifts the block (the error line clears).
+#[test]
+fn custom_fee_zero_blocks_next() {
+    let (app, vm) = setup(Chain::Regtest);
+    fill_valid(&app);
+    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
+    let custom = find(&app, "Custom fee (sat/vB)");
+
+    custom.set_accessible_value("0");
+    assert_eq!(
+        app.global::<SendForm>().get_custom_error().as_str(),
+        "Fee must be 1–1000 sat/vB"
+    );
+    assert!(
+        !find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "invalid custom rate → Next off"
+    );
+    {
+        let v = vm.lock().unwrap();
+        assert!(!v.can_next());
+        assert!(v.build_request().is_none());
+    }
+
+    // A non-number blocks too…
+    custom.set_accessible_value("abc");
+    assert_eq!(
+        app.global::<SendForm>().get_custom_error().as_str(),
+        "Fee must be 1–1000 sat/vB"
+    );
+    // …and fixing the text lifts the block.
+    custom.set_accessible_value("50");
+    assert_eq!(app.global::<SendForm>().get_custom_error().as_str(), "");
+    assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
+}
+
+/// The label reaches the request, and after a CONFIRMED send the GUI
+/// saves it for the payee with `Core::set_label` (P5-FX-009, Michael's
+/// D6) — non-empty labels only.
+#[test]
+fn label_reaches_the_request_and_is_saved_on_confirm() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door.clone(), None);
+
+    // The per-edit report: the typed label reaches the VM (and the
+    // request) the moment it is typed.
+    fill_valid(&app);
+    find(&app, "Label").set_accessible_value("rent");
+    assert_eq!(send_vm.lock().unwrap().label(), "rent");
+
+    // The Next press: the request carries the label.
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(
+        reqs[0].label.as_deref(),
+        Some("rent"),
+        "the label reached the request"
+    );
+
+    // The draft lands (the headless equivalent of the event-loop closure)
+    // and the CONFIRM result closure saves the payee's label through the
+    // door (fire-and-forget) — called here the same way it runs on the UI
+    // thread.
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(fake_plain_draft()));
+    }
+    send::save_payee_label(&review.lock().unwrap(), &door);
+    assert_eq!(
+        fake.labels(),
+        vec![(
+            Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("addr"),
+            "rent".to_string()
+        )],
+        "set_label(payee, label) was called for the confirmed send"
+    );
+
+    // Non-empty only: a request without a label saves nothing (an empty
+    // label must not wipe an existing book entry).
+    let plain = ReviewVm::new(
+        SendRequest {
+            to: Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("addr"),
+            amount: SendAmount::Sats(100_000_000),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        },
+        Chain::Regtest,
+    );
+    send::save_payee_label(&plain, &door);
+    assert_eq!(fake.labels().len(), 1, "non-empty only — nothing saved");
+}
+
+/// With Max on, a pasted URI that carries an amount turns Max OFF
+/// (P5-FX-009): the payer asked for a specific amount — the request must
+/// send it, not sweep the balance.
+#[test]
+fn uri_amount_turns_max_off() {
+    let (app, vm) = setup(Chain::Regtest);
+
+    // Max on: the amount field goes idle and the request sweeps.
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Max").mock_single_click(PointerEventButton::Left);
+    assert!(app.global::<SendForm>().get_max());
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Max
+    );
+
+    // Paste a URI carrying an amount: Max goes OFF and the amount field
+    // takes the payer's exact amount.
+    let uri = format!("raptoreum:{REGTEST_ADDR}?amount=1.5");
+    find(&app, "Address").set_accessible_value(&uri);
+    let g = app.global::<SendForm>();
+    assert!(!g.get_max(), "Max turned off");
+    assert_eq!(g.get_amount_value().as_str(), "1.5");
+    assert!(
+        find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "the form is complete with the URI's amount"
+    );
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Sats(150_000_000),
+        "sends the URI's amount, not Max"
+    );
 }
 
 /// A contact picked from the address book pre-fills the send form's

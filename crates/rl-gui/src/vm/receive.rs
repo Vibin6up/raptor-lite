@@ -212,9 +212,9 @@ impl ReceiveVm {
         self.rebuild_qr(None);
     }
 
-    /// A label field commit (KitField reports on Enter — the send screen's
-    /// pattern): the raw text is stored and folded into the URI the same way
-    /// the amount is.
+    /// A label field change (P5-FX-009: the field reports on every edit —
+    /// typing or paste): the raw text is stored and folded into the URI the
+    /// same way the amount is.
     pub fn set_label(&mut self, text: &str) {
         self.label = text.to_owned();
         self.rebuild_qr(None);

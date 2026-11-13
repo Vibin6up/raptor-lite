@@ -188,7 +188,9 @@ impl SendVm {
 
     /// Apply a pasted `raptoreum:` URI (decision 1): the URI's address is
     /// validated, its `amount` fills the amount field (switching to RTM
-    /// mode — a URI's amount is RTM) and its `label` fills the label.
+    /// mode — a URI's amount is RTM) and its `label` fills the label. A URI
+    /// that carries an amount turns Max OFF (P5-FX-009: the payer asked for
+    /// a specific amount — the request must send it, not a sweep).
     fn apply_uri(&mut self, uri_text: &str) {
         match uri::parse(uri_text, &self.params) {
             Ok(p) => {
@@ -197,6 +199,7 @@ impl SendVm {
                 if let Some(a) = p.amount {
                     self.mode = AmountMode::Rtm;
                     self.amount = a;
+                    self.max = false;
                     self.revalidate_amount();
                 }
                 if let Some(l) = p.label {
@@ -451,7 +454,10 @@ impl SendVm {
     }
 
     /// Next is enabled only with a valid address AND a valid amount (max
-    /// counts as a valid amount), while nothing is in flight.
+    /// counts as a valid amount) — and, while the custom preset is
+    /// selected, a valid custom rate (P5-FX-009: an invalid rate — 0, not a
+    /// number, over the wallet's maximum — blocks Next with its error
+    /// line) — while nothing is in flight.
     #[must_use]
     pub fn can_next(&self) -> bool {
         if self.in_flight {
@@ -461,6 +467,9 @@ impl SendVm {
             return false;
         }
         if !self.max && (self.amount.trim().is_empty() || !self.amount_error.is_empty()) {
+            return false;
+        }
+        if self.preset == FeePreset::Custom && !self.custom_error.is_empty() {
             return false;
         }
         true
@@ -559,6 +568,9 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // A refused fiat toggle snaps back (`set_mode` returns Rtm without a
     // price — the global was already flipped by the two-way binding).
     g.set_fiat_mode(vm.mode() == AmountMode::Fiat);
+    // Max is two-way with the toggle, but the VM flips it too (P5-FX-009:
+    // a pasted URI carrying an amount turns Max off) — push it.
+    g.set_max(vm.is_max());
     g.set_address_error(vm.address_error().into());
     g.set_amount_error(vm.amount_error().into());
     g.set_fiat_available(vm.price().is_some());
@@ -1110,9 +1122,12 @@ pub struct ReviewVm {
     confirm_error: String,
     /// The confirmed txid (the success line shows it in display form).
     txid: Option<Txid>,
-    /// Wall-clock unix seconds for the "about `<date>`" estimate (tests pin
-    /// a fixed value with [`Self::set_now`]).
-    now_secs: i64,
+    /// The wall clock for the "about `<date>`" estimate: `None` in
+    /// production — the line reads the clock WHEN IT IS COMPUTED
+    /// ([`Self::lock_line_text`], P5-FX-009: an estimate frozen at app
+    /// start goes stale) — or a fixed value pinned by tests with
+    /// [`Self::set_now`].
+    now_secs: Option<i64>,
 }
 
 impl ReviewVm {
@@ -1133,10 +1148,6 @@ impl ReviewVm {
 
     /// The shared constructor body.
     fn from_parts(request: Option<SendRequest>, chain: Chain) -> Self {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         Self {
             request,
             asset_request: None,
@@ -1160,7 +1171,7 @@ impl ReviewVm {
             confirming: false,
             confirm_error: String::new(),
             txid: None,
-            now_secs,
+            now_secs: None, // production: read the clock when the line is computed
         }
     }
 
@@ -1175,9 +1186,19 @@ impl ReviewVm {
         self.asset_display = None;
     }
 
-    /// Pin the wall clock (tests; production uses the startup time).
+    /// Pin the wall clock (tests; production reads the clock when the
+    /// "about `<date>`" line is computed).
     pub fn set_now(&mut self, secs: i64) {
-        self.now_secs = secs;
+        self.now_secs = Some(secs);
+    }
+
+    /// The wall-clock unix seconds at THIS moment (the "about `<date>`"
+    /// estimate reads the clock when the lock line is computed — P5-FX-009).
+    fn clock_now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
     }
 
     // ── sheet state ──
@@ -1486,8 +1507,14 @@ impl ReviewVm {
     /// The decision-2 sentence for the CURRENT state: the draft's future
     /// params when the draft is a future, else the expander's values (while
     /// open). `""` when neither applies.
+    ///
+    /// P5-FX-009: the "about `<date>`" estimate reads the wall clock HERE
+    /// (when the line is computed), not at app start — an estimate frozen
+    /// at startup goes stale while the sheet stays open.
     #[must_use]
     pub fn lock_line_text(&self) -> String {
+        // The pinned test clock wins; production reads the clock now.
+        let now_secs = self.now_secs.unwrap_or_else(Self::clock_now);
         if let Some(p) = &self.future {
             let (d, h, m) = match p.lock_time.filter(|&s| s > 0) {
                 Some(s) => {
@@ -1500,7 +1527,7 @@ impl ReviewVm {
                 }
                 None => (None, None, None),
             };
-            return lock_line(p.maturity, d, h, m, self.now_secs);
+            return lock_line(p.maturity, d, h, m, now_secs);
         }
         if !self.future_open {
             return String::new();
@@ -1509,7 +1536,7 @@ impl ReviewVm {
         if !v.has_trigger() {
             return String::new();
         }
-        lock_line(v.blocks, v.days, v.hours, v.minutes, self.now_secs)
+        lock_line(v.blocks, v.days, v.hours, v.minutes, now_secs)
     }
 
     /// Fire the future rebuild: returns the [`FutureParams`] the caller
@@ -1770,6 +1797,12 @@ pub trait ReviewDoor: Send + Sync {
         password: SecretString,
         on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
     );
+    /// Save a payee label after a CONFIRMED send (P5-FX-009, Michael's D6):
+    /// `Core::set_label(payee, Some(label))`. Default no-op — the fake doors
+    /// in the UI tests record calls through an override, and a door without
+    /// label support simply ignores them. Fire-and-forget: the outcome does
+    /// not change the confirm flow (the send succeeded either way).
+    fn set_label(&self, _address: Address, _label: String) {}
 }
 
 /// The production door: the process [`CoreHandle`] (PLAN §7.4 — the only
@@ -1828,6 +1861,15 @@ impl ReviewDoor for CoreDoor {
         self.handle.call(
             move |core, rt| rt.block_on(core.confirm(id, password)),
             move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
+    /// Save the payee label (P5-FX-009): fire-and-forget — the send
+    /// already confirmed, so the outcome never surfaces to the UI.
+    fn set_label(&self, address: Address, label: String) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.set_label(address, Some(label))),
+            |_| {},
         );
     }
 }
@@ -1924,6 +1966,23 @@ pub fn finish_confirm(app: &App, vm: &mut ReviewVm, res: Result<Txid, CoreError>
     }
     app.global::<SendReview>().set_password(SharedString::new());
     sync_review(app, vm);
+}
+
+/// Save the payee's label for a CONFIRMED plain send (P5-FX-009, Michael's
+/// D6): the form's label reaches the address book with
+/// `Core::set_label(payee, Some(label))` — NON-EMPTY labels only (an empty
+/// one must not wipe an existing book entry), and plain sends only (an
+/// asset sheet's recorded `request` is `None` — its spend carries no form
+/// label). Fire-and-forget: the send already confirmed, so the outcome
+/// never changes the confirm flow.
+pub fn save_payee_label(review: &ReviewVm, door: &Arc<dyn ReviewDoor>) {
+    let Some(req) = review.request() else {
+        return; // an asset sheet — no form label to save
+    };
+    let Some(label) = req.label.as_deref() else {
+        return; // non-empty only
+    };
+    door.set_label(req.to.clone(), label.to_owned());
 }
 
 /// Hook the `SendReview` global's callbacks to the VM (plus the `Core`
@@ -2120,6 +2179,7 @@ pub fn wire_review(
         let v2 = v.clone();
         let s2 = s.clone(); // per-press: the inner FnOnce owns its own Arc
         let tx2 = sheet_tx.clone(); // per-press: the inner FnOnce owns its clone
+        let dd = d.clone(); // per-press: the label save needs its own door Arc
         d.confirm(
             id,
             pw,
@@ -2134,6 +2194,12 @@ pub fn wire_review(
                     // router top back to Home through the result channel
                     // (this closure may not hold the `Rc<AppVm>`).
                     let asset_sheet = guard.is_asset();
+                    // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves
+                    // the form's label for the payee (non-empty only,
+                    // fire-and-forget — the outcome never re-opens the flow).
+                    if res.is_ok() {
+                        save_payee_label(&guard, &dd);
+                    }
                     finish_confirm(&a2, &mut guard, res);
                     drop(guard);
                     // An ASSET sheet closed by a sent confirm: bring the
@@ -2213,6 +2279,12 @@ pub fn wire_next_review(
 /// when the draft lands — opens the sheet on route 10 (the review) with
 /// the form kept intact behind it. Returns `false` while the form isn't
 /// complete (Next is disabled anyway — this is the double-send guard).
+///
+/// P5-FX-009: before building, the custom fee field's CURRENT text is
+/// read back from the global and re-validated — the per-edit reports keep
+/// the VM in step, but a select-custom that was never typed must not
+/// draft at a stale rate, and an invalid rate (0, not a number, over the
+/// wallet's maximum) blocks Next with its error line.
 pub fn start_review(
     app: &Rc<App>,
     send_vm: &Arc<Mutex<SendVm>>,
@@ -2221,12 +2293,20 @@ pub fn start_review(
 ) -> bool {
     let req = {
         let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.preset() == FeePreset::Custom {
+            guard.set_custom_rate(app.global::<SendForm>().get_custom_rate().as_str());
+        }
         match guard.build_request() {
             Some(r) => {
                 guard.begin_draft();
                 r
             }
-            None => return false,
+            None => {
+                // The form is incomplete (or the custom rate invalid) —
+                // sync so the error line and the disabled Next show why.
+                sync(app, &mut guard);
+                return false;
+            }
         }
     };
     // The sheet's base request for a future rebuild: the form's request as
