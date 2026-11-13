@@ -1,0 +1,14 @@
+# P5-FX-001 — rl-core + rl-gui: open on the lock screen when a wallet exists (Fable 001)
+# Shared branch with P5-FX-030a (swarm/p5-fx-shell): the owned-check diffs the
+# whole branch vs the merge base, so the union includes 030a's files.
+crates/rl-core/src/api.rs
+crates/rl-core/tests/wallet_status.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/lib.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/tests/bootstrap.rs
+RETRY-NOTES-p5-fx-shell.md
+.cards/P5-FX-030a.owns
+.cards/P5-FX-001.*

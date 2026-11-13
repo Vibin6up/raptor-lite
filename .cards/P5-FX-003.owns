@@ -1,0 +1,16 @@
+# P5-FX-003 — rl-gui: the event pump follows a Core restart (Fable 003)
+# Shared branch with P5-FX-030a + P5-FX-001 (swarm/p5-fx-shell): the
+# owned-check diffs the whole branch vs the merge base, so the union
+# includes both predecessors' files.
+.cards/P5-FX-001.owns
+.cards/P5-FX-030a.owns
+crates/rl-core/src/api.rs
+crates/rl-core/tests/wallet_status.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/lib.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-gui/tests/core_handle.rs

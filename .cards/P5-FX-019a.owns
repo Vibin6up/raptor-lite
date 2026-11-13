@@ -1,0 +1,10 @@
+# P5-FX-019a — rl-core receive: show the lowest unused address, stop at 20
+# unused (Fable 019, Michael's D7). Splits `receive_address` into
+# `current_receive_address` (idempotent read) and `new_receive_address`
+# (allocate, braked at MAX_UNUSED_EXTERNAL = 20).
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-core/tests/api_gui.rs
+.cards/P5-FX-019a.*

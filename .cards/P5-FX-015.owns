@@ -1,0 +1,5 @@
+# P5-FX-015 Owns (card body globs) — one file-name-safe wallet-name validator
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/lib.rs
+crates/rl-gui/src/vm/onboarding_create.rs
+.cards/P5-FX-015.owns

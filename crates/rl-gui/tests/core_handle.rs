@@ -40,11 +40,26 @@ fn regtest_cfg(data_dir: PathBuf) -> CoreConfig {
     }
 }
 
+/// Serializes every test here that starts a `Core`: the runtime slot is
+/// process-global (one `Core` per process), so two `LiveDriver::start`s in
+/// parallel threads of this binary would race it ("core is already
+/// started"). The fake-source pump tests never touch the slot and need no
+/// guard.
+static CORE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+fn core_lock() -> std::sync::MutexGuard<'static, ()> {
+    CORE_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
 /// One process handles one `Core` (the runtime slot is global), so the whole
 /// handle lifecycle runs in a single test: snapshot through the door, a
 /// panicking call, a `receive_address` precondition violation, then `stop`.
 #[test]
 fn handle_lifecycle_no_node() {
+    let _guard = core_lock();
     let dir = temp_dir("lifecycle");
     // A fake endpoint: regtest has no embedded seeds, so `LiveDriver::start`
     // needs a non-empty connect list. Nothing dials it — this test never
@@ -232,4 +247,124 @@ fn pump_lagged_fires_the_reread_hook() {
         "expected at least one Lagged re-read"
     );
     assert!(count.load(Ordering::SeqCst) >= 1, "pump still delivers");
+}
+
+/// Fable 003 (P5-FX-003): the event pump is a function of the handle.
+/// Node-less (NO driver threads — the `Core` never emits an event), so the
+/// only thing that can ever reach the flush channel is the wiring's
+/// snapshot flush: it must arrive on attach — WITH NO EVENT — and it must
+/// arrive AGAIN after a `restart`, against the NEW `Core`'s bus (the old
+/// pump exits with the old bus; the handle re-runs the wiring itself).
+#[test]
+fn pump_follows_a_restart() {
+    let _guard = core_lock();
+    let dir = temp_dir("restart");
+    // A fake endpoint: regtest has no embedded seeds, so `LiveDriver::start`
+    // needs a non-empty connect list. Nothing dials it — this test never
+    // relies on the driver's startup/pump threads emitting (the restart
+    // respawns them; the assertion below is about the GUI pump, not theirs).
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // The app's wiring (the bootstrap shape): subscribe the pump, deliver
+    // every flush over an mpsc the test reads, post the snapshot flush
+    // through the handle's door.
+    let (tx, rx) = mpsc::channel::<UiFlush>();
+    let attach_tx = tx.clone();
+    let deliver_tx = tx.clone();
+    let snap_tx = tx;
+    handle.attach_pump(move |h: &CoreHandle| {
+        // Per-call clones (the wiring re-runs after every restart).
+        let lag_h = h.clone();
+        let lag = attach_tx.clone();
+        let pump_deliver = deliver_tx.clone();
+        let snap_flush = snap_tx.clone();
+        let pump = events::spawn_pump(
+            h.subscribe(),
+            move || {
+                let hh = lag_h.clone();
+                let t = lag.clone();
+                hh.snapshot(move |res| match res {
+                    Ok(snap) => {
+                        let _ = t.send(events::snapshot_to_flush(snap));
+                    }
+                    Err(e) => tracing::error!("test: lag recovery snapshot failed: {e}"),
+                });
+            },
+            move |flush: UiFlush| {
+                let _ = pump_deliver.send(flush);
+            },
+        );
+        if let Err(e) = pump {
+            panic!("test: the pump failed to spawn: {e}");
+        }
+        h.snapshot(move |res| match res {
+            Ok(snap) => {
+                let _ = snap_flush.send(events::snapshot_to_flush(snap));
+            }
+            Err(e) => tracing::error!("test: snapshot flush failed: {e}"),
+        });
+    });
+
+    // 1. The snapshot flush arrives WITH NO EVENT: no driver thread runs, so
+    //    the bus never saw an event — only the wiring's flush can be here.
+    let Ok(flush) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the initial snapshot flush did not arrive");
+    };
+    assert_eq!(
+        flush.sync.map(|s| s.phase),
+        Some(SyncPhase::Idle),
+        "a fresh node-less Core sits at Idle"
+    );
+    assert!(
+        flush.warnings.is_empty() && flush.txs.is_empty(),
+        "no ordered kinds without events"
+    );
+
+    // 2. `restart`: the old `Core` (and the old pump's bus) is dropped, a
+    //    fresh `Core` comes up. The handle re-runs the wiring against it.
+    let (done_tx, done_rx) = mpsc::channel();
+    handle.restart(regtest_cfg(dir.clone()), move |res| {
+        let _ = done_tx.send(res);
+    });
+    let res = done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("restart result arrives");
+    assert!(res.is_ok(), "restart: {res:?}");
+
+    // 3. Within 1 s of the restart: a flush carrying the NEW Core's state
+    //    reaches the channel. With no events on a node-less bus, the hook's
+    //    snapshot flush is the guaranteed carrier (the bus does not replay);
+    //    a `Sync` event from the respawned startup thread may ride along.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut saw_new_state = false;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        if let Ok(flush) = rx.recv_timeout(left)
+            && let Some(s) = flush.sync
+        {
+            assert_eq!(s.height, 0, "no peers, nothing synced");
+            assert!(
+                matches!(s.phase, SyncPhase::Idle | SyncPhase::Headers),
+                "phase {:?} after a node-less restart",
+                s.phase
+            );
+            saw_new_state = true;
+        }
+    }
+    assert!(
+        saw_new_state,
+        "no flush carried the new Core's state within 1 s of the restart"
+    );
+
+    // 4. `stop` joins everything (the respawned driver threads too).
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }
