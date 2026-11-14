@@ -18,6 +18,7 @@
 //! services comes after create/restore/import — `set_settings` returns
 //! `NoWallet` before a wallet exists, Fable 046).
 
+use rl_core::Chain;
 use rl_core::api::{CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, WalletInfo};
 use std::fmt;
 use std::path::PathBuf;
@@ -123,6 +124,14 @@ pub struct OnboardingImportVm {
     /// The "Importing… \\<phase\>" line (from `Sync` events).
     progress: String,
     created: bool,
+    /// The wallet's chain (from `AppVm::set_gui_settings`, P5-FX-021): drives
+    /// the xpub field's placeholder — the HD path depends on the BIP44 coin
+    /// type (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'`).
+    chain: Chain,
+    /// Core's restore warnings from the last successful import (P5-FX-021:
+    /// "2 P2SH scripts not restored (v0 has no P2SH)" …). Kept until the next
+    /// submit so the services screen can show what the dump left behind.
+    import_warnings: Vec<String>,
 }
 
 impl OnboardingImportVm {
@@ -142,6 +151,11 @@ impl OnboardingImportVm {
             import_in_flight: false,
             progress: String::new(),
             created: false,
+            // Production default: the config's default network. `set_gui_settings`
+            // overrides this with the loaded gui.toml chain at bootstrap, before
+            // any screen renders.
+            chain: Chain::Mainnet,
+            import_warnings: Vec::new(),
         }
     }
 
@@ -207,6 +221,33 @@ impl OnboardingImportVm {
         self.created
     }
 
+    /// The wallet's chain (`AppVm::set_gui_settings` sets it at bootstrap).
+    #[must_use]
+    pub const fn chain(&self) -> Chain {
+        self.chain
+    }
+
+    /// The xpub field's placeholder, derived from the chain (P5-FX-021): the
+    /// BIP44 HD path depends on the coin type — mainnet `m/44'/200'/0'`,
+    /// regtest `m/44'/1'/0'` (Core `nExtCoinType`; `bip44_coin_type` in
+    /// rl-primitives). Someone following the hint exports the matching account
+    /// key — a wrong coin type would import an empty watch-only wallet.
+    #[must_use]
+    pub const fn xpub_hint(&self) -> &'static str {
+        match self.chain {
+            Chain::Mainnet => "m/44'/200'/0'",
+            Chain::Regtest => "m/44'/1'/0'",
+        }
+    }
+
+    /// Core's restore warnings from the last successful import (one line each,
+    /// e.g. "2 P2SH scripts not restored (v0 has no P2SH)") — shown on the
+    /// services screen after the import (P5-FX-021).
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.import_warnings
+    }
+
     // ── transitions ────────────────────────────────────────────────────────
 
     /// A source row was picked (0/1/2): switches the field and clears its
@@ -214,6 +255,12 @@ impl OnboardingImportVm {
     pub fn source_selected(&mut self, n: i32) {
         self.source_sel = Source::from_discriminant(n);
         self.source_error.clear();
+    }
+
+    /// The wallet's chain arrived from `AppVm::set_gui_settings` (at
+    /// bootstrap): re-derive the xpub placeholder for the new network.
+    pub fn set_chain(&mut self, chain: Chain) {
+        self.chain = chain;
     }
 
     /// Validate the form and capture the submit (mirrors
@@ -277,6 +324,8 @@ impl OnboardingImportVm {
         self.name = name.to_string();
         self.password = SecretString::new(password.to_string());
         self.error.clear();
+        // A fresh submit: the previous import's warnings no longer apply.
+        self.import_warnings.clear();
         self.progress = "Importing… starting".to_string();
         self.step = Step::Importing;
         self.import_in_flight = true;
@@ -311,7 +360,10 @@ impl OnboardingImportVm {
         self.step = Step::Form;
         self.import_in_flight = false;
         self.progress.clear();
-        self.error = "import cancelled — your fields are still here".to_string();
+        // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
+        // path / xpub / password stay for the retry — only the secret key
+        // material wipes).
+        self.error = "import cancelled — the WIF was cleared".to_string();
         true
     }
 
@@ -328,7 +380,11 @@ impl OnboardingImportVm {
         self.import_in_flight = false;
         self.password.clear();
         match res {
-            Ok(_info) => {
+            Ok(info) => {
+                // Keep Core's restore warnings (e.g. "2 P2SH scripts not
+                // restored (v0 has no P2SH)") so the services screen shows what
+                // the dump left behind (P5-FX-021); a clean dump is empty.
+                self.import_warnings = info.warnings;
                 self.created = true;
                 self.step = Step::Done;
                 self.error.clear();
@@ -366,6 +422,8 @@ impl fmt::Debug for OnboardingImportVm {
             .field("error", &self.error)
             .field("import_in_flight", &self.import_in_flight)
             .field("created", &self.created)
+            .field("chain", &self.chain)
+            .field("import_warnings", &self.import_warnings)
             .finish()
     }
 }
@@ -567,7 +625,9 @@ mod tests {
         assert!(vm.cancel_import());
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.import_in_flight());
-        assert_eq!(vm.error(), "import cancelled — your fields are still here");
+        // P5-FX-014: the WIF clears on cancel (the AppVm wipes the field;
+        // the VM itself holds no WIF copy).
+        assert_eq!(vm.error(), "import cancelled — the WIF was cleared");
         assert!(!vm.created());
         // Cancel at the form is a no-op.
         assert!(!vm.cancel_import());
@@ -590,5 +650,70 @@ mod tests {
         let s = format!("{vm:?}");
         assert!(!s.contains("hunter2-secret"), "redacted: {s}");
         assert!(s.contains("<redacted>"));
+    }
+
+    // ── P5-FX-021: the xpub hint per chain + Core's restore warnings ────────
+
+    /// The xpub placeholder names the coin type the wallet actually uses
+    /// (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'`) — a wrong path would
+    /// import an empty watch-only wallet.
+    #[test]
+    fn xpub_hint_per_chain() {
+        let mut vm = OnboardingImportVm::new();
+        vm.set_chain(Chain::Mainnet);
+        assert_eq!(vm.xpub_hint(), "m/44'/200'/0'");
+        vm.set_chain(Chain::Regtest);
+        assert_eq!(vm.xpub_hint(), "m/44'/1'/0'");
+        // The production default is mainnet (config.rs); set_gui_settings
+        // overrides it at bootstrap.
+        assert_eq!(OnboardingImportVm::new().xpub_hint(), "m/44'/200'/0'");
+    }
+
+    fn info_with_warnings(name: &str, warnings: &[&str]) -> WalletInfo {
+        WalletInfo {
+            name: name.to_string(),
+            created_at: 1_700_000_000,
+            words: None,
+            xpub: Some("xpub-test".to_string()),
+            warnings: warnings.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// A dump that holds P2SH/multisig funds returns Core's warnings; the VM
+    /// keeps them (one line each) so the services screen can tell the user what
+    /// the import left behind.
+    #[test]
+    fn apply_import_captures_the_restore_warnings() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(0);
+        let _ = vm
+            .begin_import("imp", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
+            .expect("submit");
+        assert!(vm.apply_import(Ok(info_with_warnings(
+            "imp",
+            &[
+                "account 1 missing from the dump",
+                "2 P2SH scripts not restored (v0 has no P2SH)",
+            ]
+        ))));
+        assert!(vm.created());
+        let w = vm.warnings();
+        assert_eq!(
+            w,
+            &[
+                "account 1 missing from the dump",
+                "2 P2SH scripts not restored (v0 has no P2SH)"
+            ][..],
+            "both lines are kept, in order"
+        );
+
+        // A clean import keeps no warnings.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(0);
+        let _ = vm
+            .begin_import("clean", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
+            .expect("submit");
+        assert!(vm.apply_import(Ok(info("clean"))));
+        assert!(vm.warnings().is_empty(), "a clean dump has no warnings");
     }
 }

@@ -11,6 +11,7 @@ import "fonts/Inter-SemiBold.ttf"; // weight 600 (title)
 import "fonts/Inter-Bold.ttf";     // weight 700 (amount)
 import { Theme } from "theme.slint"; // bindings reach the tokens by name…
 export { Theme } from "theme.slint"; // …and business logic gets it: app.global::<Theme>()
+import { SendForm } from "screens/send.slint"; // P5-FX-007: the mirrors bind it
 export { SendForm } from "screens/send.slint"; // the VM reaches it: app.global::<SendForm>()
 export { SendReview } from "screens/send-review.slint"; // the VM reaches it: app.global::<SendReview>()
 import { KitToast, NavRail, KitMenuButton } from "components/kit.slint";
@@ -67,11 +68,17 @@ export global Toasts {
     callback dismissed;
 }
 
-/// The auto-lock idle tick (one per Theme.m-normal). The VM compares
-/// last-activity against gui.toml's `auto_lock_minutes` (decision 3) and calls
-/// `Core::lock` when the wallet is unlocked and idle past the limit.
+/// The auto-lock idle tick (one per Theme.m-normal) + the real-input signal.
+/// The VM compares last-activity against gui.toml's `auto_lock_minutes`
+/// (decision 3) and calls `Core::lock` when the wallet is unlocked and idle
+/// past the limit. `activity` fires on REAL user input only — the window-level
+/// key and pointer hooks below (plus the Send-form mirrors) call it; toasts,
+/// programmatic navigation and pump results never do (P5-FX-007, Fable 007).
 export global AutoLock {
     callback tick;
+    // A real user input happened (a key press anywhere in the window, a
+    // pointer press no widget handled, or a Send-form field edit).
+    callback activity;
 }
 
 export component App inherits Window {
@@ -124,6 +131,23 @@ export component App inherits Window {
     out property<bool> lock-field-focused: lock-screen.field-focused;
     out property<bool> onboarding-name-focused: onboarding-create-screen.name-focused;
 
+    // P5-FX-007 (Fable 007): mirrors of the Send form's two editable fields.
+    // Their VM handlers live in vm/send.rs (not this card), so a field edit
+    // does not pass through an AppVm user-action callback — but the value
+    // change lands in the global, and each mirror's change handler below is
+    // the real-input signal for them (typing is also counted by the key hook
+    // in the scope; the mirrors additionally cover non-keyboard edits, e.g.
+    // a programmatic/accessible value set). Reading the text values is
+    // secret-free (address + amount only).
+    in property<string> send-amount-mirror: SendForm.amount-value;
+    changed send-amount-mirror => {
+        AutoLock.activity();
+    }
+    in property<string> send-address-mirror: SendForm.address-value;
+    changed send-address-mirror => {
+        AutoLock.activity();
+    }
+
     // Non-sticky toasts dwell 20 ticks × Theme.m-normal (200 ms) = 4 s
     // (decision 2); a sticky toast runs on i32::MAX ticks (never self-dismisses
     // — only Escape or a newer toast clears it).
@@ -143,6 +167,33 @@ export component App inherits Window {
         width: 100%;
         height: 100%;
         focus-on-tab-navigation: false;
+
+        // P5-FX-007 (Fable 007): the ONE window-level key hook. The capture
+        // phase runs top-down BEFORE the focused element sees the key, so
+        // this fires for every key press — including typing into a focused
+        // field, which a plain `key-pressed` handler would miss (the field
+        // consumes printable keys). Rejecting keeps normal delivery intact.
+        capture-key-pressed(event) => {
+            AutoLock.activity();
+            reject
+        }
+
+        // P5-FX-007 (Fable 007): the ONE window-level pointer hook. Declared
+        // FIRST (bottom of the z-order), so it sits behind every screen: a
+        // press on a button or row is grabbed by that widget's own TouchArea
+        // and never reaches here (those presses count through the VM
+        // callbacks' own note_activity); a press on empty space or a
+        // background falls through to this area and counts.
+        input-sensor := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: none;
+            pointer-event(p) => {
+                if p.kind == PointerEventKind.down {
+                    AutoLock.activity();
+                }
+            }
+        }
 
         // Escape goes back (decision 1): the VM pops the stack; at the root it
         // dismisses the on-screen toast; on the lock screen it does nothing
