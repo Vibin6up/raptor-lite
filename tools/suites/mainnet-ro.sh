@@ -1276,6 +1276,12 @@ section_fast_restore() {
     # p2p_restore section reads it — the Electrum fast restore's history
     # txids (oracle-verified against the section-6 P2P reference above).
     cp "${FR_TMP}.fast" "$FR_BASE/fast-restore.txids"
+    # P5-FX-016h (RESTORE-Rb F1): the hidden-type txid set (v3 type>5) next
+    # to it. Section 9 drops these from its reference: Core leaves hidden
+    # types out of every filtered block, so a P2P filtered scan can never
+    # deliver them — the product-path restore sees them only through the
+    # 720-block full-block catch-up, and restore --fast covers them.
+    cp "${FR_TMP}.hid" "$FR_BASE/fast-restore.hid"
     FR_MISSING=$(comm -23 "${FR_TMP}.ref" "${FR_TMP}.fast")
     FR_EXTRA=$(comm -13 "${FR_TMP}.ref" "${FR_TMP}.fast")
     FR_NREF=$(wc -l < "${FR_TMP}.ref")
@@ -1485,10 +1491,15 @@ section_asset_resolve() {
 # first payment, so the header store must extend below the newest checkpoint
 # (P5-FX-016a), into a fresh data dir on the suite's workdir (WSL disk); then
 # `rl-cli sync` until synced. Asserts: (1) the restored history's txid set
-# equals the section-8 fast_restore set (both difference sets printed),
-# (2) uncovered_below is unset in the final sync object, (3) no "predates
-# the stored chain" line appears (a clamped scan — finding 016). The wall
-# time is recorded only; correctness is enforced.
+# equals the section-8 fast_restore set with the hidden-type txs (v3
+# type>5) dropped from the reference first — Core leaves them out of every
+# filtered block, so the P2P restore delivers them only via the 720-block
+# full-block catch-up (RESTORE-Rb F1); a hidden txid the restore did find
+# is not an error. Both remaining difference sets are printed, and the
+# dropped count is one line, (2) uncovered_below is unset in the final
+# sync object, (3) no "predates the stored chain" line appears (a clamped
+# scan — finding 016). The wall time is recorded only; correctness is
+# enforced.
 
 # The p2p_restore birthday month: a month before the wallet's first payment,
 # from P3-B5-1's env (RL_TEST_BIRTH: the node height at wallet creation — the
@@ -1578,6 +1589,12 @@ section_p2p_restore() {
         return 0
     fi
     PR_NREF=$(wc -l < "$PR_REF" | tr -d ' ')
+    # The hidden-type txid set (v3 type>5) section 8 persisted next to the
+    # fast-restore txids (RESTORE-Rb F1). Absent/empty (no hidden txs, or a
+    # run predating P5-FX-016h) -> /dev/null: nothing is dropped from the
+    # reference.
+    PR_HID="$PR_BASE/fast-restore.hid"
+    [ -s "$PR_HID" ] || PR_HID=/dev/null
 
     # The birthday month. PR_BDAY may preset it (--selftest only; real runs
     # never set it — as with FAST_BUDGET_MS, the knob exists so the stub run
@@ -1652,12 +1669,24 @@ section_p2p_restore() {
     fi
 
     # The txid SET comparison: the restored history's txids vs the section-8
-    # set; both differences are printed below.
+    # set, with the hidden-type txs (v3 type>5) dropped from the reference
+    # first (RESTORE-Rb F1): Core leaves them out of every filtered block,
+    # so the P2P restore delivers them only via the 720-block full-block
+    # catch-up — expected missing, not a failure. A hidden txid the restore
+    # DID find is not an error either (it may have come over the catch-up).
+    # Both remaining differences are printed below.
     PR_TMP="$PR_BASE/prset.$$"
     printf '%s' "$PR_HIST_JSON" | jq -r '.transactions[]?.txid' | sort -u > "${PR_TMP}.got"
-    PR_MISSING=$(comm -23 "$PR_REF" "${PR_TMP}.got")
-    PR_EXTRA=$(comm -13 "$PR_REF" "${PR_TMP}.got")
+    comm -23 "$PR_REF" "$PR_HID" > "${PR_TMP}.ref"
+    PR_NHID=$(comm -12 "$PR_REF" "$PR_HID" | wc -l | tr -d ' ')
+    PR_MISSING=$(comm -23 "${PR_TMP}.ref" "${PR_TMP}.got")
+    comm -13 "${PR_TMP}.ref" "${PR_TMP}.got" > "${PR_TMP}.xtra"
+    PR_EXTRA=$(comm -23 "${PR_TMP}.xtra" "$PR_HID")
     PR_N=$(wc -l < "${PR_TMP}.got" | tr -d ' ')
+    if [ "$PR_NHID" -gt 0 ]; then
+        printf '%s: p2p_restore: %s hidden-type tx(s) (v3 type>5) expected missing from the P2P restore (720-block catch-up only; restore --fast covers them)\n' \
+            "$SUITE" "$PR_NHID"
+    fi
 
     # The clamped-scan signature (finding 016): a live scan that starts below
     # the header store's base logs this line and silently skips the range
@@ -1702,7 +1731,7 @@ section_p2p_restore() {
         PR_MISS_JSON=$(printf '%s\n' "$PR_MISSING" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
         PR_EXTRA_JSON=$(printf '%s\n' "$PR_EXTRA" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
         section_summary "p2p_restore" "FAIL" \
-            "\"birthday\":\"$PR_BDAY\",\"synced\":${PR_SYNCED:-false},\"uncovered_below\":${PR_UNC:-null},\"clamped\":${PR_CLAMPED},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"missing\":[${PR_MISS_JSON}],\"extra\":[${PR_EXTRA_JSON}],\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS},\"fail\":\"disagreement\""
+            "\"birthday\":\"$PR_BDAY\",\"synced\":${PR_SYNCED:-false},\"uncovered_below\":${PR_UNC:-null},\"clamped\":${PR_CLAMPED},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"hidden\":$PR_NHID,\"missing\":[${PR_MISS_JSON}],\"extra\":[${PR_EXTRA_JSON}],\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS},\"fail\":\"disagreement\""
         rm -f "${PR_TMP}".*
         return 1
     fi
@@ -1710,7 +1739,7 @@ section_p2p_restore() {
     printf '%s: p2p_restore: PASS — the product-path P2P restore (restore --xpub --birthday %s + sync) equals the fast_restore Electrum set (%s txid(s)); synced=true, uncovered_below unset, no clamped scan; restore %s ms, sync %s ms (recorded)\n' \
         "$SUITE" "$PR_BDAY" "$PR_N" "$PR_RMS" "$PR_MS"
     section_summary "p2p_restore" "PASS" \
-        "\"birthday\":\"$PR_BDAY\",\"tip\":${PR_TIP:-null},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"uncovered_below\":null,\"clamped\":false,\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
+        "\"birthday\":\"$PR_BDAY\",\"tip\":${PR_TIP:-null},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"hidden\":$PR_NHID,\"uncovered_below\":null,\"clamped\":false,\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
     rm -f "${PR_TMP}".*
     return 0
 }
@@ -2069,9 +2098,11 @@ STUB
 # --- selftest: p2p_restore against the same stub (no network, no build) ----
 # Fable 028 item 3 (P5-FX-016c), the two card scenarios: the restored
 # history's txid set equals the fast_restore set -> PASS; a missing txid ->
-# FAIL. The stub rl-cli (built by selftest_fast_restore above) answers
-# sync/history from STUB_* env; PR_BDAY presets the birthday month so the
-# section needs no node RPC.
+# FAIL. P5-FX-016h (RESTORE-Rb F1) adds a third: the reference holds a
+# hidden-type txid (v3 type>5) the restore lacks -> PASS with the
+# expected-missing line. The stub rl-cli (built by selftest_fast_restore
+# above) answers sync/history from STUB_* env; PR_BDAY presets the birthday
+# month so the section needs no node RPC.
 selftest_p2p_restore() {
     STP=
     RC=
@@ -2116,6 +2147,12 @@ selftest_p2p_restore() {
         "$TXA" "$TXB" "$TXC" > "$STP/hist-full.json"
     printf '{"transactions":[{"txid":"%s","amount":1000},{"txid":"%s","amount":2000}]}\n' \
         "$TXA" "$TXB" > "$STP/hist-missing.json"
+    # Case 3 (RESTORE-Rb F1): one hidden-type txid in the reference, named
+    # in the section-8 hidden set — the section drops it from the reference
+    # before the comparison.
+    TXH=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+    printf '%s\n%s\n%s\n%s\n' "$TXA" "$TXB" "$TXC" "$TXH" | sort > "$STP/ref-hid.txt"
+    printf '%s\n' "$TXH" > "$STP/hid.txt"
 
     # Point the section at the stub + fixtures (same-shell globals; a real
     # run never reaches this code). PR_BDAY presets the birthday month so no
@@ -2150,6 +2187,22 @@ selftest_p2p_restore() {
     RC=$?
     stp_ok "missing txid -> FAIL" "$RC" 1
     stp_grep "missing txid -> FAIL" 'missing from the restore' "$STP/c2.out"
+
+    # Case 3 (RESTORE-Rb F1): the reference holds a hidden-type txid the
+    # restore lacks -> PASS with the expected-missing line (the section-8
+    # hidden set names it; the restored history is the full A/B/C set).
+    STUB_HIST_FILE="$STP/hist-full.json"
+    export STUB_HIST_FILE
+    PR_WORK="$STP/c3"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref-hid.txt" "$PR_WORK/fast-restore.txids"
+    cp "$STP/hid.txt" "$PR_WORK/fast-restore.hid"
+    section_p2p_restore > "$STP/c3.out" 2>&1
+    RC=$?
+    stp_ok "hidden-type tx expected missing -> PASS" "$RC" 0
+    stp_grep "hidden-type tx expected missing -> PASS" '"status":"PASS"' "$STP/c3.out"
+    stp_grep "hidden-type tx expected missing -> PASS" \
+        'hidden-type tx(s) (v3 type>5) expected missing' "$STP/c3.out"
 
     if [ "$PR_FAILS" -gt 0 ]; then
         printf '%s: selftest: p2p_restore scenarios FAILED (%s case(s))\n' "$SUITE" "$PR_FAILS" >&2
