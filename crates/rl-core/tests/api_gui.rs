@@ -233,6 +233,83 @@ async fn label_round_trip_shows_in_history_and_book() {
 }
 
 #[tokio::test]
+async fn gui_label_choice_reads_back_on_the_labelled_tx_only() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("labelgui").await;
+
+    // Two received payments to two distinct addresses of ours (P5-FX-018,
+    // Michael's D6): the GUI's address choice for a RECEIVED tx is our
+    // RECEIVING output, so each edit's write lands on that tx's own
+    // receiving address — the address Core resolves the tx's label from.
+    let a = core.receive_address(None).await;
+    let fa = synthetic_funding(&a, 100_000);
+    feed_ledger(&dir, &fa, 10, Hash256::of(b"block-10"));
+    let b = core.receive_address(None).await;
+    assert_ne!(a, b, "two distinct receive addresses");
+    let fb = synthetic_funding(&b, 200_000);
+    feed_ledger(&dir, &fb, 11, Hash256::of(b"block-11"));
+
+    // The first tx's edit writes its receiving output (a): the label shows
+    // on THAT tx in `history` — and on no other.
+    core.set_label(a.clone(), Some("Alice".into()))
+        .await
+        .unwrap_or_else(|e| panic!("set_label: {e}"));
+    let rows = core.history(HistoryQuery::default()).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let la = rows
+        .iter()
+        .find(|r| r.txid == fa.txid())
+        .expect("the first tx is listed");
+    let lb = rows
+        .iter()
+        .find(|r| r.txid == fb.txid())
+        .expect("the second tx is listed");
+    assert_eq!(
+        la.label.as_deref(),
+        Some("Alice"),
+        "the labelled tx shows it"
+    );
+    assert_eq!(lb.label, None, "no other tx carries it");
+
+    // The second tx's edit writes its OWN receiving output (b): the labels
+    // resolve per-tx from the outputs, never cross-wired.
+    core.set_label(b.clone(), Some("Bob".into()))
+        .await
+        .unwrap_or_else(|e| panic!("set_label: {e}"));
+    let rows = core.history(HistoryQuery::default()).await;
+    let la = rows
+        .iter()
+        .find(|r| r.txid == fa.txid())
+        .expect("the first tx is listed");
+    let lb = rows
+        .iter()
+        .find(|r| r.txid == fb.txid())
+        .expect("the second tx is listed");
+    assert_eq!(
+        la.label.as_deref(),
+        Some("Alice"),
+        "the first tx keeps its label"
+    );
+    assert_eq!(
+        lb.label.as_deref(),
+        Some("Bob"),
+        "the second tx shows its own"
+    );
+
+    // The label filter (the GUI's label view) finds exactly the matching tx.
+    let by_bob = core
+        .history(HistoryQuery {
+            label: Some("Bob".into()),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(by_bob.len(), 1, "{by_bob:?}");
+    assert_eq!(by_bob[0].txid, fb.txid());
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn label_api_without_wallet_is_typed_or_empty() {
     let _lock = lock().await;
     let core = start_no_wallet("nw").await;
@@ -245,6 +322,52 @@ async fn label_api_without_wallet_is_typed_or_empty() {
     }
     // …`address_book` reads as empty (the history pattern).
     assert!(core.address_book().await.is_empty());
+    core.shutdown().await;
+}
+
+/// P5-FX-025: names are 1–64 visible characters with no control
+/// characters — Core refuses violations with the typed `BadLabel` error
+/// and the book stays untouched by a refused write.
+#[tokio::test]
+async fn set_label_refuses_control_chars_and_long_names() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("labelval").await;
+    let addr = core.receive_address(None).await;
+
+    // A control character is refused…
+    match core
+        .set_label(addr.clone(), Some("Al\u{1}ice".to_string()))
+        .await
+    {
+        Err(rl_core::api::CoreError::BadLabel(reason)) => {
+            assert!(reason.contains("control"), "{reason}")
+        }
+        other => panic!("expected BadLabel, got {other:?}"),
+    }
+    // …so is a 65-character name…
+    match core.set_label(addr.clone(), Some("a".repeat(65))).await {
+        Err(rl_core::api::CoreError::BadLabel(reason)) => {
+            assert!(reason.contains("longer"), "{reason}")
+        }
+        other => panic!("expected BadLabel, got {other:?}"),
+    }
+    // …and a whitespace-only name (empty after trimming).
+    match core.set_label(addr.clone(), Some("   ".into())).await {
+        Err(rl_core::api::CoreError::BadLabel(reason)) => {
+            assert!(reason.contains("empty"), "{reason}")
+        }
+        other => panic!("expected BadLabel, got {other:?}"),
+    }
+    // The refusals wrote nothing.
+    assert!(core.address_book().await.is_empty());
+
+    // 64 characters is accepted (the limit is inclusive)…
+    core.set_label(addr.clone(), Some("a".repeat(64)))
+        .await
+        .unwrap_or_else(|e| panic!("64-char name: {e}"));
+    let book = core.address_book().await;
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!(book[0].1, "a".repeat(64));
     core.shutdown().await;
 }
 

@@ -287,6 +287,17 @@ pub enum VmResult {
         /// The page's rows (Core orders them; the VM sorts + dedupes).
         rows: Vec<TxSummary>,
     },
+    /// A label re-read page (P5-FX-018): after a successful `set_label` the
+    /// app re-fetches the first page of every view with loaded rows — a
+    /// label write emits no `TxChanged`, so loaded rows refresh only from
+    /// Core's own resolution. Refreshes loaded rows in place (no paging
+    /// bookkeeping — unlike [`Self::ActivityPage`]).
+    ActivityLabelRefresh {
+        /// The asset context the page was re-read under (`None` = base view).
+        asset_id: Option<String>,
+        /// The re-read page's rows.
+        rows: Vec<TxSummary>,
+    },
     /// The activity aux fetch landed (P5-B1-2 decision 1): the futures locks
     /// (Futures filter + countdowns) and the held assets (Assets filter).
     ActivityAux {
@@ -345,14 +356,11 @@ pub enum VmResult {
     /// write's outcome (`Err` keeps everything — one toast).
     BookWrite(Result<(), CoreError>),
     /// A `Core::set_label` result for the tx detail's label edit (P5-B2-2
-    /// decision 1): the write's target + label (`None` = cleared) and its
-    /// outcome — the detail updates its label in place, and on success the
-    /// activity row for the tx follows (a label write emits no event).
+    /// decision 1, reworked by P5-FX-018): the write's outcome — on success
+    /// the detail and the loaded history rows are RE-READ from Core (a
+    /// label write emits no event, and Core resolves a row's label from its
+    /// outputs, so nothing is patched in place).
     TxLabel {
-        /// The write's target (the tx's own address).
-        address: Address,
-        /// The new label — `None` clears it.
-        label: Option<String>,
         /// The write's outcome (`Err` keeps the edit open for a retry).
         result: Result<(), CoreError>,
     },
@@ -472,6 +480,11 @@ impl fmt::Debug for VmResult {
                 "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
             ),
+            Self::ActivityLabelRefresh { asset_id, rows } => write!(
+                f,
+                "ActivityLabelRefresh {{ asset_id: {asset_id:?}, rows: {} }}",
+                rows.len()
+            ),
             Self::ActivityAux { futures, assets } => write!(
                 f,
                 "ActivityAux {{ futures: {}, assets: {} }}",
@@ -494,14 +507,7 @@ impl fmt::Debug for VmResult {
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
-            Self::TxLabel {
-                address,
-                label,
-                result,
-            } => write!(
-                f,
-                "TxLabel {{ address: {address:?}, label: {label:?}, result: {result:?} }}"
-            ),
+            Self::TxLabel { result } => write!(f, "TxLabel {{ result: {result:?} }}"),
             Self::Assets { balances, sources } => write!(
                 f,
                 "Assets {{ balances: {}, sources: {} }}",
@@ -1754,6 +1760,9 @@ impl AppVm {
                 VmResult::ActivityPage { asset_id, rows } => {
                     self.apply_activity_page(asset_id, &rows);
                 }
+                VmResult::ActivityLabelRefresh { asset_id, rows } => {
+                    self.apply_activity_label_refresh(asset_id, &rows);
+                }
                 VmResult::ActivityAux { futures, assets } => {
                     self.apply_aux(futures, assets);
                 }
@@ -1823,12 +1832,8 @@ impl AppVm {
                 VmResult::BookWrite(res) => {
                     self.apply_book_write(res);
                 }
-                VmResult::TxLabel {
-                    address,
-                    label,
-                    result,
-                } => {
-                    self.apply_tx_label(&address, label, result);
+                VmResult::TxLabel { result } => {
+                    self.apply_tx_label(result);
                 }
                 VmResult::Assets { balances, sources } => {
                     self.apply_assets(balances, sources);
@@ -2288,6 +2293,64 @@ impl AppVm {
             },
         );
         self.activity.note_outgoing();
+    }
+
+    /// Issue the label re-read (P5-FX-018): after a successful `set_label`,
+    /// re-fetch the first page of every view that currently has loaded rows,
+    /// with that view's current query — a label write emits no event, and
+    /// Core resolves a row's label from its outputs, so loaded rows refresh
+    /// only from a read. The pages land through
+    /// [`VmResult::ActivityLabelRefresh`] (in place — no pagination
+    /// bookkeeping, no outgoing note: the activity screen is not even
+    /// shown). A failed re-read is silent: the rows keep their last known
+    /// labels (the write itself succeeded; the next activity entry re-reads).
+    /// A `None` handle (node-less UI tests) issues nothing — those tests
+    /// drive [`Self::apply_activity_label_refresh`] directly.
+    fn issue_history_refresh(&mut self) {
+        let plan = self.activity.views_with_rows();
+        for ctx in plan {
+            let Some(h) = self.handle.clone() else {
+                return;
+            };
+            let label = if self.activity.label().is_empty() {
+                None
+            } else {
+                Some(self.activity.label().to_owned())
+            };
+            let query = activity::query_for(&ctx, label.as_deref(), None);
+            let asset_id = ctx.map(|a| a.asset_id);
+            let tx = self.results_tx.clone();
+            h.call(
+                move |core, rt| rt.block_on(core.history(query)),
+                move |res| {
+                    if let Ok(rows) = res {
+                        let _ = tx.send(VmResult::ActivityLabelRefresh { asset_id, rows });
+                    }
+                },
+            );
+        }
+    }
+
+    /// Apply one label re-read page (the `VmResult::ActivityLabelRefresh`
+    /// path; the node-less UI tests call this directly): replace the loaded
+    /// rows' summaries in place — no dedupe, no paging — and sync while the
+    /// screen is shown.
+    pub fn apply_activity_label_refresh(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+        let ctx = match asset_id {
+            Some(id) => Some(
+                self.activity
+                    .assets()
+                    .iter()
+                    .find(|a| a.asset_id == id)
+                    .cloned()
+                    .unwrap_or_else(|| activity::AssetRef::of_id(&id)),
+            ),
+            None => None,
+        };
+        self.activity.refresh_loaded(ctx, rows);
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
     }
 
     /// Fetch the activity aux (futures locks + held assets) on the command
@@ -3048,22 +3111,26 @@ impl AppVm {
 
     /// Apply the `receive_address` result (`VmResult::Receive`; node-less UI
     /// tests call this directly as their seed): the fresh address and its
-    /// symbol, or the error (previous state stays — one toast).
+    /// symbol — or the error. The 20-unused brake (P5-FX-018, Michael's
+    /// D7) is explained by the screen's error line, NOT a toast (the VM
+    /// reports it back); every other failure toasts with the previous state
+    /// kept.
     pub fn apply_receive(&mut self, res: Result<receive::ReceiveData, CoreError>) {
-        let res = match res {
-            Ok(data) => data,
-            Err(e) => {
-                tracing::error!("receive_address failed: {e}");
-                self.push_toast(Toast {
-                    kind: ToastKind::Error,
-                    message: "Failed to get a receive address".into(),
-                    sticky: false,
-                });
-                self.sync_receive();
-                return;
+        match res {
+            Ok(data) => {
+                self.receive.apply_receive(Ok(data));
             }
-        };
-        self.receive.apply_receive(Ok(res));
+            Err(e) => {
+                if !self.receive.apply_receive(Err(e.clone())) {
+                    tracing::error!("receive_address failed: {e}");
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to get a receive address".into(),
+                        sticky: false,
+                    });
+                }
+            }
+        }
         self.sync_receive();
     }
 
@@ -3133,20 +3200,39 @@ impl AppVm {
         self.sync_address_book();
     }
 
-    /// A row's Delete: issue the write that removes it (busy flag until it
-    /// lands; a failed write keeps the row — one toast). A negative index
-    /// maps past the end and removes nothing (P5-B2-F1 F5).
+    /// A row's Delete: ask for confirmation first (P5-FX-025) — the write
+    /// issues only when the question is accepted (the busy flag then holds
+    /// until it lands; a failed write keeps the row — one toast). A
+    /// negative index maps past the end and removes nothing (P5-B2-F1 F5).
     pub fn on_book_delete(&mut self, i: i32) {
         self.note_activity();
-        let Some(write) = self
+        if !self
             .address_book
-            .delete_at(usize::try_from(i).unwrap_or(usize::MAX))
-        else {
+            .request_delete(usize::try_from(i).unwrap_or(usize::MAX))
+        {
             return; // out of range: nothing to delete
+        }
+        self.sync_address_book();
+    }
+
+    /// The confirmation's primary button (Delete / Replace): accept the
+    /// pending question — the write issues now (busy until it lands).
+    pub fn on_book_confirm_accept(&mut self) {
+        self.note_activity();
+        let Some(write) = self.address_book.accept_confirm() else {
+            return; // no question open: nothing to accept
         };
         self.address_book.begin_write();
         self.sync_address_book();
         self.issue_book_write(write);
+    }
+
+    /// The confirmation's Cancel: drop the question (nothing is written;
+    /// the form stays as it was).
+    pub fn on_book_confirm_decline(&mut self) {
+        self.note_activity();
+        self.address_book.reject_confirm();
+        self.sync_address_book();
     }
 
     /// The send screen was entered (P5-B2-F3): if a book contact was
@@ -3196,6 +3282,14 @@ impl AppVm {
     #[must_use]
     pub fn send_recipient(&self) -> Option<SendRecipient> {
         self.send_recipient.clone()
+    }
+
+    /// The tx detail's view model (the label edit's draft target — the node
+    /// UI tests assert the write lands on the payee / receiving output,
+    /// P5-FX-018).
+    #[must_use]
+    pub fn tx_detail(&self) -> &tx_detail::TxDetailVm {
+        &self.tx_detail
     }
 
     /// Issue the `Core::address_book` load on the command thread; the rows
@@ -3277,7 +3371,8 @@ impl AppVm {
 
     /// The detail's "Edit label" button (P5-B1-3 left the line read-only):
     /// open the edit prefilled with the current label, targeting the tx's
-    /// own address. No-op without one (the button is hidden then).
+    /// label address (P5-FX-018: a sent tx's payee, a received tx's
+    /// receiving output). No-op without one (the button is hidden then).
     pub fn on_tx_label_edit_requested(&mut self) {
         self.note_activity();
         self.tx_detail.begin_label_edit();
@@ -3309,14 +3404,13 @@ impl AppVm {
         let address = draft.address.clone();
         let Some(h) = self.handle.clone() else {
             let _ = self.results_tx.send(VmResult::TxLabel {
-                address: address.clone(),
-                label: label.clone(),
                 result: Err(CoreError::NotStarted),
             });
             return;
         };
         // Two `move` closures share the write: the Core call gets its own
-        // copies, the result callback keeps the original pair.
+        // copies, the result callback carries only the outcome (P5-FX-018 —
+        // the re-read, not the written pair, refreshes the UI).
         let w_address = address.clone();
         let w_label = label.clone();
         let tx = self.results_tx.clone();
@@ -3324,8 +3418,6 @@ impl AppVm {
             move |core, rt| rt.block_on(core.set_label(w_address, w_label)),
             move |res| {
                 let _ = tx.send(VmResult::TxLabel {
-                    address,
-                    label,
                     result: flatten_result(res),
                 });
             },
@@ -3593,39 +3685,34 @@ impl AppVm {
 
     /// A `set_label` result for the detail's label edit landed
     /// (`VmResult::TxLabel`; node-less UI tests call this directly):
-    /// `Ok` updates the detail's label IN PLACE (so the detail — and the
-    /// activity row for the tx, whose label follows without a refetch,
-    /// since a label write emits no event) shows the new name without a
-    /// refetch) and closes the edit; `Err` keeps the edit open for a retry
-    /// and toasts.
-    pub fn apply_tx_label(
-        &mut self,
-        address: &Address,
-        label: Option<String>,
-        result: Result<(), CoreError>,
-    ) {
-        let label = label
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty());
-        if result.is_err() {
-            self.push_toast(Toast {
-                kind: ToastKind::Error,
-                message: "Could not save the label".into(),
-                sticky: false,
-            });
-        }
-        // The activity row for the LABELLED tx follows the write (a label
-        // write emits no event — the row updates in place; unknown txids
-        // are a no-op there).
-        if result.is_ok() {
-            self.activity
-                .set_row_label(self.shown_txid(), label.clone());
-            if self.route() == Screen::Activity {
-                self.sync_activity();
+    /// `Ok` closes the edit and RE-READS the labelled tx from Core — the
+    /// detail (if open) and the first page of every view with loaded rows
+    /// (P5-FX-018: a label write emits no event, and Core resolves a
+    /// row's label from its outputs, so the UI never shows a label Core
+    /// wouldn't return — no optimistic in-place patch); `Err` keeps the
+    /// edit open for a retry and toasts.
+    pub fn apply_tx_label(&mut self, result: Result<(), CoreError>) {
+        match result {
+            Ok(()) => {
+                self.tx_detail.finish_label_edit(true);
+                // Re-read: the opened detail (if any), then the first page
+                // of every view with loaded rows (issue_history_refresh
+                // dedupes).
+                if let Some(txid) = self.shown_txid() {
+                    self.load_tx_detail(txid);
+                }
+                self.issue_history_refresh();
+            }
+            Err(_) => {
+                // The edit stays open for the retry.
+                self.tx_detail.finish_label_edit(false);
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Could not save the label".into(),
+                    sticky: false,
+                });
             }
         }
-        self.tx_detail
-            .apply_label_result(address, label.as_deref(), result.is_ok());
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -3831,12 +3918,11 @@ impl AppVm {
     }
 
     /// Write the `Activity` global from the activity VM (P5-B1-2): the rows
-    /// model, the filter/search mirrors, the load-more guard and the
-    /// first-sight note (PLAN §7.1).
+    /// model, the filter/search mirrors, the load-more guard and the legend
+    /// (PLAN §7.1).
     fn sync_activity(&mut self) {
         let now = home::unix_now();
-        let note = self.activity.take_note(now);
-        activity::sync_to_global(&self.app, &self.activity, now, note);
+        activity::sync_to_global(&self.app, &self.activity, now);
     }
 
     /// Write the `TxDetail` global from the tx detail VM (P5-B1-3): the badge
@@ -4319,6 +4405,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<AddressBookGlobal>()
         .on_cancel_clicked(move || {
             with_vm(&v, |vm| vm.on_book_cancel());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_confirm_accepted(move || {
+            with_vm(&v, |vm| vm.on_book_confirm_accept());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_confirm_declined(move || {
+            with_vm(&v, |vm| vm.on_book_confirm_decline());
         });
     let v = vm.clone();
     app.global::<AddressBookGlobal>().on_edit_clicked(move |i| {

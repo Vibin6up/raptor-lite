@@ -38,15 +38,33 @@ fn uri_without_query_parses() {
 
 #[test]
 fn bad_scheme_is_rejected() {
-    for uri in [
-        "bitcoin:abc",
-        "raptoreumx:",
-        "Raptoreum:abc",
-        "http://raptoreum.example",
-        "",
-    ] {
+    for uri in ["bitcoin:abc", "raptoreumx:", "http://raptoreum.example", ""] {
         assert!(parse(uri, &regtest()).is_err(), "{uri:?}");
     }
+}
+
+#[test]
+fn the_scheme_is_case_insensitive() {
+    // Uppercase QR codes: `RAPTOREUM:` parses (RFC 3986), the address keeps
+    // its original case.
+    let p = parse(&format!("RAPTOREUM:{REGTEST_ADDR}"), &regtest()).expect("uppercase scheme");
+    assert_eq!(p.address, REGTEST_ADDR);
+    assert_eq!(p.amount, None);
+}
+
+#[test]
+fn unknown_required_params_and_repeated_amounts_are_rejected() {
+    // BIP-21: an unknown `req-…` param invalidates the URI…
+    let e = parse(&format!("raptoreum:{REGTEST_ADDR}?req-foo=1"), &regtest())
+        .expect_err("unknown required param");
+    assert!(e.contains("required"), "{e}");
+    // …and a repeated amount is ambiguous between wallets.
+    let e = parse(
+        &format!("raptoreum:{REGTEST_ADDR}?amount=1&amount=100"),
+        &regtest(),
+    )
+    .expect_err("repeated amount");
+    assert!(e.contains("repeated"), "{e}");
 }
 
 #[test]

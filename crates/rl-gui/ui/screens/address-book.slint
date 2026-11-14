@@ -44,6 +44,14 @@ export global AddressBook {
     in property<string> form-address-error: "";
     // Edit mode fixes the address field (only the name changes).
     in property<bool> form-address-fixed: false;
+    // The confirmation card is open (P5-FX-025): a delete or an overwrite
+    // issues its write only after the question is answered.
+    in property<bool> confirm-open: false;
+    // The question the card shows ("" = closed) — the VM's wording (the
+    // delete names the contact; the overwrite quotes the saved name).
+    in property<string> confirm-question: "";
+    // The card's primary-button verb ("Delete" / "Replace").
+    in property<string> confirm-action: "";
     // A `set_label` write is in flight (the buttons stay disabled —
     // cookbook pattern 24).
     in property<bool> busy: false;
@@ -57,9 +65,15 @@ export global AddressBook {
     callback save-clicked;
     // The form's Cancel fired (close without writing).
     callback cancel-clicked;
+    // The confirmation's primary button fired (accept: the write issues).
+    callback confirm-accepted;
+    // The confirmation's Cancel fired (decline: nothing is written).
+    callback confirm-declined;
     // A row's edit fired (argument = the row index).
     callback edit-clicked(int);
-    // A row's delete fired (argument = the row index).
+    // A row's delete fired (argument = the row index): the VM asks for
+    // confirmation first (P5-FX-025) — the write issues only when the
+    // question is accepted.
     callback delete-clicked(int);
     // A row's Send fired — pick for Send (argument = the row index).
     callback use-clicked(int);
@@ -239,6 +253,83 @@ export component AddressBookScreen inherits Rectangle {
                         AddressBook.delete-clicked(item.index);
                     }
                 }
+                }
+            }
+        }
+    }
+
+    // The confirmation card (P5-FX-025): a delete or an overwrite issues its
+    // write only after the question is accepted — the overlay covers the
+    // screen while open (the onboarding leave-ask pattern). Declared after
+    // the Flickable, so it sits above.
+    confirm-overlay := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        visible: AddressBook.confirm-open;
+        background: Theme.bg;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            cross-axis-alignment: center;
+            spacing: Theme.s3;
+
+            confirm-box := Rectangle {
+                width: parent.width - Theme.s8;
+                background: Theme.surface;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+                border-radius: Theme.r-lg;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s5;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: center;
+
+                    confirm-title-t := Text {
+                        text: "Confirm";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Confirm";
+                    }
+
+                    confirm-question-t := Text {
+                        text: AddressBook.confirm-question;
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: TextWrap.word-wrap;
+                        horizontal-stretch: 1;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Confirmation question";
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        confirm-yes-b := KitButton {
+                            text: AddressBook.confirm-action;
+                            disabled: AddressBook.busy;
+                            clicked => {
+                                AddressBook.confirm-accepted();
+                            }
+                        }
+
+                        confirm-no-b := KitButton {
+                            // A non-primary action next to the verb (the
+                            // form's Cancel style).
+                            secondary: true;
+                            text: "Cancel";
+                            disabled: AddressBook.busy;
+                            clicked => {
+                                AddressBook.confirm-declined();
+                            }
+                        }
+                    }
                 }
             }
         }

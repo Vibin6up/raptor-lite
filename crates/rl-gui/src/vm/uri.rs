@@ -6,15 +6,21 @@
 //! raptoreum:<address>[?amount=<rtm decimal>&label=<text>]
 //! ```
 //!
-//! - The scheme is exactly `raptoreum:` (case-sensitive, like BIP-21's
-//!   `bitcoin:`) — anything else is rejected, never guessed.
+//! - The scheme is exactly `raptoreum:` — matched **case-insensitively**
+//!   (RFC 3986: schemes are case-insensitive; uppercase QR codes are
+//!   common), but the address part keeps its original case (base58 is
+//!   case-sensitive). Anything else is rejected, never guessed.
 //! - `<address>` is validated with the SAME parser the form uses
 //!   (`Address::parse` with the chain's `Params`), so the URI inherits the
 //!   mainnet/regtest prefix rule.
 //! - `amount` is a plain RTM decimal (the form's own rules, ×10^8, ≤ 8
-//!   places, > 0). `label` is the destination label.
-//! - **Unknown params are ignored** — a payer's wallet may add fields we
-//!   do not know; parsing must not fail on them.
+//!   places, > 0) and may appear at most ONCE — a repeated `amount` is
+//!   ambiguous between wallets (one may take the first, another the last)
+//!   and is rejected. `label` is the destination label.
+//! - Unknown **optional** params are ignored — a payer's wallet may add
+//!   fields we do not know. Unknown **required** params (`req-…`, BIP-21)
+//!   are NOT ignored: the payer states a condition of the payment we do
+//!   not understand, so the URI is invalid.
 //!
 //! Values are percent-decoded (`%20` → space). Building re-encodes the
 //! label; the amount is a plain decimal and passes through unchanged.
@@ -41,9 +47,16 @@ pub struct UriParts {
 /// Returns a user-facing error message — the form shows it under the
 /// address field.
 pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
-    let tail = uri
-        .strip_prefix("raptoreum:")
-        .ok_or_else(|| "Not a raptoreum: URI".to_owned())?;
+    const SCHEME: &str = "raptoreum:";
+    // Case-insensitive scheme match (RFC 3986 / uppercase QR codes); the
+    // tail keeps the address's original case.
+    let Some(prefix) = uri.get(..SCHEME.len()) else {
+        return Err("Not a raptoreum: URI".to_owned());
+    };
+    if !prefix.eq_ignore_ascii_case(SCHEME) {
+        return Err("Not a raptoreum: URI".to_owned());
+    }
+    let tail = &uri[SCHEME.len()..];
     let (addr_part, query) = match tail.split_once('?') {
         Some((a, q)) => (a, Some(q)),
         None => (tail, None),
@@ -62,11 +75,27 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
                 continue;
             }
             let Some((k, v)) = kv.split_once('=') else {
-                continue; // a bare flag: unknown, ignore
+                // A bare flag (no `=`): an unknown required param is still
+                // invalid; any other bare flag is ignored.
+                if kv.starts_with("req-") {
+                    return Err(format!("Unknown required parameter: {kv}"));
+                }
+                continue;
             };
+            // BIP-21: an unknown REQUIRED param (the `req-` prefix) makes
+            // the URI invalid — a condition of the payment we do not
+            // understand. Unknown optional params are ignored.
+            if k.starts_with("req-") {
+                return Err(format!("Unknown required parameter: {k}"));
+            }
             let v = percent_decode(v);
             match k {
                 "amount" => {
+                    if amount.is_some() {
+                        // A repeated amount is ambiguous between wallets —
+                        // reject it rather than silently taking one.
+                        return Err("The amount parameter is repeated".to_owned());
+                    }
                     let v = v.trim();
                     if v.is_empty() {
                         continue;
@@ -81,7 +110,7 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
                     let v = v.trim().to_owned();
                     label = (!v.is_empty()).then_some(v);
                 }
-                _ => { /* unknown param: ignored (decision 1) */ }
+                _ => { /* unknown optional param: ignored */ }
             }
         }
     }
@@ -197,9 +226,71 @@ mod tests {
 
     #[test]
     fn bad_scheme_rejected() {
-        for uri in ["bitcoin:x", "Raptoreum:x", "x", ""] {
+        for uri in ["bitcoin:x", "x", ""] {
             assert!(parse(uri, &params(Chain::Regtest)).is_err(), "{uri}");
         }
+    }
+
+    #[test]
+    fn scheme_is_case_insensitive() {
+        // Uppercase QR codes: the scheme matches case-insensitively, but
+        // the address keeps its original case (base58 is case-sensitive).
+        for prefix in ["RAPTOREUM:", "Raptoreum:", "raptoreum:"] {
+            let p = parse(
+                &format!("{prefix}{REGTEST_ADDR}?amount=1.5"),
+                &params(Chain::Regtest),
+            )
+            .unwrap_or_else(|e| panic!("{prefix}{REGTEST_ADDR}: {e}"));
+            assert_eq!(p.address, REGTEST_ADDR, "{prefix}");
+            assert_eq!(p.amount.as_deref(), Some("1.5"), "{prefix}");
+        }
+        // A different scheme in another case is still rejected.
+        assert!(parse("BITCOIN:x", &params(Chain::Regtest)).is_err());
+    }
+
+    #[test]
+    fn unknown_required_param_rejected() {
+        // BIP-21: an unknown `req-…` param is a condition of the payment
+        // we do not understand — the URI is invalid.
+        for q in ["req-foo=1", "req-"] {
+            let e = parse(
+                &format!("raptoreum:{REGTEST_ADDR}?{q}"),
+                &params(Chain::Regtest),
+            )
+            .expect_err(&format!("{q} must fail"));
+            assert!(e.contains("required"), "{q}: {e}");
+        }
+        // The required marker is the LITERAL `req-` prefix: `reqConf`
+        // (no dash) is just an unknown OPTIONAL param — ignored, like any
+        // other unknown.
+        assert!(
+            parse(
+                &format!("raptoreum:{REGTEST_ADDR}?reqConf=6"),
+                &params(Chain::Regtest),
+            )
+            .is_ok(),
+            "reqConf (no dash) is optional-unknown: ignored"
+        );
+    }
+
+    #[test]
+    fn repeated_amount_rejected() {
+        // `amount=1&amount=100` is ambiguous between wallets — rejected,
+        // not silently last-wins.
+        let e = parse(
+            &format!("raptoreum:{REGTEST_ADDR}?amount=1&amount=100"),
+            &params(Chain::Regtest),
+        )
+        .expect_err("repeated amount");
+        assert!(e.contains("repeated"), "{e}");
+        // One amount is fine.
+        assert!(
+            parse(
+                &format!("raptoreum:{REGTEST_ADDR}?amount=1"),
+                &params(Chain::Regtest),
+            )
+            .is_ok()
+        );
     }
 
     #[test]

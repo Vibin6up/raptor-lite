@@ -98,6 +98,10 @@ pub enum CoreError {
         /// Spendable amount available, in satoshi.
         available_sats: u64,
     },
+    /// An address book name was refused by [`Core::set_label`] (P5-FX-025):
+    /// it is not 1–64 visible characters, or it contains a control
+    /// character (the string is the user-safe reason).
+    BadLabel(String),
     /// The node rejected a broadcast (fee, policy, finality).
     BroadcastRejected(String),
     /// A draft id that does not exist (expired or never built).
@@ -146,6 +150,7 @@ impl std::fmt::Display for CoreError {
                 f,
                 "insufficient funds: need {required_sats}, have {available_sats}"
             ),
+            CoreError::BadLabel(reason) => write!(f, "address book name rejected: {reason}"),
             CoreError::BroadcastRejected(msg) => write!(f, "broadcast rejected: {msg}"),
             CoreError::UnknownDraft => write!(f, "unknown draft id"),
             CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),

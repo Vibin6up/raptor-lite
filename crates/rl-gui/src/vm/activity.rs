@@ -156,8 +156,8 @@ pub struct Row {
 
 /// The activity view model: the loaded rows (paged, deduplicated, sorted
 /// (timestamp desc, txid)), the active filter and label search, the futures
-/// locks + held assets for the countdowns and the assets filter, the tip for
-/// confirmation counts, and the first-sight explanation flags (PLAN §7.1).
+/// locks + held assets for the countdowns and the assets filter, and the tip
+/// for confirmation counts.
 #[derive(Default)]
 pub struct ActivityVm {
     /// Every loaded row, sorted (timestamp desc, txid).
@@ -182,9 +182,17 @@ pub struct ActivityVm {
     /// The screen needs its first page(s) for the current view (set on
     /// startup and every filter/label change).
     need_first: bool,
-    /// The one-line explanations already shown (PLAN §7.1, `[instant, final]`).
-    explained: [bool; 2],
 }
+
+/// The Instant / Final legend under the screen title (P5-FX-025, style call
+/// B8): the ONE first-sight explanation of both badges (PLAN §7.1) — the
+/// screen renders it through the `Activity` global's `legend-text`.
+///
+/// "Final" covers BOTH rules that make a tx final: six blocks deep with the
+/// proof of work checked, or a ChainLock (regtest today; mainnet if
+/// ChainLocks return) — `TxStatus::Final` carries no reason, so the legend
+/// names both.
+pub const LEGEND: &str = "Instant: locked by the network (InstantSend) before it's mined. Final: six blocks deep with proof of work checked, or ChainLocked.";
 
 impl ActivityVm {
     /// The route this screen occupies.
@@ -369,21 +377,47 @@ impl ActivityVm {
         self.sort_rows();
     }
 
-    /// A label change (P5-B2-2 decision 1): update ONLY the label of the
-    /// base row for `txid` — `set_label` is a pure write, so Core emits no
-    /// `TxChanged` for it and the row must not be replaced whole (that would
-    /// clobber its status/amount fields). A no-op when the tx is not loaded
-    /// (its next page load carries the label).
-    pub fn set_row_label(&mut self, txid: Option<Txid>, label: Option<String>) {
-        let Some(txid) = txid else {
-            return;
-        };
-        if let Some(slot) = self
-            .rows
-            .iter_mut()
-            .find(|r| r.asset.is_none() && r.summary.txid == txid)
-        {
-            slot.summary.label = label;
+    /// The views that have loaded rows (P5-FX-018's label re-read plan):
+    /// every asset context present in the loaded set, first-seen order
+    /// (`None` = the base/label view). A context with no loaded rows needs
+    /// no re-read — it has no stale label to fix.
+    #[must_use]
+    pub fn views_with_rows(&self) -> Vec<Option<AssetRef>> {
+        let mut seen: Vec<Option<AssetRef>> = Vec::new();
+        for row in &self.rows {
+            if !seen.contains(&row.asset) {
+                seen.push(row.asset.clone());
+            }
+        }
+        seen
+    }
+
+    /// A label re-read page (P5-FX-018): after a successful `set_label` the
+    /// app re-fetches the first page of every view with loaded rows — a
+    /// label write emits no `TxChanged`, and Core resolves a row's label
+    /// from its outputs, so the loaded rows refresh only from a read.
+    /// Replaces an already-loaded row's summary in place (matched by
+    /// timestamp AND txid within the same asset context, like
+    /// [`Self::apply_page`]); adds nothing and touches NO paging
+    /// bookkeeping — a re-read is not a page forward, and running it
+    /// through `apply_page` would recompute `page_full` to false and stop
+    /// a full view's load-more.
+    pub fn refresh_loaded(&mut self, ctx: Option<AssetRef>, page: &[TxSummary]) {
+        let mut touched = false;
+        for t in page {
+            if let Some(slot) = self
+                .rows
+                .iter_mut()
+                .filter(|r| r.asset == ctx)
+                .find(|r| r.summary.timestamp == t.timestamp && r.summary.txid == t.txid)
+                && slot.summary != *t
+            {
+                slot.summary = t.clone();
+                touched = true;
+            }
+        }
+        if touched {
+            self.sort_rows();
         }
     }
 
@@ -496,26 +530,6 @@ impl ActivityVm {
             .collect()
     }
 
-    /// The one-line first-sight explanation (PLAN §7.1): the first visible
-    /// Instant or Final row the user has not been explained yet yields its
-    /// note exactly once; `None` when everything on screen is explained.
-    pub fn take_note(&mut self, now: i64) -> Option<&'static str> {
-        for r in self.visible(now) {
-            match r.badge {
-                BadgeStatus::Instant if !self.explained[0] => {
-                    self.explained[0] = true;
-                    return Some(format::INSTANT_NOTE);
-                }
-                BadgeStatus::Final if !self.explained[1] => {
-                    self.explained[1] = true;
-                    return Some(format::FINAL_NOTE);
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
     /// The confirmation count for a `Confirmed` row (Claude 11-10: the badge
     /// shows "Confirmed n"): `tip − height + 1`, empty when the count cannot
     /// be computed (no tip, or the tip sits below the row).
@@ -594,8 +608,9 @@ pub fn query_for(ctx: &Option<AssetRef>, label: Option<&str>, to: Option<i64>) -
 }
 
 /// Write the `Activity` global from the VM (the rows model, the filter
-/// mirrors, the load-more guard and the first-sight note).
-pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64, note: Option<&str>) {
+/// mirrors, the load-more guard and the legend — PLAN §7.1's one-line
+/// explanation of Instant and Final).
+pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     let g = app.global::<ActivityGlobal>();
     let items: Vec<ActivityItem> = vm
         .visible(now)
@@ -615,12 +630,30 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64, note: Option<&str>) 
     g.set_label_query(SharedString::from(vm.label()));
     g.set_label_active(!vm.label().trim().is_empty());
     g.set_loading_more(vm.outstanding() > 0);
-    g.set_note(SharedString::from(note.unwrap_or_default()));
+    g.set_legend_text(SharedString::from(LEGEND));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P5-FX-025: the legend is the one first-sight explanation of both
+    /// badges — it names the depth rule AND ChainLock (style call B8), and
+    /// keeps the Instant half the screen always shows.
+    #[test]
+    fn legend_explains_instant_and_final() {
+        assert_eq!(
+            LEGEND,
+            "Instant: locked by the network (InstantSend) before it's mined. \
+             Final: six blocks deep with proof of work checked, or ChainLocked."
+        );
+        // Both halves are present…
+        assert!(LEGEND.contains("Instant"));
+        assert!(LEGEND.contains("Final"));
+        // …and the stale wording is gone.
+        assert!(!LEGEND.contains("settled for good"));
+        assert!(!LEGEND.contains("fully irreversible"));
+    }
 
     fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         tx_labeled(id, timestamp, status, net, None)
@@ -952,26 +985,6 @@ mod tests {
         assert_ne!(now[0], now[1]);
         assert_eq!(now[0], tx(2, 0, TxStatus::Final, 0).txid, "newest first");
         assert_eq!(now[1], before[0]);
-    }
-
-    #[test]
-    fn note_shows_once_per_status() {
-        let now = 1_700_000_300;
-        let mut vm = ActivityVm::new();
-        vm.apply_tx(&tx(1, 1_700_000_000, TxStatus::Final, 1));
-        // Final not yet explained → the first sync shows its note once.
-        assert_eq!(vm.take_note(now), Some(format::FINAL_NOTE));
-        assert_eq!(vm.take_note(now), None, "the note never repeats");
-        // An Instant row appears later: its note shows exactly once.
-        vm.apply_tx(&tx(2, 1_700_000_200, TxStatus::Instant, 1));
-        assert_eq!(vm.take_note(now), Some(format::INSTANT_NOTE));
-        assert_eq!(vm.take_note(now), None);
-        vm.apply_tx(&tx(3, 1_700_000_250, TxStatus::Instant, 1));
-        assert_eq!(
-            vm.take_note(now),
-            None,
-            "a second Instant row is already explained"
-        );
     }
 
     #[test]

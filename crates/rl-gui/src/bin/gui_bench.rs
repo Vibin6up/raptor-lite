@@ -430,7 +430,7 @@ fn measure(rt: &tokio::runtime::Runtime, data_dir: &Path, t0: Instant) -> Result
     app.global::<rl_gui::Router>()
         .set_route(rl_gui::vm::router::Screen::Home.discriminant());
     rl_gui::vm::home::sync_to_global(&app, &home, now);
-    rl_gui::vm::activity::sync_to_global(&app, &act, now, None);
+    rl_gui::vm::activity::sync_to_global(&app, &act, now);
     app.show().map_err(|e| format!("show: {e}"))?;
     window.set_size(PhysicalSize::new(WIN.0, WIN.1));
     window.request_redraw();
