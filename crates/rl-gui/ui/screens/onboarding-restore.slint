@@ -29,6 +29,9 @@ export global OnboardingRestore {
     in property<string> word-counter: "";
     in property<int> word-count-sel: 12;
     in property<int> birthday-sel: 0; // 0 = "I don't know", 1.. = a month (newest first, P5-A2-2-F1)
+    // The D3 cost hint (P5-FX-004b, Michael D3): non-empty only while
+    // "I don't know" is selected — the full-history cost line.
+    in property<string> birthday-hint: "";
     in property<[string]> months: []; // ["I don't know", "<current month>", ..., "<genesis month>"]
     in property<int> mode-sel: 0; // 0 = Private, 1 = Fast
     in property<bool> restore-in-flight: false;
@@ -327,6 +330,24 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                         background: Theme.scrollbar-thumb;
                                     }
                                 }
+                            }
+
+                            // The D3 cost hint (P5-FX-004b, Michael D3): while
+                            // "I don't know" is selected, say what a full-history
+                            // scan costs, so the choice is informed. Collapses to
+                            // 0 when hidden (1.18.1 keeps layout space for
+                            // `visible: false` items — same pattern as the
+                            // restoring step's height binding).
+                            bday-hint-t := Text {
+                                text: OnboardingRestore.birthday-hint;
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                width: parent.width;
+                                wrap: word-wrap;
+                                visible: OnboardingRestore.birthday-sel == 0;
+                                height: OnboardingRestore.birthday-sel == 0 ? self.preferred-height : 0;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: "Full history cost";
                             }
                         }
 

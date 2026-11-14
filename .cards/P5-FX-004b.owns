@@ -1,0 +1,15 @@
+# P5-FX-004b — rl-gui: restore Cancel keeps the wallet and pauses the scan;
+# progress stays visible (004, D5, D3)
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+# vm/home.rs: Home-side state of the banner the card puts in home.slint
+# (paused_scan field + accessor + sync_to_global write).
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+crates/rl-gui/tests/ui_onboarding_import.rs
+.cards/P5-FX-004b.*
