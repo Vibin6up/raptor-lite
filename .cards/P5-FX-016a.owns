@@ -1,0 +1,6 @@
+# P5-FX-016a — rl-spv: the header store can extend down to an older checkpoint
+# (Fable 016, Michael's D3)
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/tests/header_backfill.rs
+.cards/P5-FX-016a.owns

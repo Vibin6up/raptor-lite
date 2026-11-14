@@ -1,0 +1,8 @@
+# P5-FX-011 — rl-core: rebroadcast unmined transactions on a timer; real peer counts (Fable 011, Michael's D8)
+crates/rl-core/src/driver.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+docs/PLAN.md
+crates/rl-core/tests/driver.rs
+.cards/P5-FX-011.*
+RETRY-NOTES-p5-fx-rebroadcast.md

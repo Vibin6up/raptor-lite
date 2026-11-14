@@ -16,8 +16,9 @@
 //! [`LedgerEvent`]s (one SPV fact → one ledger event, each applied inside
 //! its own SQLite transaction), owns the [`WatchSet`] lifecycle (the
 //! wallet's gap window + unspent outpoints; it grows with them) and the
-//! own-tx rebroadcast registry (PLAN §5.9: rebroadcast on new connections
-//! until mined, drop 48 h after last sighting).
+//! own-tx rebroadcast registry (PLAN §5.9: the steady round rebroadcasts
+//! on a timer — the first round after start, then every
+//! [`REBROADCAST_SECS`] — until mined, drop 48 h after last sighting).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -53,6 +54,12 @@ use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+/// P5-FX-011 (Michael's D8): the steady-round rebroadcast period (10
+/// minutes) — the first steady round after start always rebroadcasts,
+/// then every own tx that is still unmined is re-sent this often (it
+/// replaces the never-run "on new peer" seam of Fable 011).
+pub const REBROADCAST_SECS: u64 = 10 * 60;
 
 /// P4F-5 decision 1: the sync-side asset resolver retries a failed asset
 /// at most every 10 minutes.
@@ -465,6 +472,34 @@ pub trait SpvSide: Send + Sync {
     /// The [`WatchSet`] grew (a new used address / new unspent outpoint):
     /// `filteradd` the new elements and cover the extra range (A4).
     fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError>;
+    /// The peer facts of this side's latest handshake round (P5-FX-011,
+    /// Fable 011): the handshaken peer count and the distinct /16
+    /// subnets it spans (the diversity metric the UI shows next to the
+    /// limit). The runtime composes them into the [`PeerSummary`] it
+    /// publishes as `PeersChanged` when they change. Default `(0, 0)`:
+    /// a side that tracks no peers (fakes, the sideless shape) reports
+    /// none — the runtime then publishes its limit with a zero count
+    /// exactly once, instead of the always-zero "0/0" of Fable 011.
+    fn peer_facts(&self) -> (u32, u32) {
+        (0, 0)
+    }
+
+    /// Fable 016 (D3): the lowest height this wallet needs covered
+    /// before a scan may start below it — the runtime computes it from
+    /// the wallet's `birthday` (the checkpoint at or below B − 1 day),
+    /// `scan_from`, or the resume point, and tells the side before each
+    /// header pass: the live side extends its header store down to the
+    /// newest checkpoint at or below it (P5-FX-016a). Default no-op: a
+    /// fake side covers everything.
+    fn cover_from(&self, _height: u64) {}
+    /// Whether the side's header store covers `height` (Fable 016 D3 —
+    /// the scan's refusal check): a scan start below coverage must be
+    /// surfaced (`uncovered_below`) and retried, never silently clamped
+    /// (the pre-Fable-016 clamp lost coins below the store's base).
+    /// Default `true`: a fake side covers everything.
+    fn covers(&self, _height: u64) -> bool {
+        true
+    }
 }
 
 /// Wallet side of the runtime: the source of the [`WatchSet`] (PLAN §5.8 —
@@ -492,8 +527,9 @@ pub trait WalletWatch: Send + Sync {
 // ---------------------------------------------------------------------------
 // own-tx registry (PLAN §5.9)
 
-/// A broadcast we made: rebroadcast on new connections until mined,
-/// dropped 48 h after the last sighting.
+/// A broadcast we made: the steady round rebroadcasts it until it is
+/// mined (the first round after start, then every [`REBROADCAST_SECS`] —
+/// P5-FX-011, Michael's D8); dropped 48 h after the last sighting.
 #[derive(Clone, Debug)]
 pub struct OwnTx {
     /// The broadcast tx (bytes only — no key material, AGENTS rule 8).
@@ -763,6 +799,16 @@ pub struct SpvRuntime {
     /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
     /// in tests. `None` keeps the P2P-only scan.
     electrum: Option<ElectrumConfig>,
+    /// P5-FX-016e (RESTORE-R F1): this runtime's Electrum fast restore
+    /// was attempted once and failed — from now on the scan phase runs
+    /// the P2P fallback as 016b designed it without re-running the
+    /// exchange on every coverage-gate retry (a persistent disagreement
+    /// or outage would otherwise delay the fallback by the whole
+    /// exchange deadline each round; the live side keeps extending the
+    /// store in its background header passes, and the gate admits the
+    /// scan once the store covers the start). A fresh process starts
+    /// `false`: there the accelerator gets one more best-effort try.
+    fast_restore_failed: bool,
     /// P4F-5 decision 1: asset ids that reached a `Verified` row through
     /// the sync-side resolver during this runtime's life — the sync
     /// summary reports the count (`resolved N asset(s)`).
@@ -801,6 +847,13 @@ pub struct SpvRuntime {
     /// resume point — the same cap the explicit-`Reorg` path takes via
     /// `fork_at`.
     reorg_fork: Option<u64>,
+    /// Fable 016 (D3): the header store's base while a scan start sits
+    /// below it — set when the scan's coverage gate refuses to run,
+    /// cleared once the scan runs from covered ground. While set, the
+    /// driver retries (the header pass keeps extending the store down)
+    /// and nothing reports synced: `SyncProgress.uncovered_below`
+    /// carries it to the CLI line and the GUI pill.
+    uncovered_below: Option<u64>,
     /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
     /// frozen at scan start (the Scan phase of [`Self::startup`]), where
     /// `floor` is the persisted `scanned_height` (or the fresh-wallet
@@ -819,6 +872,24 @@ pub struct SpvRuntime {
     /// P4-B1-F6 decision 1: the over-window warning is emitted once per
     /// session — the plan runs on every pass of the sync loop.
     catchup_warned: bool,
+    /// P5-FX-011 (Fable 011): the last published peer summary — the
+    /// steady round emits `PeersChanged` only when it changes (the
+    /// live side's handshake count is otherwise steady between rounds).
+    peer_summary: PeerSummary,
+    /// P5-FX-011: below the limit and already warned — `LowPeers` fires
+    /// once per dip, not every round; cleared when the count recovers
+    /// to the limit (the next dip warns again).
+    low_peers_dip: bool,
+    /// P5-FX-011 (Michael's D8): the driver-clock time of the last
+    /// rebroadcast attempt (`None` before the first — the first steady
+    /// round is always due). The timer, not a peer arrival, drives it.
+    last_rebroadcast: Option<Instant>,
+    /// P5-FX-011: the configured outbound slot count
+    /// (`CoreConfig.peer_limit`) — the `LowPeers` threshold and the
+    /// `limit` of the published summary. `ensure_spv` applies it;
+    /// standalone runtimes (tests) stay 0, so `LowPeers` never fires
+    /// for them (`connected < 0` is impossible).
+    peer_limit: u32,
 }
 
 /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: one planned pass of the
@@ -904,6 +975,7 @@ impl SpvRuntime {
             wallet_db: None,
             chain_dir: None,
             electrum: None,
+            fast_restore_failed: false,
             assets_resolved: 0,
             asset_resolve_last: HashMap::new(),
             asset_warned_once: BTreeSet::new(),
@@ -912,9 +984,18 @@ impl SpvRuntime {
             hidden_fetched: BTreeSet::new(),
             tip_window: Vec::new(),
             reorg_fork: None,
+            uncovered_below: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
+            peer_summary: PeerSummary {
+                connected: 0,
+                limit: 0,
+                distinct_subnets: 0,
+            },
+            low_peers_dip: false,
+            last_rebroadcast: None,
+            peer_limit: 0,
         }
     }
 
@@ -935,6 +1016,16 @@ impl SpvRuntime {
     #[must_use]
     pub(crate) fn with_finality_pacing(mut self, pacing: Option<crate::driver::Pacing>) -> Self {
         self.pacing = pacing;
+        self
+    }
+
+    /// Attach the configured outbound slot count (P5-FX-011): the
+    /// `LowPeers` threshold and the `limit` of the published
+    /// [`PeerSummary`] — `ensure_spv` passes `CoreConfig.peer_limit`;
+    /// standalone runtimes (tests) stay 0 (no `LowPeers` possible).
+    #[must_use]
+    pub(crate) fn with_peer_limit(mut self, limit: u32) -> Self {
+        self.peer_limit = limit;
         self
     }
 
@@ -1091,9 +1182,48 @@ impl SpvRuntime {
     /// to filter, nothing to observe) and a warning is emitted — a
     /// wallet without addresses has no unconfirmed txs to track.
     pub fn startup(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
+        // P5-FX-011 (Michael's D8): a fresh process has an empty
+        // rebroadcast registry — the ledger's unmined `OwnBroadcast`
+        // rows are the persistent record of what is still owed. Reload
+        // them before the first phase so the first steady round
+        // rebroadcasts them (idempotent: already-tracked txids are
+        // ignored; a wallet without a db simply has no rows).
+        self.reload_own_unmined()?;
         while !self.started {
             match self.next_phase {
                 Phase::Headers => {
+                    // Fable 016 (D3): before the header pass, tell the
+                    // side the lowest height this wallet must cover —
+                    // the pass extends the store down to the newest
+                    // checkpoint at or below it (P5-FX-016a) when its
+                    // base sits above. The scan's coverage gate below
+                    // enforces the result: an uncovered start fails this
+                    // startup and the driver retries the pass.
+                    // P5-FX-016e (RESTORE-R F1): when the Electrum fast
+                    // restore will run, the wallet only needs coverage
+                    // down to the new-wallet base — the fast restore
+                    // proves lower heights against the checkpoint roots
+                    // (PLAN §5.11), so a full-history restore must not
+                    // wait for the ~117 MB of P2P headers down to
+                    // genesis before Electrum is even asked. Once the
+                    // exchange has FAILED in this process the header
+                    // pass itself must ask for the full 016b cover
+                    // (`cover_height()`, the 016b behaviour), not keep
+                    // asking for the base: the live side consumes the
+                    // pending cover in its next header pass, so
+                    // re-asking the base there would overwrite the
+                    // gate's full-cover ask and the down-extension to
+                    // genesis would never start (the gate alone asks
+                    // AFTER its side has already run). Every other
+                    // startup keeps `cover_height()` exactly as before.
+                    let cover = if self.fast_restore_armed() && !self.fast_restore_failed {
+                        self.new_wallet_base()
+                    } else {
+                        self.cover_height()
+                    };
+                    if let Some(cover) = cover {
+                        self.side.cover_from(cover);
+                    }
                     self.emit_sync(SyncPhase::Headers, 0, 0);
                     let h = self.side.headers().map_err(Self::map_side)?;
                     // P3-B4-10 (PLAN §5.10): reorg across restarts. The
@@ -1242,6 +1372,85 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
+                    // P4-A1-3 (verified Electrum fast restore): a fresh
+                    // wallet (no persisted `scanned_height`) asks an
+                    // Electrum server for every watched scripthash's
+                    // history and proves each entry against the headers
+                    // we hold (or the checkpoint roots below the store's
+                    // base, PLAN §5.11); each proven tx becomes the same
+                    // `SpvEvent::ScanTx` a P2P scan would emit, and the
+                    // resume point is the verified tip. Any unproven
+                    // item, unreachable server or tip disagreement emits
+                    // `ElectrumDisagreement` and the P2P scan below runs
+                    // as 016b designed it — nothing Electrum said is kept.
+                    // P5-FX-016e (RESTORE-R F1): the attempt runs BEFORE
+                    // the coverage gate. The gate refuses a start below
+                    // the store's base — for a fresh full-history
+                    // restore that start is genesis, and a gate-first
+                    // order forced the header pass to cover genesis
+                    // (the ~117 MB of P2P headers) before the fast
+                    // restore was even asked, although the fast restore
+                    // proves those old heights against the checkpoint
+                    // roots without them. One exchange per process: a
+                    // failed attempt sets the flag and every later retry
+                    // runs the P2P path directly (re-running the full
+                    // exchange each round would delay the fallback by
+                    // the whole deadline).
+                    let fast = if self.fast_restore_armed() && !self.fast_restore_failed {
+                        match self.electrum_fast_restore(wallet, &watch, start) {
+                            Ok(r) => Some(r),
+                            Err(e) => {
+                                self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
+                                    e.to_string(),
+                                )));
+                                self.fast_restore_failed = true;
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    // Fable 016 (D3): the coverage gate — a P2P scan
+                    // never starts below what the header store covers.
+                    // A successful fast restore skips the gate entirely:
+                    // nothing below the store's base is scanned (the
+                    // proven entries already cover it) and
+                    // `uncovered_below` stays unset. An uncovered start
+                    // (a restore older than the store's base) refuses to
+                    // run and to persist `scanned_height`: it surfaces
+                    // `uncovered_below` (the CLI line and the GUI pill
+                    // then say "incomplete: history below N not scanned
+                    // yet") and fails this startup — the driver retries
+                    // (in production the live side's background header
+                    // passes extend the store down — P5-FX-016a), until
+                    // the start is covered. Nothing reports synced while
+                    // it stands; the pre-Fable-016 behaviour clamped the
+                    // start up and silently lost coins below the base. A
+                    // resume PAST the tip (scanned_height == tip: the
+                    // normal steady state) scans no blocks at all, so
+                    // nothing below it can be uncovered — the gate only
+                    // bites when the scan actually reads chain.
+                    if fast.is_none() && start <= self.tip.height && !self.side.covers(start) {
+                        // P5-FX-016e: the P2P fallback needs the
+                        // restore's own cover. When armed, the header
+                        // pass asked the side for the new-wallet base
+                        // only, so ask for the full 016b cover now
+                        // (birthday checkpoint / genesis); the live
+                        // side's background header passes extend the
+                        // store down to it while the gate keeps refusing.
+                        if self.fast_restore_armed()
+                            && let Some(cover) = self.cover_height()
+                        {
+                            self.side.cover_from(cover);
+                        }
+                        let base = self.store_base().unwrap_or(0);
+                        self.uncovered_below = Some(base);
+                        self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
+                        return Err(CoreError::Other(format!(
+                            "scan start {start} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
+                        )));
+                    }
+                    self.uncovered_below = None;
                     // P4-B1-F6 decision 1: freeze this session's scan range
                     // `(scanned_height, tip]` — the full-block catch-up
                     // fetches its tail (capped at the window). The tip keeps
@@ -1263,29 +1472,6 @@ impl SpvRuntime {
                     // tail height, so a process killed before its first
                     // pass leaves the tail set for the next session.
                     self.persist_catchup_unchecked();
-                    // P4-A1-3 (verified Electrum fast restore): a fresh
-                    // wallet (no persisted `scanned_height`) asks an
-                    // Electrum server for every watched scripthash's
-                    // history and proves each entry against the headers
-                    // we hold; each proven tx becomes the same
-                    // `SpvEvent::ScanTx` a P2P scan would emit, and the
-                    // resume point is the verified tip. Any unproven
-                    // item, unreachable server or tip disagreement emits
-                    // `ElectrumDisagreement` and the P2P scan below runs
-                    // as today — nothing Electrum said is kept.
-                    let fast = if self.electrum.is_some() && !self.has_scanned_height() {
-                        match self.electrum_fast_restore(wallet, &watch, start) {
-                            Ok(r) => Some(r),
-                            Err(e) => {
-                                self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
-                                    e.to_string(),
-                                )));
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
                     // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
                     // never marks its payee used, so the gap window can
                     // only grow by *observing* a payment to an own
@@ -1646,6 +1832,86 @@ impl SpvRuntime {
             None => cp,
         };
         start.max(1)
+    }
+
+    /// Fable 016 (D3): the lowest height the header store must cover
+    /// before a scan may start below it (PLAN §5.4), mirroring
+    /// [`Self::scan_start`]'s priority:
+    /// 1. the resume point (`scanned_height + 1`) — only the range from
+    ///    where we resume needs covering;
+    /// 2. a restore's `birthday` — the newest embedded checkpoint at or
+    ///    below `B − 1 day` (one day of headroom before the earliest
+    ///    possible spend);
+    /// 3. `scan_from` — a created wallet's own table base (itself), or
+    ///    genesis for a full-history restore (`scan_from = 1`);
+    /// 4. no wallet db → `None` (nothing to cover; the scan is skipped
+    ///    anyway). The side is told this before each header pass, which
+    ///    extends the store down to the newest checkpoint at or below
+    ///    it (P5-FX-016a); regtest resolves to genesis like the live
+    ///    side's own cold base.
+    fn cover_height(&self) -> Option<u64> {
+        let db_path = self.wallet_db.as_deref()?;
+        let db = WalletDb::open(db_path).ok()?;
+        let get = |key: &str| db.settings_get(key).ok().flatten();
+        // 1. Resume: cover the resume point itself.
+        if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
+            return Some(h + 1);
+        }
+        // 2. Birthday restore: the checkpoint at or below B − 1 day.
+        if let Some(b) = get("birthday").and_then(|s| s.parse::<u64>().ok()) {
+            return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400));
+        }
+        // 3. `scan_from`: a created wallet covers its own base; a
+        //    full-history restore (`1`) covers genesis.
+        match get("scan_from").and_then(|s| s.parse::<u64>().ok()) {
+            Some(f) if f > 1 => Some(f),
+            _ => Some(0),
+        }
+    }
+
+    /// P5-FX-016e (RESTORE-R F1): the base a created wallet scans from
+    /// — the same height `create_wallet` writes into `scan_from`
+    /// (`checkpoint_at_or_below(now − 1 day)`: the newest embedded
+    /// checkpoint older than a day; regtest's created wallets cover
+    /// genesis, matching their own table base). This is all the P2P
+    /// header coverage a fresh restore needs while the Electrum fast
+    /// restore runs: the fast restore proves lower heights against the
+    /// checkpoint roots (PLAN §5.11), so asking the side for headers
+    /// down to genesis for a full-history restore (`scan_from = 1`)
+    /// would force the ~117 MB download the fast restore exists to
+    /// avoid.
+    fn new_wallet_base(&self) -> Option<u64> {
+        match self.chain {
+            Chain::Mainnet => {
+                rl_spv::live::checkpoint_at_or_below(self.chain, unix_now().saturating_sub(86_400))
+                    .or(Some(rl_spv::params::MAINNET.newest_checkpoint_height))
+            }
+            Chain::Regtest => Some(0),
+        }
+    }
+
+    /// P5-FX-016e (RESTORE-R F1): whether this startup's scan takes
+    /// the verified Electrum fast path — Electrum configured, no
+    /// persisted resume point (a fresh restore). The header pass's
+    /// cover ask and the scan phase both key off this predicate; a
+    /// failed exchange sets [`Self::fast_restore_failed`] and the scan
+    /// keeps its P2P fallback for the rest of the process.
+    fn fast_restore_armed(&self) -> bool {
+        self.electrum.is_some() && !self.has_scanned_height()
+    }
+
+    /// The header store's base height in the runtime's chain directory
+    /// (`None` when there is no store yet) — Fable 016 (D3): the number
+    /// reported as `uncovered_below` when a scan start sits below
+    /// coverage ("history below N not scanned yet").
+    fn store_base(&self) -> Option<u64> {
+        let dir = self.chain_dir.as_deref()?;
+        // P4F-15 (finding 031): the round's shared store — the read is
+        // read-only and stays warm for the next reader.
+        rl_spv::live::shared_store::SharedStore::for_dir(dir)
+            .with_store(|store| Some(store.dat.base_height()))
+            .ok()
+            .flatten()
     }
 
     /// Fable F18 (P4-A4-2): walk `prev_block` down from the new tip
@@ -3114,6 +3380,92 @@ impl SpvRuntime {
         Ok(dropped)
     }
 
+    /// P5-FX-011 (Fable 011): publish the live side's peer facts — the
+    /// handshaken count and distinct /16 subnets of this round, composed
+    /// with the configured limit — as `PeersChanged`, but ONLY when the
+    /// summary changes (a steady mesh re-handshakes to the same peers
+    /// every round; the UI would otherwise be told "peers changed" for
+    /// no change). The count also feeds `SyncProgress.peers`.
+    ///
+    /// Below the limit the wallet is starved (fewer relays than
+    /// configured slots): `CoreWarning::LowPeers` fires once per dip,
+    /// not every round — the `low_peers_dip` latch holds until the
+    /// count recovers to the limit, so a 3/8 session warns once, and a
+    /// later 3→9→3 drop warns again on the second dip.
+    pub fn publish_peers(&mut self) {
+        let (connected, distinct_subnets) = self.side.peer_facts();
+        let summary = PeerSummary {
+            connected,
+            limit: self.peer_limit,
+            distinct_subnets,
+        };
+        if summary != self.peer_summary {
+            self.peer_summary = summary;
+            self.peers.store(connected, Ordering::SeqCst);
+            self.emit(Event::PeersChanged(summary));
+        }
+        if summary.connected < summary.limit {
+            if !self.low_peers_dip {
+                self.low_peers_dip = true;
+                self.emit(Event::Warning(CoreWarning::LowPeers(summary.connected)));
+            }
+        } else {
+            self.low_peers_dip = false;
+        }
+    }
+
+    /// P5-FX-011 (Michael's D8): reload the unmined own-tx set from the
+    /// ledger at startup — a new process starts with an empty registry,
+    /// and the `OwnBroadcast` rows are the persistent record. A row our
+    /// own broadcast created is `Pending` with a relay count under two
+    /// (`relay_peer_count` is only GROWN by `Seen`, and an own row starts
+    /// at 0 while a foreign row reaches `Pending` only with ≥ 2 relayers),
+    /// so that is exactly the own-unmined set; mined or 48 h-dropped rows
+    /// are not `Pending` and stay out. Idempotent: `register` ignores
+    /// txids already tracked (a retry of a failed startup re-reads the
+    /// same rows). Returns the number of txs newly registered.
+    pub fn reload_own_unmined(&mut self) -> Result<usize, CoreError> {
+        let Some(ledger) = self.ledger.as_ref() else {
+            return Ok(0);
+        };
+        let conn = ledger.db().conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT txid, raw, time FROM transactions \
+                 WHERE status = 'Pending' AND relay_peer_count < 2 AND raw NOT NULL",
+            )
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| CoreError::Io(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        let mut loaded = 0;
+        for (id, raw, time) in rows {
+            let arr: Result<&[u8; 32], _> = id.as_slice().try_into();
+            let Ok(id) = arr else {
+                continue;
+            };
+            let Ok(tx) = RawTx::decode(&mut Decoder::new(&raw)) else {
+                // corrupt raw bytes: the row stays as-is (a later
+                // Seen/Mined transition or the 48 h drop resolves it)
+                continue;
+            };
+            let id = Txid::from_stored(*id);
+            if !self.own.is_tracked(id) {
+                self.own.register(&tx, time.max(0) as u64);
+                loaded += 1;
+            }
+        }
+        Ok(loaded)
+    }
+
     /// We broadcast `tx` (B3-2's `confirm` hands the signed tx over):
     /// record the `OwnBroadcast` ledger fact and join the rebroadcast
     /// registry. Re-registering an already-tracked txid is a no-op.
@@ -4016,6 +4368,10 @@ impl SpvRuntime {
             eta_secs: None,
             last_error: None,
             next_retry_secs: None,
+            // Fable 016 (D3): rides every transition — the gate sets
+            // it before a failed startup, and the cleared value leaves
+            // with the next covered scan.
+            uncovered_below: self.uncovered_below,
         }));
     }
 
@@ -4156,6 +4512,9 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
             ledger,
         )
         .with_bus(rt.events.clone())
+        // P5-FX-011: the configured outbound slot count — the `LowPeers`
+        // threshold and the `limit` of the published `PeerSummary`.
+        .with_peer_limit(rt.cfg.peer_limit)
         // P5-FX-017c-F1: the driver's shared pacing (pacer + clock) —
         // the steady finality retry backs off on the same pacer as the
         // startup loop. Absent (a `Core` without a driver): the legacy
@@ -4415,11 +4774,19 @@ pub fn spv_assets_resolved() -> Result<u32, CoreError> {
 }
 
 /// P4F-5 decision 2: resolve ONE asset id now (the `asset resolve`
-/// command; Electrum may be off). Runs the ladder's Electrum rung once
-/// against the configured servers — held headers and the chain's
-/// checkpoint anchor when the chain store exists, the height derived
-/// from the tx itself — and caches the result in the wallet database.
-/// No vault needed; a failure is an error the CLI prints, never a crash.
+/// command; the GUI's "Verify this asset" sheet, P5-FX-024b). Runs the
+/// ladder's Electrum rung once against the configured servers — held
+/// headers and the chain's checkpoint anchor when the chain store
+/// exists, the height derived from the tx itself — and caches the
+/// result in the wallet database. No vault needed; a failure is an
+/// error the caller shows, never a crash.
+///
+/// P5-FX-024b (Fable 024 item 2, PLAN §6.8): this is the one resolve the
+/// USER asked for, so the Electrum fast path being OFF (the default) no
+/// longer refuses it — the explicit request is the consent for the
+/// contact; nothing resolves assets automatically. Only a MISSING server
+/// list refuses, as the typed [`CoreError::NoElectrumServers]`. A
+/// `Verified` cached row answers without touching the network at all.
 ///
 /// A chain store that does not exist yet (an unsynced wallet) cannot
 /// prove, so the ladder falls through to a `raw` row: the id is cached
@@ -4427,10 +4794,8 @@ pub fn spv_assets_resolved() -> Result<u32, CoreError> {
 /// place) verifies it for real.
 pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta, CoreError> {
     let (servers, socks5, db_path, chain_dir, chain) = crate::core::with_runtime(|rt| {
-        if !rt.cfg.electrum_enabled || rt.cfg.electrum_servers.is_empty() {
-            return Err(CoreError::Other(
-                "electrum is off or has no servers: turn it on (`sync --electrum`)".to_string(),
-            ));
+        if rt.cfg.electrum_servers.is_empty() {
+            return Err(CoreError::NoElectrumServers);
         }
         let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
         Ok((
@@ -4445,6 +4810,15 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
         Ok(d) => d,
         Err(e) => return Err(CoreError::Io(format!("wallet db open: {e}"))),
     };
+    // P5-FX-024b: a `Verified` cached row answers before ANY network work
+    // (a repeat "Verify" press opens no socket) — the ladder's rung 1
+    // does the same check, but the per-server connect below would
+    // happen first.
+    if let Ok(Some(row)) = crate::asset_meta::cache_get(db.conn(), asset_id)
+        && row.source == crate::asset_meta::MetaSource::Verified
+    {
+        return Ok(row);
+    }
     // The checkpoint anchor is a pure function of the chain (the store
     // is not needed); held headers exist only when the store does —
     // without them rung 2 cannot prove and the ladder falls through to
@@ -4536,7 +4910,116 @@ pub fn spv_pump() -> Result<(), CoreError> {
     res
 }
 
-/// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).
+/// P5-FX-011 (Fable 011): the steady round's peer-facts step — publish
+/// the side's handshaken peer count and distinct /16 subnets as
+/// `PeersChanged` when they change (the `LowPeers` dip latch lives in
+/// the same call). Best-effort at the call site: a warning, never
+/// fatal — the next round retries.
+pub fn spv_publish_peers() -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.publish_peers();
+        Ok(())
+    })
+}
+
+/// P5-FX-011 (Michael's D8): the steady round's rebroadcast step — every
+/// own tx still unmined is re-sent on a TIMER: the first steady round
+/// after start always runs it (a fresh process reloaded the set from
+/// the ledger at startup, so nothing is lost across restarts), then it
+/// runs every [`REBROADCAST_SECS`] (10 minutes) while the set stays
+/// non-empty. It replaces the "on new peer" seam: `spv_on_new_peer` has
+/// no caller (Fable 011), and a peer arriving mid-cycle no longer
+/// matters — the timer does.
+///
+/// Runs on the driver thread inside its own round: the rebroadcast set,
+/// broadcaster and event sink are cloned OUT of the slot first — the
+/// broadcaster call may await, so the slot guard must not outlive the
+/// synchronous part (the `spv_on_new_peer` shape; a second runtime is
+/// never built, the driver's `small_runtime` block_on is the one used).
+/// `now` is the driver's clock (the test seam that jumps it past the
+/// period without real waiting). Returns how many txs were re-sent
+/// this round (0 when not due, nothing is unmined, or no broadcaster is
+/// wired — the last case leaves the timer unset so the next round
+/// retries once one appears).
+pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
+    if stale_driver_thread() {
+        return Ok(0);
+    }
+    let (txs, b, bus, plain) = crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_ref()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        let due = !spv.own.is_empty()
+            && spv.last_rebroadcast.is_none_or(|last| {
+                now.duration_since(last) >= Duration::from_secs(REBROADCAST_SECS)
+            });
+        Ok((
+            if due { spv.own.unmined() } else { Vec::new() },
+            spv.broadcaster.clone(),
+            spv.bus.clone(),
+            spv.events.clone(),
+        ))
+    })?;
+    let n = if txs.is_empty() {
+        0
+    } else {
+        match &b {
+            Some(b) => {
+                let rt = crate::driver::small_runtime()?;
+                let mut n = 0u32;
+                rt.block_on(async {
+                    for (id, tx) in &txs {
+                        match b.broadcast(tx).await {
+                            Ok(_) => n += 1,
+                            Err(e) => {
+                                let ev = Event::Warning(CoreWarning::Message(format!(
+                                    "rebroadcast {id}: {e}"
+                                )));
+                                match &bus {
+                                    Some(bus) => bus.emit(ev),
+                                    None => {
+                                        let _ = plain.send(ev);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                n
+            }
+            // No broadcaster wired (a sideless shape): nothing can be
+            // sent — leave `last_rebroadcast` unset so the next round
+            // retries instead of arming the 10-minute clock.
+            None => 0,
+        }
+    };
+    if n > 0 {
+        crate::core::with_runtime(|rt| {
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            spv.last_rebroadcast = Some(now);
+            Ok(())
+        })?;
+    }
+    Ok(n)
+}
+
+/// Legacy new-connection hook: rebroadcast unmined own txs (PLAN §5.9,
+/// superseded). P5-FX-011 (Michael's D8) moved the rebroadcast to the
+/// steady round's timer ([`spv_rebroadcast_if_due`]) — this hook has no
+/// caller (it never did, Fable 011) and only keeps the `peers` counter
+/// increment + `PeersChanged` emit for callers that still route peer
+/// arrivals through it. The steady round's `spv_publish_peers` is the
+/// live count's source.
 ///
 /// The rebroadcast set, broadcaster and event bus are cloned out of the
 /// slot first — the broadcaster call may await, so the slot guard must not
@@ -4774,14 +5257,15 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 
 /// Record an own broadcast (called by B3-2's `confirm` once a signed tx
 /// is handed to the broadcaster): ledger `OwnBroadcast` + rebroadcast
-/// registry. Errors are a soft fail (the send itself already succeeded);
+/// registry (P5-FX-011: the steady round's timer re-sends it until it is
+/// mined). Errors are a soft fail (the send itself already succeeded);
 /// callers log the warning.
 ///
 /// Offline commands (`send` wires a broadcaster but no SPV side) still
 /// write the `OwnBroadcast` row straight to the wallet db (P3-B4-9 item 4):
 /// the in-memory `OwnTxs` registry dies with the process, and the ledger
-/// row is what keeps the tx known to the next `sync`.
-pub(crate) fn spv_register_own(tx: &RawTx) {
+/// row is what the next `sync`'s startup reload re-registers.
+pub fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
         if rt.spv_side.is_some() {
             ensure_spv(rt)?;

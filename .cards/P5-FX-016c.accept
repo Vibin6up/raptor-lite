@@ -1,0 +1,7 @@
+# P5-FX-016c acceptance (tools-mode gate): the suite's selftest — the new
+# p2p_restore section's two stub scenarios (matching sets -> PASS, missing
+# txid -> FAIL) plus the existing gap-drift and fast_restore scenarios. No
+# network, no build. The card's "run the new section once against mainnet"
+# evidence (--only p2p_restore) is shown in the card thread, not part of the
+# gate: it needs P3-B5-1's env file and live P2P.
+tools/suites/mainnet-ro.sh --selftest

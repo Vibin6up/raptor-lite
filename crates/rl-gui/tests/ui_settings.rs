@@ -319,6 +319,7 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
             eta_secs: None,
             last_error: None,
             next_retry_secs: None,
+            uncovered_below: None,
         }),
         ..Default::default()
     });

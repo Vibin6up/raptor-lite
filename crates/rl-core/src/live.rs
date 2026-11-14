@@ -17,6 +17,7 @@
 //! announces above the stored tip — is a handshake-only tip probe: at
 //! most one connection per peer, no header pass, no fork re-probe.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,15 +53,27 @@ pub struct LiveSide {
     /// verifies its tip before settling); every later round advances
     /// only on a higher announced height.
     first_pump: AtomicBool,
+    /// P5-FX-011: the endpoint list this side dials — the diversity
+    /// metric of the published peer facts (the distinct /16 subnets it
+    /// spans, [`distinct_sixteens`]).
+    endpoints: Vec<Endpoint>,
+    /// P5-FX-011: the handshake count of the side's last header pass
+    /// (`LiveTip.peers`) — the startup phase or a pump round that
+    /// re-synced on an announced tip. A quiet round keeps the last
+    /// value; the runtime publishes it unchanged (only a real change
+    /// emits `PeersChanged`). `None` before the first pass.
+    handshaken: Mutex<Option<usize>>,
 }
 
 impl LiveSide {
     #[must_use]
-    pub fn new(net: LiveNet) -> Self {
+    pub fn new(net: LiveNet, endpoints: Vec<Endpoint>) -> Self {
         Self {
             net,
             last_watch: Mutex::new(WatchSet::default()),
             first_pump: AtomicBool::new(true),
+            endpoints,
+            handshaken: Mutex::new(None),
         }
     }
 
@@ -147,6 +160,13 @@ impl LiveSide {
             }
         }
     }
+
+    /// P5-FX-011: record the handshake count a header pass just saw
+    /// (`LiveTip.peers` — the peers that answered its version exchange).
+    /// The steady round reads it through [`SpvSide::peer_facts`].
+    fn note_handshake(&self, peers: usize) {
+        *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = Some(peers);
+    }
 }
 
 fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
@@ -156,9 +176,53 @@ fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
     }
 }
 
+/// P5-FX-011: the distinct /16 networks `eps` span — the diversity
+/// metric of the published peer facts. The key matches `rl-p2p`'s
+/// `sixteen_key` (rl-core may not depend on rl-p2p, so it is
+/// replicated here): IPv4 → its first two octets; IPv6 → the tagged
+/// first two octets; a hostname → a per-name hash (each name is its own
+/// network, like rl-p2p does).
+fn distinct_sixteens(eps: &[Endpoint]) -> u32 {
+    let mut keys = BTreeSet::new();
+    for ep in eps {
+        keys.insert(sixteen_key(&ep.host));
+    }
+    keys.len() as u32
+}
+
+/// P5-FX-011: one endpoint's /16 key — a verbatim copy of
+/// `rl-p2p::peer::manager::sixteen_key` (rl-core may not depend on
+/// rl-p2p, so the key must stay identical for both sides to count the
+/// same networks): IPv4 → first two octets; IPv6 → the top bit tagged
+/// with the first two octets; a hostname → the next top bit tagged with
+/// a hash of the name (distinct names never collide with IPs).
+fn sixteen_key(host: &str) -> u64 {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                ((o[0] as u64) << 8) | (o[1] as u64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                let o = v6.octets();
+                (1u64 << 63) | ((o[0] as u64) << 8) | (o[1] as u64)
+            }
+        }
+    } else {
+        // Hostname: tag 2 + hash so distinct names never collide with IPs.
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write(host.as_bytes());
+        (2u64 << 63) | (h.finish() & ((1u64 << 63) - 1))
+    }
+}
+
 impl SpvSide for LiveSide {
     fn headers(&self) -> Result<HeaderPhase, SpvError> {
         let t = self.net.headers().map_err(|e| phase("headers", e))?;
+        // P5-FX-011: the pass's handshake count is the side's peer
+        // fact (the startup phase AND a pump re-sync both land here).
+        self.note_handshake(t.peers);
         Ok(HeaderPhase {
             tip: t.height,
             hash: t.hash,
@@ -167,6 +231,32 @@ impl SpvSide for LiveSide {
             peers: t.peers,
             agreed: t.agreed,
         })
+    }
+
+    /// P5-FX-011: the side's peer facts — the last header pass's
+    /// handshake count and the distinct /16 subnets the dial list spans
+    /// (the diversity the UI shows next to the limit). Before the first
+    /// pass: no handshakes yet — a zero count, which the runtime
+    /// publishes once (its limit becomes visible instead of "0/0").
+    fn peer_facts(&self) -> (u32, u32) {
+        let connected = match self.handshaken.lock() {
+            Ok(g) => g.unwrap_or(0),
+            Err(p) => p.into_inner().unwrap_or(0),
+        };
+        (connected as u32, distinct_sixteens(&self.endpoints))
+    }
+
+    /// Fable 016 (D3): pass the runtime's cover floor through — the
+    /// header pass above extends the store down to the newest
+    /// checkpoint at or below it (P5-FX-016a).
+    fn cover_from(&self, height: u64) {
+        self.net.set_cover_from(height);
+    }
+
+    /// The store covers `height` iff its base sits at or below it
+    /// (Fable 016 D3 — the scan's refusal check).
+    fn covers(&self, height: u64) -> bool {
+        self.net.covers(height)
     }
 
     fn sml(&self, tip: u64) -> Result<u64, SpvError> {
@@ -289,6 +379,9 @@ impl SpvSide for LiveSide {
         if advance {
             match self.net.headers() {
                 Ok(t) => {
+                    // P5-FX-011: a pump re-sync is a header pass too —
+                    // its handshake count refreshes the peer fact.
+                    self.note_handshake(t.peers);
                     // P3-B4-10: a fork followed while running rolls back
                     // first — the startup Headers phase order (Reorg
                     // before Tip; the runtime caps the resume point).
@@ -422,11 +515,16 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
     let proxy = socks5_proxy(socks5.as_deref())?;
     let net = LiveNet::new(chain, &chain_dir, endpoints.clone(), proxy)
         .map_err(|e| CoreError::Other(format!("live side: {e}")))?;
-    crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))?;
     let eps: Vec<Endpoint> = endpoints
-        .into_iter()
-        .map(|(host, port)| Endpoint { host, port })
+        .iter()
+        .map(|(host, port)| Endpoint {
+            host: host.clone(),
+            port: *port,
+        })
         .collect();
+    // P5-FX-011: the side keeps its dial list for the peer facts (the
+    // distinct /16 subnets it spans).
+    crate::spv::set_spv_side(Arc::new(LiveSide::new(net, eps.clone())))?;
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
     crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())
