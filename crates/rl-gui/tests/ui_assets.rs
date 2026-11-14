@@ -831,6 +831,8 @@ fn pstate(app: &rl_gui::App) -> String {
 type PreviewDone =
     Mutex<Option<Box<dyn FnOnce(rl_gui::vm::assets::PreviewOutcome) + Send + 'static>>>;
 type EnableDone = Mutex<Option<Box<dyn FnOnce(Result<(), CoreError>) + Send + 'static>>>;
+type ResolveDone =
+    Mutex<Option<Box<dyn FnOnce(rl_gui::vm::assets::ResolveOutcome) + Send + 'static>>>;
 
 #[derive(Default)]
 struct PreviewFakeDoor {
@@ -842,6 +844,11 @@ struct PreviewFakeDoor {
     preview_done: PreviewDone,
     /// The captured `enable_previews` completion.
     enable_done: EnableDone,
+    /// Each user-requested resolve's asset id, in order (P5-FX-024b) —
+    /// a Cancel path must never push one.
+    resolve_ids: Mutex<Vec<String>>,
+    /// The captured `resolve_asset` completion (one in flight at a time).
+    resolve_done: ResolveDone,
 }
 
 impl rl_gui::vm::assets::PreviewDoor for PreviewFakeDoor {
@@ -858,6 +865,15 @@ impl rl_gui::vm::assets::PreviewDoor for PreviewFakeDoor {
     ) {
         self.ids.lock().unwrap().push(asset_id);
         *self.preview_done.lock().unwrap() = Some(on_done);
+    }
+
+    fn resolve_asset(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(rl_gui::vm::assets::ResolveOutcome) + Send + 'static>,
+    ) {
+        self.resolve_ids.lock().unwrap().push(asset_id);
+        *self.resolve_done.lock().unwrap() = Some(on_done);
     }
 }
 
@@ -1127,6 +1143,245 @@ fn preview_failed_shows_the_service_text() {
             .as_str(),
         "preview too large (3.2 MiB > 2 MiB)",
         "the failed card shows the Service text"
+    );
+}
+
+// ── "Verify this asset" (P5-FX-024b, Fable 024 item 2) ──────────────────────
+
+/// The verify sheet's state word as displayed ("", "open", "running",
+/// "failed").
+fn vstate(app: &rl_gui::App) -> String {
+    app.global::<rl_gui::AssetDetail>()
+        .get_verify_state()
+        .as_str()
+        .to_owned()
+}
+
+/// The app on an UNVERIFIED asset's detail with the production wiring
+/// (the verify hooks ride in `wire_asset_preview` — the same two calls
+/// `main` makes): the fake door is bound, and `servers` (empty = none
+/// configured) is applied as the loaded `gui.toml` the sheet reads.
+type VerifySetup = (Rc<rl_gui::App>, Rc<Mutex<AppVm>>, Arc<PreviewFakeDoor>);
+
+fn setup_verify(id: &str, servers: &[&str]) -> VerifySetup {
+    let (app, vm) = app_on_assets();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_gui_settings(Chain::Regtest, false);
+        if !servers.is_empty() {
+            let mut cfg = rl_gui::config::GuiConfig::defaults(std::env::temp_dir());
+            cfg.electrum_servers = servers.iter().map(|s| s.to_string()).collect();
+            v.apply_gui_config(cfg);
+        }
+        v.apply_assets(vec![bal(id, None, 12_000_000, Vec::new())], HashMap::new());
+    }
+    let fake = Arc::new(PreviewFakeDoor::default());
+    let door: Arc<dyn rl_gui::vm::assets::PreviewDoor> = fake.clone();
+    vm.lock().expect("vm lock").set_preview_door(door.clone());
+    vm::assets::wire_asset_preview(&app, &vm, &door);
+    vm.lock().expect("vm lock").open_asset_detail(id.to_owned());
+    // The first-open preview fetch settles on "no preview" (production's
+    // Core answers NotACid for an unverified row) — the screen shows the
+    // warning and the verify button alone.
+    fake.preview_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the row tap fired the first fetch")(
+        rl_gui::vm::assets::PreviewOutcome::NotACid
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    (app, vm, fake)
+}
+
+/// The card's happy path: an unverified asset shows "Verify this asset";
+/// the tap opens the sheet naming the server it will ask (and what the
+/// server learns); "Verify" runs the ONE resolve the user asked for and a
+/// Verified row closes the sheet and unblocks Send (PLAN §6.8).
+#[test]
+fn unverified_asset_shows_verify_and_a_verified_resolve_unblocks_send() {
+    let id = aid("ver1");
+    let (app, vm, fake) = setup_verify(&id, &["127.0.0.1:50001"]);
+
+    // The unverified detail: Send disabled + the verify button.
+    let d = detail(&app);
+    assert!(!d.3, "send stays disabled for an unverified asset");
+    assert_eq!(vstate(&app), "");
+    let button = find(&app, "Verify this asset");
+    assert!(button.accessible_enabled().unwrap_or(false));
+
+    // The tap opens the sheet: it names the configured server and says
+    // the server learns you are interested (the consent, PLAN §6.8).
+    button.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "open", "the sheet is up");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_verify_server()
+            .as_str(),
+        "127.0.0.1:50001",
+        "the sheet names the server it will ask"
+    );
+    find(&app, "Verify sheet title");
+    find(&app, "Verify consent");
+    assert!(
+        find(&app, "Verify").accessible_enabled().unwrap_or(false),
+        "Verify is enabled with a server named"
+    );
+
+    // "Verify": exactly one resolve goes out (the user's explicit request).
+    find(&app, "Verify").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "running", "the resolve is in flight");
+    let ids = fake.resolve_ids.lock().unwrap().clone();
+    assert_eq!(ids, vec![id.clone()], "one resolve, for the selected asset");
+
+    // The Verified row lands: the sheet closes, the badge flips, the
+    // resolved metadata renders, and Send enables.
+    fake.resolve_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("Verify captured on_done")(rl_gui::vm::assets::ResolveOutcome::Resolved {
+        source: MetaSource::Verified,
+        meta: Some(meta("TESTCOIN", 8, false)),
+    });
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(vstate(&app), "", "a Verified row closes the sheet");
+    let d = detail(&app);
+    assert_eq!(d.2, "Verified", "the badge flips");
+    assert_eq!(d.1, "TESTCOIN", "the resolved metadata renders");
+    assert!(d.3, "Send enables once the asset is Verified (PLAN §6.8)");
+    assert!(!rows(&app)[0].3, "the row badge loses unverified");
+    absent(&app, "Verify sheet title");
+}
+
+/// No server configured: the sheet says so and Verify stays disabled —
+/// nothing is ever sent (there is nowhere to ask).
+#[test]
+fn verify_with_no_configured_server_says_so_and_stays_disabled() {
+    let id = aid("ver2");
+    let (app, _vm, fake) = setup_verify(&id, &[]);
+    find(&app, "Verify this asset").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "open");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_verify_server()
+            .as_str(),
+        "",
+        "no server is named"
+    );
+    find(&app, "Verify consent"); // the "No Electrum server…" copy (VM-side)
+    assert!(
+        !find(&app, "Verify").accessible_enabled().unwrap_or(true),
+        "Verify is disabled without a server"
+    );
+    // A click on the disabled button issues nothing.
+    find(&app, "Verify").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(
+        fake.resolve_ids.lock().unwrap().is_empty(),
+        "no resolve without a server"
+    );
+    assert_eq!(vstate(&app), "open", "the sheet stays up");
+    assert!(!detail(&app).3, "send stays disabled");
+}
+
+/// Cancel closes the sheet and issues NO resolve (the card's "Cancel → no
+/// call"); the button comes back and Send stays disabled.
+#[test]
+fn verify_cancel_closes_the_sheet_without_a_resolve() {
+    let id = aid("ver3");
+    let (app, _vm, fake) = setup_verify(&id, &["127.0.0.1:50001"]);
+    find(&app, "Verify this asset").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "open");
+    find(&app, "Cancel").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "", "Cancel closes the sheet");
+    absent(&app, "Verify sheet title");
+    assert!(
+        fake.resolve_ids.lock().unwrap().is_empty(),
+        "Cancel issues no resolve"
+    );
+    assert!(!detail(&app).3, "send stays disabled");
+    find(&app, "Verify this asset"); // the button comes back
+}
+
+/// The error paths: a resolve that settles UNVERIFIED (metadata lands, no
+/// proof) or FAILS (no row) keeps the sheet up in the failed state, and an
+/// unverified metadata never enables Send (PLAN §6.8).
+#[test]
+fn verify_that_does_not_verify_keeps_send_disabled() {
+    let id = aid("ver4");
+    let (app, vm, fake) = setup_verify(&id, &["127.0.0.1:50001"]);
+    find(&app, "Verify this asset").mock_single_click(PointerEventButton::Left);
+    flush();
+    find(&app, "Verify").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "running");
+    // The ladder settles Unverified (no proof): the row's source and
+    // metadata update, but the sheet reports it as a failure state.
+    fake.resolve_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("Verify captured on_done")(rl_gui::vm::assets::ResolveOutcome::Resolved {
+        source: MetaSource::Unverified,
+        meta: Some(meta("TESTCOIN", 8, false)),
+    });
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        vstate(&app),
+        "failed",
+        "an unverified row keeps the sheet up"
+    );
+    assert!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_verify_error()
+            .as_str()
+            .contains("could not verify"),
+        "the failed state names why send is still off"
+    );
+    assert!(!detail(&app).3, "unverified metadata never enables Send");
+    // The user closes the sheet; the badge shows the new source.
+    find(&app, "Cancel").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vstate(&app), "");
+    let d = detail(&app);
+    assert_eq!(d.2, "Unverified");
+    assert!(!d.3);
+
+    // A FAILED resolve (no row at all) shows the error text instead.
+    find(&app, "Verify this asset").mock_single_click(PointerEventButton::Left);
+    flush();
+    find(&app, "Verify").mock_single_click(PointerEventButton::Left);
+    flush();
+    fake.resolve_done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the second Verify captured on_done")(
+        rl_gui::vm::assets::ResolveOutcome::Failed {
+            message: "no electrum servers are reachable".into(),
+        },
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(vstate(&app), "failed");
+    assert_eq!(
+        app.global::<rl_gui::AssetDetail>()
+            .get_verify_error()
+            .as_str(),
+        "no electrum servers are reachable"
+    );
+    assert!(
+        !detail(&app).3,
+        "send stays disabled after a failed resolve"
     );
 }
 
