@@ -957,7 +957,7 @@ fn apply_confirm_res(
     let asset_sheet = {
         let mut rg = review.lock().expect("review vm lock");
         let asset_sheet = rg.is_asset();
-        send::finish_confirm(app, &mut rg, res);
+        send::finish_confirm(app, &mut rg, res, false);
         asset_sheet
     };
     if asset_sheet {
@@ -1331,8 +1331,9 @@ fn asset_phase(dir: &Path) {
     // queued toast landing while it is on screen overwrites it. The scan's
     // one-shot catch-up warning (drained above) is the only such source in
     // this flow; if one still appears, dismiss it (Escape, priority 1) and
-    // keep pumping until the "Sent" one is on screen.
-    let want = format!("Sent {txid}");
+    // keep pumping until the "Sent" one is on screen. P5-FX-010: it shows
+    // the txid as first 8…last 8.
+    let want = format!("Sent {}…{}", &txid[..8], &txid[txid.len() - 8..]);
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         pump.pass(&app, &appvm, None);

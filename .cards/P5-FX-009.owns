@@ -1,0 +1,11 @@
+# P5-FX-009 Owns (card body globs).
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/ui_receive.rs
+.cards/P5-FX-009.owns
+RETRY-NOTES-p5-fx-send.md

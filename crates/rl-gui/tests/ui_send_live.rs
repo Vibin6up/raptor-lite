@@ -849,7 +849,7 @@ fn apply_plain_draft_res(
 ) {
     let mut sg = send_vm.lock().expect("send vm lock");
     let mut rg = review.lock().expect("review vm lock");
-    send::apply_plain_draft(app, &mut sg, &mut rg, res);
+    send::apply_plain_draft(app, &mut sg, &mut rg, res, false);
 }
 
 /// Apply a future-rebuild draft result (the `wire_review` event-loop body).
@@ -859,7 +859,7 @@ fn apply_draft_result_res(
     res: Result<Draft, CoreError>,
 ) {
     let mut rg = review.lock().expect("review vm lock");
-    send::apply_draft_result(app, &mut rg, res);
+    send::apply_draft_result(app, &mut rg, res, false);
 }
 
 /// Apply a confirm result (the `wire_review` event-loop body: finish + the
@@ -871,7 +871,7 @@ fn apply_confirm_res(
     res: Result<Txid, CoreError>,
 ) {
     let mut rg = review.lock().expect("review vm lock");
-    send::finish_confirm(app, &mut rg, res);
+    send::finish_confirm(app, &mut rg, res, false);
     drop(rg);
     let mut sg = send_vm.lock().expect("send vm lock");
     sg.end_draft();
@@ -1072,7 +1072,11 @@ fn send_phase(dir: &Path) {
     // pattern) and clicks Next through the real `wire_next_review`
     // handler.
     let door_dyn: Arc<dyn send::ReviewDoor> = door.clone();
-    send::wire_next_review(&app, &send_vm, &review, &door_dyn);
+    // P5-FX-010 retarget: `wire_next_review` takes the app VM for the
+    // sheet-open marker; this test drives the result through
+    // `apply_confirm_res` / `apply_plain_draft` directly (no event loop),
+    // so `None` keeps the direct-route path it asserts.
+    send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
     send::wire_review(&app, &review, &send_vm, &door_dyn, Some(&appvm));
 
     // ── PLAIN send: form → sheet → confirm ──
@@ -1146,8 +1150,8 @@ fn send_phase(dir: &Path) {
     );
     assert_eq!(
         app.get_toast_message(),
-        format!("Sent {txid1}"),
-        "the toast carries the txid"
+        format!("Sent {}…{}", &txid1[..8], &txid1[txid1.len() - 8..]),
+        "the toast carries the txid (first 8…last 8, P5-FX-010)"
     );
     mark(&format!("plain send confirmed: {txid1}"));
 
@@ -1215,7 +1219,7 @@ fn send_phase(dir: &Path) {
     let review: Arc<Mutex<send::ReviewVm>> =
         Arc::new(Mutex::new(send::ReviewVm::new(future_req, Chain::Regtest)));
     send::wire_review(&app, &review, &send_vm, &door_dyn, Some(&appvm));
-    send::wire_next_review(&app, &send_vm, &review, &door_dyn);
+    send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
 
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Send);
     {
@@ -1350,8 +1354,8 @@ fn send_phase(dir: &Path) {
     );
     assert_eq!(
         app.get_toast_message(),
-        format!("Sent {txid2}"),
-        "the toast carries the txid"
+        format!("Sent {}…{}", &txid2[..8], &txid2[txid2.len() - 8..]),
+        "the toast carries the txid (first 8…last 8, P5-FX-010)"
     );
     mark(&format!("future send confirmed: {txid2}"));
 

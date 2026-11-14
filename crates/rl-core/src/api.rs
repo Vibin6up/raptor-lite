@@ -625,6 +625,19 @@ pub struct Draft {
     pub size_bytes: u32,
     /// User-facing warnings (e.g. "dust output", "high fee").
     pub warnings: Vec<String>,
+    /// The index into [`Self::outputs`] of the RTM change output
+    /// (P5-FX-008): `None` when the draft has no change output. The GUI
+    /// renders that row as "Change — back to your wallet" and EXCLUDES it
+    /// from "total leaving your wallet" — it never infers change from the
+    /// output's position. A payment to one of the wallet's own addresses
+    /// (`is_ours` without being this index) is rendered "To your own
+    /// wallet" instead.
+    pub change_index: Option<usize>,
+    /// The index into [`Self::outputs`] of the ASSET change output
+    /// (P5-FX-008, asset drafts only): `None` when absent. An asset draft
+    /// can carry BOTH an asset change and an RTM change (one fresh
+    /// internal address each sits on) — both rows render as change.
+    pub asset_change_index: Option<usize>,
 }
 
 /// Opaque handle to a [`Draft`] awaiting confirmation.
@@ -2199,6 +2212,8 @@ mod tests {
             special_fee_sats: None,
             size_bytes: 226,
             warnings: vec!["dust output".into()],
+            change_index: None,
+            asset_change_index: None,
         };
         assert_eq!(d.id, DraftId(1));
         let s = Settings {

@@ -57,8 +57,8 @@ export global Receive {
     // rule, the send form's RTM decimal + > 0).
     in-out property<string> amount-value: "";
     in property<string> amount-error: "";
-    // The optional label for the URI (two-way bound; committed on Enter —
-    // KitField reports on submit, the send screen's Label pattern).
+    // The optional label for the URI (two-way bound; P5-FX-009: the field
+    // reports on every edit — the VM folds it into the URI live).
     in-out property<string> label-value: "";
     // Fired by the Copy button (pattern 25: the VM writes through the
     // Clipboard trait on the command thread; the outcome lands as a toast).
@@ -69,7 +69,8 @@ export global Receive {
     // The amount field reports every change (typing AND paste —
     // KitAmountInput's contract); the VM re-validates and re-encodes the QR.
     callback amount-edited(text: string);
-    // The label field reports on Enter (KitField's contract).
+    // The label field reports every change (typing AND paste — the
+    // P5-FX-009 per-edit contract; the amount field's pattern).
     callback label-edited(text: string);
 }
 
@@ -183,13 +184,16 @@ export component ReceiveScreen inherits Rectangle {
                 }
             }
 
-            // The optional label for the URI (KitField reports on Enter —
-            // the send screen's Label pattern).
+            // The optional label for the URI (P5-FX-009: KitField reports on
+            // every edit — the VM re-encodes the QR live; Enter reports too).
             label := KitField {
                 width: column-width;
                 label: "Label";
                 value <=> Receive.label-value;
                 placeholder: "Optional";
+                edited(t) => {
+                    Receive.label-edited(t);
+                }
                 submitted => {
                     Receive.label-edited(Receive.label-value);
                 }
