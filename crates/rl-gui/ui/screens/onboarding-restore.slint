@@ -86,16 +86,22 @@ export component OnboardingRestoreScreen inherits FocusScope {
             accessible-label: "Restore a wallet";
         }
 
-        // The steps scroll in a small window (min 480×360): the Flickable's
-        // viewport is the space left below the title, and its content follows
-        // the inner layout's minimum size (the std-widget ScrollView docs
-        // describe the same rule: "If the ScrollView contains a layout, the
-        // default value for the content-width and content-height is the
-        // minimum size of that layout"). In a normal window everything fits
-        // and the content sits at the top, as before.
+        // The steps scroll in a small window (min 480×360): the Flickable
+        // stretches to the space left below the title (`vertical-stretch` —
+        // the home.slint rows-flick / settings.slint form-flick pattern),
+        // and its column carries an explicit content height
+        // (`self.preferred-height`), so when the form is taller than the
+        // viewport the Flickable scrolls instead of the layout compressing
+        // something. In a normal window everything fits and the content
+        // sits at the top, as before. The Flickable must NOT be explicitly
+        // sized `parent.height`: a child pinned to the layout's own height
+        // feeds that height back into the layout's layoutinfo, which feeds
+        // the window's — the binding loop 1.18.1 deprecates (may panic at
+        // runtime). A stretched child contributes only its minimum to the
+        // layoutinfo, so the feedback edge is gone.
         steps-scroll := Flickable {
             width: parent.width;
-            height: parent.height;
+            vertical-stretch: 1;
 
             VerticalLayout {
                 // Explicit width (the viewport): without it the layout's
@@ -103,6 +109,10 @@ export component OnboardingRestoreScreen inherits FocusScope {
                 // (children sized `parent.width - s8`) and the compiler
                 // rejects the cycle as a binding loop.
                 width: parent.width;
+                // Explicit content height (the home/settings pattern): the
+                // column is exactly its content, so the Flickable scrolls
+                // it when it is taller than the viewport.
+                height: self.preferred-height;
                 alignment: start;
                 spacing: Theme.s3;
                 cross-axis-alignment: center;
