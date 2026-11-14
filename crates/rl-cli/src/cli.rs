@@ -2361,6 +2361,9 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
             to: a.to,
             label: a.label.clone(),
             asset_id: a.asset.clone(),
+            direction: None,
+            futures_only: false,
+            before: None,
             limit: a.limit,
         }))
     }) {
