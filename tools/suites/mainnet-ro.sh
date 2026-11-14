@@ -61,17 +61,32 @@
 #                  are parsed then dropped — v0 has no P2SH — and the corpus
 #                  addresses are native P2PKH). That is a recorded note
 #                  inside the section, never a section-level outcome.
+#   9. p2p_restore Fable 028 item 3 (P5-FX-016c): the product-path restore
+#                  a user runs, checked against Electrum — `rl-cli restore
+#                  --xpub` (the suite's test-wallet xpub from P3-B5-1's env
+#                  file, read but never printed; NO --fast) with --birthday
+#                  set to a month before the wallet's first payment (so the
+#                  store must extend below the newest checkpoint), into a
+#                  fresh data dir, then `rl-cli sync` until synced. Asserts:
+#                  the restored history's txid set equals the section-8
+#                  fast_restore set (both difference sets printed),
+#                  uncovered_below is unset in the final sync object, and no
+#                  "predates the stored chain" line appears (a clamped scan
+#                  — finding 016, gated by P5-FX-016b). The wall time is
+#                  recorded only; correctness is enforced.
 #
 # Flags: --nightly (or NIGHTLY=1) enforces the 10-minute full-history and
 # 30-second fast-restore budgets; --selftest first checks that BIRTH_GAP
 # still equals rl-wallet's DEFAULT_GAP (read straight from gap.rs; P4-G-F13),
-# then runs the fast_restore section against a stub rl-cli (python3, no
-# network) and exits; --dry-run prints the plan and exits 0 (no builds, no
-# network); --only NAME runs just the named section plus its prerequisites
-# (bloom needs the section-6 scan report and fast_restore needs the section-6
-# birthday P2P reference, so
-# --only fast_restore / --only bloom run watch first; under --only
-# fast_restore the watch section skips the full-history corpus walk and
+# then runs the fast_restore and p2p_restore sections against a stub rl-cli
+# (python3, no network) and exits; --dry-run prints the plan and exits 0 (no
+# builds, no network); --only NAME runs just the named section plus its
+# prerequisites (bloom needs the section-6 scan report and fast_restore needs
+# the section-6 birthday P2P reference, so
+# --only fast_restore / --only bloom run watch first; p2p_restore needs the
+# section-8 set, which needs the same birthday reference, so --only
+# p2p_restore runs watch + fast_restore first; under --only fast_restore or
+# --only p2p_restore the watch section skips the full-history corpus walk and
 # runs its birthday sub-run alone).
 #
 # Thresholds are PLAN constants, NOT worker-tunable (P2-A5-3): the recorded
@@ -104,6 +119,11 @@
 #     (~/.config/raptor-lite-tests/mainnet.env, chmod 600) exists and holds
 #     the test wallet's xpub; an absent env file is a recorded note inside
 #     the watch section, never a section-level SKIP.
+#   - p2p_restore: env-dependent, not host-dependent (the same precondition
+#     class as fast_restore's xpub sub-check): it runs only when P3-B5-1's
+#     env file exists, holds the xpub, AND the section-8 fast_restore set
+#     exists from this run; a missing prerequisite is a recorded note inside
+#     the section, never a section-level SKIP.
 #
 # The committed seed list (crates/rl-p2p/seeds/mainnet.json, xtask gen-seeds)
 # is converted to the probes' plain-text `host[:port]` format into a temp
@@ -161,16 +181,19 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$ONLY" in
-    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore | asset_resolve) : ;;
-    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore, asset_resolve)" ;;
+    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore | p2p_restore | asset_resolve) : ;;
+    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore, p2p_restore, asset_resolve)" ;;
 esac
 
-# --only fast_restore needs only the section-6 birthday P2P reference
-# (birth.out), not the ~40-min full-history corpus walk — the watch
-# section then runs its birthday sub-run alone (WATCH_CORPUS=0). The full
-# suite and --only watch / --only bloom keep the walk.
+# --only fast_restore and --only p2p_restore need only the section-6
+# birthday P2P reference (birth.out), not the ~40-min full-history corpus
+# walk — the watch section then runs its birthday sub-run alone
+# (WATCH_CORPUS=0; p2p_restore's reference is the section-8 set, which the
+# birthday reference feeds). The full suite and --only watch / --only
+# bloom keep the walk.
 WATCH_CORPUS=1
 [ "$ONLY" = fast_restore ] && WATCH_CORPUS=0
+[ "$ONLY" = p2p_restore ] && WATCH_CORPUS=0
 
 PORT=10226
 
@@ -188,6 +211,12 @@ FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (Michael 11-0
                      # gate attempt 8 hit the old 90 s guard at 93.5 s — the restore
                      # misses 30 s by design today (PLAN §2.3 note). 180 s catches
                      # a real hang only; the 30 s target stays, --nightly enforced.
+PR_RESTORE_TIMEOUT_S=120  # p2p_restore restore hang guard (store-only: no network)
+PR_SYNC_TIMEOUT_S=5400    # p2p_restore sync runaway cutoff (not a budget): the
+                          # birthday restore scans from below the newest checkpoint
+                          # (full-history-class bloom work); 90 min kills only a true
+                          # hang. The wall time is recorded, never enforced (Fable
+                          # 028 item 3, P5-FX-016c).
 ASR_ASSET_ID=5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352  # the suite asset (P4F-5)
 ASR_ASSET_NAME=RAPTOR_LITE
 ASR_ASSET_DECIMALS=8
@@ -232,7 +261,12 @@ BIN_SML=target/debug/sml_probe
 BIN_CL=target/debug/cl_probe
 BIN_SCAN=target/release/scan_probe   # watch/bloom run RELEASE (PLAN §2.3 budget
                                      # is meaningless on a debug binary)
-BIN_RLCLI=target/debug/rl-cli        # fast_restore times the real CLI (PLAN §2.3)
+BIN_RLCLI=target/debug/rl-cli        # asset_resolve runs the debug CLI (the
+                                     # section is untimed; P4F-5)
+BIN_RLCLI_RELEASE=target/release/rl-cli  # fast_restore/p2p_restore time the
+                                         # release CLI (PLAN §2.3: users run
+                                         # release builds — a debug restore
+                                         # cannot answer the budget; P5-FX-016g)
 
 RPC_URL="${RL_RPC_URL:-http://127.0.0.1:18776}"
 RPC_COOKIE="${RL_RPC_COOKIE:-$HOME/.cache/raptor-lite/p0-04-node/.cookie}"
@@ -255,7 +289,9 @@ if [ "$DRYRUN" = 1 ]; then
         "$BIN_SCAN" "$WATCH_FROM" "$WATCH_BUDGET_MS"
     printf '  7. bloom       reads the section-6 report (record only)\n'
     printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (budget %s ms, enforced under --nightly); balance+history must equal the section-6 P2P scan\n' \
-        "$BIN_RLCLI" "$TEST_ENV" "$FAST_BUDGET_MS"
+        "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$FAST_BUDGET_MS"
+    printf '  9. p2p_restore  %s restore --xpub <test wallet xpub from %s> --birthday <a month before the first payment> --data-dir <fresh temp dir> (no --fast) + %s sync until steady; the txid set must equal the fast_restore section set (time recorded only)\n' \
+        "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$BIN_RLCLI_RELEASE"
     printf '%s: dry-run — done\n' "$SUITE"
     exit 0
 fi
@@ -317,18 +353,22 @@ fi
 printf '%s: %s seed(s) from %s, all on port %s\n' "$SUITE" "$SEED_COUNT" "$SEEDS_JSON" "$PORT"
 
 # --- build the probe binaries ------------------------------------------------
-# One debug build covers p2p/sync/sml/cl + rl-cli (the fast sections);
-# scan_probe is built RELEASE because the watch section measures the PLAN
-# §2.3 full-history budget, which a debug binary cannot answer. --selftest
-# uses a stub rl-cli and builds nothing.
+# One debug build covers p2p/sync/sml/cl + rl-cli (asset_resolve runs the
+# debug CLI — the section is untimed); scan_probe AND rl-cli are built
+# RELEASE because watch/fast_restore/p2p_restore measure the PLAN §2.3
+# budgets, which a debug binary cannot answer (users run release builds;
+# P5-FX-016g). --selftest uses a stub rl-cli and builds nothing.
 
 if [ "$SELFTEST" != 1 ]; then
-    printf '%s: building p2p_probe, sync_probe, sml_probe, cl_probe, rl-cli (cargo build) + scan_probe (release)\n' "$SUITE"
+    printf '%s: building p2p_probe, sync_probe, sml_probe, cl_probe, rl-cli (cargo build) + scan_probe, rl-cli (release)\n' "$SUITE"
     if ! cargo build -p rl-p2p -p rl-spv -p rl-cli; then
         fail_top "probe build failed (cargo build -p rl-p2p -p rl-spv -p rl-cli)"
     fi
     if ! cargo build --release -p rl-spv --bin scan_probe; then
         fail_top "release scan_probe build failed (cargo build --release -p rl-spv --bin scan_probe)"
+    fi
+    if ! cargo build --release -p rl-cli; then
+        fail_top "release rl-cli build failed (cargo build --release -p rl-cli)"
     fi
     [ -x "$BIN_P2P" ] || fail_top "$BIN_P2P missing after build"
     [ -x "$BIN_SYNC" ] || fail_top "$BIN_SYNC missing after build"
@@ -336,6 +376,7 @@ if [ "$SELFTEST" != 1 ]; then
     [ -x "$BIN_CL" ] || fail_top "$BIN_CL missing after build"
     [ -x "$BIN_SCAN" ] || fail_top "$BIN_SCAN missing after build"
     [ -x "$BIN_RLCLI" ] || fail_top "$BIN_RLCLI missing after build"
+    [ -x "$BIN_RLCLI_RELEASE" ] || fail_top "$BIN_RLCLI_RELEASE missing after build"
 fi
 
 RC=0
@@ -1191,7 +1232,7 @@ section_fast_restore() {
     printf '%s: fast_restore: rl-cli restore --fast --xpub <test wallet xpub> (full history, fresh temp dir, hang guard %s s)\n' \
         "$SUITE" "$FR_TIMEOUT_S"
     FR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT_S" "$BIN_RLCLI" restore --fast \
+    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT_S" "$BIN_RLCLI_RELEASE" restore --fast \
         --xpub "$FR_XPUB" --data-dir "$FR_DIR" --json > "$FR_BASE/restore.out" 2> "$FR_BASE/restore.err"
     FR_ST=$?
     FR_MS=$(( ( $(date +%s%N) - FR_T0 ) / 1000000 ))
@@ -1211,8 +1252,8 @@ section_fast_restore() {
 
     # Read the restored wallet back: store-only commands (no network, no
     # live side) — the balance and history the restore persisted.
-    FR_BAL_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI" balance --data-dir "$FR_DIR" --json 2>/dev/null)
-    FR_HIST_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI" history --data-dir "$FR_DIR" --json 2>/dev/null)
+    FR_BAL_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI_RELEASE" balance --data-dir "$FR_DIR" --json 2>/dev/null)
+    FR_HIST_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI_RELEASE" history --data-dir "$FR_DIR" --json 2>/dev/null)
     if ! printf '%s' "$FR_BAL_JSON" | jq -e . >/dev/null 2>&1 || ! printf '%s' "$FR_HIST_JSON" | jq -e . >/dev/null 2>&1; then
         printf '%s: fast_restore: FAIL — balance/history readback failed (no valid JSON)\n' "$SUITE" >&2
         section_summary "fast_restore" "FAIL" \
@@ -1231,6 +1272,16 @@ section_fast_restore() {
     # The txid SET comparison (P4F-17, finding 034): the restore's history
     # txids vs the reference set; both differences are printed below.
     printf '%s' "$FR_HIST_JSON" | jq -r '.transactions[]?.txid' | sort -u > "${FR_TMP}.fast"
+    # Fable 028 item 3 (P5-FX-016c): the section's set, persisted where the
+    # p2p_restore section reads it — the Electrum fast restore's history
+    # txids (oracle-verified against the section-6 P2P reference above).
+    cp "${FR_TMP}.fast" "$FR_BASE/fast-restore.txids"
+    # P5-FX-016h (RESTORE-Rb F1): the hidden-type txid set (v3 type>5) next
+    # to it. Section 9 drops these from its reference: Core leaves hidden
+    # types out of every filtered block, so a P2P filtered scan can never
+    # deliver them — the product-path restore sees them only through the
+    # 720-block full-block catch-up, and restore --fast covers them.
+    cp "${FR_TMP}.hid" "$FR_BASE/fast-restore.hid"
     FR_MISSING=$(comm -23 "${FR_TMP}.ref" "${FR_TMP}.fast")
     FR_EXTRA=$(comm -13 "${FR_TMP}.ref" "${FR_TMP}.fast")
     FR_NREF=$(wc -l < "${FR_TMP}.ref")
@@ -1429,6 +1480,270 @@ section_asset_resolve() {
     return 1
 }
 
+# --- section 9: p2p_restore (Fable 028 item 3, P5-FX-016c) -------------------
+#
+# The product-path restore a user runs, checked against Electrum. Section 6
+# measures restores with scan_probe (the probe) — no suite ever ran the
+# wallet's own restore over P2P, which is where finding 016 lived (a clamped
+# scan reported "synced"). This section runs `rl-cli restore --xpub` (the
+# suite's test-wallet xpub from P3-B5-1's env file, read but never printed;
+# NO --fast — the P2P path) with --birthday a month before the wallet's
+# first payment, so the header store must extend below the newest checkpoint
+# (P5-FX-016a), into a fresh data dir on the suite's workdir (WSL disk); then
+# `rl-cli sync` until synced. Asserts: (1) the restored history's txid set
+# equals the section-8 fast_restore set with the hidden-type txs (v3
+# type>5) dropped from the reference first — Core leaves them out of every
+# filtered block, so the P2P restore delivers them only via the 720-block
+# full-block catch-up (RESTORE-Rb F1); a hidden txid the restore did find
+# is not an error. Both remaining difference sets are printed, and the
+# dropped count is one line, (2) uncovered_below is unset in the final
+# sync object, (3) no "predates the stored chain" line appears (a clamped
+# scan — finding 016). The wall time is recorded only; correctness is
+# enforced.
+
+# The p2p_restore birthday month: a month before the wallet's first payment,
+# from P3-B5-1's env (RL_TEST_BIRTH: the node height at wallet creation — the
+# first payment lands at/after it, so a month earlier is safely below the
+# first payment). A numeric height resolves to a month through the local
+# node (getblockhash + getblockheader .time — Core has no getblocktime); a
+# date value resolves by date(1) alone. Echoes YYYY-MM; on failure prints the
+# reason on stderr and returns 1 (the caller records a documented note, the
+# same precondition class as the watch birthday sub-run).
+birthday_month() {
+    BM_VAL=$(env_val 'BIRTH')
+    case "$BM_VAL" in
+        ''|*[!0-9]*)
+            if [ -z "$BM_VAL" ]; then
+                printf 'env file holds no usable *BIRTH* value (cannot date the first payment)\n' >&2
+                return 1
+            fi
+            BM_TS=$(date -u -d "$BM_VAL" +%s 2>/dev/null) || {
+                printf "birthday '%s' unresolvable by date(1)\n" "$BM_VAL" >&2
+                return 1
+            }
+            ;;
+        *)
+            if [ ! -f "$RPC_COOKIE" ]; then
+                printf 'birthday height->month needs the local node (cookie absent)\n' >&2
+                return 1
+            fi
+            RPC_AUTH=$(tr -d '\n' < "$RPC_COOKIE")
+            BM_TIP=$(rpc_call getblockcount '[]' | jq -r '.result // empty' 2>/dev/null)
+            BM_H=$BM_VAL
+            case "$BM_TIP" in
+                ''|*[!0-9]*) : ;;
+                *) [ "$BM_H" -gt "$BM_TIP" ] && BM_H=$BM_TIP ;;
+            esac
+            BM_HASH=$(rpc_call getblockhash "[$BM_H]" | jq -r '.result // empty' 2>/dev/null)
+            if [ -z "$BM_HASH" ]; then
+                printf 'node RPC getblockhash failed (height %s)\n' "$BM_H" >&2
+                return 1
+            fi
+            BM_TS=$(rpc_call getblockheader "[\"$BM_HASH\"]" | jq -r '.result.time // empty' 2>/dev/null)
+            case "$BM_TS" in
+                ''|*[!0-9]*)
+                    printf 'node RPC getblockheader failed (height %s)\n' "$BM_H" >&2
+                    return 1
+                    ;;
+            esac
+            ;;
+    esac
+    BM_D=$(date -u -d "@$BM_TS" +%Y-%m-%d 2>/dev/null) || BM_D=""
+    if [ -z "$BM_D" ]; then
+        printf 'date(1) failed for the birthday timestamp\n' >&2
+        return 1
+    fi
+    BM_M=$(date -u -d "$BM_D -1 month" +%Y-%m 2>/dev/null) || BM_M=""
+    if [ -z "$BM_M" ]; then
+        printf 'date(1) failed to subtract a month from %s\n' "$BM_D" >&2
+        return 1
+    fi
+    printf '%s\n' "$BM_M"
+}
+
+section_p2p_restore() {
+    printf '%s: p2p_restore: rl-cli restore --xpub <test wallet xpub> (no --fast, --birthday a month before the first payment) + rl-cli sync until steady; checked against the fast_restore section set\n' \
+        "$SUITE"
+    printf '%s: p2p_restore: wall time recorded; correctness is enforced (no budget)\n' "$SUITE"
+
+    PR_BASE="${PR_WORK:-$WORK}"
+
+    # Prerequisites (recorded notes, never a section-level outcome — the
+    # same class as fast_restore's xpub sub-check): the env file, its xpub,
+    # and this run's fast_restore set to compare against.
+    if [ ! -f "$TEST_ENV" ]; then
+        printf '%s: p2p_restore: xpub restore skipped — %s absent (written by P3-B5-1)\n' "$SUITE" "$TEST_ENV"
+        section_summary "p2p_restore" "PASS" "\"xpub\":\"skipped: env file absent (written by P3-B5-1)\""
+        return 0
+    fi
+    PR_XPUB=$(env_val 'XPUB')
+    if [ -z "$PR_XPUB" ]; then
+        printf '%s: p2p_restore: xpub restore skipped — %s holds no *XPUB* key\n' "$SUITE" "$TEST_ENV"
+        section_summary "p2p_restore" "PASS" "\"xpub\":\"skipped: env file holds no *XPUB* key\""
+        return 0
+    fi
+    PR_REF="$PR_BASE/fast-restore.txids"
+    if [ ! -s "$PR_REF" ]; then
+        printf '%s: p2p_restore: xpub restore skipped — no fast_restore set in this run to compare against (see the fast_restore section)\n' "$SUITE"
+        section_summary "p2p_restore" "PASS" "\"xpub\":\"skipped: no fast_restore set in this run\""
+        return 0
+    fi
+    PR_NREF=$(wc -l < "$PR_REF" | tr -d ' ')
+    # The hidden-type txid set (v3 type>5) section 8 persisted next to the
+    # fast-restore txids (RESTORE-Rb F1). Absent/empty (no hidden txs, or a
+    # run predating P5-FX-016h) -> /dev/null: nothing is dropped from the
+    # reference.
+    PR_HID="$PR_BASE/fast-restore.hid"
+    [ -s "$PR_HID" ] || PR_HID=/dev/null
+
+    # The birthday month. PR_BDAY may preset it (--selftest only; real runs
+    # never set it — as with FAST_BUDGET_MS, the knob exists so the stub run
+    # needs no node RPC).
+    if [ -z "${PR_BDAY:-}" ]; then
+        PR_BDAY=$(birthday_month 2> "$PR_BASE/bday.err") || PR_BDAY=""
+        if [ -z "$PR_BDAY" ]; then
+            PR_SKIP=$(sed -n '1p' "$PR_BASE/bday.err" 2>/dev/null)
+            PR_SKIP=${PR_SKIP:-"birthday month unresolvable"}
+            printf '%s: p2p_restore: xpub restore skipped — %s\n' "$SUITE" "$PR_SKIP"
+            section_summary "p2p_restore" "PASS" "\"xpub\":\"skipped: $PR_SKIP\""
+            return 0
+        fi
+    fi
+    printf '%s: p2p_restore: birthday month %s (a month before the wallet'\''s first payment; the store must extend below the newest checkpoint)\n' \
+        "$SUITE" "$PR_BDAY"
+
+    PR_DIR=$(mktemp -d "$PR_BASE/p2p-restore.XXXXXX") || fail_top "mktemp for the p2p-restore dir failed"
+    # Throwaway vault password for the throwaway temp-dir wallet (random;
+    # never printed — AGENTS rule 8). The real wallet's password is never
+    # read or reused here.
+    PR_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+
+    printf '%s: p2p_restore: rl-cli restore --xpub <test wallet xpub> --birthday %s (no --fast; fresh data dir, hang guard %s s)\n' \
+        "$SUITE" "$PR_BDAY" "$PR_RESTORE_TIMEOUT_S"
+    PR_T0=$(date +%s%N)
+    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_RESTORE_TIMEOUT_S" "$BIN_RLCLI_RELEASE" restore \
+        --xpub "$PR_XPUB" --birthday "$PR_BDAY" --data-dir "$PR_DIR" --json \
+        > "$PR_BASE/restore.out" 2> "$PR_BASE/restore.err"
+    PR_RST=$?
+    PR_RMS=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
+    if [ "$PR_RST" -ne 0 ] || ! jq -e . "$PR_BASE/restore.out" >/dev/null 2>&1; then
+        if [ "$PR_RST" -eq 124 ]; then
+            printf '%s: p2p_restore: FAIL — restore outer timeout (%s s), no valid JSON\n' "$SUITE" "$PR_RESTORE_TIMEOUT_S" >&2
+        else
+            printf '%s: p2p_restore: FAIL — restore hard error (exit %s), no valid JSON\n' "$SUITE" "$PR_RST" >&2
+            err_tail "$PR_BASE/restore.err" 10
+        fi
+        section_summary "p2p_restore" "FAIL" "\"birthday\":\"$PR_BDAY\",\"fail\":\"restore exit ${PR_RST}\""
+        return 1
+    fi
+
+    printf '%s: p2p_restore: rl-cli sync until steady (hang guard %s s; the time is recorded, not enforced)\n' \
+        "$SUITE" "$PR_SYNC_TIMEOUT_S"
+    PR_T0=$(date +%s%N)
+    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
+        --data-dir "$PR_DIR" --json > "$PR_BASE/sync.out" 2> "$PR_BASE/sync.err"
+    PR_ST=$?
+    PR_MS=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
+    if [ "$PR_ST" -ne 0 ] || ! jq -e . "$PR_BASE/sync.out" >/dev/null 2>&1; then
+        if [ "$PR_ST" -eq 124 ]; then
+            printf '%s: p2p_restore: FAIL — sync outer timeout (%s s), not synced in time\n' "$SUITE" "$PR_SYNC_TIMEOUT_S" >&2
+        else
+            printf '%s: p2p_restore: FAIL — sync hard error (exit %s), no valid JSON\n' "$SUITE" "$PR_ST" >&2
+            err_tail "$PR_BASE/sync.err" 10
+        fi
+        section_summary "p2p_restore" "FAIL" "\"birthday\":\"$PR_BDAY\",\"fail\":\"sync exit ${PR_ST}\",\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
+        return 1
+    fi
+
+    PR_SYNCED=$(jq -r '.synced // empty' "$PR_BASE/sync.out")
+    PR_UNC=$(jq -r '.uncovered_below // empty' "$PR_BASE/sync.out")
+    PR_TIP=$(jq -r '.tip_height // empty' "$PR_BASE/sync.out")
+
+    # Read the restored wallet back: store-only commands (no network) — the
+    # history the restore+sync persisted.
+    PR_HIST_JSON=$(RL_VAULT_PASSWORD="$PR_PW" "$BIN_RLCLI_RELEASE" history --data-dir "$PR_DIR" --json 2>/dev/null)
+    if ! printf '%s' "$PR_HIST_JSON" | jq -e . >/dev/null 2>&1; then
+        printf '%s: p2p_restore: FAIL — history readback failed (no valid JSON)\n' "$SUITE" >&2
+        section_summary "p2p_restore" "FAIL" "\"birthday\":\"$PR_BDAY\",\"fail\":\"history readback failed\",\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
+        return 1
+    fi
+
+    # The txid SET comparison: the restored history's txids vs the section-8
+    # set, with the hidden-type txs (v3 type>5) dropped from the reference
+    # first (RESTORE-Rb F1): Core leaves them out of every filtered block,
+    # so the P2P restore delivers them only via the 720-block full-block
+    # catch-up — expected missing, not a failure. A hidden txid the restore
+    # DID find is not an error either (it may have come over the catch-up).
+    # Both remaining differences are printed below.
+    PR_TMP="$PR_BASE/prset.$$"
+    printf '%s' "$PR_HIST_JSON" | jq -r '.transactions[]?.txid' | sort -u > "${PR_TMP}.got"
+    comm -23 "$PR_REF" "$PR_HID" > "${PR_TMP}.ref"
+    PR_NHID=$(comm -12 "$PR_REF" "$PR_HID" | wc -l | tr -d ' ')
+    PR_MISSING=$(comm -23 "${PR_TMP}.ref" "${PR_TMP}.got")
+    comm -13 "${PR_TMP}.ref" "${PR_TMP}.got" > "${PR_TMP}.xtra"
+    PR_EXTRA=$(comm -23 "${PR_TMP}.xtra" "$PR_HID")
+    PR_N=$(wc -l < "${PR_TMP}.got" | tr -d ' ')
+    if [ "$PR_NHID" -gt 0 ]; then
+        printf '%s: p2p_restore: %s hidden-type tx(s) (v3 type>5) expected missing from the P2P restore (720-block catch-up only; restore --fast covers them)\n' \
+            "$SUITE" "$PR_NHID"
+    fi
+
+    # The clamped-scan signature (finding 016): a live scan that starts below
+    # the header store's base logs this line and silently skips the range
+    # below it. With the coverage gate (P5-FX-016b) the store extends down
+    # before any scan runs, so the line must never appear in either process.
+    PR_CLAMP=$(grep -h "predates the stored chain" "$PR_BASE/restore.err" "$PR_BASE/sync.err" 2>/dev/null)
+    PR_CLAMPED=false
+    [ -n "$PR_CLAMP" ] && PR_CLAMPED=true
+
+    PR_OK=1
+    [ "$PR_SYNCED" = "true" ] || PR_OK=0
+    [ -z "$PR_UNC" ] || PR_OK=0
+    [ -z "$PR_MISSING" ] || PR_OK=0
+    [ -z "$PR_EXTRA" ] || PR_OK=0
+    [ "$PR_CLAMPED" = false ] || PR_OK=0
+
+    if [ "$PR_OK" != 1 ]; then
+        # Disagreement is a FAIL (PLAN §5.11 oracle mode): print both views.
+        printf '%s: p2p_restore: FAIL — the product-path P2P restore disagrees with the Electrum view:\n' "$SUITE" >&2
+        printf '  p2p view : synced=%s uncovered_below=%s tip=%s, %s unique history txid(s); restore %s ms, sync %s ms\n' \
+            "${PR_SYNCED:-none}" "${PR_UNC:-null}" "${PR_TIP:-?}" "$PR_N" "$PR_RMS" "$PR_MS" >&2
+        printf '  electrum view: %s txid(s) (the fast_restore section set, oracle-verified against the section-6 P2P scan)\n' \
+            "$PR_NREF" >&2
+        if [ "$PR_SYNCED" != "true" ]; then
+            printf '  sync did not reach steady state (uncovered_below=%s)\n' "${PR_UNC:-null}" >&2
+        fi
+        if [ -n "$PR_UNC" ]; then
+            printf '  uncovered_below=%s stands at the end — the store never covered below it\n' "$PR_UNC" >&2
+        fi
+        if [ -n "$PR_MISSING" ]; then
+            printf '  missing from the restore (in the Electrum set, not restored):\n' >&2
+            printf '%s\n' "$PR_MISSING" | sed 's/^/    /' >&2
+        fi
+        if [ -n "$PR_EXTRA" ]; then
+            printf '  extra in the restore (restored, not in the Electrum set):\n' >&2
+            printf '%s\n' "$PR_EXTRA" | sed 's/^/    /' >&2
+        fi
+        if [ "$PR_CLAMPED" = true ]; then
+            printf '  a clamped scan ran (finding 016) — the line(s):\n' >&2
+            printf '%s\n' "$PR_CLAMP" | sed 's/^/    /' >&2
+        fi
+        PR_MISS_JSON=$(printf '%s\n' "$PR_MISSING" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
+        PR_EXTRA_JSON=$(printf '%s\n' "$PR_EXTRA" | sed '/^$/d' | head -8 | sed 's/.*/"&"/' | paste -sd, -)
+        section_summary "p2p_restore" "FAIL" \
+            "\"birthday\":\"$PR_BDAY\",\"synced\":${PR_SYNCED:-false},\"uncovered_below\":${PR_UNC:-null},\"clamped\":${PR_CLAMPED},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"hidden\":$PR_NHID,\"missing\":[${PR_MISS_JSON}],\"extra\":[${PR_EXTRA_JSON}],\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS},\"fail\":\"disagreement\""
+        rm -f "${PR_TMP}".*
+        return 1
+    fi
+
+    printf '%s: p2p_restore: PASS — the product-path P2P restore (restore --xpub --birthday %s + sync) equals the fast_restore Electrum set (%s txid(s)); synced=true, uncovered_below unset, no clamped scan; restore %s ms, sync %s ms (recorded)\n' \
+        "$SUITE" "$PR_BDAY" "$PR_N" "$PR_RMS" "$PR_MS"
+    section_summary "p2p_restore" "PASS" \
+        "\"birthday\":\"$PR_BDAY\",\"tip\":${PR_TIP:-null},\"txs\":$PR_N,\"ref_set\":$PR_NREF,\"hidden\":$PR_NHID,\"uncovered_below\":null,\"clamped\":false,\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
+    rm -f "${PR_TMP}".*
+    return 0
+}
+
 # --- selftest: fast_restore against a stub rl-cli (no network, no build) ----
 # Card P4-A1-4 decision 4 (the pattern from mainnet-spend's selftest): the
 # stub rl-cli (python3) answers restore/balance/history from STUB_* env
@@ -1546,6 +1861,20 @@ elif "balance" in a:
     b = int(os.environ.get("STUB_BAL_SATS", "0"))
     print(json.dumps({"ok": True, "confirmed_sats": b, "unconfirmed_sats": 0,
                       "future_locked_sats": 0}))
+elif "sync" in a:
+    # p2p_restore's sync (P5-FX-016c): steady by default; STUB_SYNC_MS
+    # simulates the wall time (the section records it), STUB_SYNC_EXIT != 0
+    # simulates a hard error (no JSON).
+    time.sleep(int(os.environ.get("STUB_SYNC_MS", "0")) / 1000.0)
+    if os.environ.get("STUB_SYNC_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_SYNC_EXIT"]))
+    print(json.dumps({"ok": True, "synced": True, "phase": "SteadyState",
+                      "height": 1465000, "target_height": 1465000, "peers": 3,
+                      "eta_secs": None, "uncovered_below": None,
+                      "tip_height": 1465000, "tip_hash": "00" * 32,
+                      "tip_chainlocked": True, "assets_resolved": 0,
+                      "scanned_height": 1465000, "tip_agreed": True,
+                      "phase_error": None}))
 elif "history" in a:
     with open(os.environ["STUB_HIST_FILE"]) as f:
         sys.stdout.write(f.read() + "\n")
@@ -1561,6 +1890,7 @@ STUB
     # Point the section at the fixtures (same-shell globals; a real run
     # never reaches this code).
     BIN_RLCLI="$ST/rl-cli"
+    BIN_RLCLI_RELEASE="$ST/rl-cli"
     TEST_ENV="$ST/mainnet.env"
     STUB_HIST_FILE="$ST/hist.json"
     STUB_BAL_SATS=1000000
@@ -1765,6 +2095,122 @@ STUB
     return 0
 }
 
+# --- selftest: p2p_restore against the same stub (no network, no build) ----
+# Fable 028 item 3 (P5-FX-016c), the two card scenarios: the restored
+# history's txid set equals the fast_restore set -> PASS; a missing txid ->
+# FAIL. P5-FX-016h (RESTORE-Rb F1) adds a third: the reference holds a
+# hidden-type txid (v3 type>5) the restore lacks -> PASS with the
+# expected-missing line. The stub rl-cli (built by selftest_fast_restore
+# above) answers sync/history from STUB_* env; PR_BDAY presets the birthday
+# month so the section needs no node RPC.
+selftest_p2p_restore() {
+    STP=
+    RC=
+    PR_FAILS=0
+
+    # stp_ok NAME GOT_RC WANT_RC: the exit code must match.
+    stp_ok() {
+        STP_NAME=$1; STP_RCV=$2; STP_WNT=$3
+        if [ "$STP_RCV" != "$STP_WNT" ]; then
+            printf '%s: selftest p2p_restore: %s — exit %s, want %s\n' "$SUITE" "$STP_NAME" "$STP_RCV" "$STP_WNT" >&2
+            PR_FAILS=$((PR_FAILS+1))
+            return 1
+        fi
+        return 0
+    }
+    # stp_grep NAME PATTERN OUT: the marker line must appear in the output.
+    stp_grep() {
+        STP_NAME=$1; STP_PAT=$2; STP_OUT=$3
+        if ! grep -q "$STP_PAT" "$STP_OUT"; then
+            printf '%s: selftest p2p_restore: %s — missing marker: %s\n' "$SUITE" "$STP_NAME" "$STP_PAT" >&2
+            PR_FAILS=$((PR_FAILS+1))
+            return 1
+        fi
+        return 0
+    }
+
+    if [ ! -x "$ST/rl-cli" ] || [ ! -f "$ST/mainnet.env" ]; then
+        printf '%s: selftest p2p_restore: FAIL — the fast_restore stub is missing (selftest_fast_restore did not run?)\n' "$SUITE" >&2
+        return 1
+    fi
+
+    STP="$WORK/selftest-pr"
+    mkdir -p "$STP"
+    TXA=9f86d081884c7d659a2feaa0c257d256963659cf01fcd0b6223a26dac4f174c4
+    TXB=55544433221100ffeeddccbbaa9988776655443322110099887766554433221100
+    TXC=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    # The reference set, sorted (comm requires sorted inputs).
+    printf '%s\n%s\n%s\n' "$TXA" "$TXB" "$TXC" | sort > "$STP/ref.txt"
+    # The restore's history: the full set (matching) and the set with TXC
+    # missing (the failing case).
+    printf '{"transactions":[{"txid":"%s","amount":1000},{"txid":"%s","amount":2000},{"txid":"%s","amount":3000}]}\n' \
+        "$TXA" "$TXB" "$TXC" > "$STP/hist-full.json"
+    printf '{"transactions":[{"txid":"%s","amount":1000},{"txid":"%s","amount":2000}]}\n' \
+        "$TXA" "$TXB" > "$STP/hist-missing.json"
+    # Case 3 (RESTORE-Rb F1): one hidden-type txid in the reference, named
+    # in the section-8 hidden set — the section drops it from the reference
+    # before the comparison.
+    TXH=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+    printf '%s\n%s\n%s\n%s\n' "$TXA" "$TXB" "$TXC" "$TXH" | sort > "$STP/ref-hid.txt"
+    printf '%s\n' "$TXH" > "$STP/hid.txt"
+
+    # Point the section at the stub + fixtures (same-shell globals; a real
+    # run never reaches this code). PR_BDAY presets the birthday month so no
+    # node RPC is needed.
+    BIN_RLCLI="$ST/rl-cli"
+    BIN_RLCLI_RELEASE="$ST/rl-cli"
+    TEST_ENV="$ST/mainnet.env"
+    PR_BDAY="2024-01"
+    export PR_BDAY
+    STUB_SYNC_MS=0
+    STUB_SYNC_EXIT=0
+    export STUB_SYNC_MS STUB_SYNC_EXIT
+    STUB_HIST_FILE="$STP/hist-full.json"
+    export STUB_HIST_FILE
+
+    # Case 1: the restored set equals the fast_restore set -> PASS.
+    PR_WORK="$STP/c1"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref.txt" "$PR_WORK/fast-restore.txids"
+    section_p2p_restore > "$STP/c1.out" 2>&1
+    RC=$?
+    stp_ok "matching sets -> PASS" "$RC" 0
+    stp_grep "matching sets -> PASS" '"status":"PASS"' "$STP/c1.out"
+
+    # Case 2: a txid missing from the restore -> FAIL.
+    STUB_HIST_FILE="$STP/hist-missing.json"
+    export STUB_HIST_FILE
+    PR_WORK="$STP/c2"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref.txt" "$PR_WORK/fast-restore.txids"
+    section_p2p_restore > "$STP/c2.out" 2>&1
+    RC=$?
+    stp_ok "missing txid -> FAIL" "$RC" 1
+    stp_grep "missing txid -> FAIL" 'missing from the restore' "$STP/c2.out"
+
+    # Case 3 (RESTORE-Rb F1): the reference holds a hidden-type txid the
+    # restore lacks -> PASS with the expected-missing line (the section-8
+    # hidden set names it; the restored history is the full A/B/C set).
+    STUB_HIST_FILE="$STP/hist-full.json"
+    export STUB_HIST_FILE
+    PR_WORK="$STP/c3"
+    mkdir -p "$PR_WORK"
+    cp "$STP/ref-hid.txt" "$PR_WORK/fast-restore.txids"
+    cp "$STP/hid.txt" "$PR_WORK/fast-restore.hid"
+    section_p2p_restore > "$STP/c3.out" 2>&1
+    RC=$?
+    stp_ok "hidden-type tx expected missing -> PASS" "$RC" 0
+    stp_grep "hidden-type tx expected missing -> PASS" '"status":"PASS"' "$STP/c3.out"
+    stp_grep "hidden-type tx expected missing -> PASS" \
+        'hidden-type tx(s) (v3 type>5) expected missing' "$STP/c3.out"
+
+    if [ "$PR_FAILS" -gt 0 ]; then
+        printf '%s: selftest: p2p_restore scenarios FAILED (%s case(s))\n' "$SUITE" "$PR_FAILS" >&2
+        return 1
+    fi
+    printf '%s: selftest: p2p_restore scenarios PASS\n' "$SUITE"
+}
+
 # --- selftest: gap drift — BIRTH_GAP must track rl-wallet's DEFAULT_GAP ----
 # P4-G-F13: fast_restore compares rl-cli's restore (rl-wallet's DEFAULT_GAP)
 # against the section-6 birthday scan (BIRTH_GAP). A silent drift between the
@@ -1794,23 +2240,28 @@ selftest_gap_drift() {
 # --- selftest entry ------------------------------------------------------------
 
 if [ "$SELFTEST" = 1 ]; then
-    selftest_gap_drift
-    selftest_fast_restore
-    exit $?
+    ST_RC=0
+    selftest_gap_drift || ST_RC=1
+    selftest_fast_restore || ST_RC=1
+    selftest_p2p_restore || ST_RC=1
+    exit "$ST_RC"
 fi
 
 # --- run ----------------------------------------------------------------------
 # With --only NAME: run NAME plus its prerequisites — bloom reads the
 # section-6 scan report and fast_restore reads the section-6 birthday P2P
-# reference, so watch runs for both; under --only fast_restore the watch
-# section skips its full-history corpus walk (WATCH_CORPUS=0 above).
+# reference, so watch runs for both; p2p_restore reads the section-8 set (the
+# birthday reference feeds it), so watch + fast_restore run for it; under
+# --only fast_restore / --only p2p_restore the watch section skips its
+# full-history corpus walk (WATCH_CORPUS=0 above).
 
 sel() {
     # Does section $1 run in this invocation?
     [ -n "$ONLY" ] || return 0
     [ "$ONLY" = "$1" ] && return 0
     case "$1" in
-        watch) [ "$ONLY" = bloom ] || [ "$ONLY" = fast_restore ] ;;
+        watch) [ "$ONLY" = bloom ] || [ "$ONLY" = fast_restore ] || [ "$ONLY" = p2p_restore ] ;;
+        fast_restore) [ "$ONLY" = p2p_restore ] ;;
         *) return 1 ;;
     esac
 }
@@ -1824,6 +2275,7 @@ if sel is; then section_is || RC=1; fi
 if sel watch; then section_watch || RC=1; fi
 if sel bloom; then section_bloom || RC=1; fi
 if sel fast_restore; then section_fast_restore || RC=1; fi
+if sel p2p_restore; then section_p2p_restore || RC=1; fi
 if sel asset_resolve; then section_asset_resolve || RC=1; fi
 
 if [ "$RC" -eq 0 ]; then

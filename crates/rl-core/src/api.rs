@@ -127,6 +127,10 @@ pub enum CoreError {
         /// How many consecutive external addresses were unused at refusal.
         count: u32,
     },
+    /// No Electrum server is configured (P5-FX-024b, Fable 024 item 2):
+    /// `resolve_asset` needs at least one to ask, and there is none to
+    /// name in the GUI's verify sheet.
+    NoElectrumServers,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -173,6 +177,7 @@ impl std::fmt::Display for CoreError {
                 f,
                 "you already have {count} unused receive addresses; reuse one of them, or wait for a payment before asking for another"
             ),
+            CoreError::NoElectrumServers => write!(f, "no electrum servers are configured"),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -247,6 +252,13 @@ pub struct SyncProgress {
     /// Seconds until the failing phase retries (P5-FX-017c) — `None`
     /// while no phase is failing.
     pub next_retry_secs: Option<u64>,
+    /// Fable 016 (D3): `Some(base)` while a scan start sits below the
+    /// header store's base — the history below `base` has not been
+    /// scanned yet, so this wallet is NOT synced (nothing may report
+    /// synced while it is set: the CLI line and the GUI pill say
+    /// "incomplete: history below N not scanned yet"). `None` once the
+    /// store covers the scan start (the normal case).
+    pub uncovered_below: Option<u64>,
 }
 
 /// RTM balances (satoshi).
@@ -974,6 +986,27 @@ impl Core {
             Err(CoreError::NoWallet) => None,
             Err(e) => panic!("asset_meta_source failed (ledger data): {e}"),
         }
+    }
+
+    /// One user-requested asset resolve (P5-FX-024b, Fable 024 item 2,
+    /// PLAN §6.8's "one-time sheet").
+    ///
+    /// A `Verified` cached row answers without touching the network.
+    /// Otherwise it asks the configured Electrum servers for a proof —
+    /// EVEN WHEN THE ELECTRUM FAST PATH IS OFF (the default): the user's
+    /// explicit request for this resolve is the consent for the contact;
+    /// nothing calls this automatically. With no server configured it
+    /// fails with [`CoreError::NoElectrumServers`] (the GUI's verify
+    /// sheet names that state and disables its Verify button).
+    ///
+    /// The resolve is synchronous: the ladder drives its own single-thread
+    /// runtime. Never call it from inside one (the GUI door runs it on
+    /// the Core command thread).
+    pub fn resolve_asset(
+        &self,
+        asset_id: &str,
+    ) -> Result<crate::asset_meta::CachedMeta, CoreError> {
+        crate::spv::spv_resolve_asset(asset_id)
     }
 
     /// Future locks with countdown state (§6.7).
@@ -2169,6 +2202,7 @@ mod tests {
                 eta_secs: Some(60),
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             },
             tip_height: 200,
             tip_hash: BlockHash::ZERO,
@@ -2195,6 +2229,7 @@ mod tests {
                 eta_secs: None,
                 last_error: None,
                 next_retry_secs: None,
+                uncovered_below: None,
             }),
             Event::Tip {
                 height: 7,

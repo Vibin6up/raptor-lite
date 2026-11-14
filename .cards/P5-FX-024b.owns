@@ -1,0 +1,20 @@
+# P5-FX-024b Owns — "Verify this asset" (Fable 024 item 2, PLAN §6.8).
+# Card body globs, plus vm/mod.rs (see below) and the RETRY notes.
+#
+# vm/mod.rs is NOT in the card body's Owns list; it is added because the
+# one user-requested resolve's result must cross the Core command-thread
+# boundary into the Slint event loop, and the ONLY Send-safe mechanism in
+# this codebase is the VmResult channel + pump (an Rc<AppVm> is not Send —
+# the same reason ReviewSheetClosed / AssetPreview ride it). The change is
+# mechanical and mirrors AssetPreview exactly: one enum variant, one Debug
+# arm, one pump arm, one apply_asset_verify method. Disclosed on the card
+# thread and in the completion metadata.
+crates/rl-core/src/api.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/asset_meta.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/tests/ui_assets.rs
+.cards/P5-FX-024b.owns
+RETRY-NOTES-p5-fx-024b.md

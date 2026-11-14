@@ -39,6 +39,7 @@ fn sample_home(app: &rl_gui::App) {
             eta_secs: None,
             last_error: None,
             next_retry_secs: None,
+            uncovered_below: None,
         }),
         balances: Some(Balances {
             confirmed_sats: 1_250_000_000,   // 12.5 RTM
