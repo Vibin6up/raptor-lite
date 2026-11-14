@@ -245,6 +245,68 @@ fn a_failed_fetch_keeps_the_previous_address_and_toasts() {
 }
 
 #[test]
+fn too_many_unused_explains_the_limit_in_the_error_line() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    let data = data_for(0);
+    let expected = sample_address(0).display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(data));
+    assert_eq!(
+        receive().get_new_address_error().as_str(),
+        "",
+        "no brake line before a refusal"
+    );
+
+    // "New address" hits the 20-unused limit (P5-FX-018, Michael's D7): the
+    // screen's error line explains the brake — NOT a toast — and the
+    // previous address and QR stay.
+    vm.lock().expect("vm lock").new_address();
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Err(rl_core::api::CoreError::TooManyUnused { count: 20 }));
+
+    assert_eq!(
+        receive().get_new_address_error().as_str(),
+        "You already have 20 unused addresses: share one of those, or wait for a payment.",
+        "the limit is explained in the screen's error line"
+    );
+    assert!(
+        !app.get_toast_visible(),
+        "no toast for the brake — the screen explains itself"
+    );
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        expected.as_str(),
+        "the previous address survives the refusal"
+    );
+    assert!(
+        receive().get_qr().to_rgba8().is_some(),
+        "the previous QR survives"
+    );
+    assert!(!receive().get_busy(), "the in-flight flag clears");
+
+    // A retry supersedes the stale line…
+    vm.lock().expect("vm lock").new_address();
+    assert_eq!(
+        receive().get_new_address_error().as_str(),
+        "",
+        "a fresh request clears the line"
+    );
+    // …and a landing address clears it too (and replaces the address).
+    let second = data_for(1);
+    let second_text = second.address.display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(second));
+    assert_eq!(receive().get_new_address_error().as_str(), "");
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        second_text.as_str(),
+        "the new address replaces the old one"
+    );
+}
+
+#[test]
 fn an_amount_request_switches_the_qr_to_the_uri_and_clearing_restores_the_address() {
     let (app, vm) = setup();
     let receive = || app.global::<rl_gui::Receive>();
