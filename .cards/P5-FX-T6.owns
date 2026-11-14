@@ -1,0 +1,6 @@
+# P5-FX-T6 — rl-gui: break the onboarding-restore layout binding loop
+
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/app.slint
+.cards/P5-FX-T6.*
+RETRY-NOTES-p5-fx-loop.md
