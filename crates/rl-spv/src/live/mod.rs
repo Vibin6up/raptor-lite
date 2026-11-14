@@ -1820,6 +1820,60 @@ impl LiveNet {
         }
     }
 
+    /// P5-FX-RESTORE-R (F1/F2): the pass's driver-mode choice. The driver
+    /// must start where the store is anchored THIS pass, never at a
+    /// birthday base the store may not hold:
+    /// - no cover-from: the chain's own mode (`fallback` — regtest's
+    ///   `Base(0)`; mainnet's birthday mode, so a new wallet starts at
+    ///   the newest checkpoint with the warm window — unchanged);
+    /// - a configured cover-from: the lowest checkpoint at or above the
+    ///   dat's base — a fresh store is based at the cover-aware base
+    ///   (0 = full history), a store just extended down at the new lower
+    ///   base, a store whose extension failed or didn't run at its own
+    ///   base (rl-core's coverage gate keeps the scan refused meanwhile —
+    ///   never a BrokenLink). The warm-window layout (based 60 records
+    ///   below the table's newest checkpoint) anchors at that newest
+    ///   checkpoint; an empty table (regtest) keeps the store's base as
+    ///   the explicit mode base.
+    ///
+    /// `resume_from` is the stored tip when it sits at or above the
+    /// driver's base, else `None` (cold start at the base).
+    /// `birthday_base` is [`Self::resolve_base`]'s cover-aware base — the
+    /// numeric base the non-`Base` modes resolve to.
+    fn pass_driver(
+        rows: &[Checkpoint],
+        cover: Option<u64>,
+        store_base: u64,
+        store_tip: Option<u64>,
+        birthday_base: u64,
+        fallback: SyncMode,
+    ) -> Result<(SyncMode, Option<u64>), LiveError> {
+        let mode = match cover {
+            None => fallback,
+            Some(_) if rows.is_empty() => SyncMode::Base(store_base),
+            Some(_) => {
+                let anchor = rows
+                    .iter()
+                    .filter(|c| c.height >= store_base)
+                    .map(|c| c.height)
+                    .min()
+                    .ok_or_else(|| {
+                        LiveError::Sync(format!(
+                            "store base {store_base} sits above the newest embedded \
+                             checkpoint — the store cannot be anchored"
+                        ))
+                    })?;
+                SyncMode::Base(anchor)
+            }
+        };
+        let base = match mode {
+            SyncMode::Base(h) => h,
+            // Birthday/Newest resolve to `resolve_base`'s cover-aware base.
+            _ => birthday_base,
+        };
+        Ok((mode, store_tip.filter(|&t| t >= base)))
+    }
+
     /// Fable 016 (D3): when the configured cover-from height resolves
     /// below this store's base (`cold_base < b`), extend the store down —
     /// fetch `[a..b)` with the checkpoint-anchored rules
@@ -3155,6 +3209,14 @@ impl LiveNet {
     /// verify under the min-difficulty era when the base is young
     /// enough, otherwise the extension fails closed on the difficulty
     /// window — the documented cold-start contract).
+    ///
+    /// P5-FX-RESTORE-R (F1/F2): the returned mode is the NO-COVER fallback
+    /// — each pass hands it to [`Self::pass_driver`], which uses it as-is
+    /// when no cover-from is set (regtest: `Base(0)`; mainnet: the
+    /// birthday mode, so a new wallet starts at the newest checkpoint
+    /// with the warm window — unchanged) and picks the store's anchor
+    /// when one is. The `base` returned here stays the cover-aware base
+    /// the store opens at.
     fn resolve_base(
         &self,
     ) -> Result<(SyncMode, Option<CheckpointTable>, u64, Vec<BlockHeader>), LiveError> {
@@ -3724,6 +3786,11 @@ impl LiveNet {
         let mut mgr = PeerManager::new(addr_store);
         mgr.add_candidates(&self.endpoints, CandidateSource::Seed);
 
+        // With a cover-from the returned mode is only used as the no-cover
+        // fallback: each pass picks the driver mode via `pass_driver`
+        // (P5-FX-RESTORE-R F1/F2 — this mode when no cover-from is set,
+        // the store's anchor when one is). The `base` returned here stays
+        // the cover-aware base the store opens at.
         let (mode, cps, cold_base, pre_headers) = self.resolve_base()?;
         let cps_override: Option<&CheckpointTable> = cps.as_ref();
         let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
@@ -3945,12 +4012,26 @@ impl LiveNet {
                     ),
                 }
             }
-            // A freshly seeded store's tip sits below the base (the
-            // pre-headers only) — the driver still cold-starts from the
-            // base (it fetches and appends the base header as the next
-            // record). Any other tip below the base keeps the driver's
-            // ResumeBelowBase guard (foreign dat layout).
-            let resume_from = store.dat.tip_height().filter(|&t| t >= cold_base);
+            // P5-FX-RESTORE-R (F1/F2): the driver starts where the store
+            // is anchored THIS pass — a fresh store at the cover-aware
+            // base (0 = genesis), a just-extended store at the new lower
+            // base, a store whose extension failed or didn't run at its
+            // own base (the coverage gate keeps the scan refused, never
+            // a BrokenLink); no cover-from: the chain's own mode from
+            // resolve_base (regtest Base(0); mainnet's birthday mode —
+            // unchanged). A freshly seeded store's tip sits below the
+            // base (the pre-headers only) — the driver still cold-starts
+            // from the base (it fetches and appends the base header as
+            // the next record). Any other tip below the base keeps the
+            // driver's ResumeBelowBase guard (foreign dat layout).
+            let (driver_mode, resume_from) = Self::pass_driver(
+                cps_override.map(CheckpointTable::as_slice).unwrap_or(&[]),
+                self.cover_from(),
+                dbase,
+                store.dat.tip_height(),
+                cold_base,
+                mode,
+            )?;
             let pre_tip = store.dat.tip_height().unwrap_or(0);
 
             let result = driver
@@ -3960,7 +4041,7 @@ impl LiveNet {
                     &tips,
                     &RunRequest {
                         cps_override,
-                        mode,
+                        mode: driver_mode,
                         resume_from,
                         // The absolute overall deadline (Fable F019): the
                         // driver honours it on its own; the loop's shrinking
@@ -5064,5 +5145,183 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // P5-FX-RESTORE-R (F1/F2): the pass's driver starts where the store
+    // is anchored. The real mainnet table (152 checkpoints: genesis 0 …
+    // newest 1_460_000; 1_430_000 is a checkpoint), no network.
+
+    fn mainnet_rows() -> Vec<Checkpoint> {
+        LiveNet::mainnet_rows().expect("embedded mainnet table")
+    }
+
+    #[test]
+    fn pass_driver_fresh_store_cover_zero_starts_at_genesis() {
+        let rows = mainnet_rows();
+        // Fresh full-history restore: the store cold-opens at 0.
+        let (mode, resume) =
+            LiveNet::pass_driver(&rows, Some(0), 0, None, 0, SyncMode::Base(0)).expect("seam");
+        assert_eq!(mode, SyncMode::Base(0));
+        assert_eq!(resume, None, "no tip yet — cold start at genesis");
+    }
+
+    #[test]
+    fn pass_driver_fresh_store_cover_1430000_resumes_at_the_base() {
+        let rows = mainnet_rows();
+        // The review's fresh-dir shape: cover 2026-10 → base 1_430_000.
+        // A fresh store is empty first…
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            Some(1_430_000),
+            1_430_000,
+            None,
+            1_430_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Base(1_430_000));
+        assert_eq!(resume, None);
+        // …and once the base record exists, a resume AT the base is
+        // accepted (the driver's ResumeBelowBase guard fires only BELOW
+        // it — the old birthday base ~1_460_000 rejected it forever).
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            Some(1_430_000),
+            1_430_000,
+            Some(1_430_000),
+            1_430_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Base(1_430_000));
+        assert_eq!(resume, Some(1_430_000));
+    }
+
+    #[test]
+    fn pass_driver_extended_store_drives_from_the_new_lower_base() {
+        let rows = mainnet_rows();
+        // An existing store extended down this pass: new base 1_430_000,
+        // tip just below the old base.
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            Some(1_430_000),
+            1_430_000,
+            Some(1_459_999),
+            1_430_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Base(1_430_000));
+        assert_eq!(resume, Some(1_459_999), "continue from the stored tip");
+    }
+
+    #[test]
+    fn pass_driver_failed_extension_keeps_the_store_own_base() {
+        let rows = mainnet_rows();
+        // The extension to 1_430_000 failed (or didn't run): the store
+        // keeps its own base 1_460_000 — the driver must start THERE,
+        // so rl-core's coverage gate keeps the scan refused until the
+        // extension lands instead of a BrokenLink below it.
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            Some(1_430_000),
+            1_460_000,
+            Some(1_470_000),
+            1_430_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Base(1_460_000));
+        assert_eq!(resume, Some(1_470_000));
+    }
+
+    #[test]
+    fn pass_driver_store_below_cover_needs_no_extension() {
+        let rows = mainnet_rows();
+        // A full-history store (base 0) with a later restore floor:
+        // nothing to extend — the driver keeps driving from genesis
+        // with the stored tip as resume.
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            Some(1_430_000),
+            0,
+            Some(900_000),
+            1_430_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Base(0));
+        assert_eq!(resume, Some(900_000));
+    }
+
+    #[test]
+    fn pass_driver_warm_window_layout_anchors_at_the_newest_checkpoint() {
+        let rows = mainnet_rows();
+        // The pre-window layout: based 60 records below the newest
+        // checkpoint (1_459_940), seeded up to 1_459_999. Its anchor is
+        // the newest checkpoint — the legacy warm-window cold start.
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            Some(1_460_000),
+            1_459_940,
+            Some(1_459_999),
+            1_460_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Base(1_460_000));
+        assert_eq!(resume, None, "the pre-header tip sits below the anchor");
+    }
+
+    #[test]
+    fn pass_driver_no_cover_keeps_the_chain_mode() {
+        let rows = mainnet_rows();
+        // No cover-from: the fallback (what resolve_base resolves for
+        // this chain — mainnet's birthday mode) is used as-is, with the
+        // resume filter at its base (1_460_000 for this table).
+        let (mode, resume) = LiveNet::pass_driver(
+            &rows,
+            None,
+            1_459_940,
+            Some(1_500_000),
+            1_460_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(mode, SyncMode::Birthday(1_800_000_000));
+        assert_eq!(resume, Some(1_500_000));
+        // A tip below the base keeps the ResumeBelowBase guard (a
+        // foreign dat layout the driver must not write into).
+        let (_, resume) = LiveNet::pass_driver(
+            &rows,
+            None,
+            1_459_940,
+            Some(1_400_000),
+            1_460_000,
+            SyncMode::Birthday(1_800_000_000),
+        )
+        .expect("seam");
+        assert_eq!(resume, None);
+    }
+
+    #[test]
+    fn pass_driver_regtest_keeps_base_zero() {
+        // Regtest: no checkpoint table and no cover-from — the pass
+        // must keep the chain's own mode (Base(0)) untouched. Keying
+        // the choice on the cover alone handed the driver a birthday
+        // mode here, which resolves against the store's embedded
+        // MAINNET table (open_cold persists the core rows on every
+        // chain) to a base the regtest chain never reaches —
+        // live_regtest went red on "no peer served the base header".
+        let (mode, resume) =
+            LiveNet::pass_driver(&[], None, 0, Some(5), 0, SyncMode::Base(0)).expect("seam");
+        assert_eq!(mode, SyncMode::Base(0));
+        assert_eq!(resume, Some(5), "regtest resumes from its stored tip");
+        // A regtest store with (im)possibly a cover set keeps its own
+        // base too — there is no table to anchor at.
+        let (mode, resume) =
+            LiveNet::pass_driver(&[], Some(10), 0, Some(5), 0, SyncMode::Base(0)).expect("seam");
+        assert_eq!(mode, SyncMode::Base(0));
+        assert_eq!(resume, Some(5));
     }
 }
