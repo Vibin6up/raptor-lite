@@ -369,21 +369,47 @@ impl ActivityVm {
         self.sort_rows();
     }
 
-    /// A label change (P5-B2-2 decision 1): update ONLY the label of the
-    /// base row for `txid` — `set_label` is a pure write, so Core emits no
-    /// `TxChanged` for it and the row must not be replaced whole (that would
-    /// clobber its status/amount fields). A no-op when the tx is not loaded
-    /// (its next page load carries the label).
-    pub fn set_row_label(&mut self, txid: Option<Txid>, label: Option<String>) {
-        let Some(txid) = txid else {
-            return;
-        };
-        if let Some(slot) = self
-            .rows
-            .iter_mut()
-            .find(|r| r.asset.is_none() && r.summary.txid == txid)
-        {
-            slot.summary.label = label;
+    /// The views that have loaded rows (P5-FX-018's label re-read plan):
+    /// every asset context present in the loaded set, first-seen order
+    /// (`None` = the base/label view). A context with no loaded rows needs
+    /// no re-read — it has no stale label to fix.
+    #[must_use]
+    pub fn views_with_rows(&self) -> Vec<Option<AssetRef>> {
+        let mut seen: Vec<Option<AssetRef>> = Vec::new();
+        for row in &self.rows {
+            if !seen.contains(&row.asset) {
+                seen.push(row.asset.clone());
+            }
+        }
+        seen
+    }
+
+    /// A label re-read page (P5-FX-018): after a successful `set_label` the
+    /// app re-fetches the first page of every view with loaded rows — a
+    /// label write emits no `TxChanged`, and Core resolves a row's label
+    /// from its outputs, so the loaded rows refresh only from a read.
+    /// Replaces an already-loaded row's summary in place (matched by
+    /// timestamp AND txid within the same asset context, like
+    /// [`Self::apply_page`]); adds nothing and touches NO paging
+    /// bookkeeping — a re-read is not a page forward, and running it
+    /// through `apply_page` would recompute `page_full` to false and stop
+    /// a full view's load-more.
+    pub fn refresh_loaded(&mut self, ctx: Option<AssetRef>, page: &[TxSummary]) {
+        let mut touched = false;
+        for t in page {
+            if let Some(slot) = self
+                .rows
+                .iter_mut()
+                .filter(|r| r.asset == ctx)
+                .find(|r| r.summary.timestamp == t.timestamp && r.summary.txid == t.txid)
+                && slot.summary != *t
+            {
+                slot.summary = t.clone();
+                touched = true;
+            }
+        }
+        if touched {
+            self.sort_rows();
         }
     }
 

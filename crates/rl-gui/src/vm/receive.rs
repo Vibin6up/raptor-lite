@@ -70,6 +70,10 @@ pub struct ReceiveVm {
     /// The amount validation line ("" = the text is empty or a valid
     /// non-zero RTM decimal — the field's error line, the send form's rules).
     amount_error: String,
+    /// The "New address" brake line (P5-FX-018, Michael's D7): shown when a
+    /// fresh allocation is refused because 20 unused addresses stand — the
+    /// screen explains itself instead of toasting ("" = none).
+    new_address_error: String,
 }
 
 impl Default for ReceiveVm {
@@ -84,6 +88,7 @@ impl Default for ReceiveVm {
             amount: String::new(),
             label: String::new(),
             amount_error: String::new(),
+            new_address_error: String::new(),
         }
     }
 }
@@ -116,24 +121,46 @@ impl ReceiveVm {
     }
 
     /// A `receive_address` call starts (screen entry or a "New address"
-    /// press) — the "New address" button stays disabled until it lands.
+    /// press) — the "New address" button stays disabled until it lands. A
+    /// fresh request supersedes any stale brake line from an earlier
+    /// refusal.
     pub fn begin_fetch(&mut self) {
         self.in_flight = true;
+        self.new_address_error.clear();
     }
 
     /// Apply one `receive_address` outcome — exactly what the command thread
     /// delivers (Ok: the address + its symbol; Err: the previous state stays,
-    /// the app VM toasts). The symbol follows the CURRENT payload (P5-B2-1b):
-    /// the command-thread buffer when an amount/label does not stand (it is
-    /// the bare-address encode, P5-B0-5), a fresh encode otherwise.
-    pub fn apply_receive(&mut self, res: Result<ReceiveData, CoreError>) {
+    /// the app VM toasts — EXCEPT the 20-unused brake, P5-FX-018: the screen
+    /// explains itself in its error line and no toast fires). The symbol
+    /// follows the CURRENT payload (P5-B2-1b): the command-thread buffer when
+    /// an amount/label does not stand (it is the bare-address encode,
+    /// P5-B0-5), a fresh encode otherwise.
+    ///
+    /// Returns `true` when a `TooManyUnused` refusal was surfaced in the
+    /// screen's error line (the caller must NOT toast it).
+    pub fn apply_receive(&mut self, res: Result<ReceiveData, CoreError>) -> bool {
         self.in_flight = false;
-        if let Ok(data) = res {
-            // The address first, then the symbol: a failed re-encode keeps
-            // the previous symbol (the P5-B2-1 rule).
-            let bare = data.address.display(params_for(self.network));
-            self.address = Some(data.address);
-            self.rebuild_qr(Some((data.qr, bare)));
+        match res {
+            Ok(data) => {
+                // A landing address clears any stale brake line.
+                self.new_address_error.clear();
+                // The address first, then the symbol: a failed re-encode keeps
+                // the previous symbol (the P5-B2-1 rule).
+                let bare = data.address.display(params_for(self.network));
+                self.address = Some(data.address);
+                self.rebuild_qr(Some((data.qr, bare)));
+                false
+            }
+            Err(CoreError::TooManyUnused { .. }) => {
+                // Michael's D7 (P5-FX-018): the 20-unused brake is explained
+                // by the screen's error line, not a toast.
+                self.new_address_error =
+                    "You already have 20 unused addresses: share one of those, or wait for a payment."
+                        .to_owned();
+                true
+            }
+            Err(_) => false, // the app VM toasts (previous state stays)
         }
     }
 
@@ -194,6 +221,13 @@ impl ReceiveVm {
     #[must_use]
     pub fn amount_error(&self) -> &str {
         &self.amount_error
+    }
+
+    /// The "New address" brake line ("" = none; the screen collapses the
+    /// row — P5-FX-018, Michael's D7).
+    #[must_use]
+    pub fn new_address_error(&self) -> &str {
+        &self.new_address_error
     }
 
     /// An amount field change (P5-B2-1b decision 2): the raw text is stored
@@ -297,7 +331,8 @@ impl ReceiveVm {
 /// UI thread — 1.18.1's `Image` is !Send, so only the buffer crosses the
 /// command thread; the buffer is Arc-backed, so the clone is cheap), the
 /// amount-request fields (the texts two-way bind to the screen's fields;
-/// the validation line is the VM's), the hint and the busy flag.
+/// the validation line is the VM's), the hint, the "New address" brake line
+/// (P5-FX-018) and the busy flag.
 pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     let g = app.global::<ReceiveGlobal>();
     g.set_address_text(vm.address_text().into());
@@ -309,6 +344,7 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     g.set_amount_error(vm.amount_error().into());
     g.set_label_value(vm.label_text().into());
     g.set_hint(vm.hint().into());
+    g.set_new_address_error(vm.new_address_error().into());
     g.set_busy(vm.in_flight);
 }
 
@@ -580,5 +616,55 @@ mod tests {
         vm.set_label("x");
         assert_eq!(vm.qr_payload(), "");
         assert!(vm.qr_buffer().is_none());
+    }
+
+    #[test]
+    fn the_too_many_unused_brake_shows_the_limit_line() {
+        let mut vm = ReceiveVm::new();
+        let first = sample_address(5);
+        let first_text = first.display(params_for(Chain::Mainnet));
+        vm.apply_receive(Ok(ReceiveData {
+            address: first,
+            qr: crate::qr::qr_to_pixels(&first_text).expect("qr encodes"),
+        }));
+        assert_eq!(vm.new_address_error(), "");
+
+        // "New address" hits the 20-unused brake (P5-FX-018, Michael's D7):
+        // the screen shows its error line instead of a toast (the app VM
+        // skips the toast when this returns true), and the previous address
+        // survives.
+        vm.begin_fetch();
+        assert!(vm.in_flight(), "the request is in flight");
+        assert!(
+            vm.apply_receive(Err(CoreError::TooManyUnused { count: 20 })),
+            "the refusal is surfaced by the screen's line, not a toast"
+        );
+        assert_eq!(
+            vm.new_address_error(),
+            "You already have 20 unused addresses: share one of those, or wait for a payment."
+        );
+        assert!(!vm.in_flight(), "the busy flag clears");
+        assert_eq!(
+            vm.address_text(),
+            first_text,
+            "the previous address survives"
+        );
+
+        // A retry supersedes the stale line…
+        vm.begin_fetch();
+        assert_eq!(
+            vm.new_address_error(),
+            "",
+            "a fresh request clears the line"
+        );
+        // …and a landing address clears it too.
+        let second = sample_address(6);
+        let second_text = second.display(params_for(Chain::Mainnet));
+        vm.apply_receive(Ok(ReceiveData {
+            address: second,
+            qr: crate::qr::qr_to_pixels(&second_text).expect("qr encodes"),
+        }));
+        assert_eq!(vm.new_address_error(), "");
+        assert_eq!(vm.address_text(), second_text);
     }
 }

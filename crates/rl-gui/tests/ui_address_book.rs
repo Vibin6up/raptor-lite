@@ -67,10 +67,11 @@ fn tx(id: u32, timestamp: i64, net: i64) -> TxSummary {
     }
 }
 
-/// A detail whose first input is ours at `address` (the label edit targets
-/// it — P5-B2-2 decision 1). Its txid matches `tx(7, …)` exactly (both are
-/// `Txid::of(&[7, 0])` — `of` hashes the given bytes, so the fixtures must
-/// use identical input).
+/// A SENT detail: the first input is ours at `address` (the coin spent),
+/// the payee output decodes (P5-FX-018: the label edit targets the PAYEE —
+/// an undecodable output would leave nothing to label). Its txid matches
+/// `tx(7, …)` exactly (both are `Txid::of(&[7, 0])` — `of` hashes the given
+/// bytes, so the fixtures must use identical input).
 fn detail_for(address: &Address) -> TxDetail {
     TxDetail {
         summary: TxSummary {
@@ -90,7 +91,7 @@ fn detail_for(address: &Address) -> TxDetail {
         }],
         outputs: vec![rl_core::api::ScriptView {
             script: vec![0x76, 0x41],
-            address: None,
+            address: Some(sample_address(0)),
             value_sats: Some(99_990_000),
             is_ours: false,
             asset: None,
@@ -411,22 +412,37 @@ fn a_tx_label_edit_shows_in_activity() {
     );
 
     // Save (through the wired callback): the write is issued (no handle —
-    // the typed failure stays queued; the landing is simulated next), then
-    // `set_label` succeeds for the tx's own address.
+    // the typed failure stays queued; the landing is simulated next).
     detail().invoke_save_label_clicked();
-    vm.lock()
-        .expect("vm lock")
-        .apply_tx_label(&address, Some("Alice".into()), Ok(()));
+    vm.lock().expect("vm lock").apply_tx_label(Ok(()));
 
+    assert!(!detail().get_label_editing(), "the edit closes on success");
+    assert_eq!(
+        detail().get_label().as_str(),
+        "",
+        "no optimistic patch — the re-read settles the label"
+    );
+
+    // The re-read lands: Core now resolves the label (on the payee output)
+    // for the tx's detail…
+    let mut reread = detail_for(&address);
+    reread.summary.label = Some("Alice".into());
+    vm.lock().expect("vm lock").apply_tx_detail(Some(reread));
     assert_eq!(
         detail().get_label().as_str(),
         "Alice",
-        "the detail shows the new label without a refetch"
+        "the re-read shows the new label"
     );
-    assert!(!detail().get_label_editing(), "the edit closes on success");
+    // …and for the loaded history row (a label write emits no event — the
+    // row refreshes only from Core's own resolution, in place, without
+    // paging bookkeeping).
+    let mut labelled = tx(7, 1_700_000_000, -10_000);
+    labelled.label = Some("Alice".into());
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_label_refresh(None, std::slice::from_ref(&labelled));
 
-    // Back to Activity: the row's label follows the write in place (a label
-    // write emits no event — decision 1's "shows in Activity").
+    // Back to Activity: the row shows the re-read label.
     vm.lock().expect("vm lock").navigate(Screen::Activity);
     assert_eq!(
         activity().get_rows().row_data(0).unwrap().title.as_str(),

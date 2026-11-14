@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
-use rl_core::{Chain, Txid};
+use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -282,6 +282,171 @@ fn activity_row_tap_opens_detail() {
         .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
     assert!(tx_detail(&app).get_found());
     assert_eq!(tx_detail(&app).get_progress().as_str(), "3 of 6");
+}
+
+// ── P5-FX-018: the label lands on the right address (Michael's D6) ─────────
+
+/// The node-captured mainnet vector addresses (test-vectors/addresses/
+/// mainnet.json — the same three the address-book tests use).
+fn addr(which: u8) -> Address {
+    let s = match which {
+        0 => "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh", // p2pkh (the payee)
+        1 => "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx", // p2sh (the payer)
+        _ => "R9NVxTj2ewfiTUzAfn7FSsq9kxNt6fjaaZ", // our receiving output
+    };
+    Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
+}
+
+/// A RECEIVED payment (net +): the external payer's coin in, our receiving
+/// output (decodable) out.
+fn received_detail() -> TxDetail {
+    TxDetail {
+        summary: TxSummary {
+            txid: txid(2),
+            status: TxStatus::Confirmed,
+            net_sats: 50_000_000,
+            height: Some(100),
+            timestamp: 1_700_000_001,
+            label: None,
+        },
+        inputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: Some(addr(1)),
+            value_sats: Some(100_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: Some(addr(2)),
+            value_sats: Some(50_000_000),
+            is_ours: true,
+            asset: None,
+        }],
+        miner_fee_sats: Some(10_000),
+        special_fee_sats: None,
+    }
+}
+
+/// A SENT payment (net −): our coin in; the payee's output first, change to
+/// us after.
+fn sent_detail() -> TxDetail {
+    TxDetail {
+        summary: TxSummary {
+            txid: txid(3),
+            status: TxStatus::Confirmed,
+            net_sats: -50_000_000,
+            height: Some(101),
+            timestamp: 1_700_000_002,
+            label: None,
+        },
+        inputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: Some(addr(2)),
+            value_sats: Some(100_000_000),
+            is_ours: true,
+            asset: None,
+        }],
+        outputs: vec![
+            ScriptView {
+                script: vec![0x76, 0x41],
+                address: Some(addr(0)),
+                value_sats: Some(45_000_000),
+                is_ours: false,
+                asset: None,
+            },
+            ScriptView {
+                script: vec![0x76, 0x41],
+                address: Some(addr(2)),
+                value_sats: Some(44_990_000),
+                is_ours: true,
+                asset: None,
+            },
+        ],
+        miner_fee_sats: Some(10_000),
+        special_fee_sats: None,
+    }
+}
+
+#[test]
+fn a_received_tx_offers_label_edit_on_its_receiving_output() {
+    let (app, vm) = app_on_tx_detail();
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(received_detail()));
+    let g = tx_detail(&app);
+    assert!(g.get_found(), "the detail loads");
+    assert!(
+        g.get_label_editable(),
+        "a RECEIVED tx offers Edit label (the finding's received-tx gap)"
+    );
+    // The write target is our RECEIVING output — never the payer's input.
+    assert_eq!(
+        vm.lock().expect("vm lock").tx_detail().address(),
+        Some(addr(2)),
+        "the edit targets the receiving output"
+    );
+}
+
+#[test]
+fn a_sent_txs_label_lands_on_the_payee_and_survives_a_reread() {
+    let (app, vm) = app_on_tx_detail();
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(sent_detail()));
+    let g = tx_detail(&app);
+    assert!(g.get_label_editable(), "a sent tx offers Edit label");
+
+    // Open the edit: the draft targets the PAYEE — not our change output,
+    // not the spent input (the finding's "label moves to the funding
+    // deposit").
+    g.invoke_edit_label_requested();
+    assert!(g.get_label_editing(), "the edit opens");
+    assert_eq!(
+        vm.lock()
+            .expect("vm lock")
+            .tx_detail()
+            .label_draft()
+            .map(|d| d.address),
+        Some(addr(0)),
+        "the draft targets the payee"
+    );
+
+    // Type and Save: the write lands (node-less: the landing is simulated),
+    // the edit closes — and NO optimistic patch: the label stays what Core
+    // last returned.
+    g.invoke_set_label_text("Alice".into());
+    g.invoke_save_label_clicked();
+    vm.lock().expect("vm lock").apply_tx_label(Ok(()));
+    assert!(!g.get_label_editing(), "the edit closes on success");
+    assert_eq!(
+        g.get_label().as_str(),
+        "",
+        "no optimistic patch before the re-read"
+    );
+
+    // The re-read settles the UI: Core now resolves the label from its
+    // outputs (the payee's) — the detail shows it, and a further re-read of
+    // the same read keeps it (it stands on Core's resolution, not on a UI
+    // patch).
+    let mut reread = sent_detail();
+    reread.summary.label = Some("Alice".into());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(reread.clone()));
+    assert_eq!(
+        g.get_label().as_str(),
+        "Alice",
+        "the re-read shows the write"
+    );
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(reread.clone()));
+    assert_eq!(
+        g.get_label().as_str(),
+        "Alice",
+        "the label survives a further re-read"
+    );
 }
 
 // ── P5-V-F2 F8: the label value is not clipped at the window edge ───────────
