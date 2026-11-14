@@ -1,0 +1,14 @@
+# P5-FX-020c — rl-core: sync progress reports real numbers (Fable 020 item 5)
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/spv_startup.rs
+.cards/P5-FX-020c.*
+# Stacked on the unmerged predecessor P5-FX-004a (this branch tip 7ae89457);
+# the gate's owned-check diffs against merge-base(main, HEAD), so its files
+# show up as this card's changed files (P3-H5-F1 precedent — listed here).
+crates/rl-core/src/driver.rs
+crates/rl-core/src/api.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-core/tests/driver.rs
+crates/rl-core/tests/scan_cancel.rs
+.cards/P5-FX-004a.*
+RETRY-NOTES-P5-FX-020c.md

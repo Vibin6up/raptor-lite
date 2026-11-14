@@ -95,38 +95,67 @@ pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
 pub const DEFENSE_WINDOW: u64 = 2000;
 
 // --------------------------------------------------------------------
-// Stop flag (P5-A0-3): cancel a restore in flight
+// Scan stop flags (P5-A0-3 + P5-FX-004a): stop / cancel a scan in flight
 // --------------------------------------------------------------------
 
-// The stop flag of the startup sequence running on THIS thread
-// (P5-A0-3): rl-core's `spv_startup_with_stop` publishes the driver's
-// flag on the startup thread before the sequence runs and clears it on
-// every exit path; header sync (rl-spv's live side) reads it between
-// rounds and the scanner at each batch boundary.
+// Two process-wide flags, one publisher at a time (one Core per process —
+// the core slot is process-wide — and one driver per Core; the stale driver
+// machinery (P5-A0-F2) keeps a restarted-away thread from republishing):
 //
-// Thread-local, not process-wide: the production `spv_*` calls run on
-// the one plain startup thread (one driver per process), so the flag
-// lands on exactly the thread that scans — and no other thread (a
-// concurrent test, the pump) ever sees a stale flag.
-thread_local! {
-    static STOP_FLAG: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
-}
+// SHUTDOWN_FLAG — the driver's shutdown flag (P5-A0-3). rl-core's
+// `spv_startup_with_stop` publishes it before the sequence runs and clears
+// it on every exit path; header sync (rl-spv's live side) reads it between
+// rounds and the scanner reads it at each batch boundary. A stop is a
+// SHUTDOWN: startup and pump stop for the session (Fable 004 item a).
+//
+// PAUSE_FLAG — the driver's scan-pause token (P5-FX-004a, Michael's D5).
+// `cancel_scan` sets it: the wallet stays and the driver keeps running, but
+// every scan path (startup batch loop, pump round, appeared-wallet rescan)
+// stops at the current batch boundary until `resume_scan` clears it. It is
+// published around each scan window by rl-core (the startup sequence and
+// `spv_pump`), and it is NOT the shutdown flag: a paused scan resumes, a
+// shut-down one does not.
+//
+// Both are process-wide rather than thread-local (P5-FX-004a): the
+// appeared-wallet scan runs on the driver's PUMP thread, a different
+// thread from the startup sequence — a thread-local flag is invisible
+// there, so the pump's appeared scan ran to completion in one shot while
+// the user's cancel sat unobserved (Fable 004 item c).
+static SHUTDOWN_FLAG: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
+static PAUSE_FLAG: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
 
-/// Publish (or clear, with `None`) the stop flag for the startup
-/// sequence in flight on this thread — see the `STOP_FLAG` note above.
+/// Publish (or clear, with `None`) the driver's shutdown flag for the
+/// duration of a scan window — see the flag note above.
 pub fn set_stop_flag(flag: Option<Arc<AtomicBool>>) {
-    STOP_FLAG.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = flag);
+    *SHUTDOWN_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = flag;
 }
 
-/// Whether the in-flight startup's stop flag is set (a stop was
-/// requested mid-sequence). `false` when no flag is published.
+/// Whether a published stop flag is set (a stop was requested mid-sequence).
+/// `false` when no flag is published. Checked at every batch boundary in the
+/// scanner's loop and between header rounds in the live side.
 pub fn stop_requested() -> bool {
-    STOP_FLAG.with(|slot| {
-        slot.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|f| f.load(Ordering::SeqCst))
-    })
+    let flag = SHUTDOWN_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+    flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
+}
+
+/// Publish (or clear, with `None`) the driver's scan-pause token for the
+/// duration of a scan window — rl-core publishes the driver's token around
+/// each scan (the startup sequence and `spv_pump`) and clears it on every
+/// exit path. See the `PAUSE_FLAG` note above.
+pub fn set_scan_pause(flag: Option<Arc<AtomicBool>>) {
+    *PAUSE_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = flag;
+}
+
+/// Whether a published pause token is set (Fable 004 item a, Michael's
+/// D5): every scan path stops at the next batch boundary — finished batches
+/// keep their persisted resume point — and nothing scans until the token is
+/// cleared (`resume_scan`) or the driver is stopped. All scan paths honour
+/// it: the startup batch loop and the pump round check it at batch
+/// boundaries, and the scanner's own boundary check below covers the
+/// side-driven batch paths (the appeared-wallet rescan included).
+pub fn scan_paused() -> bool {
+    let flag = PAUSE_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+    flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
 }
 
 /// P3-A4-11 repro trace: `eprintln!` gated on the `RL_SCAN_TRACE` env var.
@@ -1513,11 +1542,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Request batch `b` from peer `p`, registering it as in flight and
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
-        // P5-A0-3: batch boundary — a new batch is about to be
-        // requested (the initial load, a top-up after a finished batch,
-        // or a new pass). A stop request ends the scan here: finished
-        // batches keep their confirmations, so nothing is half-written.
-        if stop_requested() {
+        // P5-A0-3 + P5-FX-004a: batch boundary — a new batch is about to
+        // be requested (the initial load, a top-up after a finished
+        // batch, or a new pass). A stop request OR a scan pause ends the
+        // scan here: finished batches keep their confirmations, so nothing
+        // is half-written and the mark stays at a boundary the caller can
+        // resume from (a pause resumes; a stop does not).
+        if stop_requested() || scan_paused() {
             return Err(ScanError::Cancelled);
         }
         // P4F-15 (finding 032): build each batch ONCE — a cache hit
@@ -2490,12 +2521,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 if !self.batch_complete(front.idx) {
                     break;
                 }
-                // P5-A0-3: batch boundary — batch `front.idx` just
-                // became globally complete. A stop request ends the scan
-                // here (within one batch of the request): finished
-                // batches keep their confirmations, so the mark stays at
-                // a boundary and the caller resumes from there.
-                if stop_requested() {
+                // P5-A0-3 + P5-FX-004a: batch boundary — batch `front.idx`
+                // just became globally complete. A stop request OR a scan
+                // pause ends the scan here (within one batch of the
+                // request): finished batches keep their confirmations, so
+                // the mark stays at a boundary and the caller resumes from
+                // there (a pause resumes; a stop does not).
+                if stop_requested() || scan_paused() {
                     return Err(ScanError::Cancelled);
                 }
                 self.inflight[p].pop_front();
