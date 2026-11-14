@@ -351,7 +351,7 @@ fn extend_down_to_older_checkpoint_links_through_the_base() {
     // Finalize: the temp file holds [A..B); append the store's current
     // records (record 0 = the old base B), commit the new base, swap.
     let current = store.dat.raw_records().to_vec();
-    headers_dat::finish_extension(&dir, store.db(), &current, B - A, A).unwrap();
+    headers_dat::finish_extension(&dir, store.db(), &current, B - A, A, &[]).unwrap();
     drop(store);
 
     let mut store = Store::open(&dir).expect("the swapped store reopens");
@@ -448,7 +448,7 @@ fn crash_between_write_and_rename_keeps_the_b_store_usable() {
     // Completing the resumed attempt converges on the same final store.
     let store = Store::open(&dir).unwrap();
     let current = store.dat.raw_records().to_vec();
-    headers_dat::finish_extension(&dir, store.db(), &current, B - A, A).unwrap();
+    headers_dat::finish_extension(&dir, store.db(), &current, B - A, A, &[]).unwrap();
     drop(store);
     let mut store = Store::open(&dir).unwrap();
     assert_eq!(store.dat.base_height(), A);

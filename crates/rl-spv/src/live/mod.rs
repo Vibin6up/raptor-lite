@@ -1295,6 +1295,13 @@ const EXT_MAX_HEADERS: usize = 2000;
 /// `BATCH_FETCH_TIMEOUT` value).
 const EXT_BATCH_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// P5-FX-016f (PLAN §3.3): "The client starts sync `60` headers before a
+/// checkpoint so DGW always has its window" — Core's `DGWBlocksAvg`
+/// (mainnet 60, `PowParams::MAINNET`). A sync from any checkpoint base
+/// without embedded pre-headers fetches this many headers below the base
+/// before its first diffbits gate.
+pub const DGW_WINDOW: u64 = crate::pow::PowParams::MAINNET.dgw_blocks_avg;
+
 /// Fable 016 (D3) / PLAN §5.4: the downward extension's fetch core.
 ///
 /// Fetches and gate-verifies the header range `[a..b)` — `a` an
@@ -1635,6 +1642,208 @@ pub async fn extend_headers<F: SegmentFetcher>(
     Ok(local)
 }
 
+/// P5-FX-016f (PLAN §3.3/§5.4): the 60-header DGW window below a
+/// non-newest checkpoint base — fetched with the §5.4 segment rule:
+/// `getheaders` from the PREVIOUS checkpoint row's hash (the segment
+/// start; genesis when the table has no lower row) stopping exactly at
+/// the checkpoint's own row hash, keeping the last [`DGW_WINDOW`] + 1
+/// headers.
+///
+/// The window itself needs no DGW check: the trusted checkpoint row
+/// commits to the whole segment (a batch whose linkage breaks, or whose
+/// terminal hash is not the row's hash, is rejected — a bad batch rotates
+/// to the next peer and stalls past the cap are a typed error). Returns
+/// the [`DGW_WINDOW`] headers at heights `a − 60 .. a − 1`, oldest first;
+/// the caller seeds them into the dat (fresh-store layout) or folds them
+/// into a downward extension's finalization (both leave the dat opening
+/// 60 records below the base, so the first diffbits gate above the base
+/// has its full window).
+#[allow(clippy::too_many_arguments)] // 6 params — mirrors the extension fetch's context
+pub async fn fetch_checkpoint_window<F: SegmentFetcher>(
+    fetcher: &F,
+    peers: &[Endpoint],
+    rows: &[Checkpoint],
+    a: u64,
+    genesis: Hash256,
+    deadline: Instant,
+) -> Result<Vec<BlockHeader>, SyncError> {
+    let row_hash = rows
+        .iter()
+        .find(|c| c.height == a)
+        .map(|c| c.hash)
+        .ok_or_else(|| SyncError::Base(format!("no checkpoint row at {a}")))?;
+    // The segment starts after the previous row (or at block 1 when the
+    // table carries no lower row); it ends exactly at the row at `a`.
+    let prev = rows
+        .iter()
+        .filter(|c| c.height < a)
+        .max_by_key(|c| c.height);
+    let (seg_start, mut cursor) = match prev {
+        Some(p) => (p.height + 1, p.hash),
+        None => (1, genesis),
+    };
+    let cap = (DGW_WINDOW + 1) as usize; // window + the terminal checkpoint header
+    let mut order: Vec<Endpoint> = peers.to_vec();
+    let mut head = 0usize;
+    let mut stalls = 0u32;
+    let stall_cap = (order.len().max(1) as u32) * 2;
+    let demote = |order: &mut Vec<Endpoint>, head: &mut usize| {
+        if order.len() > 1 {
+            if let Some(last) = order.pop() {
+                order.insert(0, last);
+            }
+            if *head > 0 {
+                *head -= 1;
+            }
+        }
+    };
+    let rotate = |head: &mut usize, len: usize| {
+        *head = (*head + 1) % len.max(1);
+    };
+
+    let mut local = seg_start.saturating_sub(1);
+    let mut tail: std::collections::VecDeque<BlockHeader> =
+        std::collections::VecDeque::with_capacity(cap);
+    while local < a {
+        if deadline < Instant::now() {
+            return Err(SyncError::Deadline);
+        }
+        let remaining = a - local;
+        let max = (remaining as usize).min(EXT_MAX_HEADERS);
+        let ep = order[head].clone();
+        let t0 = Instant::now();
+        match tokio::time::timeout(
+            EXT_BATCH_FETCH_TIMEOUT,
+            fetcher.fetch_headers(&ep, cursor, local + 1, max, row_hash),
+        )
+        .await
+        {
+            Err(_) => {
+                eprintln!(
+                    "window: {ep}: batch timed out ({} ms) — next peer",
+                    t0.elapsed().as_millis()
+                );
+                demote(&mut order, &mut head);
+                stalls += 1;
+                if stalls >= stall_cap {
+                    return Err(SyncError::NoSegment {
+                        expected: format!("{row_hash}"),
+                    });
+                }
+            }
+            Ok(Ok(batch)) if batch.is_empty() => {
+                eprintln!(
+                    "window: {ep}: empty batch at {local} ({} ms) — next peer",
+                    t0.elapsed().as_millis()
+                );
+                rotate(&mut head, order.len());
+                stalls += 1;
+                if stalls >= stall_cap {
+                    return Err(SyncError::NoSegment {
+                        expected: format!("{row_hash}"),
+                    });
+                }
+            }
+            Ok(Err(e)) => {
+                eprintln!(
+                    "window: {ep}: batch fetch failed ({e} — {} ms) — next peer",
+                    t0.elapsed().as_millis()
+                );
+                rotate(&mut head, order.len());
+                stalls += 1;
+                if stalls >= stall_cap {
+                    return Err(e);
+                }
+            }
+            Ok(Ok(mut batch)) => {
+                // A peer may overshoot the segment end (it stops at its
+                // own tip); truncate to the row's height.
+                let take = batch.len().min(remaining as usize);
+                batch.truncate(take);
+                eprintln!(
+                    "window: {ep}: headers={} bytes={} ms={}",
+                    batch.len(),
+                    batch.len() * 80,
+                    t0.elapsed().as_millis()
+                );
+                // Linkage only (no DGW gate — the row commits to the
+                // segment): every header links to the cursor (or its
+                // predecessor in the batch).
+                let mut link_err = None;
+                for (i, hdr) in batch.iter().enumerate() {
+                    let expected_prev = if i == 0 { cursor } else { batch[i - 1].hash() };
+                    if hdr.prev_block != expected_prev {
+                        link_err = Some(SyncError::Linkage {
+                            endpoint: ep.to_string(),
+                            height: local + 1 + i as u64,
+                            expected: format!("{expected_prev}"),
+                            actual: format!("{}", hdr.prev_block),
+                        });
+                        break;
+                    }
+                }
+                if let Some(e) = link_err {
+                    eprintln!("window: bad batch from {ep}: {e} — next peer");
+                    rotate(&mut head, order.len());
+                    stalls += 1;
+                    if stalls >= stall_cap {
+                        return Err(e);
+                    }
+                    continue;
+                }
+                for h in &batch {
+                    tail.push_back(*h);
+                    while tail.len() > cap {
+                        tail.pop_front();
+                    }
+                }
+                local += batch.len() as u64;
+                cursor = batch.last().map_or(cursor, |h| h.hash());
+                stalls = 0;
+            }
+        }
+    }
+    // The segment must end EXACTLY at the checkpoint's row hash — the
+    // trusted row commits to the window.
+    match tail.back() {
+        Some(h) if h.hash() == row_hash => {}
+        Some(h) => {
+            return Err(SyncError::SegmentMismatch {
+                expected: format!("{row_hash}"),
+                actual: format!("{}", h.hash()),
+            });
+        }
+        None => {
+            return Err(SyncError::SegmentMismatch {
+                expected: format!("{row_hash}"),
+                actual: String::new(),
+            });
+        }
+    }
+    if (tail.len() as u64) < DGW_WINDOW + 1 {
+        return Err(SyncError::Base(format!(
+            "the segment ending at {a} is shorter than the {DGW_WINDOW}-header window"
+        )));
+    }
+    let all: Vec<BlockHeader> = tail.into_iter().collect();
+    Ok(all[..all.len() - 1].to_vec())
+}
+
+/// P5-FX-016f: the fresh-directory probe shape — the store does not
+/// exist yet (`MissingStore`), or exists without checkpoint rows (the
+/// cold init has not seeded them: `Store::open` re-validates the table
+/// on every open, so `MissingCheckpoint` surfaces until
+/// [`crate::store::Store::open_cold`] seeds the rows). A probe that hits
+/// this shape skips silently — a fresh dir must not log
+/// `missing Core checkpoint at height 5145` before its cold init. Every
+/// other error still logs (a hash mismatch or real corruption is not an
+/// uninitialised store).
+fn smartnode_probe_skip(e: &shared_store::ShareError) -> bool {
+    use shared_store::ShareError;
+    matches!(e, ShareError::MissingStore(_))
+        || matches!(e, ShareError::Other(m) if m.contains("missing Core checkpoint"))
+}
+
 impl LiveNet {
     /// Build the side over `chain_dir` (the directory holding
     /// `chain.sqlite` + `headers.dat`, created if absent) and the given
@@ -1874,6 +2083,143 @@ impl LiveNet {
         Ok((mode, store_tip.filter(|&t| t >= base)))
     }
 
+    /// P5-FX-016f (PLAN §3.3): a base WITHOUT embedded pre-headers — any
+    /// cover-aware base except the newest checkpoint and genesis — seeds
+    /// its 60-header DGW window the same way the newest checkpoint's
+    /// window is seeded: the dat opens 60 records below the base
+    /// (`pre_window_base`) and the window fills those records, so the
+    /// first diffbits gate above the base has its full window (an
+    /// incomplete window fails closed to powLimit, which a
+    /// real-difficulty chain's bits never match — the F2 stall).
+    ///
+    /// The window is fetched with the segment rule ([`fetch_checkpoint_window`]:
+    /// previous row's hash → this row's hash; the trusted row commits to
+    /// it — no DGW check of its own). Store shapes handled:
+    /// - base `a−60`, records a (partial) window prefix — the fresh and
+    ///   crash-resumed case: append the rest (idempotent);
+    /// - base `a−60` whose record 0 is the anchor (a crash between the
+    ///   rebuild's meta commit and rename), or base `a` with record 0 the
+    ///   anchor / empty (the pre-016f layout): rebuild the dat as
+    ///   `window ++ current` via [`headers_dat::finish_extension`]
+    ///   (staging swap; the caller re-takes the store);
+    /// - any other base — untouched (a pending extension folds its own
+    ///   window in when it finalises; a foreign layout keeps the
+    ///   driver's ResumeBelowBase guard).
+    ///
+    /// Returns `Some(new_base)` when the store changed (caller drops and
+    /// re-takes it), `None` when nothing was done.
+    #[allow(clippy::too_many_arguments)] // 6 params — mirrors extend_down's context
+    async fn seed_warm_window(
+        &self,
+        store: &mut Store,
+        cps: &[Checkpoint],
+        peers: &[Endpoint],
+        cold_base: u64,
+        fetcher: &TcpSegmentFetcher,
+        remaining: Duration,
+    ) -> Result<Option<u64>, LiveError> {
+        if cold_base == 0 {
+            // Genesis: PLAN §3.3 rules 1–2 (min-difficulty prefix) — the
+            // first blocks need no window below them.
+            return Ok(None);
+        }
+        let target = cold_base.saturating_sub(DGW_WINDOW);
+        let dbase = store.dat.base_height();
+        if dbase != target && dbase != cold_base {
+            return Ok(None); // foreign / pending-extension layout
+        }
+        let cp = cps
+            .iter()
+            .find(|c| c.height == cold_base)
+            .ok_or_else(|| LiveError::Store(format!("no checkpoint row at {cold_base}")))?;
+        let window = fetch_checkpoint_window(
+            fetcher,
+            peers,
+            cps,
+            cold_base,
+            self.params.genesis_hash,
+            Instant::now() + remaining,
+        )
+        .await
+        .map_err(|e| LiveError::Sync(e.to_string()))?;
+        let count = store.dat.len() as usize;
+        let first = if count > 0 {
+            store.read_header(dbase)
+        } else {
+            None
+        };
+        if dbase == target {
+            // Fresh or crash-resumed shape: the records (when any) sit
+            // at the window's heights.
+            let window_prefix = count <= window.len()
+                && (count == 0 || {
+                    let mut ok = true;
+                    for (i, w) in window.iter().take(count).enumerate() {
+                        if store
+                            .read_header(dbase + i as u64)
+                            .is_none_or(|h| h.hash() != w.hash())
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    ok
+                });
+            if window_prefix {
+                // Append the not-yet-seeded records. The first record
+                // links into the checkpoint row (verified at fetch time
+                // — the trusted row commits to the window); the append's
+                // own link check covers the rest.
+                for (i, hdr) in window.iter().enumerate().skip(count) {
+                    let h = store
+                        .append(hdr)
+                        .map_err(|e| LiveError::Store(format!("window seed: {e}")))?;
+                    let expect = target + i as u64;
+                    if h != expect {
+                        return Err(LiveError::Store(format!(
+                            "window seed wrote height {h}, expected {expect}"
+                        )));
+                    }
+                }
+                eprintln!(
+                    "live: seeded {} window headers below base {cold_base} ({} already present)",
+                    window.len(),
+                    count
+                );
+                return Ok(None); // in-place change; no re-take needed
+            }
+            if first.is_some_and(|h| h.hash() == cp.hash) {
+                // Record 0 is the ANCHOR (a crash between the rebuild's
+                // meta commit and rename left the old layout under the
+                // lower base): rebuild as window ++ current.
+                let current = store.dat.raw_records().to_vec();
+                headers_dat::finish_extension(&store.dir, store.db(), &current, 0, target, &window)
+                    .map_err(|e| LiveError::Store(e.to_string()))?;
+                eprintln!(
+                    "live: rebuilt the dat with {} window headers below base {cold_base}",
+                    window.len()
+                );
+                return Ok(Some(target)); // caller drops + re-takes
+            }
+            return Ok(None); // foreign layout — leave it
+        }
+        // dbase == cold_base: the pre-016f layout (record 0 the anchor,
+        // or the dat still empty) — rebuild it with the window below.
+        if first.is_none_or(|h| h.hash() == cp.hash) {
+            let current = store.dat.raw_records().to_vec();
+            headers_dat::finish_extension(&store.dir, store.db(), &current, 0, target, &window)
+                .map_err(|e| LiveError::Store(e.to_string()))?;
+            eprintln!(
+                "live: rebuilt the dat with {} window headers below base {cold_base}",
+                window.len()
+            );
+            return Ok(Some(target)); // caller drops + re-takes
+        }
+        // A foreign layout we cannot interpret — leave it alone (the
+        // driver's ResumeBelowBase guard applies).
+        Ok(None)
+    }
+
     /// Fable 016 (D3): when the configured cover-from height resolves
     /// below this store's base (`cold_base < b`), extend the store down —
     /// fetch `[a..b)` with the checkpoint-anchored rules
@@ -1919,7 +2265,7 @@ impl LiveNet {
                 None => (a, Vec::new(), BlockHash::ZERO),
             };
         let base_h = start.saturating_sub(window_hdrs.len() as u64);
-        let window: Vec<HeaderMeta> = window_hdrs
+        let temp_window: Vec<HeaderMeta> = window_hdrs
             .iter()
             .enumerate()
             .map(|(i, h)| HeaderMeta {
@@ -1929,6 +2275,37 @@ impl LiveNet {
             })
             .collect();
         let deadline = Instant::now() + remaining;
+        // P5-FX-016f (PLAN §3.3): seed A's 60-header window BEFORE the
+        // `[a..b)` fetch — the diffbits gate for the first headers above
+        // A needs the window below A (incomplete windows fail closed to
+        // powLimit, which a real-difficulty chain's bits never match).
+        // Fetched with the fresh-store window's segment rule (the row
+        // commits to it: no DGW check of its own). The window lives in
+        // memory — a crash loses only this pass's fetch (one ≤ 2000-
+        // header batch); the temp file keeps its `[a..b)` layout so the
+        // extension itself resumes as before. Genesis has nothing below
+        // it (PLAN §3.3 rules 1–2).
+        let fetched_window: Vec<BlockHeader> = if a == 0 {
+            Vec::new()
+        } else {
+            fetch_checkpoint_window(fetcher, peers, rows, a, self.params.genesis_hash, deadline)
+                .await
+                .map_err(|e| LiveError::Sync(e.to_string()))?
+        };
+        // The gate's difficulty context: the fetched window's metas
+        // prepended to the temp file's tail. `extend_headers` keeps the
+        // trailing 61, so a resumed `start` ≤ a+60 still sees the full
+        // window below A.
+        let window: Vec<HeaderMeta> = fetched_window
+            .iter()
+            .enumerate()
+            .map(|(i, h)| HeaderMeta {
+                height: a.saturating_sub(DGW_WINDOW) + i as u64,
+                time: h.time,
+                bits: h.bits,
+            })
+            .chain(temp_window)
+            .collect();
         let rec = Arc::clone(&self.ban_hook);
         let dir = store.dir.clone();
         let mut persist = |batch: &[BlockHeader]| -> Result<(), String> {
@@ -1959,11 +2336,21 @@ impl LiveNet {
                 "extension reached {local} of {b} (incomplete this pass)"
             )));
         }
-        // The temp file holds [a..b): append the store's current records
-        // (record 0 = the old base), commit the new base, swap the dat.
+        // The temp file holds [a..b): the finalized dat is the fetched
+        // window (60 records below the new base, P5-FX-016f) + the prefix
+        // + the store's current records (record 0 = the old base).
+        // Commit the new base, swap the dat.
         let current = store.dat.raw_records().to_vec();
-        headers_dat::finish_extension(&store.dir, store.db(), &current, b - a, a)
-            .map_err(|e| LiveError::Store(e.to_string()))?;
+        let new_base = a.saturating_sub(fetched_window.len() as u64);
+        headers_dat::finish_extension(
+            &store.dir,
+            store.db(),
+            &current,
+            b - a,
+            new_base,
+            &fetched_window,
+        )
+        .map_err(|e| LiveError::Store(e.to_string()))?;
         Ok(true)
     }
 
@@ -2068,6 +2455,13 @@ impl LiveNet {
                     Err(e) => Err(e.to_string()),
                 }
             }) {
+                Err(e) if smartnode_probe_skip(&e) => {
+                    // P5-FX-016f: fresh dir before cold init — the probe
+                    // skips silently (no `missing Core checkpoint at
+                    // height 5145` line; cold init seeds the rows and
+                    // later probes read them normally).
+                    return Vec::new();
+                }
                 Err(e) => {
                     eprintln!("live: smartnode snapshot read failed: {e}");
                     return Vec::new();
@@ -2102,6 +2496,9 @@ impl LiveNet {
                 .collect()
         }) {
             Ok(eps) => eps,
+            Err(e) if smartnode_probe_skip(&e) => {
+                return Vec::new(); // P5-FX-016f: fresh-dir probe — silent skip
+            }
             Err(e) => {
                 eprintln!("live: smartnode snapshot load failed: {e}");
                 return Vec::new();
@@ -3793,7 +4190,17 @@ impl LiveNet {
         // the cover-aware base the store opens at.
         let (mode, cps, cold_base, pre_headers) = self.resolve_base()?;
         let cps_override: Option<&CheckpointTable> = cps.as_ref();
-        let pre_window_base = cold_base.saturating_sub(pre_headers.len() as u64);
+        // P5-FX-016f (PLAN §3.3): every non-genesis base opens 60 records
+        // below the base so the first diffbits gate above it has its full
+        // DGW window — the newest checkpoint's embedded pre-headers, or a
+        // fetched warm window (seeded into the dat in this pass, below).
+        // Genesis opens at 0 (PLAN §3.3 rules 1–2: its first blocks are
+        // min-difficulty).
+        let pre_window_base = cold_base.saturating_sub(if cold_base == 0 {
+            0
+        } else {
+            (pre_headers.len().max(DGW_WINDOW as usize)) as u64
+        });
 
         // One shared pool + policy + driver (P4-G-F2 decision 2): the
         // policy is held by the LiveNet — the pool outlives this call, so
@@ -3976,6 +4383,34 @@ impl LiveNet {
                             "pre-header seed wrote height {h}, expected {expect}"
                         )));
                     }
+                }
+            }
+            // P5-FX-016f (PLAN §3.3): a base WITHOUT embedded pre-headers
+            // (any cover-aware base except the newest checkpoint and
+            // genesis) seeds its 60-header DGW window the same way: the
+            // dat opened 60 records below the base (pre_window_base) is
+            // filled with the fetched window (or rebuilt, when an older
+            // layout has the anchor at record 0). Without it the first
+            // diffbits gate above the base would fail closed to powLimit
+            // (the F2 stall). Genesis keeps PLAN §3.3 rules 1–2.
+            if pre_headers.is_empty() && cold_base > 0 {
+                let changed = self
+                    .seed_warm_window(
+                        &mut store,
+                        cps_override.map(CheckpointTable::as_slice).unwrap_or(&[]),
+                        &batch_peers,
+                        cold_base,
+                        &ext_fetcher,
+                        remaining,
+                    )
+                    .await?;
+                if let Some(new_base) = changed {
+                    eprintln!("live: pass {pass}: warm window in place (dat base {new_base})");
+                    drop(store);
+                    store = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                        .take_store()
+                        .map_err(|e| LiveError::Store(e.to_string()))?;
+                    dbase = store.dat.base_height();
                 }
             }
             // Fable 016 (D3): the configured cover-from height may sit
@@ -4399,6 +4834,26 @@ mod tests {
     #[test]
     fn guard_chain_stored_below_offset() {
         assert!(!guard_chain_stored(7, 8, 0, 1_463_932));
+    }
+
+    /// P5-FX-016f (item 4): the fresh-directory probe shape — no store yet,
+    /// or a store whose checkpoint table is not seeded yet — skips
+    /// silently; every other error still logs.
+    #[test]
+    fn smartnode_probe_skip_fresh_dir_shapes() {
+        use shared_store::ShareError;
+        assert!(smartnode_probe_skip(&ShareError::MissingStore(
+            PathBuf::from("/x")
+        )));
+        assert!(smartnode_probe_skip(&ShareError::Other(
+            "missing Core checkpoint at height 5145".to_string()
+        )));
+        assert!(!smartnode_probe_skip(&ShareError::Other(
+            "hash mismatch for Core checkpoint".to_string()
+        )));
+        assert!(!smartnode_probe_skip(&ShareError::Other(
+            "disk full".to_string()
+        )));
     }
 
     /// `height` is `Some(h)` only when the lock is live — an unverified

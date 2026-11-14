@@ -461,6 +461,10 @@ pub(crate) fn get_meta(conn: &rusqlite::Connection, key: &str) -> Option<String>
 /// The temp file name an in-flight downward extension builds in before
 /// replacing `headers.dat`.
 pub const EXTEND_TMP_FILE: &str = "headers.dat.extend-tmp";
+/// P5-FX-016f: the staging file of a window-carrying extension/rebuild
+/// (the temp file itself can only hold the fetched `[a..b)` prefix, but
+/// the final dat also gains the 60-record window below `a`).
+pub const EXTEND_FINAL_FILE: &str = "headers.dat.extend-final";
 
 /// The temp file's path inside a store directory.
 #[must_use]
@@ -559,51 +563,112 @@ pub fn read_extension_progress(
 /// commit the new base height to the meta, then atomically rename the
 /// temp file over `headers.dat`.
 ///
+/// **P5-FX-016f (window).** A non-empty `window` (the 60-header DGW
+/// window below the new base — PLAN §3.3) changes the layout: the
+/// final dat is `window ++ prefix ++ current`, which the temp file
+/// alone cannot hold (it starts at the anchor, no room below it). The
+/// assembled dat is written to a staging file
+/// ([`EXTEND_FINAL_FILE`]), fsync'd, then renamed over `headers.dat`;
+/// the (complete) temp file is removed. With `prefix_records == 0` the
+/// temp file is not involved at all — a pure window rebuild of an
+/// existing dat (fresh-dir seeding of a base without embedded
+/// pre-headers).
+///
 /// **Crash contract.** The meta commit happens BEFORE the rename, so
-/// every crash window leaves a usable store:
+/// every crash window leaves a convergent store:
 /// - before the meta commit: the dat is untouched (base `b`), the temp
-///   file resumes the next attempt;
-/// - between the meta commit and the rename: the dat still opens at its
-///   old base `b` (`HeadersDat::open` keeps a recorded base above the
-///   requested one), so the store is usable at `b` and the next attempt
-///   converges without refetching (the temp file already holds the full
-///   range — see the idempotent tail append).
+///   file (when any) resumes the next attempt;
+/// - between the meta commit and the rename: the dat still holds its
+///   old layout while the meta names the lower base — the next pass
+///   re-runs the same finalization (the window re-fetch / the complete
+///   temp) and converges; a store whose old record 0 is the anchor at
+///   the old base is rebuilt, so the mismatched base is repaired
+///   rather than trusted.
 ///
 /// `current` is the store's exact record bytes (record 0 = the old base
 /// `b`); `prefix_records` is how many records the fetched prefix
-/// `[a..b)` contributed.
+/// `[a..b)` contributed; `window` is the 60 headers at
+/// `new_base .. new_base + 60` (empty = the legacy layout, unchanged).
 pub fn finish_extension(
     dir: &Path,
     conn: &rusqlite::Connection,
     current: &[u8],
     prefix_records: u64,
     new_base: u64,
+    window: &[BlockHeader],
 ) -> Result<(), StoreError> {
     let path = extend_tmp_path(dir);
-    let have = fs::metadata(&path).map_err(StoreError::Io)?.len() / RECORD_SIZE;
     let cur = (current.len() / RECORD_SIZE as usize) as u64;
-    if have < prefix_records {
-        return Err(StoreError::CorruptRecord {
-            height: new_base,
-            reason: "extension temp file shorter than its fetched prefix",
-        });
+    if window.is_empty() {
+        // Legacy layout: the temp file IS the new dat (unchanged
+        // behaviour — byte-identical to the pre-016f code path).
+        let have = fs::metadata(&path).map_err(StoreError::Io)?.len() / RECORD_SIZE;
+        if have < prefix_records {
+            return Err(StoreError::CorruptRecord {
+                height: new_base,
+                reason: "extension temp file shorter than its fetched prefix",
+            });
+        }
+        let tail_done = have - prefix_records;
+        if tail_done < cur {
+            let off = (tail_done as usize) * (RECORD_SIZE as usize);
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .map_err(StoreError::Io)?;
+            f.write_all(&current[off..]).map_err(StoreError::Io)?;
+            fsync_file(&f)?;
+        }
+        // Make the temp file's entry durable before renaming it into
+        // place, and the rename itself afterwards.
+        let dirf = File::open(dir).map_err(StoreError::Io)?;
+        fsync_file(&dirf)?;
+        set_meta(conn, "base_height", &new_base.to_string())?;
+        fs::rename(&path, dir.join("headers.dat")).map_err(StoreError::Io)?;
+        let dirf = File::open(dir).map_err(StoreError::Io)?;
+        fsync_file(&dirf)?;
+        return Ok(());
     }
-    let tail_done = have - prefix_records;
-    if tail_done < cur {
-        let off = (tail_done as usize) * (RECORD_SIZE as usize);
+    // Window layout: stage `window ++ prefix ++ current` and swap it in.
+    let prefix: Vec<u8> = if prefix_records == 0 {
+        Vec::new()
+    } else {
+        let have = fs::metadata(&path).map_err(StoreError::Io)?.len() / RECORD_SIZE;
+        if have < prefix_records {
+            return Err(StoreError::CorruptRecord {
+                height: new_base,
+                reason: "extension temp file shorter than its fetched prefix",
+            });
+        }
+        let mut f = File::open(&path).map_err(StoreError::Io)?;
+        let mut data = vec![0u8; (prefix_records as usize) * (RECORD_SIZE as usize)];
+        f.read_exact(&mut data).map_err(StoreError::Io)?;
+        data
+    };
+    let staging = dir.join(EXTEND_FINAL_FILE);
+    {
         let mut f = OpenOptions::new()
-            .append(true)
-            .open(&path)
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&staging)
             .map_err(StoreError::Io)?;
-        f.write_all(&current[off..]).map_err(StoreError::Io)?;
+        for w in window {
+            f.write_all(&encode_header(w)?).map_err(StoreError::Io)?;
+        }
+        f.write_all(&prefix).map_err(StoreError::Io)?;
+        f.write_all(current).map_err(StoreError::Io)?;
         fsync_file(&f)?;
     }
-    // Make the temp file's entry durable before renaming it into place,
-    // and the rename itself afterwards.
+    // The temp file is complete and no longer needed (its bytes are in
+    // the staging file): drop it, then commit the base and swap.
+    if path.exists() {
+        fs::remove_file(&path).map_err(StoreError::Io)?;
+    }
     let dirf = File::open(dir).map_err(StoreError::Io)?;
     fsync_file(&dirf)?;
     set_meta(conn, "base_height", &new_base.to_string())?;
-    fs::rename(&path, dir.join("headers.dat")).map_err(StoreError::Io)?;
+    fs::rename(&staging, dir.join("headers.dat")).map_err(StoreError::Io)?;
     let dirf = File::open(dir).map_err(StoreError::Io)?;
     fsync_file(&dirf)?;
     Ok(())
