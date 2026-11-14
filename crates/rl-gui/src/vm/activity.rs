@@ -573,6 +573,11 @@ pub fn query_for(ctx: &Option<AssetRef>, label: Option<&str>, to: Option<i64>) -
             to,
             label: None,
             asset_id: Some(a.asset_id.clone()),
+            // P5-FX-020b wires these in; until then the chips stay
+            // client-side and the query runs unfiltered on them.
+            direction: None,
+            futures_only: false,
+            before: None,
             limit: Some(PAGE_SIZE),
         },
         None => HistoryQuery {
@@ -580,6 +585,9 @@ pub fn query_for(ctx: &Option<AssetRef>, label: Option<&str>, to: Option<i64>) -
             to,
             label: label.map(str::to_owned),
             asset_id: None,
+            direction: None,
+            futures_only: false,
+            before: None,
             limit: Some(PAGE_SIZE),
         },
     }

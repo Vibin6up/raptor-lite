@@ -12,12 +12,12 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, HistoryQuery, SecretString, SendAmount, SendRequest,
+    Core, CoreConfig, CreateWallet, Direction, HistoryQuery, SecretString, SendAmount, SendRequest,
     ServicesSettings, Settings, TxStatus,
 };
 use rl_core::{Address, Chain, Params};
@@ -240,6 +240,81 @@ fn stored_times(data_dir: &Path) -> HashMap<Txid, i64> {
     rows.into_iter()
         .map(|(b, t)| (Txid::from_stored(b.try_into().expect("32-byte txid")), t))
         .collect()
+}
+
+/// A stranger payee NOT in this wallet — its outputs never count as "received"
+/// by us (Fable 020 direction test).
+fn stranger(seed: u8) -> Address {
+    let mut h = [0u8; 20];
+    h[0] = 0xF0;
+    h[1] = seed;
+    Address::p2pkh(Hash160::from_stored(h))
+}
+
+/// A spend that consumes our tracked coin `input`, pays a stranger `pay` and
+/// returns `change` to one of our own addresses — net_sats < 0, so it reads as
+/// "sent".
+fn synthetic_spend(
+    input: OutPoint,
+    pay_to: &Address,
+    pay: u64,
+    change_to: &Address,
+    change: u64,
+) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: input,
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![
+            TxOut {
+                value: pay,
+                script: p2pkh_script(pay_to),
+            },
+            TxOut {
+                value: change,
+                script: p2pkh_script(change_to),
+            },
+        ],
+        nlocktime: 0,
+        extra_payload: vec![],
+    }
+}
+
+/// Record the given header times and feed many mined txs through ONE ledger
+/// handle (efficient for big ledgers; one handle so the recorded times are
+/// visible to the `Mined` applies), then a single tip covering them.
+fn feed_mined_timed(
+    data_dir: &Path,
+    header_times: &[(u64, i64)],
+    feeds: &[(RawTx, u64)],
+    tip: u64,
+) {
+    let mut ledger = open_ledger(data_dir);
+    if !header_times.is_empty() {
+        ledger
+            .note_header_times(header_times)
+            .unwrap_or_else(|e| panic!("note header times: {e}"));
+    }
+    for (tx, height) in feeds {
+        ledger
+            .apply(&LedgerEvent::Mined {
+                tx: tx.clone(),
+                height: *height,
+                block_hash: Hash256::of(format!("block-{}", height).as_bytes()),
+            })
+            .unwrap_or_else(|e| panic!("apply Mined @{}: {e}", height));
+    }
+    ledger
+        .apply(&LedgerEvent::Tip {
+            height: tip,
+            pow_verified_through: tip,
+            chainlocked_height: None,
+        })
+        .unwrap_or_else(|e| panic!("apply Tip: {e}"));
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +551,202 @@ async fn history_base_view_lists_every_tx_that_moves_rtm() {
     assert_eq!(total_rtm, 99_900, "funding spent, 99_900 change back");
 
     core.shutdown().await;
+}
+
+/// Fable 020 item 1 (direction). The newest 200 rows are all receives; a few
+/// older sends live beyond them. A client-side filter over the first page sees
+/// no sends — the query-side filter reaches them.
+#[tokio::test]
+async fn history_direction_sent_reaches_rows_beyond_first_page() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("hist-dir").await;
+    let a_recv = core.receive_address(None).await;
+    let a_change = core.receive_address(None).await;
+
+    // 200 receives on a newer timestamp, then 4 older spends (net_sats < 0)
+    // consuming four of those coins. The newest 200 rows are therefore all
+    // receives.
+    let t_new: i64 = 2_000_000;
+    let t_old: i64 = 1_000_000;
+    let mut ht: Vec<(u64, i64)> = Vec::new();
+    let mut feeds: Vec<(RawTx, u64)> = Vec::new();
+    let mut funding: Vec<Txid> = Vec::new();
+    for i in 0..200u64 {
+        let h = 100 + i;
+        ht.push((h, t_new));
+        let f = synthetic_funding(&a_recv, 100_000 + i);
+        funding.push(f.txid());
+        feeds.push((f, h));
+    }
+    for (i, h) in (300u64..304).enumerate() {
+        ht.push((h, t_old));
+        let s = synthetic_spend(
+            OutPoint {
+                txid: funding[i],
+                vout: 0,
+            },
+            &stranger(i as u8),
+            80_000,
+            &a_change,
+            19_000 + i as u64,
+        );
+        feeds.push((s, h));
+    }
+    feed_mined_timed(&dir, &ht, &feeds, 320);
+
+    // The first page (newest 200) is all receives — no sends among them.
+    let first = core
+        .history(HistoryQuery {
+            limit: Some(200),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(first.len(), 200, "first page full: {}", first.len());
+    assert!(
+        first.iter().all(|r| r.net_sats > 0),
+        "first page all receives"
+    );
+
+    // The query-side direction filter reaches the older sends.
+    let sent = core
+        .history(HistoryQuery {
+            direction: Some(Direction::Sent),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(sent.len(), 4, "Sent = the older 4 spends: {sent:?}");
+    assert!(
+        sent.iter().all(|r| r.net_sats < 0),
+        "sent rows are negative"
+    );
+
+    let recv = core
+        .history(HistoryQuery {
+            direction: Some(Direction::Received),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(recv.len(), 200, "Received = the 200 receives: {recv:?}");
+    assert!(
+        recv.iter().all(|r| r.net_sats > 0),
+        "received rows are positive"
+    );
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fable 020 item 2 (label search). A case-insensitive substring match — "ali"
+/// finds "Alice"; the old exact, case-sensitive match would not.
+#[tokio::test]
+async fn history_label_is_case_insensitive_substring() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("hist-label").await;
+    let a_alice = core.receive_address(Some("Alice".to_string())).await;
+    let a_bob = core.receive_address(Some("Bob".to_string())).await;
+
+    let f_a = synthetic_funding(&a_alice, 70_000);
+    feed_ledger(&dir, &f_a, 10, Hash256::of(b"block-a"));
+    let f_b = synthetic_funding(&a_bob, 30_000);
+    feed_ledger(&dir, &f_b, 20, Hash256::of(b"block-b"));
+
+    // Substring + case-insensitive: "ali"/"ALI"/"alic" all match "Alice".
+    for needle in ["ali", "ALI", "alic", "Alice"] {
+        let rows = core
+            .history(HistoryQuery {
+                label: Some(needle.into()),
+                ..HistoryQuery::default()
+            })
+            .await;
+        assert_eq!(rows.len(), 1, "\"{needle}\" matches only Alice: {rows:?}");
+        assert_eq!(rows[0].txid, f_a.txid());
+    }
+
+    // A needle matching no label finds nothing (not a wildcard).
+    let none = core
+        .history(HistoryQuery {
+            label: Some("zzz".into()),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert!(none.is_empty(), "no label matches zzz: {none:?}");
+
+    // "bob" finds Bob, and only Bob.
+    let bob = core
+        .history(HistoryQuery {
+            label: Some("bob".into()),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(bob.len(), 1, "bob finds Bob: {bob:?}");
+    assert_eq!(bob[0].txid, f_b.txid());
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fable 020 item 3 (keyset paging). 250 rows on ONE timestamp: the old
+/// inclusive `to = oldest` request stalled when they shared a timestamp, and
+/// re-returned the same 200. The exclusive `(time, txid)` cursor pages through
+/// all 250 exactly once.
+#[tokio::test]
+async fn history_keyset_pages_equal_timestamp_rows_exactly_once() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("hist-keyset").await;
+    let a_recv = core.receive_address(None).await;
+
+    // 250 receives, all stamped with the same block time (distinct values keep
+    // the txids distinct).
+    let t: i64 = 1_234_567;
+    let mut ht: Vec<(u64, i64)> = Vec::new();
+    let mut feeds: Vec<(RawTx, u64)> = Vec::new();
+    for i in 0..250u64 {
+        let h = 100 + i;
+        ht.push((h, t));
+        feeds.push((synthetic_funding(&a_recv, 50_000 + i), h));
+    }
+    feed_mined_timed(&dir, &ht, &feeds, 400);
+
+    // Page 1: the newest 200 (all share the timestamp → ordered by txid DESC).
+    let p1 = core
+        .history(HistoryQuery {
+            limit: Some(200),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(p1.len(), 200, "page 1 full: {}", p1.len());
+    assert!(
+        p1.iter().all(|r| r.timestamp == t),
+        "page 1 all on the same timestamp"
+    );
+
+    // The keyset cursor = the last (oldest) row of page 1.
+    let last = p1.last().expect("page 1 non-empty");
+    let cursor = (last.timestamp, last.txid);
+
+    // Page 2: strictly after the cursor → the remaining 50, no repeats.
+    let p2 = core
+        .history(HistoryQuery {
+            before: Some(cursor),
+            limit: Some(200),
+            ..HistoryQuery::default()
+        })
+        .await;
+    assert_eq!(p2.len(), 50, "page 2 = the remaining 50: {}", p2.len());
+
+    // Union of both pages: all 250 rows, each exactly once.
+    let mut seen: HashSet<Txid> = p1.iter().map(|r| r.txid).collect();
+    for r in &p2 {
+        assert!(
+            seen.insert(r.txid),
+            "txid {} duplicated across pages",
+            r.txid.to_display_hex()
+        );
+    }
+    assert_eq!(seen.len(), 250, "all 250 rows exactly once");
+
+    core.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------

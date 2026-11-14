@@ -1,0 +1,8 @@
+# P5-FX-020a — rl-core history: direction filter, label substring search, keyset paging (Fable 020 items 1-3)
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/queries.rs
+.cards/P5-FX-020a.owns
