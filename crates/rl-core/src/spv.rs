@@ -1395,6 +1395,31 @@ impl SpvRuntime {
                         self.started = true;
                         continue;
                     }
+                    // P5-FX-004c (cancel-lane regression): the GUI's env-warm
+                    // window (real header heights, P5-FX-020c) creates the
+                    // wallet MID-SEQUENCE — this phase then adopts its watch
+                    // set above while the runtime is still wallet-less
+                    // (`ensure_spv` saw no wallet: `ledger` and `wallet_db`
+                    // are `None`). Without attaching it HERE the adopted
+                    // watch scans once but never persists its resume point
+                    // (`persist_scanned_height` is a no-op without a
+                    // `wallet_db`), and the steady-state pump (step 2) reads
+                    // that same persisted point — with none it never scans
+                    // past the startup tip, so a funded block mined while
+                    // the sequence ran is never booked (rl-gui's
+                    // `bootstrap_live_home_rows_and_price_off`). Attach now:
+                    // the live Core's slot already carries the new wallet's
+                    // db (`activate` sets `rt.db` at creation), so the scan
+                    // persists its resume point and the pump continues
+                    // from it. A standalone runtime has no live Core to
+                    // attach from (`NotStarted`): keep today's behaviour.
+                    if self.wallet_db.is_none() || self.ledger.is_none() {
+                        match self.attach_appeared_wallet() {
+                            Ok(()) => {}
+                            Err(CoreError::NotStarted) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
                     let start = self.scan_start();
                     // P5-FX-020c (Fable 020 item 5): a wallet that
                     // already covered `[.. start)` before this session
@@ -2194,7 +2219,14 @@ impl SpvRuntime {
     /// from the live Core runtime: `create_wallet` sets `rt.db`, so the
     /// first pump round after creation attaches the real files. A
     /// round where the runtime still shows `None` (creation in flight)
-    /// simply retries next round.
+    /// simply retries next round. P5-FX-004c adds a second call site —
+    /// the startup SCAN phase itself: when the sequence reaches it with
+    /// a non-empty watch but a wallet-less runtime (the wallet was
+    /// created mid-sequence, before `ensure_spv` could see it), the
+    /// attach happens there instead, so the scan's per-batch resume
+    /// persistence is already live; without a live Core (standalone
+    /// test runtimes) the `NotStarted` result is swallowed and the
+    /// phase proceeds exactly as before.
     fn attach_appeared_wallet(&mut self) -> Result<(), CoreError> {
         if self.ledger.is_some() && self.wallet_db.is_some() {
             return Ok(());
