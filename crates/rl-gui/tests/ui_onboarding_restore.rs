@@ -15,8 +15,9 @@
 //!   (e) Fast                → the mode pick, and `fast_restore_config`
 //!                              flips Electrum on with the gui.toml servers
 //!   (f) cancel during scan  → the scan stops through the driver's stop
-//!                              flag (P5-A0-3), the form comes back with
-//!                              everything typed kept, and the stale result
+//!                              flag (P5-A0-3), the form comes back with the
+//!                              words fields wiped (P5-FX-014; the password
+//!                              stays), and the stale result
 //!                              (the vault work may have finished in Core)
 //!                              is dropped by the in-flight guard
 //!   (g) the Fast success    → the Core restarts with Electrum on + the
@@ -366,9 +367,10 @@ fn restore_flow_check_words_birthday_fast_cancel() {
 
     // 8. (f) Cancel during the scan: Private (no restart delay), submit,
     //    cancel IMMEDIATELY. The scan stops through the driver's stop flag
-    //    (P5-A0-3), the form comes back with everything typed kept, and the
-    //    stale result — the vault work may have finished in Core — is
-    //    dropped by the in-flight guard: the route never reaches services.
+    //    (P5-A0-3); the form comes back with the words + passphrase fields
+    //    wiped (P5-FX-014 — the password stays), and the stale result — the
+    //    vault work may have finished in Core — is dropped by the in-flight
+    //    guard: the route never reaches services.
     let private = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
         .next()
         .expect("the Private row");
@@ -420,13 +422,13 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         assert!(!v.onboarding_restore().restore_in_flight());
         assert_eq!(
             v.onboarding_restore().error(),
-            "restore cancelled — your words are still here"
+            "restore cancelled — your words were cleared"
         );
         assert!(!v.onboarding_restore().created());
         assert_eq!(
-            v.onboarding_restore().words_snapshot(),
-            GOOD_WORDS,
-            "everything typed stays"
+            v.onboarding_restore().words_snapshot().as_str(),
+            "",
+            "cancel wiped the words (P5-FX-014)"
         );
     }
     assert_eq!(
@@ -452,9 +454,9 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             "the stale result did not count as created"
         );
         assert_eq!(
-            v.onboarding_restore().words_snapshot(),
-            GOOD_WORDS,
-            "the words survive the stale result"
+            v.onboarding_restore().words_snapshot().as_str(),
+            "",
+            "the stale result can't resurrect the wiped words"
         );
     }
     assert_eq!(
@@ -470,6 +472,11 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         let v = vm.lock().expect("vm lock");
         assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
     }
+    // P5-FX-014 (Fable 014): the cancel above wiped the words field, so the
+    // Fast submit re-types the phrase and waits for the check to pass.
+    words_field.set_accessible_value(GOOD_WORDS);
+    flush();
+    pump_until(&vm, |v| v.onboarding_restore().words_ok());
     name.set_accessible_value("ui-restore");
     pw.set_accessible_value(PASSWORD);
     cf.set_accessible_value(PASSWORD);

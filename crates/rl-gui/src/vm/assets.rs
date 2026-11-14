@@ -649,7 +649,10 @@ impl AssetsVm {
             return None;
         };
         if m.unique {
-            let ids = parse_unique_selection(&self.unique, &b.unique_ids).ok()?;
+            // Validate arithmetically (the keystroke path already did this),
+            // then expand the ranges into their ids for the request only.
+            let pairs = parse_unique_selection(&self.unique, &b.unique_ids).ok()?;
+            let ids = expand_unique_ranges(&pairs);
             return Some(AssetSendRequest {
                 to,
                 asset_id: b.asset_id.clone(),
@@ -867,51 +870,85 @@ fn unique_token(tok: &str) -> Result<(u64, u64), String> {
     }
 }
 
-/// A held `[start, end)` range (the flat pairs from `Core::assets`, end
-/// exclusive) contains the id.
-fn held_range_contains(held: &[u64], id: u64) -> bool {
+/// The first id in `[lo, hi]` (inclusive) that the held `[start, end)` ranges
+/// (the flat pairs from `Core::assets`, end exclusive, ascending and disjoint)
+/// do not cover — the leftmost uncovered id, or `hi + 1` when every id in the
+/// interval is held. Walks the held ranges once (a handful of comparisons even
+/// for a 100k-id run) instead of testing each id.
+fn first_unheld(held: &[u64], lo: u64, hi: u64) -> u64 {
+    let mut covered = lo; // the first id still needing coverage
     let mut i = 0;
     while i + 1 < held.len() {
         let (start, end) = (held[i], held[i + 1]);
-        if start <= id && id < end {
-            return true;
+        if start <= covered && end > covered {
+            covered = end; // extend the covered prefix
+            if covered > hi {
+                return hi + 1; // fully covered
+            }
+        } else if start > covered {
+            return covered; // a gap: the next range starts past the uncovered id
         }
         i += 2;
     }
-    false
+    if covered > hi { hi + 1 } else { covered }
 }
 
-/// Parse the unique-ID selection text (decision 2: `"5, 7-9"`; ranges are
-/// EXPANDED here, only for `AssetSendRequest::unique_ids`) against the held
-/// ranges: every expanded id must be held, and no id may appear twice
-/// (overlapping tokens / duplicates are a local error — Core would reject
-/// the same ids in one tx anyway).
-pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<u64>, String> {
+/// Parse and validate the unique-ID selection (decision 2: `"5, 7-9"`)
+/// AGAINST THE HELD `[start, end)` RANGES ARITHMETICALLY: every id in each
+/// token's range must be held, and no id may appear in two tokens (an overlap
+/// is a local error — Core would reject the same ids in one tx anyway).
+/// Returns the token ranges collapsed and sorted by start (each `[lo, hi]`
+/// inclusive) — NOT the expanded ids. The expansion happens only in
+/// `build_asset_request`, so a 100k-id run typed as `0-99999` validates in a
+/// handful of range comparisons rather than a 100k-element loop (`set_unique`
+/// runs this on every keystroke).
+pub fn parse_unique_selection(s: &str, held: &[u64]) -> Result<Vec<(u64, u64)>, String> {
     let s = s.trim();
     if s.is_empty() {
         return Err("No unique IDs".to_owned());
     }
-    let mut out: Vec<u64> = Vec::new();
+    let mut pairs: Vec<(u64, u64)> = Vec::new();
     for tok in s.split(',') {
         let t = tok.trim();
         if t.is_empty() {
             continue; // a trailing comma is not an error
         }
         let (lo, hi) = unique_token(t)?;
+        let miss = first_unheld(held, lo, hi);
+        if miss <= hi {
+            return Err(format!("#{miss} is not held"));
+        }
+        pairs.push((lo, hi));
+    }
+    if pairs.is_empty() {
+        return Err("No unique IDs".to_owned());
+    }
+    // Sorted by start; an overlap between two tokens is a duplicate id.
+    pairs.sort_by_key(|&(lo, _)| lo);
+    let mut last_hi: u64 = 0;
+    let mut first_seen = true;
+    for (lo, hi) in &pairs {
+        if !first_seen && *lo <= last_hi {
+            return Err(format!("#{lo} is listed twice"));
+        }
+        last_hi = *hi;
+        first_seen = false;
+    }
+    Ok(pairs)
+}
+
+/// Expand a validated selection's `[lo, hi]` ranges into their individual ids
+/// (the pairs arrive sorted by start, each held exactly once). Only called
+/// from `build_asset_request`, after `parse_unique_selection` has checked the
+/// ranges against the held ids.
+fn expand_unique_ranges(pairs: &[(u64, u64)]) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for &(lo, hi) in pairs {
         for id in lo..=hi {
-            if !held_range_contains(held, id) {
-                return Err(format!("#{id} is not held"));
-            }
-            if out.contains(&id) {
-                return Err(format!("#{id} is listed twice"));
-            }
             out.push(id);
         }
     }
-    if out.is_empty() {
-        return Err("No unique IDs".to_owned());
-    }
-    Ok(out)
+    out
 }
 
 /// The unique-id ranges as display text (decision 1): the flat
@@ -1479,6 +1516,116 @@ mod tests {
         assert_eq!(ranges_text(&[0, 10, 5, 15]), "#0–#14");
         assert_eq!(unique_count(&[0, 10, 5, 15]), 15);
         assert_eq!(unique_count(&[0, 100, 150, 151]), 101);
+    }
+
+    // ── parse_unique_selection (P5-FX-021: arithmetic, no per-keystroke expansion) ──
+
+    /// Held: `[0, 100, 150, 151]` → the ranges #0–#99 and #150.
+    fn held_unique() -> [u64; 4] {
+        [0, 100, 150, 151]
+    }
+
+    #[test]
+    fn parse_unique_selection_validates_ranges_arithmetically() {
+        let held = held_unique();
+        // A range fully inside a held run + a single held id, sorted by start.
+        assert_eq!(
+            parse_unique_selection("0-1, 150", &held).unwrap(),
+            vec![(0, 1), (150, 150)],
+            "the token ranges come back collapsed and sorted"
+        );
+        // Out of order still validates (sorted on the way out).
+        assert_eq!(
+            parse_unique_selection("150, 0-1", &held).unwrap(),
+            vec![(0, 1), (150, 150)]
+        );
+    }
+
+    #[test]
+    fn parse_unique_selection_reports_the_leftmost_unheld_id() {
+        let held = held_unique();
+        // A range runs off the held run: #100 is the first missing id.
+        assert_eq!(
+            parse_unique_selection("99-101", &held).unwrap_err(),
+            "#100 is not held"
+        );
+        // A single missing id.
+        assert_eq!(
+            parse_unique_selection("120", &held).unwrap_err(),
+            "#120 is not held"
+        );
+        // A range entirely in a gap.
+        assert_eq!(
+            parse_unique_selection("200-205", &held).unwrap_err(),
+            "#200 is not held"
+        );
+    }
+
+    #[test]
+    fn parse_unique_selection_rejects_duplicate_ids_across_tokens() {
+        let held = held_unique();
+        // The same id twice.
+        assert_eq!(
+            parse_unique_selection("5, 5", &held).unwrap_err(),
+            "#5 is listed twice"
+        );
+        // Two ranges overlap (#6 in both).
+        assert_eq!(
+            parse_unique_selection("5-7, 6-8", &held).unwrap_err(),
+            "#6 is listed twice"
+        );
+        // An overlap reported for the second token's start.
+        assert_eq!(
+            parse_unique_selection("3-9, 4", &held).unwrap_err(),
+            "#4 is listed twice"
+        );
+    }
+
+    #[test]
+    fn parse_unique_selection_empty_selection_is_a_typed_error() {
+        let held = held_unique();
+        assert_eq!(
+            parse_unique_selection("", &held).unwrap_err(),
+            "No unique IDs"
+        );
+        assert_eq!(
+            parse_unique_selection(",,", &held).unwrap_err(),
+            "No unique IDs"
+        );
+        // A trailing comma is fine (not an error, not empty).
+        assert_eq!(parse_unique_selection("5,", &held).unwrap(), vec![(5, 5)]);
+        // No held ids at all: even a held-looking range is "not held".
+        assert_eq!(
+            parse_unique_selection("0", &[]).unwrap_err(),
+            "#0 is not held"
+        );
+    }
+
+    #[test]
+    fn expand_unique_ranges_expands_in_sorted_order() {
+        let pairs = vec![(0, 1), (150, 150)];
+        assert_eq!(expand_unique_ranges(&pairs), vec![0, 1, 150]);
+    }
+
+    /// A holder of a single 100k-id run typing `0-99999` (set_unique runs this
+    /// on every keystroke): the arithmetic check must finish a 100-call batch
+    /// well under 10 ms — the old per-id `contains` loop took seconds here.
+    #[test]
+    fn parse_unique_selection_large_range_under_10_ms() {
+        let held = [0u64, 100_000];
+        // Warm the measurement up (avoid a one-shot flake on a cold allocator).
+        for _ in 0..10 {
+            assert!(parse_unique_selection("0-99999", &held).is_ok());
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert!(parse_unique_selection("0-99999", &held).is_ok());
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(10),
+            "100 validations of `0-99999` over a 100k-id run took {elapsed:?} (> 10 ms)"
+        );
     }
 
     // ── short_id ─────────────────────────────────────────────────────────────

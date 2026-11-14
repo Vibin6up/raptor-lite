@@ -1,0 +1,17 @@
+# P5-FX-014 — rl-gui: secrets are cleared on lock and leave fewer copies; the WIF field is masked
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/tests/ui_lock.rs
+crates/rl-gui/tests/ui_onboarding_import.rs
+crates/rl-gui/tests/ui_onboarding_restore.rs
+# Superset: the earlier card P5-FX-007 rides unmerged on this same branch
+# (swarm/p5-fx-lock) — its files are part of the branch diff vs the merge
+# base, so its owned set is declared here too (shared-branch rule).
+.cards/P5-FX-007.owns
+crates/rl-gui/ui/app.slint
+.cards/P5-FX-014.*
+RETRY-NOTES-p5-fx-lock.md
