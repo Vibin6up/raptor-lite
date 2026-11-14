@@ -37,6 +37,10 @@ export global OnboardingImport {
     in property<string> error: "";
     in property<string> progress: "";
     in property<bool> created: false;
+    // P5-FX-021: the xpub field's placeholder, derived from the chain by the
+    // VM (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'` — the HD path depends
+    // on the BIP44 coin type).
+    in property<string> xpub-hint: "m/44'/200'/0'";
     callback source-selected(n: int);
     callback import-requested;
     callback cancel-requested;
@@ -235,7 +239,9 @@ export component OnboardingImportScreen inherits FocusScope {
                             label: "Account xpub (watch-only)";
                             value <=> OnboardingImport.xpub;
                             error: OnboardingImport.source-sel == 2 ? OnboardingImport.source-error : "";
-                            placeholder: "xpub… / tpub… (depth m/44'/1'/{account})";
+                            // P5-FX-021: the path is chain-correct (the VM
+                            // derives it — mainnet 200', regtest 1').
+                            placeholder: "xpub… / tpub… (depth " + OnboardingImport.xpub-hint + ")";
                             width: parent.width;
                         }
 

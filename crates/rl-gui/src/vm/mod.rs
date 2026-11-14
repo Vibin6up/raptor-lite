@@ -1998,6 +1998,9 @@ impl AppVm {
         // The assets send form (P5-A4-1b): address validation runs against
         // the chain's params.
         self.assets.set_chain(network);
+        // The import screen (P5-FX-021): the xpub placeholder names the chain's
+        // BIP44 path (mainnet 200', regtest 1').
+        self.onboarding_import.set_chain(network);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -3758,6 +3761,8 @@ impl AppVm {
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
         o.set_created(oi.created());
+        // P5-FX-021: the xpub placeholder (chain-derived).
+        o.set_xpub_hint(oi.xpub_hint().into());
         // Onboarding services (P5-A2-3): load state + toggle rows.
         let o = self.app.global::<OnboardingServicesGlobal>();
         let os = &self.onboarding_services;
@@ -3768,6 +3773,16 @@ impl AppVm {
         o.set_error(os.error().into());
         o.set_save_in_flight(os.save_in_flight());
         o.set_saved(os.saved());
+        // P5-FX-021: the import's restore warnings (the import VM holds them
+        // until the next submit) — one line each on the services screen.
+        o.set_import_warnings(slint::ModelRc::from(
+            oi.warnings()
+                .iter()
+                .map(|w| SharedString::from(w.as_str()))
+                .collect::<Vec<_>>()
+                .as_slice(),
+        ));
+        o.set_has_import_warnings(!oi.warnings().is_empty());
         self.sync_toast();
         self.sync_home();
         if self.router.current() == Screen::Activity {
