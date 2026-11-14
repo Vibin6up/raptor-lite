@@ -1,0 +1,38 @@
+# P5-FX-016e — rl-core: an Electrum fast restore proves old history without
+# P2P headers from genesis (P5-FX-RESTORE-R F1/F3)
+#
+# Card body globs:
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/restore_coverage.rs
+.cards/P5-FX-016e.*
+
+# Predecessor cards P5-FX-016a/016b/016c/016d/016f (same branch
+# swarm/p5-fx-restore, not yet on main) — owned-check diffs against
+# merge-base(main, HEAD), so their files count as this card's changed files
+# (carried over from .cards/P5-FX-016f.owns). Not modified by this card.
+.cards/P5-FX-016a.owns
+.cards/P5-FX-016b.owns
+.cards/P5-FX-016c.accept
+.cards/P5-FX-016c.owns
+.cards/P5-FX-016d.owns
+.cards/P5-FX-016f.owns
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/tests/header_backfill.rs
+crates/rl-spv/tests/warm_window.rs
+tools/suites/mainnet-ro.sh
+crates/rl-cli/src/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/core.rs
+crates/rl-core/src/events.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/events.rs
+crates/rl-gui/src/events.rs
+crates/rl-gui/src/shots/home.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/tests/format.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/ui_settings.rs

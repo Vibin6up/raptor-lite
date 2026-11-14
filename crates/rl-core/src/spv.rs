@@ -1375,10 +1375,10 @@ impl SpvRuntime {
                         // (birthday checkpoint / genesis); the live
                         // side's background header passes extend the
                         // store down to it while the gate keeps refusing.
-                        if self.fast_restore_armed() {
-                            if let Some(cover) = self.cover_height() {
-                                self.side.cover_from(cover);
-                            }
+                        if self.fast_restore_armed()
+                            && let Some(cover) = self.cover_height()
+                        {
+                            self.side.cover_from(cover);
                         }
                         let base = self.store_base().unwrap_or(0);
                         self.uncovered_below = Some(base);
