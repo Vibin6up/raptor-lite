@@ -779,6 +779,16 @@ pub struct SpvRuntime {
     /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
     /// in tests. `None` keeps the P2P-only scan.
     electrum: Option<ElectrumConfig>,
+    /// P5-FX-016e (RESTORE-R F1): this runtime's Electrum fast restore
+    /// was attempted once and failed — from now on the scan phase runs
+    /// the P2P fallback as 016b designed it without re-running the
+    /// exchange on every coverage-gate retry (a persistent disagreement
+    /// or outage would otherwise delay the fallback by the whole
+    /// exchange deadline each round; the live side keeps extending the
+    /// store in its background header passes, and the gate admits the
+    /// scan once the store covers the start). A fresh process starts
+    /// `false`: there the accelerator gets one more best-effort try.
+    fast_restore_failed: bool,
     /// P4F-5 decision 1: asset ids that reached a `Verified` row through
     /// the sync-side resolver during this runtime's life — the sync
     /// summary reports the count (`resolved N asset(s)`).
@@ -927,6 +937,7 @@ impl SpvRuntime {
             wallet_db: None,
             chain_dir: None,
             electrum: None,
+            fast_restore_failed: false,
             assets_resolved: 0,
             asset_resolve_last: HashMap::new(),
             asset_warned_once: BTreeSet::new(),
@@ -1125,7 +1136,29 @@ impl SpvRuntime {
                     // base sits above. The scan's coverage gate below
                     // enforces the result: an uncovered start fails this
                     // startup and the driver retries the pass.
-                    if let Some(cover) = self.cover_height() {
+                    // P5-FX-016e (RESTORE-R F1): when the Electrum fast
+                    // restore will run, the wallet only needs coverage
+                    // down to the new-wallet base — the fast restore
+                    // proves lower heights against the checkpoint roots
+                    // (PLAN §5.11), so a full-history restore must not
+                    // wait for the ~117 MB of P2P headers down to
+                    // genesis before Electrum is even asked. Once the
+                    // exchange has FAILED in this process the header
+                    // pass itself must ask for the full 016b cover
+                    // (`cover_height()`, the 016b behaviour), not keep
+                    // asking for the base: the live side consumes the
+                    // pending cover in its next header pass, so
+                    // re-asking the base there would overwrite the
+                    // gate's full-cover ask and the down-extension to
+                    // genesis would never start (the gate alone asks
+                    // AFTER its side has already run). Every other
+                    // startup keeps `cover_height()` exactly as before.
+                    let cover = if self.fast_restore_armed() && !self.fast_restore_failed {
+                        self.new_wallet_base()
+                    } else {
+                        self.cover_height()
+                    };
+                    if let Some(cover) = cover {
                         self.side.cover_from(cover);
                     }
                     self.emit_sync(SyncPhase::Headers, 0, 0);
@@ -1276,24 +1309,77 @@ impl SpvRuntime {
                         continue;
                     }
                     let start = self.scan_start();
-                    // Fable 016 (D3): the coverage gate — a scan never
-                    // starts below what the header store covers. An
-                    // uncovered start (a restore older than the store's
-                    // base) refuses to run and to persist
-                    // `scanned_height`: it surfaces `uncovered_below`
-                    // (the CLI line and the GUI pill then say
-                    // "incomplete: history below N not scanned yet")
-                    // and fails this startup — the driver retries, each
-                    // retry re-running the header pass that extends the
-                    // store down (P5-FX-016a), until the start is
-                    // covered. Nothing reports synced while it stands;
-                    // the pre-Fable-016 behaviour clamped the start up
-                    // and silently lost coins below the base. A resume
-                    // PAST the tip (scanned_height == tip: the normal
-                    // steady state) scans no blocks at all, so nothing
-                    // below it can be uncovered — the gate only bites
-                    // when the scan actually reads chain.
-                    if start <= self.tip.height && !self.side.covers(start) {
+                    // P4-A1-3 (verified Electrum fast restore): a fresh
+                    // wallet (no persisted `scanned_height`) asks an
+                    // Electrum server for every watched scripthash's
+                    // history and proves each entry against the headers
+                    // we hold (or the checkpoint roots below the store's
+                    // base, PLAN §5.11); each proven tx becomes the same
+                    // `SpvEvent::ScanTx` a P2P scan would emit, and the
+                    // resume point is the verified tip. Any unproven
+                    // item, unreachable server or tip disagreement emits
+                    // `ElectrumDisagreement` and the P2P scan below runs
+                    // as 016b designed it — nothing Electrum said is kept.
+                    // P5-FX-016e (RESTORE-R F1): the attempt runs BEFORE
+                    // the coverage gate. The gate refuses a start below
+                    // the store's base — for a fresh full-history
+                    // restore that start is genesis, and a gate-first
+                    // order forced the header pass to cover genesis
+                    // (the ~117 MB of P2P headers) before the fast
+                    // restore was even asked, although the fast restore
+                    // proves those old heights against the checkpoint
+                    // roots without them. One exchange per process: a
+                    // failed attempt sets the flag and every later retry
+                    // runs the P2P path directly (re-running the full
+                    // exchange each round would delay the fallback by
+                    // the whole deadline).
+                    let fast = if self.fast_restore_armed() && !self.fast_restore_failed {
+                        match self.electrum_fast_restore(wallet, &watch, start) {
+                            Ok(r) => Some(r),
+                            Err(e) => {
+                                self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
+                                    e.to_string(),
+                                )));
+                                self.fast_restore_failed = true;
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    // Fable 016 (D3): the coverage gate — a P2P scan
+                    // never starts below what the header store covers.
+                    // A successful fast restore skips the gate entirely:
+                    // nothing below the store's base is scanned (the
+                    // proven entries already cover it) and
+                    // `uncovered_below` stays unset. An uncovered start
+                    // (a restore older than the store's base) refuses to
+                    // run and to persist `scanned_height`: it surfaces
+                    // `uncovered_below` (the CLI line and the GUI pill
+                    // then say "incomplete: history below N not scanned
+                    // yet") and fails this startup — the driver retries
+                    // (in production the live side's background header
+                    // passes extend the store down — P5-FX-016a), until
+                    // the start is covered. Nothing reports synced while
+                    // it stands; the pre-Fable-016 behaviour clamped the
+                    // start up and silently lost coins below the base. A
+                    // resume PAST the tip (scanned_height == tip: the
+                    // normal steady state) scans no blocks at all, so
+                    // nothing below it can be uncovered — the gate only
+                    // bites when the scan actually reads chain.
+                    if fast.is_none() && start <= self.tip.height && !self.side.covers(start) {
+                        // P5-FX-016e: the P2P fallback needs the
+                        // restore's own cover. When armed, the header
+                        // pass asked the side for the new-wallet base
+                        // only, so ask for the full 016b cover now
+                        // (birthday checkpoint / genesis); the live
+                        // side's background header passes extend the
+                        // store down to it while the gate keeps refusing.
+                        if self.fast_restore_armed() {
+                            if let Some(cover) = self.cover_height() {
+                                self.side.cover_from(cover);
+                            }
+                        }
                         let base = self.store_base().unwrap_or(0);
                         self.uncovered_below = Some(base);
                         self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
@@ -1323,29 +1409,6 @@ impl SpvRuntime {
                     // tail height, so a process killed before its first
                     // pass leaves the tail set for the next session.
                     self.persist_catchup_unchecked();
-                    // P4-A1-3 (verified Electrum fast restore): a fresh
-                    // wallet (no persisted `scanned_height`) asks an
-                    // Electrum server for every watched scripthash's
-                    // history and proves each entry against the headers
-                    // we hold; each proven tx becomes the same
-                    // `SpvEvent::ScanTx` a P2P scan would emit, and the
-                    // resume point is the verified tip. Any unproven
-                    // item, unreachable server or tip disagreement emits
-                    // `ElectrumDisagreement` and the P2P scan below runs
-                    // as today — nothing Electrum said is kept.
-                    let fast = if self.electrum.is_some() && !self.has_scanned_height() {
-                        match self.electrum_fast_restore(wallet, &watch, start) {
-                            Ok(r) => Some(r),
-                            Err(e) => {
-                                self.emit(Event::Warning(CoreWarning::ElectrumDisagreement(
-                                    e.to_string(),
-                                )));
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
                     // Spec 13 growth (P3-B4-7 item 4): a delivered ScanTx
                     // never marks its payee used, so the gap window can
                     // only grow by *observing* a payment to an own
@@ -1741,6 +1804,37 @@ impl SpvRuntime {
             Some(f) if f > 1 => Some(f),
             _ => Some(0),
         }
+    }
+
+    /// P5-FX-016e (RESTORE-R F1): the base a created wallet scans from
+    /// — the same height `create_wallet` writes into `scan_from`
+    /// (`checkpoint_at_or_below(now − 1 day)`: the newest embedded
+    /// checkpoint older than a day; regtest's created wallets cover
+    /// genesis, matching their own table base). This is all the P2P
+    /// header coverage a fresh restore needs while the Electrum fast
+    /// restore runs: the fast restore proves lower heights against the
+    /// checkpoint roots (PLAN §5.11), so asking the side for headers
+    /// down to genesis for a full-history restore (`scan_from = 1`)
+    /// would force the ~117 MB download the fast restore exists to
+    /// avoid.
+    fn new_wallet_base(&self) -> Option<u64> {
+        match self.chain {
+            Chain::Mainnet => {
+                rl_spv::live::checkpoint_at_or_below(self.chain, unix_now().saturating_sub(86_400))
+                    .or(Some(rl_spv::params::MAINNET.newest_checkpoint_height))
+            }
+            Chain::Regtest => Some(0),
+        }
+    }
+
+    /// P5-FX-016e (RESTORE-R F1): whether this startup's scan takes
+    /// the verified Electrum fast path — Electrum configured, no
+    /// persisted resume point (a fresh restore). The header pass's
+    /// cover ask and the scan phase both key off this predicate; a
+    /// failed exchange sets [`Self::fast_restore_failed`] and the scan
+    /// keeps its P2P fallback for the rest of the process.
+    fn fast_restore_armed(&self) -> bool {
+        self.electrum.is_some() && !self.has_scanned_height()
     }
 
     /// The header store's base height in the runtime's chain directory
