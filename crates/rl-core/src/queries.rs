@@ -16,19 +16,19 @@
 //! PLAN §5.13. [`map_status`] is the single ledger → api mapping — the
 //! ledger's `Pending` is the api's `Unconfirmed`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
 use rl_primitives::tx::{FutureTx, RawTx, Txid};
-use rl_wallet::ledger::{Ledger, LedgerError, TxStatus as LedgerStatus};
+use rl_wallet::ledger::{FLAG_FUTURE_LOCKED, Ledger, LedgerError, TxStatus as LedgerStatus};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Address;
 use crate::api::{
-    AssetBalance, CoreError, FutureLock, HistoryQuery, ScriptView, Settings, TxDetail, TxStatus,
-    TxSummary,
+    AssetBalance, CoreError, Direction, FutureLock, HistoryQuery, ScriptView, Settings, TxDetail,
+    TxStatus, TxSummary,
 };
 use crate::core::map_store;
 use crate::send::FEE_RATE_KEY;
@@ -306,6 +306,14 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
     // The per-coin facts the oracle fetched row by row, in one scan.
     let utxo_maps = load_utxo_maps(conn)?;
 
+    // The Futures chip's keep-set (Fable 020 item 1) — one scan only when
+    // the query actually asks for it.
+    let future_txids: HashSet<Vec<u8>> = if q.futures_only {
+        future_lock_txids(conn)?
+    } else {
+        HashSet::new()
+    };
+
     let limit = q.limit.map(|l| l as usize).unwrap_or(usize::MAX);
     let mut out: Vec<TxSummary> = Vec::with_capacity(rows.len().min(limit));
     for (txid_bytes, raw, status_text, height, time) in &rows {
@@ -359,6 +367,20 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
             }
         }
 
+        let net = received as i64 - spent as i64;
+
+        // Keyset cursor (Fable 020 item 3): keep only rows strictly after the
+        // cursor in the existing order (time DESC, txid DESC). Exclusive, so a
+        // run of equal timestamps can't stall paging the way the old inclusive
+        // `to = oldest` did.
+        if let Some((c_time, c_txid)) = q.before {
+            if *time > c_time {
+                continue;
+            }
+            if *time == c_time && txid.as_bytes() >= c_txid.as_bytes() {
+                continue;
+            }
+        }
         if let Some(from) = q.from
             && *time < from
         {
@@ -369,9 +391,27 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
         {
             continue;
         }
-        if let Some(want) = &q.label
-            && label.as_deref() != Some(want.as_str())
-        {
+        // Label search (Fable 020 item 2): case-insensitive substring —
+        // typing "ali" finds a row labelled "Alice".
+        if let Some(want) = &q.label {
+            let needle = want.to_ascii_lowercase();
+            let hit = matches!(&label, Some(l) if l.to_ascii_lowercase().contains(&needle));
+            if !hit {
+                continue;
+            }
+        }
+        // Direction (Fable 020 item 1): the sign of `net_sats`, the GUI's
+        // Received/Sent rule — applied here so a tab reaches rows beyond the
+        // pages already loaded.
+        if let Some(dir) = q.direction {
+            match dir {
+                Direction::Received if net <= 0 => continue,
+                Direction::Sent if net >= 0 => continue,
+                _ => {}
+            }
+        }
+        // Futures chip (Fable 020 item 1): keep only future-lock txids.
+        if q.futures_only && !future_txids.contains(txid_bytes) {
             continue;
         }
         let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
@@ -389,7 +429,7 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
             height: height.map(|h| h as u32),
             timestamp: *time,
             status: map_status(status),
-            net_sats: received as i64 - spent as i64,
+            net_sats: net,
             label,
         });
         if out.len() >= limit {
@@ -426,6 +466,15 @@ pub(crate) fn history_oracle(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
 
+    // The Futures chip's keep-set (Fable 020 item 1) — one scan only when
+    // the query actually asks for it (mirrors the batched path so the
+    // comparison stays a valid cross-check of every filter).
+    let future_txids: HashSet<Vec<u8>> = if q.futures_only {
+        future_lock_txids(conn)?
+    } else {
+        HashSet::new()
+    };
+
     let limit = q.limit.map(|l| l as usize).unwrap_or(usize::MAX);
     let mut out: Vec<TxSummary> = Vec::with_capacity(rows.len().min(limit));
     for (txid_bytes, raw, _status_text, height, time) in &rows {
@@ -441,6 +490,20 @@ pub(crate) fn history_oracle(
             .and_then(|t| first_labeled_output(t, &rt.params, &labels));
         let assets = asset_ids(conn, txid_bytes, raw_tx.as_ref())?;
 
+        let net = received as i64 - spent as i64;
+
+        // Keyset cursor (Fable 020 item 3): keep only rows strictly after the
+        // cursor in the existing order (time DESC, txid DESC). Exclusive, so a
+        // run of equal timestamps can't stall paging the way the old inclusive
+        // `to = oldest` did.
+        if let Some((c_time, c_txid)) = q.before {
+            if *time > c_time {
+                continue;
+            }
+            if *time == c_time && txid.as_bytes() >= c_txid.as_bytes() {
+                continue;
+            }
+        }
         if let Some(from) = q.from
             && *time < from
         {
@@ -451,9 +514,27 @@ pub(crate) fn history_oracle(
         {
             continue;
         }
-        if let Some(want) = &q.label
-            && label.as_deref() != Some(want.as_str())
-        {
+        // Label search (Fable 020 item 2): case-insensitive substring —
+        // typing "ali" finds a row labelled "Alice".
+        if let Some(want) = &q.label {
+            let needle = want.to_ascii_lowercase();
+            let hit = matches!(&label, Some(l) if l.to_ascii_lowercase().contains(&needle));
+            if !hit {
+                continue;
+            }
+        }
+        // Direction (Fable 020 item 1): the sign of `net_sats`, the GUI's
+        // Received/Sent rule — applied here so a tab reaches rows beyond the
+        // pages already loaded.
+        if let Some(dir) = q.direction {
+            match dir {
+                Direction::Received if net <= 0 => continue,
+                Direction::Sent if net >= 0 => continue,
+                _ => {}
+            }
+        }
+        // Futures chip (Fable 020 item 1): keep only future-lock txids.
+        if q.futures_only && !future_txids.contains(txid_bytes) {
             continue;
         }
         let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
@@ -471,7 +552,7 @@ pub(crate) fn history_oracle(
             height: height.map(|h| h as u32),
             timestamp: *time,
             status: map_status(status),
-            net_sats: received as i64 - spent as i64,
+            net_sats: net,
             label,
         });
         if out.len() >= limit {
@@ -528,6 +609,23 @@ fn load_utxo_maps(conn: &Connection) -> Result<UtxoMaps, CoreError> {
         }
     }
     Ok(maps)
+}
+
+/// The txids the Futures chip keeps (Fable 020 item 1): a txid with an
+/// unspent future-locked utxo — the SAME rule [`futures`] applies, read
+/// straight off the `utxos` column (`flags & FLAG_FUTURE_LOCKED`,
+/// `spent_by_txid IS NULL`) so `history` need not re-open the ledger.
+fn future_lock_txids(conn: &Connection) -> Result<HashSet<Vec<u8>>, CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT txid FROM utxos \
+             WHERE (flags & ?1) != 0 AND spent_by_txid IS NULL",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![FLAG_FUTURE_LOCKED], |r| r.get::<_, Vec<u8>>(0))
+        .map_err(db_err)?;
+    Ok(rows.collect::<Result<HashSet<_>, _>>().map_err(db_err)?)
 }
 
 // ---------------------------------------------------------------------------
