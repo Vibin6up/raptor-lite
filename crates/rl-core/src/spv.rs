@@ -4622,11 +4622,19 @@ pub fn spv_assets_resolved() -> Result<u32, CoreError> {
 }
 
 /// P4F-5 decision 2: resolve ONE asset id now (the `asset resolve`
-/// command; Electrum may be off). Runs the ladder's Electrum rung once
-/// against the configured servers — held headers and the chain's
-/// checkpoint anchor when the chain store exists, the height derived
-/// from the tx itself — and caches the result in the wallet database.
-/// No vault needed; a failure is an error the CLI prints, never a crash.
+/// command; the GUI's "Verify this asset" sheet, P5-FX-024b). Runs the
+/// ladder's Electrum rung once against the configured servers — held
+/// headers and the chain's checkpoint anchor when the chain store
+/// exists, the height derived from the tx itself — and caches the
+/// result in the wallet database. No vault needed; a failure is an
+/// error the caller shows, never a crash.
+///
+/// P5-FX-024b (Fable 024 item 2, PLAN §6.8): this is the one resolve the
+/// USER asked for, so the Electrum fast path being OFF (the default) no
+/// longer refuses it — the explicit request is the consent for the
+/// contact; nothing resolves assets automatically. Only a MISSING server
+/// list refuses, as the typed [`CoreError::NoElectrumServers]`. A
+/// `Verified` cached row answers without touching the network at all.
 ///
 /// A chain store that does not exist yet (an unsynced wallet) cannot
 /// prove, so the ladder falls through to a `raw` row: the id is cached
@@ -4634,10 +4642,8 @@ pub fn spv_assets_resolved() -> Result<u32, CoreError> {
 /// place) verifies it for real.
 pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta, CoreError> {
     let (servers, socks5, db_path, chain_dir, chain) = crate::core::with_runtime(|rt| {
-        if !rt.cfg.electrum_enabled || rt.cfg.electrum_servers.is_empty() {
-            return Err(CoreError::Other(
-                "electrum is off or has no servers: turn it on (`sync --electrum`)".to_string(),
-            ));
+        if rt.cfg.electrum_servers.is_empty() {
+            return Err(CoreError::NoElectrumServers);
         }
         let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
         Ok((
@@ -4652,6 +4658,15 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
         Ok(d) => d,
         Err(e) => return Err(CoreError::Io(format!("wallet db open: {e}"))),
     };
+    // P5-FX-024b: a `Verified` cached row answers before ANY network work
+    // (a repeat "Verify" press opens no socket) — the ladder's rung 1
+    // does the same check, but the per-server connect below would
+    // happen first.
+    if let Ok(Some(row)) = crate::asset_meta::cache_get(db.conn(), asset_id)
+        && row.source == crate::asset_meta::MetaSource::Verified
+    {
+        return Ok(row);
+    }
     // The checkpoint anchor is a pure function of the chain (the store
     // is not needed); held headers exist only when the store does —
     // without them rung 2 cannot prove and the ladder falls through to

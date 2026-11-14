@@ -75,6 +75,24 @@ export global AssetDetail {
     callback preview-not-now;
     // The "off" state's settings link (navigates to Settings).
     callback preview-open-settings;
+
+    // ── "Verify this asset" (P5-FX-024b, Fable 024 item 2) ────────────────
+    // The sheet's state word (VM-side — src/vm/assets.rs): "" (hidden),
+    // "open" (the consent text), "running" (the resolve is in flight) or
+    // "failed" (the error text below).
+    in property<string> verify-state: "";
+    // The server that will be asked (the FIRST configured one; "" = none
+    // configured — the sheet says so and Verify is disabled).
+    in property<string> verify-server: "";
+    // The failed state's text.
+    in property<string> verify-error: "";
+    // The sheet's callbacks (src/vm/assets.rs, wire_asset_preview):
+    // "Verify this asset" opens it (asking the door for the servers);
+    // "Verify" runs the one user-requested resolve; "Cancel" closes
+    // without a call.
+    callback verify-opened;
+    callback verify-run;
+    callback verify-cancel;
 }
 
 // The screen root (app.slint imports it; the AppVm owns the VM): the
@@ -197,6 +215,17 @@ export component AssetDetailScreen inherits Rectangle {
                 wrap: word-wrap;
                 accessible-role: AccessibleRole.content-info;
                 accessible-label: "Sending disabled";
+            }
+
+            // "Verify this asset" (P5-FX-024b, Fable 024 item 2): shown for
+            // an unverified asset (the warning above) and hidden while the
+            // sheet is up — the sheet's own buttons take over.
+            if AssetDetail.has-asset && !AssetDetail.send-enabled && AssetDetail.verify-state == "":
+            verify-b := KitButton {
+                text: "Verify this asset";
+                clicked => {
+                    AssetDetail.verify-opened();
+                }
             }
 
             // The IPFS preview (P5-A4-2, Fable 042): below the details, the
@@ -351,6 +380,100 @@ export component AssetDetailScreen inherits Rectangle {
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.content-info;
                         accessible-label: "Preview error";
+                    }
+                }
+            }
+
+            // The "Verify this asset" sheet (P5-FX-024b, Fable 024 item 2):
+            // the ONE resolve the user asked for, run against the
+            // configured Electrum server even with the fast path off — the
+            // explicit request is the consent (PLAN §6.8). An in-screen
+            // panel (the send-review.slint pattern — a PopupWindow would be
+            // invisible in every shot). The copy is VM-side; the screen
+            // binds only.
+            if AssetDetail.has-asset && AssetDetail.verify-state != "":
+            verify-card := Rectangle {
+                // P5-V-F3 F9: inside the column padding (as preview-off-card).
+                width: parent.width - 2 * Theme.s4;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
+
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: Theme.s2;
+
+                    verify-title-t := Text {
+                        text: "Verify this asset";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Verify sheet title";
+                    }
+
+                    if AssetDetail.verify-state == "open":
+                    verify-body-t := Text {
+                        // The sheet names the server it will ask and says
+                        // what the server learns (the consent text, PLAN
+                        // §6.8); with no server configured it says so and
+                        // Verify stays disabled below.
+                        text: AssetDetail.verify-server != ""
+                            ? "Ask " + AssetDetail.verify-server
+                              + " for this asset's metadata? The server learns you are interested in this asset."
+                            : "No Electrum server is configured. Add one in Settings first.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Verify consent";
+                    }
+
+                    if AssetDetail.verify-state == "running":
+                    verify-running-t := Text {
+                        text: "Asking "
+                            + (AssetDetail.verify-server != "" ? AssetDetail.verify-server : "the server")
+                            + "…";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Verifying";
+                    }
+
+                    if AssetDetail.verify-state == "failed":
+                    verify-failed-t := Text {
+                        text: AssetDetail.verify-error;
+                        color: Theme.warning;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Verify failed";
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+
+                        verify-run-b := KitButton {
+                            text: "Verify";
+                            // Only from the open sheet (a result is never
+                            // re-run twice) and only with a server to ask.
+                            disabled: AssetDetail.verify-state != "open"
+                                || AssetDetail.verify-server == "";
+                            clicked => {
+                                AssetDetail.verify-run();
+                            }
+                        }
+
+                        verify-cancel-b := KitButton {
+                            // P5-V-F3 F3: the dismiss is the secondary action.
+                            secondary: true;
+                            text: "Cancel";
+                            // A resolve in flight cannot be cancelled (the
+                            // door has no cancel) — it lands and applies.
+                            disabled: AssetDetail.verify-state == "running";
+                            clicked => {
+                                AssetDetail.verify-cancel();
+                            }
+                        }
                     }
                 }
             }
