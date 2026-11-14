@@ -506,6 +506,37 @@ fn assert_label_fits(app: &Rc<rl_gui::App>, window_w: f32) {
         "label value left edge {:.1} clipped inside the window padding",
         p.x
     );
+    // P5-FX-STY-R F1 (style call B5): the value sits BESIDE its caption too —
+    // its left edge is one row spacing (Theme.s3) right of the caption's
+    // right edge (±1 px), not merely in bounds. Before the fix both Texts
+    // took half the row each and the value rendered at the row's centre.
+    let caption = ElementHandle::find_by_accessible_label(app.as_ref(), "Label caption")
+        .next()
+        .unwrap_or_else(|| panic!("the label caption element at {window_w}"));
+    let cp = caption.absolute_position();
+    let cs = caption.size();
+    let caption_right = cp.x + cs.width;
+    let gap = p.x - caption_right;
+    let spacing = app.global::<rl_gui::Theme>().get_s3();
+    let value_left = p.x;
+    // P5-FX-STY-R F1 (style call B5): the value must NOT sit at the row's
+    // centre — its left edge stays in the window's left half (before the fix
+    // it rendered at x≈510 at 1024 and x≈246 at 480, one row spacing right of
+    // the row's mid-point). The gap check below alone cannot catch the old
+    // equal-halves layout: two halves separated by the row spacing also give
+    // a gap of exactly Theme.s3, so both assertions are needed.
+    assert!(
+        value_left < window_w / 2.0,
+        "label value left edge {value_left:.1} sits past the window's mid-point \
+         ({:.1} at {window_w}) — the value renders at the row's centre",
+        window_w / 2.0
+    );
+    assert!(
+        (gap - spacing).abs() <= 1.0,
+        "value left edge {value_left:.1} is {gap:.1} px right of the caption's right \
+         edge ({caption_right:.1}), want one row spacing (Theme.s3 = {spacing:.0} px) \
+         ± 1 at {window_w}"
+    );
 }
 
 #[test]

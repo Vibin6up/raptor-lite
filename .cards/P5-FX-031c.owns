@@ -1,0 +1,40 @@
+# P5-FX-031c Owns (STY-R F1 fix card riding 031b's unmerged commit on
+# swarm/p5-fx-style — the owned-check diffs the WHOLE branch vs the merge
+# base with main, so this is 031b's union + this card's files; P5-A4-F2 /
+# P5-FX-010 precedent).
+#
+# This card's own files (the label row only + its geometry tests + the
+# activity shot fixture titles):
+crates/rl-gui/src/shots/activity.rs
+# (tx-detail.slint and ui_tx_detail.rs are listed once below — this card
+# edits only the read-only label row and the label_value_fits_at_* tests.)
+#
+# 031b's files (on this branch below main):
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/ui_activity.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/ui_tx_detail.rs
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/tests/ui_onboarding_create.rs
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/tests/ui_receive.rs
+docs/slint-cookbook.md
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-gui/tests/ui_address_book.rs
+#
+# The earlier card's own .owns (part of the branch diff vs main):
+.cards/P5-FX-031b.owns
+#
+# This card's own:
+.cards/P5-FX-031c.owns

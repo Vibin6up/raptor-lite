@@ -229,19 +229,33 @@ export component TxDetailScreen inherits Rectangle {
                 label-row := HorizontalLayout {
                     spacing: Theme.s3;
 
-                    Text {
+                    label-caption-t := Text {
                         text: "Label";
                         color: Theme.muted;
                         font-size: Theme.t-caption;
+                        // Shrink-wrapped (the pair's packing is explained on
+                        // the value below).
+                        horizontal-stretch: 0;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Label caption";
                     }
 
-                    // Fable 031 (B5): the value sits beside its caption
-                    // (before: a stretch spacer pushed it to the row's right
-                    // edge, a whole screen-width jump away from "Label").
+                    // Fable 031 (B5), fixed P5-FX-031c: the pair packs from the
+                    // left. In Slint 1.18 the Text's default `horizontal-stretch`
+                    // is 0 (items/text.rs: "relies on text and image items
+                    // keeping the default stretch of 0"), and a box layout with
+                    // no stretch at all distributes the free space EVENLY — so
+                    // with two plain Texts each took half the row and the value
+                    // rendered at the row's centre. The value therefore claims
+                    // the remainder explicitly (stretch 1; the caption stays
+                    // shrink-wrapped at stretch 0) and its text sits one row
+                    // spacing right of "Label". (Before B5, a stretch spacer
+                    // pushed the value to the row's right edge instead.)
                     label-t := Text {
                         text: TxDetail.label;
                         color: Theme.text;
                         font-size: Theme.t-body;
+                        horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
                         accessible-label: "Transaction label";
                     }
