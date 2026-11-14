@@ -3133,20 +3133,39 @@ impl AppVm {
         self.sync_address_book();
     }
 
-    /// A row's Delete: issue the write that removes it (busy flag until it
-    /// lands; a failed write keeps the row — one toast). A negative index
-    /// maps past the end and removes nothing (P5-B2-F1 F5).
+    /// A row's Delete: ask for confirmation first (P5-FX-025) — the write
+    /// issues only when the question is accepted (the busy flag then holds
+    /// until it lands; a failed write keeps the row — one toast). A
+    /// negative index maps past the end and removes nothing (P5-B2-F1 F5).
     pub fn on_book_delete(&mut self, i: i32) {
         self.note_activity();
-        let Some(write) = self
+        if !self
             .address_book
-            .delete_at(usize::try_from(i).unwrap_or(usize::MAX))
-        else {
+            .request_delete(usize::try_from(i).unwrap_or(usize::MAX))
+        {
             return; // out of range: nothing to delete
+        }
+        self.sync_address_book();
+    }
+
+    /// The confirmation's primary button (Delete / Replace): accept the
+    /// pending question — the write issues now (busy until it lands).
+    pub fn on_book_confirm_accept(&mut self) {
+        self.note_activity();
+        let Some(write) = self.address_book.accept_confirm() else {
+            return; // no question open: nothing to accept
         };
         self.address_book.begin_write();
         self.sync_address_book();
         self.issue_book_write(write);
+    }
+
+    /// The confirmation's Cancel: drop the question (nothing is written;
+    /// the form stays as it was).
+    pub fn on_book_confirm_decline(&mut self) {
+        self.note_activity();
+        self.address_book.reject_confirm();
+        self.sync_address_book();
     }
 
     /// The send screen was entered (P5-B2-F3): if a book contact was
@@ -3831,12 +3850,11 @@ impl AppVm {
     }
 
     /// Write the `Activity` global from the activity VM (P5-B1-2): the rows
-    /// model, the filter/search mirrors, the load-more guard and the
-    /// first-sight note (PLAN §7.1).
+    /// model, the filter/search mirrors, the load-more guard and the legend
+    /// (PLAN §7.1).
     fn sync_activity(&mut self) {
         let now = home::unix_now();
-        let note = self.activity.take_note(now);
-        activity::sync_to_global(&self.app, &self.activity, now, note);
+        activity::sync_to_global(&self.app, &self.activity, now);
     }
 
     /// Write the `TxDetail` global from the tx detail VM (P5-B1-3): the badge
@@ -4319,6 +4337,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<AddressBookGlobal>()
         .on_cancel_clicked(move || {
             with_vm(&v, |vm| vm.on_book_cancel());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_confirm_accepted(move || {
+            with_vm(&v, |vm| vm.on_book_confirm_accept());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_confirm_declined(move || {
+            with_vm(&v, |vm| vm.on_book_confirm_decline());
         });
     let v = vm.clone();
     app.global::<AddressBookGlobal>().on_edit_clicked(move |i| {

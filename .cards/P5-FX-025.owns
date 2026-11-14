@@ -1,0 +1,23 @@
+# P5-FX-025 — rl-gui + rl-core: the Final legend, dead note code, address-book edits, stricter URIs (Fable 025 1/4/5)
+# vm/mod.rs is touched for the mechanical consequence of the card body: the
+# `take_note` call site (sync_activity) and the address-book confirm wiring
+# (on_book_* + wire). src/bin/gui_bench.rs is the same mechanical
+# consequence for the Activity `sync_to_global` signature (the note arg is
+# gone). tests/uri.rs, tests/ui_address_book.rs and tests/ui_activity.rs
+# are the tests next to each (re-targeted per the card).
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/address_book.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/bin/gui_bench.rs
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/tests/uri.rs
+crates/rl-gui/tests/ui_address_book.rs
+crates/rl-gui/tests/ui_activity.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/api_gui.rs
+.cards/P5-FX-025.*
+RETRY-NOTES-p5-fx-polish.md

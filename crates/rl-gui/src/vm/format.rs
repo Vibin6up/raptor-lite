@@ -196,13 +196,6 @@ fn month_name(m: u32) -> &'static str {
     ][(m - 1) as usize]
 }
 
-/// The one-line first-sight explanation for an Instant-locked row (PLAN §7.1:
-/// every RTM-specific concept gets a one-line explanation on first sight).
-pub const INSTANT_NOTE: &str = "Instant — locked by InstantSend: nearly immediate; only a large-scale attack could reverse it.";
-
-/// The one-line first-sight explanation for a Final (ChainLocked) row.
-pub const FINAL_NOTE: &str = "Final — ChainLocked: fully irreversible.";
-
 /// One trigger's remaining seconds clamped at zero (`0` = already elapsed but
 /// not flagged spendable yet — a tip lag, not a negative countdown).
 fn clamp_zero(n: i64) -> i64 {

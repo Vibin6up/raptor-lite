@@ -54,6 +54,30 @@ pub struct BookWrite {
     pub label: Option<String>,
 }
 
+/// What the confirmation card is asking about (P5-FX-025): a silent
+/// overwrite and an instant delete are refused — the write issues only when
+/// the user accepts the question.
+#[derive(Clone, Debug)]
+enum PendingConfirm {
+    /// Delete row `index` (the label is captured for the question).
+    Delete {
+        /// The row to delete (book order).
+        index: usize,
+        /// The row's current name (the question names it).
+        label: String,
+    },
+    /// Re-save an address that already has a name: replace `existing`
+    /// with `name`.
+    Replace {
+        /// The address (already in the book).
+        address: Address,
+        /// The name the address is already saved as.
+        existing: String,
+        /// The new name (validated by the form).
+        name: String,
+    },
+}
+
 /// The address book screen VM: the rows (book order), the add/edit form
 /// (name + address + their validation lines) and the in-flight flag for a
 /// `set_label` write.
@@ -86,6 +110,9 @@ pub struct AddressBookVm {
     /// Close the form when the pending write lands (confirm opens it;
     /// delete does not).
     close_form_on_write: bool,
+    /// The question the confirmation card shows (`None` = closed): a
+    /// delete, or a replace of an already-saved name (P5-FX-025).
+    pending_confirm: Option<PendingConfirm>,
 }
 
 impl Default for AddressBookVm {
@@ -103,6 +130,7 @@ impl Default for AddressBookVm {
             in_flight: false,
             pending_write: None,
             close_form_on_write: false,
+            pending_confirm: None,
         }
     }
 }
@@ -189,12 +217,14 @@ impl AddressBookVm {
     }
 
     /// The name field's text (live — the error clears as soon as a name
-    /// exists).
+    /// exists; a non-empty name that fails the check shows its error line
+    /// immediately, P5-FX-025).
     pub fn set_form_name(&mut self, t: impl Into<String>) {
         self.form_name = t.into();
-        if !self.form_name.trim().is_empty() {
-            self.form_name_error.clear();
+        if self.form_name.trim().is_empty() {
+            return; // the error (if any) stays until a name exists
         }
+        self.form_name_error = name_error(&self.form_name).unwrap_or_default();
     }
 
     /// The address field's text (live — validated against the wallet
@@ -272,16 +302,21 @@ impl AddressBookVm {
     }
 
     /// The confirm (Save): validates name + address and returns the write to
-    /// issue — or `None` (the error line(s) are set; the form stays open).
+    /// issue — or `None`. `None` means either an error line(s) is set (the
+    /// form stays open) or a confirmation question opened (P5-FX-025: an
+    /// add whose address is already saved asks "…already saved as
+    /// `<name>`. Replace it?" before the write issues).
     pub fn confirm_form(&mut self) -> Option<BookWrite> {
         if !self.form_open {
             return None;
         }
-        let name = self.form_name.trim().to_string();
-        if name.is_empty() {
-            self.form_name_error = "Name is required".to_string();
+        // The name check (mirrors Core's `set_label`, P5-FX-025): 1–64
+        // visible characters, no control characters.
+        if let Some(e) = name_error(&self.form_name) {
+            self.form_name_error = e;
             return None;
         }
+        let name = self.form_name.trim().to_string();
         let address = match self.form_index {
             // Edit: the address is the row's own (the field is fixed — it
             // parsed when the book loaded).
@@ -300,6 +335,19 @@ impl AddressBookVm {
                 }
             },
         };
+        // Add mode: an address that already has a name is an OVERWRITE —
+        // ask first (P5-FX-025); the write issues only on accept_confirm.
+        // (Edit mode renames the row's own address: nothing is overwritten.)
+        if self.form_index.is_none()
+            && let Some((_, existing)) = self.entries.iter().find(|(a, _)| *a == address)
+        {
+            self.pending_confirm = Some(PendingConfirm::Replace {
+                address,
+                existing: existing.clone(),
+                name,
+            });
+            return None;
+        }
         self.pending_write = Some(BookWrite {
             address,
             label: Some(name),
@@ -308,16 +356,88 @@ impl AddressBookVm {
         self.pending_write.clone()
     }
 
-    /// A row's delete pressed: the write that removes it (out of range is a
-    /// no-op).
-    pub fn delete_at(&mut self, i: usize) -> Option<BookWrite> {
-        let (a, _) = self.entries.get(i)?;
-        self.pending_write = Some(BookWrite {
-            address: a.clone(),
-            label: None,
+    /// A row's delete pressed: ask for confirmation first (P5-FX-025 —
+    /// the old silent instant delete is gone). `true` = the question
+    /// opened; `false` = out of range (a no-op, like the other row
+    /// actions).
+    pub fn request_delete(&mut self, i: usize) -> bool {
+        let Some((_, l)) = self.entries.get(i) else {
+            return false;
+        };
+        self.pending_confirm = Some(PendingConfirm::Delete {
+            index: i,
+            label: l.clone(),
         });
         self.close_form_on_write = false;
-        self.pending_write.clone()
+        true
+    }
+
+    // ---- the confirmation card (P5-FX-025) ----
+
+    /// A confirmation question is open.
+    #[must_use]
+    pub fn confirm_open(&self) -> bool {
+        self.pending_confirm.is_some()
+    }
+
+    /// The question the confirmation card shows ("" = closed).
+    #[must_use]
+    pub fn confirm_question(&self) -> String {
+        match &self.pending_confirm {
+            // The deleted label also leaves every history row that used
+            // it (labels resolve through the book — say so up front).
+            Some(PendingConfirm::Delete { label, .. }) => {
+                format!("Delete {label}? The name will also disappear from history rows.")
+            }
+            // The card's verbatim wording.
+            Some(PendingConfirm::Replace { existing, .. }) => {
+                format!("This address is already saved as {existing}. Replace it?")
+            }
+            None => String::new(),
+        }
+    }
+
+    /// The confirmation card's primary-button verb ("Delete" / "Replace").
+    #[must_use]
+    pub fn confirm_action(&self) -> &'static str {
+        match &self.pending_confirm {
+            Some(PendingConfirm::Delete { .. }) => "Delete",
+            Some(PendingConfirm::Replace { .. }) => "Replace",
+            None => "",
+        }
+    }
+
+    /// The user accepted: resolve the pending question into the write to
+    /// issue (`None` = no question was open). The write is also armed as
+    /// the pending one, so when it lands `apply_write_result` applies the
+    /// book update (the same arm as the form's Save path).
+    pub fn accept_confirm(&mut self) -> Option<BookWrite> {
+        let pending = self.pending_confirm.take()?;
+        let write = match pending {
+            PendingConfirm::Delete { index, .. } => {
+                let (a, _) = self.entries.get(index)?;
+                self.close_form_on_write = false;
+                BookWrite {
+                    address: a.clone(),
+                    label: None,
+                }
+            }
+            PendingConfirm::Replace { address, name, .. } => {
+                self.close_form_on_write = true;
+                BookWrite {
+                    address,
+                    label: Some(name),
+                }
+            }
+        };
+        self.pending_write = Some(write.clone());
+        Some(write)
+    }
+
+    /// The user declined: drop the question (nothing is written; the form
+    /// stays as it was).
+    pub fn reject_confirm(&mut self) {
+        self.pending_confirm = None;
     }
 
     // ---- write results ----
@@ -365,7 +485,7 @@ impl AddressBookVm {
 }
 
 /// Write the `AddressBook` global from the VM (Slint thread): the rows
-/// model, the form mirrors and the busy flag.
+/// model, the form mirrors, the confirmation card and the busy flag.
 pub fn sync_to_global(app: &App, vm: &AddressBookVm) {
     let g = app.global::<AddressBookGlobal>();
     let items: Vec<BookEntry> = vm
@@ -385,7 +505,27 @@ pub fn sync_to_global(app: &App, vm: &AddressBookVm) {
     g.set_form_name_error(SharedString::from(vm.form_name_error()));
     g.set_form_address_error(SharedString::from(vm.form_address_error()));
     g.set_form_address_fixed(vm.form_address_fixed());
+    g.set_confirm_open(vm.confirm_open());
+    g.set_confirm_question(SharedString::from(vm.confirm_question()));
+    g.set_confirm_action(SharedString::from(vm.confirm_action()));
     g.set_busy(vm.in_flight());
+}
+
+/// The name check mirrored from Core's `set_label` (P5-FX-025): 1–64
+/// visible characters, no control characters. `None` = valid; `Some` = the
+/// error line to show. Core stays the authority — this keeps the form's
+/// live validation and its Save errors worded like Core's typed error.
+fn name_error(name: &str) -> Option<String> {
+    let t = name.trim();
+    if t.is_empty() {
+        Some("Name is required".to_string())
+    } else if t.chars().count() > 64 {
+        Some("Names are at most 64 characters".to_string())
+    } else if t.chars().any(char::is_control) {
+        Some("Names must not contain control characters".to_string())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -506,17 +646,48 @@ mod tests {
     }
 
     #[test]
-    fn delete_removes_the_row_and_keeps_order() {
+    fn delete_asks_and_removes_the_row_on_accept() {
         let mut vm = AddressBookVm::new();
         let book = sample_book();
         vm.apply_book(book.clone());
-        let write = vm.delete_at(0).expect("the row exists");
+        // A delete press asks first (P5-FX-025) — no write before the
+        // answer.
+        assert!(vm.request_delete(0), "the row exists");
+        assert!(!vm.in_flight(), "no write before the answer");
+        assert!(vm.confirm_open());
+        assert_eq!(
+            vm.confirm_question(),
+            format!(
+                "Delete {}? The name will also disappear from history rows.",
+                book[0].1
+            ),
+            "the question names the contact"
+        );
+        assert_eq!(vm.confirm_action(), "Delete");
+        // Accept: the delete write is ready and lands.
+        let write = vm.accept_confirm().expect("the delete write is ready");
+        assert_eq!(write.address, book[0].0.clone());
         assert_eq!(write.label, None);
         vm.begin_write();
         vm.apply_write_result(Ok(()));
         assert_eq!(vm.entries().len(), 1);
         assert_eq!(vm.entries()[0].label, book[1].1.clone());
-        assert!(vm.delete_at(7).is_none(), "out of range: no write");
+        // Out of range: no question, nothing happens.
+        assert!(!vm.request_delete(7), "out of range: a no-op");
+        assert!(!vm.confirm_open());
+    }
+
+    #[test]
+    fn a_rejected_delete_writes_nothing() {
+        let mut vm = AddressBookVm::new();
+        let book = sample_book();
+        vm.apply_book(book.clone());
+        assert!(vm.request_delete(0));
+        vm.reject_confirm();
+        assert!(!vm.confirm_open());
+        assert!(!vm.in_flight(), "a rejected delete writes nothing");
+        assert_eq!(vm.entries().len(), 2, "the row stays");
+        assert!(vm.accept_confirm().is_none(), "nothing pending to accept");
     }
 
     #[test]
@@ -540,26 +711,88 @@ mod tests {
     }
 
     #[test]
-    fn an_upsert_relabels_an_existing_row_in_place() {
+    fn an_upsert_asks_and_relabels_an_existing_row_in_place() {
         let mut vm = AddressBookVm::new();
         let book = sample_book();
         vm.apply_book(book.clone());
-        // Re-label Alice's address under a new name (upsert semantics).
-        let i = book
-            .iter()
-            .position(|(_, l)| l == "Alice")
-            .expect("Alice is in the sample book");
+        // Re-label Alice's address under a new name: the address is already
+        // saved, so Save asks instead of writing silently (P5-FX-025)…
         vm.begin_add();
         vm.set_form_name("Alice 2");
         let good = addr(0).display(&Params::MAINNET);
         vm.set_form_address(&good);
-        let _ = vm.confirm_form().expect("the write is ready");
+        assert!(vm.confirm_form().is_none(), "the overwrite asks first");
+        assert!(vm.confirm_open());
+        assert_eq!(
+            vm.confirm_question(),
+            "This address is already saved as Alice. Replace it?"
+        );
+        assert_eq!(vm.confirm_action(), "Replace");
+        // …accept resolves the replace write…
+        let write = vm.accept_confirm().expect("the replace write is ready");
+        assert_eq!(write.address, addr(0));
+        assert_eq!(write.label.as_deref(), Some("Alice 2"));
         vm.begin_write();
         vm.apply_write_result(Ok(()));
         let entries = vm.entries();
         assert_eq!(entries.len(), 2, "the upsert does not duplicate");
+        let i = entries
+            .iter()
+            .position(|e| e.address == good)
+            .expect("the row keeps its position");
         assert_eq!(entries[i].label, "Alice 2");
         assert_eq!(entries[1 - i].label, "Bob");
+    }
+
+    #[test]
+    fn a_rejected_replace_writes_nothing() {
+        let mut vm = AddressBookVm::new();
+        let book = sample_book();
+        vm.apply_book(book.clone());
+        vm.begin_add();
+        vm.set_form_name("Alice 2");
+        vm.set_form_address(addr(0).display(&Params::MAINNET));
+        assert!(vm.confirm_form().is_none(), "the overwrite asks first");
+        assert!(vm.confirm_open());
+        vm.reject_confirm();
+        assert!(!vm.confirm_open());
+        assert!(!vm.in_flight(), "a rejected replace writes nothing");
+        let labels: Vec<String> = vm.entries().into_iter().map(|e| e.label).collect();
+        assert_eq!(
+            labels,
+            book.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>(),
+            "the book is untouched"
+        );
+        assert!(vm.form_open(), "the form stays open for a retry");
+    }
+
+    #[test]
+    fn names_allow_64_visible_chars_without_control_chars() {
+        let mut vm = AddressBookVm::new();
+        vm.begin_add();
+        // A control character: flagged live…
+        vm.set_form_name("Al\u{1}ice");
+        assert_eq!(
+            vm.form_name_error(),
+            "Names must not contain control characters"
+        );
+        // …and refused at Save (no write issues).
+        vm.set_form_address(addr(2).display(&Params::MAINNET));
+        assert!(vm.confirm_form().is_none(), "the bad name blocks the write");
+        assert_eq!(
+            vm.form_name_error(),
+            "Names must not contain control characters"
+        );
+        // 65 characters: too long (live)…
+        vm.set_form_name("a".repeat(65));
+        assert_eq!(vm.form_name_error(), "Names are at most 64 characters");
+        // …64 characters is valid and the write is ready.
+        vm.set_form_name("a".repeat(64));
+        assert_eq!(vm.form_name_error(), "");
+        assert!(vm.confirm_form().is_some(), "the 64-char name writes");
+        vm.begin_write();
+        vm.apply_write_result(Ok(()));
+        assert!(!vm.form_open());
     }
 
     #[test]

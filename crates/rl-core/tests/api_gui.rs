@@ -248,6 +248,52 @@ async fn label_api_without_wallet_is_typed_or_empty() {
     core.shutdown().await;
 }
 
+/// P5-FX-025: names are 1–64 visible characters with no control
+/// characters — Core refuses violations with the typed `BadLabel` error
+/// and the book stays untouched by a refused write.
+#[tokio::test]
+async fn set_label_refuses_control_chars_and_long_names() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("labelval").await;
+    let addr = core.receive_address(None).await;
+
+    // A control character is refused…
+    match core
+        .set_label(addr.clone(), Some("Al\u{1}ice".to_string()))
+        .await
+    {
+        Err(rl_core::api::CoreError::BadLabel(reason)) => {
+            assert!(reason.contains("control"), "{reason}")
+        }
+        other => panic!("expected BadLabel, got {other:?}"),
+    }
+    // …so is a 65-character name…
+    match core.set_label(addr.clone(), Some("a".repeat(65))).await {
+        Err(rl_core::api::CoreError::BadLabel(reason)) => {
+            assert!(reason.contains("longer"), "{reason}")
+        }
+        other => panic!("expected BadLabel, got {other:?}"),
+    }
+    // …and a whitespace-only name (empty after trimming).
+    match core.set_label(addr.clone(), Some("   ".into())).await {
+        Err(rl_core::api::CoreError::BadLabel(reason)) => {
+            assert!(reason.contains("empty"), "{reason}")
+        }
+        other => panic!("expected BadLabel, got {other:?}"),
+    }
+    // The refusals wrote nothing.
+    assert!(core.address_book().await.is_empty());
+
+    // 64 characters is accepted (the limit is inclusive)…
+    core.set_label(addr.clone(), Some("a".repeat(64)))
+        .await
+        .unwrap_or_else(|e| panic!("64-char name: {e}"));
+    let book = core.address_book().await;
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!(book[0].1, "a".repeat(64));
+    core.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------
 // decision 3 — the BIP39 word check
 

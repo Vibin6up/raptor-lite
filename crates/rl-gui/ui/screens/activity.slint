@@ -43,8 +43,9 @@ export global Activity {
     in property<bool> label-active: false;
     // A page of history in flight (the screen's load-more guard).
     in property<bool> loading-more: false;
-    // The first-sight explanation line (PLAN §7.1); "" when nothing new.
-    in property<string> note: "";
+    // The Instant / Final legend (PLAN §7.1's one first-sight explanation —
+    // the VM's `LEGEND`, P5-FX-025).
+    in property<string> legend-text: "";
     // The visible row count (test mirror of the model length).
     out property<int> row-count: rows.length;
     // A chip was pressed (argument = the chip index 0–4).
@@ -119,12 +120,11 @@ export component ActivityScreen inherits Rectangle {
         // The Instant / Final legend (P5-V-F2 decision F6 — the Assets
         // caption style): what the badges mean, always present under the
         // title. P5-V-F6 (F2): this legend IS the first-sight explanation
-        // (PLAN §7.1) for both Instant and Final — the dynamic per-status
-        // note line below the chips is gone (one explanation, not two; the
-        // VM still computes the note for its own tests — see vm/mod.rs's
-        // sync wiring, which this card does not own).
+        // (PLAN §7.1) for both Instant and Final — one explanation, not two
+        // (the dynamic per-status note path was deleted, P5-FX-025). The
+        // text is the VM's `LEGEND`.
         legend-t := Text {
-            text: "Instant: locked by the network (InstantSend) before it's mined. Final: settled for good — six blocks deep, with proof of work checked.";
+            text: Activity.legend-text;
             wrap: word-wrap;
             color: Theme.muted;
             font-size: Theme.t-caption;
