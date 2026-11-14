@@ -646,3 +646,129 @@ fn import_form_compact_wif_source() {
 fn import_form_compact_xpub_source() {
     assert_compact(&import_form_at(2), 2);
 }
+
+/// P5-FX-014 (Fable 014): the WIF field is a password input by default
+/// (`password` on the field, masked) and the "Show WIF" toggle reveals it —
+/// and hides it again. Node-less: only the reveal flag and the field's
+/// mask state matter.
+#[test]
+fn wif_field_masked_by_default_and_the_toggle_reveals_it() {
+    let app = import_form_at(1); // the WIF source: the WIF field shows
+
+    // Masked by default: the reveal flag is false → `password: true`.
+    assert!(
+        !app.global::<rl_gui::OnboardingImport>().get_wif_revealed(),
+        "the WIF field is masked by default"
+    );
+
+    // The "Show WIF" toggle reveals it (the UI path: a click on the label).
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Toggle WIF visibility")
+        .next()
+        .expect("the WIF reveal toggle")
+        .mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        app.global::<rl_gui::OnboardingImport>().get_wif_revealed(),
+        "the toggle reveals the WIF"
+    );
+
+    // …and hides it again (the label now reads "Hide WIF").
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Toggle WIF visibility")
+        .next()
+        .expect("the WIF reveal toggle (revealed)")
+        .mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        !app.global::<rl_gui::OnboardingImport>().get_wif_revealed(),
+        "the toggle hides the WIF again"
+    );
+}
+
+// ── P5-FX-021: the import's restore warnings on the services screen ────────
+
+/// The app on OnboardingServices at 1024×700, node-less (no `Core` handle):
+/// the services screen renders its warnings block independent of the
+/// (unreached) settings auto-load, so the block can be asserted without a node.
+fn services_screen_at() -> Rc<rl_gui::App> {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingServices,
+    )));
+    {
+        vm.lock().expect("vm lock").start();
+    }
+    vm::wire(&app, &vm);
+    for _ in 0..10 {
+        flush();
+    }
+    app
+}
+
+/// A dump import that held P2SH / multisig funds returns Core's warnings; the
+/// services screen shows EACH line (P5-FX-021) — a user whose dump left part
+/// of the wallet behind must be told, one line per warning.
+#[test]
+fn import_result_with_two_warnings_shows_both_lines() {
+    let app = services_screen_at();
+    // The VM sets the array and its emptiness flag together (mod.rs syncs both
+    // from the same warnings); the test mirrors that.
+    let svc = app.global::<rl_gui::OnboardingServices>();
+    svc.set_import_warnings(slint::ModelRc::from([
+        slint::SharedString::from("account 1 missing from the dump"),
+        slint::SharedString::from("2 P2SH scripts not restored (v0 has no P2SH)"),
+    ]));
+    svc.set_has_import_warnings(true);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Import warnings heading")
+            .next()
+            .is_some(),
+        "the warnings heading shows"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "import warning 1: account 1 missing from the dump"
+        )
+        .next()
+        .is_some(),
+        "the first warning line shows"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "import warning 2: 2 P2SH scripts not restored (v0 has no P2SH)"
+        )
+        .next()
+        .is_some(),
+        "the second warning line shows"
+    );
+}
+
+/// A clean import (no warnings) takes no space: the block is absent.
+#[test]
+fn clean_import_shows_no_warning_block() {
+    let app = services_screen_at();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Import warnings heading")
+            .next()
+            .is_none(),
+        "no warnings heading on a clean import"
+    );
+}

@@ -24,6 +24,13 @@ export global OnboardingServices {
     in property<string> error: "";
     in property<bool> save-in-flight: false;
     in property<bool> saved: false;
+    // P5-FX-021: Core's restore warnings from the last dump import, one line
+    // each (e.g. "2 P2SH scripts not restored (v0 has no P2SH)"). The VM
+    // captures them on a successful import; the block below shows them until a
+    // fresh import clears them. `has-import-warnings` gates the card (Slint
+    // has no array `length()`, so emptiness is computed in the VM).
+    in property<[string]> import-warnings: [];
+    in property<bool> has-import-warnings: false;
     callback fiat-price-changed(v: bool);
     callback update-check-changed(v: bool);
     callback ipfs-selected(n: int);
@@ -242,6 +249,46 @@ export component OnboardingServicesScreen inherits FocusScope {
                             clicked => {
                                 OnboardingServices.ipfs-selected(2);
                             }
+                        }
+                    }
+                }
+
+                // P5-FX-021: the import's restore warnings (a dump that held
+                // P2SH / multisig funds left part of the wallet behind — a
+                // clean import is empty). One line each, under a heading;
+                // `if` (not `visible:`) so a clean import takes no space.
+                if OnboardingServices.has-import-warnings : warn-card := Rectangle {
+                    width: parent.width - Theme.s8;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.warning;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        spacing: Theme.s1;
+                        padding: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        warn-title-t := Text {
+                            text: "Your import left some items behind";
+                            color: Theme.warning;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Import warnings heading";
+                        }
+
+                        for warning[i] in OnboardingServices.import-warnings : warn-line-t := Text {
+                            text: "\{warning}";
+                            color: Theme.warning;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "import warning \{i + 1}: \{warning}";
                         }
                     }
                 }
