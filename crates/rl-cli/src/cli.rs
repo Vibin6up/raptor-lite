@@ -4033,6 +4033,8 @@ mod tests {
             special_fee_sats: None,
             size_bytes: 226,
             warnings: vec!["dust output".to_string()],
+            change_index: None,
+            asset_change_index: None,
         };
         let v = draft_json(&d, &Params::for_chain(Chain::Mainnet));
         assert_eq!(v["id"], 7);

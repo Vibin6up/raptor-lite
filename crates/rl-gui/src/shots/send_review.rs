@@ -26,10 +26,12 @@ pub fn render(
     app.global::<rl_gui::Theme>().set_dark(dark);
     // The router global (ui/app.slint): `route` 10 = Screen::SendReview.
     app.global::<rl_gui::Router>().set_route(10);
-    // A completed PLAIN draft: two outputs, the miner fee, the total, no
-    // warnings, no future — exactly what `sync_review` would push after a
-    // successful `Core::draft_send`. Confirm stays disabled: no password
-    // (the secret never belongs in a shot).
+    // A completed PLAIN draft: the payment + the CHANGE output (labelled,
+    // muted — it stays in the wallet), the miner fee, and the total LEAVING
+    // the wallet (P5-FX-008: payment + fee, the change excluded) — exactly
+    // what `sync_review` would push after a successful `Core::draft_send`.
+    // Confirm stays disabled: no password (the secret never belongs in a
+    // shot).
     let g = app.global::<rl_gui::SendReview>();
     g.set_sheet_open(true);
     g.set_has_future(false);
@@ -38,17 +40,21 @@ pub fn render(
             address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
             amount: "2".into(),
             unit: "RTM".into(),
+            kind: "recipient".into(),
+            kind_label: "".into(),
         },
         rl_gui::OutputRow {
             address: "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu".into(),
             amount: "0.5".into(),
             unit: "RTM".into(),
+            kind: "change".into(),
+            kind_label: "Change — back to your wallet".into(),
         },
     ];
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
     g.set_miner_fee("0.0002".into());
     g.set_special_fee("".into());
-    g.set_total("2.5002".into());
+    g.set_total("2.0002".into());
     g.set_warnings(ModelRc::new(VecModel::from(
         Vec::<slint::SharedString>::new(),
     )));

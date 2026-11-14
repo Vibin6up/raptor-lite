@@ -1,0 +1,37 @@
+# P5-FX-010 Owns (card body globs + the same-branch union — P5-FX-008/009
+# ride this branch, so the owned-check diffs the WHOLE branch vs the merge
+# base and its globs must cover every file of the group; P5-A4-F2 union
+# rule; P3-H6 ripple rule).
+# P5-FX-008:
+.cards/P5-FX-008.owns
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/tests/ui_send_review.rs
+# P5-FX-009:
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/ui_receive.rs
+.cards/P5-FX-009.owns
+# P5-FX-008 ripple (the new `Draft` fields touch every `Draft { .. }`
+# literal / `OutputRow` construction site):
+crates/rl-cli/src/cli.rs
+crates/rl-gui/tests/ui_assets.rs
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/src/shots/asset_review_sheet.rs
+# P5-FX-010 (this card): the send flow navigates and toasts through the
+# app VM (Fable 010):
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/assets.rs
+.cards/P5-FX-010.owns
+# P5-FX-010 mechanical retargeting (the card's own decisions: the "Sent"
+# toast shortens to first 8…last 8; `wire_next_review` gains the app-VM
+# parameter) — values/comments only, no test deleted (P3-H6 precedent):
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-gui/tests/ui_assets_live.rs
