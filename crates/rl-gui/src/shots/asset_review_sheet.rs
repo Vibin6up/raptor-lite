@@ -4,10 +4,12 @@
 //! Renders the SHARED review sheet (route 10 — the same sheet + confirm path
 //! as the send flow, `ui/screens/send-review.slint`) with an ASSET draft —
 //! one fixture per asset kind: a FUNGIBLE amount in the asset's decimals
-//! with the asset's name as unit, and a UNIQUE run `#5–#9` with the `NFT`
-//! unit. The row strings mirror what `src/vm/send.rs`'s
+//! with the asset's name as unit, and a UNIQUE run named after its asset —
+//! `PFP #5–#9 (5 NFTs)` (031 item 1: the row names the asset, not a bare
+//! `#5–#9 NFT`). The row strings mirror what `src/vm/send.rs`'s
 //! `format_asset_amount` pushes after a successful `Core::draft_asset_send`
-//! (`decimal_amount` + name for fungible; `#start–#end` + `NFT` for a run) —
+//! (`decimal_amount` + name for fungible; `{name} #start–#end (N NFTs)` with
+//! the unit left empty for a named unique run) —
 //! presentation-only, node-less, like [`super::send_review::render`]: the
 //! `SendReview` global is populated directly, `is_asset` on (the title reads
 //! "Review asset send", the future expander hides), Confirm disabled (no
@@ -40,6 +42,8 @@ fn sample_asset_sheet(app: &rl_gui::App, row: Row) {
         address: row.address.into(),
         amount: row.amount.into(),
         unit: row.unit.into(),
+        kind: "recipient".into(),
+        kind_label: "".into(),
     }])));
     g.set_miner_fee("0.0002".into());
     g.set_special_fee("0.001".into());
@@ -100,8 +104,9 @@ pub fn render(
     draw(&app, window, width, height)
 }
 
-/// Render the asset review sheet with a UNIQUE draft (the run `#5–#9`,
-/// `NFT` unit) at `(width, height)` in `dark` mode.
+/// Render the asset review sheet with a UNIQUE draft (the named run
+/// `PFP #5–#9 (5 NFTs)`, unit empty — 031 item 1: the row names the asset)
+/// at `(width, height)` in `dark` mode.
 pub fn render_unique(
     window: &Rc<MinimalSoftwareWindow>,
     dark: bool,
@@ -116,8 +121,8 @@ pub fn render_unique(
         &app,
         Row {
             address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe",
-            amount: "#5–#9",
-            unit: "NFT",
+            amount: "PFP #5–#9 (5 NFTs)",
+            unit: "",
         },
     );
     draw(&app, window, width, height)

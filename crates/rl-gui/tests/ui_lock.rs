@@ -22,13 +22,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
-use rl_core::api::{CoreConfig, CoreWarning, CreateWallet, SecretString};
+use rl_core::api::{CoreConfig, CoreWarning, CreateWallet, SecretString, WalletInfo};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm, Toast, ToastKind};
 use slint::ComponentHandle;
+use slint::Model;
 use slint::SharedString;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
@@ -546,4 +547,121 @@ fn identical_warnings_collapse_to_one_toast() {
         !app.get_toast_visible(),
         "identical consecutive warnings collapse to one toast"
     );
+}
+
+/// P5-FX-014 (Fable 014): the lock clears every secret-bearing Slint global
+/// through ONE function — the onboarding-create words model, the restore
+/// words + passphrase fields, the import WIF field (its reveal toggle goes
+/// back to masked) and the `SendReview` password. No Core is involved: the
+/// globals hold the secrets, the lock wipes them.
+#[test]
+fn lock_clears_every_secret_global() {
+    init_no_event_loop();
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingCreate,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+
+    // Seed the four secret-bearing globals the lock must clear.
+    // 1. The onboarding-create words model (a real create result on a BIP39
+    //    test vector — no node needed).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let _ = v.onboarding_create_mut().apply_create(Ok(WalletInfo {
+            name: "lock-clear".into(),
+            created_at: 0,
+            words: Some(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect(),
+            ),
+            xpub: Some("xprv-test".into()),
+            warnings: Vec::new(),
+        }));
+        v.start(); // rebuilds the words model from the VM's zeroized copy
+    }
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_words().row_count(),
+        12,
+        "the create-words model is populated before the lock"
+    );
+    // 2. The restore words + passphrase fields (the typed phrase + the vault
+    //    passphrase for the restore).
+    let restore_words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    app.global::<rl_gui::OnboardingRestore>()
+        .set_words(SharedString::from(restore_words));
+    app.global::<rl_gui::OnboardingRestore>()
+        .set_passphrase(SharedString::from("pp-test"));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        // Mirror the words into the VM too (the lock wipes both sides).
+        v.words_edited(restore_words);
+        let _ = v.pump_results();
+    }
+    assert!(
+        !app.global::<rl_gui::OnboardingRestore>()
+            .get_words()
+            .as_str()
+            .is_empty()
+    );
+    // 3. The import WIF field — revealed (unmasked) so the toggle must flip
+    //    back too.
+    app.global::<rl_gui::OnboardingImport>()
+        .set_wif(SharedString::from("cWifTest"));
+    app.global::<rl_gui::OnboardingImport>()
+        .set_wif_revealed(true);
+    assert!(app.global::<rl_gui::OnboardingImport>().get_wif_revealed());
+    // 4. The SendReview password (a confirmed send's vault password).
+    app.global::<rl_gui::SendReview>()
+        .set_password(SharedString::from("pw-test"));
+    assert!(
+        !app.global::<rl_gui::SendReview>()
+            .get_password()
+            .as_str()
+            .is_empty()
+    );
+
+    // THE LOCK.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.show_lock();
+    }
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+
+    // All four are empty; the WIF toggle is masked again.
+    assert_eq!(
+        app.global::<rl_gui::Onboarding>().get_words().row_count(),
+        0,
+        "the create-words model cleared on lock"
+    );
+    let restore = app.global::<rl_gui::OnboardingRestore>();
+    assert_eq!(restore.get_words().as_str(), "", "restore words cleared");
+    assert_eq!(
+        restore.get_passphrase().as_str(),
+        "",
+        "restore passphrase cleared"
+    );
+    let imp = app.global::<rl_gui::OnboardingImport>();
+    assert_eq!(imp.get_wif().as_str(), "", "the WIF cleared on lock");
+    assert!(!imp.get_wif_revealed(), "the WIF toggle is masked again");
+    assert_eq!(
+        app.global::<rl_gui::SendReview>().get_password().as_str(),
+        "",
+        "the SendReview password cleared"
+    );
+    // The VM mirrors are empty too (nothing a later submit can ride on).
+    let v = vm.lock().expect("vm lock");
+    assert!(v.onboarding_create().words().is_empty());
+    assert_eq!(v.onboarding_restore().words_snapshot().as_str(), "");
 }

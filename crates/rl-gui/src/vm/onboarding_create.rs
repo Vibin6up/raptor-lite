@@ -129,6 +129,15 @@ pub struct OnboardingCreateVm {
     /// The wrong slot (0..`VERIFY_SLOTS`) from the last failed verify
     /// (decision 3), or none.
     wrong_slot: Option<usize>,
+    /// P5-FX-014 (Fable 014): the words model in the UI global is rebuilt
+    /// only when the words change. Set true whenever `words` changes (the
+    /// create result, "show again", a clear); the sync consumes it once.
+    /// Without this, every `sync_all` re-cloned the seeds into a fresh model.
+    words_model_stale: bool,
+    /// How many times the words model has been (re)built — a test counter so
+    /// the dirty-flag can be asserted ("N unrelated sync_all calls leave the
+    /// model unchanged" == the count stays put).
+    words_model_writes: usize,
 }
 
 /// The user-facing name error. Delegates to Core's single validator
@@ -213,6 +222,10 @@ impl OnboardingCreateVm {
             confirm_error: String::new(),
             strength_hint: String::new(),
             wrong_slot: None,
+            // No words yet (nothing created) — the model is empty and not
+            // stale until a create result lands.
+            words_model_stale: false,
+            words_model_writes: 0,
         }
     }
 
@@ -319,6 +332,9 @@ impl OnboardingCreateVm {
                         self.words = Zeroizing::new(
                             words.into_iter().map(Zeroizing::new).collect::<Vec<_>>(),
                         );
+                        // The seeds just changed → rebuild the UI model once
+                        // (P5-FX-014 dirty flag).
+                        self.words_model_stale = true;
                         self.verify_positions = pick_positions(self.words.len());
                         self.error.clear();
                         self.leave_ask = false;
@@ -349,6 +365,38 @@ impl OnboardingCreateVm {
     #[must_use]
     pub fn words(&self) -> Vec<String> {
         self.words.iter().map(|w| w.as_str().to_owned()).collect()
+    }
+
+    /// The zeroised word storage, borrowed (P5-FX-014 / Fable 014): the sync
+    /// builds the UI model straight from this, with no intermediate
+    /// `Vec<String>` of the seeds. [`Self::words`] keeps returning an owned
+    /// copy for the verify comparison and the tests.
+    #[must_use]
+    pub fn words_ref(&self) -> &[Zeroizing<String>] {
+        self.words.as_slice()
+    }
+
+    /// Rebuild gate for the words model (P5-FX-014 / Fable 014): returns
+    /// `true` exactly once per change — the first `sync_all` after the words
+    /// changed — and `false` for every subsequent unchanged sync. This is
+    /// what stops `sync_all` re-cloning the seeds into a fresh model on every
+    /// pump/Escape/callback. The counter is exposed for the test.
+    #[must_use]
+    pub fn refresh_words_model(&mut self) -> bool {
+        if !self.words_model_stale {
+            return false;
+        }
+        self.words_model_stale = false;
+        self.words_model_writes += 1;
+        true
+    }
+
+    /// The number of times the words model has been (re)built since the VM was
+    /// created — a test hook for the dirty-flag (assert it stays put across
+    /// unrelated syncs).
+    #[must_use]
+    pub fn words_model_writes(&self) -> usize {
+        self.words_model_writes
     }
 
     /// "I wrote them down" → the verify step.
@@ -416,6 +464,8 @@ impl OnboardingCreateVm {
         // The step ends: clear the words field (decision 2).
         self.words.zeroize();
         self.words.clear();
+        // The model must drop the seeds too — mark it to rebuild once.
+        self.words_model_stale = true;
         true
     }
 
@@ -459,6 +509,8 @@ impl OnboardingCreateVm {
     pub fn confirm_leave(&mut self) {
         self.words.zeroize();
         self.words.clear();
+        // The model drops the seeds on leave too (P5-FX-014 dirty flag).
+        self.words_model_stale = true;
         self.password.clear();
         self.name.clear();
         self.error.clear();
@@ -472,6 +524,21 @@ impl OnboardingCreateVm {
         self.create_in_flight = false;
         self.created = false;
         self.step = Step::NamePassword;
+    }
+
+    /// Wipe the seeds on LOCK (P5-FX-014 / Fable 014 —
+    /// `AppVm::clear_secret_globals` calls it): the zeroized storage clears
+    /// and the UI model marks itself to rebuild to empty once on the next
+    /// sync (the dirty flag). Unlike [`Self::confirm_leave`] the rest of
+    /// the form (name, password) is untouched — the lock screen only
+    /// covers it.
+    pub fn clear_words(&mut self) {
+        if self.words.is_empty() {
+            return;
+        }
+        self.words.zeroize();
+        self.words.clear();
+        self.words_model_stale = true;
     }
 
     // ── Read access for the sync path / tests ─────────────────────────────
@@ -848,5 +915,42 @@ mod tests {
             }
             assert!(pos.iter().all(|p| *p < n.max(1)), "n={n}: {pos:?}");
         }
+    }
+
+    #[test]
+    fn words_model_rebuilds_only_when_words_change() {
+        // P5-FX-014 (Fable 014): the UI words model is rebuilt only when the
+        // seeds change — an unrelated `sync_all` must not re-clone them.
+        // `refresh_words_model` is the gate the sync calls; a rebuild is
+        // exactly what the sync would do with a fresh model.
+        let mut vm = OnboardingCreateVm::new();
+        assert!(!vm.refresh_words_model(), "empty VM: nothing to build");
+        assert_eq!(vm.words_model_writes(), 0);
+
+        // The create result lands the seeds → the FIRST sync rebuilds once.
+        assert!(vm.apply_create(Ok(info_with_words(V12))));
+        assert!(
+            vm.refresh_words_model(),
+            "create result marks the model stale"
+        );
+        assert_eq!(vm.words_model_writes(), 1);
+
+        // 10 unrelated syncs: the model is untouched (same instance — the
+        // counter never moves, so the global keeps its first model).
+        for _ in 0..10 {
+            assert!(
+                !vm.refresh_words_model(),
+                "an unchanged sync must not rebuild the words model"
+            );
+        }
+        assert_eq!(vm.words_model_writes(), 1, "model identity unchanged");
+
+        // Leaving clears the seeds → the model rebuilds exactly once more
+        // (to drop them), then is stable again.
+        vm.confirm_leave();
+        assert!(vm.refresh_words_model());
+        assert_eq!(vm.words_model_writes(), 2);
+        assert!(!vm.refresh_words_model());
+        assert_eq!(vm.words_model_writes(), 2);
     }
 }

@@ -20,13 +20,15 @@
 //! `fast_restore_config` in `vm/mod.rs`), then restores. Progress
 //! ("Restoring… \<phase\>") comes from `Sync` events (`sync_phase`); cancel
 //! stops the scan through the driver's stop flag (P5-A0-3) and returns to
-//! the form, keeping what was typed.
+//! the form — the words + passphrase fields clear with it (P5-FX-014).
 
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, WalletInfo, WordError,
 };
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use zeroize::Zeroize;
 
 /// The form step (mirrors the screen's `step`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,8 +202,10 @@ pub struct RestoreRequest {
     pub name: String,
     /// Vault password.
     pub password: SecretString,
-    /// The validated words, space-separated.
-    pub words: String,
+    /// The validated words, space-separated (P5-FX-014 / Fable 014:
+    /// zeroized while they ride the request; the frozen `RestoreSource`
+    /// boundary is plain — the copy happens once, in `into_wallet`).
+    pub words: SecretString,
     /// Optional BIP39 passphrase.
     pub passphrase: Option<SecretString>,
     /// The restore birthday (PLAN §6.9), `None` = full history.
@@ -211,13 +215,15 @@ pub struct RestoreRequest {
 }
 
 impl RestoreRequest {
-    /// Move into the frozen `RestoreWallet` request (api.rs).
+    /// Move into the frozen `RestoreWallet` request (api.rs). The frozen
+    /// `RestoreSource::Mnemonic` is plain — the words cross there exactly
+    /// once (P5-FX-014 / Fable 014: zeroized storage up to this boundary).
     pub fn into_wallet(self) -> RestoreWallet {
         RestoreWallet {
             name: self.name,
             password: self.password,
             source: RestoreSource::Mnemonic {
-                words: self.words,
+                words: self.words.to_string(),
                 passphrase: self.passphrase,
             },
             birthday: self.birthday,
@@ -388,9 +394,11 @@ impl OnboardingRestoreVm {
 
     /// The typed words (closed lane: handed to `Core::check_words` /
     /// `restore_wallet` only — never logged, printed or snapshotted).
+    /// P5-FX-014 (Fable 014): the snapshot is a `SecretString` (a zeroized
+    /// clone) instead of a plain `String` per check.
     #[must_use]
-    pub fn words_snapshot(&self) -> String {
-        self.words_raw.to_string()
+    pub fn words_snapshot(&self) -> SecretString {
+        self.words_raw.clone()
     }
 
     /// The 12/24 toggle (the field content is NEVER touched — no stomping).
@@ -578,7 +586,9 @@ impl OnboardingRestoreVm {
             return Some(RestoreRequest {
                 name: self.name.clone(),
                 password: self.password.clone(),
-                words: self.words_raw.to_string(),
+                // Zeroized clone (P5-FX-014): the request rides the secret
+                // until the frozen API boundary.
+                words: self.words_raw.clone(),
                 passphrase: (if self.passphrase.is_empty() {
                     None
                 } else {
@@ -606,8 +616,28 @@ impl OnboardingRestoreVm {
         self.progress = format!("Restoring… {label}");
     }
 
+    /// Wipe the typed phrase and passphrase (P5-FX-014 / Fable 014 —
+    /// cancel and lock call it): the mirrors zeroize, validation resets
+    /// and the counter refreshes. A stale `words_ok` must never let a
+    /// submit ride on words the field no longer shows; an in-flight check
+    /// of the wiped phrase is voided through the edit generation.
+    pub fn wipe_words(&mut self) {
+        self.words_raw.zeroize();
+        self.words_raw.clear();
+        self.passphrase.zeroize();
+        self.passphrase.clear();
+        self.words_ok = false;
+        self.word_error.clear();
+        self.edit_gen += 1;
+        self.check_gen = None;
+        self.refresh_word_counter();
+    }
+
     /// Cancel: stop the scan (the caller also sets the driver's stop flag,
-    /// P5-A0-3) and return to the form — everything typed is kept.
+    /// P5-A0-3) and return to the form. P5-FX-014 (Fable 014): the words
+    /// and passphrase fields are CLEARED on cancel (the password stays —
+    /// only the secret word material wipes; a FAILED restore keeps its
+    /// fields for the retry).
     pub fn cancel_restore(&mut self) -> bool {
         if self.step != Step::Restoring {
             return false;
@@ -615,7 +645,8 @@ impl OnboardingRestoreVm {
         self.step = Step::Form;
         self.restore_in_flight = false;
         self.progress.clear();
-        self.error = "restore cancelled — your words are still here".to_string();
+        self.wipe_words();
+        self.error = "restore cancelled — your words were cleared".to_string();
         true
     }
 
@@ -898,7 +929,10 @@ mod tests {
         })));
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.created());
-        assert!(vm.word_count_typed() == 12, "the words are still here");
+        // P5-FX-014: the cancel wiped the phrase (the stale-result guard is
+        // the point of this test — the wipe is a side effect of the cancel).
+        assert_eq!(vm.word_count_typed(), 0, "the words were cleared on cancel");
+        assert!(!vm.words_ok());
     }
 
     #[test]
@@ -940,7 +974,7 @@ mod tests {
             .begin_restore("restore-main", "pw-12345", "pw-12345", "pass-phrase")
             .expect("valid form submits");
         assert_eq!(req.name, "restore-main");
-        assert_eq!(req.words, phrase);
+        assert_eq!(req.words.as_str(), phrase);
         assert_eq!(req.birthday, Some(1_706_659_200));
         assert!(req.fast);
         assert_eq!(
@@ -957,7 +991,10 @@ mod tests {
     }
 
     #[test]
-    fn cancel_keeps_everything_typed() {
+    fn cancel_wipes_the_phrase() {
+        // P5-FX-014 (Fable 014): cancel clears the words + passphrase — a
+        // stale `words_ok` must not let a resubmit ride on hidden words.
+        // The form submits again once the phrase is re-typed and re-checked.
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let mut vm = vm_with_phrase(phrase);
         vm.begin_check();
@@ -967,10 +1004,15 @@ mod tests {
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.restore_in_flight());
         assert!(vm.error().contains("cancelled"));
-        // the words survived the round trip
-        assert_eq!(vm.word_count_typed(), 12);
-        assert!(vm.words_ok());
-        // and the form can submit again
+        // the phrase and its validation are gone
+        assert_eq!(vm.word_count_typed(), 0);
+        assert!(!vm.words_ok());
+        // a resubmit without the words is refused
+        assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_none());
+        // and the form can submit again once the words are back and checked
+        vm.words_edited(phrase);
+        let check_gen = vm.begin_check().expect("a full phrase is checkable");
+        vm.apply_check_words(check_gen, Ok(()));
         assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_some());
     }
 

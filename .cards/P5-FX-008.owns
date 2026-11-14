@@ -1,0 +1,27 @@
+# P5-FX-008 Owns (card body globs + the same-branch union + the mechanical
+# ripple of the new `Draft` fields — P5-A4-F2 union rule; P3-H6 ripple rule).
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/tests/ui_send_review.rs
+# P5-FX-009 (same branch `swarm/p5-fx-send`, not yet on main — its diff vs
+# the merge base is part of this branch's owned-check):
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/tests/ui_components.rs
+crates/rl-gui/tests/ui_send_form.rs
+crates/rl-gui/tests/ui_receive.rs
+.cards/P5-FX-009.owns
+# The new `Draft` fields touch every `Draft { .. }` literal (compile-level
+# consequence of this card's contract change):
+crates/rl-cli/src/cli.rs
+crates/rl-gui/tests/ui_assets.rs
+# The Slint `OutputRow` gains `kind`/`kind_label` (same consequence — every
+# construction site of the generated struct):
+crates/rl-gui/src/shots/send_review.rs
+crates/rl-gui/src/shots/send_review_future.rs
+crates/rl-gui/src/shots/asset_review_sheet.rs
+RETRY-NOTES-p5-fx-send.md

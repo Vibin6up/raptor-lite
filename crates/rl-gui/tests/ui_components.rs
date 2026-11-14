@@ -22,12 +22,14 @@ use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
 use rl_gui::{
-    AddressInputHost, AmountInputHost, AmountTextHost, BadgeHost, BadgeStatus, ButtonHost,
+    AddressInputHost, AmountInputHost, AmountTextHost, App, BadgeHost, BadgeStatus, ButtonHost,
     CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, QrViewHost,
     SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, SharedString};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// Uppercase RGB hex of a resolved colour ("B64225").
 fn hex_of(c: slint::Color) -> String {
@@ -539,6 +541,77 @@ fn kit_field_unlabelled_no_error_line_takes_box_height_only() {
     assert_eq!(host.get_field_height(), 64.0, "labelled: slot + gap + box");
     host.set_show_error_line(true);
     assert_eq!(host.get_field_height(), 96.0, "labelled + error line");
+}
+
+/// KitField reports BOTH ways (P5-FX-009): `edited(text)` on every change —
+/// including the headless accessible set-value (the typing stand-in) — and
+/// `submitted` on Enter (the base TextInput's `accepted`). Driven through
+/// the REAL send screen (route 9), where the callbacks land in the wired
+/// VM, so each firing is observable as VM state (FieldHost in hosts.slint
+/// can't expose the callbacks — not part of this card).
+#[test]
+fn kit_field_reports_every_edit_and_enter_submits() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        slint::platform::update_timers_and_animations();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+    let vm = Arc::new(Mutex::new(rl_gui::vm::send::SendVm::new(
+        rl_core::Chain::Regtest,
+    )));
+    rl_gui::vm::send::wire(&app, &vm);
+
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
+    };
+
+    // The complete form behind the submit proof — address and amount reach
+    // the VM through the SAME per-edit reports (the typing stand-in).
+    find("Address").set_accessible_value("yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe");
+    find("Amount (RTM)").set_accessible_value("1");
+
+    // EDIT: select Custom, then the headless set-value (the typing
+    // stand-in) fires `edited` on the spot — no key press, no manual
+    // callback fire — and the rate lands in the VM immediately.
+    find("Custom").mock_single_click(PointerEventButton::Left);
+    let custom = find("Custom fee (sat/vB)");
+    custom.set_accessible_value("50");
+    {
+        let v = vm.lock().unwrap();
+        assert_eq!(v.request_fee_rate(), Some(50), "the edit reached the VM");
+        assert_eq!(v.custom_error(), "");
+    }
+
+    // SUBMIT: a click focuses the input (an element gains focus when the
+    // user clicks it) and Return fires `accepted` → `submitted`. The
+    // label field's submitted fires next-pressed — on a complete form
+    // that arms the draft, the observable an `edited` firing alone cannot
+    // produce.
+    let label = find("Label");
+    label.mock_single_click(PointerEventButton::Left);
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    assert!(
+        vm.lock().unwrap().draft_in_flight(),
+        "Enter in the label fired submitted → next-pressed → the draft started"
+    );
+    assert!(
+        !find("Next").accessible_enabled().unwrap_or(false),
+        "in flight → Next off (double-send guard)"
+    );
 }
 
 /// ListRow: transparent by default, `accent` when selected (title AND subtitle flip to

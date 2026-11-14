@@ -311,7 +311,10 @@ impl OnboardingImportVm {
         self.step = Step::Form;
         self.import_in_flight = false;
         self.progress.clear();
-        self.error = "import cancelled — your fields are still here".to_string();
+        // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
+        // path / xpub / password stay for the retry — only the secret key
+        // material wipes).
+        self.error = "import cancelled — the WIF was cleared".to_string();
         true
     }
 
@@ -567,7 +570,9 @@ mod tests {
         assert!(vm.cancel_import());
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.import_in_flight());
-        assert_eq!(vm.error(), "import cancelled — your fields are still here");
+        // P5-FX-014: the WIF clears on cancel (the AppVm wipes the field;
+        // the VM itself holds no WIF copy).
+        assert_eq!(vm.error(), "import cancelled — the WIF was cleared");
         assert!(!vm.created());
         // Cancel at the form is a no-op.
         assert!(!vm.cancel_import());

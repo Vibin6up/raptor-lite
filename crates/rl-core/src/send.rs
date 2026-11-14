@@ -527,6 +527,11 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         None => amount,
     };
 
+    // P5-FX-008: say WHICH output is the change (the payment is always
+    // index 0; the change sits at the end when present — the GUI renders
+    // and totals from this, never from position).
+    let rtm_change_index = (sel.change_sat > 0).then_some(output_views.len() - 1);
+
     Ok(Draft {
         id,
         inputs: input_views
@@ -553,6 +558,8 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         special_fee_sats,
         size_bytes: sel.size_bytes as u32,
         warnings,
+        change_index: rtm_change_index,
+        asset_change_index: None,
     })
 }
 
@@ -762,6 +769,9 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         special_fee_sats: None,
         size_bytes: size as u32,
         warnings: Vec::new(),
+        // Max spends everything into the one payment output — no change.
+        change_index: None,
+        asset_change_index: None,
     })
 }
 
@@ -1126,6 +1136,12 @@ pub(crate) fn draft_asset_send(
     //    internal address (Core's dust policy exempts asset outputs, so
     //    the asset surplus is used as-is).
     let mut change_info: Option<(u32, String)> = None;
+    // P5-FX-008: WHICH outputs are the change (an asset draft can carry
+    // BOTH an asset change and an RTM change on one fresh internal
+    // address) — recorded at the push sites, never inferred from
+    // position by the GUI.
+    let mut asset_change_index: Option<usize> = None;
+    let mut rtm_change_index: Option<usize> = None;
     if sel.change_amount > 0 || rtm_change > 0 {
         let idx = if sel.change_amount > 0 {
             sel.change_index
@@ -1146,9 +1162,11 @@ pub(crate) fn draft_asset_send(
                 unique_id: None,
                 amount: sel.change_amount,
             };
+            asset_change_index = Some(output_views.len());
             push_asset_output(&mut outputs, &mut output_views, t, h, addr.clone(), true)?;
         }
         if rtm_change > 0 {
+            rtm_change_index = Some(output_views.len());
             outputs.push(TxOut {
                 value: rtm_change,
                 script: p2pkh_script(&addr)?,
@@ -1288,6 +1306,8 @@ pub(crate) fn draft_asset_send(
         special_fee_sats: None,
         size_bytes: fee_size(rtm_inputs.len(), rtm_change > 0) as u32,
         warnings,
+        change_index: rtm_change_index,
+        asset_change_index,
     })
 }
 
@@ -1927,6 +1947,9 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
             ));
             warnings
         },
+        // The sweep's single output is the payment itself — no change.
+        change_index: None,
+        asset_change_index: None,
     })
 }
 
@@ -2313,6 +2336,49 @@ mod tests {
             DRAFT_TTL_OVERRIDE.store(-1, Ordering::Relaxed);
             core.shutdown().await;
         }
+
+        /// P5-FX-008: the draft SAYS which output is the change. An RTM
+        /// draft's `change_index` points at the change output itself (the
+        /// GUI renders and totals from it — never from position); a Max
+        /// draft spends everything into one output and carries no change.
+        #[tokio::test]
+        async fn change_index_points_at_the_change_output() {
+            let (core, dir) = start_unlocked("chgidx").await;
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 2 * RTM);
+            let to = foreign_addr();
+
+            // A plain send funded by 2 RTM: payment first, change last —
+            // `change_index` names that last output.
+            let d = core
+                .draft_send(send_req(to.clone(), RTM))
+                .await
+                .unwrap_or_else(|e| panic!("draft_send: {e}"));
+            assert_eq!(d.outputs.len(), 2, "{d:?}");
+            assert!(!d.outputs[0].is_ours, "payment goes to the foreign address");
+            assert_eq!(d.change_index, Some(1), "{d:?}");
+            assert!(
+                d.change_index.is_some_and(|i| d.outputs[i].is_ours),
+                "the indexed output is the change (ours)"
+            );
+            assert_eq!(d.asset_change_index, None, "{d:?}");
+
+            // Max: one output, no change at all.
+            let dm = core
+                .draft_send(SendRequest {
+                    to: to.clone(),
+                    amount: SendAmount::Max,
+                    label: None,
+                    fee_rate_sats_per_vb: None,
+                    future: None,
+                })
+                .await
+                .unwrap_or_else(|e| panic!("draft_send max: {e}"));
+            assert_eq!(dm.outputs.len(), 1, "{dm:?}");
+            assert_eq!(dm.change_index, None, "{dm:?}");
+            assert_eq!(dm.asset_change_index, None, "{dm:?}");
+            core.shutdown().await;
+        }
     }
 
     /// P4-B3-2: `draft_asset_send` — the verified-metadata gate (PLAN
@@ -2638,6 +2704,11 @@ mod tests {
             assert_eq!(chg.amount, 2_000_000_000, "{chg:?}");
             assert!(d.outputs[1].is_ours, "asset change is ours");
             assert!(d.outputs[2].asset.is_none(), "the RTM change is plain");
+            // P5-FX-008: the draft names BOTH change outputs — the asset
+            // change at 1 and the RTM change at 2 (the GUI renders and
+            // totals from these, never from position).
+            assert_eq!(d.change_index, Some(2), "{d:?}");
+            assert_eq!(d.asset_change_index, Some(1), "{d:?}");
             // The fee is RTM-funded and clears the min relay (1 sat/vB).
             let fee = d.miner_fee_sats;
             assert!(

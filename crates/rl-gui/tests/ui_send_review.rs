@@ -34,12 +34,14 @@ use rl_core::api::{
 };
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
+use rl_gui::vm::{self as vm, AppVm, router::Screen};
 use rl_gui::{App, Router, SendForm, SendReview};
 use slint::ComponentHandle;
 use slint::Model;
 use slint::platform::PointerEventButton;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A valid regtest address (the P5-A3-1 form's test address).
 const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
@@ -125,6 +127,9 @@ fn fake_draft(addr: &str, value_sats: u64, special: Option<u64>, warnings: Vec<S
         special_fee_sats: special,
         size_bytes: 226,
         warnings,
+        // P5-FX-008: the single payment output is not change.
+        change_index: None,
+        asset_change_index: None,
     }
 }
 
@@ -173,7 +178,7 @@ fn setup() -> Setup {
     // (`wire_review`), then the real Next handler (last registration
     // wins over `wire`'s placeholder).
     send::wire_review(&app, &review, &send_vm, &door_dyn, None);
-    send::wire_next_review(&app, &send_vm, &review, &door_dyn);
+    send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
     (app, send_vm, review, door)
 }
 
@@ -215,7 +220,125 @@ fn plain_draft() -> Draft {
 fn open_with_plain(app: &Rc<App>, send: &Arc<Mutex<SendVm>>, review: &Arc<Mutex<ReviewVm>>) {
     let mut sg = send.lock().unwrap();
     let mut rg = review.lock().unwrap();
-    send::apply_plain_draft(app, &mut sg, &mut rg, Ok(plain_draft()));
+    send::apply_plain_draft(app, &mut sg, &mut rg, Ok(plain_draft()), false);
+}
+
+/// A second valid regtest address (a different key hash — verified by
+/// `Address::parse`; the same one the VM tests use as "ours").
+const OURS_REGTEST_ADDR: &str = "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns";
+
+/// P5-FX-008 (finding 008): pay 1 RTM to the payee, the 4 RTM change sits
+/// at `change_index` (the draft says so — never the position), 226-sat
+/// miner fee.
+fn fake_change_draft() -> Draft {
+    let to = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    let ours = Address::parse(OURS_REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![
+            ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(to),
+                value_sats: Some(100_000_000),
+                is_ours: false,
+                asset: None,
+            },
+            ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(ours),
+                value_sats: Some(400_000_000),
+                is_ours: true,
+                asset: None,
+            },
+        ],
+        miner_fee_sats: 226,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: Some(1),
+        asset_change_index: None,
+    }
+}
+
+/// P5-FX-008: a send TO THE WALLET'S OWN ADDRESS — one output, `is_ours`,
+/// NOT marked change (no `change_index`).
+fn fake_self_draft() -> Draft {
+    let to = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+            address: Some(to),
+            value_sats: Some(100_000_000),
+            is_ours: true,
+            asset: None,
+        }],
+        miner_fee_sats: 226,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// Deliver a draft through the same `apply_plain_draft` the production
+/// `invoke_from_event_loop` callback runs (the headless backend never
+/// fires it).
+fn open_with(
+    app: &Rc<App>,
+    send: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    draft: Draft,
+) {
+    let mut sg = send.lock().unwrap();
+    let mut rg = review.lock().unwrap();
+    send::apply_plain_draft(app, &mut sg, &mut rg, Ok(draft), false);
+}
+
+/// P5-FX-008 (finding 008): a 1-RTM payment funded by a 5-RTM coin — the
+/// sheet shows ONE recipient row and the change row LABELLED "Change —
+/// back to your wallet" (its address smaller beneath, still checkable),
+/// and the total says what LEAVES the wallet — payment + fee, not the
+/// change (the old sheet said `Total 5.00000226`).
+#[test]
+fn change_row_is_labelled_and_the_total_leaves() {
+    let (app, send, review, _door) = setup();
+    open_with(&app, &send, &review, fake_change_draft());
+    flush();
+    // The payee row keeps the address as its text.
+    assert!(find(&app, format!("{REGTEST_ADDR} 1 RTM").as_str()).is_valid());
+    // The change row: the label leads, the address still shows.
+    assert!(
+        find(
+            &app,
+            format!("Change — back to your wallet, {OURS_REGTEST_ADDR} 4 RTM").as_str()
+        )
+        .is_valid(),
+        "the change row is labelled"
+    );
+    // The total leaving the wallet: 1 RTM + 226 sats.
+    assert!(find(&app, "Total leaving your wallet 1.00000226").is_valid());
+}
+
+/// P5-FX-008: a send to one of the wallet's own addresses (not change)
+/// rows as "To your own wallet", and the total leaving is just the fee.
+#[test]
+fn send_to_self_rows_own_wallet_and_only_the_fee_leaves() {
+    let (app, send, review, _door) = setup();
+    open_with(&app, &send, &review, fake_self_draft());
+    flush();
+    assert!(
+        find(
+            &app,
+            format!("To your own wallet, {REGTEST_ADDR} 1 RTM").as_str()
+        )
+        .is_valid(),
+        "the self row is labelled"
+    );
+    assert!(find(&app, "Total leaving your wallet 0.00000226").is_valid());
 }
 
 /// Next fires the real `Core::draft_send` (the form's completed request
@@ -249,7 +372,8 @@ fn next_fires_the_draft_send_and_stays_guarded() {
     assert!(find(&app, "Miner fee 0.0002").is_valid());
     assert_eq!(app.global::<SendReview>().get_special_fee().as_str(), "");
     assert_eq!(app.global::<SendReview>().get_warnings().row_count(), 0);
-    assert!(find(&app, "Total 2.0002").is_valid());
+    // P5-FX-008: the total says what LEAVES the wallet.
+    assert!(find(&app, "Total leaving your wallet 2.0002").is_valid());
     assert!(
         !find(&app, "Confirm and send")
             .accessible_enabled()
@@ -294,7 +418,7 @@ fn future_draft_shows_the_warning_and_special_fee() {
     let draft = fake_draft(REGTEST_ADDR, 200_000_000, Some(30_000), warnings);
     {
         let mut rg = review.lock().unwrap();
-        send::apply_draft_result(&app, &mut rg, Ok(draft));
+        send::apply_draft_result(&app, &mut rg, Ok(draft), false);
     }
     flush();
 
@@ -385,7 +509,7 @@ fn two_days_builds_a_172800_lock_time() {
     {
         let mut rg = review.lock().unwrap();
         rg.set_now(1_700_000_000);
-        send::apply_draft_result(&app, &mut rg, Ok(draft));
+        send::apply_draft_result(&app, &mut rg, Ok(draft), false);
     }
     flush();
     assert_eq!(app.global::<Router>().get_route(), 11);
@@ -505,7 +629,7 @@ fn wrong_password_keeps_the_sheet_open_with_the_error() {
     // the field is empty (re-entry required), the draft is kept.
     {
         let mut rg = review.lock().unwrap();
-        send::finish_confirm(&app, &mut rg, Err(CoreError::WrongPassword));
+        send::finish_confirm(&app, &mut rg, Err(CoreError::WrongPassword), false);
     }
     flush();
     assert_eq!(
@@ -528,8 +652,9 @@ fn wrong_password_keeps_the_sheet_open_with_the_error() {
     );
 }
 
-/// A correct password: the txid rides the toast, the sheet navigates home
-/// (route 5) and the form un-busies behind it.
+/// A correct password: the shortened txid rides the toast (P5-FX-010:
+/// first 8…last 8), the sheet navigates home (route 5) and the form
+/// un-busies behind it.
 #[test]
 fn confirm_success_toasts_the_txid_and_goes_home() {
     let (app, send, review, door) = setup();
@@ -543,13 +668,17 @@ fn confirm_success_toasts_the_txid_and_goes_home() {
     let txid = Txid::of(&[7]);
     {
         let mut rg = review.lock().unwrap();
-        send::finish_confirm(&app, &mut rg, Ok(txid));
+        send::finish_confirm(&app, &mut rg, Ok(txid), false);
     }
     flush();
 
     assert_eq!(app.global::<Router>().get_route(), 5, "Screen::Home");
     let toast = app.get_toast_message().to_string();
-    assert_eq!(toast, format!("Sent {}", txid));
+    assert_eq!(
+        toast,
+        send::sent_toast_message(txid),
+        "first 8…last 8 of the txid (the full id stays in the txid line)"
+    );
     let v = review.lock().unwrap();
     assert_eq!(v.txid_text(), txid.to_string());
     assert!(!v.can_confirm(), "a result is in — Confirm stays off");
@@ -603,18 +732,24 @@ fn plain_fixture(app: &App) {
             address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
             amount: "2".into(),
             unit: "RTM".into(),
+            kind: "recipient".into(),
+            kind_label: "".into(),
         },
+        // P5-FX-008: the second output is the CHANGE — labelled and muted,
+        // and out of the total leaving the wallet (2 RTM + fee, not 2.5).
         rl_gui::OutputRow {
             address: "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu".into(),
             amount: "0.5".into(),
             unit: "RTM".into(),
+            kind: "change".into(),
+            kind_label: "Change — back to your wallet".into(),
         },
     ];
     use slint::{ModelRc, VecModel};
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
     g.set_miner_fee("0.0002".into());
     g.set_special_fee("".into());
-    g.set_total("2.5002".into());
+    g.set_total("2.0002".into());
     g.set_warnings(ModelRc::new(VecModel::from(
         Vec::<slint::SharedString>::new(),
     )));
@@ -633,6 +768,8 @@ fn future_fixture(app: &App) {
         address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
         amount: "2".into(),
         unit: "RTM".into(),
+        kind: "recipient".into(),
+        kind_label: "".into(),
     }];
     use slint::{ModelRc, VecModel};
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
@@ -821,5 +958,341 @@ fn review_sheet_title_sits_a_theme_gap_below_the_top() {
     assert!(
         y >= panel_top + 15.0 && y <= panel_top + 16.0 + 40.0 - 8.0,
         "title top {y:.1} is not a Theme gap below the sheet top {panel_top:.0} (F1 dead space)"
+    );
+}
+
+// ── P5-FX-010: the send flow navigates and toasts through the app VM ───
+//
+// The sheet's navigation and toasts no longer ride direct writes from the
+// send closures: they post `VmResult` markers on the app VM's result
+// channel (the closures are `Send` — they cannot hold the `Rc<AppVm>`),
+// and `pump_results` applies them — the ROUTER pushes / pops / resets the
+// stack and the toast QUEUE holds the toasts (a direct write could be
+// hidden early by a later `sync_all`).
+//
+// These tests build the app VM in the bootstrap shape (one `wire_send`
+// with `Some(&app_vm)` — the same call `main` makes) and drive the flow
+// the way the established headless pattern does: the testing backend
+// never fires the `invoke_from_event_loop` bodies, so the test applies
+// the result through the same functions (`apply_plain_draft` /
+// `finish_confirm`) AND posts the markers the production closures post
+// (`ui_assets_live`'s `apply_confirm_res` posts `ReviewSheetClosed` the
+// same way).
+
+/// P5-FX-010 setup: the production wiring WITH the app VM — `wire_send`
+/// binds the form VM onto it, wires the real Next + review handlers
+/// through it, and their result channel is the app VM's. The app VM
+/// starts on Home (a wallet's production start lands on the lock screen;
+/// Home keeps the tests focused on the send flow).
+type AppVmSetup = (
+    Rc<App>,
+    Arc<Mutex<SendVm>>,
+    Arc<Mutex<ReviewVm>>,
+    Arc<FakeDoor>,
+    Rc<Mutex<AppVm>>,
+);
+
+fn setup_app_vm() -> AppVmSetup {
+    init_no_event_loop(); // per thread (P5-FX-012: BEFORE the first App)
+    let app = Rc::new(App::new().unwrap_or_else(|e| panic!("app: {e}")));
+    app.show().unwrap_or_else(|e| panic!("app shows: {e}"));
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    let door = FakeDoor::new();
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    let app_vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None, // node-less: the door's results are driven by the test
+        Duration::ZERO,
+        Screen::Home,
+    )));
+    app_vm.lock().unwrap().start();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door_dyn, Some(&app_vm));
+    // The shared review VM also binds for the pump-side applies (the
+    // bootstrap does this after `wire_send`).
+    app_vm.lock().unwrap().set_asset_review(review.clone());
+    // A completed form (the same values `setup` uses).
+    {
+        let mut sv = send_vm.lock().unwrap();
+        sv.set_spendable(500_000_000); // 5 RTM
+        sv.set_address(REGTEST_ADDR);
+        sv.set_amount("2");
+    }
+    (app, send_vm, review, door, app_vm)
+}
+
+/// Open the sheet the way production does (P5-FX-010): Next fires the
+/// real handler (the door drafts), the production closure posts
+/// `SendSheetOpen`, the result applies through `apply_plain_draft` (the
+/// event-loop body the testing backend never fires — the established
+/// headless pattern), and the pump pushes the sheet route onto the
+/// router's stack.
+fn open_sheet_via_vm(
+    app: &Rc<App>,
+    send: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    door: &Arc<FakeDoor>,
+    app_vm: &Rc<Mutex<AppVm>>,
+) {
+    app.global::<SendForm>().invoke_next_pressed();
+    assert_eq!(door.drafts().len(), 1, "the door fired");
+    let draft = plain_draft();
+    // The production closure posts the sheet-open marker (it may not
+    // hold the Rc — it posts).
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(app, &mut sg, &mut rg, Ok(draft), true);
+    }
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the posted result pumped"
+    );
+    flush();
+}
+
+/// P5-FX-010: send confirmed → route Home, stack `[Home]` — the
+/// completed flow leaves the form's route behind; then ANY `VmResult`
+/// through `pump_results` still writes Home (finding 010's repro: the
+/// old stack still held Send, so the next pump moved the user from Home
+/// back to the form).
+#[test]
+fn confirmed_send_resets_the_stack_to_home() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send); // [Home, Send]
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "the form");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        2,
+        "before Next: [Home, Send]"
+    );
+
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        3,
+        "[Home, Send, SendReview]"
+    );
+
+    find(&app, "Password").set_accessible_value("s3cret-test-only");
+    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.confirms().0, [DraftId(7)]);
+
+    let txid = Txid::of(&[7]);
+    // The production closure posts the confirm marker (it may not hold
+    // the Rc — it posts).
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendConfirmed { txid });
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Ok(txid), true);
+    }
+    {
+        let mut sg = send.lock().unwrap();
+        sg.end_draft(); // the closure's body un-busies the form
+    }
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the posted result pumped"
+    );
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 5, "route Home");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        1,
+        "the stack is [Home]"
+    );
+    let toast = app.get_toast_message().to_string();
+    assert_eq!(
+        toast,
+        send::sent_toast_message(txid),
+        "the queued \"Sent …\" toast (first 8…last 8)"
+    );
+
+    // Then any `VmResult` through `pump_results` → still Home (the
+    // finding's repro: a pump writing the route from the old stack would
+    // have written the form's route 9 here).
+    let _ = tx.send(vm::VmResult::FiatPrice(None));
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the posted result pumped"
+    );
+    flush();
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        5,
+        "any later result still writes Home"
+    );
+    assert_eq!(app_vm.lock().unwrap().route_depth(), 1, "still [Home]");
+}
+
+/// P5-FX-010: Escape on the sheet → back on the form with the stack
+/// depth it had before Next — and the form keeps its values behind the
+/// sheet (double-submit stays impossible: the draft and the in-flight
+/// guard drop with the sheet).
+#[test]
+fn escape_on_the_sheet_returns_to_the_form_at_its_depth() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    let depth_before_next = app_vm.lock().unwrap().route_depth(); // 2
+
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+    assert!(
+        app_vm.lock().unwrap().route_depth() > depth_before_next,
+        "the sheet pushed its route on the stack"
+    );
+
+    app_vm.lock().unwrap().escape();
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        depth_before_next,
+        "the stack depth it had before Next"
+    );
+    let v = review.lock().unwrap();
+    assert!(!v.has_draft(), "the sheet's draft dropped");
+    assert!(!v.can_confirm());
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies — Next works again"
+    );
+    // The form kept its values behind the sheet.
+    let sv = send.lock().unwrap();
+    assert_eq!(sv.address(), REGTEST_ADDR, "the address stays");
+    assert_eq!(sv.amount(), "2", "the amount stays");
+    absent(&app, "Review send");
+}
+
+/// P5-FX-010: a broadcast failure after signing gets its OWN message and
+/// closes the sheet — never "the draft expired" (that answer belongs to
+/// a re-draft, which the confirm path never takes).
+#[test]
+fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    let depth_before_next = app_vm.lock().unwrap().route_depth();
+
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+
+    find(&app, "Password").set_accessible_value("s3cret-test-only");
+    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.confirms().0, [DraftId(7)]);
+
+    let err = CoreError::BroadcastRejected("insufficient fee".to_owned());
+    // The production closure posts the closed + error-toast markers (it
+    // may not hold the Rc — it posts).
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(
+        &err,
+    )));
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(err), true);
+    }
+    {
+        let mut sg = send.lock().unwrap();
+        sg.end_draft();
+    }
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the posted result pumped"
+    );
+    flush();
+
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        9,
+        "the sheet closed — back on the form"
+    );
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        depth_before_next,
+        "the pre-Next stack depth"
+    );
+    let toast = app.get_toast_message().to_string();
+    assert_eq!(
+        toast, "The network rejected the send: insufficient fee",
+        "its own message — never \"the draft expired\""
+    );
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies"
+    );
+}
+
+/// P5-FX-010: a DRAFT failure rides the app VM's toast queue — the sheet
+/// stays closed, the route never moves, the form un-busies (retry is
+/// possible).
+#[test]
+fn a_draft_failure_toasts_through_the_queue_and_never_opens() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    let depth_before = app_vm.lock().unwrap().route_depth();
+
+    app.global::<SendForm>().invoke_next_pressed();
+    assert_eq!(door.drafts().len(), 1, "the door fired");
+
+    let err = CoreError::InsufficientFunds {
+        required_sats: 200_000_000,
+        available_sats: 100_000_000,
+    };
+    // The production closure posts the error-toast marker (it may not
+    // hold the Rc — it posts).
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(
+        &err,
+    )));
+    {
+        let mut sg = send.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Err(err), true);
+    }
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the posted result pumped"
+    );
+    flush();
+
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        9,
+        "the sheet never opened"
+    );
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        depth_before,
+        "the stack never moved"
+    );
+    let toast = app.get_toast_message().to_string();
+    assert!(
+        toast.starts_with("Not enough funds"),
+        "the draft error rides the queue: {toast}"
+    );
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies"
+    );
+    assert!(
+        !review.lock().unwrap().has_draft(),
+        "no draft — retry from Next"
     );
 }

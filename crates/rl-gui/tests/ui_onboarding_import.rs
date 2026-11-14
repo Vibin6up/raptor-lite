@@ -646,3 +646,44 @@ fn import_form_compact_wif_source() {
 fn import_form_compact_xpub_source() {
     assert_compact(&import_form_at(2), 2);
 }
+
+/// P5-FX-014 (Fable 014): the WIF field is a password input by default
+/// (`password` on the field, masked) and the "Show WIF" toggle reveals it —
+/// and hides it again. Node-less: only the reveal flag and the field's
+/// mask state matter.
+#[test]
+fn wif_field_masked_by_default_and_the_toggle_reveals_it() {
+    let app = import_form_at(1); // the WIF source: the WIF field shows
+
+    // Masked by default: the reveal flag is false → `password: true`.
+    assert!(
+        !app.global::<rl_gui::OnboardingImport>().get_wif_revealed(),
+        "the WIF field is masked by default"
+    );
+
+    // The "Show WIF" toggle reveals it (the UI path: a click on the label).
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Toggle WIF visibility")
+        .next()
+        .expect("the WIF reveal toggle")
+        .mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        app.global::<rl_gui::OnboardingImport>().get_wif_revealed(),
+        "the toggle reveals the WIF"
+    );
+
+    // …and hides it again (the label now reads "Hide WIF").
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Toggle WIF visibility")
+        .next()
+        .expect("the WIF reveal toggle (revealed)")
+        .mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        !app.global::<rl_gui::OnboardingImport>().get_wif_revealed(),
+        "the toggle hides the WIF again"
+    );
+}

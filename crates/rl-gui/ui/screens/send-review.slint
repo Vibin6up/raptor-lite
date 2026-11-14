@@ -31,9 +31,19 @@ import { KitButton, KitField, KitToggle } from "../components/kit.slint";
 export struct OutputRow {
     address: string,
     amount: string,
-    // The amount's unit ("RTM"; the asset name, or "NFT" for a unique run —
-    // P5-A4-1b).
+    // The amount's unit ("" when the amount already carries it — the named
+    // unique run "PFP #5–#9 (5 NFTs)" — P5-FX-008; "RTM"; the asset name,
+    // or "NFT" for a unique run without display context — P5-A4-1b).
     unit: string,
+    // P5-FX-008: the row's kind — "recipient" (a payment to a foreign
+    // address), "change" (the change output — back to the wallet) or
+    // "own" (a payment to one of the wallet's OWN addresses). The VM
+    // decides it from the draft's `change_index` / `asset_change_index` /
+    // `is_ours` — never from the row's position.
+    kind: string,
+    // The kind's label ("Change — back to your wallet" / "To your own
+    // wallet"); empty for recipients (their primary text is the address).
+    kind-label: string,
 }
 
 export global SendReview {
@@ -174,7 +184,11 @@ export component SendReviewSheet inherits Rectangle {
                 // ── the outputs (decision 1: in the draft's order) ──
                 for row in SendReview.output-rows: Rectangle {
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: row.address + " " + row.amount + " " + row.unit;
+                    // P5-FX-008: the kind's label leads the change /
+                    // own-wallet rows (the recipient row reads its address).
+                    accessible-label: row.kind == "recipient"
+                        ? row.address + " " + row.amount + " " + row.unit
+                        : row.kind-label + ", " + row.address + " " + row.amount + " " + row.unit;
                     height: Theme.s7;
                     border-radius: Theme.r-md;
                     background: Theme.bg;
@@ -187,7 +201,10 @@ export component SendReviewSheet inherits Rectangle {
                         padding-right: Theme.s3;
                         spacing: Theme.s3;
 
-                        addr-t := Text {
+                        // Slint 1.18.1 has no `else:` for conditional
+                        // elements (tx-detail.slint's swap pattern): the
+                        // two blocks are mutually exclusive on the kind.
+                        if row.kind == "recipient": addr-t := Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
                             // A long address elides instead of pushing the
@@ -201,16 +218,44 @@ export component SendReviewSheet inherits Rectangle {
                             font-weight: 500;
                         }
 
+                        if row.kind != "recipient": own-col := VerticalLayout {
+                            // P5-FX-008: the change / own-wallet rows are
+                            // LABELLED — "Change — back to your wallet" /
+                            // "To your own wallet" (muted) with the address
+                            // smaller below, still checkable. The money
+                            // stays in the wallet, so it reads muted too —
+                            // the largest number on the sheet is not
+                            // leaving.
+                            horizontal-stretch: 1;
+                            spacing: Theme.s1;
+
+                            kind-label-t := Text {
+                                accessible-role: none;
+                                overflow: elide;
+                                text: row.kind-label;
+                                color: Theme.muted;
+                                font-size: Theme.t-body;
+                            }
+
+                            own-addr-t := Text {
+                                accessible-role: none;
+                                overflow: elide;
+                                text: row.address;
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                            }
+                        }
+
                         amount-t := Text {
                             accessible-role: none;
-                            // The unit is "RTM" for RTM outputs; the asset
-                            // name (a fungible amount in its decimals) or
-                            // "NFT" (the unique run as #start–#end) for
-                            // asset outputs (P5-A4-1b).
-                            text: row.amount + " " + row.unit;
-                            color: Theme.accent-text;
+                            // The unit is "" when the amount already carries
+                            // it (the named unique run "PFP #5–#9 (5 NFTs)"
+                            // — P5-FX-008); "RTM" otherwise (or the asset
+                            // name for a fungible amount — P5-A4-1b).
+                            text: row.amount + (row.unit != "" ? " " + row.unit : "");
+                            color: row.kind == "recipient" ? Theme.accent-text : Theme.muted;
                             font-size: Theme.t-body;
-                            font-weight: 600;
+                            font-weight: row.kind == "recipient" ? 600 : 500;
                         }
                     }
                 }
@@ -283,7 +328,10 @@ export component SendReviewSheet inherits Rectangle {
                 fee-total := Rectangle {
                     height: Theme.s6;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Total " + SendReview.total;
+                    // P5-FX-008: what LEAVES the wallet — change and
+                    // payments to our own addresses are already excluded
+                    // (the VM's math, not the screen's).
+                    accessible-label: "Total leaving your wallet " + SendReview.total;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -294,7 +342,7 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: "Total";
+                            text: "Total leaving your wallet";
                             color: Theme.text;
                             font-size: Theme.t-title;
                             font-weight: 600;

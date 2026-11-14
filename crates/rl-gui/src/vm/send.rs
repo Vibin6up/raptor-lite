@@ -188,7 +188,9 @@ impl SendVm {
 
     /// Apply a pasted `raptoreum:` URI (decision 1): the URI's address is
     /// validated, its `amount` fills the amount field (switching to RTM
-    /// mode — a URI's amount is RTM) and its `label` fills the label.
+    /// mode — a URI's amount is RTM) and its `label` fills the label. A URI
+    /// that carries an amount turns Max OFF (P5-FX-009: the payer asked for
+    /// a specific amount — the request must send it, not a sweep).
     fn apply_uri(&mut self, uri_text: &str) {
         match uri::parse(uri_text, &self.params) {
             Ok(p) => {
@@ -197,6 +199,7 @@ impl SendVm {
                 if let Some(a) = p.amount {
                     self.mode = AmountMode::Rtm;
                     self.amount = a;
+                    self.max = false;
                     self.revalidate_amount();
                 }
                 if let Some(l) = p.label {
@@ -451,7 +454,10 @@ impl SendVm {
     }
 
     /// Next is enabled only with a valid address AND a valid amount (max
-    /// counts as a valid amount), while nothing is in flight.
+    /// counts as a valid amount) — and, while the custom preset is
+    /// selected, a valid custom rate (P5-FX-009: an invalid rate — 0, not a
+    /// number, over the wallet's maximum — blocks Next with its error
+    /// line) — while nothing is in flight.
     #[must_use]
     pub fn can_next(&self) -> bool {
         if self.in_flight {
@@ -461,6 +467,9 @@ impl SendVm {
             return false;
         }
         if !self.max && (self.amount.trim().is_empty() || !self.amount_error.is_empty()) {
+            return false;
+        }
+        if self.preset == FeePreset::Custom && !self.custom_error.is_empty() {
             return false;
         }
         true
@@ -559,6 +568,9 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // A refused fiat toggle snaps back (`set_mode` returns Rtm without a
     // price — the global was already flipped by the two-way binding).
     g.set_fiat_mode(vm.mode() == AmountMode::Fiat);
+    // Max is two-way with the toggle, but the VM flips it too (P5-FX-009:
+    // a pasted URI carrying an amount turns Max off) — push it.
+    g.set_max(vm.is_max());
     g.set_address_error(vm.address_error().into());
     g.set_amount_error(vm.amount_error().into());
     g.set_fiat_available(vm.price().is_some());
@@ -1009,6 +1021,46 @@ pub fn confirm_error_message(e: &CoreError) -> String {
     }
 }
 
+/// What a draft output row IS on the review sheet (P5-FX-008). The kind
+/// comes from the draft itself — `change_index` / `asset_change_index`
+/// mark the change outputs, `is_ours` (without being change) marks a
+/// payment to one of the wallet's own addresses. It is NEVER inferred
+/// from the output's position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    /// A payment to a foreign address.
+    Recipient,
+    /// The change output — back to the wallet (the RTM change, or the
+    /// asset change of an asset draft; both render the same).
+    Change,
+    /// A payment to one of the wallet's own addresses (not change).
+    OwnWallet,
+}
+
+impl OutputKind {
+    /// The screen's row-style key (the Slint row switches on it).
+    #[must_use]
+    pub const fn style(self) -> &'static str {
+        match self {
+            Self::Recipient => "recipient",
+            Self::Change => "change",
+            Self::OwnWallet => "own",
+        }
+    }
+
+    /// The row's label text — the recipient row's primary text stays its
+    /// address (empty here); the other two are labelled so a swapped
+    /// address reads at a glance.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Recipient => "",
+            Self::Change => "Change — back to your wallet",
+            Self::OwnWallet => "To your own wallet",
+        }
+    }
+}
+
 /// One output row of the draft (display strings — the VM formats, the
 /// screen renders).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1018,11 +1070,15 @@ pub struct OutputRow {
     /// The amount (`format_rtm` for RTM outputs; the asset amount in its
     /// decimals, or the unique range, for asset outputs — P5-A4-1b).
     pub amount: String,
-    /// The amount's unit ("RTM"; the asset name, or "NFT" for a unique run —
-    /// P5-A4-1b).
+    /// The amount's unit ("" when the amount already carries it — the
+    /// named unique run "PFP #5–#9 (5 NFTs)"; "RTM"; the asset name, or
+    /// "NFT" for a unique run without display context — P5-A4-1b).
     pub unit: String,
-    /// Whether the payee/script belongs to this wallet (the change row).
+    /// Whether the payee/script belongs to this wallet (the change row
+    /// and a payment to our own address).
     pub is_ours: bool,
+    /// What the row is (P5-FX-008) — drives the row's label and styling.
+    pub kind: OutputKind,
 }
 
 /// The parsed expander state ("" fields are unset).
@@ -1110,9 +1166,12 @@ pub struct ReviewVm {
     confirm_error: String,
     /// The confirmed txid (the success line shows it in display form).
     txid: Option<Txid>,
-    /// Wall-clock unix seconds for the "about `<date>`" estimate (tests pin
-    /// a fixed value with [`Self::set_now`]).
-    now_secs: i64,
+    /// The wall clock for the "about `<date>`" estimate: `None` in
+    /// production — the line reads the clock WHEN IT IS COMPUTED
+    /// ([`Self::lock_line_text`], P5-FX-009: an estimate frozen at app
+    /// start goes stale) — or a fixed value pinned by tests with
+    /// [`Self::set_now`].
+    now_secs: Option<i64>,
 }
 
 impl ReviewVm {
@@ -1133,10 +1192,6 @@ impl ReviewVm {
 
     /// The shared constructor body.
     fn from_parts(request: Option<SendRequest>, chain: Chain) -> Self {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         Self {
             request,
             asset_request: None,
@@ -1160,7 +1215,7 @@ impl ReviewVm {
             confirming: false,
             confirm_error: String::new(),
             txid: None,
-            now_secs,
+            now_secs: None, // production: read the clock when the line is computed
         }
     }
 
@@ -1175,9 +1230,19 @@ impl ReviewVm {
         self.asset_display = None;
     }
 
-    /// Pin the wall clock (tests; production uses the startup time).
+    /// Pin the wall clock (tests; production reads the clock when the
+    /// "about `<date>`" line is computed).
     pub fn set_now(&mut self, secs: i64) {
-        self.now_secs = secs;
+        self.now_secs = Some(secs);
+    }
+
+    /// The wall-clock unix seconds at THIS moment (the "about `<date>`"
+    /// estimate reads the clock when the lock line is computed — P5-FX-009).
+    fn clock_now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
     }
 
     // ── sheet state ──
@@ -1246,10 +1311,13 @@ impl ReviewVm {
     // ── draft content (decision 1: exactly what Core drafted) ──
 
     /// The outputs as rows — in the draft's order (destination first, then
-    /// change; `is_ours` marks the change row). Nothing is recomputed: the
-    /// amounts are the draft's own numbers. Asset outputs (P5-A4-1b) carry
-    /// the asset's unit: a fungible amount in the asset's decimals, or the
-    /// unique run as `#start–#end` (`NFT`).
+    /// change). Nothing is recomputed: the amounts are the draft's own
+    /// numbers. Asset outputs (P5-A4-1b) carry the asset's unit: a
+    /// fungible amount in the asset's decimals, or the unique run named by
+    /// the asset ("PFP #5–#9 (5 NFTs)"). The kind is the draft's own
+    /// (P5-FX-008): `change_index` / `asset_change_index` → [`OutputKind::Change`],
+    /// an `is_ours` output that is not change → [`OutputKind::OwnWallet`],
+    /// the rest are recipients — never inferred from position.
     #[must_use]
     pub fn outputs(&self) -> Vec<OutputRow> {
         let Some(d) = &self.draft else {
@@ -1257,7 +1325,8 @@ impl ReviewVm {
         };
         d.outputs
             .iter()
-            .map(|o| {
+            .enumerate()
+            .map(|(i, o)| {
                 let address = o
                     .address
                     .as_ref()
@@ -1267,32 +1336,54 @@ impl ReviewVm {
                     Some(t) => self.format_asset_amount(t),
                     None => (format_rtm(o.value_sats.unwrap_or(0)), "RTM".to_owned()),
                 };
+                let kind = if d.change_index == Some(i) || d.asset_change_index == Some(i) {
+                    OutputKind::Change
+                } else if o.is_ours {
+                    OutputKind::OwnWallet
+                } else {
+                    OutputKind::Recipient
+                };
                 OutputRow {
                     address,
                     amount,
                     unit,
                     is_ours: o.is_ours,
+                    kind,
                 }
             })
             .collect()
     }
 
     /// Format one asset output (P5-A4-1b): a UNIQUE run (the `unique_id` is
-    /// set) as `#start–#end` with the `NFT` unit — `N * ASSET_UNIT` base
-    /// units decode to the `N` ids of the run; a FUNGIBLE amount in the
-    /// asset's decimals with the asset's name as unit. Without display
-    /// context (unreachable in the app flow — the sheet opens with context
-    /// from [`Self::set_asset_request`]) the raw base units stand in.
+    /// set) as the asset's name with the run — `PFP #5–#9 (5 NFTs)`
+    /// (P5-FX-008: the row NAMES the asset; `N * ASSET_UNIT` base units
+    /// decode to the `N` ids of the run) — or, without display context
+    /// (unreachable in the app flow — the sheet opens with context from
+    /// [`Self::set_asset_request`]), the bare run with the `NFT` unit; a
+    /// FUNGIBLE amount in the asset's decimals with the asset's name as
+    /// unit. Without display context the raw base units stand in.
     fn format_asset_amount(&self, t: &rl_core::AssetTransfer) -> (String, String) {
         if t.is_unique {
             let count = ((t.amount / crate::vm::assets::ASSET_UNIT).max(1)) as u64;
             let start = t.unique_id.unwrap_or(0);
-            let amount = if count <= 1 {
+            let run = if count <= 1 {
                 format!("#{start}")
             } else {
-                format!("#{start}–#{}", start + count - 1)
+                format!("#{}–#{}", start, start + count - 1)
             };
-            return (amount, "NFT".to_owned());
+            return match &self.asset_display {
+                // Named: the asset first — "PFP #5–#9 (5 NFTs)" (the unit
+                // stays empty; the row renders the amount verbatim).
+                Some((name, _)) => (
+                    if count <= 1 {
+                        format!("{name} {run}")
+                    } else {
+                        format!("{name} {run} ({count} NFTs)")
+                    },
+                    String::new(),
+                ),
+                None => (run, "NFT".to_owned()),
+            };
         }
         match &self.asset_display {
             Some((name, decimals)) => (
@@ -1302,7 +1393,6 @@ impl ReviewVm {
             None => (t.amount.to_string(), "base units".to_owned()),
         }
     }
-
     /// The miner fee in RTM ("" = no draft).
     #[must_use]
     pub fn miner_fee_text(&self) -> String {
@@ -1321,15 +1411,23 @@ impl ReviewVm {
             .and_then(|d| d.special_fee_sats.map(format_rtm))
     }
 
-    /// The total leaving the wallet: the sum of the outputs + miner fee +
-    /// the special fee when present (display math over the draft's own
-    /// numbers — no coin selection, no fee sizing).
+    /// The total LEAVING the wallet (P5-FX-008): the sum of the outputs
+    /// that are NOT the wallet's own + miner fee + the special fee when
+    /// present. Change and payments to our own addresses stay in the
+    /// wallet — they don't leave — so they are out of the total; for a
+    /// send to self it is just the fees. Display math over the draft's own
+    /// numbers — no coin selection, no fee sizing.
     #[must_use]
     pub fn total_text(&self) -> String {
         let Some(d) = &self.draft else {
             return String::new();
         };
-        let out: u64 = d.outputs.iter().map(|o| o.value_sats.unwrap_or(0)).sum();
+        let out: u64 = d
+            .outputs
+            .iter()
+            .filter(|o| !o.is_ours)
+            .map(|o| o.value_sats.unwrap_or(0))
+            .sum();
         let total = out
             .saturating_add(d.miner_fee_sats)
             .saturating_add(d.special_fee_sats.unwrap_or(0));
@@ -1486,8 +1584,14 @@ impl ReviewVm {
     /// The decision-2 sentence for the CURRENT state: the draft's future
     /// params when the draft is a future, else the expander's values (while
     /// open). `""` when neither applies.
+    ///
+    /// P5-FX-009: the "about `<date>`" estimate reads the wall clock HERE
+    /// (when the line is computed), not at app start — an estimate frozen
+    /// at startup goes stale while the sheet stays open.
     #[must_use]
     pub fn lock_line_text(&self) -> String {
+        // The pinned test clock wins; production reads the clock now.
+        let now_secs = self.now_secs.unwrap_or_else(Self::clock_now);
         if let Some(p) = &self.future {
             let (d, h, m) = match p.lock_time.filter(|&s| s > 0) {
                 Some(s) => {
@@ -1500,7 +1604,7 @@ impl ReviewVm {
                 }
                 None => (None, None, None),
             };
-            return lock_line(p.maturity, d, h, m, self.now_secs);
+            return lock_line(p.maturity, d, h, m, now_secs);
         }
         if !self.future_open {
             return String::new();
@@ -1509,7 +1613,7 @@ impl ReviewVm {
         if !v.has_trigger() {
             return String::new();
         }
-        lock_line(v.blocks, v.days, v.hours, v.minutes, self.now_secs)
+        lock_line(v.blocks, v.days, v.hours, v.minutes, now_secs)
     }
 
     /// Fire the future rebuild: returns the [`FutureParams`] the caller
@@ -1770,6 +1874,12 @@ pub trait ReviewDoor: Send + Sync {
         password: SecretString,
         on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
     );
+    /// Save a payee label after a CONFIRMED send (P5-FX-009, Michael's D6):
+    /// `Core::set_label(payee, Some(label))`. Default no-op — the fake doors
+    /// in the UI tests record calls through an override, and a door without
+    /// label support simply ignores them. Fire-and-forget: the outcome does
+    /// not change the confirm flow (the send succeeded either way).
+    fn set_label(&self, _address: Address, _label: String) {}
 }
 
 /// The production door: the process [`CoreHandle`] (PLAN §7.4 — the only
@@ -1830,6 +1940,15 @@ impl ReviewDoor for CoreDoor {
             move |res| on_done(flatten_core_result(res)),
         );
     }
+
+    /// Save the payee label (P5-FX-009): fire-and-forget — the send
+    /// already confirmed, so the outcome never surfaces to the UI.
+    fn set_label(&self, address: Address, label: String) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.set_label(address, Some(label))),
+            |_| {},
+        );
+    }
 }
 
 /// Push every sheet state the screen renders onto the `SendReview` global
@@ -1844,10 +1963,18 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     let rows: Vec<crate::OutputRow> = vm
         .outputs()
         .into_iter()
-        .map(|r| crate::OutputRow {
-            address: SharedString::from(r.address),
-            amount: SharedString::from(r.amount),
-            unit: SharedString::from(r.unit),
+        .map(|r| {
+            // P5-FX-008: the kind + its label ride on the row (the screen
+            // styles the change / own-wallet rows from them).
+            let kind = r.kind.style();
+            let kind_label = r.kind.label();
+            crate::OutputRow {
+                address: SharedString::from(r.address),
+                amount: SharedString::from(r.amount),
+                unit: SharedString::from(r.unit),
+                kind: SharedString::from(kind),
+                kind_label: SharedString::from(kind_label),
+            }
         })
         .collect();
     g.set_output_rows(ModelRc::new(VecModel::from(rows)));
@@ -1894,15 +2021,33 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
 /// pre-filled from the draft's params by [`ReviewVm::set_draft`]);
 /// failure keeps the sheet on the current draft and shows the error line
 /// (Build un-busies).
-pub fn apply_draft_result(app: &App, vm: &mut ReviewVm, res: Result<Draft, CoreError>) {
+pub fn apply_draft_result(
+    app: &App,
+    vm: &mut ReviewVm,
+    res: Result<Draft, CoreError>,
+    via_channel: bool,
+) {
     match res {
         Ok(draft) => {
             vm.set_draft(draft);
-            app.global::<crate::Router>().set_route(11); // Screen::SendReviewFuture
+            if !via_channel {
+                app.global::<crate::Router>().set_route(11); // Screen::SendReviewFuture
+            }
         }
         Err(e) => vm.future_build_error(&e),
     }
     sync_review(app, vm);
+}
+
+/// The "Sent" toast text (P5-FX-010): the txid as first 8…last 8 hex
+/// digits — full enough to find the payment, short enough for the toast
+/// (the full id stays in the txid line and the wallet's history).
+#[must_use]
+pub fn sent_toast_message(txid: Txid) -> String {
+    let hex = format!("{txid}");
+    let head = &hex[..8];
+    let tail = &hex[hex.len() - 8..];
+    format!("Sent {head}…{tail}")
 }
 
 /// Apply a `Core::confirm` result on the UI thread — the body of
@@ -1912,18 +2057,50 @@ pub fn apply_draft_result(app: &App, vm: &mut ReviewVm, res: Result<Draft, CoreE
 /// failure (a wrong password) keeps the sheet open with the error line
 /// (decision 3). The password field is cleared on BOTH outcomes (closed
 /// lane: the secret is wiped after the call either way).
-pub fn finish_confirm(app: &App, vm: &mut ReviewVm, res: Result<Txid, CoreError>) {
+///
+/// P5-FX-010: when the app VM wires the flow, the ROUTER move and the
+/// queued toast ride the result channel (`VmResult::SendConfirmed` /
+/// `SendSheetClosed`) — pass `via_channel` as `true` from the closures
+/// (they post the markers) so the direct route/toast writes below are
+/// skipped — otherwise the toast would show TWICE (the direct write plus
+/// the queued one the pump promotes). The headless tests call this
+/// function alone with `false` (the no-app-VM fallback).
+pub fn finish_confirm(
+    app: &App,
+    vm: &mut ReviewVm,
+    res: Result<Txid, CoreError>,
+    via_channel: bool,
+) {
     match res {
         Ok(txid) => {
             vm.finish_confirm_ok(txid);
-            app.set_toast_ticks(20);
-            app.invoke_toast_show(format!("Sent {}", vm.txid_text()).into());
-            app.global::<crate::Router>().set_route(5); // Screen::Home
+            if !via_channel {
+                app.set_toast_ticks(20);
+                app.invoke_toast_show(sent_toast_message(txid).into());
+                app.global::<crate::Router>().set_route(5); // Screen::Home
+            }
         }
         Err(e) => vm.finish_confirm_err(&e), // sheet stays open
     }
     app.global::<SendReview>().set_password(SharedString::new());
     sync_review(app, vm);
+}
+
+/// Save the payee's label for a CONFIRMED plain send (P5-FX-009, Michael's
+/// D6): the form's label reaches the address book with
+/// `Core::set_label(payee, Some(label))` — NON-EMPTY labels only (an empty
+/// one must not wipe an existing book entry), and plain sends only (an
+/// asset sheet's recorded `request` is `None` — its spend carries no form
+/// label). Fire-and-forget: the send already confirmed, so the outcome
+/// never changes the confirm flow.
+pub fn save_payee_label(review: &ReviewVm, door: &Arc<dyn ReviewDoor>) {
+    let Some(req) = review.request() else {
+        return; // an asset sheet — no form label to save
+    };
+    let Some(label) = req.label.as_deref() else {
+        return; // non-empty only
+    };
+    door.set_label(req.to.clone(), label.to_owned());
 }
 
 /// Hook the `SendReview` global's callbacks to the VM (plus the `Core`
@@ -1947,14 +2124,15 @@ pub fn finish_confirm(app: &App, vm: &mut ReviewVm, res: Result<Txid, CoreError>
 /// The closures capture only the shared state — never the window — so the
 /// callback table does not pin the app (cookbook pattern 3/4 wiring).
 ///
-/// `app_vm` (P5-A4-1b): the app VM, when available — the ASSET sheet opens
-/// through the result channel (the door closures are `Send`-constrained),
-/// so its close paths must bring the ROUTER back in line: cancel pops
-/// `SendReview` back to the asset detail, a sent confirm lands the top on
-/// Home (posted as `VmResult::ReviewSheetClosed` through the VM's result
-/// channel — the confirm closure may not hold the `Rc`). `None` (tests
-/// without an app VM) keeps the plain-flow behaviour exactly (the plain
-/// sheet never touches the router — it opens outside the pump).
+/// `app_vm` (P5-A4-1b, P5-FX-010): the app VM, when available — the sheet's
+/// navigation and toasts ride the result channel (the door closures are
+/// `Send`-constrained): open pushes the sheet route (`VmResult::SendSheetOpen`),
+/// cancel / a non-password error pop it (`VmResult::SendSheetClosed`), a
+/// sent confirm resets the stack to Home and queues the "Sent …" toast
+/// (`VmResult::SendConfirmed`), failures toast through
+/// `VmResult::SendErrorToast`. `None` (tests without an app VM) keeps the
+/// direct route/toast writes (the headless tests drive the apply functions
+/// alone).
 pub fn wire_review(
     app: &Rc<App>,
     review: &Arc<Mutex<ReviewVm>>,
@@ -2036,6 +2214,7 @@ pub fn wire_review(
     let a = app.clone();
     let v = review.clone();
     let d = Arc::clone(door);
+    let stx = sheet_tx.clone(); // the build-future closure owns this clone
     app.global::<SendReview>().on_build_future_pressed(move || {
         let params = {
             let g = a.global::<SendReview>();
@@ -2068,15 +2247,25 @@ pub fn wire_review(
         };
         let weak2 = a.as_weak();
         let v2 = v.clone();
+        let stx2 = stx.clone(); // per-press: the inner FnOnce owns its own clone
         d.draft_send(
             req,
             Box::new(move |res| {
+                // P5-FX-010: the future sheet opens through the result
+                // channel too — the router pushes route 11 on top of the
+                // sheet's route 10 (this closure is `Send`, so it cannot
+                // hold the `Rc<AppVm>`).
+                if res.is_ok()
+                    && let Some(tx) = &stx2
+                {
+                    let _ = tx.send(super::VmResult::SendSheetOpen { future: true });
+                }
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(a2) = weak2.upgrade() else {
                         return;
                     };
                     let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
-                    apply_draft_result(&a2, &mut guard, res);
+                    apply_draft_result(&a2, &mut guard, res, stx2.is_some());
                 });
             }),
         );
@@ -2120,6 +2309,7 @@ pub fn wire_review(
         let v2 = v.clone();
         let s2 = s.clone(); // per-press: the inner FnOnce owns its own Arc
         let tx2 = sheet_tx.clone(); // per-press: the inner FnOnce owns its clone
+        let dd = d.clone(); // per-press: the label save needs its own door Arc
         d.confirm(
             id,
             pw,
@@ -2134,7 +2324,32 @@ pub fn wire_review(
                     // router top back to Home through the result channel
                     // (this closure may not hold the `Rc<AppVm>`).
                     let asset_sheet = guard.is_asset();
-                    finish_confirm(&a2, &mut guard, res);
+                    // P5-FX-010: the confirm's ROUTER moves and toasts ride
+                    // the result channel (this closure may not hold the
+                    // `Rc<AppVm>`): a SUCCESS (plain or asset) lands the
+                    // stack on Home with the queued "Sent …" toast; a
+                    // broadcast (or other non-password) failure closes the
+                    // sheet with its own message — never "the draft
+                    // expired" (that answer belongs to a re-draft, which
+                    // this closure never takes).
+                    if let Ok(txid) = &res
+                        && let Some(tx) = &tx2
+                    {
+                        let _ = tx.send(super::VmResult::SendConfirmed { txid: *txid });
+                    } else if let Err(e) = &res
+                        && !matches!(e, CoreError::WrongPassword)
+                        && let Some(tx) = &tx2
+                    {
+                        let _ = tx.send(super::VmResult::SendSheetClosed);
+                        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                    }
+                    // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves
+                    // the form's label for the payee (non-empty only,
+                    // fire-and-forget — the outcome never re-opens the flow).
+                    if res.is_ok() {
+                        save_payee_label(&guard, &dd);
+                    }
+                    finish_confirm(&a2, &mut guard, res, tx2.is_some());
                     drop(guard);
                     // An ASSET sheet closed by a sent confirm: bring the
                     // router top back to Home through the result channel
@@ -2158,6 +2373,12 @@ pub fn wire_review(
     // the asset detail (route 13), where the form stays as the user left it
     // — and the router top (the pump path pushed SendReview) pops back so a
     // later result pump doesn't write the sheet route (10) again.
+    //
+    // P5-FX-010: with the app VM wired, the cancel goes through it for
+    // BOTH sheet kinds — `send_sheet_cancelled` pops whichever sheet route
+    // owns the router top (plain: back to the form's route 9; asset: back
+    // to the asset detail's route 13) and drops the sheet's state; the
+    // direct route write below stays only for the no-app-VM fallback.
     let a = app.clone();
     let v = review.clone();
     let s = send_vm.clone();
@@ -2172,13 +2393,14 @@ pub fn wire_review(
         drop(guard);
         let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
         sg.end_draft(); // a no-op for an asset sheet (its form never armed)
-        a.global::<crate::Router>()
-            .set_route(if back_to_assets { 13 } else { 9 }); // AssetDetail / Send
-        // The ASSET sheet's router top is the sheet itself (it opened
-        // through the pump): pop it back to the asset detail. A plain-flow
-        // sheet never touched the router — the guard inside no-ops.
-        if back_to_assets && let Some(av) = &av {
-            super::with_vm(av, |vm| vm.review_sheet_cancelled());
+        if let Some(av) = &av {
+            super::with_vm(av, |vm| {
+                vm.send_sheet_cancelled();
+                vm.sync_all();
+            });
+        } else {
+            a.global::<crate::Router>()
+                .set_route(if back_to_assets { 13 } else { 9 }); // AssetDetail / Send
         }
     });
 }
@@ -2190,20 +2412,28 @@ pub fn wire_review(
 /// Registered AFTER [`wire`] at app bootstrap — the callbacks replace
 /// (last registration wins), so the app runs the real flow while
 /// `wire`'s form-field handlers stay intact.
+///
+/// `app_vm` (P5-FX-010): when the app VM wires the flow, a landed draft
+/// posts `VmResult::SendSheetOpen` through its result channel (the router
+/// then pushes the sheet route); `None` keeps the direct route write only.
 pub fn wire_next_review(
     app: &Rc<App>,
     send_vm: &Arc<Mutex<SendVm>>,
     review: &Arc<Mutex<ReviewVm>>,
     door: &Arc<dyn ReviewDoor>,
+    app_vm: Option<&Rc<std::sync::Mutex<super::AppVm>>>,
 ) {
     let a = app.clone();
     let s = send_vm.clone();
     let v = review.clone();
     let d = Arc::clone(door);
+    // P5-FX-010: the app VM's result channel, cloned up front (the door
+    // closure is `Send` — it may post, it may not hold the `Rc`).
+    let sheet_tx = app_vm.map(|a| a.lock().unwrap_or_else(|p| p.into_inner()).results_sender());
     app.global::<SendForm>().on_next_pressed(move || {
         // `start_review` returns false while the form isn't complete —
         // the double-send guard (Next is disabled anyway).
-        let _ = start_review(&a, &s, &v, &d);
+        let _ = start_review(&a, &s, &v, &d, sheet_tx.as_ref());
     });
 }
 
@@ -2213,20 +2443,40 @@ pub fn wire_next_review(
 /// when the draft lands — opens the sheet on route 10 (the review) with
 /// the form kept intact behind it. Returns `false` while the form isn't
 /// complete (Next is disabled anyway — this is the double-send guard).
+///
+/// P5-FX-009: before building, the custom fee field's CURRENT text is
+/// read back from the global and re-validated — the per-edit reports keep
+/// the VM in step, but a select-custom that was never typed must not
+/// draft at a stale rate, and an invalid rate (0, not a number, over the
+/// wallet's maximum) blocks Next with its error line.
+///
+/// P5-FX-010: `sheet_tx` — the app VM's result channel, when the app VM
+/// wires the flow: a landed draft posts `VmResult::SendSheetOpen` so the
+/// ROUTER pushes the sheet route on top of the form's (the direct route
+/// write in [`apply_plain_draft`] stays as the no-app-VM fallback).
 pub fn start_review(
     app: &Rc<App>,
     send_vm: &Arc<Mutex<SendVm>>,
     review: &Arc<Mutex<ReviewVm>>,
     door: &Arc<dyn ReviewDoor>,
+    sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
 ) -> bool {
     let req = {
         let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.preset() == FeePreset::Custom {
+            guard.set_custom_rate(app.global::<SendForm>().get_custom_rate().as_str());
+        }
         match guard.build_request() {
             Some(r) => {
                 guard.begin_draft();
                 r
             }
-            None => return false,
+            None => {
+                // The form is incomplete (or the custom rate invalid) —
+                // sync so the error line and the disabled Next show why.
+                sync(app, &mut guard);
+                return false;
+            }
         }
     };
     // The sheet's base request for a future rebuild: the form's request as
@@ -2239,16 +2489,35 @@ pub fn start_review(
     let weak = app.as_weak();
     let v = review.clone();
     let s = send_vm.clone();
+    let stx = sheet_tx.cloned(); // the door closure is Send: it posts, it may not hold the Rc
     door.draft_send(
         req,
         Box::new(move |res| {
+            // P5-FX-010: the sheet's navigation and toasts ride the result
+            // channel — a landed draft pushes the sheet route on top of
+            // the form's (`SendSheetOpen`); a failed draft's message
+            // queues (`SendErrorToast`) — the direct writes in
+            // `apply_plain_draft` are skipped (via_channel) so neither
+            // shows twice.
+            match &res {
+                Ok(_) => {
+                    if let Some(tx) = &stx {
+                        let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
+                    }
+                }
+                Err(e) => {
+                    if let Some(tx) = &stx {
+                        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                    }
+                }
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(a) = weak.upgrade() else {
                     return;
                 };
                 let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
                 let mut rg = v.lock().unwrap_or_else(|p| p.into_inner());
-                apply_plain_draft(&a, &mut sg, &mut rg, res);
+                apply_plain_draft(&a, &mut sg, &mut rg, res, stx.is_some());
             });
         }),
     );
@@ -2261,24 +2530,34 @@ pub fn start_review(
 /// directly with the door's result). Success opens the sheet on route 10
 /// (the review) with the form kept intact behind it; failure un-busies
 /// the form and the error rides the toast — the sheet stays closed.
+///
+/// P5-FX-010: `via_channel` (the closures pass it when the app VM wires
+/// the flow): the sheet-open marker / the queued error toast then ride
+/// the result channel, so the direct route/toast writes are skipped —
+/// otherwise the toast would show twice (direct + queued).
 pub fn apply_plain_draft(
     app: &App,
     send_vm: &mut SendVm,
     review: &mut ReviewVm,
     res: Result<Draft, CoreError>,
+    via_channel: bool,
 ) {
     match res {
         Ok(draft) => {
             review.set_draft(draft);
             sync_review(app, review);
-            app.global::<crate::Router>().set_route(10); // Screen::SendReview
+            if !via_channel {
+                app.global::<crate::Router>().set_route(10); // Screen::SendReview
+            }
         }
         Err(e) => {
             // The form un-busies (retry possible); the error rides the
             // toast — the sheet stays closed.
             send_vm.end_draft();
-            app.set_toast_ticks(20);
-            app.invoke_toast_show(confirm_error_message(&e).into());
+            if !via_channel {
+                app.set_toast_ticks(20);
+                app.invoke_toast_show(confirm_error_message(&e).into());
+            }
         }
     }
 }
@@ -2624,6 +2903,43 @@ mod tests {
             special_fee_sats: special,
             size_bytes: 226,
             warnings,
+            change_index: None,
+            asset_change_index: None,
+        }
+    }
+
+    /// P5-FX-008 (finding 008's repro): pay 1 RTM to the FOREIGN address,
+    /// `change_sats` comes back as the change output (the draft's own
+    /// `change_index` says which), a 226-sat miner fee — the 1-RTM send
+    /// funded by a 5-RTM coin.
+    fn change_draft(change_sats: u64) -> Draft {
+        let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+        let ours = Address::parse(OTHER_REGTEST_ADDR, &Params::REGTEST).expect("address");
+        Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![
+                rl_core::api::ScriptView {
+                    script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                    address: Some(address),
+                    value_sats: Some(100_000_000),
+                    is_ours: false,
+                    asset: None,
+                },
+                rl_core::api::ScriptView {
+                    script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                    address: Some(ours),
+                    value_sats: Some(change_sats),
+                    is_ours: true,
+                    asset: None,
+                },
+            ],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: Vec::new(),
+            change_index: Some(1),
+            asset_change_index: None,
         }
     }
 
@@ -2655,6 +2971,114 @@ mod tests {
         assert_eq!(vm.special_fee_text(), None);
         assert_eq!(vm.total_text(), "2.0002");
         assert!(vm.warnings().is_empty());
+    }
+
+    /// P5-FX-008 (finding 008): pay 1 RTM, 4 RTM change, a 226-sat fee —
+    /// ONE recipient row and ONE change row, and the total leaving the
+    /// wallet is payment + fee, NOT the change (the old total showed
+    /// `5.00000226` — the sum of the inputs).
+    #[test]
+    fn change_row_is_marked_and_the_total_leaves_the_wallet() {
+        let mut vm = review_vm();
+        vm.set_draft(change_draft(400_000_000));
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].kind, OutputKind::Recipient);
+        assert!(!rows[0].is_ours);
+        assert_eq!(rows[0].address, REGTEST_ADDR);
+        assert_eq!(rows[0].amount, "1");
+        assert_eq!(rows[0].unit, "RTM");
+        assert_eq!(rows[1].kind, OutputKind::Change);
+        assert!(rows[1].is_ours);
+        assert_eq!(rows[1].amount, "4");
+        assert_eq!(
+            rows[1].kind.label(),
+            "Change — back to your wallet",
+            "the labelled row"
+        );
+        // 1 RTM + 226 sats — the 4 RTM change stays in the wallet.
+        assert_eq!(vm.total_text(), "1.00000226", "payment + fee only");
+    }
+
+    /// P5-FX-008: a payment to one of the wallet's own addresses (NOT
+    /// change — no `change_index`) rows as "To your own wallet", and the
+    /// total leaving is just the fee.
+    #[test]
+    fn send_to_self_rows_own_wallet_and_only_the_fee_leaves() {
+        let mut vm = review_vm();
+        let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+        vm.set_draft(Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![rl_core::api::ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(address),
+                value_sats: Some(100_000_000),
+                is_ours: true,
+                asset: None,
+            }],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: Vec::new(),
+            change_index: None,
+            asset_change_index: None,
+        });
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, OutputKind::OwnWallet, "ours but NOT change");
+        assert_eq!(rows[0].amount, "1");
+        assert_eq!(rows[0].kind.label(), "To your own wallet");
+        assert_eq!(vm.total_text(), "0.00000226", "only the fee leaves");
+    }
+
+    /// P5-FX-008 (031 item 1): a unique-asset row NAMES the asset —
+    /// "PFP #5–#9 (5 NFTs)", not "#5–#9 NFT". The asset output pays 0 RTM,
+    /// so the total leaving is the fee alone.
+    #[test]
+    fn unique_asset_row_names_the_asset() {
+        let mut vm = review_vm();
+        let to = Address::parse(OTHER_REGTEST_ADDR, &Params::REGTEST).expect("address");
+        vm.set_asset_request(
+            AssetSendRequest {
+                to: to.clone(),
+                asset_id: "f2a5d8".to_owned(),
+                amount: 5 * crate::vm::assets::ASSET_UNIT,
+                unique_ids: (5..10).collect(),
+                fee_rate_sats_per_vb: None,
+            },
+            "PFP".to_owned(),
+            0,
+        );
+        let t = rl_core::AssetTransfer {
+            asset_id: "f2a5d8".into(),
+            is_unique: true,
+            unique_id: Some(5),
+            amount: 5 * crate::vm::assets::ASSET_UNIT,
+        };
+        vm.set_draft(Draft {
+            id: DraftId(7),
+            inputs: Vec::new(),
+            outputs: vec![rl_core::api::ScriptView {
+                script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+                address: Some(to),
+                value_sats: Some(0),
+                is_ours: false,
+                asset: Some(t),
+            }],
+            miner_fee_sats: 226,
+            special_fee_sats: None,
+            size_bytes: 226,
+            warnings: Vec::new(),
+            change_index: None,
+            asset_change_index: None,
+        });
+        let rows = vm.outputs();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, OutputKind::Recipient);
+        assert_eq!(rows[0].amount, "PFP #5–#9 (5 NFTs)", "the asset named");
+        assert_eq!(rows[0].unit, "", "the name rides in the amount");
+        assert_eq!(vm.total_text(), "0.00000226", "the fee alone leaves");
     }
 
     /// Two days = 172,800 s — the card's exact number: the d/h/m trigger
