@@ -684,8 +684,9 @@ mode back automatically.
 - `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
   InstantSend gets the same live-mode treatment as ChainLocks: nothing ever waits for a lock, and
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
-- Own broadcasts go to 2 peers; success = `inv` echo from a third peer or an IS lock. Rebroadcast on new
-  connections until mined; drop after 48 h if never seen (user is told).
+- Own broadcasts go to 2 peers; success = `inv` echo from a third peer or an IS lock. Rebroadcast in the
+  first steady round after start and every 10 minutes while unmined (the unmined set is reloaded from the
+  ledger at startup — a fresh process starts with an empty registry); drop after 48 h if never seen (user is told).
 
 ### 5.10 Reorgs
 
