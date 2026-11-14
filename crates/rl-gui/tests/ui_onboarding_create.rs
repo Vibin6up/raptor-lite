@@ -19,13 +19,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
-use rl_core::api::CoreConfig;
+use rl_core::api::{CoreConfig, WalletInfo};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::onboarding_create::Step;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
+use slint::Model;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed
@@ -416,4 +417,90 @@ fn create_wallet_flow_words_verify_redaction() {
 
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fable 031 (B6): the words step renders all 24 words as a numbered grid —
+/// every word visible at once, no scroll box. This is a LAYOUT measurement
+/// (V-F2 shape): the words are injected straight into the VM (the ui_lock.rs
+/// node-less recipe), then the 24 word cells are measured at BOTH supported
+/// window sizes and must sit fully inside the window. No `Core` involved.
+// The BIP39 spec's 256-bit test vector (24 words — "letter advice cage …").
+const W24: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid";
+
+fn app_on_words_step() -> Rc<rl_gui::App> {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingCreate,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let _ = v.onboarding_create_mut().apply_create(Ok(WalletInfo {
+            name: "words-grid".into(),
+            created_at: 0,
+            words: Some(W24.split_whitespace().map(str::to_string).collect()),
+            xpub: Some("xprv-test".into()),
+            warnings: Vec::new(),
+        }));
+        v.start();
+    }
+    drop(vm);
+    app
+}
+
+/// All 24 word cells present, each fully inside the `window_h` px window.
+fn assert_24_words_fit(window_h: f32, app: &Rc<rl_gui::App>) {
+    let model = app.global::<rl_gui::Onboarding>().get_words();
+    assert_eq!(model.row_count(), 24, "the words model holds all 24");
+    for n in 0..24usize {
+        let label = format!("word {}", n + 1);
+        let e = ElementHandle::find_by_accessible_label(app.as_ref(), &label)
+            .next()
+            .unwrap_or_else(|| panic!("the '{label}' cell is absent from the layout"));
+        let pos = e.absolute_position();
+        let h = e.size().height;
+        assert!(
+            pos.y >= -0.5,
+            "the '{label}' cell top {:.1} px is above the window",
+            pos.y
+        );
+        assert!(
+            pos.y + h <= window_h + 0.5,
+            "the '{label}' cell bottom {:.1} px exceeds the {window_h} px window",
+            pos.y + h
+        );
+    }
+}
+
+#[test]
+fn words_grid_shows_all_24_at_the_default_window() {
+    let app = app_on_words_step();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    slint::platform::update_timers_and_animations();
+    assert_24_words_fit(700.0, &app);
+}
+
+#[test]
+fn words_grid_shows_all_24_at_the_minimum_window() {
+    let app = app_on_words_step();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    slint::platform::update_timers_and_animations();
+    assert_24_words_fit(360.0, &app);
 }

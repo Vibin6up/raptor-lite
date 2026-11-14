@@ -142,7 +142,8 @@ pub struct Row {
     /// The confirmation count for a `Confirmed` row ("3" → "Confirmed 3");
     /// empty for every other status.
     pub badge_label: String,
-    /// The title: the label, or the asset name for asset rows, or "Raptoreum".
+    /// The title: the label, or the asset name for asset rows, otherwise
+    /// the direction word (Fable 031 B4 — "Received" / "Sent").
     pub title: String,
     /// The relative-time subtitle.
     pub subtitle: String,
@@ -508,11 +509,15 @@ impl ActivityVm {
                 } else {
                     String::new()
                 };
-                let title = s
-                    .label
-                    .clone()
-                    .or_else(|| r.asset.as_ref().map(|a| a.name.clone()))
-                    .unwrap_or_else(|| "Raptoreum".to_owned());
+                // Fable 031 (B4, via format::row_title — same as Home): the
+                // label wins, then the asset name, then the direction word
+                // (before: an unlabelled row was always "Raptoreum", so a
+                // send read exactly like a receive).
+                let title = format::row_title(
+                    &s.label,
+                    s.net_sats,
+                    r.asset.as_ref().map(|a| a.name.as_str()),
+                );
                 let countdown = futures_by_txid
                     .get(&s.txid)
                     .map(|l| format::countdown(l, self.tip_height, self.tip_time))
@@ -942,9 +947,10 @@ mod tests {
         let names: Vec<_> = v.iter().map(|r| r.title.as_str()).collect();
         assert!(names.contains(&"RTM-COIN"));
         assert!(names.contains(&"bbb"));
-        // Asset rows do not leak into the base view.
+        // Asset rows do not leak into the base view (no base page was ever
+        // applied — the view must stay empty, asset titles included).
         vm.set_filter(Filter::All);
-        assert!(vm.visible(600).iter().all(|r| r.title == "Raptoreum"));
+        assert!(vm.visible(600).is_empty());
     }
 
     #[test]

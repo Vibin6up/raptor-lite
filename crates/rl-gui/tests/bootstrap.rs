@@ -807,7 +807,9 @@ fn bootstrap_live_home_rows_and_price_off() {
         let rows = vm.home().rows(rl_gui::vm::home::unix_now());
         assert_eq!(rows.len(), 1, "exactly one ledger row");
         assert_eq!(rows[0].trailing, "+105 RTM", "the funded coin's row");
-        assert_eq!(rows[0].title, "Raptoreum", "an unlabelled row");
+        // Fable 031 (B4): an unlabelled row is titled by direction — the
+        // funded coin is a net gain, so "Received" (before: "Raptoreum").
+        assert_eq!(rows[0].title, "Received", "an unlabelled received row");
     }
 
     // The snapshot flush (item 3) fed the Send form's Available too: same

@@ -1,0 +1,53 @@
+# P5-FX-031b Owns (card body globs + Claude's 11-14 scope extension + the
+# mechanical re-targeting of pre-existing tests the card's own decisions
+# change — P3-H5/H6 precedent; values/comments only, no test deleted).
+#
+# B1 colours (outgoing Theme.text + Theme.warning banner/waiting):
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/settings-network.slint
+#
+# B2 buttons:
+crates/rl-gui/ui/screens/receive.slint
+#
+# B3 privacy notes:
+crates/rl-gui/ui/screens/onboarding-restore.slint
+#
+# B4 row titles (VMs + their tests; activity.rs per Claude's extension):
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/tests/ui_activity.rs
+#
+# B5 tx detail ("Yours" chip, label beside caption, no special-fee row on
+# received — tx_detail.rs per Claude's extension):
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/ui_tx_detail.rs
+#
+# B6 words grid + its geometry tests:
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/tests/ui_onboarding_create.rs
+#
+# B10 asset cards:
+crates/rl-gui/ui/screens/assets.slint
+#
+# Receive Copy-primary test:
+crates/rl-gui/tests/ui_receive.rs
+#
+# New cookbook pattern (the absolute tile grid, pattern 29):
+docs/slint-cookbook.md
+#
+# Mechanical re-targeting (Fable 031 B4 changed the unlabelled-row title
+# these pre-existing tests assert — "Raptoreum" → "Received"/"Sent"; the
+# P3-H5 precedent: re-target the assertion, declare the file here):
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-gui/tests/ui_address_book.rs
+#
+# This card's scratch (deleted before the final commit):
+RETRY-NOTES-p5-fx-031b.md
+crates/rl-gui/tests/tmp_probe.rs
+.cards/P5-FX-031b.owns

@@ -193,6 +193,40 @@ fn activity_empty_then_confirmed_count_badge() {
 
 // ── 2. a TxChanged flush updates the row's badge (upsert, no growth) ───────
 
+/// Fable 031 (B4): an UNLABELLED row is titled by direction — a net gain
+/// reads "Received", a net loss "Sent" (before: both read "Raptoreum", so a
+/// send read exactly like a receive); a zero-net row (a coinbase) keeps the
+/// neutral network name. Same `format::row_title` as Home.
+#[test]
+fn unlabelled_rows_are_titled_by_direction() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx(1, 300, TxStatus::Confirmed, 100_000_000),
+            tx(2, 200, TxStatus::Confirmed, -50_000_000),
+            tx(3, 100, TxStatus::Final, 0),
+        ],
+    );
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 3, "the three rows render");
+    let titles: Vec<String> = (0..3)
+        .map(|i| rows.row_data(i).expect("row").title.to_string())
+        .collect();
+    assert!(
+        titles.iter().any(|t| t == "Received"),
+        "a net gain reads Received: {titles:?}"
+    );
+    assert!(
+        titles.iter().any(|t| t == "Sent"),
+        "a net loss reads Sent: {titles:?}"
+    );
+    assert!(
+        titles.iter().any(|t| t == "Raptoreum"),
+        "a zero-net row keeps the neutral name: {titles:?}"
+    );
+}
+
 #[test]
 fn activity_tx_changed_updates_badge() {
     let (app, vm) = app_on_activity();

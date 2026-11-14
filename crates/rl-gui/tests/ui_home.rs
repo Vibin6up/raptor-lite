@@ -197,6 +197,32 @@ fn home_recent_rows_refresh_on_tx_changed() {
 }
 
 #[test]
+fn unlabelled_recent_rows_are_titled_by_direction() {
+    // Fable 031 (B4): an unlabelled row is titled "Received" for a net gain
+    // and "Sent" for a net loss (a zero-net row keeps "Raptoreum") — through
+    // the full app wiring, so the Slint row shows what the VM computes.
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![
+            tx(1, 100, TxStatus::Confirmed, 150_000_000),
+            tx(2, 200, TxStatus::Confirmed, -50_000_000),
+            tx(3, 300, TxStatus::Final, 0),
+        ],
+        ..Default::default()
+    });
+    let rows = home().get_rows();
+    assert_eq!(rows.row_count(), 3);
+    // Newest first: t=300 zero-net → "Raptoreum"; t=200 loss → "Sent";
+    // t=100 gain → "Received".
+    assert_eq!(rows.row_data(0).expect("row 0").title.as_str(), "Raptoreum");
+    assert_eq!(rows.row_data(1).expect("row 1").title.as_str(), "Sent");
+    assert_eq!(rows.row_data(2).expect("row 2").title.as_str(), "Received");
+    drop(app);
+}
+
+#[test]
 fn home_confirmed_rows_carry_the_confirmation_count() {
     // P5-B1-R finding 3: the Home rows show "Confirmed n" like Activity —
     // the tip is the reference (snapshot_to_flush carries it), and the label

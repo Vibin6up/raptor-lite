@@ -101,9 +101,14 @@ export component SettingsNetworkScreen inherits Rectangle {
                 }
 
                 if SettingsNetwork.restarting: reconnecting-t := Text {
+                    // Fable 031 (B1): a "waiting" state — the warning token
+                    // (before: the accent, which is now for actions and
+                    // selection only).
                     text: "Reconnecting…";
-                    color: Theme.accent;
+                    color: Theme.warning;
                     font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Reconnecting";
                 }
 
                 section-header := Text {
@@ -132,6 +137,17 @@ export component SettingsNetworkScreen inherits Rectangle {
                     checked <=> SettingsNetwork.electrum-enabled;
                 }
 
+                // Fable 031 (B3): the one-line privacy note under the toggle
+                // (PLAN §7.1 wants one): the server learns this wallet's
+                // addresses.
+                electrum-note := Text {
+                    text: "The Electrum server learns this wallet's addresses.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Electrum privacy note";
+                }
+
                 electrum-field := KitField {
                     label: "Electrum servers";
                     value <=> SettingsNetwork.electrum-value;
@@ -149,6 +165,17 @@ export component SettingsNetworkScreen inherits Rectangle {
                 save-btn := KitButton {
                     text: "Save";
                     clicked => { SettingsNetwork.save-network(); }
+                }
+
+                // Fable 031 (B3): the screen says Save reconnects — saving
+                // writes gui.toml and restarts the core (the "Reconnecting…"
+                // line above covers the restart itself).
+                save-note := Text {
+                    text: "Saving reconnects the network.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Saving reconnects the network";
                 }
             }
         }
