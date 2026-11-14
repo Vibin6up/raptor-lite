@@ -261,7 +261,12 @@ BIN_SML=target/debug/sml_probe
 BIN_CL=target/debug/cl_probe
 BIN_SCAN=target/release/scan_probe   # watch/bloom run RELEASE (PLAN §2.3 budget
                                      # is meaningless on a debug binary)
-BIN_RLCLI=target/debug/rl-cli        # fast_restore times the real CLI (PLAN §2.3)
+BIN_RLCLI=target/debug/rl-cli        # asset_resolve runs the debug CLI (the
+                                     # section is untimed; P4F-5)
+BIN_RLCLI_RELEASE=target/release/rl-cli  # fast_restore/p2p_restore time the
+                                         # release CLI (PLAN §2.3: users run
+                                         # release builds — a debug restore
+                                         # cannot answer the budget; P5-FX-016g)
 
 RPC_URL="${RL_RPC_URL:-http://127.0.0.1:18776}"
 RPC_COOKIE="${RL_RPC_COOKIE:-$HOME/.cache/raptor-lite/p0-04-node/.cookie}"
@@ -284,9 +289,9 @@ if [ "$DRYRUN" = 1 ]; then
         "$BIN_SCAN" "$WATCH_FROM" "$WATCH_BUDGET_MS"
     printf '  7. bloom       reads the section-6 report (record only)\n'
     printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (budget %s ms, enforced under --nightly); balance+history must equal the section-6 P2P scan\n' \
-        "$BIN_RLCLI" "$TEST_ENV" "$FAST_BUDGET_MS"
+        "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$FAST_BUDGET_MS"
     printf '  9. p2p_restore  %s restore --xpub <test wallet xpub from %s> --birthday <a month before the first payment> --data-dir <fresh temp dir> (no --fast) + %s sync until steady; the txid set must equal the fast_restore section set (time recorded only)\n' \
-        "$BIN_RLCLI" "$TEST_ENV" "$BIN_RLCLI"
+        "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$BIN_RLCLI_RELEASE"
     printf '%s: dry-run — done\n' "$SUITE"
     exit 0
 fi
@@ -348,18 +353,22 @@ fi
 printf '%s: %s seed(s) from %s, all on port %s\n' "$SUITE" "$SEED_COUNT" "$SEEDS_JSON" "$PORT"
 
 # --- build the probe binaries ------------------------------------------------
-# One debug build covers p2p/sync/sml/cl + rl-cli (the fast sections);
-# scan_probe is built RELEASE because the watch section measures the PLAN
-# §2.3 full-history budget, which a debug binary cannot answer. --selftest
-# uses a stub rl-cli and builds nothing.
+# One debug build covers p2p/sync/sml/cl + rl-cli (asset_resolve runs the
+# debug CLI — the section is untimed); scan_probe AND rl-cli are built
+# RELEASE because watch/fast_restore/p2p_restore measure the PLAN §2.3
+# budgets, which a debug binary cannot answer (users run release builds;
+# P5-FX-016g). --selftest uses a stub rl-cli and builds nothing.
 
 if [ "$SELFTEST" != 1 ]; then
-    printf '%s: building p2p_probe, sync_probe, sml_probe, cl_probe, rl-cli (cargo build) + scan_probe (release)\n' "$SUITE"
+    printf '%s: building p2p_probe, sync_probe, sml_probe, cl_probe, rl-cli (cargo build) + scan_probe, rl-cli (release)\n' "$SUITE"
     if ! cargo build -p rl-p2p -p rl-spv -p rl-cli; then
         fail_top "probe build failed (cargo build -p rl-p2p -p rl-spv -p rl-cli)"
     fi
     if ! cargo build --release -p rl-spv --bin scan_probe; then
         fail_top "release scan_probe build failed (cargo build --release -p rl-spv --bin scan_probe)"
+    fi
+    if ! cargo build --release -p rl-cli; then
+        fail_top "release rl-cli build failed (cargo build --release -p rl-cli)"
     fi
     [ -x "$BIN_P2P" ] || fail_top "$BIN_P2P missing after build"
     [ -x "$BIN_SYNC" ] || fail_top "$BIN_SYNC missing after build"
@@ -367,6 +376,7 @@ if [ "$SELFTEST" != 1 ]; then
     [ -x "$BIN_CL" ] || fail_top "$BIN_CL missing after build"
     [ -x "$BIN_SCAN" ] || fail_top "$BIN_SCAN missing after build"
     [ -x "$BIN_RLCLI" ] || fail_top "$BIN_RLCLI missing after build"
+    [ -x "$BIN_RLCLI_RELEASE" ] || fail_top "$BIN_RLCLI_RELEASE missing after build"
 fi
 
 RC=0
@@ -1222,7 +1232,7 @@ section_fast_restore() {
     printf '%s: fast_restore: rl-cli restore --fast --xpub <test wallet xpub> (full history, fresh temp dir, hang guard %s s)\n' \
         "$SUITE" "$FR_TIMEOUT_S"
     FR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT_S" "$BIN_RLCLI" restore --fast \
+    RL_VAULT_PASSWORD="$FR_PW" timeout "$FR_TIMEOUT_S" "$BIN_RLCLI_RELEASE" restore --fast \
         --xpub "$FR_XPUB" --data-dir "$FR_DIR" --json > "$FR_BASE/restore.out" 2> "$FR_BASE/restore.err"
     FR_ST=$?
     FR_MS=$(( ( $(date +%s%N) - FR_T0 ) / 1000000 ))
@@ -1242,8 +1252,8 @@ section_fast_restore() {
 
     # Read the restored wallet back: store-only commands (no network, no
     # live side) — the balance and history the restore persisted.
-    FR_BAL_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI" balance --data-dir "$FR_DIR" --json 2>/dev/null)
-    FR_HIST_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI" history --data-dir "$FR_DIR" --json 2>/dev/null)
+    FR_BAL_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI_RELEASE" balance --data-dir "$FR_DIR" --json 2>/dev/null)
+    FR_HIST_JSON=$(RL_VAULT_PASSWORD="$FR_PW" "$BIN_RLCLI_RELEASE" history --data-dir "$FR_DIR" --json 2>/dev/null)
     if ! printf '%s' "$FR_BAL_JSON" | jq -e . >/dev/null 2>&1 || ! printf '%s' "$FR_HIST_JSON" | jq -e . >/dev/null 2>&1; then
         printf '%s: fast_restore: FAIL — balance/history readback failed (no valid JSON)\n' "$SUITE" >&2
         section_summary "fast_restore" "FAIL" \
@@ -1594,7 +1604,7 @@ section_p2p_restore() {
     printf '%s: p2p_restore: rl-cli restore --xpub <test wallet xpub> --birthday %s (no --fast; fresh data dir, hang guard %s s)\n' \
         "$SUITE" "$PR_BDAY" "$PR_RESTORE_TIMEOUT_S"
     PR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_RESTORE_TIMEOUT_S" "$BIN_RLCLI" restore \
+    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_RESTORE_TIMEOUT_S" "$BIN_RLCLI_RELEASE" restore \
         --xpub "$PR_XPUB" --birthday "$PR_BDAY" --data-dir "$PR_DIR" --json \
         > "$PR_BASE/restore.out" 2> "$PR_BASE/restore.err"
     PR_RST=$?
@@ -1613,7 +1623,7 @@ section_p2p_restore() {
     printf '%s: p2p_restore: rl-cli sync until steady (hang guard %s s; the time is recorded, not enforced)\n' \
         "$SUITE" "$PR_SYNC_TIMEOUT_S"
     PR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI" sync \
+    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
         --data-dir "$PR_DIR" --json > "$PR_BASE/sync.out" 2> "$PR_BASE/sync.err"
     PR_ST=$?
     PR_MS=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
@@ -1634,7 +1644,7 @@ section_p2p_restore() {
 
     # Read the restored wallet back: store-only commands (no network) — the
     # history the restore+sync persisted.
-    PR_HIST_JSON=$(RL_VAULT_PASSWORD="$PR_PW" "$BIN_RLCLI" history --data-dir "$PR_DIR" --json 2>/dev/null)
+    PR_HIST_JSON=$(RL_VAULT_PASSWORD="$PR_PW" "$BIN_RLCLI_RELEASE" history --data-dir "$PR_DIR" --json 2>/dev/null)
     if ! printf '%s' "$PR_HIST_JSON" | jq -e . >/dev/null 2>&1; then
         printf '%s: p2p_restore: FAIL — history readback failed (no valid JSON)\n' "$SUITE" >&2
         section_summary "p2p_restore" "FAIL" "\"birthday\":\"$PR_BDAY\",\"fail\":\"history readback failed\",\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
@@ -1851,6 +1861,7 @@ STUB
     # Point the section at the fixtures (same-shell globals; a real run
     # never reaches this code).
     BIN_RLCLI="$ST/rl-cli"
+    BIN_RLCLI_RELEASE="$ST/rl-cli"
     TEST_ENV="$ST/mainnet.env"
     STUB_HIST_FILE="$ST/hist.json"
     STUB_BAL_SATS=1000000
@@ -2110,6 +2121,7 @@ selftest_p2p_restore() {
     # run never reaches this code). PR_BDAY presets the birthday month so no
     # node RPC is needed.
     BIN_RLCLI="$ST/rl-cli"
+    BIN_RLCLI_RELEASE="$ST/rl-cli"
     TEST_ENV="$ST/mainnet.env"
     PR_BDAY="2024-01"
     export PR_BDAY

@@ -780,6 +780,44 @@ fn canonical_peers(key: &policy::PartitionKey, eps: &[Endpoint]) -> Vec<Endpoint
     order.iter().map(|&i| eps[i].clone()).collect()
 }
 
+/// P5-FX-016g (P4-G-F4 parity with the probe): the scan phase's dial
+/// list. Peers that answered the most recent handshake round come first,
+/// fastest-handshake-first — the probe's "fastest peers scan" rule (the
+/// P4-G-F4 speed-up landed in `bin/scan_probe.rs` only; a birthday scan
+/// dialing the fully shuffled pool measured ~6× slower than the release
+/// probe that dials its four fastest seeds). Ties break by canonical
+/// rank for determinism. Peers without a latency sample keep the P4F-14
+/// (finding 022) canonical order as the dial loop's fallback tier — a
+/// fast peer down falls through to the next-fastest. An empty measured
+/// table keeps the plain P4F-14 list (a scan with no handshake round yet
+/// runs exactly as before).
+fn scan_dial_list(
+    key: &policy::PartitionKey,
+    all: &[Endpoint],
+    measured: &[(Endpoint, u64)],
+) -> Vec<Endpoint> {
+    let in_pool: Vec<(u64, Endpoint)> = measured
+        .iter()
+        .filter(|(ep, _)| all.iter().any(|e| e == ep))
+        .map(|(ep, ms)| (*ms, ep.clone()))
+        .collect();
+    if in_pool.is_empty() {
+        return canonical_peers(key, all);
+    }
+    let mut ranked: Vec<(u64, [u8; 32], Endpoint)> = in_pool
+        .into_iter()
+        .map(|(ms, ep)| (ms, policy::endpoint_rank(key, &ep.to_string()), ep))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out: Vec<Endpoint> = ranked.into_iter().map(|(_, _, ep)| ep).collect();
+    for ep in canonical_peers(key, all) {
+        if !out.iter().any(|e| e == &ep) {
+            out.push(ep);
+        }
+    }
+    out
+}
+
 /// P4F-14 (finding 024): persist a session's not-yet-persisted scan bans
 /// to the address book. Called at every batch boundary and on every
 /// session exit path (`ScanSession::drop` covers the rest, including a
@@ -858,6 +896,13 @@ pub struct LiveNet {
     /// `fetch_clsigs`, …) try them first, not the raw endpoint list
     /// (P4-A2-1 decisions 1+3).
     handshaken: Mutex<Vec<(Endpoint, f64)>>,
+    /// P5-FX-016g (P4-G-F4 parity): the raw handshake latencies (ms) of
+    /// the peers that answered the last header-pass round — set by
+    /// `headers_async` from the round's results (the same table the
+    /// header batcher sorts by, P4-G-F3 decision 1). The scan phase dials
+    /// them fastest-first (`scan_dial_list`) — the probe's "fastest peers
+    /// scan" rule.
+    last_handshake_ms: Mutex<Vec<(Endpoint, u64)>>,
     /// The persistent PoW policy (owns the background audit pool), built
     /// on first use (P4-G-F2 decision 2). `None` until the first
     /// `headers()` call; a build failure (thread-spawn error) leaves it
@@ -1906,6 +1951,7 @@ impl LiveNet {
             endpoints: eps,
             ban_hook: Arc::new(RecordedBans::default()),
             handshaken: Mutex::new(Vec::new()),
+            last_handshake_ms: Mutex::new(Vec::new()),
             policy: Mutex::new(None),
             headers_deadline: HEADERS_DEADLINE,
             last_follow: Mutex::new(None),
@@ -3116,12 +3162,17 @@ impl LiveNet {
         // The connected endpoints in peer-slot order — the scanner sees
         // its peers positionally, so slot i's ban belongs to endpoint i
         // (P3-H7, F22). P4-A2-1: the ordered list (handshaken first, §5.3
-        // caps), not the raw endpoint order. P4F-14 (finding 022): before
-        // connecting, reorder by each endpoint's canonical rank under the
-        // partition key (HMAC of its address string) — a peer's share
-        // becomes a function of its identity, so the same peers in a
-        // different connect order get the same shares.
-        let eps = canonical_peers(&partition_key, &self.ordered_endpoints());
+        // caps), not the raw endpoint order. P5-FX-016g (P4-G-F4 parity):
+        // within that list, the peers the last handshake round measured
+        // dial fastest-first — the probe's "fastest peers scan" rule —
+        // and the P4F-14 (finding 022) canonical rank stays the tie-break
+        // and the fallback tier for peers without a sample.
+        let measured = self
+            .last_handshake_ms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let eps = scan_dial_list(&partition_key, &self.ordered_endpoints(), &measured);
         let mut peer_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
@@ -4295,6 +4346,18 @@ impl LiveNet {
                     handshake_all(&self.params, &eps, self.proxy).await
                 }
             };
+            // P5-FX-016g: keep the round's raw handshakes for the scan
+            // phase's dial list — fastest responders first (probe parity,
+            // P4-G-F4). Cached pass-1 results carry the probe's own
+            // measurements, equally fresh.
+            *self
+                .last_handshake_ms
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = results
+                .iter()
+                .filter(|(_, h, _)| h.is_some())
+                .map(|(ep, _, ms)| (ep.clone(), *ms))
+                .collect();
             // P4-A2-F1: the handshaken list is cumulative across passes —
             // earlier entries are carried into `settle_handshaken`: every
             // peer that answered this pass stays (or enters) regardless of
@@ -5778,5 +5841,78 @@ mod tests {
             LiveNet::pass_driver(&[], Some(10), 0, Some(5), 0, SyncMode::Base(0)).expect("seam");
         assert_eq!(mode, SyncMode::Base(0));
         assert_eq!(resume, Some(5));
+    }
+
+    // P5-FX-016g: the scan dial list — the fastest measured peers first
+    // (the probe's "fastest peers scan" rule, P4-G-F4 parity), the P4F-14
+    // canonical rank as tie-break and the unmeasured fallback tier.
+
+    fn ep(host: &str) -> Endpoint {
+        Endpoint::new(host.to_owned(), 10226)
+    }
+
+    #[test]
+    fn scan_dial_list_empty_measured_keeps_canonical_order() {
+        let key = [7u8; 32];
+        let all = vec![ep("192.0.2.1"), ep("198.51.100.2"), ep("203.0.113.3")];
+        assert_eq!(scan_dial_list(&key, &all, &[]), canonical_peers(&key, &all));
+    }
+
+    #[test]
+    fn scan_dial_list_fastest_first_then_canonical_tail() {
+        let key = [7u8; 32];
+        let all = vec![
+            ep("192.0.2.1"),
+            ep("198.51.100.2"),
+            ep("203.0.113.3"),
+            ep("198.51.100.4"),
+        ];
+        let measured = vec![
+            (ep("203.0.113.3"), 400u64),
+            (ep("192.0.2.1"), 20),
+            (ep("198.51.100.2"), 40),
+        ];
+        let list = scan_dial_list(&key, &all, &measured);
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            &list[0..3],
+            [ep("192.0.2.1"), ep("198.51.100.2"), ep("203.0.113.3")].as_slice()
+        );
+        // The unmeasured peer rides the P4F-14 canonical tail (the dial
+        // loop's fallback when a fast peer is down).
+        assert_eq!(list[3], ep("198.51.100.4"));
+        // No duplicates.
+        assert_eq!(list.iter().filter(|e| **e == list[0]).count(), 1);
+    }
+
+    #[test]
+    fn scan_dial_list_ties_break_by_canonical_rank() {
+        let key = [9u8; 32];
+        let all = vec![
+            ep("192.0.2.10"),
+            ep("198.51.100.4"),
+            ep("203.0.113.7"),
+            ep("192.0.2.99"),
+        ];
+        let measured: Vec<(Endpoint, u64)> = all.iter().map(|e| (e.clone(), 50u64)).collect();
+        // One latency across the pool → exactly the P4F-14 canonical
+        // order (a deterministic permutation, never the input order).
+        assert_eq!(
+            scan_dial_list(&key, &all, &measured),
+            canonical_peers(&key, &all)
+        );
+    }
+
+    #[test]
+    fn scan_dial_list_drops_measured_not_in_pool() {
+        let key = [7u8; 32];
+        let all = vec![ep("192.0.2.1"), ep("198.51.100.2")];
+        // A stale measurement (an endpoint no longer in the pool) must
+        // not enter the dial list.
+        let measured = vec![(ep("203.0.113.99"), 10u64)];
+        assert_eq!(
+            scan_dial_list(&key, &all, &measured),
+            canonical_peers(&key, &all)
+        );
     }
 }
