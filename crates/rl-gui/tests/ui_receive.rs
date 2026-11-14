@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::{Address, Params};
 use rl_gui::qr::qr_to_pixels;
 use rl_gui::vm::receive::ReceiveData;
@@ -202,6 +202,62 @@ fn copy_without_a_handle_toasts_a_typed_error() {
         "Copy failed",
         "the toast announces the failure"
     );
+}
+
+#[test]
+fn copy_is_the_primary_button_and_new_address_the_secondary() {
+    // Fable 031 (B2): Copy is THE action on Receive — the primary (accent)
+    // button; "New address" is the quiet secondary one (surface + border).
+    // The fill contrast itself is the component contract pinned in
+    // tests/ui_components.rs (primary = accent fill, secondary = surface +
+    // outline) and shot-verified; headless we assert both actions render as
+    // buttons with their labels, enabled together with the address.
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    // Room for the whole screen first (the Flickable culls below the fold —
+    // the actions sit under the two fields; the 1024×900 room pattern from
+    // the amount-label test above).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    // No address yet: Copy is disabled, New address is the only live action.
+    let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy")
+        .next()
+        .expect("the Copy button renders");
+    assert_eq!(copy.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(
+        copy.accessible_enabled(),
+        Some(false),
+        "Copy waits for an address"
+    );
+    let new_address = ElementHandle::find_by_accessible_label(app.as_ref(), "New address")
+        .next()
+        .expect("the New address button renders");
+    assert_eq!(new_address.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(new_address.accessible_enabled(), Some(true));
+
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    slint::platform::update_timers_and_animations();
+    assert!(
+        !receive().get_address_text().as_str().is_empty(),
+        "the address lands"
+    );
+    let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy")
+        .next()
+        .expect("the Copy button still renders");
+    assert_eq!(
+        copy.accessible_enabled(),
+        Some(true),
+        "Copy enables with the address — it is the primary action"
+    );
+    let new_address = ElementHandle::find_by_accessible_label(app.as_ref(), "New address")
+        .next()
+        .expect("the New address button still renders");
+    assert_eq!(new_address.accessible_enabled(), Some(true));
 }
 
 #[test]

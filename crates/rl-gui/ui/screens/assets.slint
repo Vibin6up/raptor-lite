@@ -48,6 +48,11 @@ component AssetListRow inherits Rectangle {
     min-width: Theme.s8 * 4;
     min-height: Theme.s8;
     horizontal-stretch: 1;
+    // Fable 031 (B10): card look like the Home, Activity and Futures lists
+    // (before: plain rows on the window background — the "open item" Fable
+    // closed).
+    background: Theme.surface;
+    border-radius: Theme.r-md;
 
     content := VerticalLayout {
         width: parent.width;

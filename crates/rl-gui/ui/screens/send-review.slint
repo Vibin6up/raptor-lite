@@ -364,7 +364,12 @@ export component SendReviewSheet inherits Rectangle {
                     // height clipped the second line) — s2 top + s2
                     // bottom padding around the text.
                     height: warn-t.height + Theme.s4;
-                    background: Theme.accent;
+                    // Fable 031 (B1): the future-send banner is the
+                    // `warning` token (before: the accent fill, which now
+                    // marks actions and selection only). Text on it is
+                    // `Theme.bg` — ≥ 4.5:1 in both themes (white fails on
+                    // the dark-mode amber).
+                    background: Theme.warning;
                     border-radius: Theme.r-md;
                     accessible-role: AccessibleRole.content-info;
                     accessible-label: "Warning: " + w;
@@ -378,7 +383,7 @@ export component SendReviewSheet inherits Rectangle {
                         // width; the Rectangle above sizes to it.
                         wrap: word-wrap;
                         text: "Warning: " + w;
-                        color: Theme.on-accent;
+                        color: Theme.bg;
                         font-size: Theme.t-caption;
                     }
                 }

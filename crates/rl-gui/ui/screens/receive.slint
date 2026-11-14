@@ -220,7 +220,10 @@ export component ReceiveScreen inherits Rectangle {
                 }
 
                 new-address-b := KitButton {
+                    // Fable 031 (B2): Copy is THE action here — primary;
+                    // requesting another address is the quiet secondary one.
                     text: "New address";
+                    secondary: true;
                     disabled: Receive.busy;
                     clicked => {
                         Receive.new-address-requested();

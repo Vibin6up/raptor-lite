@@ -185,7 +185,7 @@ impl HomeVm {
                 } else {
                     String::new()
                 },
-                title: t.label.clone().unwrap_or_else(|| "Raptoreum".to_owned()),
+                title: format::row_title(&t.label, t.net_sats, None),
                 subtitle: format::relative_time(t.timestamp, now),
                 trailing: format::net_amount(t.net_sats),
             })
@@ -351,7 +351,8 @@ mod tests {
         assert_eq!(row.title, "alice");
         assert_eq!(row.subtitle, "5 min ago");
         assert_eq!(row.trailing, "+1.5 RTM");
-        // No label → the network name (an empty state, never an error).
+        // No label, zero net → the network name (an empty state, never an
+        // error).
         let unlabeled = tx(2, 1, TxStatus::Final, 0);
         let vm2_row = {
             let mut v = HomeVm::new();
@@ -360,6 +361,16 @@ mod tests {
         };
         assert_eq!(vm2_row.title, "Raptoreum");
         assert_eq!(vm2_row.trailing, "0 RTM");
+
+        // Fable 031 (B4): unlabelled rows are titled by direction — a net
+        // gain "Received", a net loss "Sent" (before, both read "Raptoreum").
+        let title_of = |net: i64| {
+            let mut v = HomeVm::new();
+            v.apply_tx(&tx(3, 1, TxStatus::Final, net));
+            v.rows(10).pop().expect("one row").title
+        };
+        assert_eq!(title_of(150_000_000), "Received");
+        assert_eq!(title_of(-50_000_000), "Sent");
     }
 
     #[test]

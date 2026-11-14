@@ -311,3 +311,73 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
+
+/// The direction word for an unlabelled history row (Fable 031 B4): a net
+/// gain reads "Received", a net loss "Sent"; a zero-net row (a coinbase, a
+/// transfer back to self) keeps the neutral network name.
+#[must_use]
+pub fn direction_title(net_sats: i64) -> &'static str {
+    if net_sats > 0 {
+        "Received"
+    } else if net_sats < 0 {
+        "Sent"
+    } else {
+        "Raptoreum"
+    }
+}
+
+/// A history row's title (Fable 031 B4): the user label wins; otherwise the
+/// asset name (asset lists); otherwise the direction word from
+/// [`direction_title`] — the unlabeled rows were all titled "Raptoreum"
+/// before, so a send read exactly like a receive.
+#[must_use]
+pub fn row_title(label: &Option<String>, net_sats: i64, asset: Option<&str>) -> String {
+    if let Some(l) = label {
+        return l.clone();
+    }
+    if let Some(a) = asset {
+        return a.to_owned();
+    }
+    direction_title(net_sats).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direction_titles_by_sign() {
+        assert_eq!(direction_title(1), "Received");
+        assert_eq!(direction_title(-1), "Sent");
+        assert_eq!(direction_title(0), "Raptoreum");
+    }
+
+    #[test]
+    fn row_title_prefers_label_then_asset_then_direction() {
+        assert_eq!(
+            row_title(&Some("alice".into()), -5, Some("RTM")),
+            "alice",
+            "the label wins"
+        );
+        assert_eq!(
+            row_title(&None, 100, Some("TOK")),
+            "TOK",
+            "an asset row keeps its asset name"
+        );
+        assert_eq!(
+            row_title(&None, 150_000_000, None),
+            "Received",
+            "a net gain reads Received"
+        );
+        assert_eq!(
+            row_title(&None, -50_000_000, None),
+            "Sent",
+            "a net loss reads Sent"
+        );
+        assert_eq!(
+            row_title(&None, 0, None),
+            "Raptoreum",
+            "a zero-net row keeps the network name"
+        );
+    }
+}

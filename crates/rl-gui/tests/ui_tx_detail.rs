@@ -517,3 +517,73 @@ fn label_value_fits_at_default_size() {
 fn label_value_fits_at_minimum_size() {
     assert_label_fits(&labelled_at(480.0, 360.0), 480.0);
 }
+
+// ── Fable 031 (B5): the "Yours" chip and the received-tx special fee ────────
+
+/// B5: our side of the detail reads "(yours)" in the rows' accessible
+/// labels (before: "(us)"), and the other side carries no marker at all.
+#[test]
+fn our_side_reads_yours_not_us() {
+    let (app, vm) = app_on_tx_detail();
+    // Room for the whole screen first (the Flickable culls below the fold —
+    // the outputs sit under the fee block; the ui_receive room pattern).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(sent_detail()));
+    let g = tx_detail(&app);
+    assert!(g.get_found(), "the detail loads");
+    // Our change output: address + " (yours)" + the formatted value.
+    let ours = format!(
+        "{} (yours) {}",
+        addr(2).display(&Params::MAINNET),
+        rl_gui::vm::format::amount_string(44_990_000)
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &ours)
+            .next()
+            .is_some(),
+        "our change output's row reads \"… (yours)\" (before: \"(us)\")"
+    );
+    // The payee's row carries no marker between address and value.
+    let payee = format!(
+        "{} {}",
+        addr(0).display(&Params::MAINNET),
+        rl_gui::vm::format::amount_string(45_000_000)
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &payee)
+            .next()
+            .is_some(),
+        "the payee's row is unmarked"
+    );
+}
+
+/// B5: a RECEIVED tx never shows the special-fee row (the fee is charged to
+/// the sender's tx); a sent tx with the same fee still shows it.
+#[test]
+fn a_received_tx_hides_the_special_fee_row() {
+    let (app, vm) = app_on_tx_detail();
+    let mut d = received_detail();
+    d.special_fee_sats = Some(200_000_000);
+    vm.lock().expect("vm lock").apply_tx_detail(Some(d));
+    let g = tx_detail(&app);
+    assert!(g.get_found(), "the detail loads");
+    assert_eq!(
+        g.get_special_fee(),
+        "",
+        "a received tx shows no special-fee row (Fable 031 B5)"
+    );
+    // The same fee on a SENT tx still renders its row.
+    let mut s = sent_detail();
+    s.special_fee_sats = Some(200_000_000);
+    vm.lock().expect("vm lock").apply_tx_detail(Some(s));
+    assert!(
+        !g.get_special_fee().is_empty(),
+        "a sent tx still shows its special fee"
+    );
+}
