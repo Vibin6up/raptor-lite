@@ -88,6 +88,14 @@ pub struct SettingsSecurityVm {
     /// The live strength hint under the NEW password field (P5-A2-1's rule —
     /// the same `Strength` classification as onboarding create).
     new_strength_hint: String,
+    /// P5-FX-014 (Fable 014): the revealed-words model in the UI global is
+    /// rebuilt only when the words change (a dirty flag), not on every
+    /// keystroke in a password field (`sync_security` runs on each). Set true
+    /// when `words` changes (an export result, a clear); the sync consumes it.
+    words_model_stale: bool,
+    /// How many times the revealed-words model has been (re)built — a test
+    /// hook so the dirty-flag can be asserted.
+    words_model_writes: usize,
 }
 
 impl SettingsSecurityVm {
@@ -119,6 +127,35 @@ impl SettingsSecurityVm {
     #[must_use]
     pub fn has_words(&self) -> bool {
         !self.words.is_empty()
+    }
+
+    /// The zeroized word storage, borrowed (P5-FX-014 / Fable 014): the sync
+    /// builds the UI model straight from this, with no intermediate
+    /// `Vec<String>` of the seeds. [`Self::words`] keeps returning an owned
+    /// copy for the display.
+    #[must_use]
+    pub fn words_ref(&self) -> &[Zeroizing<String>] {
+        self.words.as_slice()
+    }
+
+    /// Rebuild gate for the revealed-words model (P5-FX-014 / Fable 014):
+    /// `true` exactly once per change, `false` for every unchanged sync (so a
+    /// keystroke in a password field doesn't re-clone the seeds).
+    #[must_use]
+    pub fn refresh_words_model(&mut self) -> bool {
+        if !self.words_model_stale {
+            return false;
+        }
+        self.words_model_stale = false;
+        self.words_model_writes += 1;
+        true
+    }
+
+    /// How many times the revealed-words model has been (re)built — a test
+    /// hook for the dirty-flag.
+    #[must_use]
+    pub fn words_model_writes(&self) -> usize {
+        self.words_model_writes
     }
 
     /// The show-words error line (empty = none).
@@ -180,6 +217,9 @@ impl SettingsSecurityVm {
             Ok(mut words) => {
                 let plain: Vec<String> = std::mem::take(words.as_mut());
                 self.words = Zeroizing::new(plain.into_iter().map(Zeroizing::new).collect());
+                // The seeds changed → the UI model rebuilds once (P5-FX-014
+                // dirty flag).
+                self.words_model_stale = true;
                 self.words_error.clear();
                 self.clear_words_password = false;
             }
@@ -195,7 +235,14 @@ impl SettingsSecurityVm {
     /// the route is no longer the security screen; also after a refusal).
     pub fn clear_words(&mut self) {
         let mut old: Vec<Zeroizing<String>> = std::mem::take(self.words.as_mut());
+        // The model must drop the seeds too — but only when it still holds
+        // them (P5-FX-014 dirty flag; wiping an already-empty model is a
+        // no-op the sync must not pay for).
+        let was_nonempty = !old.is_empty();
         old.zeroize();
+        if was_nonempty {
+            self.words_model_stale = true;
+        }
     }
 
     /// The refused-attempt clear latch (the sync consumes it once).

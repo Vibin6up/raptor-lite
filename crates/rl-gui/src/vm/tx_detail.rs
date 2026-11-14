@@ -71,14 +71,16 @@ pub struct DetailView {
 }
 
 /// The tx's label edit (P5-B2-2 decision 1): the address being labelled —
-/// the tx's OWN address (the first ours input) — and the name currently in
+/// the tx's label address (P5-FX-018: a sent tx's payee output, a received
+/// tx's receiving output — [`TxDetailVm::address`]) — and the name currently
+/// in
 /// the edit field. `None` = not editing (the label renders read-only, as
 /// P5-B1-3 shipped). The save goes through `Core::set_label` (P5-C1-1); the
 /// the app VM issues it and applies the result (`AppVm::apply_tx_label`,
 /// src/vm/mod.rs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LabelDraft {
-    /// The address the edit labels (the tx's own address).
+    /// The address the edit labels (the payee, or our receiving output).
     pub address: Address,
     /// The name currently typed ("" clears the label on save).
     pub name: String,
@@ -335,26 +337,42 @@ impl TxDetailVm {
         }
     }
 
-    /// The tx's own address for the label edit (P5-B2-2 decision 1): the
-    /// FIRST ours input of the loaded detail — the wallet's own script in
-    /// the tx (an incoming tx is paid TO our output, an outgoing one SPENDS
-    /// from our input; either way the ours side is the address the user
-    /// would label). `None` when no detail is loaded or the tx has no ours
-    /// side (the screen hides the edit then — "labels the tx's address" has
-    /// no address to label).
+    /// The address the label edit writes (P5-FX-018, Michael's D6 — the
+    /// write must land where Core READS labels from, i.e. the outputs): a
+    /// SENT tx (net −) labels the PAYEE — the first output that isn't ours;
+    /// a RECEIVED tx (net +) labels OUR receiving output's address. A
+    /// self-transfer (no foreign output) falls back to our own output; a
+    /// net-zero oddity with no ours output falls back to the first output.
+    /// `None` when no detail is loaded or no involved output decodes to an
+    /// address (the screen hides the edit then — there is no address to
+    /// label).
     #[must_use]
     pub fn address(&self) -> Option<Address> {
-        self.detail
-            .as_ref()?
-            .inputs
+        let d = self.detail.as_ref()?;
+        // The first DECODABLE address on each side (Core's `first_labeled_output`
+        // scans every output, so an undecodable script is skipped, not fatal).
+        let payee = d
+            .outputs
             .iter()
-            .find(|v| v.is_ours)
-            .and_then(|v| v.address.clone())
+            .filter(|v| !v.is_ours)
+            .find_map(|v| v.address.clone());
+        let ours = d
+            .outputs
+            .iter()
+            .filter(|v| v.is_ours)
+            .find_map(|v| v.address.clone());
+        if d.summary.net_sats < 0 {
+            // Sent: the payee first (a self-transfer has none — our output).
+            payee.or(ours)
+        } else {
+            // Received (or net zero): our receiving output first.
+            ours.or(payee)
+        }
     }
 
     /// Begin the label edit: the field prefills the current label ("" =
-    /// none) and targets [`Self::address`]. A no-op without an ours address
-    /// (the screen hides the edit button then).
+    /// none) and targets [`Self::address`]. A no-op without a labelable
+    /// address (the screen hides the edit button then).
     pub fn begin_label_edit(&mut self) {
         let Some(address) = self.address() else {
             return;
@@ -403,27 +421,18 @@ impl TxDetailVm {
         self.label_draft.clone()
     }
 
-    /// A `Core::set_label` result for the pending edit landed (P5-B2-2
-    /// decision 1): `Ok` updates the detail's label IN PLACE (the screen
-    /// and a re-opened tx show the new name without a refetch) and closes
-    /// the edit; `Err` keeps the edit open for a retry (the app VM toasts).
-    ///
-    /// `address` is the write's target (the caller passes the draft's back):
-    /// a summary update happens only when it is still one of this detail's
-    /// addresses (a reloaded detail in between must not be relabelled).
-    pub fn apply_label_result(&mut self, address: &Address, label: Option<&str>, ok: bool) {
-        if !ok {
-            return; // the edit stays open for a retry
+    /// A `Core::set_label` result for the pending edit landed (P5-FX-018):
+    /// `Ok` CLOSES the edit and nothing more — the new label is NOT patched
+    /// in place. Core resolves a tx's label from its outputs, so the UI
+    /// settles the write by RE-READING (the app VM refetches this detail
+    /// and refreshes the affected history rows); showing the draft's text
+    /// before that read would display a label Core would not return.
+    /// `Err` keeps the edit open for a retry (the app VM toasts).
+    pub fn finish_label_edit(&mut self, ok: bool) {
+        if ok {
+            self.label_draft = None; // the edit is done ("" cleared the label)
         }
-        let Some(d) = self.detail.as_mut() else {
-            self.label_draft = None;
-            return; // nothing loaded — nothing to update in place
-        };
-        let ours = d.inputs.iter().any(|v| v.address.as_ref() == Some(address));
-        if ours {
-            d.summary.label = label.map(str::to_owned);
-        }
-        self.label_draft = None; // the edit is done ("" cleared the label)
+        // Err: the edit stays open for a retry.
     }
 }
 
@@ -441,8 +450,9 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_miner_fee(SharedString::from(v.miner_fee));
     g.set_special_fee(SharedString::from(v.special_fee));
     g.set_label(SharedString::from(v.label));
-    // The label edit (P5-B2-2 decision 1): editable = the tx has an ours
-    // address; editing = the field is up; the field mirrors the draft.
+    // The label edit (P5-B2-2 decision 1, P5-FX-018): editable = the tx has
+    // a labelable output (the payee, or our receiving output); editing = the
+    // field is up; the field mirrors the draft.
     g.set_label_editable(vm.address().is_some());
     g.set_label_editing(vm.label_editing());
     g.set_label_edit_value(SharedString::from(vm.label_edit_value()));
@@ -488,6 +498,10 @@ mod tests {
     /// verified against the Core `CMainParams` prefix 60).
     const MAINNET_TEST_ADDR: &str = "R9NVxTj2ewfiTUzAfn7FSsq9kxNt6fjaaZ";
 
+    /// A FOREIGN (payee) mainnet P2PKH test address — the node-captured
+    /// vector (test-vectors/addresses/mainnet.json), for label-target tests.
+    const PAYEE_TEST_ADDR: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
+
     fn script(address: bool, ours: bool, value: Option<u64>) -> ScriptView {
         let addr = if address {
             Some(Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address"))
@@ -497,6 +511,18 @@ mod tests {
         ScriptView {
             script: vec![0x76, 0x41],
             address: addr,
+            value_sats: value,
+            is_ours: ours,
+            asset: None,
+        }
+    }
+
+    /// A decodable output on an EXPLICIT address (the payee in a sent tx —
+    /// `script()` only knows our own address).
+    fn script_at(addr: &str, ours: bool, value: Option<u64>) -> ScriptView {
+        ScriptView {
+            script: vec![0x76, 0x41],
+            address: Some(Address::parse(addr, &Params::MAINNET).expect("test address")),
             value_sats: value,
             is_ours: ours,
             asset: None,
@@ -711,8 +737,9 @@ mod tests {
         assert_eq!(vm.view().explorer_url, "");
     }
 
-    /// A loaded detail with one ours input (the labelled address) and one
-    /// foreign output.
+    /// A loaded RECEIVED payment (net +): the foreign payer's coin in, OUR
+    /// receiving output at MAINNET_TEST_ADDR out (P5-FX-018: the label edit
+    /// targets an OUTPUT — for a received tx, this one).
     fn labelled_detail(label: Option<&str>) -> rl_core::api::TxDetail {
         rl_core::api::TxDetail {
             summary: rl_core::api::TxSummary {
@@ -723,11 +750,8 @@ mod tests {
                 timestamp: 0,
                 label: label.map(str::to_owned),
             },
-            inputs: vec![
-                script(true, true, Some(2_000)),
-                script(false, false, Some(1_000)),
-            ],
-            outputs: vec![script(true, false, Some(1_000))],
+            inputs: vec![script(false, false, Some(2_000))],
+            outputs: vec![script(true, true, Some(1_000))],
             miner_fee_sats: None,
             special_fee_sats: None,
         }
@@ -738,8 +762,9 @@ mod tests {
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
         vm.apply(Some(labelled_detail(Some("alice"))));
-        // The ours input carries MAINNET_TEST_ADDR — that is the editable
-        // address (decision 1: "labels the tx's address").
+        // Our receiving output carries MAINNET_TEST_ADDR — that is the
+        // address the edit writes (P5-FX-018: received txs label the
+        // receiving output).
         let expected = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
         assert_eq!(vm.address(), Some(expected.clone()));
         assert!(!vm.label_editing());
@@ -752,25 +777,96 @@ mod tests {
         assert_eq!(draft.address, expected);
         assert_eq!(draft.name, "Alice P.");
 
-        // The write lands: the summary's label updates in place and the
-        // edit closes.
-        vm.apply_label_result(&expected, Some("Alice P."), true);
+        // The write lands: the edit closes, but the label is NOT patched in
+        // place — the screen keeps showing what Core last returned…
+        vm.finish_label_edit(true);
         assert!(!vm.label_editing());
-        assert_eq!(vm.view().label, "Alice P.");
+        assert_eq!(vm.view().label, "alice", "no optimistic patch");
         assert_eq!(vm.label_edit_value(), "", "the field is down");
+        // …until the re-read (the app VM refetches the detail) settles it.
+        vm.apply(Some(labelled_detail(Some("Alice P."))));
+        assert_eq!(vm.view().label, "Alice P.", "the re-read shows the write");
     }
 
     #[test]
-    fn label_edit_without_an_ours_side_is_a_noop() {
+    fn the_address_to_label_follows_the_direction() {
+        let payee =
+            Address::parse(PAYEE_TEST_ADDR, &Params::MAINNET).expect("the payee vector parses");
+        let mut vm = TxDetailVm::new();
+
+        // A SENT tx (net −): the payee's output FIRST, our change after —
+        // the label goes on the PAYEE, not the change address (and never
+        // on the input the coin was spent from).
+        vm.open(txid(1));
+        vm.apply(Some(rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                txid: txid(1),
+                status: TxStatus::Confirmed,
+                net_sats: -1_000,
+                height: Some(10),
+                timestamp: 0,
+                label: None,
+            },
+            inputs: vec![script(true, true, Some(2_000))],
+            outputs: vec![
+                script_at(PAYEE_TEST_ADDR, false, Some(1_000)), // the payee
+                script(true, true, Some(900)),                  // change to us
+            ],
+            miner_fee_sats: None,
+            special_fee_sats: None,
+        }));
+        assert_eq!(
+            vm.address(),
+            Some(payee.clone()),
+            "a sent tx labels its payee"
+        );
+
+        // A RECEIVED tx (net +): our receiving output is labelled.
+        vm.open(txid(2));
+        vm.apply(Some(labelled_detail(None)));
+        let ours = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
+        assert_eq!(
+            vm.address(),
+            Some(ours.clone()),
+            "a received tx labels its receiving output"
+        );
+
+        // A SELF-TRANSFER (net −, every output ours): no foreign output —
+        // the label falls back to our own output.
+        vm.open(txid(3));
+        vm.apply(Some(rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                txid: txid(3),
+                status: TxStatus::Confirmed,
+                net_sats: -100,
+                height: Some(11),
+                timestamp: 0,
+                label: None,
+            },
+            inputs: vec![script(true, true, Some(1_000))],
+            outputs: vec![script(true, true, Some(900))],
+            miner_fee_sats: None,
+            special_fee_sats: None,
+        }));
+        assert_eq!(
+            vm.address(),
+            Some(ours),
+            "a self-transfer labels our output"
+        );
+    }
+
+    #[test]
+    fn label_edit_without_a_labelable_output_is_a_noop() {
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
-        // No ours side at all (the foreign input is not ours).
-        vm.apply(Some(labelled_detail(None)));
+        // Received, but our output's script does not decode to an address
+        // (and there is no foreign output either) — nothing to label.
         vm.apply(Some(rl_core::api::TxDetail {
             inputs: vec![script(false, false, Some(1_000))],
+            outputs: vec![script(false, true, Some(1_000))],
             ..labelled_detail(None)
         }));
-        assert_eq!(vm.address(), None, "nothing to label");
+        assert_eq!(vm.address(), None, "no decodable output — nothing to label");
         vm.begin_label_edit();
         assert!(!vm.label_editing(), "the edit cannot open");
     }
@@ -780,10 +876,9 @@ mod tests {
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
         vm.apply(Some(labelled_detail(None)));
-        let expected = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
         vm.begin_label_edit();
         vm.set_label_text("Bob");
-        vm.apply_label_result(&expected, Some("Bob"), false);
+        vm.finish_label_edit(false);
         assert!(vm.label_editing(), "the retry keeps the edit open");
         assert_eq!(vm.label_edit_value(), "Bob");
         assert_eq!(vm.view().label, "", "the failed write changed nothing");
@@ -794,12 +889,15 @@ mod tests {
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
         vm.apply(Some(labelled_detail(Some("alice"))));
-        let expected = Address::parse(MAINNET_TEST_ADDR, &Params::MAINNET).expect("test address");
         vm.begin_label_edit();
         vm.set_label_text("");
-        vm.apply_label_result(&expected, None, true);
-        assert_eq!(vm.view().label, "");
+        // A successful clear closes the edit; the old label stands until
+        // the re-read (Core's fresh read carries no label).
+        vm.finish_label_edit(true);
         assert!(!vm.label_editing());
+        assert_eq!(vm.view().label, "alice", "no optimistic patch");
+        vm.apply(Some(labelled_detail(None)));
+        assert_eq!(vm.view().label, "", "the re-read shows the cleared label");
     }
 
     #[test]

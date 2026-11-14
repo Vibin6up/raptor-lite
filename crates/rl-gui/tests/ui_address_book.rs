@@ -67,10 +67,11 @@ fn tx(id: u32, timestamp: i64, net: i64) -> TxSummary {
     }
 }
 
-/// A detail whose first input is ours at `address` (the label edit targets
-/// it — P5-B2-2 decision 1). Its txid matches `tx(7, …)` exactly (both are
-/// `Txid::of(&[7, 0])` — `of` hashes the given bytes, so the fixtures must
-/// use identical input).
+/// A SENT detail: the first input is ours at `address` (the coin spent),
+/// the payee output decodes (P5-FX-018: the label edit targets the PAYEE —
+/// an undecodable output would leave nothing to label). Its txid matches
+/// `tx(7, …)` exactly (both are `Txid::of(&[7, 0])` — `of` hashes the given
+/// bytes, so the fixtures must use identical input).
 fn detail_for(address: &Address) -> TxDetail {
     TxDetail {
         summary: TxSummary {
@@ -90,7 +91,7 @@ fn detail_for(address: &Address) -> TxDetail {
         }],
         outputs: vec![rl_core::api::ScriptView {
             script: vec![0x76, 0x41],
-            address: None,
+            address: Some(sample_address(0)),
             value_sats: Some(99_990_000),
             is_ours: false,
             asset: None,
@@ -251,7 +252,7 @@ fn edit_prefills_and_relabels_the_row_in_place() {
 }
 
 #[test]
-fn delete_removes_the_row_and_a_failed_write_keeps_it() {
+fn delete_asks_and_a_failed_write_keeps_the_row() {
     let (app, vm) = setup();
     let book = || app.global::<rl_gui::AddressBook>();
 
@@ -262,16 +263,40 @@ fn delete_removes_the_row_and_a_failed_write_keeps_it() {
     ];
     vm.lock().expect("vm lock").apply_address_book(Ok(rows));
 
-    // A row's Delete (through the wired callback): the write is in flight
-    // (the rows stay disabled), then it lands.
+    // A row's Delete (through the wired callback): it asks first — the
+    // confirmation card opens, no write in flight yet (P5-FX-025).
     book().invoke_delete_clicked(0);
+    assert!(!book().get_busy(), "no write before the answer");
+    assert!(book().get_confirm_open());
+    assert_eq!(
+        book().get_confirm_question().as_str(),
+        "Delete Alice? The name will also disappear from history rows.",
+        "the question names the contact"
+    );
+    assert_eq!(
+        book().get_confirm_action().as_str(),
+        "Delete",
+        "the primary button carries the verb"
+    );
+    assert_eq!(
+        book().get_rows().row_count(),
+        2,
+        "the row stays until the question is answered"
+    );
+
+    // Accept (through the wired callback): the write is in flight, then it
+    // lands.
+    book().invoke_confirm_accepted();
     assert!(book().get_busy());
     vm.lock().expect("vm lock").apply_book_write(Ok(()));
     assert_eq!(book().get_rows().row_count(), 1, "the row was removed");
     assert_eq!(book().get_rows().row_data(0).unwrap().label.as_str(), "Bob");
 
-    // A failed delete (error path): the row stays and a toast explains.
+    // A failed delete (error path): ask → accept → the write fails; the row
+    // stays and a toast explains.
     book().invoke_delete_clicked(0);
+    assert!(book().get_confirm_open());
+    book().invoke_confirm_accepted();
     assert!(book().get_busy());
     vm.lock()
         .expect("vm lock")
@@ -290,6 +315,64 @@ fn delete_removes_the_row_and_a_failed_write_keeps_it() {
     assert_eq!(
         app.get_toast_message().as_str(),
         "Could not save the contact"
+    );
+}
+
+#[test]
+fn an_overwrite_of_a_saved_name_asks_and_replaces_on_accept() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // Add a contact whose ADDRESS is already saved (a different name): Save
+    // asks instead of writing (P5-FX-025).
+    book().invoke_add_requested();
+    book().invoke_name_edited("Alice 2".into());
+    book().invoke_address_edited(display(0).into());
+    book().invoke_save_clicked();
+    assert!(!book().get_busy(), "no write before the answer");
+    assert!(book().get_confirm_open());
+    assert_eq!(
+        book().get_confirm_question().as_str(),
+        "This address is already saved as Alice. Replace it?",
+        "the question quotes the saved name"
+    );
+    assert_eq!(book().get_confirm_action().as_str(), "Replace");
+    assert_eq!(
+        label_of(book().get_rows(), &display(0)),
+        "Alice",
+        "the row is untouched until the question is answered"
+    );
+
+    // Decline: nothing is written, the form stays open for a retry.
+    book().invoke_confirm_declined();
+    assert!(!book().get_confirm_open());
+    assert!(book().get_form_open(), "the form stays open");
+    assert!(!book().get_busy());
+    assert_eq!(label_of(book().get_rows(), &display(0)), "Alice");
+
+    // Ask again and accept: the write lands and the row is relabelled.
+    book().invoke_save_clicked();
+    assert!(book().get_confirm_open());
+    book().invoke_confirm_accepted();
+    assert!(book().get_busy());
+    vm.lock().expect("vm lock").apply_book_write(Ok(()));
+    assert!(!book().get_form_open(), "the form closes on success");
+    assert_eq!(
+        book().get_rows().row_count(),
+        2,
+        "the upsert does not duplicate"
+    );
+    assert_eq!(
+        label_of(book().get_rows(), &display(0)),
+        "Alice 2",
+        "the row carries the new name"
     );
 }
 
@@ -411,22 +494,37 @@ fn a_tx_label_edit_shows_in_activity() {
     );
 
     // Save (through the wired callback): the write is issued (no handle —
-    // the typed failure stays queued; the landing is simulated next), then
-    // `set_label` succeeds for the tx's own address.
+    // the typed failure stays queued; the landing is simulated next).
     detail().invoke_save_label_clicked();
-    vm.lock()
-        .expect("vm lock")
-        .apply_tx_label(&address, Some("Alice".into()), Ok(()));
+    vm.lock().expect("vm lock").apply_tx_label(Ok(()));
 
+    assert!(!detail().get_label_editing(), "the edit closes on success");
+    assert_eq!(
+        detail().get_label().as_str(),
+        "",
+        "no optimistic patch — the re-read settles the label"
+    );
+
+    // The re-read lands: Core now resolves the label (on the payee output)
+    // for the tx's detail…
+    let mut reread = detail_for(&address);
+    reread.summary.label = Some("Alice".into());
+    vm.lock().expect("vm lock").apply_tx_detail(Some(reread));
     assert_eq!(
         detail().get_label().as_str(),
         "Alice",
-        "the detail shows the new label without a refetch"
+        "the re-read shows the new label"
     );
-    assert!(!detail().get_label_editing(), "the edit closes on success");
+    // …and for the loaded history row (a label write emits no event — the
+    // row refreshes only from Core's own resolution, in place, without
+    // paging bookkeeping).
+    let mut labelled = tx(7, 1_700_000_000, -10_000);
+    labelled.label = Some("Alice".into());
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_label_refresh(None, std::slice::from_ref(&labelled));
 
-    // Back to Activity: the row's label follows the write in place (a label
-    // write emits no event — decision 1's "shows in Activity").
+    // Back to Activity: the row shows the re-read label.
     vm.lock().expect("vm lock").navigate(Screen::Activity);
     assert_eq!(
         activity().get_rows().row_data(0).unwrap().title.as_str(),

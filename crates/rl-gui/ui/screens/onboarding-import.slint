@@ -28,11 +28,19 @@ export global OnboardingImport {
     in-out property<string> dump-path: "";
     in-out property<string> wif: "";
     in-out property<string> xpub: "";
+    // P5-FX-014 (Fable 014): the WIF is a secret — masked by default. The
+    // screen's "Show WIF"/"Hide WIF" toggle flips this; the VM resets it to
+    // false (masked) whenever it clears the WIF (cancel / leave / lock).
+    in-out property<bool> wif-revealed: false;
     in property<string> source-error: ""; // the SELECTED source's field error
     in property<bool> import-in-flight: false;
     in property<string> error: "";
     in property<string> progress: "";
     in property<bool> created: false;
+    // P5-FX-021: the xpub field's placeholder, derived from the chain by the
+    // VM (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'` — the HD path depends
+    // on the BIP44 coin type).
+    in property<string> xpub-hint: "m/44'/200'/0'";
     callback source-selected(n: int);
     callback import-requested;
     callback cancel-requested;
@@ -193,19 +201,47 @@ export component OnboardingImportScreen inherits FocusScope {
                             width: parent.width;
                         }
 
-                        if OnboardingImport.source-sel == 1 : wif-field := KitField {
-                            label: "WIF private key";
-                            value <=> OnboardingImport.wif;
-                            error: OnboardingImport.source-sel == 1 ? OnboardingImport.source-error : "";
-                            placeholder: "K… (compressed)";
+                        // P5-FX-014 (Fable 014): the WIF is masked by default
+                        // (`password: true`); a "Show WIF"/"Hide WIF" toggle to
+                        // the right reveals it (the WIF is a secret, unlike the
+                        // dump path / xpub). KitField's horizontal-stretch fills
+                        // the row; the toggle sits at the trailing edge.
+                        if OnboardingImport.source-sel == 1 : HorizontalLayout {
                             width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            wif-field := KitField {
+                                label: "WIF private key";
+                                value <=> OnboardingImport.wif;
+                                password: !OnboardingImport.wif-revealed;
+                                error: OnboardingImport.source-error;
+                                placeholder: "K… (compressed)";
+                            }
+
+                            wif-toggle := Text {
+                                text: OnboardingImport.wif-revealed ? "Hide WIF" : "Show WIF";
+                                color: Theme.accent;
+                                font-size: Theme.t-caption;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                accessible-role: AccessibleRole.button;
+                                accessible-label: "Toggle WIF visibility";
+                                TouchArea {
+                                    clicked => {
+                                        OnboardingImport.wif-revealed = !OnboardingImport.wif-revealed;
+                                    }
+                                }
+                            }
                         }
 
                         if OnboardingImport.source-sel == 2 : xpub-field := KitField {
                             label: "Account xpub (watch-only)";
                             value <=> OnboardingImport.xpub;
                             error: OnboardingImport.source-sel == 2 ? OnboardingImport.source-error : "";
-                            placeholder: "xpub… / tpub… (depth m/44'/1'/{account})";
+                            // P5-FX-021: the path is chain-correct (the VM
+                            // derives it — mainnet 200', regtest 1').
+                            placeholder: "xpub… / tpub… (depth " + OnboardingImport.xpub-hint + ")";
                             width: parent.width;
                         }
 

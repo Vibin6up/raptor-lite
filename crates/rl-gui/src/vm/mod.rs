@@ -7,6 +7,20 @@
 //! other screen has a stub module its card will fill in. `AppVm` ties the
 //! app-wide pieces together — the router stack, the toast queue and the
 //! lock/auto-lock state — and `wire` hooks the app's globals to it.
+//!
+//! Secrets at lock (P5-FX-014 / Fable 014): `AppVm::show_lock` calls
+//! `AppVm::clear_secret_globals` — ONE function listing every
+//! secret-bearing Slint global it wipes: the onboarding-create words model,
+//! the restore words + passphrase fields, the import WIF field (its reveal
+//! toggle goes back to masked) and the `SendReview` password. The VM's
+//! zeroized mirrors wipe with their fields, so a submit can never ride on
+//! words the field no longer shows. What is NOT wiped: Slint's own copies —
+//! each `TextInput`'s text and its undo history are unreachable from the
+//! app, and setting the bound property to `""` does not clear the undo
+//! stack — and the typed onboarding password fields (form input the retry
+//! keeps). The WIF field itself is masked by default (`password` input, a
+//! "Show WIF" toggle reveals it); words are never copyable by a button,
+//! logged or toasted, and `Debug` stays redacted.
 
 pub mod about;
 pub mod activity;
@@ -56,11 +70,11 @@ use crate::{
     Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
     OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
-    Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal,
+    Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
     TxDetail as TxDetailGlobal,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The kind of a toast (decision 2: the queue carries info, success, warning
 /// and error).
@@ -103,6 +117,12 @@ pub struct Toast {
 }
 
 /// The toast queue (decision 2): one visible at a time; the rest wait.
+///
+/// P5-FX-007 (Fable 007): a toast must not keep the queue — or the screen —
+/// clogged. Identical consecutive toasts collapse to one (a recurring
+/// warning is one toast, not a parade), a NEWER toast replaces an on-screen
+/// sticky one (the old behaviour queued behind a sticky until Escape), and
+/// the waiting line is capped at `TOAST_QUEUE_CAP` (the oldest drops).
 #[derive(Default)]
 pub struct ToastQueue {
     current: Option<Toast>,
@@ -116,8 +136,30 @@ impl ToastQueue {
         Self::default()
     }
 
-    /// Enqueue a toast (it shows when nothing else is on screen).
+    /// Enqueue a toast.
+    ///
+    /// - identical to the on-screen toast or the last queued one → dropped
+    ///   (consecutive duplicates collapse);
+    /// - the on-screen toast is sticky → replaced by this one (the replaced
+    ///   toast is dropped; its remaining dwell was infinite anyway);
+    /// - otherwise queued behind the on-screen one, and the waiting line is
+    ///   kept at `TOAST_QUEUE_CAP` by dropping the oldest.
     pub fn push(&mut self, toast: Toast) {
+        if self.current.as_ref() == Some(&toast) {
+            return; // identical to the on-screen toast: collapse
+        }
+        if self.queued.back() == Some(&toast) {
+            return; // identical to the last queued toast: collapse
+        }
+        if self.current.as_ref().is_some_and(|c| c.sticky) {
+            // A newer toast replaces the on-screen sticky one: a sticky
+            // toast must not block every later toast until Escape.
+            self.current = Some(toast);
+            return;
+        }
+        if self.queued.len() >= TOAST_QUEUE_CAP {
+            self.queued.pop_front(); // keep the newest `TOAST_QUEUE_CAP`
+        }
         self.queued.push_back(toast);
     }
 
@@ -245,6 +287,17 @@ pub enum VmResult {
         /// The page's rows (Core orders them; the VM sorts + dedupes).
         rows: Vec<TxSummary>,
     },
+    /// A label re-read page (P5-FX-018): after a successful `set_label` the
+    /// app re-fetches the first page of every view with loaded rows — a
+    /// label write emits no `TxChanged`, so loaded rows refresh only from
+    /// Core's own resolution. Refreshes loaded rows in place (no paging
+    /// bookkeeping — unlike [`Self::ActivityPage`]).
+    ActivityLabelRefresh {
+        /// The asset context the page was re-read under (`None` = base view).
+        asset_id: Option<String>,
+        /// The re-read page's rows.
+        rows: Vec<TxSummary>,
+    },
     /// The activity aux fetch landed (P5-B1-2 decision 1): the futures locks
     /// (Futures filter + countdowns) and the held assets (Assets filter).
     ActivityAux {
@@ -303,14 +356,11 @@ pub enum VmResult {
     /// write's outcome (`Err` keeps everything — one toast).
     BookWrite(Result<(), CoreError>),
     /// A `Core::set_label` result for the tx detail's label edit (P5-B2-2
-    /// decision 1): the write's target + label (`None` = cleared) and its
-    /// outcome — the detail updates its label in place, and on success the
-    /// activity row for the tx follows (a label write emits no event).
+    /// decision 1, reworked by P5-FX-018): the write's outcome — on success
+    /// the detail and the loaded history rows are RE-READ from Core (a
+    /// label write emits no event, and Core resolves a row's label from its
+    /// outputs, so nothing is patched in place).
     TxLabel {
-        /// The write's target (the tx's own address).
-        address: Address,
-        /// The new label — `None` clears it.
-        label: Option<String>,
         /// The write's outcome (`Err` keeps the edit open for a retry).
         result: Result<(), CoreError>,
     },
@@ -440,6 +490,11 @@ impl fmt::Debug for VmResult {
                 "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
             ),
+            Self::ActivityLabelRefresh { asset_id, rows } => write!(
+                f,
+                "ActivityLabelRefresh {{ asset_id: {asset_id:?}, rows: {} }}",
+                rows.len()
+            ),
             Self::ActivityAux { futures, assets } => write!(
                 f,
                 "ActivityAux {{ futures: {}, assets: {} }}",
@@ -462,14 +517,7 @@ impl fmt::Debug for VmResult {
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
-            Self::TxLabel {
-                address,
-                label,
-                result,
-            } => write!(
-                f,
-                "TxLabel {{ address: {address:?}, label: {label:?}, result: {result:?} }}"
-            ),
+            Self::TxLabel { result } => write!(f, "TxLabel {{ result: {result:?} }}"),
             Self::Assets { balances, sources } => write!(
                 f,
                 "Assets {{ balances: {}, sources: {} }}",
@@ -533,6 +581,13 @@ pub struct AppVm {
     pending_restore: Option<(u64, onboarding_restore::RestoreRequest)>,
     /// Monotonic restore sequence (stale `RestartDone`s are dropped).
     restore_seq: u64,
+    /// P5-FX-014 (Fable 014): when the last `check_words` fired (`None` =
+    /// never) — a keystroke within 150 ms of it skips its check instead.
+    words_check_last: Option<Instant>,
+    /// A `check_words` was skipped by that 150 ms debounce:
+    /// [`Self::pump_results`] retries it (the trailing edge) so the final
+    /// phrase is always validated.
+    words_check_throttled: bool,
     /// The home screen state (P5-B1-1): balances, sync pill, recent rows.
     home: home::HomeVm,
     /// The activity screen state (P5-B1-2): the paged history list, filters,
@@ -641,6 +696,8 @@ impl AppVm {
             base_config: None,
             pending_restore: None,
             restore_seq: 0,
+            words_check_last: None,
+            words_check_throttled: false,
             home: home::HomeVm::new(),
             activity: activity::ActivityVm::new(),
             tx_detail: tx_detail::TxDetailVm::new(),
@@ -695,6 +752,9 @@ impl AppVm {
                     to: None,
                     label: None,
                     asset_id: None,
+                    direction: None,
+                    futures_only: false,
+                    before: None,
                     limit: Some(5),
                 }))
             },
@@ -736,7 +796,13 @@ impl AppVm {
     }
 
     /// The router (forward navigation is a screen's own action).
+    ///
+    /// P5-FX-007 (Fable 007): user-initiated forward navigation IS input
+    /// (every production caller is a button/selection), so it resets the
+    /// idle clock — programmatic transitions bypass this and use the
+    /// router directly.
     pub fn navigate(&mut self, s: Screen) {
+        self.note_activity();
         // Leaving the security screen: the revealed words wipe (closed lane
         // — decision 1: "cleared when you leave"), in the VM AND in the
         // global's model (the one display surface).
@@ -754,7 +820,11 @@ impl AppVm {
     /// leaves the deeper stack the user had climbed (see
     /// `RouterVm::reset_to_home_then`). The picked route's entry hooks run
     /// exactly as for a forward push (`enter_screen`).
+    ///
+    /// P5-FX-007 (Fable 007): a rail pick is a user click — it resets the
+    /// idle clock (see [`Self::navigate`]).
     pub fn nav_to(&mut self, s: Screen) {
+        self.note_activity();
         // Leaving the security screen by rail pick: same wipe as back
         // (closed lane — decision 1), before the stack changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -771,8 +841,13 @@ impl AppVm {
     /// The per-route entry hooks (shared by [`Self::navigate`] and
     /// [`Self::nav_to`]) + the global sync: every route that needs a fetch
     /// or a fresh VM seeds itself here.
+    ///
+    /// P5-FX-007 (Fable 007): no `note_activity` here — a route entry is
+    /// not an input. User-initiated transitions count through their own
+    /// callbacks (`navigate`/`nav_to`); programmatic ones (pump results,
+    /// the auto-lock push) go straight to the router and never reset the
+    /// idle clock.
     fn enter_screen(&mut self, s: Screen) {
-        self.note_activity();
         if s == Screen::Activity {
             // Entering the activity screen: plan its first page(s) and the
             // futures/assets aux fetch (P5-B1-2 decisions 1–3).
@@ -890,15 +965,13 @@ impl AppVm {
         self.last_activity = Instant::now();
     }
 
-    /// Queue a toast (decision 2: one visible at a time; a new non-sticky
-    /// toast displaces whatever is showing).
+    /// Queue a toast (decision 2: one visible at a time).
+    ///
+    /// P5-FX-007 (Fable 007): a toast is NOT user activity — `Core` warnings
+    /// arrive without any input, so a recurring warning must not keep the
+    /// wallet unlocked (the old code reset the idle clock here AND in
+    /// `on_toast_dismissed`, twice per toast). See `AutoLock.activity`.
     pub fn push_toast(&mut self, t: Toast) {
-        self.note_activity();
-        if let Some(current) = self.toasts.current() {
-            // A newer toast displaces the on-screen one (its remaining dwell
-            // is simply dropped).
-            let _ = current;
-        }
         self.toasts.push(t);
         if self.toasts.current().is_none() {
             let _ = self.toasts.promote();
@@ -972,8 +1045,11 @@ impl AppVm {
     }
 
     /// The on-screen toast dismissed itself (the KitToast timer ran out).
+    ///
+    /// P5-FX-007 (Fable 007): the auto-dismissal is not user activity — the
+    /// old `note_activity` here reset the idle clock on every toast that
+    /// expired, so a stream of warnings could never let the wallet lock.
     pub fn on_toast_dismissed(&mut self) {
-        self.note_activity();
         let _ = self.toasts.dismiss();
         let _ = self.toasts.promote();
         self.sync_toast();
@@ -984,8 +1060,11 @@ impl AppVm {
     /// Pushes `Lock` onto the stack (so a successful unlock pops back to
     /// exactly where you were), clears the outcome state and focuses the
     /// password field.
+    ///
+    /// P5-FX-007 (Fable 007): no `note_activity` here — the auto-lock firing
+    /// is the consequence of idle, not an input, and a manual lock ends the
+    /// unlocked session anyway (the clock restarts on unlock).
     pub fn show_lock(&mut self) {
-        self.note_activity();
         // The lock screen replaces the whole app: the revealed words wipe
         // (closed lane — decision 1), even though the route change here
         // bypasses `navigate`.
@@ -993,12 +1072,54 @@ impl AppVm {
             self.security.clear_words();
             self.sync_security();
         }
+        // P5-FX-014 (Fable 014): every secret-bearing global wipes through
+        // one listed function — the words models, the restore fields, the
+        // WIF, the review-sheet password — before the lock covers the app.
+        self.clear_secret_globals();
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
         self.lock.begin_lock_screen();
         self.sync_all();
         self.app.invoke_focus_lock_field();
+    }
+
+    /// P5-FX-014 (Fable 014): every secret-bearing Slint global, wiped in
+    /// ONE listed place; [`Self::show_lock`] calls it before the lock
+    /// screen replaces the app:
+    ///
+    /// 1. the onboarding-CREATE words model (a user idle on the "write
+    ///    these down" step);
+    /// 2. the RESTORE words + passphrase fields;
+    /// 3. the IMPORT WIF field — and its reveal toggle, back to masked;
+    /// 4. the `SendReview` password.
+    ///
+    /// The VM mirrors wipe with their fields (zeroized), so nothing behind
+    /// the lock screen can ride on hidden word material. NOT wiped:
+    /// Slint's own copies — each `TextInput`'s text and its undo history
+    /// are unreachable from the app, and setting the bound property to
+    /// `""` does not clear the undo stack — and the typed onboarding
+    /// password fields (form input the retry keeps).
+    fn clear_secret_globals(&mut self) {
+        // 1 — the create words: zeroize the storage (the model rebuilds to
+        // empty on the next sync — the dirty flag) and drop the model now.
+        self.onboarding_create.clear_words();
+        self.app
+            .global::<OnboardingGlobal>()
+            .set_words(slint::ModelRc::default());
+        // 2 — the restore words + passphrase.
+        self.onboarding_restore.wipe_words();
+        let or = self.app.global::<OnboardingRestoreGlobal>();
+        or.set_words(SharedString::new());
+        or.set_passphrase(SharedString::new());
+        // 3 — the import WIF (masked again).
+        let oi = self.app.global::<OnboardingImportGlobal>();
+        oi.set_wif(SharedString::new());
+        oi.set_wif_revealed(false);
+        // 4 — the review-sheet password.
+        self.app
+            .global::<SendReview>()
+            .set_password(SharedString::new());
     }
 
     /// The Unlock button fired (pointer click, Space or Return): run
@@ -1009,7 +1130,11 @@ impl AppVm {
         if self.lock.unlock_in_flight() {
             return; // the button is disabled anyway — belt and braces
         }
-        let password = self.app.global::<LockGlobal>().get_password().to_string();
+        // P5-FX-014 (Fable 014): the field read lands straight in a
+        // `SecretString` (zeroized on drop — at the end of the command
+        // thread) instead of a plain `String`.
+        let password: SecretString =
+            Zeroizing::new(self.app.global::<LockGlobal>().get_password().to_string());
         self.lock.begin_unlock();
         self.sync_all();
         let tx = self.results_tx.clone();
@@ -1017,7 +1142,7 @@ impl AppVm {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.unlock(SecretString::new(password))),
+                    move |core, rt| rt.block_on(core.unlock(password)),
                     move |res| {
                         // `call` wraps the Core API result in a transport
                         // result; flatten (outer error wins nothing new).
@@ -1039,14 +1164,18 @@ impl AppVm {
         self.note_activity();
         let o = self.app.global::<OnboardingGlobal>();
         let name = o.get_name().to_string();
-        let password = o.get_password().to_string();
-        let confirm = o.get_confirm_password().to_string();
+        // P5-FX-014 (Fable 014): the field reads land straight in
+        // `SecretString`s (zeroized on drop); the `confirm` copy wipes
+        // after the comparison, on every exit.
+        let password: SecretString = Zeroizing::new(o.get_password().to_string());
+        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
         if !self
             .onboarding_create
             .begin_create(&name, &password, &confirm)
         {
             // Invalid input (empty / weak / mismatched): the VM carries the
             // field errors; the typed values stay so the user can fix them.
+            confirm.zeroize();
             self.sync_all();
             return;
         }
@@ -1055,8 +1184,8 @@ impl AppVm {
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
         self.sync_all();
+        confirm.zeroize(); // the comparison is done — the copy never rides
         let tx = self.results_tx.clone();
-        let password_secret = SecretString::new(password);
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
@@ -1064,7 +1193,7 @@ impl AppVm {
                     move |core, rt| {
                         rt.block_on(core.create_wallet(rl_core::api::CreateWallet {
                             name,
-                            password: password_secret,
+                            password,
                             passphrase: None,
                         }))
                     },
@@ -1130,11 +1259,24 @@ impl AppVm {
     /// Fire a `Core::check_words` when the VM says the phrase is ready; the
     /// result lands in [`AppVm::pump_results`] tagged with its generation.
     fn fire_check(&mut self) {
+        // P5-FX-014 (Fable 014): debounce — at most one `check_words` per
+        // 150 ms. A keystroke inside the window skips its check; the
+        // trailing retry in [`Self::pump_results`] fires it once the
+        // window opens, so the final phrase is always validated.
+        let throttled_now = self
+            .words_check_last
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(150));
+        if throttled_now {
+            self.words_check_throttled = true;
+            self.sync_all();
+            return;
+        }
         let Some(check_gen) = self.onboarding_restore.begin_check() else {
             self.sync_all();
             return;
         };
         let words = self.onboarding_restore.words_snapshot();
+        self.words_check_last = Some(Instant::now());
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -1161,26 +1303,33 @@ impl AppVm {
         self.note_activity();
         let o = self.app.global::<OnboardingRestoreGlobal>();
         let name = o.get_name().to_string();
-        let password = o.get_password().to_string();
-        let confirm = o.get_confirm_password().to_string();
-        let passphrase = o.get_passphrase().to_string();
+        // P5-FX-014 (Fable 014): the field reads land straight in
+        // `SecretString`s; the confirm + passphrase copies wipe after the
+        // validation (`begin_restore` captured the secrets in the VM).
+        let password: SecretString = Zeroizing::new(o.get_password().to_string());
+        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
+        let mut passphrase: SecretString = Zeroizing::new(o.get_passphrase().to_string());
         let Some(req) =
             self.onboarding_restore
                 .begin_restore(&name, &password, &confirm, &passphrase)
         else {
             // Invalid input: the field errors show; the typed values stay
             // so the user can fix them.
+            confirm.zeroize();
+            passphrase.zeroize();
             self.sync_all();
             return;
         };
         // In flight: the password fields clear (the VM's SecretStrings hold
         // them for the flight — P5-A2-1 decision 2). The words and
         // passphrase stay on the (now hidden) form and clear on the
-        // result.
+        // result or the cancel.
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
         let fast = req.fast;
         self.sync_all();
+        confirm.zeroize();
+        passphrase.zeroize();
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -1229,13 +1378,17 @@ impl AppVm {
 
     /// The "Cancel" button fired while restoring (decision 2): the scan
     /// stops through the driver's stop flag (P5-A0-3) and the form comes
-    /// back — everything typed stays.
+    /// back. P5-FX-014 (Fable 014): the words + passphrase fields clear
+    /// with the cancel (the VM wiped its mirrors; the fields follow).
     pub fn cancel_restore(&mut self) {
         self.note_activity();
         if self.onboarding_restore.cancel_restore() {
             if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
                 flag.store(true, Ordering::SeqCst);
             }
+            let o = self.app.global::<OnboardingRestoreGlobal>();
+            o.set_words(SharedString::new());
+            o.set_passphrase(SharedString::new());
             self.sync_all();
         }
     }
@@ -1249,10 +1402,14 @@ impl AppVm {
         self.note_activity();
         let o = self.app.global::<OnboardingImportGlobal>();
         let name = o.get_name().to_string();
-        let password = o.get_password().to_string();
-        let confirm = o.get_confirm_password().to_string();
+        // P5-FX-014 (Fable 014): the secret reads land straight in
+        // `SecretString`s; the confirm + WIF copies wipe after the
+        // validation (`begin_import` carried them into the frozen
+        // `RestoreSource`).
+        let password: SecretString = Zeroizing::new(o.get_password().to_string());
+        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
         let dump_path = o.get_dump_path().to_string();
-        let wif = o.get_wif().to_string();
+        let mut wif: SecretString = Zeroizing::new(o.get_wif().to_string());
         let xpub = o.get_xpub().to_string();
         let Some(req) = self
             .onboarding_import
@@ -1260,15 +1417,19 @@ impl AppVm {
         else {
             // Invalid input: the field errors show; the typed values stay
             // so the user can fix them.
+            confirm.zeroize();
+            wif.zeroize();
             self.sync_all();
             return;
         };
         // In flight: the password fields clear (the VM's SecretStrings hold
         // them for the flight — P5-A2-1 decision 2). The source fields clear
-        // on the result.
+        // on the result or the cancel.
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
         self.sync_all();
+        confirm.zeroize();
+        wif.zeroize(); // the frozen RestoreSource holds the key now
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -1288,14 +1449,19 @@ impl AppVm {
     }
 
     /// The "Cancel" button fired while importing: the scan stops through
-    /// the driver's stop flag (P5-A0-3) and the form comes back — everything
-    /// typed stays.
+    /// the driver's stop flag (P5-A0-3) and the form comes back.
+    /// P5-FX-014 (Fable 014): the WIF field clears with the cancel and its
+    /// reveal toggle goes back to masked (the name / path / xpub /
+    /// password stay for the retry).
     pub fn cancel_import(&mut self) {
         self.note_activity();
         if self.onboarding_import.cancel_import() {
             if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
                 flag.store(true, Ordering::SeqCst);
             }
+            let o = self.app.global::<OnboardingImportGlobal>();
+            o.set_wif(SharedString::new());
+            o.set_wif_revealed(false);
             self.sync_all();
         }
     }
@@ -1610,6 +1776,9 @@ impl AppVm {
                 VmResult::ActivityPage { asset_id, rows } => {
                     self.apply_activity_page(asset_id, &rows);
                 }
+                VmResult::ActivityLabelRefresh { asset_id, rows } => {
+                    self.apply_activity_label_refresh(asset_id, &rows);
+                }
                 VmResult::ActivityAux { futures, assets } => {
                     self.apply_aux(futures, assets);
                 }
@@ -1679,12 +1848,8 @@ impl AppVm {
                 VmResult::BookWrite(res) => {
                     self.apply_book_write(res);
                 }
-                VmResult::TxLabel {
-                    address,
-                    label,
-                    result,
-                } => {
-                    self.apply_tx_label(&address, label, result);
+                VmResult::TxLabel { result } => {
+                    self.apply_tx_label(result);
                 }
                 VmResult::Assets { balances, sources } => {
                     self.apply_assets(balances, sources);
@@ -1771,6 +1936,14 @@ impl AppVm {
                 }
             }
         }
+        // P5-FX-014 (Fable 014): the check_words debounce's trailing edge —
+        // a keystroke inside the 150 ms window skipped its check; retry it
+        // now (the 200 ms production tick is always past the window; the
+        // test pumps keep going until it lands).
+        if self.words_check_throttled {
+            self.words_check_throttled = false;
+            self.fire_check();
+        }
         if any {
             self.sync_all();
         }
@@ -1852,6 +2025,9 @@ impl AppVm {
         // The assets send form (P5-A4-1b): address validation runs against
         // the chain's params.
         self.assets.set_chain(network);
+        // The import screen (P5-FX-021): the xpub placeholder names the chain's
+        // BIP44 path (mainnet 200', regtest 1').
+        self.onboarding_import.set_chain(network);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -2138,6 +2314,64 @@ impl AppVm {
         self.activity.note_outgoing();
     }
 
+    /// Issue the label re-read (P5-FX-018): after a successful `set_label`,
+    /// re-fetch the first page of every view that currently has loaded rows,
+    /// with that view's current query — a label write emits no event, and
+    /// Core resolves a row's label from its outputs, so loaded rows refresh
+    /// only from a read. The pages land through
+    /// [`VmResult::ActivityLabelRefresh`] (in place — no pagination
+    /// bookkeeping, no outgoing note: the activity screen is not even
+    /// shown). A failed re-read is silent: the rows keep their last known
+    /// labels (the write itself succeeded; the next activity entry re-reads).
+    /// A `None` handle (node-less UI tests) issues nothing — those tests
+    /// drive [`Self::apply_activity_label_refresh`] directly.
+    fn issue_history_refresh(&mut self) {
+        let plan = self.activity.views_with_rows();
+        for ctx in plan {
+            let Some(h) = self.handle.clone() else {
+                return;
+            };
+            let label = if self.activity.label().is_empty() {
+                None
+            } else {
+                Some(self.activity.label().to_owned())
+            };
+            let query = activity::query_for(&ctx, label.as_deref(), None);
+            let asset_id = ctx.map(|a| a.asset_id);
+            let tx = self.results_tx.clone();
+            h.call(
+                move |core, rt| rt.block_on(core.history(query)),
+                move |res| {
+                    if let Ok(rows) = res {
+                        let _ = tx.send(VmResult::ActivityLabelRefresh { asset_id, rows });
+                    }
+                },
+            );
+        }
+    }
+
+    /// Apply one label re-read page (the `VmResult::ActivityLabelRefresh`
+    /// path; the node-less UI tests call this directly): replace the loaded
+    /// rows' summaries in place — no dedupe, no paging — and sync while the
+    /// screen is shown.
+    pub fn apply_activity_label_refresh(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+        let ctx = match asset_id {
+            Some(id) => Some(
+                self.activity
+                    .assets()
+                    .iter()
+                    .find(|a| a.asset_id == id)
+                    .cloned()
+                    .unwrap_or_else(|| activity::AssetRef::of_id(&id)),
+            ),
+            None => None,
+        };
+        self.activity.refresh_loaded(ctx, rows);
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
     /// Fetch the activity aux (futures locks + held assets) on the command
     /// thread; the result lands through [`VmResult::ActivityAux`].
     fn issue_aux(&mut self) {
@@ -2358,23 +2592,25 @@ impl AppVm {
     /// [`VmResult::WordsExport`].
     pub fn request_export_words(&mut self) {
         self.note_activity();
-        let password = self
-            .app
-            .global::<SecurityGlobal>()
-            .get_words_password()
-            .to_string();
+        // P5-FX-014 (Fable 014): the field read lands straight in the
+        // `SecretString` that rides the call — no plain `String` copy.
+        let password: SecretString = Zeroizing::new(
+            self.app
+                .global::<SecurityGlobal>()
+                .get_words_password()
+                .to_string(),
+        );
         if !self.security.begin_show_words(&password) {
             // The validation error shows (empty password).
             self.sync_security();
             return;
         }
-        let secret = SecretString::new(password);
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.export_words(secret)),
+                    move |core, rt| rt.block_on(core.export_words(password)),
                     move |res| {
                         let _ = tx.send(VmResult::WordsExport(flatten_result(res)));
                     },
@@ -2402,24 +2638,23 @@ impl AppVm {
     pub fn request_change_password(&mut self) {
         self.note_activity();
         let g = self.app.global::<SecurityGlobal>();
-        let old = g.get_old_password().to_string();
-        let new = g.get_new_password().to_string();
-        let confirm = g.get_confirm_password().to_string();
+        // P5-FX-014 (Fable 014): the three reads land straight in
+        // `SecretString`s; the confirm copy wipes after the comparison.
+        let old: SecretString = Zeroizing::new(g.get_old_password().to_string());
+        let new: SecretString = Zeroizing::new(g.get_new_password().to_string());
+        let mut confirm: SecretString = Zeroizing::new(g.get_confirm_password().to_string());
         if !self.security.begin_change_password(&old, &new, &confirm) {
             // The validation error shows (an empty field / a mismatch).
             self.sync_security();
             return;
         }
+        confirm.zeroize(); // the comparison is done — the copy never rides
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| {
-                        rt.block_on(
-                            core.change_password(SecretString::new(old), SecretString::new(new)),
-                        )
-                    },
+                    move |core, rt| rt.block_on(core.change_password(old, new)),
                     move |res| {
                         let _ = tx.send(VmResult::PasswordChange(flatten_result(res)));
                     },
@@ -2525,8 +2760,19 @@ impl AppVm {
         }
         s.set_words_error(sec.words_error().into());
         s.set_show_in_flight(sec.words_in_flight());
-        let words: Vec<SharedString> = sec.words().into_iter().map(SharedString::from).collect();
-        s.set_words(slint::ModelRc::from(words.as_slice()));
+        // P5-FX-014 (Fable 014): the revealed-words model rebuilds ONLY when
+        // the words changed (the dirty flag) — a keystroke in a password
+        // field runs this sync but no longer re-clones the seeds into a
+        // fresh model. Built straight from the zeroized storage, with no
+        // intermediate `Vec<String>`.
+        if sec.refresh_words_model() {
+            let words: Vec<SharedString> = sec
+                .words_ref()
+                .iter()
+                .map(|w| SharedString::from(w.as_str()))
+                .collect();
+            s.set_words(slint::ModelRc::from(words.as_slice()));
+        }
         s.set_has_words(sec.has_words());
         // Change password.
         if sec.take_clear_change_fields() {
@@ -2825,14 +3071,22 @@ impl AppVm {
     /// the QR — the `raptoreum:` URI while a valid amount stands, the bare
     /// address when the field clears (or the amount is invalid; the error
     /// line explains why).
+    ///
+    /// P5-FX-007 (Fable 007): a field edit is real input — it resets the
+    /// idle clock (the finding: typing in Receive never did before).
     pub fn on_receive_amount_edited(&mut self, text: String) {
+        self.note_activity();
         self.receive.set_amount(&text);
         self.sync_receive();
     }
 
     /// A label field commit (KitField reports on Enter — the send screen's
     /// pattern): the VM folds it into the URI the same way the amount is.
+    ///
+    /// P5-FX-007 (Fable 007): a field edit is real input (see
+    /// [`Self::on_receive_amount_edited`]).
     pub fn on_receive_label_edited(&mut self, text: String) {
+        self.note_activity();
         self.receive.set_label(&text);
         self.sync_receive();
     }
@@ -2876,22 +3130,26 @@ impl AppVm {
 
     /// Apply the `receive_address` result (`VmResult::Receive`; node-less UI
     /// tests call this directly as their seed): the fresh address and its
-    /// symbol, or the error (previous state stays — one toast).
+    /// symbol — or the error. The 20-unused brake (P5-FX-018, Michael's
+    /// D7) is explained by the screen's error line, NOT a toast (the VM
+    /// reports it back); every other failure toasts with the previous state
+    /// kept.
     pub fn apply_receive(&mut self, res: Result<receive::ReceiveData, CoreError>) {
-        let res = match res {
-            Ok(data) => data,
-            Err(e) => {
-                tracing::error!("receive_address failed: {e}");
-                self.push_toast(Toast {
-                    kind: ToastKind::Error,
-                    message: "Failed to get a receive address".into(),
-                    sticky: false,
-                });
-                self.sync_receive();
-                return;
+        match res {
+            Ok(data) => {
+                self.receive.apply_receive(Ok(data));
             }
-        };
-        self.receive.apply_receive(Ok(res));
+            Err(e) => {
+                if !self.receive.apply_receive(Err(e.clone())) {
+                    tracing::error!("receive_address failed: {e}");
+                    self.push_toast(Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to get a receive address".into(),
+                        sticky: false,
+                    });
+                }
+            }
+        }
         self.sync_receive();
     }
 
@@ -2961,20 +3219,39 @@ impl AppVm {
         self.sync_address_book();
     }
 
-    /// A row's Delete: issue the write that removes it (busy flag until it
-    /// lands; a failed write keeps the row — one toast). A negative index
-    /// maps past the end and removes nothing (P5-B2-F1 F5).
+    /// A row's Delete: ask for confirmation first (P5-FX-025) — the write
+    /// issues only when the question is accepted (the busy flag then holds
+    /// until it lands; a failed write keeps the row — one toast). A
+    /// negative index maps past the end and removes nothing (P5-B2-F1 F5).
     pub fn on_book_delete(&mut self, i: i32) {
         self.note_activity();
-        let Some(write) = self
+        if !self
             .address_book
-            .delete_at(usize::try_from(i).unwrap_or(usize::MAX))
-        else {
+            .request_delete(usize::try_from(i).unwrap_or(usize::MAX))
+        {
             return; // out of range: nothing to delete
+        }
+        self.sync_address_book();
+    }
+
+    /// The confirmation's primary button (Delete / Replace): accept the
+    /// pending question — the write issues now (busy until it lands).
+    pub fn on_book_confirm_accept(&mut self) {
+        self.note_activity();
+        let Some(write) = self.address_book.accept_confirm() else {
+            return; // no question open: nothing to accept
         };
         self.address_book.begin_write();
         self.sync_address_book();
         self.issue_book_write(write);
+    }
+
+    /// The confirmation's Cancel: drop the question (nothing is written;
+    /// the form stays as it was).
+    pub fn on_book_confirm_decline(&mut self) {
+        self.note_activity();
+        self.address_book.reject_confirm();
+        self.sync_address_book();
     }
 
     /// The send screen was entered (P5-B2-F3): if a book contact was
@@ -3024,6 +3301,14 @@ impl AppVm {
     #[must_use]
     pub fn send_recipient(&self) -> Option<SendRecipient> {
         self.send_recipient.clone()
+    }
+
+    /// The tx detail's view model (the label edit's draft target — the node
+    /// UI tests assert the write lands on the payee / receiving output,
+    /// P5-FX-018).
+    #[must_use]
+    pub fn tx_detail(&self) -> &tx_detail::TxDetailVm {
+        &self.tx_detail
     }
 
     /// Issue the `Core::address_book` load on the command thread; the rows
@@ -3105,7 +3390,8 @@ impl AppVm {
 
     /// The detail's "Edit label" button (P5-B1-3 left the line read-only):
     /// open the edit prefilled with the current label, targeting the tx's
-    /// own address. No-op without one (the button is hidden then).
+    /// label address (P5-FX-018: a sent tx's payee, a received tx's
+    /// receiving output). No-op without one (the button is hidden then).
     pub fn on_tx_label_edit_requested(&mut self) {
         self.note_activity();
         self.tx_detail.begin_label_edit();
@@ -3137,14 +3423,13 @@ impl AppVm {
         let address = draft.address.clone();
         let Some(h) = self.handle.clone() else {
             let _ = self.results_tx.send(VmResult::TxLabel {
-                address: address.clone(),
-                label: label.clone(),
                 result: Err(CoreError::NotStarted),
             });
             return;
         };
         // Two `move` closures share the write: the Core call gets its own
-        // copies, the result callback keeps the original pair.
+        // copies, the result callback carries only the outcome (P5-FX-018 —
+        // the re-read, not the written pair, refreshes the UI).
         let w_address = address.clone();
         let w_label = label.clone();
         let tx = self.results_tx.clone();
@@ -3152,8 +3437,6 @@ impl AppVm {
             move |core, rt| rt.block_on(core.set_label(w_address, w_label)),
             move |res| {
                 let _ = tx.send(VmResult::TxLabel {
-                    address,
-                    label,
                     result: flatten_result(res),
                 });
             },
@@ -3435,39 +3718,34 @@ impl AppVm {
 
     /// A `set_label` result for the detail's label edit landed
     /// (`VmResult::TxLabel`; node-less UI tests call this directly):
-    /// `Ok` updates the detail's label IN PLACE (so the detail — and the
-    /// activity row for the tx, whose label follows without a refetch,
-    /// since a label write emits no event) shows the new name without a
-    /// refetch) and closes the edit; `Err` keeps the edit open for a retry
-    /// and toasts.
-    pub fn apply_tx_label(
-        &mut self,
-        address: &Address,
-        label: Option<String>,
-        result: Result<(), CoreError>,
-    ) {
-        let label = label
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty());
-        if result.is_err() {
-            self.push_toast(Toast {
-                kind: ToastKind::Error,
-                message: "Could not save the label".into(),
-                sticky: false,
-            });
-        }
-        // The activity row for the LABELLED tx follows the write (a label
-        // write emits no event — the row updates in place; unknown txids
-        // are a no-op there).
-        if result.is_ok() {
-            self.activity
-                .set_row_label(self.shown_txid(), label.clone());
-            if self.route() == Screen::Activity {
-                self.sync_activity();
+    /// `Ok` closes the edit and RE-READS the labelled tx from Core — the
+    /// detail (if open) and the first page of every view with loaded rows
+    /// (P5-FX-018: a label write emits no event, and Core resolves a
+    /// row's label from its outputs, so the UI never shows a label Core
+    /// wouldn't return — no optimistic in-place patch); `Err` keeps the
+    /// edit open for a retry and toasts.
+    pub fn apply_tx_label(&mut self, result: Result<(), CoreError>) {
+        match result {
+            Ok(()) => {
+                self.tx_detail.finish_label_edit(true);
+                // Re-read: the opened detail (if any), then the first page
+                // of every view with loaded rows (issue_history_refresh
+                // dedupes).
+                if let Some(txid) = self.shown_txid() {
+                    self.load_tx_detail(txid);
+                }
+                self.issue_history_refresh();
+            }
+            Err(_) => {
+                // The edit stays open for the retry.
+                self.tx_detail.finish_label_edit(false);
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Could not save the label".into(),
+                    sticky: false,
+                });
             }
         }
-        self.tx_detail
-            .apply_label_result(address, label.as_deref(), result.is_ok());
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
@@ -3524,7 +3802,7 @@ impl AppVm {
         // writes them back here (it would stomp a half-typed value); they
         // clear only through explicit paths (the create result, leave).
         let o = self.app.global::<OnboardingGlobal>();
-        let oc = &self.onboarding_create;
+        let oc = &mut self.onboarding_create;
         o.set_step(oc.step().discriminant());
         o.set_step_subtitle(oc.step_subtitle().into());
         o.set_strength_hint(oc.strength_hint().into());
@@ -3533,12 +3811,20 @@ impl AppVm {
         o.set_confirm_error(oc.confirm_error().into());
         o.set_error(oc.error().into());
         o.set_create_in_flight(oc.create_in_flight());
-        let words: Vec<SharedString> = oc
-            .words()
-            .into_iter()
-            .map(|w| SharedString::from(w.as_str()))
-            .collect();
-        o.set_words(slint::ModelRc::from(words.as_slice()));
+        // P5-FX-014 (Fable 014): the words model rebuilds ONLY when the
+        // seeds changed (the dirty flag) — `sync_all` runs on every pump
+        // with a result, every Escape and most callbacks, so each pass used
+        // to leave another 12–24 freed, un-wiped copies on the heap.
+        // Built straight from the zeroized storage, with no intermediate
+        // `Vec<String>`.
+        if oc.refresh_words_model() {
+            let words: Vec<SharedString> = oc
+                .words_ref()
+                .iter()
+                .map(|w| SharedString::from(w.as_str()))
+                .collect();
+            o.set_words(slint::ModelRc::from(words.as_slice()));
+        }
         let v = oc.verify_labels();
         o.set_verify_labels(slint::ModelRc::from([
             SharedString::from(v[0].as_str()),
@@ -3598,6 +3884,8 @@ impl AppVm {
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
         o.set_created(oi.created());
+        // P5-FX-021: the xpub placeholder (chain-derived).
+        o.set_xpub_hint(oi.xpub_hint().into());
         // Onboarding services (P5-A2-3): load state + toggle rows.
         let o = self.app.global::<OnboardingServicesGlobal>();
         let os = &self.onboarding_services;
@@ -3608,6 +3896,16 @@ impl AppVm {
         o.set_error(os.error().into());
         o.set_save_in_flight(os.save_in_flight());
         o.set_saved(os.saved());
+        // P5-FX-021: the import's restore warnings (the import VM holds them
+        // until the next submit) — one line each on the services screen.
+        o.set_import_warnings(slint::ModelRc::from(
+            oi.warnings()
+                .iter()
+                .map(|w| SharedString::from(w.as_str()))
+                .collect::<Vec<_>>()
+                .as_slice(),
+        ));
+        o.set_has_import_warnings(!oi.warnings().is_empty());
         self.sync_toast();
         self.sync_home();
         if self.router.current() == Screen::Activity {
@@ -3653,12 +3951,11 @@ impl AppVm {
     }
 
     /// Write the `Activity` global from the activity VM (P5-B1-2): the rows
-    /// model, the filter/search mirrors, the load-more guard and the
-    /// first-sight note (PLAN §7.1).
+    /// model, the filter/search mirrors, the load-more guard and the legend
+    /// (PLAN §7.1).
     fn sync_activity(&mut self) {
         let now = home::unix_now();
-        let note = self.activity.take_note(now);
-        activity::sync_to_global(&self.app, &self.activity, now, note);
+        activity::sync_to_global(&self.app, &self.activity, now);
     }
 
     /// Write the `TxDetail` global from the tx detail VM (P5-B1-3): the badge
@@ -3687,6 +3984,10 @@ impl AppVm {
 /// (decision 2). The `toast-ticks` property in ui/app.slint mirrors this.
 const TOAST_TICKS: i32 = 20;
 
+/// The toast queue's waiting-line cap (P5-FX-007, Fable 007): beyond this
+/// many queued toasts, the oldest drops.
+const TOAST_QUEUE_CAP: usize = 5;
+
 /// Hook the app's globals to the VM (main and the UI tests share this).
 ///
 /// The closures capture only the shared VM — never the window — so the
@@ -3707,6 +4008,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {
         with_vm(&v, |vm| vm.on_auto_lock_tick());
+    });
+    // Real user input (window-level key/pointer hooks + Send-form mirrors,
+    // P5-FX-007) resets the idle clock. Toasts and pump results never call
+    // this — they arrive without any input.
+    let v = vm.clone();
+    app.global::<AutoLock>().on_activity(move || {
+        with_vm(&v, |vm| vm.note_activity());
     });
     // Onboarding create (P5-A2-1): every action callback syncs after the VM
     // mutates, so the globals follow in the same tick.
@@ -4130,6 +4438,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<AddressBookGlobal>()
         .on_cancel_clicked(move || {
             with_vm(&v, |vm| vm.on_book_cancel());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_confirm_accepted(move || {
+            with_vm(&v, |vm| vm.on_book_confirm_accept());
+        });
+    let v = vm.clone();
+    app.global::<AddressBookGlobal>()
+        .on_confirm_declined(move || {
+            with_vm(&v, |vm| vm.on_book_confirm_decline());
         });
     let v = vm.clone();
     app.global::<AddressBookGlobal>().on_edit_clicked(move |i| {

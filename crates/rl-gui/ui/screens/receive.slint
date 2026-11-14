@@ -72,6 +72,10 @@ export global Receive {
     // The label field reports every change (typing AND paste — the
     // P5-FX-009 per-edit contract; the amount field's pattern).
     callback label-edited(text: string);
+    // The "New address" brake line (P5-FX-018, Michael's D7): the 20-unused
+    // limit refuses a fresh allocation — the screen explains itself here
+    // (no toast). "" = none (the row collapses, the hint-row pattern).
+    in property<string> new-address-error: "";
 }
 
 export component ReceiveScreen inherits Rectangle {
@@ -221,6 +225,25 @@ export component ReceiveScreen inherits Rectangle {
                     clicked => {
                         Receive.new-address-requested();
                     }
+                }
+            }
+
+            // The "New address" brake line (P5-FX-018, Michael's D7): when
+            // the 20-unused limit refuses a fresh address the screen
+            // explains itself (no toast). Collapsed to 0 height when empty
+            // (a hidden item keeps its footprint in 1.18.1 — the hint-row
+            // pattern above).
+            limit-row := HorizontalLayout {
+                width: column-width;
+                height: Receive.new-address-error != "" ? limit-t.preferred-height : 0;
+                alignment: center;
+                limit-t := Text {
+                    text: Receive.new-address-error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    visible: Receive.new-address-error != "";
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "New address error";
                 }
             }
 

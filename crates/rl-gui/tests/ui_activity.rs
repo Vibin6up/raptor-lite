@@ -208,11 +208,9 @@ fn activity_tx_changed_updates_badge() {
     );
 
     // InstantSend fires for that tx: the SAME row flips to the Instant
-    // badge (PLAN §7.2). P5-V-F6 (F2): the VM still computes the per-status
-    // note (this data-level assertion), but the screen no longer renders the
-    // dynamic note line — the legend under the title is the one first-sight
-    // explanation for both Instant and Final (see
-    // activity_title_top_matches_the_page_titles).
+    // badge (PLAN §7.2). P5-FX-025: the legend under the title is the one
+    // first-sight explanation for both badges — the VM's LEGEND through the
+    // `legend-text` property (the dead per-status note path is gone).
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         txs: vec![tx(1, 100, TxStatus::Instant, 10)],
         ..Default::default()
@@ -224,9 +222,10 @@ fn activity_tx_changed_updates_badge() {
         rl_gui::BadgeStatus::Instant,
         "the badge flips to Instant"
     );
-    assert!(
-        !activity(&app).get_note().as_str().is_empty(),
-        "the VM computes the note (the screen shows the legend instead)"
+    assert_eq!(
+        activity(&app).get_legend_text().as_str(),
+        rl_gui::vm::activity::LEGEND,
+        "the legend carries the VM's LEGEND text"
     );
 
     // Then the block lands (height 2000): Confirmed — no tip yet, so the

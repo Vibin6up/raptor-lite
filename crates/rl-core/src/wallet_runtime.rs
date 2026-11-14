@@ -692,11 +692,21 @@ impl CoreRuntime {
     /// the same table B3's importers and [`Self::receive_address`] write,
     /// and the one history labels resolve through (P3-B4-1). No wallet
     /// is a typed [`CoreError::NoWallet`].
+    ///
+    /// P5-FX-025: a label is validated before it reaches the DB —
+    /// 1–64 visible characters, no control characters — a violation is
+    /// the typed [`CoreError::BadLabel`] (the GUI mirrors the check in its
+    /// form, but this is the single authority).
     pub(crate) fn set_label(
         &mut self,
         address: &Address,
         label: Option<&str>,
     ) -> Result<(), CoreError> {
+        if let Some(l) = label
+            && let Some(e) = label_name_error(l)
+        {
+            return Err(CoreError::BadLabel(e));
+        }
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         let s = address.display(&self.params);
         let res = match label {
@@ -862,8 +872,26 @@ impl CoreRuntime {
 }
 
 // ---------------------------------------------------------------------------
-// v0 xpub read (the `rl-cli xpub` path) — one additive free function outside
-// the frozen `Core` impl; superseded by the P3-B4 snapshot.
+// Free functions outside the frozen `Core` impl: the set_label name check
+// (P5-FX-025) and the v0 xpub read (the `rl-cli xpub` path; superseded by
+// the P3-B4 snapshot).
+
+/// The name check for `set_label` (P5-FX-025): 1–64 visible characters,
+/// no control characters. Returns the user-safe reason when the name is
+/// refused. The length is counted on the trimmed form (a whitespace-only
+/// name is empty), but the stored label stays as given.
+fn label_name_error(l: &str) -> Option<String> {
+    let t = l.trim();
+    if t.is_empty() {
+        Some("the name is empty".to_string())
+    } else if t.chars().count() > 64 {
+        Some("the name is longer than 64 characters".to_string())
+    } else if t.chars().any(char::is_control) {
+        Some("the name contains a control character".to_string())
+    } else {
+        None
+    }
+}
 
 /// Read the stored account xpub of the wallet in `data_dir` without starting
 /// the runtime (the `rl-cli xpub` shortcut).
@@ -1361,6 +1389,42 @@ mod tests {
         shutdown();
         test_reset();
         g
+    }
+
+    // P5-FX-025: the set_label name check (1–64 visible characters, no
+    // control characters).
+
+    #[test]
+    fn label_name_error_checks_length_and_control_chars() {
+        assert_eq!(label_name_error(""), Some("the name is empty".to_string()));
+        assert_eq!(
+            label_name_error("   "),
+            Some("the name is empty".to_string()),
+            "whitespace-only is empty"
+        );
+        assert!(label_name_error("Alice").is_none(), "a plain name is fine");
+        assert!(
+            label_name_error(&"a".repeat(64)).is_none(),
+            "64 is the limit, inclusive"
+        );
+        assert_eq!(
+            label_name_error(&"a".repeat(65)),
+            Some("the name is longer than 64 characters".to_string())
+        );
+        // A control character anywhere is refused…
+        assert_eq!(
+            label_name_error("Al\u{1}ice"),
+            Some("the name contains a control character".to_string())
+        );
+        // …including the DEL and C1 ranges.
+        assert!(label_name_error("a\u{7f}b").is_some());
+        assert!(label_name_error("a\u{85}b").is_some());
+        // Non-ASCII visible names count per character (not bytes).
+        assert!(label_name_error("ééé").is_none());
+        assert!(
+            label_name_error(&"é".repeat(65)).is_some(),
+            "65 accented chars is over the limit"
+        );
     }
 
     fn cfg(dir: PathBuf, network: Chain) -> CoreConfig {

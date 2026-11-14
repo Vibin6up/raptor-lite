@@ -1,0 +1,6 @@
+# P5-FX-007 — rl-gui: auto-lock counts real input; toasts don't block each other
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/tests/ui_lock.rs
+.cards/P5-FX-007.*
