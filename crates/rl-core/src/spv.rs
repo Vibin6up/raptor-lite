@@ -1224,8 +1224,21 @@ impl SpvRuntime {
                     if let Some(cover) = cover {
                         self.side.cover_from(cover);
                     }
-                    self.emit_sync(SyncPhase::Headers, 0, 0);
+                    // P5-FX-020c (Fable 020 item 5): report the store's
+                    // current position before the pass (0/0 on a fresh
+                    // process; the stored tip after a restart) — the
+                    // post-pass emission below carries the pass's result.
+                    self.emit_sync(SyncPhase::Headers, self.tip.height, self.tip.height, None);
                     let h = self.side.headers().map_err(Self::map_side)?;
+                    // P5-FX-020c (Fable 020 item 5): the pass's tip IS
+                    // the quorum target — an agreed exit means the
+                    // quorum agreed on exactly this tip, and a
+                    // no-progress/budget exit stops at the best announced
+                    // tip, which the side does not report separately
+                    // through [`HeaderPhase`] (frozen contract). Across
+                    // passes and restarts the emitted height rises
+                    // toward it.
+                    self.emit_sync(SyncPhase::Headers, h.tip, h.tip, None);
                     // P3-B4-10 (PLAN §5.10): reorg across restarts. The
                     // live side starts a fresh process with an EMPTY
                     // TipState, so it cannot notice an invalidated tip
@@ -1356,7 +1369,13 @@ impl SpvRuntime {
                     }
                 }
                 Phase::Scan => {
-                    self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
+                    // P5-FX-020c (Fable 020 item 5): the pre-scan marker
+                    // — nothing scanned this session yet (0), the target
+                    // is the tip the header pass established. The resume
+                    // point below corrects the height for a wallet that
+                    // already covered the range before; the per-batch
+                    // emissions carry the real progress from here on.
+                    self.emit_sync(SyncPhase::Scanning, 0, self.tip.height, None);
                     let mut watch = wallet.watch().map_err(Self::map_side)?;
                     self.watch = watch.clone();
                     if watch.is_empty() {
@@ -1366,12 +1385,27 @@ impl SpvRuntime {
                         // Still report steady state: the CLI poll decides
                         // exit on `SteadyState`, and a wallet-less `sync`
                         // must not time out (P3-B4-9).
-                        self.emit_sync(SyncPhase::SteadyState, self.tip.height, self.tip.height);
+                        self.emit_sync(
+                            SyncPhase::SteadyState,
+                            self.tip.height,
+                            self.tip.height,
+                            None,
+                        );
                         self.next_phase = Phase::Steady;
                         self.started = true;
                         continue;
                     }
                     let start = self.scan_start();
+                    // P5-FX-020c (Fable 020 item 5): a wallet that
+                    // already covered `[.. start)` before this session
+                    // starts with that height, not 0 — the resume point
+                    // IS the scanned span.
+                    self.emit_sync(
+                        SyncPhase::Scanning,
+                        start.saturating_sub(1),
+                        self.tip.height,
+                        None,
+                    );
                     // P4-A1-3 (verified Electrum fast restore): a fresh
                     // wallet (no persisted `scanned_height`) asks an
                     // Electrum server for every watched scripthash's
@@ -1445,7 +1479,17 @@ impl SpvRuntime {
                         }
                         let base = self.store_base().unwrap_or(0);
                         self.uncovered_below = Some(base);
-                        self.emit_sync(SyncPhase::Scanning, self.tip.height, self.tip.height);
+                        // P5-FX-020c (Fable 020 item 5): the gate's stuck
+                        // position — nothing new is being scanned while
+                        // the store extends down, so the resume point is
+                        // the height, not the tip (the pre-gate tip/tip
+                        // read as "done" to the pill).
+                        self.emit_sync(
+                            SyncPhase::Scanning,
+                            start.saturating_sub(1),
+                            self.tip.height,
+                            None,
+                        );
                         return Err(CoreError::Other(format!(
                             "scan start {start} is below the stored headers (base {base}): the store is being extended down first — history below {base} is not scanned yet"
                         )));
@@ -1536,6 +1580,14 @@ impl SpvRuntime {
                             // duplicates a row).
                             let mut cursor = start;
                             let mut batch: Vec<(Hash256, u64)> = Vec::new();
+                            // P5-FX-020c (Fable 020 item 5): per-batch sync
+                            // progress — the pill sees scanned/target rise
+                            // through the range instead of 0→100. The ETA
+                            // needs two finished batches to have a rate
+                            // (`None` before that); a growth rescan pass
+                            // starts a fresh session (new local here).
+                            let sync_started = Instant::now();
+                            let mut sync_batches = 0u32;
                             loop {
                                 // P5-FX-004a: batch boundary — a paused scan
                                 // stops after the previous batch: the finished
@@ -1604,6 +1656,20 @@ impl SpvRuntime {
                                     None => sc.scanned,
                                 };
                                 self.persist_scanned_height(resume);
+                                // P5-FX-020c (Fable 020 item 5): this
+                                // batch's progress — its highest
+                                // fully-scanned height against the
+                                // range's top.
+                                sync_batches += 1;
+                                let eta = (sync_batches >= 2).then(|| {
+                                    Self::scan_eta(start, sc.scanned, self.tip.height, sync_started)
+                                });
+                                self.emit_sync(
+                                    SyncPhase::Scanning,
+                                    sc.scanned,
+                                    self.tip.height,
+                                    eta,
+                                );
                                 if sc.done {
                                     break;
                                 }
@@ -1694,7 +1760,12 @@ impl SpvRuntime {
                     // after the scan and mempool phases, once per
                     // startup (each steady round re-runs it in pump).
                     self.resolve_held_assets();
-                    self.emit_sync(SyncPhase::SteadyState, self.tip.height, self.tip.height);
+                    self.emit_sync(
+                        SyncPhase::SteadyState,
+                        self.tip.height,
+                        self.tip.height,
+                        None,
+                    );
                     self.next_phase = Phase::Steady;
                     self.started = true;
                 }
@@ -3298,6 +3369,11 @@ impl SpvRuntime {
                     let mut cursor = start;
                     let mut batch: Vec<(Hash256, u64)> = Vec::new();
                     let mut more: Vec<Hash160> = Vec::new();
+                    // P5-FX-020c (Fable 020 item 5): per-batch sync
+                    // progress, same session shape as the startup scan —
+                    // a growth pass starts a fresh session.
+                    let sync_started = Instant::now();
+                    let mut sync_batches = 0u32;
                     loop {
                         // Batch boundary: a paused scan stops here — the
                         // finished batches of this pass kept their
@@ -3346,6 +3422,15 @@ impl SpvRuntime {
                             None => sc.scanned,
                         };
                         self.persist_scanned_height(resume);
+                        // P5-FX-020c (Fable 020 item 5): this batch's
+                        // progress — the rescan covers `[start ..= tip]`
+                        // for a wallet that appeared mid-run or a
+                        // growth window, so the range top is the tip.
+                        sync_batches += 1;
+                        let eta = (sync_batches >= 2).then(|| {
+                            Self::scan_eta(start, sc.scanned, self.tip.height, sync_started)
+                        });
+                        self.emit_sync(SyncPhase::Scanning, sc.scanned, self.tip.height, eta);
                         if sc.done {
                             break;
                         }
@@ -4078,7 +4163,7 @@ impl SpvRuntime {
                     chainlocked: chainlocked_height == Some(height),
                     agreed,
                 });
-                self.emit_sync(SyncPhase::SteadyState, height, height);
+                self.emit_sync(SyncPhase::SteadyState, height, height, None);
             }
             SpvEvent::Reorg { fork_height } => {
                 let rolled = self.rolled_back_txids(fork_height)?;
@@ -4450,13 +4535,30 @@ impl SpvRuntime {
         }
     }
 
-    fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64) {
+    /// P5-FX-020c (Fable 020 item 5): the scan ETA from the batch rate —
+    /// the session's scanned span over its elapsed wall time, applied to
+    /// the remaining span (`target - scanned`). One finished batch is
+    /// not a rate (noise), so the CALLERS gate this on two or more
+    /// finished batches and pass `None` before that; the GUI coalescer
+    /// (10 Hz) is untouched — it just carries the richer value through.
+    fn scan_eta(start: u64, scanned: u64, target: u64, started: Instant) -> u64 {
+        let elapsed = started.elapsed().as_secs_f64();
+        let done = scanned.saturating_sub(start) as f64;
+        if elapsed <= 0.0 || done <= 0.0 {
+            return 0;
+        }
+        let rate = done / elapsed; // heights per second
+        let remaining = target.saturating_sub(scanned) as f64;
+        (remaining / rate).ceil() as u64
+    }
+
+    fn emit_sync(&self, phase: SyncPhase, height: u64, target: u64, eta_secs: Option<u64>) {
         self.emit(Event::Sync(SyncProgress {
             phase,
             height: height as u32,
             target_height: target as u32,
             peers: self.peer_count(),
-            eta_secs: None,
+            eta_secs,
             last_error: None,
             next_retry_secs: None,
             // Fable 016 (D3): rides every transition — the gate sets

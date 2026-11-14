@@ -22,18 +22,19 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide,
-    WalletWatch,
+    ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime,
+    SpvSide, WalletWatch,
 };
 use rl_core::{
     Address, Chain, Params,
-    api::{Core, CoreConfig, CoreWarning, Event, SyncPhase},
+    api::{Core, CoreConfig, CoreWarning, Event, SyncPhase, SyncProgress},
     set_spv_side, spv_startup,
 };
 use rl_primitives::hash::{Hash160, Hash256};
@@ -76,6 +77,14 @@ struct FakeSide {
     sml_failures_left: Arc<AtomicU32>,
     scan_events: Vec<SpvEvent>,
     pump_events: Vec<SpvEvent>,
+    /// P5-FX-020c (Fable 020 item 5) hooks — every default keeps the
+    /// pre-existing behaviour exactly: scripted `headers()` tips (one
+    /// per call; the empty queue falls back to `self.tip`), scripted
+    /// scan outages (the next N `scan_batch` calls fail), and a
+    /// two-batch split of the scan range (`scan_split`).
+    header_tips: Arc<Mutex<VecDeque<u64>>>,
+    scan_outages_left: Arc<AtomicI32>,
+    scan_split: Option<u64>,
 }
 
 impl Default for FakeSide {
@@ -94,6 +103,9 @@ impl Default for FakeSide {
             sml_failures_left: Arc::new(AtomicU32::new(0)),
             scan_events: Vec::new(),
             pump_events: Vec::new(),
+            header_tips: Arc::new(Mutex::new(VecDeque::new())),
+            scan_outages_left: Arc::new(AtomicI32::new(0)),
+            scan_split: None,
         }
     }
 }
@@ -102,10 +114,19 @@ impl SpvSide for FakeSide {
     fn headers(&self) -> Result<HeaderPhase, SpvError> {
         *self.headers_calls.lock().unwrap() += 1;
         std::thread::sleep(Duration::from_millis(1500));
+        // P5-FX-020c: scripted store tips — a restart advances the
+        // store, so each call pops the next announced tip (the default
+        // empty queue keeps `self.tip` exactly as before).
+        let tip = self
+            .header_tips
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(self.tip);
         Ok(HeaderPhase {
-            tip: self.tip,
+            tip,
             hash: self.tip_hash,
-            pow_verified_through: self.pow_verified_through,
+            pow_verified_through: tip.min(self.pow_verified_through),
             forked_at: self.forked_at,
             peers: self.peers,
             agreed: self.agreed,
@@ -139,6 +160,37 @@ impl SpvSide for FakeSide {
             scanned: self.scanned,
             events: self.scan_events.clone(),
             withheld: self.withheld.clone(),
+        })
+    }
+
+    // P5-FX-020c (Fable 020 item 5): scripted batch shape. The defaults
+    // (`scan_split: None`, `scan_outages_left: 0`) delegate to `scan`
+    // — one batch, exactly the trait default's behaviour. A split
+    // gives two real batches (so per-batch progress and the two-batch
+    // ETA rate are exercised); an outage fails the first call(s).
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        if self.scan_outages_left.fetch_sub(1, Ordering::Relaxed) > 0 {
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: "scripted scan outage (P5-FX-020c)".to_owned(),
+            });
+        }
+        if let Some(split) = self.scan_split
+            && start <= split
+        {
+            return Ok(ScanBatch {
+                scanned: split,
+                events: Vec::new(),
+                withheld: Vec::new(),
+                done: false,
+            });
+        }
+        let ph = self.scan(watch, start)?;
+        Ok(ScanBatch {
+            scanned: ph.scanned,
+            events: ph.events,
+            withheld: ph.withheld,
+            done: true,
         })
     }
 
@@ -2043,5 +2095,162 @@ fn unagreed_pump_round_emits_an_unagreed_tip_event() {
         tip_agreed,
         Some(false),
         "the pump round's Tip must carry the round's own agreement"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-020c (Fable 020 item 5): sync progress reports real numbers
+// ---------------------------------------------------------------------------
+
+/// P5-FX-020c (Fable 020 item 5): a scripted two-batch scan (batch 1
+/// covers `[1..=20]`, batch 2 `[21..=42]`) — the `Sync` stream carries
+/// `0 < height < target` mid-scan (the pre-fix shape was 0/0 then
+/// tip/tip, so the pill showed 0 % then 100 % the whole time) and
+/// `eta_secs` goes from `None` to `Some` after the second finished
+/// batch (a rate needs two batches; before that there is none).
+#[test]
+fn scan_batches_report_progress_and_two_batch_eta() {
+    let side = FakeSide {
+        scan_split: Some(20),
+        ..Default::default()
+    };
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        None,
+    );
+    rt.startup(&WatchedWallet(Hash160::from_stored([0x11; 20])))
+        .unwrap();
+
+    let mut syncs = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let Event::Sync(p) = ev {
+            syncs.push(p);
+        }
+    }
+    let scanning: Vec<&SyncProgress> = syncs
+        .iter()
+        .filter(|p| p.phase == SyncPhase::Scanning)
+        .collect();
+    assert!(
+        scanning.len() >= 3,
+        "pre-scan marker plus one sync per batch: {scanning:?}"
+    );
+
+    // Mid-scan: at least one sync with 0 < height < target (batch 1).
+    assert!(
+        scanning
+            .iter()
+            .any(|s| s.height > 0 && s.height < s.target_height),
+        "a mid-scan batch must report 0 < height < target: {scanning:?}"
+    );
+    // The mid-range sync has no rate yet; the finished one does.
+    let mid = scanning
+        .iter()
+        .find(|s| s.height > 0 && s.height < s.target_height)
+        .unwrap();
+    assert_eq!(
+        mid.eta_secs, None,
+        "no ETA before two finished batches: {scanning:?}"
+    );
+    let done = scanning.last().unwrap();
+    assert_eq!(done.height, done.target_height);
+    assert!(
+        done.eta_secs.is_some(),
+        "ETA set after two finished batches: {scanning:?}"
+    );
+}
+
+/// P5-FX-020c (Fable 020 item 5): header sync reports its own tip as it
+/// rises — each pass emits the store position before the pass and the
+/// pass's result after (the quorum target: an agreed exit means the
+/// quorum agreed on exactly this tip). Across passes/restarts the store
+/// extends and the emitted heights rise. Attempt 1: a fresh process's
+/// pass lands at tip 10 (the announced target) and the scan hits a
+/// scripted outage, so startup fails in the scan phase. Attempt 2: a
+/// fresh runtime over the same (now-advanced) store passes to 42 and
+/// reaches steady state.
+#[test]
+fn header_pass_reports_rising_tip_across_restarts() {
+    let side: Arc<dyn SpvSide> = Arc::new(FakeSide {
+        header_tips: Arc::new(Mutex::new(VecDeque::from([10u64, 42]))),
+        scan_outages_left: Arc::new(AtomicI32::new(1)),
+        ..Default::default()
+    });
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let wallet = WatchedWallet(Hash160::from_stored([0x22; 20]));
+
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::clone(&side),
+        None,
+        ev_tx.clone(),
+        Box::new(|| 1_700_000_000u64),
+        None,
+    );
+    assert!(
+        rt.startup(&wallet).is_err(),
+        "attempt 1 must fail in the scripted scan outage"
+    );
+    let attempt1: Vec<SyncProgress> = {
+        let mut v = Vec::new();
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let Event::Sync(p) = ev {
+                v.push(p);
+            }
+        }
+        v
+    };
+    let h1: Vec<&SyncProgress> = attempt1
+        .iter()
+        .filter(|p| p.phase == SyncPhase::Headers)
+        .collect();
+    for p in &h1 {
+        assert_eq!(
+            p.height, p.target_height,
+            "header sync reports the pass's tip against the quorum target (never 0/0 mid-pass): {h1:?}"
+        );
+    }
+    let pass1 = h1.iter().map(|p| p.height).max().expect("headers emitted");
+    assert_eq!(
+        pass1, 10,
+        "attempt 1's pass lands at its announced tip: {h1:?}"
+    );
+
+    // A restart: a fresh runtime over the same (advanced) store.
+    drop(rt);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::clone(&side),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        None,
+    );
+    rt.startup(&wallet).unwrap();
+    let attempt2: Vec<SyncProgress> = {
+        let mut v = Vec::new();
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let Event::Sync(p) = ev {
+                v.push(p);
+            }
+        }
+        v
+    };
+    let h2: Vec<&SyncProgress> = attempt2
+        .iter()
+        .filter(|p| p.phase == SyncPhase::Headers)
+        .collect();
+    let pass2 = h2.iter().map(|p| p.height).max().expect("headers emitted");
+    assert_eq!(pass2, 42, "attempt 2's pass reaches the new tip: {h2:?}");
+    assert!(
+        pass2 > pass1,
+        "the header height rises across passes ({} → {})",
+        pass1,
+        pass2
     );
 }
