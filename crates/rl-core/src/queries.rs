@@ -625,7 +625,7 @@ fn future_lock_txids(conn: &Connection) -> Result<HashSet<Vec<u8>>, CoreError> {
     let rows = stmt
         .query_map(params![FLAG_FUTURE_LOCKED], |r| r.get::<_, Vec<u8>>(0))
         .map_err(db_err)?;
-    Ok(rows.collect::<Result<HashSet<_>, _>>().map_err(db_err)?)
+    rows.collect::<Result<HashSet<_>, _>>().map_err(db_err)
 }
 
 // ---------------------------------------------------------------------------
