@@ -78,6 +78,13 @@ pub struct HomeVm {
     /// item 4): the 200 ms tick re-formats the rows' subtitles only when
     /// the minute changes — five rewrites a second would be pure churn.
     time_minute: i64,
+    /// Whether the wallet's scan is paused (Fable 020 item 4; set by the
+    /// cancel token — P5-FX-004a). A paused scan exits to `SteadyState`, so
+    /// without this flag the pill would read "Synced" for a paused wallet.
+    /// The production wiring (driver `scan_paused()` fact into the pump) is
+    /// P5-FX-004b's scope; this card ships the flag, the pill state and the
+    /// test seam.
+    scan_paused: bool,
 }
 
 impl HomeVm {
@@ -112,6 +119,20 @@ impl HomeVm {
     #[must_use]
     pub fn fiat(&self) -> Option<&FiatPrice> {
         self.fiat.as_ref()
+    }
+
+    /// Whether the wallet's scan is paused (Fable 020 item 4): the pill
+    /// shows `"Scan paused"` while true — a paused scan sits in
+    /// `SteadyState`, so the flag alone tells the pill the truth.
+    #[must_use]
+    pub const fn scan_paused(&self) -> bool {
+        self.scan_paused
+    }
+
+    /// Set the pause flag (the production call will arrive with the driver's
+    /// `scan_paused()` fact — P5-FX-004b; the UI tests set it directly).
+    pub fn set_scan_paused(&mut self, paused: bool) {
+        self.scan_paused = paused;
     }
 
     /// Apply one pump flush: the latest balances + sync, then EVERY `TxChanged`
@@ -232,18 +253,28 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             g.set_fiat_visible(false);
         }
     }
-    // Decision 2: the pill text + dot come from SyncProgress; "Synced · #h"
-    // only in SteadyState. Fable 016 (D3): an uncovered range below the
-    // store base wins over every phase — the pill says "incomplete: …".
+    // Decision 2 + Fable 020 item 4: the pill's REAL state — the phase
+    // percent, a retry countdown with the error in the detail line, the
+    // "incomplete: …" fact, or "Scan paused"; `"Synced · #h"` only in
+    // SteadyState with no pause and no uncovered range.
     match vm.sync() {
         Some(s) => {
-            let (text, syncing) =
-                format::sync_text(s.phase, s.height, s.target_height, s.uncovered_below);
+            let (text, syncing, detail) = format::sync_pill(
+                s.phase,
+                s.height,
+                s.target_height,
+                s.uncovered_below,
+                s.last_error.as_deref(),
+                s.next_retry_secs,
+                vm.scan_paused(),
+            );
             g.set_sync_text(SharedString::from(text));
+            g.set_sync_detail(SharedString::from(detail));
             g.set_syncing(syncing);
         }
         None => {
             g.set_sync_text(SharedString::from("Syncing 0 %"));
+            g.set_sync_detail(SharedString::new());
             g.set_syncing(true);
         }
     }

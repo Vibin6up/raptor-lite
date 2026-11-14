@@ -289,3 +289,163 @@ fn home_send_receive_navigate() {
     );
     assert_eq!(vm.lock().expect("vm lock").route(), Screen::Receive);
 }
+
+/// Fable 020 item 4 (card test): the pill shows a REAL percent from
+/// height / target — the 62 % case.
+#[test]
+fn sync_pill_shows_the_real_percent() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 624,
+            target_height: 1_000,
+            peers: 2,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "Syncing 62 %",
+        "624 of 1000 is 62 %"
+    );
+    assert!(home().get_syncing(), "the dot stays instant while scanning");
+    assert_eq!(
+        home().get_sync_detail().as_str(),
+        "",
+        "no detail line for the plain percent"
+    );
+}
+
+/// Fable 020 item 4 (card test): during a backoff the pill counts down —
+/// "Retrying in N s" with `last_error` in the detail line.
+#[test]
+fn sync_pill_backoff_counts_down_with_the_error() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 300,
+            target_height: 1_000,
+            peers: 1,
+            eta_secs: None,
+            last_error: Some("peers unreachable".into()),
+            next_retry_secs: Some(42),
+            uncovered_below: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(home().get_sync_text().as_str(), "Retrying in 42 s");
+    assert!(home().get_syncing(), "the dot stays instant while retrying");
+    assert_eq!(
+        home().get_sync_detail().as_str(),
+        "peers unreachable",
+        "the user-safe error rides the detail line"
+    );
+}
+
+/// Fable 020 item 4 (card test): while `uncovered_below` is set the pill
+/// reports the incomplete range — even in a leftover `SteadyState`.
+#[test]
+fn sync_pill_incomplete_reports_the_uncovered_range() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::SteadyState,
+            height: 900,
+            target_height: 900,
+            peers: 1,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: Some(1_458_000),
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "incomplete: history below 1458000 not scanned yet",
+        "nothing reports synced while the range is uncovered"
+    );
+    assert!(home().get_syncing());
+    assert_eq!(home().get_sync_detail().as_str(), "");
+}
+
+/// Fable 020 item 4 (card test): "Scan paused" while `scan_paused` is set —
+/// a paused scan exits to `SteadyState`, so without the flag the pill would
+/// read "Synced" for a paused wallet.
+#[test]
+fn sync_pill_paused_beats_a_steady_state_phase() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+
+    // The wallet reaches steady state…
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::SteadyState,
+            height: 500,
+            target_height: 500,
+            peers: 1,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #500");
+
+    // …then the scan pauses (in production the driver's `scan_paused` fact
+    // carries it — P5-FX-004b; the test seam sets the VM flag directly).
+    vm.lock().expect("vm lock").home_mut().set_scan_paused(true);
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::SteadyState,
+            height: 500,
+            target_height: 500,
+            peers: 1,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "Scan paused",
+        "the pause beats the leftover steady-state phase"
+    );
+    assert!(!home().get_syncing(), "the dot goes idle while paused");
+    assert_eq!(home().get_sync_detail().as_str(), "");
+
+    // Unpausing returns the pill to the phase text.
+    vm.lock()
+        .expect("vm lock")
+        .home_mut()
+        .set_scan_paused(false);
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        sync: Some(SyncProgress {
+            phase: SyncPhase::SteadyState,
+            height: 500,
+            target_height: 500,
+            peers: 1,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #500");
+}

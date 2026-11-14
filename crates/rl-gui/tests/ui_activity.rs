@@ -504,23 +504,42 @@ fn activity_label_search() {
             tx_label(1, 300, TxStatus::Final, 1, "alice"),
             tx_label(2, 200, TxStatus::Final, 1, "bob"),
             tx_label(3, 100, TxStatus::Final, 1, "alice"),
+            tx_label(4, 50, TxStatus::Final, 1, "Alice Smith"),
         ],
     );
-    assert_eq!(activity(&app).get_rows().row_count(), 3);
+    assert_eq!(activity(&app).get_rows().row_count(), 4);
 
-    // The search field filters by label (`HistoryQuery.label` is an EXACT
-    // match in Core — both sides see the same string).
+    // The search field filters by label — a case-insensitive SUBSTRING
+    // (Fable 020 item 2; Core's `queries::history` matches the same way, so
+    // both sides see the same rows): "ali" finds Alice.
     vm.lock()
         .expect("vm lock")
-        .on_activity_label("alice".to_owned());
+        .on_activity_label("ali".to_owned());
     let rows = activity(&app).get_rows();
-    assert_eq!(rows.row_count(), 2, "only the labelled rows match");
-    assert_eq!(rows.row_data(0).expect("row 0").title.as_str(), "alice");
+    assert_eq!(
+        rows.row_count(),
+        3,
+        "the substring finds alice, alice and Alice Smith"
+    );
     assert!(activity(&app).get_label_active(), "the search is active");
 
-    // Clearing returns to the chip filter (All).
+    // Clearing inside the 200 ms window PARKS the value (the search is
+    // debounced — Fable 020 item 2; the view keeps the last committed text)…
     vm.lock().expect("vm lock").on_activity_label(String::new());
-    assert_eq!(activity(&app).get_rows().row_count(), 3);
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        3,
+        "the parked clear does not apply yet"
+    );
+    // …and the app's tick commits it once the window opens (the
+    // pump_results trailing edge — the P5-FX-014 check_words shape).
+    std::thread::sleep(rl_gui::vm::activity::LABEL_DEBOUNCE + Duration::from_millis(10));
+    let _ = vm.lock().expect("vm lock").pump_results();
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        4,
+        "the search clears"
+    );
     assert!(!activity(&app).get_label_active(), "the search clears");
 }
 

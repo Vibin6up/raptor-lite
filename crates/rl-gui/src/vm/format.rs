@@ -120,6 +120,54 @@ pub fn sync_text(
     }
 }
 
+/// The sync pill's REAL state (Fable 020 item 4): `(text, dot, detail)` —
+/// the pill shows what the wallet's sync is actually doing, not just its
+/// phase:
+///
+/// - `scan_paused` (a scan stopped by the cancel token — P5-FX-004a: a
+///   paused scan exits to `SteadyState`, so the plain phase text would read
+///   "Synced" for a paused wallet): `"Scan paused"`, dot idle; an
+///   `uncovered_below` fact, if also set, rides in the detail line so it is
+///   not hidden.
+/// - a phase failing on a backoff (`next_retry_secs` set, P5-FX-017c):
+///   `"Retrying in N s"`, dot instant, `last_error` in the detail line.
+/// - `uncovered_below` set (Fable 016 D3): the one-line incomplete message
+///   — nothing reports synced while it is set.
+/// - otherwise the phase text from [`sync_text`] (`"Synced · #h"` /
+///   `"Syncing 62 %"`, the real percentage from height / target).
+#[must_use]
+pub fn sync_pill(
+    phase: SyncPhase,
+    height: u32,
+    target: u32,
+    uncovered_below: Option<u64>,
+    last_error: Option<&str>,
+    next_retry_secs: Option<u64>,
+    scan_paused: bool,
+) -> (String, bool, String) {
+    if scan_paused {
+        // Paused wins: nothing is progressing — a retry countdown cannot
+        // elapse while the scan is stopped, and an uncovered range stays
+        // uncovered for exactly that reason. The incomplete fact (if any)
+        // is kept in the detail line.
+        let detail = uncovered_below
+            .map(|base| format!("incomplete: history below {base} not scanned yet"))
+            .unwrap_or_default();
+        return ("Scan paused".to_owned(), false, detail);
+    }
+    if let Some(secs) = next_retry_secs {
+        // A failing phase is backing off: the countdown beats the plain
+        // percentage, and the user-safe error rides the detail line.
+        return (
+            format!("Retrying in {secs} s"),
+            true,
+            last_error.unwrap_or_default().to_owned(),
+        );
+    }
+    let (text, syncing) = sync_text(phase, height, target, uncovered_below);
+    (text, syncing, String::new())
+}
+
 /// The fiat line under Available (decision 1): `"≈ $12.34"` for the whole
 /// balance at the given price. The currency symbol is looked up from the ISO
 /// code; an unknown code falls back to the upper-cased code prefix
@@ -396,6 +444,83 @@ mod tests {
             row_title(&None, 0, None),
             "Raptoreum",
             "a zero-net row keeps the network name"
+        );
+    }
+
+    /// Fable 020 item 4 (card test): the pill's four states — "Scan paused"
+    /// (with the incomplete fact demoted to the detail line), the retry
+    /// countdown (error on the detail line), the incomplete range, and the
+    /// plain phase text.
+    #[test]
+    fn sync_pill_states() {
+        // Paused wins over everything else…
+        assert_eq!(
+            sync_pill(
+                SyncPhase::SteadyState,
+                500,
+                500,
+                Some(1_458_000),
+                Some("peers unreachable"),
+                Some(42),
+                true,
+            ),
+            (
+                "Scan paused".to_owned(),
+                false,
+                "incomplete: history below 1458000 not scanned yet".to_owned(),
+            ),
+            "the pause beats the countdown; the fact rides the detail line"
+        );
+        // …and over a steady-state phase (a paused scan exits to
+        // SteadyState — the pill must not read "Synced").
+        assert_eq!(
+            sync_pill(SyncPhase::SteadyState, 500, 500, None, None, None, true),
+            ("Scan paused".to_owned(), false, String::new()),
+        );
+        // A backoff counts down, the error on the detail line.
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                300,
+                1_000,
+                None,
+                Some("peers unreachable"),
+                Some(42),
+                false,
+            ),
+            (
+                "Retrying in 42 s".to_owned(),
+                true,
+                "peers unreachable".to_owned(),
+            ),
+        );
+        // While uncovered_below is set the range is reported (even in a
+        // leftover SteadyState) — the plain percent never wins.
+        assert_eq!(
+            sync_pill(
+                SyncPhase::SteadyState,
+                900,
+                900,
+                Some(1_458_000),
+                None,
+                None,
+                false
+            ),
+            (
+                "incomplete: history below 1458000 not scanned yet".to_owned(),
+                true,
+                String::new(),
+            ),
+        );
+        // Otherwise the phase text, no detail.
+        assert_eq!(
+            sync_pill(SyncPhase::Scanning, 624, 1_000, None, None, None, false),
+            ("Syncing 62 %".to_owned(), true, String::new()),
+            "624 of 1000 is a real 62 %"
+        );
+        assert_eq!(
+            sync_pill(SyncPhase::SteadyState, 500, 500, None, None, None, false),
+            ("Synced · #500".to_owned(), false, String::new()),
         );
     }
 }

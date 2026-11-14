@@ -34,8 +34,12 @@ export global Home {
     // The small balances ("0.5 RTM" / "2 RTM").
     in property<string> pending-text: "0 RTM";
     in property<string> locked-text: "0 RTM";
-    // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_text.
+    // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_pill.
     in property<string> sync-text: "Syncing 0 %";
+    // The pill's detail line (Fable 020 item 4): the backoff's last_error
+    // under "Retrying in N s", the incomplete fact under "Scan paused";
+    // "" = the one-line pill.
+    in property<string> sync-detail: "";
     in property<bool> syncing: true;
     // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityRow]> rows;
@@ -89,6 +93,9 @@ export component HomeScreen inherits Rectangle {
 
                 pill := KitSyncPill {
                     text: Home.sync-text;
+                    // Fable 020 item 4: the real-state detail line (the
+                    // backoff error / the incomplete fact); "" = one line.
+                    detail: Home.sync-detail;
                     syncing: Home.syncing;
                 }
             }

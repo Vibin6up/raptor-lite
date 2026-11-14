@@ -1,0 +1,21 @@
+# P5-FX-020b — rl-gui: Activity filters and paging use Core's query; the sync
+# pill shows real state (Fable 020).
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/ui/components/sync-pill.slint
+crates/rl-gui/tests/ui_activity.rs
+crates/rl-gui/tests/ui_home.rs
+.cards/P5-FX-020b.*
+RETRY-NOTES-p5-fx-activity.md
+
+# Scope expansions (disclosed in the card thread, comment 2308, 11-14):
+# - vm/mod.rs: the card's wiring points live there — `issue_history` forwards
+#   the keyset cursor (020a's `query_for` stopgap said "P5-FX-020b wires these
+#   in"), `on_activity_label` + the `pump_results` trailing edge carry the 200 ms
+#   search debounce (P5-FX-014 shape), and a `home_mut()` accessor feeds the
+#   paused-pill UI test. Mechanical plumbing only.
+# - ui/screens/home.slint: declares the `Home` global `sync_to_global` writes —
+#   one new `sync-detail` property and its pill binding.
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/home.slint
