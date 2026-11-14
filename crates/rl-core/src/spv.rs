@@ -16,8 +16,9 @@
 //! [`LedgerEvent`]s (one SPV fact → one ledger event, each applied inside
 //! its own SQLite transaction), owns the [`WatchSet`] lifecycle (the
 //! wallet's gap window + unspent outpoints; it grows with them) and the
-//! own-tx rebroadcast registry (PLAN §5.9: rebroadcast on new connections
-//! until mined, drop 48 h after last sighting).
+//! own-tx rebroadcast registry (PLAN §5.9: the steady round rebroadcasts
+//! on a timer — the first round after start, then every
+//! [`REBROADCAST_SECS`] — until mined, drop 48 h after last sighting).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -53,6 +54,12 @@ use crate::wallet_runtime::{CoreRuntime, IMPORTED_ACCOUNT};
 /// PLAN §5.9: an own tx that went unseen for 48 h is dropped
 /// (`Dropped`, terminal — only a reorg can resurrect it).
 pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
+
+/// P5-FX-011 (Michael's D8): the steady-round rebroadcast period (10
+/// minutes) — the first steady round after start always rebroadcasts,
+/// then every own tx that is still unmined is re-sent this often (it
+/// replaces the never-run "on new peer" seam of Fable 011).
+pub const REBROADCAST_SECS: u64 = 10 * 60;
 
 /// P4F-5 decision 1: the sync-side asset resolver retries a failed asset
 /// at most every 10 minutes.
@@ -465,6 +472,17 @@ pub trait SpvSide: Send + Sync {
     /// The [`WatchSet`] grew (a new used address / new unspent outpoint):
     /// `filteradd` the new elements and cover the extra range (A4).
     fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError>;
+    /// The peer facts of this side's latest handshake round (P5-FX-011,
+    /// Fable 011): the handshaken peer count and the distinct /16
+    /// subnets it spans (the diversity metric the UI shows next to the
+    /// limit). The runtime composes them into the [`PeerSummary`] it
+    /// publishes as `PeersChanged` when they change. Default `(0, 0)`:
+    /// a side that tracks no peers (fakes, the sideless shape) reports
+    /// none — the runtime then publishes its limit with a zero count
+    /// exactly once, instead of the always-zero "0/0" of Fable 011.
+    fn peer_facts(&self) -> (u32, u32) {
+        (0, 0)
+    }
 }
 
 /// Wallet side of the runtime: the source of the [`WatchSet`] (PLAN §5.8 —
@@ -492,8 +510,9 @@ pub trait WalletWatch: Send + Sync {
 // ---------------------------------------------------------------------------
 // own-tx registry (PLAN §5.9)
 
-/// A broadcast we made: rebroadcast on new connections until mined,
-/// dropped 48 h after the last sighting.
+/// A broadcast we made: the steady round rebroadcasts it until it is
+/// mined (the first round after start, then every [`REBROADCAST_SECS`] —
+/// P5-FX-011, Michael's D8); dropped 48 h after the last sighting.
 #[derive(Clone, Debug)]
 pub struct OwnTx {
     /// The broadcast tx (bytes only — no key material, AGENTS rule 8).
@@ -819,6 +838,24 @@ pub struct SpvRuntime {
     /// P4-B1-F6 decision 1: the over-window warning is emitted once per
     /// session — the plan runs on every pass of the sync loop.
     catchup_warned: bool,
+    /// P5-FX-011 (Fable 011): the last published peer summary — the
+    /// steady round emits `PeersChanged` only when it changes (the
+    /// live side's handshake count is otherwise steady between rounds).
+    peer_summary: PeerSummary,
+    /// P5-FX-011: below the limit and already warned — `LowPeers` fires
+    /// once per dip, not every round; cleared when the count recovers
+    /// to the limit (the next dip warns again).
+    low_peers_dip: bool,
+    /// P5-FX-011 (Michael's D8): the driver-clock time of the last
+    /// rebroadcast attempt (`None` before the first — the first steady
+    /// round is always due). The timer, not a peer arrival, drives it.
+    last_rebroadcast: Option<Instant>,
+    /// P5-FX-011: the configured outbound slot count
+    /// (`CoreConfig.peer_limit`) — the `LowPeers` threshold and the
+    /// `limit` of the published summary. `ensure_spv` applies it;
+    /// standalone runtimes (tests) stay 0, so `LowPeers` never fires
+    /// for them (`connected < 0` is impossible).
+    peer_limit: u32,
 }
 
 /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: one planned pass of the
@@ -915,6 +952,14 @@ impl SpvRuntime {
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
+            peer_summary: PeerSummary {
+                connected: 0,
+                limit: 0,
+                distinct_subnets: 0,
+            },
+            low_peers_dip: false,
+            last_rebroadcast: None,
+            peer_limit: 0,
         }
     }
 
@@ -935,6 +980,16 @@ impl SpvRuntime {
     #[must_use]
     pub(crate) fn with_finality_pacing(mut self, pacing: Option<crate::driver::Pacing>) -> Self {
         self.pacing = pacing;
+        self
+    }
+
+    /// Attach the configured outbound slot count (P5-FX-011): the
+    /// `LowPeers` threshold and the `limit` of the published
+    /// [`PeerSummary`] — `ensure_spv` passes `CoreConfig.peer_limit`;
+    /// standalone runtimes (tests) stay 0 (no `LowPeers` possible).
+    #[must_use]
+    pub(crate) fn with_peer_limit(mut self, limit: u32) -> Self {
+        self.peer_limit = limit;
         self
     }
 
@@ -1091,6 +1146,13 @@ impl SpvRuntime {
     /// to filter, nothing to observe) and a warning is emitted — a
     /// wallet without addresses has no unconfirmed txs to track.
     pub fn startup(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
+        // P5-FX-011 (Michael's D8): a fresh process has an empty
+        // rebroadcast registry — the ledger's unmined `OwnBroadcast`
+        // rows are the persistent record of what is still owed. Reload
+        // them before the first phase so the first steady round
+        // rebroadcasts them (idempotent: already-tracked txids are
+        // ignored; a wallet without a db simply has no rows).
+        self.reload_own_unmined()?;
         while !self.started {
             match self.next_phase {
                 Phase::Headers => {
@@ -3114,6 +3176,92 @@ impl SpvRuntime {
         Ok(dropped)
     }
 
+    /// P5-FX-011 (Fable 011): publish the live side's peer facts — the
+    /// handshaken count and distinct /16 subnets of this round, composed
+    /// with the configured limit — as `PeersChanged`, but ONLY when the
+    /// summary changes (a steady mesh re-handshakes to the same peers
+    /// every round; the UI would otherwise be told "peers changed" for
+    /// no change). The count also feeds `SyncProgress.peers`.
+    ///
+    /// Below the limit the wallet is starved (fewer relays than
+    /// configured slots): `CoreWarning::LowPeers` fires once per dip,
+    /// not every round — the `low_peers_dip` latch holds until the
+    /// count recovers to the limit, so a 3/8 session warns once, and a
+    /// later 3→9→3 drop warns again on the second dip.
+    pub fn publish_peers(&mut self) {
+        let (connected, distinct_subnets) = self.side.peer_facts();
+        let summary = PeerSummary {
+            connected,
+            limit: self.peer_limit,
+            distinct_subnets,
+        };
+        if summary != self.peer_summary {
+            self.peer_summary = summary;
+            self.peers.store(connected, Ordering::SeqCst);
+            self.emit(Event::PeersChanged(summary));
+        }
+        if summary.connected < summary.limit {
+            if !self.low_peers_dip {
+                self.low_peers_dip = true;
+                self.emit(Event::Warning(CoreWarning::LowPeers(summary.connected)));
+            }
+        } else {
+            self.low_peers_dip = false;
+        }
+    }
+
+    /// P5-FX-011 (Michael's D8): reload the unmined own-tx set from the
+    /// ledger at startup — a new process starts with an empty registry,
+    /// and the `OwnBroadcast` rows are the persistent record. A row our
+    /// own broadcast created is `Pending` with a relay count under two
+    /// (`relay_peer_count` is only GROWN by `Seen`, and an own row starts
+    /// at 0 while a foreign row reaches `Pending` only with ≥ 2 relayers),
+    /// so that is exactly the own-unmined set; mined or 48 h-dropped rows
+    /// are not `Pending` and stay out. Idempotent: `register` ignores
+    /// txids already tracked (a retry of a failed startup re-reads the
+    /// same rows). Returns the number of txs newly registered.
+    pub fn reload_own_unmined(&mut self) -> Result<usize, CoreError> {
+        let Some(ledger) = self.ledger.as_ref() else {
+            return Ok(0);
+        };
+        let conn = ledger.db().conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT txid, raw, time FROM transactions \
+                 WHERE status = 'Pending' AND relay_peer_count < 2 AND raw NOT NULL",
+            )
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| CoreError::Io(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CoreError::Io(e.to_string()))?;
+        let mut loaded = 0;
+        for (id, raw, time) in rows {
+            let arr: Result<&[u8; 32], _> = id.as_slice().try_into();
+            let Ok(id) = arr else {
+                continue;
+            };
+            let Ok(tx) = RawTx::decode(&mut Decoder::new(&raw)) else {
+                // corrupt raw bytes: the row stays as-is (a later
+                // Seen/Mined transition or the 48 h drop resolves it)
+                continue;
+            };
+            let id = Txid::from_stored(*id);
+            if !self.own.is_tracked(id) {
+                self.own.register(&tx, time.max(0) as u64);
+                loaded += 1;
+            }
+        }
+        Ok(loaded)
+    }
+
     /// We broadcast `tx` (B3-2's `confirm` hands the signed tx over):
     /// record the `OwnBroadcast` ledger fact and join the rebroadcast
     /// registry. Re-registering an already-tracked txid is a no-op.
@@ -4156,6 +4304,9 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
             ledger,
         )
         .with_bus(rt.events.clone())
+        // P5-FX-011: the configured outbound slot count — the `LowPeers`
+        // threshold and the `limit` of the published `PeerSummary`.
+        .with_peer_limit(rt.cfg.peer_limit)
         // P5-FX-017c-F1: the driver's shared pacing (pacer + clock) —
         // the steady finality retry backs off on the same pacer as the
         // startup loop. Absent (a `Core` without a driver): the legacy
@@ -4536,7 +4687,116 @@ pub fn spv_pump() -> Result<(), CoreError> {
     res
 }
 
-/// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).
+/// P5-FX-011 (Fable 011): the steady round's peer-facts step — publish
+/// the side's handshaken peer count and distinct /16 subnets as
+/// `PeersChanged` when they change (the `LowPeers` dip latch lives in
+/// the same call). Best-effort at the call site: a warning, never
+/// fatal — the next round retries.
+pub fn spv_publish_peers() -> Result<(), CoreError> {
+    crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        spv.publish_peers();
+        Ok(())
+    })
+}
+
+/// P5-FX-011 (Michael's D8): the steady round's rebroadcast step — every
+/// own tx still unmined is re-sent on a TIMER: the first steady round
+/// after start always runs it (a fresh process reloaded the set from
+/// the ledger at startup, so nothing is lost across restarts), then it
+/// runs every [`REBROADCAST_SECS`] (10 minutes) while the set stays
+/// non-empty. It replaces the "on new peer" seam: `spv_on_new_peer` has
+/// no caller (Fable 011), and a peer arriving mid-cycle no longer
+/// matters — the timer does.
+///
+/// Runs on the driver thread inside its own round: the rebroadcast set,
+/// broadcaster and event sink are cloned OUT of the slot first — the
+/// broadcaster call may await, so the slot guard must not outlive the
+/// synchronous part (the `spv_on_new_peer` shape; a second runtime is
+/// never built, the driver's `small_runtime` block_on is the one used).
+/// `now` is the driver's clock (the test seam that jumps it past the
+/// period without real waiting). Returns how many txs were re-sent
+/// this round (0 when not due, nothing is unmined, or no broadcaster is
+/// wired — the last case leaves the timer unset so the next round
+/// retries once one appears).
+pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
+    if stale_driver_thread() {
+        return Ok(0);
+    }
+    let (txs, b, bus, plain) = crate::core::with_runtime(|rt| {
+        ensure_spv(rt)?;
+        let spv = rt
+            .spv
+            .as_ref()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        let due = !spv.own.is_empty()
+            && spv.last_rebroadcast.is_none_or(|last| {
+                now.duration_since(last) >= Duration::from_secs(REBROADCAST_SECS)
+            });
+        Ok((
+            if due { spv.own.unmined() } else { Vec::new() },
+            spv.broadcaster.clone(),
+            spv.bus.clone(),
+            spv.events.clone(),
+        ))
+    })?;
+    let n = if txs.is_empty() {
+        0
+    } else {
+        match &b {
+            Some(b) => {
+                let rt = crate::driver::small_runtime()?;
+                let mut n = 0u32;
+                rt.block_on(async {
+                    for (id, tx) in &txs {
+                        match b.broadcast(tx).await {
+                            Ok(_) => n += 1,
+                            Err(e) => {
+                                let ev = Event::Warning(CoreWarning::Message(format!(
+                                    "rebroadcast {id}: {e}"
+                                )));
+                                match &bus {
+                                    Some(bus) => bus.emit(ev),
+                                    None => {
+                                        let _ = plain.send(ev);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                n
+            }
+            // No broadcaster wired (a sideless shape): nothing can be
+            // sent — leave `last_rebroadcast` unset so the next round
+            // retries instead of arming the 10-minute clock.
+            None => 0,
+        }
+    };
+    if n > 0 {
+        crate::core::with_runtime(|rt| {
+            let spv = rt
+                .spv
+                .as_mut()
+                .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+            spv.last_rebroadcast = Some(now);
+            Ok(())
+        })?;
+    }
+    Ok(n)
+}
+
+/// Legacy new-connection hook: rebroadcast unmined own txs (PLAN §5.9,
+/// superseded). P5-FX-011 (Michael's D8) moved the rebroadcast to the
+/// steady round's timer ([`spv_rebroadcast_if_due`]) — this hook has no
+/// caller (it never did, Fable 011) and only keeps the `peers` counter
+/// increment + `PeersChanged` emit for callers that still route peer
+/// arrivals through it. The steady round's `spv_publish_peers` is the
+/// live count's source.
 ///
 /// The rebroadcast set, broadcaster and event bus are cloned out of the
 /// slot first — the broadcaster call may await, so the slot guard must not
@@ -4774,14 +5034,15 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 
 /// Record an own broadcast (called by B3-2's `confirm` once a signed tx
 /// is handed to the broadcaster): ledger `OwnBroadcast` + rebroadcast
-/// registry. Errors are a soft fail (the send itself already succeeded);
+/// registry (P5-FX-011: the steady round's timer re-sends it until it is
+/// mined). Errors are a soft fail (the send itself already succeeded);
 /// callers log the warning.
 ///
 /// Offline commands (`send` wires a broadcaster but no SPV side) still
 /// write the `OwnBroadcast` row straight to the wallet db (P3-B4-9 item 4):
 /// the in-memory `OwnTxs` registry dies with the process, and the ledger
-/// row is what keeps the tx known to the next `sync`.
-pub(crate) fn spv_register_own(tx: &RawTx) {
+/// row is what the next `sync`'s startup reload re-registers.
+pub fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
         if rt.spv_side.is_some() {
             ensure_spv(rt)?;

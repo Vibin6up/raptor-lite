@@ -29,16 +29,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rl_core::driver::{
     LiveDriver, PEER_LIMIT, RestartError, broadcaster_endpoints, load_address_book,
 };
-use rl_core::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
+use rl_core::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide, spv_register_own,
+};
 use rl_core::{
     Chain, Endpoint, PeerRecord,
-    api::{CoreConfig, CoreError, CreateWallet, SecretString, SyncPhase},
+    api::{
+        CoreConfig, CoreError, CoreWarning, CreateWallet, Event, PeerSummary, SecretString,
+        SyncPhase,
+    },
     broadcast::Broadcaster,
     embedded_seeds, set_broadcaster, set_spv_side,
 };
 use rl_primitives::hash::Hash256;
-use rl_primitives::tx::{RawTx, Txid};
+use rl_primitives::network::Params;
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
+use rl_wallet::ledger::{Ledger, LedgerEvent};
 
 /// A scripted side: `headers` fails its first `fail_headers` calls
 /// (sleeping `headers_sleep` per call, so a stop lands mid-phase), then
@@ -70,6 +77,10 @@ struct FakeSide {
     /// Every `sml` call (the gate check: skipped rounds must not call
     /// it).
     sml_calls: Arc<AtomicU32>,
+    /// P5-FX-011: this round's peer facts `(connected, distinct /16)` —
+    /// the test mutates it between rounds to drive `PeersChanged` and
+    /// the `LowPeers` dip latch.
+    facts: Arc<Mutex<(u32, u32)>>,
 }
 
 impl FakeSide {
@@ -86,6 +97,7 @@ impl FakeSide {
             pump_calls: Arc::new(Mutex::new(Vec::new())),
             sml_fail: Arc::new(Mutex::new(0)),
             sml_calls: Arc::new(AtomicU32::new(0)),
+            facts: Arc::new(Mutex::new((0, 0))),
         }
     }
 
@@ -101,6 +113,11 @@ impl FakeSide {
     /// (non-zero) the outage.
     fn set_sml_fail(&self, n: u32) {
         *self.sml_fail.lock().unwrap() = n;
+    }
+
+    /// P5-FX-011: (re)set the round's peer facts `(connected, distinct)`.
+    fn set_facts(&self, connected: u32, distinct: u32) {
+        *self.facts.lock().unwrap() = (connected, distinct);
     }
 
     /// The slow-scan shape: `headers` succeeds at once, `scan` spins
@@ -231,22 +248,31 @@ impl SpvSide for FakeSide {
     fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
         Ok(())
     }
+
+    /// P5-FX-011: the scripted peer facts (default `(0, 0)` — the
+    /// trait's default shape, so pre-existing tests see no change).
+    fn peer_facts(&self) -> (u32, u32) {
+        *self.facts.lock().unwrap()
+    }
 }
 
 /// The broadcaster seam's stand-in (P3-B3-2 shape): it counts calls;
 /// the lifecycle never broadcasts, so the count stays 0 and nothing
-/// dials a peer.
+/// dials a peer. P5-FX-011: it also records the txids it was asked to
+/// (re-)send — the rebroadcast tests assert the same tx goes out again.
 #[derive(Clone, Default)]
 struct FakeBroadcaster {
     broadcasts: Arc<AtomicU32>,
+    recorded: Arc<Mutex<Vec<Txid>>>,
 }
 
 impl Broadcaster for FakeBroadcaster {
     fn broadcast<'a>(
         &'a self,
-        _tx: &'a RawTx,
+        tx: &'a RawTx,
     ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
         self.broadcasts.fetch_add(1, Ordering::SeqCst);
+        self.recorded.lock().unwrap().push(tx.txid());
         Box::pin(async { Ok(Txid::of(&[9u8; 32])) })
     }
 }
@@ -1190,4 +1216,295 @@ fn restart_with_unparseable_proxy_keeps_the_running_core() {
         Err(other) => panic!("an unparseable proxy must Kept the pair, got: {other:?}"),
         Ok(_) => panic!("an unparseable proxy must fail the restart"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-011: rebroadcast unmined own txs on a timer; real peer counts
+// (Fable 011 / Michael's D8): the `on_new_peer` hook had no caller, so an
+// unmined tx was never re-sent and the peer count never left 0. The steady
+// round now re-sends the unmined set every 10 minutes (first round after
+// start included — the registry is reloaded from the ledger at startup)
+// and publishes the side's peer facts as `PeersChanged`.
+
+/// A minimal own tx (the fund_tx shape in `tests/events.rs`): a single
+/// input, a single p2pkh-shaped output — the bytes are irrelevant to the
+/// rebroadcast machinery, only the txid matters.
+fn own_tx(tag: u8) -> RawTx {
+    let mut script = vec![0x76u8, 0xa9, 0x14];
+    script.extend_from_slice(&[0x42u8; 20]);
+    script.extend_from_slice(&[0x88, 0xac]);
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::from_stored([tag; 32]),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 1_000,
+            script,
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+/// Drain the event stream up to `cap` events (whatever has arrived).
+fn drain_events(rx: &mut tokio::sync::broadcast::Receiver<Event>, cap: usize) -> Vec<Event> {
+    let mut out = Vec::new();
+    while out.len() < cap {
+        match rx.try_recv() {
+            Ok(ev) => out.push(ev),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// The card's test 1 (3 peers → the count that moved off 0): the round
+/// publishes `PeersChanged { connected: 3 }` and the snapshot carries it;
+/// quiet rounds emit nothing; recovery and the next dip each behave —
+/// `LowPeers` fires exactly once per dip.
+#[test]
+fn peer_facts_publish_and_low_peers_once_per_dip() {
+    let dir = data_dir().join("peer-facts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (core, driver) =
+        LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    let side = FakeSide::new(0, Duration::ZERO);
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(30), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+
+    // Three handshaken peers spanning one /16 (all loopback).
+    side.set_facts(3, 1);
+    let mut rx = core.subscribe();
+    driver.steady_round(None);
+
+    // The UI's "3/8 peers": both the event and the cached snapshot.
+    let snap = core.snapshot();
+    assert_eq!(
+        snap.peers,
+        PeerSummary {
+            connected: 3,
+            limit: 8,
+            distinct_subnets: 1
+        },
+        "the published summary is the side's facts plus the configured limit: {snap:?}"
+    );
+    let evs = drain_events(&mut rx, 50);
+    let mut saw_changed = false;
+    let mut low_peers = 0;
+    for ev in evs {
+        match ev {
+            Event::PeersChanged(p)
+                if p.connected == 3 && p.limit == 8 && p.distinct_subnets == 1 =>
+            {
+                saw_changed = true;
+            }
+            Event::Warning(CoreWarning::LowPeers(3)) => low_peers += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        saw_changed,
+        "the round emitted PeersChanged with the live facts"
+    );
+    assert_eq!(
+        low_peers, 1,
+        "3 below the limit of 8 warns exactly once on the dip"
+    );
+
+    // Quiet rounds: same facts → no `PeersChanged`, no second warning.
+    driver.steady_round(None);
+    driver.steady_round(None);
+    let evs = drain_events(&mut rx, 50);
+    for ev in evs {
+        match ev {
+            Event::PeersChanged(_) => panic!("facts unchanged → no PeersChanged"),
+            Event::Warning(CoreWarning::LowPeers(_)) => {
+                panic!("the dip latch held — LowPeers must fire once per dip")
+            }
+            _ => {}
+        }
+    }
+
+    // Recovery: 9 ≥ 8 → the change is published, the dip clears.
+    side.set_facts(9, 2);
+    driver.steady_round(None);
+    let evs = drain_events(&mut rx, 50);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::PeersChanged(p) if p.connected == 9)),
+        "recovery publishes the new count"
+    );
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, Event::Warning(CoreWarning::LowPeers(_)))),
+        "recovered — no warning"
+    );
+
+    // The NEXT dip (1 < 8) warns again — the latch is per dip, not once ever.
+    side.set_facts(1, 1);
+    driver.steady_round(None);
+    let evs = drain_events(&mut rx, 50);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::Warning(CoreWarning::LowPeers(1)))),
+        "the next dip warns again"
+    );
+
+    driver.stop(core);
+}
+
+/// The card's test 2 (an own unmined tx is sent again after 10 minutes):
+/// the first steady round re-sends it (the timer's start), a round right
+/// after sends nothing, 599 s still nothing, and the 600 s mark re-sends
+/// the same tx (D8: "then every 10 minutes while it stays unmined").
+#[test]
+fn rebroadcast_repeats_every_ten_minutes() {
+    let dir = data_dir().join("rebroadcast-timer");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scripted = Arc::new(ScriptedClock::new(0, None));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    let side = FakeSide::new(0, Duration::ZERO);
+    set_spv_side(Arc::new(side)).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(30), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+
+    // A mid-session send (B3-2's confirm shape): registered in the
+    // runtime's registry — with no wallet here, the registry alone is
+    // what the timer re-sends.
+    let tx = own_tx(7);
+    spv_register_own(&tx);
+
+    // The first steady round: the timer starts — the tx goes out.
+    driver.steady_round(None);
+    assert_eq!(
+        broadcaster.broadcasts.load(Ordering::SeqCst),
+        1,
+        "the first steady round rebroadcasts the unmined set"
+    );
+    assert_eq!(
+        broadcaster.recorded.lock().unwrap().as_slice(),
+        [tx.txid()],
+        "it sent our tx"
+    );
+
+    // Right after: the 10-minute period has not elapsed.
+    driver.steady_round(None);
+    assert_eq!(
+        broadcaster.broadcasts.load(Ordering::SeqCst),
+        1,
+        "no rebroadcast before the period elapses"
+    );
+
+    // 599 s: one short of the period.
+    scripted.jump(Duration::from_secs(599));
+    driver.steady_round(None);
+    assert_eq!(
+        broadcaster.broadcasts.load(Ordering::SeqCst),
+        1,
+        "599 s is not 10 minutes"
+    );
+
+    // The 600 s mark: the same tx goes out again.
+    scripted.jump(Duration::from_secs(1));
+    driver.steady_round(None);
+    assert_eq!(
+        broadcaster.broadcasts.load(Ordering::SeqCst),
+        2,
+        "10 minutes later the unmined tx is re-sent"
+    );
+    assert_eq!(
+        broadcaster.recorded.lock().unwrap().as_slice(),
+        [tx.txid(), tx.txid()],
+        "the re-send is the SAME tx"
+    );
+
+    driver.stop(core);
+}
+
+/// The card's test 3 (a fresh process with an unmined `OwnBroadcast` row
+/// rebroadcasts in its first round): the registry is empty at process
+/// start, so the startup reload re-registers the ledger row (`Pending`,
+/// relay count 0, raw kept) before the first steady round runs.
+#[test]
+fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
+    let dir = data_dir().join("fresh-process");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("regtest").join("wallets")).unwrap();
+
+    // The PREVIOUS session's state: a wallet db with one unmined own
+    // broadcast — `OwnBroadcast` books a Pending row (relay 0, raw kept).
+    let tx = own_tx(11);
+    let txid = tx.txid();
+    let path = dir.join("regtest").join("wallets").join("w.sqlite");
+    {
+        let mut ledger = Ledger::create(&path, Params::REGTEST).expect("the ledger creates");
+        ledger
+            .apply(&LedgerEvent::OwnBroadcast { tx })
+            .expect("the row books");
+    }
+
+    // The FRESH process: a new runtime with an empty registry.
+    let scripted = Arc::new(ScriptedClock::new(0, None));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the fresh process starts");
+    let side = FakeSide::new(0, Duration::ZERO);
+    set_spv_side(Arc::new(side)).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
+    // `Core::start` opened the single existing wallet db itself (core.rs:
+    // exactly the one wallet per data dir) — no create here; the row survives.
+    assert!(
+        core.wallet_status().exists,
+        "the fresh process opened the existing wallet db"
+    );
+
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(30), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+
+    // The first steady round: the startup reload put the row in the
+    // registry, so the timer's first run re-sends it.
+    driver.steady_round(None);
+    assert_eq!(
+        broadcaster.broadcasts.load(Ordering::SeqCst),
+        1,
+        "the first round rebroadcasts the loaded row"
+    );
+    assert_eq!(
+        broadcaster.recorded.lock().unwrap().as_slice(),
+        [txid],
+        "it re-sent THAT tx"
+    );
+
+    // And the timer holds: no second send before the period.
+    driver.steady_round(None);
+    assert_eq!(
+        broadcaster.broadcasts.load(Ordering::SeqCst),
+        1,
+        "no re-send before 10 minutes"
+    );
+
+    driver.stop(core);
 }

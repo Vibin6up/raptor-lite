@@ -37,8 +37,8 @@ use crate::broadcast::P2pBroadcaster;
 use crate::live::wire_live_side;
 use crate::spv::{
     RecordingBroadcaster, SpvStartupResult, WatchElement, set_thread_generation,
-    spv_catch_up_hidden, spv_mark_address_used, spv_note_tip_time, spv_pump, spv_startup_with_stop,
-    spv_tick,
+    spv_catch_up_hidden, spv_mark_address_used, spv_note_tip_time, spv_publish_peers, spv_pump,
+    spv_rebroadcast_if_due, spv_startup_with_stop, spv_tick,
 };
 use crate::{AddressStore, SqliteAddressStore, embedded_seeds, set_broadcaster, socks5_addr};
 
@@ -732,7 +732,7 @@ impl LiveDriver {
                     if !clock.sleep(every, &stop) {
                         return;
                     }
-                    round(None);
+                    round(None, clock.as_ref());
                 }
             }) {
             Ok(t) => t,
@@ -746,7 +746,9 @@ impl LiveDriver {
 
     /// One steady-state round, exactly what `rl-cli` ran (P4-B1-F5E/F7,
     /// moved by P5-A0-1): [`spv_pump`] → [`spv_note_tip_time`] →
-    /// [`spv_catch_up_hidden`] → [`spv_tick`]. Best-effort: a failed
+    /// [`spv_catch_up_hidden`] → [`spv_tick`] → [`spv_publish_peers`] →
+    /// [`spv_rebroadcast_if_due`] (the P5-FX-011 peer-facts publication
+    /// and the 10-minute rebroadcast timer). Best-effort: a failed
     /// step is a `tracing::warn!`, the round continues (the next round
     /// retries — a missed step never loses a fact).
     ///
@@ -760,7 +762,7 @@ impl LiveDriver {
     /// private runtime inside `spv_pump` — both panic from within a
     /// runtime context.
     pub fn steady_round(&self, deadline: Option<Instant>) {
-        round(deadline);
+        round(deadline, self.clock.as_ref());
     }
 
     /// Mark an address used: extend the gap window and grow the watch
@@ -893,8 +895,16 @@ impl LiveDriver {
 }
 
 /// One steady round (the [`LiveDriver::steady_round`] body): pump → tip
-/// time → hidden-tx catch-up → tick, warnings only.
-fn round(deadline: Option<Instant>) {
+/// time → hidden-tx catch-up → tick → peer facts → rebroadcast,
+/// warnings only.
+///
+/// P5-FX-011 (Michael's D8): the last two steps replace the never-run
+/// "on new peer" rebroadcast (Fable 011) — the side's handshaken peer
+/// count and distinct /16 subnets are published as `PeersChanged` when
+/// they change (the `LowPeers` dip latch rides along), and every own tx
+/// still unmined is re-sent on the 10-minute timer (`now` is the
+/// driver's clock — the scripted-clock seam the tests jump it).
+fn round(deadline: Option<Instant>, clock: &dyn RetryClock) {
     let pr = spv_pump();
     if let Err(e) = pr {
         tracing::warn!("live driver: pump: {e} (warning, continuing)");
@@ -907,6 +917,16 @@ fn round(deadline: Option<Instant>) {
     }
     if let Err(e) = spv_tick() {
         tracing::warn!("live driver: tick: {e} (warning, continuing)");
+    }
+    // P5-FX-011: the live side's peer facts (the UI's "N/limit peers") —
+    // the count the `on_new_peer` hook never incremented (Fable 011).
+    if let Err(e) = spv_publish_peers() {
+        tracing::warn!("live driver: peer facts: {e} (warning, continuing)");
+    }
+    // P5-FX-011 (Michael's D8): the rebroadcast timer — the first round
+    // after start always runs it, then every 10 minutes while unmined.
+    if let Err(e) = spv_rebroadcast_if_due(clock.now()) {
+        tracing::warn!("live driver: rebroadcast: {e} (warning, continuing)");
     }
 }
 
@@ -923,8 +943,10 @@ fn catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
 /// The CLI's `CoreGuard` kept one per process; the driver builds one
 /// per call — the calls sit seconds apart on plain threads, and a
 /// per-call runtime cannot be shared across them anyway (a tokio
-/// `Runtime` is `!Send`).
-fn small_runtime() -> Result<Runtime, CoreError> {
+/// `Runtime` is `!Send`). `pub(crate)`: the SPV module's
+/// [`crate::spv::spv_rebroadcast_if_due`] block_on runs on the same
+/// seam (P5-FX-011 — one runtime, built here, on the driver thread).
+pub(crate) fn small_runtime() -> Result<Runtime, CoreError> {
     Builder::new_current_thread()
         .enable_all()
         .build()
