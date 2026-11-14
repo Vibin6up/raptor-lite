@@ -1484,6 +1484,12 @@ impl SpvRuntime {
                     // pass stays — that is the payment the peers keep
                     // withholding).
                     let mut withheld: Vec<(Hash256, u64)> = Vec::new();
+                    // P5-FX-004a: set by the batched path's loop when a scan
+                    // pause trips mid-scan; read by the shared tail to decide
+                    // whether the phase ended paused (resume point left at
+                    // the last finished batch) or clean. The fast-restore
+                    // path never pauses (one exchange, no batches).
+                    let mut paused = false;
                     if let Some((resume, final_watch, events)) = fast {
                         // Fast restore succeeded: apply the proven
                         // events (its growth passes already marked the
@@ -1531,10 +1537,27 @@ impl SpvRuntime {
                             let mut cursor = start;
                             let mut batch: Vec<(Hash256, u64)> = Vec::new();
                             loop {
-                                let sc = self
-                                    .side
-                                    .scan_batch(&watch, cursor)
-                                    .map_err(Self::map_side)?;
+                                // P5-FX-004a: batch boundary — a paused scan
+                                // stops after the previous batch: the finished
+                                // batches kept their persisted resume points,
+                                // so the phase can end (steady state) and the
+                                // scan resumes where it left off once the pause
+                                // is lifted (`resume_scan`).
+                                if rl_spv::scan::scanner::scan_paused() {
+                                    paused = true;
+                                    break;
+                                }
+                                let sc = match self.side.scan_batch(&watch, cursor) {
+                                    Ok(sc) => sc,
+                                    // The side's scanner saw the pause at its own
+                                    // batch boundary — the same stop, from the
+                                    // side's seat.
+                                    Err(_e) if rl_spv::scan::scanner::scan_paused() => {
+                                        paused = true;
+                                        break;
+                                    }
+                                    Err(e) => return Err(Self::map_side(e)),
+                                };
                                 scanned = sc.scanned;
                                 batch.extend(sc.withheld.iter().cloned());
                                 // P5-A0-F3: persist the batch's paid-address
@@ -1586,6 +1609,13 @@ impl SpvRuntime {
                                 }
                                 cursor = sc.scanned + 1;
                             }
+                            if paused {
+                                // The scan is paused: end the phase at the
+                                // last finished batch (its resume point is
+                                // already persisted) — no rescan pass runs
+                                // while paused.
+                                break;
+                            }
                             withheld = batch;
                             let grown = wallet.watch().map_err(Self::map_side)?;
                             if grown.len() > watch.len() {
@@ -1616,24 +1646,42 @@ impl SpvRuntime {
                     // withheld height. `scan_start` reads
                     // `scanned_height + 1`, so the next sync starts at or
                     // below the withheld range and re-asks it.
-                    if !withheld.is_empty() {
-                        for (txid, height) in &withheld {
-                            self.on_event(SpvEvent::ScanWarning {
-                                message: format!(
-                                    "payment {txid} at height {height} was withheld by peers; it will be re-asked next sync"
-                                ),
-                            })?;
+                    if paused {
+                        // P5-FX-004a (Fable 004 item a, Michael's D5): the
+                        // scan is PAUSED, not failed: leave the resume
+                        // point at the last finished batch (every batch
+                        // persisted its own point as it went) and go
+                        // straight to the mempool phase — the driver keeps
+                        // running (the pump owns the rounds) and the scan
+                        // resumes from the persisted point once the pause
+                        // is lifted. The withheld warnings defer to the
+                        // next scan (the cap persists them either way).
+                    } else {
+                        // P3-H7 (Fable F20): a payment the peers withheld is
+                        // not forgotten — one warning per txid, and the
+                        // persisted resume point caps BELOW the lowest
+                        // withheld height. `scan_start` reads
+                        // `scanned_height + 1`, so the next sync starts at or
+                        // below the withheld range and re-asks it.
+                        if !withheld.is_empty() {
+                            for (txid, height) in &withheld {
+                                self.on_event(SpvEvent::ScanWarning {
+                                    message: format!(
+                                        "payment {txid} at height {height} was withheld by peers; it will be re-asked next sync"
+                                    ),
+                                })?;
+                            }
                         }
+                        let resume = match withheld.iter().map(|(_, h)| *h).min() {
+                            Some(h) => h.saturating_sub(1),
+                            None => scanned,
+                        };
+                        // Clean scan: persist the final resume point (on the
+                        // batched path the last batch already wrote it — the
+                        // write is idempotent; on the fast-restore path this
+                        // is the only one). Best-effort.
+                        self.persist_scanned_height(resume);
                     }
-                    let resume = match withheld.iter().map(|(_, h)| *h).min() {
-                        Some(h) => h.saturating_sub(1),
-                        None => scanned,
-                    };
-                    // Clean scan: persist the final resume point (on the
-                    // batched path the last batch already wrote it — the
-                    // write is idempotent; on the fast-restore path this
-                    // is the only one). Best-effort.
-                    self.persist_scanned_height(resume);
                     self.next_phase = Phase::Mempool;
                 }
                 Phase::Mempool => {
@@ -3236,36 +3284,79 @@ impl SpvRuntime {
                 // them (the startup loop's rollback).
                 self.persist_scanned_height(start.saturating_sub(1));
                 let mut grown = grown;
+                let mut paused = false;
                 for pass in 0..SCAN_GROWTH_MAX_PASSES {
-                    // One-shot rescan of the range with the wider window
-                    // (the side drives to its current tip).
-                    let ph = self.side.scan(&grown, start).map_err(Self::map_side)?;
-                    // The same resume persistence as the side's scan
-                    // step: below the lowest withheld height when a
-                    // payment was withheld, at the scanned tip
-                    // otherwise.
-                    let resume = match ph.withheld.iter().map(|(_, h)| *h).min() {
-                        Some(h) => ph.scanned.min(h.saturating_sub(1)),
-                        None => ph.scanned,
-                    };
-                    self.persist_scanned_height(resume);
+                    // P5-FX-004a: the appeared-wallet rescan streams in
+                    // height BATCHES like the startup scan (Fable 004
+                    // item c): every batch is applied — payees marked,
+                    // events booked — and its resume point persisted
+                    // before the next one is asked. A scan pause stops
+                    // after the current batch (finished batches keep
+                    // their persisted points), and a resumed round
+                    // continues from the last finished batch, not the
+                    // range's start.
+                    let mut cursor = start;
+                    let mut batch: Vec<(Hash256, u64)> = Vec::new();
                     let mut more: Vec<Hash160> = Vec::new();
-                    for ev in &ph.events {
-                        self.collect_paid(ev, &mut more);
+                    loop {
+                        // Batch boundary: a paused scan stops here — the
+                        // finished batches of this pass kept their
+                        // persisted resume points.
+                        if rl_spv::scan::scanner::scan_paused() {
+                            paused = true;
+                            break;
+                        }
+                        let sc = match self.side.scan_batch(&grown, cursor) {
+                            Ok(sc) => sc,
+                            // The side's scanner saw the pause at its own
+                            // batch boundary — the same stop, from the
+                            // side's seat.
+                            Err(_e) if rl_spv::scan::scanner::scan_paused() => {
+                                paused = true;
+                                break;
+                            }
+                            Err(e) => return Err(Self::map_side(e)),
+                        };
+                        // P5-A0-F3: mark this batch's payees BEFORE
+                        // booking its events (the startup batch loop's
+                        // order). For a wallet that appeared mid-run
+                        // (P5-A0-F2) this is the first sight of its
+                        // gap-window coins: without the row
+                        // `relevant_on` drops them, and the resume point
+                        // has already passed the paid block — the side
+                        // dedups re-delivered txs, so nothing re-covers
+                        // it. `mark_paid` is idempotent.
+                        let before = more.len();
+                        for ev in &sc.events {
+                            self.collect_paid(ev, &mut more);
+                        }
+                        for h in &more[before..] {
+                            wallet.mark_paid(h).map_err(Self::map_side)?;
+                        }
+                        for ev in &sc.events {
+                            self.on_event(ev.clone())?;
+                        }
+                        // The same resume persistence as the side's scan
+                        // step: the batch's highest fully-scanned height,
+                        // capped below the lowest withheld height seen so
+                        // far this pass.
+                        batch.extend(sc.withheld.iter().cloned());
+                        let resume = match batch.iter().map(|(_, h)| *h).min() {
+                            Some(h) => sc.scanned.min(h.saturating_sub(1)),
+                            None => sc.scanned,
+                        };
+                        self.persist_scanned_height(resume);
+                        if sc.done {
+                            break;
+                        }
+                        cursor = sc.scanned + 1;
                     }
-                    // P5-A0-F3: mark this pass's payees BEFORE booking its
-                    // events. For a wallet that appeared mid-run (P5-A0-F2)
-                    // this pass is the first sight of its gap-window coins:
-                    // without the row `relevant_on` drops them, and the
-                    // resume point has already passed the paid block — the
-                    // side dedups re-delivered txs, so nothing re-covers it.
-                    // `mark_paid` is idempotent, so marking the empty set
-                    // (the `break` case) is a no-op.
-                    for h in &more {
-                        wallet.mark_paid(h).map_err(Self::map_side)?;
-                    }
-                    for ev in ph.events {
-                        self.on_event(ev)?;
+                    if paused {
+                        // The scan is paused: end the pass loop at the last
+                        // finished batch — no fixed-point widen runs while
+                        // paused (the resume point sits at the persisted
+                        // batch boundary).
+                        break;
                     }
                     if more.is_empty() {
                         break; // fixed point: nothing new paid this pass
@@ -4658,6 +4749,26 @@ pub(crate) fn stale_driver_thread() -> bool {
     })
 }
 
+// The driver's scan-pause token (P5-FX-004a), bridged into the rl-spv
+// slots: `LiveDriver` publishes it at start (start_prepared) and clears
+// it in teardown; `spv_startup_with_stop` and `spv_pump` read it around
+// each scan window and publish it to the rl-spv side, which is where
+// every scan path (the scanner's batch boundaries, the SpvRuntime batch
+// loops) actually reads it. Process-wide: one Core per process, one
+// driver per Core, so the slot always holds the current driver's token.
+static SCAN_PAUSE: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
+
+/// Publish (or clear, with `None`) the driver's scan-pause token — see
+/// the slot note above.
+pub(crate) fn set_scan_pause_token(flag: Option<Arc<AtomicBool>>) {
+    *SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = flag;
+}
+
+/// The driver's current scan-pause token (None when no driver is live).
+fn scan_pause_token() -> Option<Arc<AtomicBool>> {
+    SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
 /// ChainLock → scan → mempool → steady) against the running core.
 ///
@@ -4710,10 +4821,19 @@ pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
     // Publish the flag to the side; the guard clears it on every exit
     // path, including the early ones below.
     rl_spv::scan::scanner::set_stop_flag(Some(Arc::clone(stop)));
+    // P5-FX-004a: publish the driver's scan-pause token too, so the
+    // startup scan's batch boundaries honour a cancel pressed while the
+    // sequence runs (it clears on every exit path with the guard).
+    if let Some(pause) = scan_pause_token() {
+        rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    }
     struct StopFlagGuard;
     impl Drop for StopFlagGuard {
         fn drop(&mut self) {
             rl_spv::scan::scanner::set_stop_flag(None);
+            // P5-FX-004a: clear the pause token with the shutdown flag —
+            // no scan window of this sequence is open anymore.
+            rl_spv::scan::scanner::set_scan_pause(None);
         }
     }
     let _guard = StopFlagGuard;
@@ -4890,6 +5010,20 @@ pub fn spv_pump() -> Result<(), CoreError> {
     if stale_driver_thread() {
         return Ok(());
     }
+    // P5-FX-004a: publish the driver's scan-pause token for this round —
+    // the round's scan paths (the side's step-2 batches and the
+    // appeared-wallet rescan) read it at every batch boundary. Cleared on
+    // every exit path by the guard (the next round republishes).
+    if let Some(pause) = scan_pause_token() {
+        rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    }
+    struct RoundPauseGuard;
+    impl Drop for RoundPauseGuard {
+        fn drop(&mut self) {
+            rl_spv::scan::scanner::set_scan_pause(None);
+        }
+    }
+    let _guard = RoundPauseGuard;
     // P4F-13 (Fable F017): a round can grow the wallet's gap window, so
     // the wallet comes in like `startup` does — the spv is taken out of
     // the slot (RuntimeWatch re-locks it per call), pumped, then put

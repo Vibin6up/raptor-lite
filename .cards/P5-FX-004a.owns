@@ -1,0 +1,9 @@
+# P5-FX-004a — rl-core: a cancel token for scans, and the appeared-wallet
+# scan runs in batches (Fable 004 a/c)
+crates/rl-core/src/driver.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/spv.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-core/tests/driver.rs
+crates/rl-core/tests/scan_cancel.rs
+.cards/P5-FX-004a.*

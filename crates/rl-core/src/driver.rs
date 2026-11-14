@@ -431,6 +431,13 @@ pub struct LiveDriver {
     connect: Option<Vec<(String, u16)>>,
     /// The stop flag both threads read between attempts/rounds.
     stop: Arc<AtomicBool>,
+    /// The per-scan cancel token (P5-FX-004a, Michael's D5) — separate
+    /// from [`Self::stop`]: `cancel_scan` pauses the wallet's scan while
+    /// the driver keeps running (a `Sync` event keeps flowing); a stop
+    /// is a shutdown, a pause is not. Reset to false at driver start and
+    /// by [`Self::resume_scan`] — never auto-cleared when a scan starts,
+    /// so a cancel pressed between rounds survives until resumed.
+    scan_pause: Arc<AtomicBool>,
     /// The retry-timing seam (P5-FX-017c): wall clock + sliced sleep.
     /// Production: [`RealClock`]; tests inject a scripted clock so the
     /// backoff gaps are observable without real waiting.
@@ -595,11 +602,17 @@ impl LiveDriver {
         let driver = LiveDriver {
             connect,
             stop: Arc::new(AtomicBool::new(false)),
+            scan_pause: Arc::new(AtomicBool::new(false)),
             clock: Arc::clone(&clock),
             pacer: Arc::new(Mutex::new(RetryPacer::new())),
             startup: Mutex::new(None),
             pump: Mutex::new(None),
         };
+        // P5-FX-004a: publish this driver's scan-pause token to the
+        // rl-spv bridge slot — `spv_startup_with_stop` and `spv_pump`
+        // hand it to the scanner around each scan window (teardown
+        // clears the slot again).
+        crate::spv::set_scan_pause_token(Some(Arc::clone(&driver.scan_pause)));
         // P5-FX-017c-F1: the runtime's steady finality retry runs on
         // this driver's pacer and clock (`ensure_spv` picks the
         // registration up when it builds the runtime).
@@ -876,6 +889,32 @@ impl LiveDriver {
         Arc::clone(&self.stop)
     }
 
+    /// Cancel the wallet's SCAN (P5-FX-004a, Fable 004 item a — Michael's
+    /// D5): the scan stops after its current batch (the startup scan, a
+    /// pump round, or the appeared-wallet rescan — every scan path checks
+    /// the token at each batch boundary), and nothing scans until
+    /// [`Self::resume_scan`]. The wallet stays and the driver keeps
+    /// running — steady rounds and `Sync` events continue; this is a
+    /// PAUSE, not a shutdown (contrast [`Self::stop`], which tears the
+    /// driver down within 5 s and never comes back).
+    pub fn cancel_scan(&self) {
+        self.scan_pause.store(true, Ordering::SeqCst);
+    }
+
+    /// Resume a cancelled scan (the [`Self::cancel_scan`] inverse): the
+    /// next scan continues from the last persisted batch boundary — the
+    /// side's scan step and the appeared-wallet rescan both pick up at
+    /// `scanned_height + 1`.
+    pub fn resume_scan(&self) {
+        self.scan_pause.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the wallet's scan is paused by [`Self::cancel_scan`] (the
+    /// `scan_paused` fact for the GUI — P5-FX-004b consumes it).
+    pub fn scan_paused(&self) -> bool {
+        self.scan_pause.load(Ordering::SeqCst)
+    }
+
     /// The `stop` body: flags → bounded joins (one total deadline) →
     /// `Core::shutdown`.
     fn teardown(self, core: Core) {
@@ -885,6 +924,10 @@ impl LiveDriver {
         let deadline = Instant::now() + JOIN_BOUND;
         join_bounded(&self.startup, "spv-startup", deadline);
         join_bounded(&self.pump, "spv-pump", deadline);
+        // P5-FX-004a: no more scan windows exist for this driver — clear
+        // the bridge slot so a later Core in this process does not inherit
+        // a stale token.
+        crate::spv::set_scan_pause_token(None);
         match small_runtime() {
             Ok(rt) => rt.block_on(core.shutdown()),
             Err(e) => {

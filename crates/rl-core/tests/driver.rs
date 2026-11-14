@@ -211,15 +211,16 @@ impl SpvSide for FakeSide {
     fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
         self.scan_calls.fetch_add(1, Ordering::SeqCst);
         if self.slow_scan {
-            // The long restore: 250 ms slices, checking the stop flag
-            // the driver published on this thread (the scanner reads it
-            // at each batch boundary; from the fake's seat the same
-            // thread-local is the contract).
+            // The long restore: 250 ms slices, checking the stop flag the
+            // driver published on this thread AND the scan-pause token
+            // (P5-FX-004a): the production scanner checks both at each
+            // batch boundary — a stop ends the session, a pause stops the
+            // scan but the driver keeps running.
             loop {
-                if rl_spv::scan::scanner::stop_requested() {
+                if rl_spv::scan::scanner::stop_requested() || rl_spv::scan::scanner::scan_paused() {
                     return Err(SpvError::Phase {
                         phase: "scan",
-                        message: "cancelled by the stop flag".into(),
+                        message: "cancelled by the stop flag or the scan pause".into(),
                     });
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -733,6 +734,110 @@ fn stop_cancels_a_slow_scan_within_5s() {
         side.scan_calls.load(Ordering::SeqCst),
         1,
         "Cancelled exits the startup thread; it does not retry the scan"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-004a (Fable 004 item a, Michael's D5): cancel a scan — the wallet
+// stays, the driver keeps running.
+
+/// The user cancels a restore that is MID-SCAN with [`LiveDriver::cancel_scan`]
+/// (NOT `stop`): the slow scan sees the pause on its next 250 ms slice, the
+/// startup batch loop maps it to a PAUSED exit (steady state — not a retry,
+/// not a shutdown), and the driver's pump keeps running rounds while the scan
+/// stays paused (a `Sync` event keeps flowing). `resume_scan` clears the fact;
+/// `stop` still closes within its 5 s bound.
+#[test]
+fn cancel_scan_pauses_the_scan_but_the_driver_keeps_running() {
+    let dir = data_dir();
+    let (core, driver) =
+        LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    let side = FakeSide::slow_scan();
+    set_spv_side(Arc::new(side.clone())).expect("the slow-scan side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
+
+    // A wallet with one watched address: an EMPTY watch skips the scan
+    // phase outright (steady without a scan call), so the slow scan
+    // needs real watched material to drive.
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the wallet calls");
+        rt.block_on(async {
+            core.create_wallet(CreateWallet {
+                name: "cancelw".into(),
+                password: SecretString::new("pw".to_string()),
+                passphrase: None,
+            })
+            .await
+            .expect("a wallet is created");
+            core.receive_address(None).await; // one watched address
+        });
+    }
+
+    driver.spawn_startup();
+    driver.spawn_pump(Duration::from_secs(1));
+
+    // Wait until the startup thread is actually inside the slow scan.
+    let t0 = Instant::now();
+    while side.scan_calls.load(Ordering::SeqCst) < 1 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "no scan attempt within 10 s (phase {:?})",
+            core.snapshot().sync.phase
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Let it enter a slice so the cancel lands mid-scan, not between calls.
+    std::thread::sleep(Duration::from_millis(300));
+
+    // Cancel the SCAN — not the driver.
+    driver.cancel_scan();
+    assert!(
+        driver.scan_paused(),
+        "cancel_scan sets the scan_paused fact"
+    );
+
+    // 1) The startup sequence ends in steady state with the scan PAUSED
+    // (it is a pause, not a shutdown: no retry, no error).
+    let t0 = Instant::now();
+    while core.snapshot().sync.phase != SyncPhase::SteadyState {
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "no steady state within 15 s of the cancel (phase {:?})",
+            core.snapshot().sync.phase
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(driver.scan_paused(), "the pause survives the phase ending");
+
+    // 2) The driver KEPT RUNNING: the pump keeps doing rounds (each round
+    // emits a Sync event) while the scan stays paused.
+    let pumps_before = side.pump_calls.lock().unwrap().len();
+    let t0 = Instant::now();
+    while side.pump_calls.lock().unwrap().len() <= pumps_before {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "no pump round within 5 s of steady — the driver died on cancel"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 3) Resume clears the fact (the next scan would continue from the
+    // last persisted batch boundary).
+    driver.resume_scan();
+    assert!(!driver.scan_paused(), "resume_scan clears the fact");
+
+    // Stop still closes within its bound (teardown; the scan fact is
+    // irrelevant here — a stop is a shutdown either way).
+    let t0 = Instant::now();
+    driver.stop(core);
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "stop took {:?}",
+        t0.elapsed()
     );
 }
 
