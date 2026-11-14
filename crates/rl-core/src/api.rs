@@ -409,6 +409,18 @@ pub struct WalletInfo {
 // ---------------------------------------------------------------------------
 // query values
 
+/// The activity direction filter (Fable 020 item 1): the sign of
+/// [`TxSummary::net_sats`], the same rule the GUI's Received/Sent chips use
+/// today — but applied by Core so a tab reaches rows beyond the loaded pages
+/// (the old client-side filter only saw what happened to be loaded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// Rows with `net_sats > 0` (we received RTM).
+    Received,
+    /// Rows with `net_sats < 0` (we sent RTM).
+    Sent,
+}
+
 /// Filter for [`Core::history`].
 #[derive(Clone, Debug, Default)]
 pub struct HistoryQuery {
@@ -416,11 +428,24 @@ pub struct HistoryQuery {
     pub from: Option<i64>,
     /// Inclusive end timestamp (Unix seconds).
     pub to: Option<i64>,
-    /// Only labelled entries.
+    /// Label search (Fable 020 item 2): a case-insensitive SUBSTRING — a row
+    /// matches when its label, lowercased, contains this needle (lowercased).
+    /// Field name kept from the exact-match era; the semantics changed.
     pub label: Option<String>,
     /// One asset (`Some`) or the base-RTM view (`None`): every tx that
     /// moves RTM, including an asset tx's RTM fee and change.
     pub asset_id: Option<String>,
+    /// The activity direction (Fable 020 item 1): the sign of `net_sats`,
+    /// the GUI's Received/Sent rule. `None` keeps both directions.
+    pub direction: Option<Direction>,
+    /// The Futures chip (Fable 020 item 1): keep only rows whose txid has an
+    /// unspent future-locked utxo — exactly the set [`Core::futures`] lists.
+    pub futures_only: bool,
+    /// Keyset cursor (Fable 020 item 3): the `(time, txid)` of the last row
+    /// of the previous page. Keep only rows strictly after it in the existing
+    /// order (time DESC, txid DESC) — exclusive, so pages never overlap and a
+    /// run of equal timestamps can't stall paging.
+    pub before: Option<(i64, Txid)>,
     /// Cap on returned rows.
     pub limit: Option<u32>,
 }

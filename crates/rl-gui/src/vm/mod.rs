@@ -679,6 +679,9 @@ impl AppVm {
                     to: None,
                     label: None,
                     asset_id: None,
+                    direction: None,
+                    futures_only: false,
+                    before: None,
                     limit: Some(5),
                 }))
             },
