@@ -80,20 +80,53 @@ fn height_grouping_per_decision_4() {
 #[test]
 fn sync_text_shape_per_decision_2() {
     assert_eq!(
-        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817),
+        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817, None),
         ("Synced · #1,458,817".to_owned(), false)
     );
     assert_eq!(
-        sync_text(SyncPhase::Headers, 624, 1000),
+        sync_text(SyncPhase::Headers, 624, 1000, None),
         ("Syncing 62 %".to_owned(), true)
     );
     assert_eq!(
-        sync_text(SyncPhase::Scanning, 5, 0),
+        sync_text(SyncPhase::Scanning, 5, 0, None),
         ("Syncing 100 %".to_owned(), true)
     );
     assert_eq!(
-        sync_text(SyncPhase::Idle, 0, 0),
+        sync_text(SyncPhase::Idle, 0, 0, None),
         ("Syncing 0 %".to_owned(), true)
+    );
+}
+
+/// Fable 016 (D3): while a scan start sits below the header store's base,
+/// nothing reports synced — the pill shows the one-line incomplete message
+/// even in a `SteadyState` left over from an earlier startup.
+#[test]
+fn sync_text_uncovered_range_is_incomplete() {
+    assert_eq!(
+        sync_text(SyncPhase::Scanning, 624, 1000, Some(1_458_000)),
+        // The CLI's exact wording (ungrouped) — the pill says the same.
+        (
+            "incomplete: history below 1458000 not scanned yet".to_owned(),
+            true
+        )
+    );
+    // A SteadyState phase is NOT synced while the range is uncovered.
+    assert_eq!(
+        sync_text(
+            SyncPhase::SteadyState,
+            1_458_817,
+            1_458_817,
+            Some(1_458_000)
+        ),
+        (
+            "incomplete: history below 1458000 not scanned yet".to_owned(),
+            true
+        )
+    );
+    // Cleared → the phase decides again.
+    assert_eq!(
+        sync_text(SyncPhase::SteadyState, 1_458_817, 1_458_817, None),
+        ("Synced · #1,458,817".to_owned(), false)
     );
 }
 

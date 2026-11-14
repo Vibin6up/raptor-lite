@@ -169,6 +169,19 @@ impl SpvSide for LiveSide {
         })
     }
 
+    /// Fable 016 (D3): pass the runtime's cover floor through — the
+    /// header pass above extends the store down to the newest
+    /// checkpoint at or below it (P5-FX-016a).
+    fn cover_from(&self, height: u64) {
+        self.net.set_cover_from(height);
+    }
+
+    /// The store covers `height` iff its base sits at or below it
+    /// (Fable 016 D3 — the scan's refusal check).
+    fn covers(&self, height: u64) -> bool {
+        self.net.covers(height)
+    }
+
     fn sml(&self, tip: u64) -> Result<u64, SpvError> {
         self.net.sml(tip).map_err(|e| phase("sml", e))
     }

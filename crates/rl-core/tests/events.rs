@@ -468,6 +468,7 @@ fn snapshot_is_cached_without_io() {
             eta_secs: None,
             last_error: None,
             next_retry_secs: None,
+            uncovered_below: None,
         }
     );
     assert_eq!(snap.balances.unconfirmed_sats, 1_000);
@@ -532,6 +533,7 @@ mod bus {
             eta_secs: Some(90),
             last_error: None,
             next_retry_secs: None,
+            uncovered_below: None,
         }));
         bus.emit(Event::BalanceChanged(Balances {
             confirmed_sats: 11,
