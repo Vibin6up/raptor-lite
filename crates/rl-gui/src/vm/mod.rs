@@ -341,6 +341,16 @@ pub enum VmResult {
         /// The pipeline outcome (off, consent, image, no CID, failed).
         outcome: assets::PreviewOutcome,
     },
+    /// A user-requested "Verify this asset" resolve landed (P5-FX-024b,
+    /// Fable 024 item 2): `asset_id` is the asset the sheet asked for,
+    /// `outcome` is the row's source or the failure text. The door's
+    /// command-thread closure posts it here (an `Rc<AppVm>` is not `Send`).
+    AssetVerify {
+        /// The asset id the resolve is for (a stale result is dropped).
+        asset_id: String,
+        /// The resolve's outcome (a row's source, or a failure text).
+        outcome: assets::ResolveOutcome,
+    },
     /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
     /// went Home (`finish_confirm` on the event-loop thread); this marker
     /// (the confirm closure is `Send`-constrained and cannot touch the
@@ -473,6 +483,12 @@ impl fmt::Debug for VmResult {
                 write!(
                     f,
                     "AssetPreview {{ asset_id: {asset_id}, outcome: {outcome:?} }}"
+                )
+            }
+            Self::AssetVerify { asset_id, outcome } => {
+                write!(
+                    f,
+                    "AssetVerify {{ asset_id: {asset_id}, outcome: {outcome:?} }}"
                 )
             }
             Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
@@ -1681,6 +1697,9 @@ impl AppVm {
                 }
                 VmResult::AssetPreview { asset_id, outcome } => {
                     self.apply_asset_preview(asset_id, outcome);
+                }
+                VmResult::AssetVerify { asset_id, outcome } => {
+                    self.apply_asset_verify(asset_id, outcome);
                 }
                 VmResult::ReviewSheetClosed => {
                     // The asset sheet's confirm landed (posted through the
@@ -3276,6 +3295,20 @@ impl AppVm {
     /// re-syncs while it is shown.
     pub fn apply_asset_preview(&mut self, asset_id: String, outcome: assets::PreviewOutcome) {
         self.assets.apply_preview(asset_id, outcome);
+        if self.route() == Screen::AssetDetail {
+            self.sync_asset_detail();
+        }
+    }
+
+    /// Apply a user-requested "Verify this asset" resolve result (P5-FX-024b,
+    /// Fable 024 item 2; the `VmResult::AssetVerify` path; the headless UI
+    /// tests call this directly): a Verified row closes the sheet, flips
+    /// the source and unblocks Send; anything else keeps the sheet up in
+    /// the failed state — sending stays disabled until the metadata is
+    /// verified (PLAN §6.8). The row badge re-syncs with it.
+    pub fn apply_asset_verify(&mut self, asset_id: String, outcome: assets::ResolveOutcome) {
+        self.assets.apply_verify_result(&asset_id, outcome);
+        self.sync_assets();
         if self.route() == Screen::AssetDetail {
             self.sync_asset_detail();
         }

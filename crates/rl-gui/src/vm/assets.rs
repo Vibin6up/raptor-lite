@@ -183,6 +183,22 @@ struct DecodedImage {
     bytes: Vec<u8>,
 }
 
+/// The "Verify this asset" sheet's state (P5-FX-024b, Fable 024 item 2):
+/// the one resolve the user asked for, run against the configured Electrum
+/// server even with the fast path off — the explicit request is the consent
+/// (PLAN §6.8).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct VerifyState {
+    /// The state word: "" (hidden), "open" (the sheet, consent text),
+    /// "running" (the resolve is in flight) or "failed" (with `error`).
+    state: String,
+    /// The server that will be asked (the FIRST configured one; "" = none
+    /// configured — the sheet says so and Verify is disabled).
+    server: String,
+    /// The failed state's text.
+    error: String,
+}
+
 /// The detail screen's preview view (the VM formats; the screen binds).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreviewView {
@@ -199,6 +215,20 @@ pub struct PreviewView {
     pub height: u32,
     /// The decoded RGBA8 pixels (only in the image state).
     pub image: Option<Vec<u8>>,
+}
+
+/// The "Verify this asset" sheet's view (P5-FX-024b): the VM formats the
+/// state word, the server it names and the failed text; the screen binds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VerifyView {
+    /// The state word the screen binds: "" (hidden), "open", "running" or
+    /// "failed".
+    pub state: String,
+    /// The server that will be asked ("": none configured — Verify is
+    /// disabled and the sheet says so).
+    pub server: String,
+    /// The failed state's text.
+    pub error: String,
 }
 
 /// The assets screen VM (P5-A4-1): the held balances, each asset's metadata
@@ -250,6 +280,12 @@ pub struct AssetsVm {
     /// The last preview view written to the global (identical views are not
     /// re-written).
     last_preview: PreviewView,
+    // ── "Verify this asset" (P5-FX-024b, Fable 024 item 2) ─────────────────
+    /// The sheet's state for the selected asset.
+    verify: VerifyState,
+    /// The last sheet view written to the global (identical views are not
+    /// re-written).
+    last_verify: VerifyView,
 }
 
 impl AssetsVm {
@@ -276,6 +312,8 @@ impl AssetsVm {
             send_in_flight: false,
             preview: PreviewState::default(),
             last_preview: PreviewView::default(),
+            verify: VerifyState::default(),
+            last_verify: VerifyView::default(),
         }
     }
 
@@ -488,6 +526,88 @@ impl AssetsVm {
             width,
             height,
             image: self.preview.image.as_ref().map(|img| img.bytes.clone()),
+        }
+    }
+
+    /// The "Verify this asset" sheet's view (the screen binds the state
+    /// word, the server it names and the failed text).
+    #[must_use]
+    pub fn verify_view(&self) -> VerifyView {
+        VerifyView {
+            state: self.verify.state.clone(),
+            server: self.verify.server.clone(),
+            error: self.verify.error.clone(),
+        }
+    }
+
+    /// The "Verify this asset" tap: the configured servers come from the
+    /// loaded `gui.toml` (mirrored into the settings VM at bootstrap); the
+    /// sheet opens naming the first one (or says none is configured, with
+    /// Verify disabled).
+    pub fn begin_verify_open(&mut self, servers: Vec<String>) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.verify.server = servers.into_iter().next().unwrap_or_default();
+        self.verify.error = String::new();
+        self.verify.state = "open".into();
+    }
+
+    /// The "Verify" tap: the resolve is in flight (the sheet shows the
+    /// asking state; the buttons stay disabled until the result lands).
+    pub fn begin_verify_run(&mut self) {
+        if self.verify.state == "open" {
+            self.verify.state = "running".into();
+            self.verify.error = String::new();
+        }
+    }
+
+    /// The "Cancel" tap: the sheet closes and no resolve is issued.
+    pub fn close_verify(&mut self) {
+        self.verify = VerifyState::default();
+    }
+
+    /// A resolve result landed (`wire_asset_verify`'s
+    /// `invoke_from_event_loop` body). A Verified row closes the sheet,
+    /// flips the source and unblocks the send gate; anything else keeps
+    /// the sheet up in the failed state (sending stays disabled — an
+    /// unverified metadata never enables Send, PLAN §6.8).
+    pub fn apply_verify_result(&mut self, asset_id: &str, outcome: ResolveOutcome) {
+        let Some(id) = self.selected.as_deref() else {
+            return;
+        };
+        if id != asset_id {
+            // A stale result for another asset: dropped.
+            return;
+        }
+        match outcome {
+            ResolveOutcome::Resolved { source, meta } => {
+                // A verified row is never downgraded; the monotone rank
+                // keeps a stronger source if one was already cached.
+                if source.rank() >= self.sources.get(id).copied().map_or(0, |s| s.rank()) {
+                    self.sources.insert(id.to_owned(), source);
+                    // The resolved metadata lands on the selected balance
+                    // (a raw row carries none — the row keeps its old
+                    // shape). A Verified resolve is what flips Send on.
+                    if let Some(m) = meta
+                        && let Some(b) = self.balances.iter_mut().find(|b| b.asset_id == id)
+                    {
+                        b.meta = Some(m);
+                    }
+                }
+                if source == MetaSource::Verified {
+                    self.verify = VerifyState::default();
+                } else {
+                    self.verify.state = "failed".into();
+                    self.verify.error = format!(
+                        "The server could not verify this asset (it is now {source}). Sending stays disabled until the metadata is verified."
+                    );
+                }
+            }
+            ResolveOutcome::Failed { message } => {
+                self.verify.state = "failed".into();
+                self.verify.error = message;
+            }
         }
     }
 
@@ -1003,7 +1123,8 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     let v = vm.detail_view();
     let f = vm.form_view();
     let p = vm.preview_view();
-    if v == vm.last_detail && f == vm.last_form && p == vm.last_preview {
+    let vf = vm.verify_view();
+    if v == vm.last_detail && f == vm.last_form && p == vm.last_preview && vf == vm.last_verify {
         return;
     }
     let g = app.global::<AssetDetailGlobal>();
@@ -1032,6 +1153,12 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     g.set_preview_error(p.error.clone().into());
     g.set_preview_width(p.width as f32);
     g.set_preview_height(p.height as f32);
+    // "Verify this asset" (P5-FX-024b): the sheet's state word, the server
+    // it names and the failed text.
+    let vf = vm.verify_view();
+    g.set_verify_state(vf.state.clone().into());
+    g.set_verify_server(vf.server.clone().into());
+    g.set_verify_error(vf.error.clone().into());
     let image = match p.image.as_ref() {
         Some(bytes) => Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
             bytes, p.width, p.height,
@@ -1042,6 +1169,7 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     vm.last_detail = v;
     vm.last_form = f;
     vm.last_preview = p;
+    vm.last_verify = vf;
 }
 
 fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
@@ -1214,11 +1342,30 @@ pub enum PreviewOutcome {
     Failed { message: String },
 }
 
-/// The `Core` door the asset preview uses: the read-modify-write of the
-/// `ipfs_previews` policy (the consent sheet's "Allow previews") and one
-/// preview pipeline run for one asset. Production is [`AssetCoreDoor`]
-/// (the process `CoreHandle`); the UI tests inject a fake (the card's
-/// "fake Core" pattern).
+/// One "Verify this asset" resolve's outcome (P5-FX-024b, Fable 024 item
+/// 2): the row the ladder produced, or a display-ready failure text (the
+/// typed errors — e.g. no server configured — map to their message; a
+/// command-thread panic arrives as `CoreError::Other`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResolveOutcome {
+    /// `resolve_asset` returned a row: its source is `Verified` (a
+    /// proven payload — sending unblocks), `Unverified` or `Raw` (sending
+    /// stays disabled).
+    Resolved {
+        /// The rung that produced the row.
+        source: MetaSource,
+        /// The row's metadata (`None` for a raw row): applied to the
+        /// selected balance so a Verified resolve flips Send on.
+        meta: Option<AssetMeta>,
+    },
+    /// The resolve failed: the `Service`-ready text for the sheet.
+    Failed { message: String },
+}
+
+/// The `Core` door the asset detail screen uses: the IPFS preview (Fable
+/// 042) and the one user-requested asset resolve (P5-FX-024b). Production
+/// is [`AssetCoreDoor`] (the process `CoreHandle`); the UI tests inject a
+/// fake (the card's "fake Core" pattern).
 pub trait PreviewDoor: Send + Sync {
     /// Persist `ipfs_previews = On` (read-modify-write: every other
     /// settings field stays untouched); the result arrives through
@@ -1232,6 +1379,21 @@ pub trait PreviewDoor: Send + Sync {
         asset_id: String,
         on_done: Box<dyn FnOnce(PreviewOutcome) + Send + 'static>,
     );
+    /// One user-requested resolve (`Core::resolve_asset`) for one asset:
+    /// it runs even with the Electrum fast path off — the explicit request
+    /// is the consent (PLAN §6.8) — and is never automatic. The result
+    /// arrives through `on_done`. The default reports unavailable so a
+    /// test fake that only implements the preview still compiles.
+    fn resolve_asset(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(ResolveOutcome) + Send + 'static>,
+    ) {
+        let _ = asset_id;
+        on_done(ResolveOutcome::Failed {
+            message: "no resolve door is wired".into(),
+        });
+    }
 }
 
 /// The production door: the process [`CoreHandle`] (PLAN §7.4 — the only
@@ -1283,6 +1445,33 @@ impl PreviewDoor for AssetCoreDoor {
                 on_done(match res {
                     Ok(outcome) => outcome,
                     Err(e) => PreviewOutcome::Failed {
+                        message: e.to_string(),
+                    },
+                })
+            },
+        );
+    }
+
+    fn resolve_asset(
+        &self,
+        asset_id: String,
+        on_done: Box<dyn FnOnce(ResolveOutcome) + Send + 'static>,
+    ) {
+        self.handle.call(
+            // Synchronous: `Core::resolve_asset` drives its own runtime
+            // (the user-requested resolve — it runs even with the Electrum
+            // fast path off, the request being the consent).
+            move |core, _rt| core.resolve_asset(&asset_id),
+            move |res| {
+                on_done(match res {
+                    Ok(Ok(meta)) => ResolveOutcome::Resolved {
+                        source: meta.source,
+                        meta: meta.meta(),
+                    },
+                    Ok(Err(e)) => ResolveOutcome::Failed {
+                        message: e.to_string(),
+                    },
+                    Err(e) => ResolveOutcome::Failed {
                         message: e.to_string(),
                     },
                 })
@@ -1342,6 +1531,14 @@ fn decode_preview(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 /// thread through the SAME result channel as the asset draft (the
 /// `VmResult::AssetPreview` path). "Not now" dismisses the sheet (no
 /// re-pop this session). The settings link navigates to the Settings root.
+///
+/// P5-FX-024b: the "Verify this asset" sheet is wired here too (the same
+/// door — the trait gained the resolve methods): "Verify this asset"
+/// opens it naming the first configured server (or saying none is);
+/// "Verify" runs the one user-requested resolve (`Core::resolve_asset` —
+/// it runs even with the Electrum fast path off, the request being the
+/// consent); "Cancel" closes without a call. A Verified result flips the
+/// source and unblocks Send; the row badges re-sync as well.
 ///
 /// Production calls this from `main` beside `wire_asset_send`; the headless
 /// UI tests call it with a fake door and drive the callbacks by hand (no
@@ -1404,6 +1601,67 @@ pub fn wire_asset_preview(
         .on_preview_open_settings(move || {
             super::with_vm(&v, |vm| vm.navigate(Screen::Settings));
         });
+
+    // ── "Verify this asset" (P5-FX-024b, Fable 024 item 2) ─────────────────
+    // The button tap: open the sheet naming the first configured server
+    // (the loaded `gui.toml`, mirrored into the settings VM at bootstrap) —
+    // or saying none is configured (Verify stays disabled). Everything is
+    // on the UI thread: no door call, no hop.
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>().on_verify_opened(move || {
+        super::with_vm(&v, |vm| {
+            if vm.assets.selected().is_none() {
+                return;
+            }
+            let servers = vm
+                .settings()
+                .gui()
+                .map(|g| g.electrum_servers.clone())
+                .unwrap_or_default();
+            vm.assets.begin_verify_open(servers);
+            vm.sync_asset_detail();
+        });
+    });
+    // The "Verify" tap: issue the ONE resolve the user asked for. It runs
+    // only from the open sheet (Verify is disabled otherwise); the result
+    // lands on the UI thread through the result channel (an `Rc<AppVm>` is
+    // not `Send`) and applies to the still-selected asset.
+    let a = app.clone();
+    let v = app_vm.clone();
+    let d = Arc::clone(door);
+    a.global::<AssetDetailGlobal>().on_verify_run(move || {
+        let (id, tx) = {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(id) = guard.assets.selected().map(str::to_owned) else {
+                return;
+            };
+            if guard.assets.verify_view().state != "open" {
+                // Defensive: the button is disabled outside the open sheet.
+                return;
+            }
+            guard.assets.begin_verify_run();
+            guard.sync_asset_detail();
+            let tx = guard.results_sender();
+            (id, tx)
+        };
+        d.resolve_asset(
+            id.clone(),
+            Box::new(move |outcome| {
+                let _ = tx.send(super::VmResult::AssetVerify {
+                    asset_id: id,
+                    outcome,
+                });
+            }),
+        );
+    });
+    // The "Cancel" tap: the sheet closes; no resolve is issued.
+    let v = app_vm.clone();
+    a.global::<AssetDetailGlobal>().on_verify_cancel(move || {
+        super::with_vm(&v, |vm| {
+            vm.assets.close_verify();
+            vm.sync_asset_detail();
+        });
+    });
 }
 
 #[cfg(test)]

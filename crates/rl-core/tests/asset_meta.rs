@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use rl_core::api::{Core, CoreConfig, CoreWarning, CreateWallet, Event, SecretString};
+use rl_core::api::{Core, CoreConfig, CoreError, CoreWarning, CreateWallet, Event, SecretString};
 use rl_core::asset_meta::{CachedMeta, Explorer, cache_get, cache_upsert, resolve};
 use rl_core::spv::{
     ClPhase, ElectrumConfig, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime,
@@ -1695,4 +1695,175 @@ async fn explorer_reply_over_the_body_cap_is_refused() {
         err.to_string().contains("too large"),
         "expected the body-cap refusal, got: {err}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P5-FX-024b (Fable 024 item 2): the ONE user-requested resolve — with the
+// Electrum fast path OFF it still asks the configured server (the explicit
+// request is the consent); no server is the typed `NoElectrumServers`; a
+// cached `Verified` row answers without a single socket.
+// ---------------------------------------------------------------------------
+
+/// The scripted Electrum on a DEDICATED thread with its own current-thread
+/// runtime: the resolve under test builds a runtime of its own on the
+/// calling thread and blocks it, so the server must not be a task of that
+/// runtime (it would deadlock waiting for itself). The server thread's
+/// runtime is kept driving (the sleep loop) so the accept-loop task
+/// answers for the whole test; it leaks until process exit — fine in tests.
+fn scripted_server_thread(replies: Vec<String>) -> SocketAddr {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("server runtime");
+        rt.block_on(async move {
+            let addr = spawn_scripted_many(replies).await;
+            tx.send(addr).expect("addr out");
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+    });
+    rx.recv().expect("server bound")
+}
+
+/// One data dir shaped like a started Core's: the chain store (held
+/// headers, for the merkle proof) at `<dir>/regtest`, one pre-built wallet
+/// db holding one confirmed asset coin at `<dir>/regtest/wallets/w.sqlite`.
+fn core_dir_with_asset_and_store(dir: &std::path::Path, f: &TailFixture) {
+    let chain = dir.join("regtest");
+    std::fs::create_dir_all(chain.join("wallets")).unwrap();
+    let store = disk_store("fx024b-store", f.root, f.height, f.height);
+    for entry in std::fs::read_dir(&store).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::rename(entry.path(), chain.join(entry.file_name())).unwrap();
+    }
+    let (_ledger, wallet) = wallet_with_asset_coin("fx024b-wallet", &f.id_hex, f.height);
+    std::mem::drop(_ledger); // flush the WAL before the move
+    for name in ["wallet.sqlite", "wallet.sqlite-wal", "wallet.sqlite-shm"] {
+        let src = wallet.parent().unwrap().join(name);
+        if src.exists() {
+            std::fs::rename(&src, chain.join("wallets").join("w.sqlite")).unwrap();
+        }
+    }
+}
+
+/// Electrum OFF (the default — the fast path never runs) and one server
+/// configured: the user-requested resolve still asks that server, the
+/// ladder proves the held asset, and the `Verified` row unblocks the send
+/// gate. (The ladder reaching `Verified` is itself the contact proof: with
+/// no explorer configured only the Electrum rung can produce it.)
+#[tokio::test]
+async fn resolve_asset_with_electrum_off_proves_from_the_configured_server() {
+    let _g = lock().await;
+    let f = tail_fixture("TESTCOIN", 8, false, "QmTestRef", true, None);
+    let srv = scripted_server_thread(step_replies(&f));
+    let dir = fresh_dir("fx024b-off");
+    core_dir_with_asset_and_store(&dir, &f);
+
+    let mut cfg = core_config(dir.clone());
+    cfg.electrum_servers = vec![format!("127.0.0.1:{}", srv.port())];
+    // `electrum_enabled` stays FALSE — the fast path is off (the default).
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+
+    // The resolve drives its own current-thread runtime — run it off the
+    // pool so the (separate-thread) scripted server keeps answering.
+    // `Core::resolve_asset` is a one-line forward to this (pinned by the
+    // no-server test below); the slot is process-wide, so the call needs
+    // no move of `core`.
+    let id = f.id_hex.clone();
+    let id_call = id.clone();
+    let meta = tokio::task::spawn_blocking(move || rl_core::spv::spv_resolve_asset(&id_call))
+        .await
+        .expect("resolve joins")
+        .unwrap_or_else(|e| panic!("resolve: {e}"));
+    assert_eq!(meta.source, MetaSource::Verified);
+    assert_eq!(meta.name, "TESTCOIN");
+    assert_eq!(
+        meta.decimals,
+        Some(8),
+        "decimals verified → sends unblocked"
+    );
+
+    // The send gate's read now passes through the public API too.
+    assert_eq!(
+        core.asset_meta_source(&id).await,
+        Some(MetaSource::Verified)
+    );
+    core.shutdown().await;
+}
+
+/// No server configured (any Electrum state): the typed error — the GUI's
+/// sheet names this state and disables its Verify button. No wallet needed:
+/// the check happens before anything else.
+#[tokio::test]
+async fn resolve_asset_without_a_configured_server_is_typed() {
+    let _g = lock().await;
+    let core = Core::start(core_config(fresh_dir("fx024b-nosrv")))
+        .unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let err = core.resolve_asset(&"ab".repeat(32)).unwrap_err();
+    assert_eq!(err, CoreError::NoElectrumServers, "typed, not a string");
+    core.shutdown().await;
+}
+
+/// A cached `Verified` row answers with ZERO sockets (a repeat "Verify"
+/// press must not re-contact a server): the counting listener sees nothing.
+#[tokio::test]
+async fn resolve_asset_cached_verified_never_opens_a_socket() {
+    let _g = lock().await;
+    let dir = fresh_dir("fx024b-cached");
+    std::fs::create_dir_all(dir.join("regtest").join("wallets")).unwrap();
+
+    // A plain listener counting incoming connections.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener_port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicU32::new(0));
+    let count_task = count.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            count_task.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let mut cfg = core_config(dir.clone());
+    cfg.electrum_servers = vec![format!("127.0.0.1:{listener_port}")];
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.create_wallet(CreateWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        passphrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+
+    let id = "ab".repeat(32);
+    {
+        let db = WalletDb::open(dir.join("regtest").join("wallets").join("w.sqlite"))
+            .expect("wallet db");
+        cache_upsert(
+            db.conn(),
+            &CachedMeta {
+                asset_id: id.clone(),
+                name: "TESTCOIN".into(),
+                decimals: Some(8),
+                unique: false,
+                reference_hash: None,
+                source: MetaSource::Verified,
+            },
+        )
+        .expect("upsert");
+    }
+
+    let meta = core
+        .resolve_asset(&id)
+        .unwrap_or_else(|e| panic!("resolve: {e}"));
+    assert_eq!(meta.source, MetaSource::Verified);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "no socket for a cached row"
+    );
+    core.shutdown().await;
 }
