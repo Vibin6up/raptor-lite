@@ -1,0 +1,7 @@
+# P5-FX-016i Owns — the restore screen notes that Private can miss
+# old futures (Michael's 11-14 call). Branch cut fresh at main
+# (b7eb75e3, the style-lane merge carrying 031b's fast-note), so the
+# owned-check diff vs the merge base is exactly this card's files.
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/tests/ui_onboarding_restore.rs
+.cards/P5-FX-016i.owns
