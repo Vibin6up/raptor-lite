@@ -378,6 +378,19 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             }
                         }
 
+                        // Fable 031 (B3): the one-line privacy note under the
+                        // Fast option (the same one the network screen gets
+                        // under "Enable Electrum"): the server learns this
+                        // wallet's addresses.
+                        fast-note := Text {
+                            text: "The Electrum server learns this wallet's addresses.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Fast mode privacy note";
+                        }
+
                         // Only present with an error — `if`, not `visible:`, so the
                         // clean form keeps its compact height (no phantom row).
                         if OnboardingRestore.error != "" : err-t := Text {

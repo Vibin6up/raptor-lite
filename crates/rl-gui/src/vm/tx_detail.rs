@@ -308,6 +308,14 @@ impl TxDetailVm {
         };
         let s = &d.summary;
         let (miner_fee, special_fee) = fee_breakdown(d.miner_fee_sats, d.special_fee_sats);
+        // Fable 031 (B5): no special-fee row on a RECEIVED tx — the fee is
+        // charged to the sender's tx, so ours shows nothing ("" hides the
+        // row). A sent tx keeps it.
+        let special_fee = if s.net_sats > 0 {
+            String::new()
+        } else {
+            special_fee
+        };
         DetailView {
             found: true,
             loading: self.loading,

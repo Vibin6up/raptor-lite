@@ -63,7 +63,7 @@ fn sample_activity(app: &rl_gui::App) {
         row(
             rl_gui::BadgeStatus::Pending,
             "",
-            "Raptoreum",
+            "Received",
             "12 s ago",
             "",
             "+0.25 RTM",
@@ -82,7 +82,7 @@ fn sample_activity(app: &rl_gui::App) {
         row(
             rl_gui::BadgeStatus::Final,
             "",
-            "Raptoreum",
+            "Sent",
             "3 h ago",
             "",
             "-0.4 RTM",
@@ -92,7 +92,7 @@ fn sample_activity(app: &rl_gui::App) {
         row(
             rl_gui::BadgeStatus::Confirmed,
             "18",
-            "Raptoreum",
+            "Sent",
             "1 d ago",
             "in 6 blocks",
             "-2 RTM",
@@ -121,7 +121,7 @@ fn sample_activity(app: &rl_gui::App) {
         row(
             rl_gui::BadgeStatus::Final,
             "",
-            "Raptoreum",
+            "Sent",
             "4 d ago",
             "",
             "-0.1 RTM",

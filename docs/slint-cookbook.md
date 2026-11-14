@@ -1517,6 +1517,56 @@ home-screen := HomeScreen { visible: Router.route == 5; x: root.rail-w; y: root.
 
 *Driven by: `crates/rl-gui/tests/ui_nav.rs` — six node-less tests through accessible clicks and window key events only (no `vm.navigate`): from Home every main screen is reachable and Escape returns; a rail pick never leaves a deeper stack; Home's "See all" opens Activity; the welcome screen opens Create/Restore/Import; the Settings root links to Network/Security/About; at 480×360 the menu button opens the same list (a pick closes the panel, the scrim closes it too).*
 
+## Pattern 29 — an absolutely-positioned tile grid (no layout, no `ListView`)
+
+Use when a fixed set of small items must ALL be visible at once — never scrolling — in a grid whose column count depends on the window width (the onboarding words screen: 24 seed words as a numbered 4×6 grid, 3×8 at the minimum window). A layout (`GridLayout`/`VerticalLayout`) or a `ListView` both fight this: a lazy `ListView` only instantiates visible rows (words 23/24 are absent until scrolled, so a "all 24 fit" geometry test can't see them), and a layout adds a solver pass for a placement that is a pure function of the index. The tile positions are computed straight from the loop index the way the Slint tutorial places multiple tiles: `x = mod(i, cols) * (cell-w + gap)` and `y = floor(i / cols) * (cell-h + gap)`, so the grid's height is the row sum and nothing is measured.
+
+**Pitfalls:**
+- 1.18.1 arithmetic: `/` between integers yields a float; there is NO `%` operator — `Math.mod(i, cols)` (int in, int out); `Math.floor`/`Math.ceil` take floats and return ints (`rows: Math.ceil(length / cols)`).
+- The column-count breakpoint is a literal pixel width with a comment deriving it (like the badge-column constants in home.slint/activity.slint) — theme.slint has no width tokens, and the cell size is `self.cols == 4 ? Theme.s5 : Theme.t-body * 1.25` (at the minimum window the cells pack to the measured Inter body-line height ≈ t-body × 1.25 so eight rows fit the 360 px window).
+- Each tile carries its own `accessible-label` ("word \{i + 1}") — the grid Rectangle is `content-info` per tile, not one blob.
+- The geometry test must read every tile's window position at BOTH the default and the minimum size and assert each is inside the window (the `ListView`'s lazy rows made the pre-fix test vacuously green for the last two words).
+
+```
+// onboarding-create.slint — the 24-word grid (Fable 031 B6).
+import { Theme } from "../theme.slint";
+
+export component WordsGridExample inherits Rectangle {
+    width: parent.width;
+
+    // 4 columns when a cell can hold number + gap + word (s3*2 + s4 + s2 +
+    // 72 px budget = 120 px each, + three s1 gaps = 492 px — measured);
+    // below that (the minimum window) the decision's 3 × 8.
+    out property<int> cols: self.width >= 492px ? 4 : 3;
+    out property<length> cell-w: (self.width - (self.cols - 1) * Theme.s1) / self.cols;
+    out property<length> cell-h: self.cols == 4 ? Theme.s5 : Theme.t-body * 1.25;
+    out property<int> rows: Math.ceil(Onboarding.words.length / self.cols);
+
+    height: self.rows * self.cell-h + (self.rows - 1) * Theme.s1;
+
+    for w[i] in Onboarding.words : cell := Rectangle {
+        x: Math.mod(i, words-grid.cols) * (words-grid.cell-w + Theme.s1);
+        y: Math.floor(i / words-grid.cols) * (words-grid.cell-h + Theme.s1);
+        width: words-grid.cell-w;
+        height: words-grid.cell-h;
+        background: Theme.surface;
+        border-radius: Theme.r-sm;
+        accessible-role: AccessibleRole.content-info;
+        accessible-label: "word \{i + 1}";
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            spacing: Theme.s2;
+            padding-left: Theme.s3;
+            cross-axis-alignment: center;
+            Text { text: "\{i + 1}"; color: Theme.muted; font-size: Theme.t-caption; width: Theme.s4; }
+            Text { text: w; color: Theme.text; font-size: Theme.t-body; font-weight: 500; }
+        }
+    }
+}
+```
+*Driven by: `crates/rl-gui/tests/ui_onboarding_create.rs` — the two node-less geometry tests assert all 24 word tiles sit inside the window at 1024×700 and at 480×360 (4×6 vs 3×8).*
+
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a.*
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a; pattern 29 landed in P5-FX-031b.*

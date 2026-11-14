@@ -300,6 +300,10 @@ export component HomeScreen inherits Rectangle {
                             padding-left: Theme.s3;
                             padding-right: Theme.s3;
                             spacing: Theme.s3;
+                            // Fable 031 (B4): the amount is vertically
+                            // centred with the badge (the row's two-line
+                            // titles used to pull it to the top).
+                            cross-axis-alignment: center;
 
                             // P5-B1-F2 finding 1: a fixed-width badge column
                             // (104 px — "Confirmed 18" is the widest badge
@@ -337,16 +341,16 @@ export component HomeScreen inherits Rectangle {
                                 }
                             }
 
-                            // P5-V-F2 (F5): incoming (+) renders success
-                            // green, outgoing (−) stays the rust accent —
-                            // they no longer read alike; a zero net is
-                            // neutral. The VM's signed string carries the sign.
+                            // Fable 031 (B1, supersedes F5 for outgoing):
+                            // incoming (+) is success green; outgoing (−) is
+                            // now the content colour — the accent is kept for
+                            // actions and selection only (one colour for six
+                            // meanings before). A zero net is neutral. The
+                            // VM's signed string carries the sign.
                             Text {
                                 text: row.trailing;
-                                color: row.trailing.starts-with("-") ? Theme.accent-text
-                                    : (row.trailing.starts-with("+")
-                                        ? Theme.success
-                                        : Theme.text);
+                                color: row.trailing.starts-with("+") ? Theme.success
+                                    : Theme.text;
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                             }

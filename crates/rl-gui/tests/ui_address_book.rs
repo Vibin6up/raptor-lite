@@ -466,8 +466,8 @@ fn a_tx_label_edit_shows_in_activity() {
     );
     assert_eq!(
         activity().get_rows().row_data(0).unwrap().title.as_str(),
-        "Raptoreum",
-        "an unlabelled tx shows its fallback name"
+        "Sent",
+        "an unlabelled send shows its direction (Fable 031 B4)"
     );
 
     // Open the tx detail the way an activity row tap does (this records

@@ -229,21 +229,33 @@ export component TxDetailScreen inherits Rectangle {
                 label-row := HorizontalLayout {
                     spacing: Theme.s3;
 
-                    Text {
+                    label-caption-t := Text {
                         text: "Label";
                         color: Theme.muted;
                         font-size: Theme.t-caption;
+                        // Shrink-wrapped (the pair's packing is explained on
+                        // the value below).
+                        horizontal-stretch: 0;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Label caption";
                     }
 
-                    label-spacer := Rectangle {
-                        horizontal-stretch: 1;
-                        height: Theme.s1;
-                    }
-
+                    // Fable 031 (B5), fixed P5-FX-031c: the pair packs from the
+                    // left. In Slint 1.18 the Text's default `horizontal-stretch`
+                    // is 0 (items/text.rs: "relies on text and image items
+                    // keeping the default stretch of 0"), and a box layout with
+                    // no stretch at all distributes the free space EVENLY — so
+                    // with two plain Texts each took half the row and the value
+                    // rendered at the row's centre. The value therefore claims
+                    // the remainder explicitly (stretch 1; the caption stays
+                    // shrink-wrapped at stretch 0) and its text sits one row
+                    // spacing right of "Label". (Before B5, a stretch spacer
+                    // pushed the value to the row's right edge instead.)
                     label-t := Text {
                         text: TxDetail.label;
                         color: Theme.text;
                         font-size: Theme.t-body;
+                        horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
                         accessible-label: "Transaction label";
                     }
@@ -342,7 +354,7 @@ export component TxDetailScreen inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.border;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: inp.address + (inp.ours ? " (us)" : "") + " " + inp.value;
+                    accessible-label: inp.address + (inp.ours ? " (yours)" : "") + " " + inp.value;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -354,7 +366,10 @@ export component TxDetailScreen inherits Rectangle {
                             text: inp.address;
                             horizontal-stretch: 1;
                             overflow: elide;
-                            color: inp.ours ? Theme.accent-text : Theme.text;
+                            // Fable 031 (B1): the "Yours" chip marks our own
+                            // side — the address itself stays the content
+                            // colour (the accent is for actions/selection).
+                            color: Theme.text;
                             font-size: Theme.t-caption;
                         }
 
@@ -367,25 +382,33 @@ export component TxDetailScreen inherits Rectangle {
 
                         if inp.ours:
                         ours-chip := Rectangle {
-                            width: Theme.s5;
+                            // Fable 031 (B5): "Yours", not "us" — the chip
+                            // sizes to the label (before: a fixed 24 px box
+                            // "Yours" doesn't fit in).
+                            width: ours-t.preferred-width + Theme.s2;
                             height: Theme.s3;
                             background: Theme.accent;
                             border-radius: Theme.r-sm;
 
-                            Text {
-                                width: parent.width;
+                            ours-t := Text {
+                                width: parent.width - Theme.s2;
                                 height: parent.height;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
-                                text: "us";
+                                text: "Yours";
                                 color: Theme.on-accent;
                                 font-size: Theme.t-caption;
                             }
                         }
 
+                        // Fable 031 (B1): an input consumes value (outgoing)
+                        // — the content colour; the outputs below deliver it
+                        // (incoming) in success green. (Before: the rust
+                        // accent, which Fable kept for actions and
+                        // selection only.)
                         val-t := Text {
                             text: inp.value;
-                            color: Theme.accent-text;
+                            color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 600;
                         }
@@ -414,7 +437,7 @@ export component TxDetailScreen inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.border;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: out.address + (out.ours ? " (us)" : "") + " " + out.value;
+                    accessible-label: out.address + (out.ours ? " (yours)" : "") + " " + out.value;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -426,7 +449,10 @@ export component TxDetailScreen inherits Rectangle {
                             text: out.address;
                             horizontal-stretch: 1;
                             overflow: elide;
-                            color: out.ours ? Theme.accent-text : Theme.text;
+                            // Fable 031 (B1): the "Yours" chip marks our own
+                            // side — the address itself stays the content
+                            // colour (the accent is for actions/selection).
+                            color: Theme.text;
                             font-size: Theme.t-caption;
                         }
 
@@ -439,17 +465,20 @@ export component TxDetailScreen inherits Rectangle {
 
                         if out.ours:
                         out-ours-chip := Rectangle {
-                            width: Theme.s5;
+                            // Fable 031 (B5): "Yours", not "us" — the chip
+                            // sizes to the label (before: a fixed 24 px box
+                            // "Yours" doesn't fit in).
+                            width: out-ours-t.preferred-width + Theme.s2;
                             height: Theme.s3;
                             background: Theme.accent;
                             border-radius: Theme.r-sm;
 
-                            Text {
-                                width: parent.width;
+                            out-ours-t := Text {
+                                width: parent.width - Theme.s2;
                                 height: parent.height;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
-                                text: "us";
+                                text: "Yours";
                                 color: Theme.on-accent;
                                 font-size: Theme.t-caption;
                             }
@@ -473,7 +502,10 @@ export component TxDetailScreen inherits Rectangle {
             // no public explorer).
             if TxDetail.explorer-url != "":
             explorer-btn := KitButton {
+                // Fable 031 (B2): an opt-in link, not an action — the
+                // secondary look (surface + outline), not the filled primary.
                 text: "Open in explorer";
+                secondary: true;
                 clicked => {
                     TxDetail.explorer-clicked();
                 }
